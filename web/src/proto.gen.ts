@@ -122,6 +122,7 @@ take?: boolean, branch?: string | null, pr?: string | null, }
   | { "t": "supervisor_watch", req: number, }
   | { "t": "supervise", req: number, on: boolean | null, }
   | { "t": "web_server", req: number, on: boolean | null, }
+  | { "t": "context", req: number, on: boolean | null, }
   | { "t": "web_server_config", req: number, on?: boolean | null, 
 /**
  * An address like `127.0.0.1:8790` or `0.0.0.0:8790`.

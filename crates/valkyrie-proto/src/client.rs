@@ -996,6 +996,15 @@ impl Client {
 
     /// Whether the daemon keeps `valk web` running here; `Some` sets it (see
     /// `ClientMsg::WebServer`). `on` or `off`.
+    /// Whether Context is on, on the daemon's machine: sets it when `on` is
+    /// `Some` (see `ClientMsg::Context`).
+    pub async fn context(&self, on: Option<bool>) -> Result<bool> {
+        match self.request(|req| ClientMsg::Context { req, on }).await? {
+            Reply::Text { text } => Ok(text == "on"),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     pub async fn web_server(&self, on: Option<bool>) -> Result<String> {
         match self.request(|req| ClientMsg::WebServer { req, on }).await? {
             Reply::Text { text } => Ok(text),

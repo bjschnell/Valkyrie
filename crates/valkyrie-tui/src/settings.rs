@@ -10,7 +10,6 @@ use crate::keys::Keymap;
 use crate::ping::Noise;
 use crate::theme::{DRACULA, Theme};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 /// How the tab strip is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,21 +524,6 @@ fn on_off(on: bool) -> &'static str {
 /// this on every session start, so it reads one small file.
 pub fn context_enabled() -> bool {
     Settings::load().context
-}
-
-static ON_CONTEXT_CHANGE: OnceLock<fn(bool)> = OnceLock::new();
-
-/// Runs `f` with the new value each time the Context setting is changed. It is how
-/// the hook in the agent's own settings is put in place (or taken out) as the
-/// switch moves.
-pub fn on_context_change(f: fn(bool)) {
-    let _ = ON_CONTEXT_CHANGE.set(f);
-}
-
-pub(crate) fn context_changed(on: bool) {
-    if let Some(f) = ON_CONTEXT_CHANGE.get() {
-        f(on);
-    }
 }
 
 /// `settings.toml` under `$XDG_CONFIG_HOME/valkyrie`, else `~/.config/valkyrie`

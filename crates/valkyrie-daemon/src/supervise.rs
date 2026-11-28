@@ -922,6 +922,22 @@ impl Registry {
         })
     }
 
+    /// `ClientMsg::Context` (backlog #317): asks or sets Context on this machine,
+    /// then keeps Claude Code's hook in step with it.
+    pub(crate) fn context(&self, on: Option<bool>, peer: Option<Peer>) -> Result<Reply> {
+        if let Some(on) = on {
+            self.caller(peer).vouch("turning Context on or off")?;
+            valkyrie_proto::set_setting("context", if on { "on" } else { "off" })
+                .context("couldn't save the setting in settings.toml")?;
+            if let Some(f) = ON_CONTEXT_CHANGE.get() {
+                f(context_on());
+            }
+        }
+        Ok(Reply::Text {
+            text: if context_on() { "on" } else { "off" }.into(),
+        })
+    }
+
     /// `ClientMsg::SupervisorLog`: what the supervisor did in every repository
     /// the daemon knows, newest first (backlog #180).
     pub(crate) fn supervisor_log(&self) -> Result<Reply> {
@@ -983,6 +999,14 @@ const WEB_SERVER: &str = "web_server";
 
 /// The most entries `SupervisorLog` answers with.
 const LOG_SHOWN: usize = 300;
+
+static ON_CONTEXT_CHANGE: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// What to run once `ClientMsg::Context` changes the setting: the binary's
+/// Claude Code hook sync, which this crate can't reach.
+pub fn on_context_change(f: fn(bool)) {
+    let _ = ON_CONTEXT_CHANGE.set(f);
+}
 
 /// Whether the Context setting is on (ADR-0019 §6): off, policies stop, the
 /// supervisor's with them. It's kept in `settings.toml`, which the daemon reads as
@@ -1367,6 +1391,102 @@ mod tests {
         registry.supervisor.locked().attempt = Some(|_, _| 1);
         assert!(!registry.rerun_used(pr, "h2", &dir, &[check(Some(7))]).await);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #317: `ClientMsg::Context` sets Context in the daemon's own
+    /// `settings.toml`, for the user only, and brings its machine's hook along.
+    #[cfg(unix)]
+    #[test]
+    fn context_is_set_where_the_daemon_runs_and_its_hook_follows() {
+        use crate::context::{AS_CALLER, Caller};
+        use std::sync::atomic::{AtomicU8, Ordering};
+        const CHILD: &str = "VALK_TEST_CONTEXT_CHILD";
+        let name = "supervise::tests::context_is_set_where_the_daemon_runs_and_its_hook_follows";
+        // The child finds the parent's dir through XDG_CONFIG_HOME.
+        let dir = match std::env::var_os(CHILD) {
+            Some(_) => PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()),
+            None => std::env::temp_dir().join(format!("valk-317-{}", std::process::id())),
+        };
+        if std::env::var_os(CHILD).is_none() {
+            // The config dir comes from the environment, which the other tests
+            // share: set it in a run of this test alone.
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("valkyrie")).unwrap();
+            std::fs::write(dir.join("valkyrie/settings.toml"), "theme = \"nord\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .env("XDG_CONFIG_HOME", &dir)
+                .env_remove("VALK_PROJECT_CONTEXT")
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                said.contains("1 passed"),
+                "the child didn't run the test: {said}"
+            );
+            return;
+        }
+        // 0: not called; 1: called with off; 2: with on.
+        static HOOK: AtomicU8 = AtomicU8::new(0);
+        on_context_change(|on| HOOK.store(1 + on as u8, Ordering::SeqCst));
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let text = |r: Result<Reply>| match r.unwrap() {
+            Reply::Text { text } => text,
+            other => panic!("{other:?}"),
+        };
+        let as_caller = |agent: Option<&str>| {
+            let agent = agent.map(str::to_string);
+            AS_CALLER.with(|c| {
+                *c.borrow_mut() = Some(Box::new(move || Caller {
+                    agent: agent.clone(),
+                    session: None,
+                    bridge: false,
+                    desktop: false,
+                }))
+            });
+        };
+        let file = || std::fs::read_to_string(dir.join("valkyrie/settings.toml")).unwrap();
+
+        as_caller(Some("claude"));
+        assert_eq!(
+            text(registry.context(None, None)),
+            "on",
+            "asking is for anyone"
+        );
+        let refused = registry.context(Some(false), None).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("for the user"),
+            "{refused:#}"
+        );
+        assert_eq!(HOOK.load(Ordering::SeqCst), 0);
+
+        as_caller(None);
+        assert_eq!(text(registry.context(Some(false), None)), "off");
+        assert!(
+            file().contains("context = off") && file().contains("nord"),
+            "{}",
+            file()
+        );
+        assert_eq!(HOOK.load(Ordering::SeqCst), 1, "the hook comes out");
+        assert_eq!(text(registry.context(Some(true), None)), "on");
+        assert_eq!(HOOK.load(Ordering::SeqCst), 2, "and goes back in");
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
     }
 
     /// Two sessions take merge-base; the policy proposed for it is accepted; the

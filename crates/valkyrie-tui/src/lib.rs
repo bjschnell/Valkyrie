@@ -53,8 +53,8 @@ use ratatui::widgets::{
     Block, BorderType, Cell, HighlightSpacing, Padding, Paragraph, Row as TableRow, Table,
     TableState, Wrap,
 };
+pub use settings::context_enabled;
 use settings::{Field, Settings, TabSide, TabStyle};
-pub use settings::{context_enabled, on_context_change};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -2560,9 +2560,6 @@ impl App {
         let before = self.settings;
         self.settings.cycle(field, by);
         self.settings.save_field(field, &self.settings_file);
-        if field == Field::Context {
-            settings::context_changed(self.settings.context);
-        }
         if field == Field::Updates {
             self.look_for_updates();
         }
@@ -2612,6 +2609,15 @@ impl App {
                     self.settings_cursor = Some(cursor.saturating_sub(1))
                 }
                 b"j" | b"\x1b[B" | b"\x1bOB" => self.settings_cursor = Some((cursor + 1).min(last)),
+                // The daemon's settings, kept on its machine (backlog #317).
+                b"h" | b"\x1b[D" | b"\x1bOD" | b"l" | b"\x1b[C" | b"\x1bOC" | b" "
+                    if matches!(Field::ALL[cursor], Field::Context | Field::WebServer) =>
+                {
+                    self.change_daemons(Field::ALL[cursor]).await
+                }
+                b"\r" if Field::ALL[cursor] == Field::Context => {
+                    self.change_daemons(Field::Context).await
+                }
                 b"h" | b"\x1b[D" | b"\x1bOD" => self.change(Field::ALL[cursor], -1),
                 // The web server has a page of its own (backlog #321).
                 b"\r" if Field::ALL[cursor] == Field::WebServer => {
@@ -2630,6 +2636,49 @@ impl App {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Flips Context or Web server through the daemon, which keeps them on its
+    /// own machine: under `--remote`, this machine's file isn't the one it reads.
+    async fn change_daemons(&mut self, field: Field) {
+        match field {
+            Field::WebServer => {
+                self.load_web(Some(!self.settings.web_server), None, None)
+                    .await;
+            }
+            Field::Context => {
+                let asked = tokio::time::timeout(
+                    PREVIEW_WAIT * 4,
+                    self.client.context(Some(!self.settings.context)),
+                )
+                .await;
+                match asked {
+                    Ok(Ok(on)) => self.settings.context = on,
+                    Ok(Err(e)) => self.say(format!("Context: {e:#}")),
+                    Err(_) => self.say("Context: the daemon didn't answer".into()),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What the daemon's machine has for Context and Web server, when that isn't
+    /// this one (`--remote`); here the file says the same.
+    async fn read_daemons(&mut self) {
+        if remote().is_none() {
+            return;
+        }
+        if let Ok(Ok(on)) = tokio::time::timeout(PREVIEW_WAIT, self.client.context(None)).await {
+            self.settings.context = on;
+        }
+        if let Ok(Ok(state)) = tokio::time::timeout(
+            PREVIEW_WAIT,
+            self.client.web_server_config(None, None, None),
+        )
+        .await
+        {
+            self.settings.web_server = state.on;
         }
     }
 
@@ -4174,7 +4223,10 @@ impl App {
                 self.clamp_selection();
                 self.update_preview().await;
             }
-            HomeKey::Settings => self.settings_cursor = Some(0),
+            HomeKey::Settings => {
+                self.read_daemons().await;
+                self.settings_cursor = Some(0);
+            }
             HomeKey::Rename => {
                 if let Some(id) = selected {
                     let name = self
@@ -9980,6 +10032,23 @@ mod tests {
                     ClientMsg::OpenDoc { key, .. } if key == "8" => Reply::Doc {
                         doc: Box::new(fake_doc(true)),
                     },
+                    ClientMsg::WebServerConfig { on, .. } => Reply::WebServerState {
+                        state: valkyrie_proto::WebServerState {
+                            on: on.unwrap_or(true),
+                            listen: "127.0.0.1:8790".into(),
+                            url: None,
+                            default_url: "http://127.0.0.1:8790".into(),
+                            run: valkyrie_proto::WebRun::Running,
+                        },
+                    },
+                    _ if serde_json::to_value(&msg).unwrap()["t"] == "context" => Reply::Text {
+                        text: if serde_json::to_value(&msg).unwrap()["on"] == false {
+                            "off"
+                        } else {
+                            "on"
+                        }
+                        .into(),
+                    },
                     _ => Reply::Done,
                 };
                 if write_frame(&mut wr, &ServerMsg::Ok { req, reply })
@@ -12609,6 +12678,53 @@ mod tests {
         app.on_input(b"\x1b".to_vec()).await;
         assert_eq!(app.settings_cursor, None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #317: Context and Web server are the daemon's settings, read on its
+    /// machine. Over `--remote` that's another machine, so the panel asks the
+    /// daemon to change them and leaves this machine's file alone.
+    #[tokio::test]
+    async fn the_daemons_settings_go_to_the_daemon_not_this_machines_file() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-317-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, Vec::new()).await;
+        let file = dir.join("valkyrie/settings.toml");
+        app.settings_file = file.clone();
+        let row = |f: Field| Field::ALL.iter().position(|&x| x == f).unwrap();
+        app.on_home_key(HomeKey::Settings).await;
+        app.on_input(b"j".repeat(row(Field::Context))).await;
+        app.on_input(b"l".to_vec()).await;
+        assert!(
+            !app.settings.context,
+            "the panel shows what the daemon said"
+        );
+        let down = row(Field::WebServer) - row(Field::Context);
+        app.on_input(b"j".repeat(down)).await;
+        app.on_input(b" ".to_vec()).await;
+        assert!(!app.settings.web_server);
+        let asked: Vec<serde_json::Value> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| serde_json::to_value(m).unwrap())
+            .collect();
+        assert!(
+            asked
+                .iter()
+                .any(|m| m["t"] == "context" && m["on"] == false),
+            "{asked:?}"
+        );
+        assert!(
+            asked
+                .iter()
+                .any(|m| m["t"] == "web_server_config" && m["on"] == false),
+            "{asked:?}"
+        );
+        let saved = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(
+            !saved.contains("context") && !saved.contains("web_server"),
+            "wrote the daemon's settings here: {saved}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
