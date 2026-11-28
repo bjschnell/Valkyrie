@@ -24,7 +24,7 @@ const QUICK = [
 /** Files opened at first, in order, until this many changed lines are showing. */
 const OPEN_LINES = 150;
 
-function firstOpen(files: FileDiff[]): Set<string> {
+export function firstOpen(files: FileDiff[]): Set<string> {
   const open = new Set<string>();
   let lines = 0;
   for (const f of files) {
@@ -211,21 +211,25 @@ export function ReviewView({ id }: { id: number }) {
   );
 }
 
-function FileCard({
+/** One changed file: its head, and its hunks when open. Also the diff beside a session's. */
+export function FileCard({
   file,
   open,
+  picked = false,
   onToggle,
   cardRef,
 }: {
   file: FileDiff;
   open: boolean;
+  /** The j/k pick, where the page has one. */
+  picked?: boolean;
   onToggle: () => void;
   cardRef: (el: HTMLElement | null) => void;
 }) {
   const { name, dir } = splitPath(file.path);
   const rows = useMemo(() => (open ? diffRows(file.patch) : []), [open, file.patch]);
   return (
-    <section ref={cardRef} className={`file-card ${open ? "open" : ""}`}>
+    <section ref={cardRef} className={`file-card ${open ? "open" : ""} ${picked ? "picked" : ""}`}>
       <button className="file-head" onClick={onToggle} aria-expanded={open}>
         <Chevron />
         <span className={`badge badge-${file.status}`} title={file.status}>

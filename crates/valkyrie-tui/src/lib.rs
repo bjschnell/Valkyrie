@@ -12,6 +12,7 @@ mod clip;
 mod comments;
 mod compose;
 mod conflict;
+mod diff;
 mod digest;
 mod docs;
 mod edit;
@@ -1508,10 +1509,20 @@ impl App {
                 // The docs this session wrote, beside it; again, they close.
                 b"D" => {
                     self.tab_mode = false;
-                    if self.beside_shown() {
+                    if self.beside_shown() && !self.diff_shown() {
                         self.close_beside();
                     } else {
                         self.open_beside(None).await;
+                    }
+                    return;
+                }
+                // Its changes, in the same column; again, they close.
+                b"C" => {
+                    self.tab_mode = false;
+                    if self.diff_shown() {
+                        self.close_beside();
+                    } else {
+                        self.open_diff().await;
                     }
                     return;
                 }
@@ -2811,6 +2822,16 @@ impl App {
         if let Some(area) = self.beside_area()
             && area.contains(Position::new(m.x, m.y))
         {
+            if let Some(d) = self.beside.as_mut().and_then(|b| b.diff.as_mut()) {
+                match m.kind {
+                    MouseKind::WheelUp | MouseKind::WheelDown => {
+                        d.wheel(m.kind == MouseKind::WheelDown, WHEEL_ROWS)
+                    }
+                    MouseKind::Press => d.click(m.x, m.y),
+                    _ => {}
+                }
+                return;
+            }
             self.docs_on = DocsOn::Beside;
             return self.docs_mouse(m).await;
         }
@@ -3160,6 +3181,7 @@ impl App {
             ("b", "backlog"),
             ("d", "decisions"),
             ("D", "its docs and files, beside it"),
+            ("C", "its changes, beside it"),
             ("m", "minimal tabs"),
             (",", "settings"),
             ("?", "every key"),
@@ -3296,7 +3318,9 @@ impl App {
     async fn reload_page(&mut self) {
         self.page_loaded = Instant::now();
         // The docs beside a session show only while attached, so they reload then.
-        if self.beside_shown()
+        if self.diff_shown() {
+            self.load_beside().await;
+        } else if self.beside_shown()
             && let Some(b) = &mut self.beside
         {
             let acts = b.page.refresh();
@@ -4718,8 +4742,17 @@ impl App {
             let mut page = docs::Page::default();
             page.beside = true;
             page.numbers = self.items.iter().map(|i| (i.id, i.number)).collect();
-            self.beside = Some(Beside { session, page });
+            self.beside = Some(Beside {
+                session,
+                page,
+                diff: None,
+            });
             self.relayout();
+            self.load_beside().await;
+        } else if let Some(b) = &mut self.beside
+            && b.diff.take().is_some()
+        {
+            // From its changes back to its docs, asked for again.
             self.load_beside().await;
         }
         let act = key.and_then(|key| self.beside.as_mut()?.page.read(&key));
@@ -4729,13 +4762,65 @@ impl App {
         }
     }
 
+    /// Whether the column beside the session shows its changes.
+    fn diff_shown(&self) -> bool {
+        self.beside_shown() && self.beside.as_ref().is_some_and(|b| b.diff.is_some())
+    }
+
+    /// Opens the attached session's changes beside it, in the column its docs
+    /// use: on its docs already, they give way.
+    async fn open_diff(&mut self) {
+        let Some(session) = self.view.as_ref().map(|v| v.id) else {
+            return;
+        };
+        match &mut self.beside {
+            Some(b) if b.session == session => b.diff = Some(diff::Page::default()),
+            _ => {
+                let mut page = docs::Page::default();
+                page.beside = true;
+                self.beside = Some(Beside {
+                    session,
+                    page,
+                    diff: Some(diff::Page::default()),
+                });
+                self.relayout();
+            }
+        }
+        self.load_beside().await;
+    }
+
+    /// The diff of the session beside, read again. Git runs off the runtime's
+    /// threads, through the hardened helper the web app's Review page uses.
+    async fn load_diff(&mut self, session: SessionId) {
+        let Some(cwd) = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .map(|s| s.cwd.clone())
+        else {
+            return;
+        };
+        let got = tokio::task::spawn_blocking(move || valkyrie_context::review::review(&cwd))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| format!("{e:#}")));
+        if let Some(page) = self.beside.as_mut().and_then(|b| b.diff.as_mut())
+            && (got.is_ok() || !page.listed())
+        {
+            page.loaded(got);
+        }
+    }
+
     /// The docs the session beside wrote, asked for again, and every doc for
     /// wikilinks to reach, as on the Docs page. Listing them marks nothing
-    /// read: the Docs page does that.
+    /// read: the Docs page does that. Showing its changes, those instead.
     async fn load_beside(&mut self) {
         let Some(session) = self.beside.as_ref().map(|b| b.session) else {
             return;
         };
+        if self.diff_shown() {
+            return self.load_diff(session).await;
+        }
         if let Ok((all, _)) = self.client.docs().await
             && let Some(b) = &mut self.beside
         {
@@ -4768,6 +4853,12 @@ impl App {
     /// Keys while the docs beside a session are open.
     async fn beside_keys(&mut self, bytes: &[u8]) {
         let Some(b) = &mut self.beside else { return };
+        if let Some(d) = &mut b.diff {
+            if d.keys(bytes) {
+                self.close_beside();
+            }
+            return;
+        }
         let acts = b.page.keys(bytes);
         for act in acts {
             self.docs_on = DocsOn::Beside;
@@ -5719,7 +5810,7 @@ impl App {
                         self.draw_panes(frame, main, cursor);
                     }
                     if let (Some(area), Some(b)) = (docs_area, &self.beside) {
-                        self.draw_beside(frame, area, area != main, &b.page);
+                        self.draw_beside(frame, area, area != main, b);
                     }
                     if let Some(tabs) = tabs {
                         self.draw_tabs(frame, tabs);
@@ -7207,7 +7298,7 @@ impl App {
 
     /// The docs beside a session: a hairline to the panes when they share the
     /// screen (a frame, not a dialog: nothing behind it dims), then the page.
-    fn draw_beside(&self, frame: &mut ratatui::Frame, area: Rect, beside: bool, page: &docs::Page) {
+    fn draw_beside(&self, frame: &mut ratatui::Frame, area: Rect, beside: bool, b: &Beside) {
         let t = self.settings.theme;
         let area = match beside {
             true => {
@@ -7223,7 +7314,10 @@ impl App {
             }
             false => area,
         };
-        page.draw_in(frame, area, t);
+        match &b.diff {
+            Some(d) => d.draw_in(frame, area, t),
+            None => b.page.draw_in(frame, area, t),
+        }
     }
 
     /// The docs column on screen now, if one is open.
@@ -9393,6 +9487,8 @@ struct Editing {
 struct Beside {
     session: SessionId,
     page: docs::Page,
+    /// Its diff, shown in the column instead of its docs (`^\ C`, backlog #314).
+    diff: Option<diff::Page>,
 }
 
 /// Which docs page an action is for.
@@ -10062,7 +10158,7 @@ mod tests {
             terminal
                 .draw(|frame| {
                     let b = app.beside.as_ref().unwrap();
-                    app.draw_beside(frame, app.beside_area().unwrap(), true, &b.page);
+                    app.draw_beside(frame, app.beside_area().unwrap(), true, b);
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer().clone();
@@ -10110,6 +10206,89 @@ mod tests {
         // Another session's tab doesn't show them.
         app.others.clear();
         assert!(!app.beside_shown());
+        assert_eq!(app.split_body(full).0, whole);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `^\ C` shows a session's changes in the column its docs use, read from
+    /// its repository; `^\ D` swaps back to its docs, and `^\ C` twice closes.
+    #[tokio::test]
+    async fn a_sessions_changes_open_beside_it() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-diff-{}", std::process::id()));
+        let repo = dir.join("repo");
+        let mut one = info(1);
+        one.cwd = repo.clone();
+        // It clears `dir`, so the repository comes after.
+        let (mut app, sent) = answering_app(&dir, vec![one, info(2)]).await;
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "first"]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        app.view = Some(Attached::new(1, "app".into(), None));
+        let full = Rect::new(0, 0, 120, 29);
+        let whole = app.split_body(full).0;
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        let mut draw = |app: &App| {
+            terminal
+                .draw(|frame| {
+                    let b = app.beside.as_ref().unwrap();
+                    app.draw_beside(frame, app.beside_area().unwrap(), true, b);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        app.on_keys(vec![TABS_KEY, b'C']).await;
+        assert!(app.diff_shown() && !app.tab_mode);
+        assert!(app.split_body(full).0.width < whole.width);
+        let screen = draw(&app);
+        assert!(screen.contains("main · 1 file +1 −0"), "{screen}");
+        app.on_keys(b"\r".to_vec()).await;
+        let screen = draw(&app);
+        assert!(screen.contains("    2 + two"), "{screen}");
+        assert!(
+            !sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, valkyrie_proto::ClientMsg::Input { .. })),
+            "nothing typed into the session"
+        );
+
+        // Its docs take the column; its changes take it back, then close.
+        app.on_keys(vec![TABS_KEY, b'D']).await;
+        assert!(app.beside_shown() && !app.diff_shown());
+        app.on_keys(vec![TABS_KEY, b'C']).await;
+        assert!(app.diff_shown());
+        app.on_keys(vec![TABS_KEY, b'C']).await;
+        assert!(app.beside.is_none());
         assert_eq!(app.split_body(full).0, whole);
         let _ = std::fs::remove_dir_all(&dir);
     }

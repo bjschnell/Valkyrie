@@ -1,15 +1,17 @@
-//! Reviewing what an agent changed, from a phone (DESIGN §8.8): the session's
-//! repo diffed against `HEAD`, staged and unstaged together, plus untracked files
-//! as additions. Read-only: git runs with `GIT_OPTIONAL_LOCKS=0` and never touches
-//! the index.
+//! What an agent changed (DESIGN §8.8): the session's repo diffed against
+//! `HEAD`, staged and unstaged together, plus untracked files as additions. The
+//! web app's Review page and the diff beside a session, in the web app and the
+//! TUI (backlog #314), all read it from here.
+//!
+//! Read-only, and the repository's own config runs nothing: git goes through
+//! [`Repo::git`], with no fsmonitor, filters or external diff, and a time limit.
 
-use anyhow::{Context, Result, bail};
+use crate::files::Repo;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
-use tokio::process::Command;
-use valkyrie_proto::NoWindow;
 
 /// Patch text sent per file; a bigger one is cut, and says so.
 const MAX_FILE_PATCH: usize = 200 * 1024;
@@ -21,7 +23,7 @@ const MAX_UNTRACKED: usize = 40;
 const MAX_UNTRACKED_BYTES: u64 = 64 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Review {
     /// The repo's top directory.
     pub root: String,
@@ -31,7 +33,7 @@ pub struct Review {
     pub omitted: usize,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct FileDiff {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,15 +59,14 @@ pub enum Change {
     Untracked,
 }
 
-/// The changes in the repo holding `cwd`.
-pub async fn review(cwd: &Path) -> Result<Review> {
-    let root = git(cwd, &["rev-parse", "--show-toplevel"])
-        .await
-        .context("not a git repository")?;
-    let root = root.trim().to_owned();
-    let dir = Path::new(&root);
-    let branch = git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .await
+/// The changes in the repo holding `cwd`. It runs git, so call it off an async
+/// runtime's threads.
+pub fn review(cwd: &Path) -> Result<Review> {
+    let repo = Repo::find(cwd, GIT_TIMEOUT).context("not a git repository")?;
+    let dir = repo.top.as_path();
+    let root = dir.to_string_lossy().into_owned();
+    let branch = repo
+        .git(&["symbolic-ref", "--quiet", "--short", "HEAD"])
         .ok()
         .map(|b| b.trim().to_owned());
     let diff_args = [
@@ -74,16 +75,17 @@ pub async fn review(cwd: &Path) -> Result<Review> {
         "diff",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         "--find-renames",
         "--unified=3",
     ];
     // Everything since the last commit; a repo with no commits yet has no HEAD.
-    let patch = match git(dir, &[&diff_args[..], &["HEAD", "--"]].concat()).await {
+    let patch = match repo.git(&[&diff_args[..], &["HEAD", "--"]].concat()) {
         Ok(patch) => patch,
-        Err(_) => git(dir, &[&diff_args[..], &["--cached", "--"]].concat()).await?,
+        Err(_) => repo.git(&[&diff_args[..], &["--cached", "--"]].concat())?,
     };
     let mut files = parse(&patch);
-    let untracked = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"]).await?;
+    let untracked = repo.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
     let untracked: Vec<&str> = untracked.split('\0').filter(|p| !p.is_empty()).collect();
     let mut omitted = untracked.len().saturating_sub(MAX_UNTRACKED);
     for path in untracked.into_iter().take(MAX_UNTRACKED) {
@@ -104,30 +106,6 @@ pub async fn review(cwd: &Path) -> Result<Review> {
         files,
         omitted,
     })
-}
-
-async fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let run = Command::new("git")
-        .no_window()
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(GIT_TIMEOUT, run)
-        .await
-        .context("git took too long")??;
-    if !out.status.success() {
-        bail!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Splits `git diff` output into files.
@@ -233,12 +211,16 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
         patch: String::new(),
         cut: false,
     };
-    let Ok(meta) = std::fs::metadata(&full) else {
+    // Only a plain file is read: a symlink could point anywhere the user can
+    // read, and a FIFO would hang the read.
+    let Ok(meta) = std::fs::symlink_metadata(&full) else {
         return out;
     };
+    if !meta.is_file() || inside_a_link(root, path) {
+        return out;
+    }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(&full)
-        .and_then(|f| f.take(MAX_UNTRACKED_BYTES).read_to_end(&mut bytes));
+    let read = open_plain(&full).and_then(|f| f.take(MAX_UNTRACKED_BYTES).read_to_end(&mut bytes));
     if read.is_err() {
         return out;
     }
@@ -260,6 +242,35 @@ fn untracked_file(root: &Path, path: &str) -> FileDiff {
             .join("\n")
     );
     out
+}
+
+/// Whether a folder on `path`, below `root`, is a symlink.
+fn inside_a_link(root: &Path, path: &str) -> bool {
+    let mut at = root.to_path_buf();
+    let mut parts = Path::new(path).components().peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return false;
+        }
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Opens `path` without following a symlink put there since it was checked.
+fn open_plain(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    open.open(path)
 }
 
 #[cfg(test)]
@@ -321,8 +332,8 @@ Binary files a/logo.png and b/logo.png differ
         assert!(parse("").is_empty());
     }
 
-    #[tokio::test]
-    async fn reviews_a_real_repo() {
+    #[test]
+    fn reviews_a_real_repo() {
         let dir = std::env::temp_dir().join(format!("valk-review-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
@@ -348,7 +359,7 @@ Binary files a/logo.png and b/logo.png differ
         std::fs::write(dir.join("a.txt"), "one\nTWO\n").unwrap();
         std::fs::write(dir.join("sub/new.txt"), "hello\n").unwrap();
         // From a subdirectory, as a session's cwd often is.
-        let r = review(&dir.join("sub")).await.unwrap();
+        let r = review(&dir.join("sub")).unwrap();
         assert_eq!(r.branch.as_deref(), Some("main"));
         let got: Vec<(&str, Change, usize, usize)> = r
             .files
@@ -364,5 +375,80 @@ Binary files a/logo.png and b/logo.png differ
         );
         assert_eq!(r.files[1].patch, "@@ -0,0 +1,1 @@\n+hello");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A scratch repo with one commit, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let dir =
+                std::env::temp_dir().join(format!("valk-review-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let s = Scratch(dir);
+            s.git(&["init", "-q", "-b", "main"]);
+            std::fs::write(s.0.join("a.txt"), "one\n").unwrap();
+            s.git(&["add", "a.txt"]);
+            s.git(&["commit", "-q", "-m", "first"]);
+            s
+        }
+
+        fn git(&self, args: &[&str]) {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.0)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_repositorys_config_runs_nothing() {
+        let s = Scratch::new("config");
+        let ran = s.0.join("ran");
+        let touch = format!("touch '{}'", ran.display());
+        s.git(&["config", "core.fsmonitor", &touch]);
+        s.git(&["config", "filter.x.clean", &touch]);
+        s.git(&["config", "diff.external", &touch]);
+        std::fs::write(s.0.join(".gitattributes"), "*.txt filter=x diff=x\n").unwrap();
+        s.git(&["config", "diff.x.textconv", &touch]);
+        std::fs::write(s.0.join("a.txt"), "two\n").unwrap();
+        let r = review(&s.0).unwrap();
+        assert!(r.files.iter().any(|f| f.path == "a.txt"));
+        assert!(!ran.exists(), "the repository's config ran a command");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_no_untracked_file_through_a_link() {
+        let s = Scratch::new("link");
+        let outside = Scratch::new("outside");
+        std::fs::write(outside.0.join("secret"), "key\n").unwrap();
+        std::os::unix::fs::symlink(outside.0.join("secret"), s.0.join("leak")).unwrap();
+        std::os::unix::fs::symlink(&outside.0, s.0.join("dir")).unwrap();
+        let r = review(&s.0).unwrap();
+        for f in &r.files {
+            assert!(
+                !f.patch.contains("key"),
+                "{} showed what it links to",
+                f.path
+            );
+        }
+        assert!(r.files.iter().any(|f| f.path == "leak"));
     }
 }

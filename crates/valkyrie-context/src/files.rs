@@ -45,6 +45,7 @@ const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub struct Repo {
     pub top: PathBuf,
     hardening: Vec<String>,
+    timeout: std::time::Duration,
 }
 
 impl Repo {
@@ -57,16 +58,10 @@ impl Repo {
 
     fn open_in(cwd: &Path, home: &Path) -> Result<Repo> {
         let cwd = valkyrie_proto::canonical(cwd)?;
-        let mut repo = Repo {
-            top: cwd.clone(),
-            hardening: hardening(&cwd),
-        };
-        let out = repo
-            .git(&["rev-parse", "--show-toplevel"])
-            .with_context(|| format!("{} is not in a git repository", cwd.display()))?;
-        let top = valkyrie_proto::canonical(Path::new(out.trim_end_matches(['\n', '\r'])))?;
+        let repo = Repo::find(&cwd, GIT_TIMEOUT)?;
+        let top = &repo.top;
         let home = valkyrie_proto::canonical(home).unwrap_or_else(|_| home.to_path_buf());
-        if top.parent().is_none() || home.starts_with(&top) {
+        if top.parent().is_none() || home.starts_with(top) {
             bail!(
                 "{} is too wide: files are read only from a project's repository",
                 top.display()
@@ -75,20 +70,36 @@ impl Repo {
         // Both canonical the same way: `project::checkout` keeps Windows's `\\?\`
         // prefix, which `valkyrie_proto::canonical` drops (decision #69).
         let nearest = crate::project::checkout(&cwd);
-        if valkyrie_proto::canonical(&nearest).unwrap_or(nearest) != top {
+        if valkyrie_proto::canonical(&nearest).unwrap_or(nearest) != *top {
             bail!(
                 "{} isn't the checkout {} is in",
                 top.display(),
                 cwd.display()
             );
         }
-        repo.top = top;
+        Ok(repo)
+    }
+
+    /// The checkout holding `cwd`, wherever its top level is, each git command
+    /// in it allowed `timeout`. For reading what git says about it, such as its
+    /// diff ([`crate::review`]); reading its files goes through [`Repo::open`].
+    pub(crate) fn find(cwd: &Path, timeout: std::time::Duration) -> Result<Repo> {
+        let cwd = valkyrie_proto::canonical(cwd)?;
+        let mut repo = Repo {
+            top: cwd.clone(),
+            hardening: hardening(&cwd),
+            timeout,
+        };
+        let out = repo
+            .git(&["rev-parse", "--show-toplevel"])
+            .with_context(|| format!("{} is not in a git repository", cwd.display()))?;
+        repo.top = valkyrie_proto::canonical(Path::new(out.trim_end_matches(['\n', '\r'])))?;
         Ok(repo)
     }
 
     /// Runs git in the top level with the repository's command-running settings
-    /// turned off, for at most [`GIT_TIMEOUT`].
-    fn git(&self, args: &[&str]) -> Result<String> {
+    /// turned off, for at most the repo's time limit.
+    pub(crate) fn git(&self, args: &[&str]) -> Result<String> {
         use std::process::{Command, Stdio};
         let mut child = Command::new("git")
             .no_window()
@@ -111,7 +122,7 @@ impl Repo {
             let _ = (&mut stdout).take(16 << 20).read_to_end(&mut out);
             out
         });
-        let deadline = std::time::Instant::now() + GIT_TIMEOUT;
+        let deadline = std::time::Instant::now() + self.timeout;
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;

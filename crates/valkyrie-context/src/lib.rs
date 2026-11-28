@@ -27,6 +27,7 @@ pub mod recall;
 pub mod reply;
 pub mod repos;
 pub mod retro;
+pub mod review;
 pub mod scope;
 pub mod search;
 pub mod served;
@@ -1379,7 +1380,7 @@ fn clean(title: &str, body: &str, kind: DecisionKind, root: &Path) -> Result<(St
 /// `text` without control characters or bidi overrides, so what a reviewer reads in
 /// a terminal is what an agent gets. On one line they become spaces; `multiline`
 /// keeps newlines and tabs and drops the rest.
-pub(crate) fn shown(text: &str, multiline: bool) -> String {
+pub fn shown(text: &str, multiline: bool) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
