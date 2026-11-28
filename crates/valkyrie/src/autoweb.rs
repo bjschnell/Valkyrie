@@ -98,18 +98,21 @@ const DEFAULT_URL_EVERY: Duration = Duration::from_secs(60);
 /// `web_url` changes, and reaps it when it stops. Says what it's doing to the
 /// daemon's web server page (`valkyrie_daemon::web`) each time it looks.
 pub async fn keep(exe: PathBuf, socket: PathBuf) {
-    let mut child: Option<(tokio::process::Child, Place)> = None;
+    // After an upgrade handoff, the server the old image started (backlog #318).
+    let mut child: Option<(Kid, Place)> = Kid::adopt();
     let mut default_url: Option<(SocketAddr, String, Instant)> = None;
     loop {
         // First, so the daemon is listening before its server connects to it.
         tokio::time::sleep(EVERY).await;
         let place = Place::now();
         if let Some((c, started)) = &mut child {
-            if !matches!(c.try_wait(), Ok(None)) {
+            if c.exited() {
+                Kid::forget();
                 child = None;
             } else if *started != place {
                 tracing::info!("web_listen or web_url changed; restarting valk web");
-                let _ = c.kill().await;
+                c.kill().await;
+                Kid::forget();
                 child = None;
             }
         }
@@ -126,7 +129,8 @@ pub async fn keep(exe: PathBuf, socket: PathBuf) {
             match start(&exe, &socket, &place) {
                 Ok(c) => {
                     tracing::info!("started valk web on {}", place.listen);
-                    child = Some((c, place.clone()));
+                    Kid::record(&c, &place);
+                    child = Some((Kid::Spawned(c), place.clone()));
                     WebRun::Running
                 }
                 Err(e) => {
@@ -155,6 +159,110 @@ pub async fn keep(exe: PathBuf, socket: PathBuf) {
     }
 }
 
+/// The server this daemon started: the handle from spawning it, or, after an
+/// upgrade handoff (where only the pid crossed the exec), its pid.
+enum Kid {
+    Spawned(tokio::process::Child),
+    #[cfg(unix)]
+    Adopted(libc::pid_t),
+}
+
+/// `<state dir>/web/managed`: the daemon's pid, then the server's, its listen
+/// address and its URL, one per line. Written when it's started, removed when
+/// it's reaped, so a pid in it is never one the system has handed out again.
+fn record_file() -> PathBuf {
+    valkyrie_proto::state_dir().join("web/managed")
+}
+
+impl Kid {
+    fn record(child: &tokio::process::Child, place: &Place) {
+        let Some(pid) = child.id() else { return };
+        let text = format!(
+            "{}\n{pid}\n{}\n{}\n",
+            std::process::id(),
+            place.listen,
+            place.url.as_deref().unwrap_or("")
+        );
+        if let Err(e) = std::fs::write(record_file(), text) {
+            tracing::warn!("couldn't record the web server's pid: {e}");
+        }
+    }
+
+    fn forget() {
+        let _ = std::fs::remove_file(record_file());
+    }
+
+    /// The server an earlier image of this same daemon process started, if one
+    /// is on record and still its child.
+    fn adopt() -> Option<(Kid, Place)> {
+        let text = std::fs::read_to_string(record_file()).ok()?;
+        let (kid, place) = Kid::parse(&text, std::process::id())?;
+        #[cfg(unix)]
+        if let Kid::Adopted(pid) = kid {
+            // Unreaped, it's still ours: alive, or a zombie for `exited` to reap.
+            let mut status = 0;
+            let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            // Gone (reaped here just now) or not ours after all.
+            if rc != 0 {
+                Kid::forget();
+                return None;
+            }
+            tracing::info!("kept valk web (pid {pid}) across the upgrade");
+        }
+        Some((kid, place))
+    }
+
+    /// A record's server, when this daemon (`me`) wrote it. One from another
+    /// daemon process (a restart, not a handoff) names nobody of ours.
+    fn parse(text: &str, me: u32) -> Option<(Kid, Place)> {
+        let mut lines = text.lines();
+        if lines.next()?.trim().parse::<u32>().ok()? != me {
+            return None;
+        }
+        let _pid: i64 = lines.next()?.trim().parse().ok()?;
+        let place = Place::from(lines.next(), lines.next());
+        #[cfg(unix)]
+        return Some((Kid::Adopted(_pid as libc::pid_t), place));
+        #[cfg(not(unix))]
+        {
+            // No handoff on Windows: nothing to adopt.
+            let _ = place;
+            None
+        }
+    }
+
+    /// Whether it has stopped; reaps it if so.
+    fn exited(&mut self) -> bool {
+        match self {
+            Kid::Spawned(c) => !matches!(c.try_wait(), Ok(None)),
+            #[cfg(unix)]
+            Kid::Adopted(pid) => {
+                let mut status = 0;
+                let rc = unsafe { libc::waitpid(*pid, &mut status, libc::WNOHANG) };
+                rc != 0
+            }
+        }
+    }
+
+    async fn kill(&mut self) {
+        match self {
+            Kid::Spawned(c) => {
+                let _ = c.kill().await;
+            }
+            #[cfg(unix)]
+            Kid::Adopted(pid) => {
+                let pid = *pid;
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                let _ = tokio::task::spawn_blocking(move || {
+                    let mut status = 0;
+                    unsafe { libc::waitpid(pid, &mut status, 0) }
+                })
+                .await;
+            }
+        }
+    }
+}
+
 fn start(exe: &Path, socket: &Path, place: &Place) -> anyhow::Result<tokio::process::Child> {
     // The web app's own directory, private as its store requires.
     let dir = valkyrie_proto::state_dir().join("web");
@@ -180,6 +288,26 @@ fn start(exe: &Path, socket: &Path, place: &Place) -> anyhow::Result<tokio::proc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_this_daemon_process_adopts_the_server_it_recorded() {
+        let text = "4242\n977\n127.0.0.1:9000\nhttps://valk.example.com\n";
+        // Another daemon process (a restart, not a handoff): not ours.
+        assert!(Kid::parse(text, 4343).is_none());
+        let adopted = Kid::parse(text, 4242);
+        #[cfg(unix)]
+        {
+            let (kid, place) = adopted.expect("ours");
+            assert!(matches!(kid, Kid::Adopted(977)));
+            assert_eq!(
+                place,
+                Place::from(Some("127.0.0.1:9000"), Some("https://valk.example.com"))
+            );
+        }
+        #[cfg(not(unix))]
+        assert!(adopted.is_none(), "no handoff on Windows");
+        assert!(Kid::parse("garbage", 4242).is_none());
+    }
 
     #[test]
     fn it_listens_on_localhost_unless_told_otherwise() {
