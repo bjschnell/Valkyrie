@@ -988,22 +988,7 @@ const LOG_SHOWN: usize = 300;
 /// supervisor's with them. It's kept in `settings.toml`, which the daemon reads as
 /// the hooks do, at the moment it matters.
 pub(crate) fn context_on() -> bool {
-    setting_on("VALK_PROJECT_CONTEXT", "context")
-}
-
-/// Whether the on-by-default setting `key` of `settings.toml` is on: only `false`
-/// or `off` turns it off, and `$env`, when set, wins over the file.
-pub(crate) fn setting_on(env: &str, key: &str) -> bool {
-    let off = |v: &str| matches!(v.trim().trim_matches('"'), "false" | "off");
-    if let Ok(v) = std::env::var(env) {
-        return !off(&v);
-    }
-    let path = valkyrie_proto::config_dir().join("settings.toml");
-    !std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split('#').next()?.split_once('='))
-        .any(|(k, v)| k.trim() == key && off(v))
+    valkyrie_proto::setting_on("VALK_PROJECT_CONTEXT", "context")
 }
 
 /// Runs `gh` in `dir`: its stdout, or an error. Killed past `timeout`.

@@ -144,13 +144,9 @@ fn max_running() -> usize {
     {
         return n;
     }
-    let path = valkyrie_proto::config_dir().join("settings.toml");
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split('#').next()?.split_once('='))
-        .find(|(k, _)| k.trim() == "max_running")
-        .and_then(|(_, v)| parse(v))
+    valkyrie_proto::setting("max_running")
+        .as_deref()
+        .and_then(parse)
         .unwrap_or(MAX_RUNNING)
 }
 
@@ -976,6 +972,47 @@ mod tests {
         drop(a);
         // Best effort: on Windows a just-killed child can still hold the dir.
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #319: a key set twice in `settings.toml` reads as its last line, as
+    /// the TUI reads it, so its settings panel shows what the daemon does.
+    #[test]
+    fn the_daemon_reads_a_repeated_setting_as_the_tui_does() {
+        const CHILD: &str = "VALK_TEST_SETTINGS_CHILD";
+        let name = "dispatch::tests::the_daemon_reads_a_repeated_setting_as_the_tui_does";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(crate::supervise::context_on(), "context = off, then on");
+            assert_eq!(max_running(), 7, "max_running = 2, then 7");
+            return;
+        }
+        // The config dir comes from the environment, which the other tests in this
+        // binary share: read it in a run of this test alone.
+        let dir = std::env::temp_dir().join(format!("valk-319-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("valkyrie")).unwrap();
+        std::fs::write(
+            dir.join("valkyrie/settings.toml"),
+            "context = off\nmax_running = 2\ncontext = on\nmax_running = 7\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .env("XDG_CONFIG_HOME", &dir)
+            .env_remove("VALK_PROJECT_CONTEXT")
+            .env_remove("VALK_MAX_RUNNING")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            said.contains("1 passed"),
+            "the child didn't run the test: {said}"
+        );
     }
 
     #[test]
