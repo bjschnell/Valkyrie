@@ -63,8 +63,18 @@ fn agent_of(argv: &[String]) -> Option<&'static str> {
     }
 }
 
-use sys::{children, cmdline_n, group_of, name, parent, uid};
+use sys::{children, cmdline_n, environ, group_of, name, parent, uid};
 pub use sys::{cwd, started, tty};
+
+/// What `pid` was started with for `key`, from the environment it was exec'd
+/// with (what it set since is its own). `None` where the OS doesn't show it
+/// (Windows) or it isn't set.
+pub fn env_var(pid: i32, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    environ(pid)?
+        .into_iter()
+        .find_map(|kv| kv.strip_prefix(&prefix).map(str::to_owned))
+}
 
 /// The first two arguments: enough to tell the program and a runtime's script.
 fn cmdline(pid: i32) -> Option<Vec<String>> {
@@ -210,6 +220,17 @@ mod sys {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
+    /// The environment it was exec'd with, as `KEY=value` strings.
+    pub fn environ(pid: i32) -> Option<Vec<String>> {
+        let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        Some(
+            raw.split(|&b| b == 0)
+                .filter(|kv| !kv.is_empty())
+                .map(|kv| String::from_utf8_lossy(kv).into_owned())
+                .collect(),
+        )
+    }
+
     /// The first `n` arguments.
     pub fn cmdline_n(pid: i32, n: usize) -> Option<Vec<String>> {
         let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
@@ -315,9 +336,9 @@ mod sys {
         (!path.is_empty()).then(|| PathBuf::from(path))
     }
 
-    /// The first `n` arguments, from `KERN_PROCARGS2`: argc, the executable path,
-    /// padding, then argv.
-    pub fn cmdline_n(pid: i32, n: usize) -> Option<Vec<String>> {
+    /// `KERN_PROCARGS2`: argc, the executable path, padding, then argv and the
+    /// environment, each NUL-terminated.
+    fn procargs(pid: i32) -> Option<(usize, Vec<String>)> {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut size: libc::size_t = 0;
         // SAFETY: a size query with no buffer.
@@ -346,19 +367,40 @@ mod sys {
                 0,
             )
         };
-        if ok != 0 {
+        if ok != 0 || size < 4 {
             return None;
         }
         buf.truncate(size);
+        let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?).max(0) as usize;
         let rest = &buf[4..];
         // Past the executable path and the NULs after it.
         let start = rest.iter().position(|&b| b == 0)?;
         let rest = &rest[start..];
-        let args = &rest[rest.iter().position(|&b| b != 0)?..];
-        Some(
-            args.split(|&b| b == 0)
-                .take(n)
+        let strings = &rest[rest.iter().position(|&b| b != 0)?..];
+        Some((
+            argc,
+            strings
+                .split(|&b| b == 0)
                 .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect(),
+        ))
+    }
+
+    /// The first `n` arguments.
+    pub fn cmdline_n(pid: i32, n: usize) -> Option<Vec<String>> {
+        let (argc, strings) = procargs(pid)?;
+        Some(strings.into_iter().take(argc.min(n)).collect())
+    }
+
+    /// The environment it was exec'd with: what follows argv, up to an empty
+    /// string.
+    pub fn environ(pid: i32) -> Option<Vec<String>> {
+        let (argc, strings) = procargs(pid)?;
+        Some(
+            strings
+                .into_iter()
+                .skip(argc)
+                .take_while(|kv| !kv.is_empty())
                 .collect(),
         )
     }
@@ -624,6 +666,12 @@ mod sys {
         None
     }
 
+    /// Not read: another process's environment is in its memory, and a session
+    /// that left its tree stays unknown here, as before (backlog #322).
+    pub fn environ(_: i32) -> Option<Vec<String>> {
+        None
+    }
+
     /// The first `n` arguments, split as the C runtime would.
     pub fn cmdline_n(pid: i32, n: usize) -> Option<Vec<String>> {
         let process = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
@@ -785,6 +833,9 @@ mod sys {
         None
     }
     pub fn cmdline_n(_: i32, _: usize) -> Option<Vec<String>> {
+        None
+    }
+    pub fn environ(_: i32) -> Option<Vec<String>> {
         None
     }
     pub fn children(_: i32) -> Vec<i32> {

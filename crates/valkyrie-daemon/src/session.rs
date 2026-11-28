@@ -196,6 +196,9 @@ pub struct RestoreEntry {
     pub supervisor: bool,
 }
 
+/// When the session was created (Unix seconds), as its programs are told.
+pub const STARTED_ENV: &str = "VALK_SESSION_STARTED";
+
 pub struct Session {
     pub id: SessionId,
     /// The name given at spawn or by a rename; lists otherwise show the directory.
@@ -401,6 +404,10 @@ impl Session {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("VALK_SESSION", id.to_string());
+        // With the id, names this session and no other one that had the id
+        // before a restart: what a process that left its tree is known by
+        // (backlog #322).
+        cmd.env(STARTED_ENV, now.as_secs().to_string());
         cmd.env("VALK_SOCKET", &host.socket);
         cmd.env("VALK_CONTEXT", &host.context_dir);
         if hooked {
@@ -743,6 +750,11 @@ impl Session {
 
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// When it was created (Unix seconds); kept across handoffs.
+    pub fn created_unix(&self) -> u64 {
+        self.created_unix
     }
 
     /// Where it was spawned, wherever its foreground program is now.
