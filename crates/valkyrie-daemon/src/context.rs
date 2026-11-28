@@ -144,7 +144,8 @@ impl Registry {
             .collect();
         let mut seen_agent = None;
         let mut session = None;
-        for pid in foreground::ancestry(peer.pid) {
+        let chain = foreground::ancestry(peer.pid);
+        for &pid in &chain {
             if seen_agent.is_none() {
                 seen_agent = foreground::agent_running(pid).map(str::to_owned);
             }
@@ -161,6 +162,17 @@ impl Registry {
         {
             session = sessions.iter().find(|s| s.tty() == Some(tty)).cloned();
         }
+        // One that left its terminal too (setsid, a double fork) or has terminals
+        // of its own (a tmux or screen server) still carries the session's
+        // `VALK_SESSION` (backlog #322).
+        let mut closed = false;
+        if session.is_none() {
+            match self.session_by_env(&chain, &sessions) {
+                Some(Some(s)) => session = Some(s),
+                Some(None) => closed = true,
+                None => {}
+            }
+        }
         let mut bridge = false;
         let mut desktop = false;
         // The far end of another machine's `valk --remote`, come in over SSH.
@@ -170,6 +182,8 @@ impl Registry {
         let agent = match &session {
             Some(s) => seen_agent.or_else(|| s.agent_behind()),
             None if seen_agent.is_some() => seen_agent,
+            // Whoever ran there, it can't be told now: fail closed.
+            None if closed => Some("a process from a closed session".into()),
             // A terminal of its own: someone at a keyboard.
             None if tty.is_some() => None,
             None if foreground::is_web_bridge(peer.pid) => {
@@ -190,6 +204,35 @@ impl Registry {
             bridge,
             desktop,
         }
+    }
+
+    /// The live session named by the `VALK_SESSION` and `VALK_SESSION_STARTED`
+    /// the nearest process in `chain` (the peer, then those above it) was
+    /// started with. `Some(None)`: they name one this daemon doesn't run now (an
+    /// id used again since a restart has another stamp), or the stamp is
+    /// missing. `None`: no such variable, or one another daemon's session set
+    /// (its `VALK_SOCKET` isn't this one).
+    fn session_by_env(
+        &self,
+        chain: &[i32],
+        sessions: &[Arc<Session>],
+    ) -> Option<Option<Arc<Session>>> {
+        let (pid, id) = chain
+            .iter()
+            .find_map(|&pid| Some((pid, foreground::env_var(pid, "VALK_SESSION")?)))?;
+        let socket = foreground::env_var(pid, "VALK_SOCKET")?;
+        if Path::new(&socket) != self.host.socket {
+            return None;
+        }
+        let id = id.trim().parse::<valkyrie_proto::SessionId>().ok();
+        let started = foreground::env_var(pid, crate::session::STARTED_ENV)
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        Some(
+            sessions
+                .iter()
+                .find(|s| Some(s.id) == id && Some(s.created_unix()) == started)
+                .cloned(),
+        )
     }
 
     /// What's waiting on review: proposals, then active decisions flagged as
@@ -638,6 +681,114 @@ mod tests {
             "kind": "skill", "status": status, "created": 1, "updated": 1,
         }))
         .unwrap()
+    }
+
+    /// A process left behind by a session, outside its tree and terminal (a
+    /// shell that backgrounded it and exited, in a session of its own), as
+    /// `setsid valk web &` or a tmux server leaves one. Its pid.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn left_behind(session: &str, stamp: Option<u64>, socket: &Path) -> i32 {
+        use std::os::unix::process::CommandExt;
+        let mut sh = std::process::Command::new("sh");
+        sh.args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .env("VALK_SESSION", session)
+            .env_remove(crate::session::STARTED_ENV)
+            .env("VALK_SOCKET", socket)
+            .stdin(std::process::Stdio::null());
+        if let Some(stamp) = stamp {
+            sh.env(crate::session::STARTED_ENV, stamp.to_string());
+        }
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            sh.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let out = sh.output().unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_process_that_left_its_session_still_counts_as_its_sessions() {
+        use valkyrie_proto::{Size, SpawnSpec};
+        let dir = std::env::temp_dir().join(format!("valkyrie-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("v.sock");
+        let (registry, _) = crate::new_registry(
+            socket.clone(),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spawn = || {
+            let spec = SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                cwd: Some(dir.clone()),
+                name: None,
+                size: Size { cols: 40, rows: 10 },
+                env: Vec::new(),
+                worktree: None,
+                hidden: false,
+            };
+            let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+                panic!("no session");
+            };
+            registry.get(info.id).unwrap()
+        };
+        let agents = spawn();
+        agents.driven_by("claude");
+        let humans = spawn();
+        // Ids are used again after a restart; the stamp tells the sessions apart.
+        let (a, h) = (agents.id.to_string(), humans.id.to_string());
+        let earlier = left_behind(&h, Some(humans.created_unix() - 60), &socket);
+        // From a session started before sessions were stamped.
+        let unstamped = left_behind(&h, None, &socket);
+        let from_agents = left_behind(&a, Some(agents.created_unix()), &socket);
+        let from_humans = left_behind(&h, Some(humans.created_unix()), &socket);
+        let from_closed = left_behind("999", Some(humans.created_unix()), &socket);
+        let elsewhere = Path::new("/elsewhere.sock");
+        let from_elsewhere = left_behind(&a, Some(agents.created_unix()), elsewhere);
+        let who = |pid: i32| {
+            let c = registry.caller(Some(Peer {
+                pid,
+                started: foreground::started(pid),
+            }));
+            (c.agent, c.session.map(|s| s.id))
+        };
+        let closed = Some("a process from a closed session".to_string());
+        assert_eq!(who(from_agents), (Some("claude".into()), Some(agents.id)));
+        assert_eq!(who(from_humans), (None, Some(humans.id)));
+        assert_eq!(who(from_closed), (closed.clone(), None));
+        assert_eq!(who(earlier), (closed.clone(), None));
+        assert_eq!(who(unstamped), (closed, None));
+        // Another daemon's session: nothing to go on here, as before.
+        assert_eq!(who(from_elsewhere), (Some("detached".into()), None));
+        for pid in [
+            earlier,
+            unstamped,
+            from_agents,
+            from_humans,
+            from_closed,
+            from_elsewhere,
+        ] {
+            // SAFETY: a plain signal to a process this test left behind.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        for s in [agents, humans] {
+            s.kill();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
