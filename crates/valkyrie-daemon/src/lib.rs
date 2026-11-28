@@ -809,6 +809,9 @@ fn handoff_file(_dir: &Path) -> Result<std::fs::File> {
 #[cfg(all(unix, not(target_os = "linux")))]
 fn handoff_file(dir: &Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    // Made with the first session's transcript; a daemon that has run none yet
+    // upgrades too.
+    valkyrie_proto::private_dir_all(dir)?;
     let path = dir.join(format!("handoff-{}", std::process::id()));
     let file = std::fs::OpenOptions::new()
         .read(true)

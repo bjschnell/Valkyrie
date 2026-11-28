@@ -273,10 +273,11 @@ impl Mapper {
                             out.extend(self.finish(id, status, &text));
                         }
                         Some("text") => {
-                            let text = block["text"].as_str().unwrap_or("").trim();
+                            let (text, pasted) = unpaste(block["text"].as_str().unwrap_or(""));
+                            let text = text.trim();
                             if text.starts_with(CLAUDE_INTERRUPT) {
                                 out.push(self.mark("Interrupted".into(), at.clone()));
-                            } else if typed_by_you(text) {
+                            } else if (pasted && !text.is_empty()) || typed_by_you(text) {
                                 typed.push(text.to_owned());
                             }
                         }
@@ -303,11 +304,12 @@ impl Mapper {
             // only as this, never as a `user` line.
             Some("attachment") => {
                 let att = &event["attachment"];
-                let text = att["prompt"].as_str().unwrap_or("").trim();
+                let (text, pasted) = unpaste(att["prompt"].as_str().unwrap_or(""));
+                let text = text.trim();
                 if att["type"] != "queued_command"
                     || att["commandMode"] != "prompt"
                     || !human(event)
-                    || !typed_by_you(text)
+                    || !((pasted && !text.is_empty()) || typed_by_you(text))
                 {
                     return Vec::new();
                 }
@@ -551,6 +553,33 @@ fn typed_by_you(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with('<')
         && !text.starts_with("Another Claude session sent a message")
+}
+
+/// Claude Code writes a pasted prompt as `<pasted_content id="ab12">…</pasted_content id="ab12">`,
+/// and the daemon sends every reply from the web app as a paste. The text as you
+/// sent it, and whether any of it was pasted (then it's yours, whatever it starts with).
+fn unpaste(text: &str) -> (String, bool) {
+    const OPEN: &str = "<pasted_content id=\"";
+    let mut out = String::new();
+    let mut rest = text;
+    let mut pasted = false;
+    while let Some(start) = rest.find(OPEN) {
+        let after = &rest[start + OPEN.len()..];
+        let Some(quote) = after.find("\">") else {
+            break;
+        };
+        let body = &after[quote + 2..];
+        let close = format!("</pasted_content id=\"{}\">", &after[..quote]);
+        let Some(end) = body.find(&close) else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(body[..end].trim_matches('\n'));
+        rest = &body[end + close.len()..];
+        pasted = true;
+    }
+    out.push_str(rest);
+    (out, pasted)
 }
 
 /// A refused call's result: rejected at the prompt, or by auto mode's checks.
@@ -1150,6 +1179,39 @@ mod tests {
                  2. Leave for the board: Leave #74 proposed.\n\n\
                  Checks (pick any)\nWhich checks?\n  1. Clippy\n  2. Tests: cargo test"
             )
+        );
+    }
+
+    #[test]
+    fn a_pasted_prompt_shows_as_what_you_sent() {
+        // The daemon sends a reply from the web app as a bracketed paste, and
+        // Claude Code writes a pasted prompt wrapped in `<pasted_content>` tags.
+        // The leading `<` read as a system tag, so the reply never reached the
+        // chat, though the terminal showed it and the agent answered it (#325).
+        let paste = |id: &str, body: &str| {
+            format!("<pasted_content id=\"{id}\">\n{body}\n\n</pasted_content id=\"{id}\">")
+        };
+        let items = feed(
+            Agent::Claude,
+            &[
+                json!({"type":"user","uuid":"u1","origin":{"kind":"human"},"message":{"content":
+                    format!("\n\n{}\n", paste("1e30", "okay yeah lets follow through\n\nwith your plan."))}}),
+                json!({"type":"user","uuid":"u2","message":{"content":
+                    format!("new error \n\n{}\n", paste("485e", "> cargo test\nfailed"))}}),
+                json!({"type":"user","uuid":"u3","message":{"content":[{"type":"text","text":
+                    paste("9b96", "<div> is wrong here")}]}}),
+                json!({"type":"attachment","uuid":"q1","attachment":{"type":"queued_command",
+                    "commandMode":"prompt","prompt":paste("c06b", "also the docs")}}),
+            ],
+        );
+        assert_eq!(
+            kinds(&items),
+            [
+                "user okay yeah lets follow through\n\nwith your plan.",
+                "user new error \n\n> cargo test\nfailed",
+                "user <div> is wrong here",
+                "user also the docs",
+            ]
         );
     }
 

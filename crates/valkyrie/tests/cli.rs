@@ -775,6 +775,111 @@ fn auto_started_daemon_is_detached_and_found_without_a_runtime_dir() {
     assert!(run(&["ls"]).contains("keep"));
 }
 
+/// Backlog #318: the daemon keeps hold of the web app it started across an
+/// upgrade handoff. It still moves it when `web_listen` changes, and reaps it
+/// once it stops, instead of leaving a zombie for every upgrade.
+#[cfg(unix)]
+#[test]
+fn the_daemon_keeps_its_web_app_across_an_upgrade() {
+    // Short, for macOS's 104-byte socket paths (as in the web app's test below).
+    let dir = PathBuf::from(format!("/tmp/vau-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = dir.join("config");
+    std::fs::create_dir_all(config.join("valkyrie")).unwrap();
+    let free = || {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        format!("127.0.0.1:{port}")
+    };
+    let (addr, addr2) = (free(), free());
+    let settings = config.join("valkyrie/settings.toml");
+    std::fs::write(&settings, format!("web_listen = \"{addr}\"\n")).unwrap();
+    let cmd = || {
+        let mut cmd = Command::new(BIN);
+        cmd.env("XDG_STATE_HOME", &dir)
+            .env("XDG_CONFIG_HOME", &config)
+            .env_remove("VALK_SOCKET")
+            .env_remove("VALK_SESSION")
+            .env_remove("VALK_SESSION_HOOKS")
+            .env_remove("VALK_WEB_SERVER");
+        cmd
+    };
+    let log = dir.join("daemon.log");
+    let mut daemon = KillOnDrop(
+        cmd()
+            .arg("daemon")
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let up = |a: &str| std::net::TcpStream::connect(a).is_ok();
+    let said = || {
+        let read = |p: PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+        format!(
+            "daemon: {}\nweb: {}",
+            read(log.clone()),
+            read(dir.join("valkyrie/web/server.log"))
+        )
+    };
+    let within = |secs: u64, what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "{what} within {secs}s\n{}",
+                said()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // The daemon's children that have exited and not been reaped.
+    let pid = daemon.id();
+    let zombies = || {
+        let out = Command::new("ps")
+            .args(["-A", "-o", "ppid=,stat="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| {
+                let mut f = l.split_whitespace();
+                f.next() == Some(&pid.to_string()) && f.next().is_some_and(|s| s.starts_with('Z'))
+            })
+            .count()
+    };
+
+    within(30, "the web app is up", &|| up(&addr));
+    let out = cmd().args(["upgrade", "--exe", BIN]).output().unwrap();
+    assert!(out.status.success(), "{out:?}\n{}", said());
+    // A few of the daemon's looks: still the one server, where it was.
+    std::thread::sleep(Duration::from_secs(7));
+    assert!(up(&addr), "the web app went with the upgrade\n{}", said());
+
+    std::fs::write(&settings, format!("web_listen = \"{addr2}\"\n")).unwrap();
+    within(
+        15,
+        "the upgraded daemon moves the web app it started",
+        &|| up(&addr2) && !up(&addr),
+    );
+
+    std::fs::write(
+        &settings,
+        format!("web_listen = \"{addr2}\"\nweb_server = off\n"),
+    )
+    .unwrap();
+    within(15, "the web app stops once turned off", &|| !up(&addr2));
+    within(10, "the daemon reaps the web app it started", &|| {
+        zombies() == 0
+    });
+
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    remove_test_dir(&dir);
+}
+
 /// ADR-0006: `valk upgrade` re-execs the daemon and every session carries on:
 /// same process, same screen, input and exit still work. A binary that doesn't speak
 /// the handoff format is refused before anything is frozen.

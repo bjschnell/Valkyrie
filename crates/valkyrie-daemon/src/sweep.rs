@@ -70,7 +70,7 @@ const SHELL_QUIET_MS: u64 = 10 * 60 * 1000;
 /// Whether the sweep is on: by default, unless `settings.toml` says
 /// `worktree_sweep = off` (or `$VALK_WORKTREE_SWEEP` does).
 fn on() -> bool {
-    crate::supervise::setting_on("VALK_WORKTREE_SWEEP", "worktree_sweep")
+    valkyrie_proto::setting_on("VALK_WORKTREE_SWEEP", "worktree_sweep")
 }
 
 /// Sweeps every `EVERY`, from `FIRST` after the daemon starts.
