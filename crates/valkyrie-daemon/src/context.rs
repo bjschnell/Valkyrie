@@ -772,8 +772,15 @@ mod tests {
         assert_eq!(who(from_closed), (closed.clone(), None));
         assert_eq!(who(earlier), (closed.clone(), None));
         assert_eq!(who(unstamped), (closed, None));
-        // Another daemon's session: nothing to go on here, as before.
-        assert_eq!(who(from_elsewhere), (Some("detached".into()), None));
+        // Another daemon's session: nothing to go on here, so whatever the
+        // OS's tree and tty say, as before (detached on Linux; macOS may still
+        // report a terminal after setsid).
+        let (agent, session) = who(from_elsewhere);
+        assert_eq!(session, None);
+        assert!(!matches!(
+            agent.as_deref(),
+            Some("claude" | "a process from a closed session")
+        ));
         for pid in [
             earlier,
             unstamped,
