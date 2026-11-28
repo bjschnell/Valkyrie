@@ -30,6 +30,7 @@ mod repos;
 mod restore;
 mod session;
 mod supervise;
+pub use supervise::on_context_change;
 mod sweep;
 mod trim;
 mod tutor;
@@ -1644,6 +1645,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::Auto { req, mode } => (req, registry.auto(mode, peer)),
             ClientMsg::Supervise { req, on } => (req, registry.supervise(on, peer)),
             ClientMsg::WebServer { req, on } => (req, registry.web_server(on, peer)),
+            ClientMsg::Context { req, on } => (req, registry.context(on, peer)),
             ClientMsg::WebServerConfig {
                 req,
                 on,
