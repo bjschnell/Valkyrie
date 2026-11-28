@@ -199,6 +199,8 @@ fn edited(tool: &str, input: &Value) -> Vec<PathBuf> {
 }
 
 fn first_line(text: &str) -> Option<String> {
+    // A reply from the web app arrives as a paste.
+    let text = valkyrie_context::extract::whole_paste(text).unwrap_or(text);
     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
     // Tags and relays aren't what you asked.
     if line.starts_with('<') {
@@ -407,6 +409,13 @@ mod tests {
             6,
         );
         assert_eq!(a.prompt.as_ref().unwrap().0, "fix the login bug");
+        // A reply from the web app arrives as a paste (#326).
+        a.note(
+            &json!({"hook_event_name":"UserPromptSubmit",
+                "prompt":"\n\n<pasted_content id=\"ab12\">\nrename the flag\nand docs\n</pasted_content id=\"ab12\">\n"}),
+            7,
+        );
+        assert_eq!(a.prompt.as_ref().unwrap().0, "rename the flag");
     }
 
     #[test]

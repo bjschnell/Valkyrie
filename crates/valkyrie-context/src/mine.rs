@@ -324,6 +324,15 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_sent_from_the_web_app_is_what_you_said() {
+        // The web app pastes a multi-line reply; nothing but the paste is yours (#326).
+        let jsonl = json!({"type":"user","message":{"content":
+            "\n\n<pasted_content id=\"ab12\">\nrun the verify skill first\n\nthen push it\n\n</pasted_content id=\"ab12\">\n"}})
+        .to_string();
+        assert_eq!(said(&jsonl), ["run the verify skill first"]);
+    }
+
+    #[test]
     fn common_words_alone_dont_make_two_sentences_the_same() {
         let sessions = [
             s(&["can you check the tests", "can you check the logs"]),

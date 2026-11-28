@@ -96,18 +96,48 @@ fn codex_message(event: &Value) -> Option<Message> {
     message(you, &text)
 }
 
-fn message(you: bool, text: &str) -> Option<Message> {
+/// What you wrote in a prompt, or `None` when it isn't yours: a tag
+/// (`<command-name>`, reminders), a relay, or a prompt Valkyrie typed in itself.
+/// A prompt that's nothing but a paste is yours, as its body: the web app sends a
+/// multi-line reply as a paste. A paste inside typed text stays as it is, for
+/// [`crate::mine`] to leave out.
+pub fn yours(text: &str) -> Option<String> {
     let text = text.trim();
-    // Tagged lines (`<command-name>`, reminders) and relays aren't typed by you.
+    let text = whole_paste(text).unwrap_or(text);
     if text.is_empty()
-        || (you && (text.starts_with('<') || text.starts_with("Another Claude session")))
+        || text.starts_with('<')
+        || text.starts_with("Another Claude session")
+        || from_valkyrie(text)
     {
         return None;
     }
-    Some(Message {
-        you,
-        text: text.to_owned(),
-    })
+    Some(text.to_owned())
+}
+
+/// A prompt that is one paste and nothing else, as Claude Code writes it:
+/// `<pasted_content id="ab12">…</pasted_content id="ab12">`. Its body, trimmed.
+pub fn whole_paste(text: &str) -> Option<&str> {
+    let after = text.trim().strip_prefix("<pasted_content id=\"")?;
+    let (id, body) = after.split_once("\">")?;
+    let body = body.strip_suffix(&format!("</pasted_content id=\"{id}\">"))?;
+    (!body.contains("<pasted_content id=\"")).then(|| body.trim())
+}
+
+/// Valkyrie's own prompts, typed into a session for you: supervisor steps,
+/// policies, the wrap-up after a merge.
+fn from_valkyrie(text: &str) -> bool {
+    ["Valkyrie supervisor step", "Valkyrie policy ", "Valkyrie: "]
+        .iter()
+        .any(|p| text.starts_with(p))
+}
+
+fn message(you: bool, text: &str) -> Option<Message> {
+    let text = if you {
+        yours(text)?
+    } else {
+        Some(text.trim()).filter(|t| !t.is_empty())?.to_owned()
+    };
+    Some(Message { you, text })
 }
 
 /// The exchange around your last message: what the agent said before it, your
@@ -490,6 +520,48 @@ mod tests {
         let m = messages(&codex);
         assert_eq!(last_exchange(&m).unwrap().1, "never touch vendor/");
         assert!(last_exchange(&[]).is_none());
+    }
+
+    #[test]
+    fn a_reply_sent_from_the_web_app_is_yours_and_valkyries_prompts_are_not() {
+        // The web app sends a multi-line reply as a bracketed paste, and Claude Code
+        // writes a pasted prompt wrapped in `<pasted_content>`. Its leading `<` read
+        // as a tag, so a correction sent from the phone was never learned (#326).
+        let paste = |body: &str| {
+            format!("\n\n<pasted_content id=\"1e30\">\n{body}\n\n</pasted_content id=\"1e30\">\n")
+        };
+        let user = |text: String| json!({"type":"user","message":{"content":text}});
+        let m = messages(&lines(&[
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"I'll use npm."}]}}),
+            user(paste("no, we use pnpm here\n\nand yarn never")),
+        ]));
+        assert_eq!(
+            last_exchange(&m).unwrap().1,
+            "no, we use pnpm here\n\nand yarn never"
+        );
+
+        // Valkyrie types its own prompts into a session, pasted or not: never yours.
+        let failed = [crate::policy::Check {
+            name: "test".into(),
+            url: String::new(),
+            run: None,
+        }];
+        let pr = "https://github.com/o/r/pull/7";
+        for prompt in [
+            crate::policy::ci_fix_step(None, pr, "fix/7-x", &failed, 3),
+            crate::flake::merge_base(pr, "main", None),
+            crate::backlog::merged_own(pr, None),
+        ] {
+            for text in [paste(&prompt), prompt.clone()] {
+                assert!(messages(&lines(&[user(text)])).is_empty(), "{prompt}");
+            }
+        }
+
+        // A paste inside typed text is something you pasted in: kept whole, for
+        // `mine` to leave the paste out.
+        let mixed = format!("new error {}", paste("> cargo test\nfailed"));
+        assert_eq!(yours(&mixed).as_deref(), Some(mixed.trim()));
+        assert_eq!(yours("<command-name>/clear</command-name>"), None);
     }
 
     #[test]
