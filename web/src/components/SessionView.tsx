@@ -5,7 +5,7 @@ import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
 import { answer, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, toast, useApp } from "../store";
-import { Back, Clip, Dots, Grid, Page, Send, Wrap } from "./icons";
+import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
 import { MicButton } from "./Mic";
@@ -14,6 +14,7 @@ import { usePageKeys } from "../lib/pageKeys";
 import { sessionDock } from "../lib/sessionDock";
 import { DocOpener, FileOpener, type FileLinks } from "./docRefs";
 import { SessionDocs, type Reading } from "./SessionDocs";
+import { SessionDiff } from "./SessionDiff";
 
 const VIEW_KEY = "valk.view";
 const MODE_KEY = "valk.mode";
@@ -88,7 +89,16 @@ export function SessionView({ id }: { id: number }) {
   idRef.current = id;
   const status = useApp((s) => s.status);
   const turn = info?.status.state;
-  useEffect(() => setPane(null), [id]);
+  // Its changes, in the same place instead (#314): one pane beside it at a time.
+  const [changes, setChanges] = useState(false);
+  useEffect(() => {
+    setPane(null);
+    setChanges(false);
+  }, [id]);
+  // Docs opened any way (D, a mention, a file link) take its place.
+  useEffect(() => {
+    if (pane) setChanges(false);
+  }, [pane]);
   useEffect(() => {
     setDocs(null);
     setDocsFailed(null);
@@ -155,6 +165,10 @@ export function SessionView({ id }: { id: number }) {
   );
   const nFiles = files?.length ?? 0;
   const nDocs = docs?.length ?? 0;
+  const toggleChanges = () => {
+    setPane(null);
+    setChanges((c) => !c);
+  };
   const toggleDocs = () =>
     setPane((p) => {
       if (p) return null;
@@ -199,10 +213,11 @@ export function SessionView({ id }: { id: number }) {
       t: () => hasChat && choose(mode === "chat" ? "terminal" : "chat"),
       r: () => (location.hash = `#/s/${id}/review`),
       D: toggleDocs,
+      C: toggleChanges,
       q: () => (location.hash = "#/"),
     },
-    // The docs pane, when open, has the keys (SessionDocs).
-    { off: keyboard || paneOpen },
+    // The docs or changes pane, when open, has the keys (SessionDocs, SessionDiff).
+    { off: keyboard || paneOpen || changes },
   );
   // Ctrl+D and Ctrl+U page through it (listed by hand in lib/shortcuts.ts).
   useEffect(() => {
@@ -281,6 +296,19 @@ export function SessionView({ id }: { id: number }) {
             <span className="docs-btn-n">{nDocs + nFiles}</span>
           </button>
         )}
+        {/* Beside the session only where there's room for both; a phone has
+            the Review page in the menu, which this pane would only repeat. */}
+        {(wide || changes) && (
+          <button
+            className={`icon-btn ${changes ? "lit" : ""}`}
+            aria-label="Changes in this session"
+            aria-pressed={changes}
+            title="Changes in this session (C)"
+            onClick={toggleChanges}
+          >
+            <Diff />
+          </button>
+        )}
         {mode === "terminal" && (
           <button className="icon-btn" aria-label={view === "reflow" ? "Show the grid" : "Reflow"} onClick={toggleView}>
             {view === "reflow" ? <Grid /> : <Wrap />}
@@ -311,7 +339,7 @@ export function SessionView({ id }: { id: number }) {
 
       <DocOpener.Provider value={(key) => setPane({ reading: { doc: key } })}>
       <FileOpener.Provider value={fileLinks}>
-        <div className={`session-main ${paneOpen ? "with-docs" : ""}`}>
+        <div className={`session-main ${paneOpen || changes ? "with-docs" : ""}`}>
           {mode === "chat" ? (
             <ChatView info={info} scroller={scroller} onTerminal={() => choose("terminal")} />
           ) : (
@@ -328,6 +356,7 @@ export function SessionView({ id }: { id: number }) {
               onClose={() => setPane(null)}
             />
           )}
+          {changes && !pane && <SessionDiff session={id} turn={turn} onClose={() => setChanges(false)} />}
         </div>
       </FileOpener.Provider>
       </DocOpener.Provider>

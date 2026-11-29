@@ -10,7 +10,6 @@ pub mod notify;
 pub mod places;
 pub mod proof;
 pub mod push;
-pub mod review;
 pub mod tailscale;
 pub mod themes;
 #[cfg(test)]
@@ -604,9 +603,10 @@ async fn review_route(
     let Some(info) = list.into_iter().find(|s| s.id == session) else {
         return failed(StatusCode::NOT_FOUND, "no such session");
     };
-    match review::review(&info.cwd).await {
-        Ok(review) => Json(review).into_response(),
-        Err(e) => failed(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")),
+    match tokio::task::spawn_blocking(move || valkyrie_context::review::review(&info.cwd)).await {
+        Ok(Ok(review)) => Json(review).into_response(),
+        Ok(Err(e)) => failed(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")),
+        Err(e) => failed(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 
