@@ -265,13 +265,11 @@ pub fn finished(jsonl: &str) -> Option<(usize, String, String)> {
             }
             _ => None,
         };
-        // Yours, not a command or reminder.
-        let Some(text) = typed
-            .map(str::trim)
-            .filter(|t| !t.is_empty() && !t.starts_with('<'))
-        else {
+        // Yours, not a command, reminder or Valkyrie's own prompt.
+        let Some(text) = typed.and_then(extract::yours) else {
             continue;
         };
+        let text = text.as_str();
         if approved(text) {
             let id = event["uuid"]
                 .as_str()
@@ -324,9 +322,16 @@ pub fn digest(jsonl: &str) -> String {
             _ => continue,
         };
         let said = |text: &str, lines: &mut Vec<String>| {
+            // Tagged lines (commands, reminders) and Valkyrie's prompts aren't typed by you.
+            let Some(text) = (if you {
+                extract::yours(text)
+            } else {
+                Some(text.to_owned())
+            }) else {
+                return;
+            };
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            // Tagged lines (commands, reminders) aren't typed by you.
-            if text.is_empty() || (you && text.starts_with('<')) {
+            if text.is_empty() {
                 return;
             }
             let who = if you { "You" } else { "Agent" };
@@ -702,6 +707,39 @@ mod tests {
         let with_id =
             json!({"type":"user","uuid":"u-9","message":{"content":"perfect"}}).to_string();
         assert_eq!(finished(&with_id).unwrap().2, "u-9");
+    }
+
+    #[test]
+    fn a_reply_sent_from_the_web_app_counts_as_yours() {
+        // The web app pastes a multi-line reply, and Claude Code wraps it in
+        // `<pasted_content>`; Valkyrie's own pasted prompts still aren't yours (#326).
+        let paste = |body: &str| {
+            json!({"type":"user","message":{"content":
+                format!("\n\n<pasted_content id=\"ab12\">\n{body}\n</pasted_content id=\"ab12\">\n")}})
+            .to_string()
+        };
+        let calls = json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"1","name":"Bash","input":{}}]}})
+        .to_string();
+        let jsonl = [
+            calls.clone(),
+            paste("looks great, commit and push\n\nthanks"),
+        ]
+        .join("\n");
+        let (work, said, _) = finished(&jsonl).unwrap();
+        assert_eq!(
+            (work, said.as_str()),
+            (1, "looks great, commit and push\n\nthanks")
+        );
+        assert_eq!(
+            digest(&jsonl).lines().last(),
+            Some("You: looks great, commit and push thanks")
+        );
+
+        let supervisor = paste("Valkyrie supervisor step ci-fix, taken by the user: fix it");
+        let jsonl = [jsonl, calls, supervisor].join("\n");
+        assert_eq!(finished(&jsonl).map(|f| f.0), Some(1));
+        assert!(!digest(&jsonl).contains("supervisor"));
     }
 
     #[test]
