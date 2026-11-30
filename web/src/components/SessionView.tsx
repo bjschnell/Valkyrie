@@ -15,12 +15,20 @@ import { sessionDock } from "../lib/sessionDock";
 import { DocOpener, FileOpener, type FileLinks } from "./docRefs";
 import { SessionDocs, type Reading } from "./SessionDocs";
 import { SessionDiff } from "./SessionDiff";
+import { Slot } from "../lib/slot";
 
 const VIEW_KEY = "valk.view";
 const MODE_KEY = "valk.mode";
 const DRAFT_KEY = (id: number) => `valk.draft.${id}`;
 
 type Mode = "chat" | "terminal";
+
+/** The pane beside the session: its docs (what's on show in them), or its changes. */
+type Beside = { pane: { reading: Reading | null } | null; changes: boolean };
+
+/** The pane open beside the session, for the view mounted when the window
+ * crosses the phone width to keep it open (#329). */
+const besideKept = new Slot<Beside>();
 
 /** Chat when the session has an agent conversation, unless you chose the terminal. */
 function savedMode(): Mode {
@@ -77,7 +85,7 @@ export function SessionView({ id }: { id: number }) {
   // null when it's shut, else the doc on show by key, or null for the list.
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [docsFailed, setDocsFailed] = useState<string | null>(null);
-  const [pane, setPane] = useState<{ reading: Reading | null } | null>(null);
+  const [pane, setPane] = useState<Beside["pane"]>(() => besideKept.get(id)?.pane ?? null);
   // Its markdown and text files (ADR-0021 item 9), and what the daemon said of
   // each path mentioned in its chat: the file it names, or null when refused.
   const [files, setFiles] = useState<SessionFile[] | null>(null);
@@ -90,11 +98,16 @@ export function SessionView({ id }: { id: number }) {
   const status = useApp((s) => s.status);
   const turn = info?.status.state;
   // Its changes, in the same place instead (#314): one pane beside it at a time.
-  const [changes, setChanges] = useState(false);
+  const [changes, setChanges] = useState(() => besideKept.get(id)?.changes ?? false);
+  // Another session closes it; mounting again on this one doesn't.
+  const paneFor = useRef(id);
   useEffect(() => {
+    if (paneFor.current === id) return;
+    paneFor.current = id;
     setPane(null);
     setChanges(false);
   }, [id]);
+  useEffect(() => besideKept.keep(id, { pane, changes }), [id, pane, changes]);
   // Docs opened any way (D, a mention, a file link) take its place.
   useEffect(() => {
     if (pane) setChanges(false);
