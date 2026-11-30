@@ -28,14 +28,17 @@ agents:
 </p>
 
 ```sh
-valk setup web    # keep valk web running as a service, and pair with a QR code
+valk web    # where the web app runs, how phones reach it, and a pairing QR code
 ```
 
-`valk web` listens only on localhost, and the daemon never listens on a network.
-How your devices reach it is up to you: Tailscale, a reverse proxy or a tunnel.
-If Tailscale is installed, `valk setup web` puts it behind `tailscale serve`;
-otherwise pass `--url` with the address your devices open. The app installs and
-sends notifications only over HTTPS.
+The daemon runs the web app for you, on localhost (127.0.0.1:8790) unless you
+move it, and keeps it running; the daemon itself never listens on a network.
+The *Web server* page in Settings (in `valk` or the web app) turns it off,
+changes its address and port, and sets the address phones open. How your
+devices reach it is up to you: Tailscale, a reverse proxy or a tunnel. With
+Tailscale, `valk web` tells you the one `tailscale serve` command to run if it
+isn't forwarded yet; otherwise set the phone URL to the address your devices
+open. The app installs and sends notifications only over HTTPS.
 
 Scan the QR code it prints. The code works once, for ten minutes; the device
 stays paired until you revoke it.

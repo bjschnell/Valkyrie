@@ -93,9 +93,9 @@ function runText(s: WebServerState): { name: string; sub: string } {
     case "starting":
       return { name: "Starting", sub: `On http://${s.listen}, in a few seconds` };
     case "off":
-      return { name: "Off", sub: "valk web or valk setup web still start it" };
+      return { name: "Off", sub: "Turn it on from valk's Settings to reach the app again" };
     case "service":
-      return { name: "Stood aside", sub: "The service from valk setup web runs it" };
+      return { name: "Stood aside", sub: "An old valk-web service runs it: valk setup web --remove" };
     case "taken":
       return { name: "Port taken", sub: `Something else listens on ${s.listen}: pick another port` };
     case "unmanaged":

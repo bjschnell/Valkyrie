@@ -1,13 +1,15 @@
-//! The web app started with the daemon (backlog #316): the daemon serving this
-//! machine keeps a `valk web` running, bound to localhost unless `web_listen`
-//! names another address, while the `web_server` setting is on (the default).
-//! `valk web server off`, the TUI's settings panel or the web app's Settings
-//! turn it off. The server stops by
-//! itself once the setting goes off (`valkyrie_web::Options::managed`); this side
-//! only starts one when nothing answers on the address.
+//! The web app started with the daemon (backlog #316, ADR-0023): the daemon
+//! serving this machine keeps a `valk web --managed` running as its own child,
+//! bound to localhost unless `web_listen` names another address, while the
+//! `web_server` setting is on (the default). Nothing else runs the server: `valk
+//! web` is the front door to it, and the TUI's settings panel and the web app's
+//! Settings turn it off and move it. The child is a process of its own, so a bug
+//! or a leak in it can't take the sessions down; the daemon counts it, and only
+//! it, as the web bridge (`valkyrie_daemon::web::server`).
 //!
-//! It stands aside for a `valk setup web` service (phones over the tailnet, the
-//! desktop app), which owns the server then, and for anything else on the port.
+//! A `valk-web` service from the retired `valk setup web` is stopped and removed
+//! the first time the daemon finds one serving it (`service::retire`), and its
+//! address carried over to `web_listen` and `web_url`.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -15,7 +17,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 use valkyrie_daemon::web::{self, Report};
 use valkyrie_proto::NoWindow as _;
-use valkyrie_proto::WebRun;
+use valkyrie_proto::{WebRun, WebServerState};
 
 /// The setting, and the environment variable that overrides it for one run.
 pub const KEY: &str = "web_server";
@@ -82,31 +84,81 @@ impl Place {
     }
 }
 
-/// Whether the daemon on `socket` should keep a web server: only the one serving
-/// this machine (not `--dev`, not a test's or a verify run's on a socket of its
-/// own). While a `valk setup web` service is set up, `keep` stands aside for it.
-pub fn applies(socket: &Path, dev: bool) -> bool {
-    !dev && socket == valkyrie_proto::default_socket_path()
+/// Which server a daemon keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mode {
+    /// This machine's: as `settings.toml` says.
+    Settings,
+    /// A `--web ADDR` daemon's (a verify run's, a demo's): on, on `ADDR`,
+    /// whatever the settings say, so it doesn't read or change the user's.
+    Pinned(Place),
+}
+
+/// The server the daemon on `socket` should keep, if any: the one serving this
+/// machine follows the settings; one started with `--web ADDR` keeps one there;
+/// any other (`--dev`, a test's on a socket of its own) keeps none.
+pub fn mode(socket: &Path, dev: bool, web: Option<SocketAddr>) -> Option<Mode> {
+    match web {
+        Some(listen) => Some(Mode::Pinned(Place {
+            listen,
+            url: Some(format!("http://{listen}")),
+        })),
+        None if !dev && socket == valkyrie_proto::default_socket_path() => Some(Mode::Settings),
+        None => None,
+    }
 }
 
 /// How long the default phone URL (the tailnet name) is trusted before
 /// `tailscale status` is asked again.
 const DEFAULT_URL_EVERY: Duration = Duration::from_secs(60);
 
-/// Runs for as long as the daemon does: starts `exe web` whenever the setting is
-/// on and nothing listens on the address, restarts it when `web_listen` or
-/// `web_url` changes, and reaps it when it stops. Says what it's doing to the
-/// daemon's web server page (`valkyrie_daemon::web`) each time it looks.
-pub async fn keep(exe: PathBuf, socket: PathBuf) {
+/// Says the server is starting, before the daemon answers anyone: `valk web up`
+/// asked in the moment before `keep`'s first look would otherwise read a daemon
+/// that keeps no server.
+pub fn starting(mode: &Mode) {
+    let (place, pinned) = match mode {
+        Mode::Settings => (Place::now(), false),
+        Mode::Pinned(place) => (place.clone(), true),
+    };
+    web::report(Report {
+        run: WebRun::Starting,
+        listen: place.listen,
+        url: place.url.clone(),
+        default_url: pinned.then(|| place.url.clone()).flatten(),
+        pinned,
+    });
+}
+
+/// Runs for as long as the daemon does: starts `exe web --managed` whenever the
+/// server should be on and nothing listens on the address, restarts it when
+/// `web_listen` or `web_url` changes, stops it when the setting goes off, and
+/// reaps it when it stops. Says what it's doing to the daemon's web server page
+/// (`valkyrie_daemon::web`) each time it looks.
+pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
     // After an upgrade handoff, the server the old image started (backlog #318).
     let mut child: Option<(Kid, Place)> = Kid::adopt();
+    web::server(child.as_ref().and_then(|(c, _)| c.pid()));
     let mut default_url: Option<(SocketAddr, String, Instant)> = None;
+    let mut retired = false;
     loop {
         // First, so the daemon is listening before its server connects to it.
         tokio::time::sleep(EVERY).await;
-        let place = Place::now();
+        if mode == Mode::Settings && !retired {
+            retired = true;
+            let socket = socket.clone();
+            let _ = tokio::task::spawn_blocking(move || retire_service(&socket)).await;
+        }
+        let (place, on) = match &mode {
+            Mode::Settings => (Place::now(), on()),
+            Mode::Pinned(place) => (place.clone(), true),
+        };
         if let Some((c, started)) = &mut child {
             if c.exited() {
+                Kid::forget();
+                child = None;
+            } else if !on {
+                tracing::info!("web_server went off; stopping valk web");
+                c.kill().await;
                 Kid::forget();
                 child = None;
             } else if *started != place {
@@ -115,21 +167,27 @@ pub async fn keep(exe: PathBuf, socket: PathBuf) {
                 Kid::forget();
                 child = None;
             }
+            if child.is_none() {
+                web::server(None);
+            }
         }
         let run = if child.is_some() {
             WebRun::Running
-        } else if crate::service::installed() {
+        } else if mode == Mode::Settings && crate::service::serving(&socket).is_some() {
+            // One `retire_service` couldn't take away.
             WebRun::Service
-        } else if !on() {
+        } else if !on {
             WebRun::Off
         } else if std::net::TcpListener::bind(place.listen).is_err() {
-            // Something else has it: a `valk web` in a terminal, another program.
+            // Something else has it: another program, or an old `valk web` in a
+            // terminal from before ADR-0023.
             WebRun::Taken
         } else {
-            match start(&exe, &socket, &place) {
+            match start(&exe, &socket, &place, &mode) {
                 Ok(c) => {
                     tracing::info!("started valk web on {}", place.listen);
                     Kid::record(&c, &place);
+                    web::server(c.id());
                     child = Some((Kid::Spawned(c), place.clone()));
                     WebRun::Running
                 }
@@ -139,10 +197,11 @@ pub async fn keep(exe: PathBuf, socket: PathBuf) {
                 }
             }
         };
+        let pinned = matches!(mode, Mode::Pinned(_));
         let fresh = default_url
             .as_ref()
             .is_some_and(|(at, _, when)| *at == place.listen && when.elapsed() < DEFAULT_URL_EVERY);
-        if !fresh {
+        if !fresh && !pinned {
             let listen = place.listen;
             if let Ok(url) =
                 tokio::task::spawn_blocking(move || valkyrie_web::public_url(None, listen)).await
@@ -154,8 +213,144 @@ pub async fn keep(exe: PathBuf, socket: PathBuf) {
             run,
             listen: place.listen,
             url: place.url.clone(),
-            default_url: default_url.as_ref().map(|(_, url, _)| url.clone()),
+            default_url: match pinned {
+                true => place.url.clone(),
+                false => default_url.as_ref().map(|(_, url, _)| url.clone()),
+            },
+            pinned,
         });
+    }
+}
+
+/// How long `valk web` waits for the daemon's server to answer: through the
+/// keeper's first look, a migration's stop, and the server's own start.
+const UP_WAIT: Duration = Duration::from_secs(30);
+
+/// Waits until the daemon's web server answers, and says where it is. Fails with
+/// what to do when it's off or can't start.
+pub async fn up(client: &valkyrie_proto::client::Client) -> anyhow::Result<WebServerState> {
+    let deadline = Instant::now() + UP_WAIT;
+    loop {
+        let state = client.web_server_config(None, None, None).await?;
+        let listen: SocketAddr = state.listen.parse()?;
+        match state.run {
+            WebRun::Running if answers(listen) => return Ok(state),
+            WebRun::Off => anyhow::bail!(
+                "the web server is off: turn it on on the web server page (Settings in \
+                 valk or the web app), or with `valk web server on`"
+            ),
+            WebRun::Service => anyhow::bail!(
+                "an old {} service runs the web app, and the daemon couldn't remove it \
+                 (its log says why); `valk setup web --remove` takes it away",
+                crate::service::DEFAULT_NAME
+            ),
+            WebRun::Unmanaged => anyhow::bail!(
+                "this daemon keeps no web server: it's a `--dev` one, or on a socket of \
+                 its own, and wasn't started with `valk daemon --web ADDR`"
+            ),
+            _ if Instant::now() >= deadline => match state.run {
+                WebRun::Taken => anyhow::bail!(
+                    "something else listens on {listen}; stop it, or move the web server \
+                     on its page in Settings"
+                ),
+                _ => anyhow::bail!("the web server didn't answer on {listen} in time"),
+            },
+            _ => tokio::time::sleep(Duration::from_millis(300)).await,
+        }
+    }
+}
+
+/// Whether something answers on `listen`, from this machine.
+fn answers(listen: SocketAddr) -> bool {
+    let mut at = listen;
+    if at.ip().is_unspecified() {
+        at.set_ip(match at {
+            SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    std::net::TcpStream::connect_timeout(&at, Duration::from_millis(500)).is_ok()
+}
+
+/// `valk web`: the web app's front door. Makes sure the daemon's server runs,
+/// says where and how phones reach it, and shows a pairing code when the user
+/// asked from their own terminal.
+pub async fn front_door(client: &valkyrie_proto::client::Client) -> anyhow::Result<()> {
+    let state = up(client).await?;
+    let listen: SocketAddr = state.listen.parse()?;
+    let reach = if listen.ip().is_loopback() {
+        "this machine only"
+    } else {
+        "reachable beyond this machine: anyone who can reach it can try to pair"
+    };
+    println!("the web app runs on http://{listen}, {reach}");
+    let url = state.url.clone().unwrap_or(state.default_url.clone());
+    println!("  phones open {url}");
+    if url.starts_with("https://") && listen.ip().is_loopback() {
+        use valkyrie_web::tailscale;
+        if !tailscale::serving(listen.port()) {
+            println!(
+                "  put it on your tailnet with: tailscale serve --bg {}",
+                listen.port()
+            );
+            if cfg!(target_os = "linux") {
+                println!(
+                    "  (if Tailscale refuses: `sudo tailscale set --operator=$USER` once, then again)"
+                );
+            }
+        }
+        if tailscale::tailnet().is_some_and(|t| !t.certs) {
+            println!("  {}", tailscale::CERTS_HELP);
+        }
+    }
+    println!("  the web server page (Settings, in valk or the web app) turns it off or moves it");
+    if client.vouch("pairing a phone").await.is_ok() {
+        valkyrie_web::print_pairing(&valkyrie_web::store()?, &url, true)
+    } else {
+        println!("  `valk web pair` in your own terminal adds a phone");
+        Ok(())
+    }
+}
+
+/// Stops and removes a `valk-web` service from the retired `valk setup web` that
+/// serves this daemon, keeping its address: `web_listen` and `web_url` take what
+/// it listened on, unless they're set already. Its server goes with it, and
+/// `keep` starts the daemon's own there once the port is free.
+fn retire_service(socket: &Path) {
+    let Some(unit) = crate::service::serving(socket) else {
+        return;
+    };
+    if let Err(e) = crate::service::retire(&unit) {
+        tracing::warn!(
+            "couldn't remove the old {} service ({}): {e:#}; standing aside for it",
+            crate::service::DEFAULT_NAME,
+            unit.file.display()
+        );
+        return;
+    }
+    tracing::info!(
+        "removed the old {} service ({}); the daemon runs the web app now",
+        crate::service::DEFAULT_NAME,
+        unit.file.display()
+    );
+    let mut keep: Vec<(&str, String)> = Vec::new();
+    if let Some(listen) = unit.listen.filter(|&l| l != LISTEN)
+        && valkyrie_proto::setting(web::LISTEN).is_none()
+    {
+        keep.push((web::LISTEN, format!("\"{listen}\"")));
+    }
+    if let Some(url) = unit.url.as_deref().filter(|u| !u.contains(['"', '#']))
+        && valkyrie_proto::setting(web::URL).is_none()
+    {
+        keep.push((web::URL, format!("\"{url}\"")));
+    }
+    if keep.is_empty() {
+        return;
+    }
+    let pairs: Vec<(&str, &str)> = keep.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    match valkyrie_proto::set_settings(&pairs) {
+        Ok(()) => tracing::info!("kept its address in settings.toml: {keep:?}"),
+        Err(e) => tracing::warn!("couldn't keep its address in settings.toml: {e:#}"),
     }
 }
 
@@ -175,6 +370,14 @@ fn record_file() -> PathBuf {
 }
 
 impl Kid {
+    fn pid(&self) -> Option<u32> {
+        match self {
+            Kid::Spawned(c) => c.id(),
+            #[cfg(unix)]
+            Kid::Adopted(pid) => u32::try_from(*pid).ok(),
+        }
+    }
+
     fn record(child: &tokio::process::Child, place: &Place) {
         let Some(pid) = child.id() else { return };
         let text = format!(
@@ -263,7 +466,12 @@ impl Kid {
     }
 }
 
-fn start(exe: &Path, socket: &Path, place: &Place) -> anyhow::Result<tokio::process::Child> {
+fn start(
+    exe: &Path,
+    socket: &Path,
+    place: &Place,
+    mode: &Mode,
+) -> anyhow::Result<tokio::process::Child> {
     // The web app's own directory, private as its store requires.
     let dir = valkyrie_proto::state_dir().join("web");
     valkyrie_proto::ensure_private_dir(&dir)?;
@@ -282,6 +490,10 @@ fn start(exe: &Path, socket: &Path, place: &Place) -> anyhow::Result<tokio::proc
         // Nothing the daemon's sessions set for themselves.
         .env_remove("VALK_SESSION")
         .no_window();
+    if let Mode::Pinned(_) = mode {
+        // It stops by itself when the setting goes off: not the user's setting.
+        cmd.env(ENV, "on");
+    }
     Ok(cmd.spawn()?)
 }
 

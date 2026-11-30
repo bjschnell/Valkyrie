@@ -65,7 +65,7 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
 pub(crate) fn surface(kind: Option<String>, pid: Option<i32>) -> Option<String> {
     kind.or_else(|| {
         pid.filter(|&p| p > 0)
-            .is_some_and(foreground::is_web_bridge)
+            .is_some_and(crate::web::is_server_pid)
             .then(|| "web".to_owned())
     })
 }

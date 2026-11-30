@@ -86,12 +86,6 @@ pub fn agent_running(pid: i32) -> Option<&'static str> {
     cmdline(pid).and_then(|argv| agent_of(&argv))
 }
 
-/// Whether `pid` runs `valk web`, the phone app's bridge (`valk [--socket S] web …`),
-/// also by the `v` that `valk setup alias` adds.
-pub fn is_web_bridge(pid: i32) -> bool {
-    cmdline_n(pid, 8).is_some_and(|argv| bridge_argv(&argv))
-}
-
 /// Whether `pid` runs the desktop app (`valk-desktop`), which pairs its own
 /// window (ADR-0020 §5). By its name, as the bridge is told: a process that
 /// takes the name to get a pairing link could write `devices.json` as easily.
@@ -165,30 +159,6 @@ fn agent_label(name: &str) -> String {
         .collect();
     let name = if name.is_empty() { "an agent" } else { &name };
     format!("{name} on another machine")
-}
-
-fn bridge_argv(argv: &[String]) -> bool {
-    let Some((program, args)) = argv.split_first() else {
-        return false;
-    };
-    if !matches!(valkyrie_agents::program_name(program), Some("valk" | "v")) {
-        return false;
-    }
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--socket" => {
-                args.next();
-            }
-            a if a.starts_with("--socket=") => {}
-            "web" => {
-                // `valk web pair` and the like print and exit; only the server bridges.
-                return args.next().is_none_or(|a| a.starts_with('-'));
-            }
-            _ => return false,
-        }
-    }
-    false
 }
 
 /// A terminal device as (major, minor), comparable across how each OS encodes it.
@@ -889,26 +859,6 @@ mod tests {
         // The same process reads the same start time twice.
         assert!(started(me).is_some());
         assert_eq!(started(me), started(me));
-    }
-
-    #[test]
-    fn knows_the_web_bridge_by_its_arguments() {
-        let yes = |a: &[&str]| bridge_argv(&argv(a));
-        assert!(yes(&["/home/u/.local/bin/valk", "web"]));
-        assert!(yes(&[
-            "valk",
-            "--socket",
-            "/s.sock",
-            "web",
-            "--listen",
-            "127.0.0.1:1"
-        ]));
-        assert!(yes(&["valk", "--socket=/s", "web"]));
-        assert!(yes(&["/home/u/.local/bin/v", "web"]));
-        assert!(!yes(&["valk", "web", "pair"]));
-        assert!(!yes(&["valk", "new", "--", "web"]));
-        assert!(!yes(&["sh", "web"]));
-        assert!(!yes(&["valk"]));
     }
 
     #[test]

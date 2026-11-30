@@ -4,7 +4,7 @@
 //! other machine's daemon: each connection runs `ssh HOST valk bridge`, which
 //! pipes the daemon's socket over the SSH channel. The web app can't work that
 //! way, since `valk web` reads the disk it runs on (the folder picker, diffs), so
-//! the other machine runs its own `valk web` and `valk remote web HOST` forwards
+//! the other machine's daemon runs its own web server and `valk remote web HOST` forwards
 //! a local port to it. Each host gets a port of its own here, and so an origin
 //! of its own, which keeps each one's device token apart.
 //!
@@ -16,9 +16,8 @@ use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-/// Where the other machine's `valk web` listens when it doesn't say
-/// (`valk web address`, which a `valk` from before it doesn't know): what
-/// `valk setup web --local` sets up.
+/// Where the other machine's web app listens when it doesn't say (`valk web
+/// address`, which a `valk` from before it doesn't know): the default.
 pub const REMOTE_WEB_PORT: u16 = 8790;
 /// The first local port a host's web app is forwarded to; this machine's own
 /// `valk web` has `REMOTE_WEB_PORT`.
@@ -307,22 +306,30 @@ pub fn pairing_code(line: &str) -> Option<&str> {
 /// setting it up waits ten seconds of its own.
 const WEB_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Makes sure the other machine's `valk web` runs, as the desktop app does for
-/// its own: for that machine only, and one already set up is left as it is,
-/// on whatever address it was set up with. That address, as it says there.
-/// What it says goes to stderr: stdout may be a program's.
+/// Makes sure the other machine's web app runs, as the desktop app does for its
+/// own: `valk web up` there, which waits for its daemon's server (ADR-0023). A
+/// `valk` there from before that doesn't know `up` (clap's usage error, exit
+/// 2) is asked the old way, `valk setup web --local`. Where it listens, as it
+/// says there. What it says goes to stderr: stdout may be a program's.
 pub async fn start_web(host: &Host, auth: Auth) -> Result<SocketAddr> {
-    let setup = tokio::process::Command::from(ssh(host, auth, &["setup", "web", "--local"]))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::io::stderr())
-        .kill_on_drop(true)
-        .status();
-    let setup = tokio::time::timeout(CALL_WAIT, setup)
-        .await
-        .map_err(|_| anyhow::anyhow!("{host} didn't answer within {} s", CALL_WAIT.as_secs()))?
-        .context("couldn't run ssh")?;
-    if !setup.success() {
-        bail!("couldn't start valk web on {host} (`valk setup web --local` there failed)");
+    let run = |args: &'static [&'static str]| async move {
+        let status = tokio::process::Command::from(ssh(host, auth, args))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::io::stderr())
+            .kill_on_drop(true)
+            .status();
+        tokio::time::timeout(CALL_WAIT, status)
+            .await
+            .map_err(|_| anyhow::anyhow!("{host} didn't answer within {} s", CALL_WAIT.as_secs()))?
+            .context("couldn't run ssh")
+    };
+    let up = run(&["web", "up"]).await?;
+    if up.code() == Some(2) {
+        if !run(&["setup", "web", "--local"]).await?.success() {
+            bail!("couldn't start valk web on {host} (`valk setup web --local` there failed)");
+        }
+    } else if !up.success() {
+        bail!("the web app isn't running on {host}; `valk web` there says why");
     }
     web_address(host, auth).await
 }

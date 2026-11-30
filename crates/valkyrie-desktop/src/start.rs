@@ -3,8 +3,9 @@
 //! The window loads `http://127.0.0.1:<port>`: always that spelling, since the
 //! device token lives in per-origin storage. Before it does, the shell makes sure
 //! something answers there and that it is this user's own `valk web`
-//! (`valkyrie_web::proof`). When nothing answers it runs `valk setup web --local`
-//! as a separate process: the same service, for this machine only.
+//! (`valkyrie_web::proof`). When nothing answers it runs `valk web up` as a
+//! separate process, which starts the daemon if need be and waits for the web
+//! server the daemon runs (ADR-0023).
 
 use anyhow::{Context, Result};
 use std::fmt;
@@ -14,20 +15,19 @@ use std::path::PathBuf;
 use std::time::Duration;
 use valkyrie_web::proof::Local;
 
-/// The port `valk setup web` uses unless told otherwise.
+/// The port the daemon's web server uses unless `web_listen` says otherwise.
 pub const DEFAULT_PORT: u16 = 8790;
 /// How long a service that was just set up or started gets to answer.
 const START_WAIT: Duration = Duration::from_secs(15);
 const START_POLL: Duration = Duration::from_millis(300);
-/// How long `valk setup web --local` gets: it waits on the service manager, and
-/// on the service for ten seconds of its own.
+/// How long `valk web up` gets: it waits up to thirty seconds of its own.
 const SETUP_WAIT: Duration = Duration::from_secs(60);
 
 /// What the shell does to the machine, apart from deciding when (`ensure`).
 pub trait Host {
     /// Asks what listens on `addr` to prove it's this user's `valk web`.
     fn check(&self, addr: SocketAddr) -> impl Future<Output = Result<Local>>;
-    /// Sets `valk web` up as a service for this machine only, on `addr`.
+    /// Has the daemon's web server started (`valk web up`).
     fn setup(&self, addr: SocketAddr) -> impl Future<Output = Result<()>>;
     /// Where a `valk web` of this user's last said it listens, if one did.
     fn recorded(&self) -> Option<SocketAddr>;
@@ -41,7 +41,7 @@ pub enum StartError {
     /// The check itself couldn't be made (the state directory can't be used,
     /// say): nothing is known about the port, so nothing is done to it.
     Check(String),
-    /// `valk setup web --local` failed; its own words.
+    /// `valk web up` failed; its own words.
     Setup(String),
     /// The service was set up, and nothing answered in time.
     Silent(SocketAddr),
@@ -56,11 +56,11 @@ impl fmt::Display for StartError {
                  valk web, restart it; otherwise stop what holds the port."
             ),
             Self::Check(why) => write!(f, "Couldn't check for valk web on this machine: {why}"),
-            Self::Setup(why) => write!(f, "Couldn't set up valk web on this machine: {why}"),
+            Self::Setup(why) => write!(f, "Couldn't start valk web on this machine: {why}"),
             Self::Silent(addr) => write!(
                 f,
-                "valk web was set up, but nothing answers on {addr}. `valk setup web --local` \
-                 in a terminal says where its logs are."
+                "valk web started, but nothing answers on {addr}. `valk web` in a terminal \
+                 says why."
             ),
         }
     }
@@ -174,18 +174,26 @@ impl Host for Valk {
     }
 
     async fn setup(&self, addr: SocketAddr) -> Result<()> {
-        let mut valk = tokio::process::Command::new(&self.exe);
-        valk.args(["setup", "web", "--local", "--listen"])
-            .arg(addr.to_string())
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true);
-        // No console window flashing up beside the app's own.
-        #[cfg(windows)]
-        valk.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let out = tokio::time::timeout(SETUP_WAIT, valk.output())
-            .await
-            .map_err(|_| anyhow::anyhow!("{} didn't finish", self.exe.display()))?
-            .with_context(|| format!("run {}", self.exe.display()))?;
+        let run = |args: Vec<String>| async move {
+            let mut valk = tokio::process::Command::new(&self.exe);
+            valk.args(args)
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true);
+            // No console window flashing up beside the app's own.
+            #[cfg(windows)]
+            valk.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            tokio::time::timeout(SETUP_WAIT, valk.output())
+                .await
+                .map_err(|_| anyhow::anyhow!("{} didn't finish", self.exe.display()))?
+                .with_context(|| format!("run {}", self.exe.display()))
+        };
+        let mut out = run(vec!["web".into(), "up".into()]).await?;
+        // A valk from before ADR-0023 doesn't know `up` (clap's usage error):
+        // it sets up its service.
+        if out.status.code() == Some(2) {
+            let old = ["setup", "web", "--local", "--listen", &addr.to_string()];
+            out = run(old.iter().map(|a| a.to_string()).collect()).await?;
+        }
         if !out.status.success() {
             anyhow::bail!("{}", first_line(&String::from_utf8_lossy(&out.stderr)));
         }

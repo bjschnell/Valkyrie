@@ -37,6 +37,7 @@ is drawn there, not at "development".
 ## Consequences
 
 Agents verify web changes end to end without the user: start a scratch daemon with
-`--dev`, start `valk web` on it, type `dev-token`. The token is public, so a dev
+`--dev --web 127.0.0.1:<port>` (which keeps its own web server, ADR-0023;
+before that, `valk web` was started on it by hand), type `dev-token`. The token is public, so a dev
 daemon's web server must never be reachable from another machine; it binds to
 localhost unless told otherwise, as every `valk web` does.

@@ -1,7 +1,7 @@
 //! Other machines' web apps in windows of their own (backlog #179).
 //!
-//! Each host's `valk web` runs there (`valk setup web --local`, started over
-//! SSH) and is forwarded to a local port of its own (`remote::tunnel`), so its
+//! Each host's web app runs there (its daemon's, asked for with `valk web up`
+//! over SSH) and is forwarded to a local port of its own (`remote::tunnel`), so its
 //! window has an origin of its own, and with it a device token of its own. The
 //! page asks for a host by navigating to `valk-desktop://host/NAME`, as it asks
 //! to pair: the window hears it, and the page can't say anything else.

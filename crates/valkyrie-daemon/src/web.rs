@@ -3,6 +3,11 @@
 //! and says what the server is doing. The server itself is kept by `valk
 //! daemon` (`autoweb` in the `valkyrie` crate), which reports here with
 //! [`report`] as it starts, stands aside or finds the port taken.
+//!
+//! The server is the daemon's own child (ADR-0023), and only that child is the
+//! web bridge, acting for the devices the user paired: [`server`] names it by
+//! pid and start time, so neither another process reading `valk web` nor one
+//! that got its pid later passes for it (backlog #322).
 
 use crate::Registry;
 use crate::context::Peer;
@@ -25,9 +30,34 @@ pub struct Report {
     pub listen: SocketAddr,
     pub url: Option<String>,
     pub default_url: Option<String>,
+    /// A `valk daemon --web ADDR` server: on, where it was told, whatever
+    /// `settings.toml` says.
+    pub pinned: bool,
 }
 
 static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
+
+/// The server the keeper runs now: its pid, and when that process started.
+static SERVER: Mutex<Option<(i32, u64)>> = Mutex::new(None);
+
+/// The keeper names the server it just started or adopted, or None once it's
+/// gone. A pid whose start can't be read names nobody.
+pub fn server(pid: Option<u32>) {
+    let pinned = pid
+        .and_then(|p| i32::try_from(p).ok())
+        .and_then(|p| Some((p, crate::foreground::started(p)?)));
+    *SERVER.lock().unwrap() = pinned;
+}
+
+/// Whether `pid`, which started at `started`, is the server this daemon runs.
+pub(crate) fn is_server(pid: i32, started: Option<u64>) -> bool {
+    started.is_some() && *SERVER.lock().unwrap() == Some((pid, started.unwrap_or_default()))
+}
+
+/// `is_server`, reading when `pid` started.
+pub(crate) fn is_server_pid(pid: i32) -> bool {
+    pid > 0 && is_server(pid, crate::foreground::started(pid))
+}
 
 /// The keeper says what the server is doing. None reported means this daemon
 /// keeps no server (`--dev`, a socket of its own).
@@ -73,6 +103,18 @@ fn check_url(url: &str) -> Result<()> {
 /// What the server is doing, from what's in the file now and what the keeper
 /// last said.
 fn state(reported: Option<Report>) -> WebServerState {
+    if let Some(r) = reported.as_ref().filter(|r| r.pinned) {
+        return WebServerState {
+            on: true,
+            listen: r.listen.to_string(),
+            url: r.url.clone(),
+            default_url: r
+                .default_url
+                .clone()
+                .unwrap_or_else(|| format!("http://{}", r.listen)),
+            run: r.run,
+        };
+    }
     decide(
         valkyrie_proto::setting_on(ON_ENV, ON),
         listen_now(),
@@ -161,6 +203,7 @@ mod tests {
                 listen,
                 url: None,
                 default_url: Some("https://thor.tail1.ts.net".into()),
+                pinned: false,
             })
         };
         let now = decide(true, local, None, reported(WebRun::Running, local));
@@ -237,6 +280,30 @@ mod tests {
         ));
         AS_CALLER.with(|cell| *cell.borrow_mut() = None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn only_the_server_the_keeper_named_is_the_bridge() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let started = crate::foreground::started(pid);
+        assert!(!is_server_pid(pid), "nobody named yet");
+        server(Some(child.id()));
+        assert!(is_server_pid(pid));
+        assert!(is_server(pid, started));
+        // Its pid, handed out again to a process that started at another time.
+        assert!(!is_server(pid, started.map(|s| s + 1)));
+        assert!(!is_server(pid, None));
+        // Anyone else, whatever its command line says.
+        assert!(!is_server_pid(std::process::id() as i32));
+        server(None);
+        assert!(!is_server_pid(pid));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

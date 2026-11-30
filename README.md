@@ -66,7 +66,7 @@ agent stopped. Valkyrie tracks all of them and tells you which one needs you.
 
 ## The phone app
 
-Your whole queue, built for a phone. Run `valk setup web` and scan one QR code.
+Your whole queue, built for a phone. Run `valk web` and scan one QR code.
 
 <p align="center">
   <img src="docs/images/phone.png" alt="The phone app: the inbox with a prompt's answers as buttons and a decision to review, and the chat view of a session" width="640">
@@ -147,7 +147,7 @@ irm https://raw.githubusercontent.com/bjschnell/Valkyrie/main/install.ps1 | iex
 
 Run `valk`, press `n` for a shell, and start `claude` or `codex`. Start a few
 more. `Alt-n` takes you to whichever one needs you. To add your phone, run
-`valk setup web` and scan the code.
+`valk web` and scan the code.
 
 New to it? `valk tutor` (or `?` on the home screen) starts an agent that
 teaches Valkyrie one hands-on lesson at a time.

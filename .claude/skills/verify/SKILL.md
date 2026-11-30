@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Run an isolated valk daemon + web server with fake agent sessions to observe a change at its real surface.
+description: Run an isolated valk daemon, with its own web server, and fake agent sessions to observe a change at its real surface.
 ---
 
 # Verifying valkyrie changes
@@ -14,12 +14,13 @@ Agent shells run inside a valk session, so `VALK_SOCKET` points at the user's re
 daemon. Pass an explicit socket on every call, and unset the session env.
 
 ```bash
-S=<scratch dir>; mkdir -p $S/state; chmod 700 $S $S/state   # daemon refuses non-0700 dirs
-V="env -u VALK_SESSION -u VALK_CONTEXT XDG_STATE_HOME=$S/state ./target/debug/valk --socket $S/d.sock"
+S=<scratch dir>; mkdir -p $S/state $S/config; chmod 700 $S $S/state   # daemon refuses non-0700 dirs
+# Its own config too: the web server page and `valk web server` write settings.toml.
+V="env -u VALK_SESSION -u VALK_CONTEXT XDG_STATE_HOME=$S/state XDG_CONFIG_HOME=$S/config ./target/debug/valk --socket $S/d.sock"
 cargo build --bin valk
-$V daemon --dev &                             # foreground dev daemon (ADR-0010)
+$V daemon --dev --web 127.0.0.1:<free port> &   # dev daemon (ADR-0010) + its own web server (ADR-0023); 8790/8799 may be taken
 until [ -S $S/d.sock ]; do sleep 0.1; done    # else the next call starts a 2nd, detached daemon
-$V web --listen 127.0.0.1:<free port> --url http://127.0.0.1:<port> &   # 8790/8799 may be taken
+$V web up                                     # waits for the web server, prints its address
 $V new --name x -- <script>                   # fake agent: a bash script that prints a screen, then sleeps
 $V dump <id>                                  # the screen the web app parses
 ```
