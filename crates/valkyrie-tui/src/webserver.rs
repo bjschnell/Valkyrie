@@ -233,13 +233,10 @@ impl Page {
         match s.run {
             WebRun::Running => ("running".fg(t.done), at),
             WebRun::Starting => ("starting".fg(t.working), at),
-            WebRun::Off => (
-                "off".fg(t.muted),
-                "valk web or valk setup web still start it".into(),
-            ),
+            WebRun::Off => ("off".fg(t.muted), "the daemon doesn't run it".into()),
             WebRun::Service => (
                 "stood aside".fg(t.muted),
-                "the valk setup web service runs it".into(),
+                "an old valk-web service runs it: valk setup web --remove".into(),
             ),
             WebRun::Taken => (
                 "port taken".fg(t.blocked),

@@ -186,7 +186,8 @@ impl Registry {
             None if closed => Some("a process from a closed session".into()),
             // A terminal of its own: someone at a keyboard.
             None if tty.is_some() => None,
-            None if foreground::is_web_bridge(peer.pid) => {
+            // The daemon's own web server (ADR-0023), pinned by its start.
+            None if crate::web::is_server(peer.pid, peer.started) => {
                 bridge = true;
                 None
             }

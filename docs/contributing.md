@@ -8,14 +8,16 @@ cd web && npm ci && npm test       # web tests; `npm run build` refreshes web/di
 ```
 
 To try the web app against a throwaway daemon, give it its own state and socket and
-start it with `--dev`; its `valk web` then takes `dev-token` at the pairing screen
-([ADR-0010](adr/0010-dev-token.md)). Never use `--dev` for the daemon you use.
+start it with `--dev --web ADDR`: it keeps a web server of its own on `ADDR`
+([ADR-0023](adr/0023-the-daemon-owns-the-web-server.md)), which takes `dev-token`
+at the pairing screen ([ADR-0010](adr/0010-dev-token.md)). Never use `--dev` for
+the daemon you use.
 
 ```sh
 S=$(mktemp -d); chmod 700 $S
 export XDG_STATE_HOME=$S VALK_SOCKET=$S/d.sock
-valk daemon --dev &
-valk web --listen 127.0.0.1:8833 --url http://127.0.0.1:8833
+valk daemon --dev --web 127.0.0.1:8833 &
+valk web up    # waits for it, then prints 127.0.0.1:8833
 ```
 
 [DESIGN.md](../DESIGN.md) is the design and its history, and [docs/adr](adr)

@@ -108,8 +108,8 @@ settings doesn't: run it there with `ssh box valk …`.
 - `valk` is found on HOST's `PATH`, else in `~/.local/bin`.
 - Editing a doc and adding a phone (`p`) need HOST's own TUI: `ssh -t box valk`.
 
-The web app works the same way. `valk remote web HOST` starts HOST's `valk web`
-(as `valk setup web --local` there), forwards a local port to it, and opens it
+The web app works the same way. `valk remote web HOST` makes sure HOST's daemon
+runs its web app (`valk web up` there), forwards a local port to it, and opens it
 in your browser, paired. Each host keeps its own port (`valk remote ls`), so a
 browser stays paired with each. In the desktop app, the server icon at the foot
 of the rail switches hosts or connects to a new one, each in a window of its

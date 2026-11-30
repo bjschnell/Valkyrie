@@ -1235,10 +1235,10 @@ pub enum WebRun {
     Starting,
     /// Serving on `listen`.
     Running,
-    /// A `valk setup web` service runs the web app instead.
+    /// An old `valk setup web` service runs the web app, and the daemon couldn't
+    /// remove it (ADR-0023).
     Service,
-    /// Something else holds the address: a `valk web` in a terminal, or another
-    /// program on the port.
+    /// Something else holds the address: another program on the port.
     Taken,
     /// This daemon doesn't keep one (`--dev`, or a socket of its own).
     Unmanaged,
@@ -1595,7 +1595,7 @@ pub fn set_settings(pairs: &[(&str, &str)]) -> std::io::Result<()> {
 }
 
 /// Where the daemon's web server listens unless `web_listen` names another
-/// address: the one `valk web` and `valk setup web` default to.
+/// address.
 pub const WEB_LISTEN: std::net::SocketAddr =
     std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8790);
 

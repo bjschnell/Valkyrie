@@ -63,6 +63,10 @@ enum Cmd {
         /// with the token `dev-token`, no pairing. Never for the daemon you use.
         #[arg(long)]
         dev: bool,
+        /// Keep a web server of its own on this address, whatever `settings.toml`
+        /// says: a verify run's or a demo's daemon, beside yours (ADR-0023).
+        #[arg(long, value_name = "ADDR")]
+        web: Option<std::net::SocketAddr>,
     },
     /// Update valk to the latest release, then switch the running daemon to it,
     /// keeping every session (ADR-0006). A build from source skips the download.
@@ -287,18 +291,20 @@ enum Cmd {
     /// Install agent integrations.
     #[command(subcommand)]
     Setup(SetupCmd),
-    /// Serve the web app (phones, other machines) on localhost; put it on your
-    /// tailnet with `tailscale serve`.
+    /// The web app (phones, other machines): the daemon runs it; this says where,
+    /// how phones reach it, and shows a pairing code. The web server page in
+    /// Settings turns it off or moves it.
     Web {
-        /// Where to listen. Keep it on localhost unless you know why not.
-        #[arg(long, default_value = "127.0.0.1:8790")]
-        listen: std::net::SocketAddr,
-        /// The address phones open, for the pairing QR code (default: this
-        /// machine's tailnet name).
+        /// The web app's address, for the commands below (default: where the
+        /// daemon runs it, `web_listen`).
+        #[arg(long)]
+        listen: Option<std::net::SocketAddr>,
+        /// The address phones open, for the pairing QR code (default: `web_url`,
+        /// else this machine's tailnet name).
         #[arg(long)]
         url: Option<String>,
-        /// Started by the daemon (`valk web server`): no pairing code, and it
-        /// stops once the setting goes off or the daemon goes away.
+        /// The server itself, as the daemon runs it (ADR-0023): no pairing code,
+        /// and it stops once the setting goes off or the daemon goes away.
         #[arg(long, hide = true)]
         managed: bool,
         #[command(subcommand)]
@@ -449,6 +455,10 @@ enum RemoteCmd {
 
 #[derive(Subcommand)]
 enum WebCmd {
+    /// Wait until the daemon's web server answers, and print where it listens.
+    /// Exits 1, saying why, when it's off or can't start. The desktop app and
+    /// `valk remote web` run it.
+    Up,
     /// Show a new pairing QR code, and a short code to type, for the running server.
     Pair,
     /// Open the web app in this machine's browser, paired.
@@ -462,16 +472,15 @@ enum WebCmd {
     Devices,
     /// Unpair a device by name, or `all`.
     Revoke { name: String },
-    /// Say whether what listens on the address is your own `valk web`: it has to
+    /// Say whether what listens on the address is your own web server: it has to
     /// read a file only you can. The desktop app checks this before it trusts
     /// the port. Exits 0 when it is.
     Check,
     /// Print where your latest `valk web` said it listens (`valk remote web` on
     /// another machine reads it). Exits 1 when none has.
     Address,
-    /// Whether the daemon keeps the web app running on this machine, on
-    /// localhost only (on by default). `on` or `off` sets it; a service from
-    /// `valk setup web` runs it instead when there is one.
+    /// Whether the daemon keeps the web app running on this machine (on by
+    /// default). `on` or `off` sets it.
     Server {
         #[arg(value_parser = ["on", "off"])]
         state: Option<String>,
@@ -518,32 +527,29 @@ enum SetupCmd {
         #[arg(long)]
         exe: Option<PathBuf>,
     },
-    /// Keep `valk web` running in the background: a systemd user service on Linux,
-    /// a launchd agent on macOS. Also puts it behind `tailscale serve`, then shows
-    /// a pairing QR code.
+    /// Retired (ADR-0023): the daemon runs the web app itself, so this runs
+    /// `valk web`. `--remove` takes away a service an older valk set up, which
+    /// the daemon also does by itself.
+    #[command(hide = true)]
     Web {
-        /// Where it listens.
-        #[arg(long, default_value = "127.0.0.1:8790")]
-        listen: std::net::SocketAddr,
-        /// The address phones open (default: this machine's tailnet name).
-        #[arg(long, conflicts_with = "local")]
+        /// Ignored: the web server page in Settings sets the address.
+        #[arg(long, hide = true)]
+        listen: Option<std::net::SocketAddr>,
+        /// Ignored, as `--listen`.
+        #[arg(long, hide = true)]
         url: Option<String>,
-        /// For this machine only, as the desktop app sets it up: no
-        /// `tailscale serve`, and no pairing code.
+        /// As an older desktop app asks: `valk web up`.
         #[arg(long)]
         local: bool,
-        /// The valk binary the service runs (default: this one, by its PATH name).
-        #[arg(long)]
+        /// Ignored: there's no service file to write.
+        #[arg(long, hide = true)]
         exe: Option<PathBuf>,
-        /// Print the service file instead of installing it.
+        /// With `--remove`: say what it would remove.
         #[arg(long)]
         dry_run: bool,
-        /// Stop the service and remove it instead.
+        /// Stop the old service and remove it.
         #[arg(long)]
         remove: bool,
-        /// The service's name (tests run one beside the real one).
-        #[arg(long, hide = true, default_value = service::DEFAULT_NAME)]
-        name: String,
     },
 }
 
@@ -707,7 +713,12 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             println!("{}", valkyrie_daemon::HANDOFF_VERSION);
             Ok(())
         }
-        Some(Cmd::Daemon { resume_fd, dev, .. }) => {
+        Some(Cmd::Daemon {
+            resume_fd,
+            dev,
+            web,
+            ..
+        }) => {
             init_logging();
             let exe = std::env::current_exe()?;
             let state = valkyrie_proto::state_dir();
@@ -724,8 +735,9 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 }
                 Err(e) => return Err(e),
             };
-            if autoweb::applies(&socket, dev) {
-                tokio::spawn(autoweb::keep(exe.clone(), socket.clone()));
+            if let Some(mode) = autoweb::mode(&socket, dev, web) {
+                autoweb::starting(&mode);
+                tokio::spawn(autoweb::keep(exe.clone(), socket.clone(), mode));
             }
             match resume_fd {
                 #[cfg(unix)]
@@ -892,24 +904,32 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             managed,
             action,
         }) => match action {
+            None if !managed => {
+                if listen.is_some() || url.is_some() {
+                    bail!(
+                        "`valk web` no longer runs a server by hand: the daemon runs it \
+                         (ADR-0023). Set its address on the web server page in Settings, \
+                         or `web_listen` and `web_url` in settings.toml"
+                    );
+                }
+                let client = connect(&socket).await?.0;
+                autoweb::front_door(&client).await
+            }
             None => {
+                let listen = listen.unwrap_or(autoweb::LISTEN);
                 init_logging();
                 // Now, while it names this binary: an upgrade renames a new one over it.
                 let exe = std::env::current_exe();
                 valkyrie_proto::binary_id();
-                // Set across the restart below. By then the process may have left the
-                // terminal (or agent) that started it, so whether to print a pairing
-                // code was decided at the first start: never again after.
+                // Set across the restart below, for the log to say so.
                 let restarted = std::env::var_os(WEB_RESTARTED).is_some();
                 // The daemon must be up, and speak this protocol, before phones arrive.
                 let (client, _) = connect(&socket).await?;
-                let pair = !restarted && !managed && client.vouch("pairing a phone").await.is_ok();
                 drop(client);
                 let result = valkyrie_web::run(valkyrie_web::Options {
                     listen,
                     socket,
                     url,
-                    pair,
                     restarted,
                     managed,
                 })
@@ -932,10 +952,19 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 let _ = exe;
                 result
             }
+            Some(WebCmd::Up) => {
+                let client = connect(&socket).await?.0;
+                println!("{}", autoweb::up(&client).await?.listen);
+                Ok(())
+            }
             Some(WebCmd::Pair) => {
                 // A paired device can accept decisions; an agent mustn't pair one.
-                connect(&socket).await?.0.vouch("pairing a phone").await?;
-                let url = valkyrie_web::public_url(url, listen);
+                let client = connect(&socket).await?.0;
+                client.vouch("pairing a phone").await?;
+                let state = client.web_server_config(None, None, None).await?;
+                let listen = listen.unwrap_or(state.listen.parse()?);
+                let url = url.or(state.url).unwrap_or(state.default_url);
+                let url = valkyrie_web::public_url(Some(url), listen);
                 valkyrie_web::print_pairing(&valkyrie_web::store()?, &url, true)
             }
             Some(WebCmd::Open { print }) => {
@@ -944,6 +973,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     .0
                     .vouch("pairing this browser")
                     .await?;
+                let listen = listen.unwrap_or_else(|| autoweb::Place::now().listen);
                 open_web(&valkyrie_web::store()?, listen, print)
             }
             Some(WebCmd::Devices) => {
@@ -971,10 +1001,12 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 let place = autoweb::Place::now();
                 let addr = place.listen;
                 let how = if on != "on" {
-                    "the daemon doesn't start the web app; `valk web` or `valk setup web` still do"
-                        .into()
-                } else if service::installed() {
-                    format!("the `{}` service runs the web app", service::DEFAULT_NAME)
+                    "the daemon doesn't run the web app".into()
+                } else if service::installed().is_some() {
+                    format!(
+                        "an old `{}` service runs the web app until the daemon removes it",
+                        service::DEFAULT_NAME
+                    )
                 } else {
                     let reach = if addr.ip().is_loopback() {
                         "this machine only".to_string()
@@ -992,6 +1024,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             }
             Some(WebCmd::Check) => {
                 use valkyrie_web::proof::Local;
+                let listen = listen.unwrap_or_else(|| autoweb::Place::now().listen);
                 match valkyrie_web::proof::check(listen).await? {
                     Local::Ours => {
                         println!("{listen} is your valk web");
@@ -1274,49 +1307,44 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             hook::setup_tutor_skill(&valk, &settings.with_file_name("skills"), remove, dry_run)
         }
         Some(Cmd::Setup(SetupCmd::Web {
-            listen,
-            url,
             local,
-            exe,
             dry_run,
             remove,
-            name,
+            ..
         })) => {
-            // The desktop app's own call prints no pairing code and changes no
-            // service that's already there, so nobody has to vouch for it. Taking
-            // a service away, or naming the binary one runs, is still the user's.
-            let unasked = local && !remove && (exe.is_none() || dry_run);
-            let exe = match exe {
-                Some(exe) => std::path::absolute(exe)?,
-                None => service::default_exe()?,
-            };
-            if !unasked {
+            if remove {
+                let Some(unit) = service::installed() else {
+                    println!("{} isn't installed", service::DEFAULT_NAME);
+                    return Ok(());
+                };
+                if dry_run {
+                    println!(
+                        "would stop {} and delete {}",
+                        service::DEFAULT_NAME,
+                        unit.file.display()
+                    );
+                    return Ok(());
+                }
                 connect(&socket)
                     .await?
                     .0
-                    .vouch("setting up the web app")
+                    .vouch("removing the web app's service")
                     .await?;
+                service::retire(&unit)?;
+                println!("removed {}", unit.file.display());
+                return Ok(());
             }
-            let url = if local {
-                // The desktop app keeps its device token under this exact address
-                // (ADR-0020 §3): another spelling would mean pairing again.
-                if listen.ip() != std::net::Ipv4Addr::LOCALHOST {
-                    bail!("--local listens on 127.0.0.1 only, not {}", listen.ip());
-                }
-                Some(format!("http://{listen}"))
+            eprintln!(
+                "`valk setup web` is retired: the daemon runs the web app (ADR-0023). \
+                 `valk web` shows where, and pairs a phone"
+            );
+            let client = connect(&socket).await?.0;
+            if local {
+                // An older desktop app's way of asking for `valk web up`.
+                autoweb::up(&client).await.map(drop)
             } else {
-                url
-            };
-            service::run(service::Setup {
-                name,
-                exe,
-                socket: std::path::absolute(&socket)?,
-                listen,
-                url,
-                local,
-                dry_run,
-                remove,
-            })
+                autoweb::front_door(&client).await
+            }
         }
         Some(Cmd::Render {
             file,
@@ -1509,10 +1537,7 @@ fn open_web(
         std::time::Duration::from_secs(1),
     )
     .is_ok();
-    anyhow::ensure!(
-        reachable,
-        "nothing answers at {url}; start it with `valk web` (or `valk setup web`)"
-    );
+    anyhow::ensure!(reachable, "nothing answers at {url}; `valk web` says why");
     let link = valkyrie_web::pairing_link(store, &url)?;
     if print {
         println!("{link}");

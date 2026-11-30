@@ -295,36 +295,61 @@ fn hook_reaches_the_daemon_quickly() {
     remove_test_dir(&dir);
 }
 
-/// The desktop app's setup (ADR-0020 §4): no daemon is asked to vouch, since no
-/// pairing code is printed, and the service is told the one local address.
+/// ADR-0023: `valk web` is the front door, never a server run by hand; the
+/// address is the web server page's to set.
 #[test]
-fn setup_web_local_stays_on_this_machine() {
-    let dir = temp("web-local");
-    let setup = |extra: &[&str]| {
-        valk(&dir.join("none.sock"), &dir)
-            .args(["setup", "web", "--local", "--dry-run", "--exe", "/opt/valk"])
-            .args(extra)
-            .output()
-            .unwrap()
-    };
-
-    let out = setup(&[]);
-    assert!(out.status.success(), "{out:?}");
-    let unit = String::from_utf8(out.stdout).unwrap();
-    assert!(unit.contains("http://127.0.0.1:8790"), "{unit}");
-
-    let out = setup(&["--listen", "127.0.0.1:9001"]);
-    let unit = String::from_utf8(out.stdout).unwrap();
-    assert!(unit.contains("http://127.0.0.1:9001"), "{unit}");
-
-    // Never beyond the machine, and never under another name.
-    let out = setup(&["--listen", "0.0.0.0:8790"]);
-    assert!(!out.status.success());
+fn valk_web_runs_no_server_by_hand() {
+    let dir = temp("web-hand");
+    let out = valk(&dir.join("none.sock"), &dir)
+        .args(["web", "--listen", "127.0.0.1:9001"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
     let err = String::from_utf8(out.stderr).unwrap();
-    assert!(err.contains("127.0.0.1 only"), "{err}");
-    let out = setup(&["--url", "https://box.example.ts.net"]);
-    assert!(!out.status.success());
+    assert!(err.contains("no longer runs a server by hand"), "{err}");
+    // Nothing to remove, and nothing asked of a daemon to say so.
+    let out = valk(&dir.join("none.sock"), &dir)
+        .args(["setup", "web", "--remove", "--dry-run"])
+        .env("HOME", &dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("isn't installed"),
+        "{out:?}"
+    );
     remove_test_dir(&dir);
+}
+
+/// A `--dev --web ADDR` daemon keeps a server of its own there, as a verify run
+/// needs, whatever the settings say; `valk web up` waits for it.
+#[test]
+fn a_dev_daemon_keeps_its_own_web_server() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("127.0.0.1:{port}");
+    let d = Daemon::start_with("web-dev", &["--dev", "--web", &addr]);
+    // Off here: a pinned server doesn't read it.
+    std::fs::create_dir_all(d.dir.join("config/valkyrie")).unwrap();
+    std::fs::write(
+        d.dir.join("config/valkyrie/settings.toml"),
+        "web_server = off\n",
+    )
+    .unwrap();
+    let up = valk(&d.socket, &d.dir)
+        .args(["web", "up"])
+        .output()
+        .unwrap();
+    assert!(
+        up.status.success(),
+        "{up:?}\nweb: {}",
+        std::fs::read_to_string(d.dir.join("valkyrie/web/server.log")).unwrap_or_default()
+    );
+    assert_eq!(String::from_utf8_lossy(&up.stdout).trim(), addr);
+    assert!(std::net::TcpStream::connect(&addr).is_ok());
 }
 
 #[test]
@@ -1170,42 +1195,47 @@ fn upgrade_names_the_clients_left_on_an_old_build() {
     );
 }
 
-/// A `valk web` with no terminal and no parents (double-forked and `setsid`) may
-/// have been started by anyone, an agent included, so it must not print a pairing
-/// link: the bridge counts as human only for the devices already paired.
+/// `valk web` with no terminal and no parents (double-forked and `setsid`) may
+/// have been run by anyone, an agent included, so it must not print a pairing
+/// link: only the user, at their own terminal, gets one.
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "uses setsid(1)")]
-fn a_detached_web_server_prints_no_pairing_link() {
-    let d = Daemon::start("detached-web");
+fn a_detached_valk_web_prints_no_pairing_link() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("127.0.0.1:{port}");
+    let d = Daemon::start_with("detached-web", &["--web", &addr]);
     let out = d.dir.join("web.out");
-    // The shell leaves at once, so the server is an orphan in a session of its own.
-    let pid = Command::new("sh")
+    // The shell leaves at once, so `valk web` is an orphan in a session of its own.
+    Command::new("sh")
         .arg("-c")
-        .arg(r#"setsid "$0" web --listen 127.0.0.1:0 >"$1" 2>&1 </dev/null & echo $!"#)
+        .arg(r#"setsid "$0" web >"$1" 2>&1 </dev/null &"#)
         .arg(BIN)
         .arg(&out)
         .env("VALK_SOCKET", &d.socket)
         .env("XDG_STATE_HOME", &d.dir)
         .env("XDG_CONFIG_HOME", d.dir.join("config"))
         .env_remove("VALK_SESSION")
-        .output()
+        .status()
         .unwrap();
-    let pid = String::from_utf8_lossy(&pid.stdout).trim().to_owned();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(40);
     let text = loop {
         let text = std::fs::read_to_string(&out).unwrap_or_default();
-        if text.contains("pair") {
+        if text.contains("pair") || text.contains("Error") {
             break text;
         }
-        assert!(
-            Instant::now() < deadline,
-            "web server said nothing:\n{text}"
-        );
+        assert!(Instant::now() < deadline, "valk web said nothing:\n{text}");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let _ = Command::new("kill").arg(&pid).status();
     assert!(!text.contains("#pair="), "printed a pairing link:\n{text}");
-    assert!(text.contains("no pairing code"), "{text}");
+    assert!(
+        text.contains("`valk web pair` in your own terminal"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("http://{addr}")), "{text}");
 }
 
 /// Review finding: input queued for a program that isn't reading (its tty buffer is
@@ -1765,6 +1795,108 @@ fn an_agent_drives_the_panes_of_its_tab() {
     assert_eq!(left[0]["where"], "whole tab");
 
     let _ = valk(&socket, &dir).args(["kill", &me]).output();
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    remove_test_dir(&dir);
+}
+
+/// ADR-0023: the daemon serving this machine stops and removes a `valk-web`
+/// unit from the retired `valk setup web` that serves it, keeps its address, and
+/// runs the web app there itself. systemd is a script that notes what it's told.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_daemon_retires_a_valk_web_unit_and_takes_its_address() {
+    use std::os::unix::fs::PermissionsExt;
+    // Short, as the test below explains.
+    let dir = PathBuf::from(format!("/tmp/var-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = dir.join("config");
+    let units = config.join("systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    std::fs::create_dir_all(config.join("valkyrie")).unwrap();
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let told = dir.join("systemctl.log");
+    let systemctl = bin.join("systemctl");
+    std::fs::write(
+        &systemctl,
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\n", told.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("127.0.0.1:{port}");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut daemon = KillOnDrop(
+        Command::new(BIN)
+            .arg("daemon")
+            .env("XDG_STATE_HOME", &dir)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("PATH", path)
+            .env_remove("VALK_SOCKET")
+            .env_remove("VALK_SESSION")
+            .env_remove("VALK_SESSION_HOOKS")
+            .env_remove("VALK_WEB_SERVER")
+            .stderr(std::fs::File::create(dir.join("daemon.log")).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let within = |secs: u64, what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "{what} within {secs}s\n{}",
+                std::fs::read_to_string(dir.join("daemon.log")).unwrap_or_default()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let run = dir.join("valkyrie/run");
+    let socket = || {
+        std::fs::read_dir(&run)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "sock"))
+    };
+    within(10, "the daemon binds", &|| socket().is_some());
+    // Before the keeper's first look, three seconds in.
+    let unit = units.join("valk-web.service");
+    std::fs::write(
+        &unit,
+        format!(
+            "[Service]\nExecStart=/usr/bin/valk --socket {} web --listen {addr} --url https://v.example.com\nKillMode=process\n",
+            socket().unwrap().display()
+        ),
+    )
+    .unwrap();
+    within(20, "the unit is gone", &|| !unit.exists());
+    let said = std::fs::read_to_string(&told).unwrap();
+    assert!(said.contains("--user disable --now valk-web"), "{said}");
+    let settings =
+        || std::fs::read_to_string(config.join("valkyrie/settings.toml")).unwrap_or_default();
+    within(5, "its address is kept", &|| settings().contains("web_url"));
+    let settings = settings();
+    assert!(
+        settings.contains(&format!("web_listen = \"{addr}\"")),
+        "{settings}"
+    );
+    assert!(
+        settings.contains("web_url = \"https://v.example.com\""),
+        "{settings}"
+    );
+    within(20, "the daemon's own server is up there", &|| {
+        std::net::TcpStream::connect(&addr).is_ok()
+    });
     daemon.kill().unwrap();
     daemon.wait().unwrap();
     remove_test_dir(&dir);

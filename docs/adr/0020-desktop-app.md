@@ -127,6 +127,11 @@ Each phase is its own backlog item and PR.
    when it holds no token, so an earlier "Desktop app" belongs to an install
    that is gone.
 
+   Amended 2026-11-29 (ADR-0023): there's no service any more. The shell runs
+   `valk web up`, which starts the daemon if need be and waits for the web
+   server the daemon runs; it falls back to `valk setup web --local` only for an
+   older `valk` that doesn't know `up`.
+
 ## Consequences
 
 - One UI to design: every desktop improvement lands in the browser as well, and

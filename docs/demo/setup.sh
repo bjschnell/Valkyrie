@@ -25,7 +25,7 @@ if [[ ${1:-} == --stop ]]; then
       demo_valk kill "$id" || true
     done
     # The daemon's command line names its socket, which only the demo uses.
-    for pid in $(pgrep -f -- "^[^ ]*valk --socket $SOCK daemon$" || true); do kill "$pid"; done
+    for pid in $(pgrep -f -- "^[^ ]*valk --socket $SOCK daemon( |$)" || true); do kill "$pid"; done
   fi
   rm -rf "$DEMO"
   exit 0
@@ -65,6 +65,13 @@ JS
   git -C "$REPO" init -q
   git -C "$REPO" add -A
   git -C "$REPO" -c user.name=demo -c user.email=demo@example.com commit -qm "Start acme-shop"
+fi
+
+# The demo daemon, with a web server of its own for the phone part (8790 is
+# your real one's).
+if [[ ! -S $SOCK ]]; then
+  nohup valk --socket "$SOCK" daemon --web 127.0.0.1:8791 >"$DEMO/daemon.log" 2>&1 &
+  for _ in $(seq 100); do [[ -S $SOCK ]] && break; sleep 0.1; done
 fi
 
 # One agent that will stop on a permission prompt, one that finishes, and a

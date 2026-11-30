@@ -87,8 +87,8 @@ profile. No Rust, WSL, or administrator access is needed.
 To update, run `valk upgrade` or rerun the line. Each install uses a new version directory, so a running
 binary can stay open while its replacement is downloaded. The `valk.cmd` launcher
 runs that native executable. Older version directories are retained; remove them
-once no TUI, web service, or daemon uses them. If you use `valk setup web`, rerun it
-after updating so the scheduled task uses the new executable.
+once no TUI, web server, or daemon uses them. The daemon starts the web server
+again on the new executable after an update.
 
 Closing the TUI leaves sessions running in the background. Windows upgrades restart
 the daemon: Claude and Codex conversations resume, and shell sessions reopen in their
@@ -179,8 +179,8 @@ Cascadia Mono.
 platform, checks its checksum, puts it in place of the `valk` you ran, and hands the
 running daemon to it. On Linux and macOS every session keeps running; on Windows they
 restart as described above. On Linux and macOS everything else follows: an open TUI
-restarts into the daemon's new `valk` on the same tab, `valk web` restarts itself as
-that binary, and an open web app reloads (if you're typing in a field, once you leave
+restarts into the daemon's new `valk` on the same tab, the daemon's web server
+restarts itself as that binary, and an open web app reloads (if you're typing in a field, once you leave
 it). If a TUI or `valk web` stays on an older build, `valk upgrade` names it so you can
 restart it. On Windows an open TUI reconnects, and only a newer protocol needs a restart. Run it from a shell tab inside Valkyrie or from any terminal.
 
@@ -228,35 +228,35 @@ does the handoff. Downloads use `curl` and `tar`, which Linux, macOS and Windows
 
 ## Phone and web
 
-`valk web` serves the web app on localhost (port 8790). The daemon starts it for
-you and keeps it running, on this machine only; `valk web open` opens it paired,
-and `valk web server off` (or the *Web server* setting in valk or the web app)
-turns that off. `web_listen` and `web_url` in [settings](settings.md) move it to
-another port or onto your tailnet's IP. How your phone reaches it is up to you. The app installs and
-sends notifications only over HTTPS.
+The daemon runs the web app for you, on localhost (port 8790), and keeps it
+running alongside your sessions, in a process of its own. `valk web open` opens
+it paired in this computer's browser. The *Web server* page in Settings (in valk
+or the web app) turns it off, moves it to another address or port, and sets the
+address phones open; those are `web_server`, `web_listen` and `web_url` in
+[settings](settings.md). How your phone reaches it is up to you. The app
+installs and sends notifications only over HTTPS.
 
 ```sh
-valk setup web                                  # with Tailscale
-valk setup web --url https://valk.example.com   # behind your own proxy or tunnel
-valk setup web --local                          # this machine only: no Tailscale, no pairing code
+valk web         # where it runs, how phones reach it, and a QR code to pair one
+valk web pair    # another QR code and short code
 ```
 
-That runs `valk web` in the background as a service (systemd on Linux, launchd on
-macOS, Task Scheduler on Windows) that starts again at login, and prints a QR code
-that pairs your phone. It follows `valk upgrade` on its own (on Windows, run
-`valk setup web` again after upgrading); `valk setup web --remove` takes it away. On Linux, `loginctl enable-linger` keeps the
-service running while you're logged out. To run it by hand instead: `valk web`.
+It follows `valk upgrade` on its own. An older `valk setup web` service is
+stopped and removed by the daemon, which keeps its address; `valk setup web
+--remove` does that by hand.
 
-- **Tailscale.** If Tailscale runs on this machine, `valk setup web` puts the app
-  behind `tailscale serve`, so only your devices reach it, over HTTPS. Turn on HTTPS
+- **Tailscale.** If Tailscale runs on this machine, `tailscale serve --bg 8790`
+  puts the app on your tailnet, so only your devices reach it, over HTTPS;
+  `valk web` prints that command when nothing forwards to it yet. Turn on HTTPS
   certificates once in the Tailscale admin console (DNS → HTTPS Certificates);
   without them the page won't open. On Linux, `tailscale serve` needs
   `sudo tailscale set --operator=$USER` once.
 - **Your own proxy or tunnel.** Forward HTTPS to `127.0.0.1:8790`, keep the `Host`
-  header (or set `X-Forwarded-Host`), and pass the public address with `--url` so the
-  QR code points there. `valk web` answers only to names it knows: an IP address,
-  `localhost`, the `--url` address and this machine's tailnet name. Reaching it by
-  any other name (a LAN hostname, say) needs that name as `--url`. Anyone who can
+  header (or set `X-Forwarded-Host`), and set the public address as the phone URL
+  (`web_url`) so the QR code points there. The server answers only to names it
+  knows: an IP address, `localhost`, the phone URL and this machine's tailnet
+  name. Reaching it by any other name (a LAN hostname, say) needs that name as
+  the phone URL. Anyone who can
   reach that address can try to pair, so put it somewhere only you can reach.
 
 Scan the QR code it prints. The code works once, for ten minutes; `valk web pair`
@@ -285,7 +285,7 @@ Add to Home Screen, and open Valkyrie from the Home Screen. iOS only offers
 notifications to an installed app. On Android, use Chrome's Install app. Then open
 Settings in the app (the gear at the top of the Inbox on a phone, at the foot of the rail on a desktop) and turn notifications on. You'll get one when an agent needs you,
 finishes or stops while you're away: no typing at any session for 90 seconds, and the
-app not open. Notifications need the HTTPS address, and `valk web` has to keep running to send
+app not open. Notifications need the HTTPS address, and the web server has to keep running to send
 them.
 
 
@@ -314,8 +314,8 @@ is already there, cargo's (`~/.cargo/bin`) included. Only the binary is placed:
 to use `valk` in a terminal too, add that directory to your PATH, or run the
 install script, which also sets up Windows Terminal.
 
-On first launch the app finds your `valk web`, or sets one up for this machine
-only, and asks to pair: press Pair. Closing the window keeps it in the tray;
+On first launch the app finds the daemon's web server, starting the daemon if
+need be, and asks to pair: press Pair. Closing the window keeps it in the tray;
 Quit is in the tray's menu.
 
 The app updates itself: at launch, and from Check for updates in the tray, it

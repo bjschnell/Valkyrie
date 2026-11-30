@@ -91,7 +91,7 @@ The phone has to talk to the demo daemon, not your real one. In the shell where
 you sourced `/tmp/valk-demo/env`:
 
 ```sh
-valk web --listen 127.0.0.1:8791 &   # 8790 is taken if `valk setup web` runs
+# setup.sh started the demo daemon with its own web server on 127.0.0.1:8791
 tailscale serve --bg --https 8443 http://127.0.0.1:8791
 valk web pair                        # scan it, or type the short code
 ```

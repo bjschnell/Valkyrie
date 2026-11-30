@@ -52,10 +52,7 @@ pub struct Options {
     /// Where phones reach the server, for the pairing QR code. Default: this
     /// machine's tailnet name, else the listen address.
     pub url: Option<String>,
-    /// Print a pairing code at startup: only when a human started it, since a
-    /// paired device can do whatever the user can (ADR-0007 §4).
-    pub pair: bool,
-    /// Restarted as the upgraded binary: no pairing code, whoever started it.
+    /// Restarted as the upgraded binary.
     pub restarted: bool,
     /// Started by the daemon (backlog #316): no pairing code, and it stops by
     /// itself once the `web_server` setting goes off or the daemon goes away.
@@ -223,16 +220,12 @@ pub async fn run(opts: Options) -> Result<()> {
             println!("  {}", tailscale::CERTS_HELP);
         }
     }
+    // Never a pairing code: the daemon starts it, and `valk web` (the front
+    // door) shows one to the user at their own terminal (ADR-0023).
     if opts.restarted {
         println!("  restarted after an upgrade");
-    } else if opts.managed {
-        println!("  started by the daemon; `valk web pair` adds a device");
-    } else if opts.pair {
-        print_pairing(&store, &url, false)?;
     } else {
-        println!(
-            "  no pairing code: this wasn't started from your own terminal; run `valk web pair` there"
-        );
+        println!("  started by the daemon; `valk web pair` adds a device");
     }
     let push = match store.vapid_secret().and_then(|key| push::Sender::new(&key)) {
         Ok(sender) => Some(sender),
