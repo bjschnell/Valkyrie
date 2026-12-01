@@ -16,7 +16,7 @@ queue of who's waiting, on your terminal and your phone.
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust)](https://www.rust-lang.org)
 ![Platforms](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20macOS%20%C2%B7%20Windows%20%C2%B7%20WSL2-50fa7b)
 
-[Why](#why-valkyrie) · [What it does](#what-it-does) · [Phone app](#the-phone-app) · [FAQ](#faq) · [Quick start](#quick-start) · [Docs](docs/README.md)
+[Why](#why-valkyrie) · [What it does](#what-it-does) · [Phone and desktop](#on-your-phone-and-desktop) · [FAQ](#faq) · [Quick start](#quick-start) · [Docs](docs/README.md)
 
 <br>
 
@@ -46,6 +46,8 @@ agent stopped. Valkyrie tracks all of them and tells you which one needs you.
 
 - **No stepping on toes.** Each agent sees what the others are editing.
 - **Hand off mid-task.** Move work from Claude to Codex with its context.
+- **A supervisor over all of them.** One agent watches the rest and nudges the
+  idle ones.
 - **They track their own work.** What they find lands on your backlog.
 
 ### Learns your project
@@ -54,6 +56,8 @@ agent stopped. Valkyrie tracks all of them and tells you which one needs you.
   you approve it.
 - **Picks up your habits.** Say "ship it" twice and it offers to make that the
   default.
+- **No re-exploring.** Agents map your repo into a wiki and leave notes on the
+  traps, so the next one starts ahead.
 
 ### So you move faster
 
@@ -62,9 +66,14 @@ agent stopped. Valkyrie tracks all of them and tells you which one needs you.
   tap away.
 - **A backlog that starts agents.** Jot a bug, tap to start an agent on it, and
   get the next ready one offered when it's done.
+- **Plans you can read.** Agents write plans and reports to your docs folder.
+  Comment on one and its agent hears you.
+- **See what changed.** A session's diff and docs open right beside it.
+- **Back from lunch?** One summary of what every agent did while you were gone.
+- **Find that one session.** Search every prompt and reply, then resume it.
 - **Main stays yours.** No agent merges without your yes.
 
-## The phone app
+## On your phone and desktop
 
 Your whole queue, built for a phone. Run `valk web` and scan one QR code.
 
@@ -85,6 +94,10 @@ Your whole queue, built for a phone. Run `valk web` and scan one QR code.
 
 Plus push notifications, dictation, screenshots to agents, and new agents in any folder.
 
+On a computer, the [desktop app](docs/install.md#the-desktop-app) sits in your
+tray and counts who needs you. Agents on another box? `valk --remote box` runs
+the TUI against it over SSH.
+
 ## Under the hood
 
 - Valkyrie is one static Rust binary with the web app built in, so there's
@@ -95,10 +108,11 @@ Plus push notifications, dictation, screenshots to agents, and new agents in any
   the TUI or lose SSH, and Claude and Codex conversations resume after a reboot.
 - `valk upgrade` hands the running daemon to the new binary, and your sessions
   keep going (Windows restarts them).
-- The daemon never listens on a network. You choose how your phone reaches it,
-  and Valkyrie sets up Tailscale for you if you have it.
-- Eighteen themes, three of them light and five with digital rain, plus splits and full mouse
-  support.
+- The daemon never listens on a network, and the web app stays on localhost
+  until you say otherwise. You choose how your phone reaches it: Tailscale, a
+  proxy or a tunnel.
+- Eighteen themes, three of them light and five with digital rain, or bring
+  your own. Plus splits and full mouse support.
 
 <img src="docs/images/themes.png" alt="The home screen in the tokyonight, matrix, cyberpunk and gruvbox themes" width="100%">
 
