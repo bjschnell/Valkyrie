@@ -1494,6 +1494,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 action,
                 seen,
             } => (req, registry.review(&project, id, &action, seen, peer)),
+            ClientMsg::Overrides { req } => (req, Ok(registry.overrides())),
             ClientMsg::Decisions { req, cwd } => {
                 // Fresh flags for whoever asks; the background check is only every
                 // few minutes.

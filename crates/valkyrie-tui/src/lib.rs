@@ -169,6 +169,7 @@ pub async fn run(
             Edited::Proposal { .. } => {
                 "A proposal was still open in your editor and wasn't accepted"
             }
+            Edited::Reword { .. } => "A policy was still open in your editor and wasn't saved",
         };
         eprintln!("{what}; what you wrote goes to {}", e.path.display());
     }
@@ -3481,7 +3482,9 @@ impl App {
         }
         .await
         .map_err(|e| format!("{e:#}"));
+        let overrides = self.client.overrides().await.map_err(|e| format!("{e:#}"));
         if let Some(page) = &mut self.memory {
+            page.overrides_loaded(overrides);
             match got {
                 Ok((decisions, notes, failed)) => {
                     page.notes_failed = failed;
@@ -3508,6 +3511,7 @@ impl App {
                     self.reload_memory_decisions().await;
                 }
                 memory::Do::Edit { index } => self.edit_proposal(index).await,
+                memory::Do::Reword(d) => self.reword_policy(&d).await,
                 memory::Do::Undo => self.undo_review().await,
             }
         }
@@ -3523,8 +3527,10 @@ impl App {
             .decisions(None)
             .await
             .map_err(|e| format!("{e:#}"));
+        let overrides = self.client.overrides().await.map_err(|e| format!("{e:#}"));
         if let Some(page) = &mut self.memory {
             page.decisions_loaded(got);
+            page.overrides_loaded(overrides);
         }
     }
 
@@ -3551,6 +3557,69 @@ impl App {
             was,
         };
         self.start_edit(what, text, title).await;
+    }
+
+    /// `e` on an accepted policy: its words in your editor, saved in place as
+    /// you leave them (`reword`), so a policy you keep overriding is reworded on
+    /// the evidence its detail quotes (backlog #309).
+    async fn reword_policy(&mut self, d: &valkyrie_proto::Decision) {
+        let was = memory::Wording::of(d);
+        let what = Edited::Reword {
+            project: d.project.clone(),
+            id: d.id,
+            seen: d.updated,
+            habit: memory::is_habit(d),
+        };
+        self.start_edit(what, was.text(), d.title.clone()).await;
+    }
+
+    /// Saves a policy as you reworded it, then confirms it, so its override count
+    /// starts over from the new words. Your file goes only once it's saved.
+    async fn reword(&mut self, what: Edited, text: String, path: PathBuf) {
+        let Edited::Reword {
+            project,
+            id,
+            seen,
+            habit,
+        } = what
+        else {
+            return;
+        };
+        let w = match memory::Wording::parse(&text, habit) {
+            Ok(w) => w,
+            Err(why) => {
+                return self.say(format!("not saved, yours is in {}: {why}", path.display()));
+            }
+        };
+        let action = ReviewAction::Edit {
+            title: w.title,
+            body: w.body,
+            kind: w.kind,
+            scope: w.scope,
+        };
+        let edited = match self
+            .client
+            .review(project.clone(), id, action, Some(seen))
+            .await
+        {
+            Ok(d) => d,
+            Err(e) => {
+                return self.say(format!("not saved, yours is in {}: {e:#}", path.display()));
+            }
+        };
+        let _ = std::fs::remove_file(&path);
+        let confirmed = self
+            .client
+            .review(project, id, ReviewAction::Confirm, Some(edited.updated))
+            .await;
+        self.say(match confirmed {
+            Ok(d) => format!("reworded #{id} {}; its override count starts over", d.title),
+            Err(e) => format!(
+                "reworded #{id} {}, but its override count still runs from before: {e:#}",
+                edited.title
+            ),
+        });
+        self.reload_memory_decisions().await;
     }
 
     /// Accepts a proposal as you rewrote it. Your file goes only once it's
@@ -5217,6 +5286,7 @@ impl App {
                 let still = match e.what {
                     Edited::Doc { .. } => "",
                     Edited::Proposal { .. } => ", so it's still up for review",
+                    Edited::Reword { .. } => ", so it reads as it did",
                 };
                 // An editor that forks into the background ends at once, unchanged.
                 self.say(format!("no changes{still} (if your editor runs in the background, make it wait, as `code -w` does)"));
@@ -5224,6 +5294,7 @@ impl App {
             Ok(text) => match e.what {
                 Edited::Doc { key, base } => self.save_doc(key, base, text, Some(e.path)).await,
                 what @ Edited::Proposal { .. } => self.accept_edited(what, text, e.path).await,
+                what @ Edited::Reword { .. } => self.reword(what, text, e.path).await,
             },
             Err(err) => self.say(format!(
                 "couldn't read what you wrote in {}: {err}",
@@ -9567,6 +9638,14 @@ enum Edited {
         /// Its words before, which `z` puts back.
         was: memory::Wording,
     },
+    /// An accepted policy, saved in place as you leave it unless it changed
+    /// since `seen` (backlog #309).
+    Reword {
+        project: PathBuf,
+        id: u32,
+        seen: u64,
+        habit: bool,
+    },
 }
 
 /// Your editor as a command, the file to come after it: `$VISUAL`, else
@@ -9960,6 +10039,12 @@ mod tests {
                         req,
                         reply: Reply::Decisions {
                             decisions: vec![d.lock().unwrap().clone()],
+                        },
+                    },
+                    ClientMsg::Overrides { req } => ServerMsg::Ok {
+                        req,
+                        reply: Reply::Overrides {
+                            policies: Vec::new(),
                         },
                     },
                     _ => continue,

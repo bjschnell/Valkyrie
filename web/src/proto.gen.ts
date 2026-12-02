@@ -191,6 +191,7 @@ env: Array<[string, string | null]>, }
  */
 env: Array<[string, string | null]>, }
   | { "t": "served_to", req: number, project: string, id: number, }
+  | { "t": "overrides", req: number, }
   | { "t": "repos", req: number, }
   | { "t": "repo_edit", req: number, edit: RepoEdit, }
   | { "t": "history", req: number, }
@@ -920,6 +921,31 @@ export type NoticeSound = "request" | "done";
  */
 export type Outcome = "stuck" | "abandoned" | "waiting" | "working" | "shipped" | "done";
 
+/**
+ * One override of a policy: what the user said instead of letting it go on.
+ */
+export type Override = { 
+/**
+ * Seconds since the epoch.
+ */
+at: number, 
+/**
+ * `interrupted`, `reply` or `prompt`.
+ */
+how: string, 
+/**
+ * The repository it happened in, by its folder's name.
+ */
+repo: string, 
+/**
+ * The session's name when recorded, else its key.
+ */
+session: string, 
+/**
+ * What was said, quoted and redacted (`reply::quote`).
+ */
+said: string, };
+
 export type Pane = { "t": "leaf", session: number, }
   | { "t": "split", axis: Axis, 
 /**
@@ -983,6 +1009,37 @@ first_ms: number, last_ms: number,
  * When it ended, if it did.
  */
 ended_ms?: number | null, };
+
+/**
+ * How often an active policy or habit was overridden since it was accepted,
+ * and what the user did instead (backlog #309, protocol 59), from the
+ * project's `policy.jsonl` (#308). Only policies that kept going at least once.
+ */
+export type PolicyOverrides = { 
+/**
+ * The policy's project root, `~user` for a habit.
+ */
+project: string, id: number, 
+/**
+ * Sessions that overrode it, of the sessions it kept going.
+ */
+overridden: number, blocked: number, 
+/**
+ * Overridden often enough that `valk decisions health` asks for a reword.
+ */
+flagged: boolean, 
+/**
+ * The latest overrides whose words were recorded, newest first.
+ */
+said: Array<Override>, 
+/**
+ * Older recorded overrides left out of `said`.
+ */
+older: number, 
+/**
+ * Overrides whose words weren't recorded (before #308, or not known).
+ */
+unsaid: number, };
 
 /**
  * An open pull request, as the poll read it.
@@ -1171,6 +1228,7 @@ against: Array<string>, worktrees: Array<Worktree>, }
   | { "t": "wiki", listing: WikiListing, }
   | { "t": "repos", list: RepoList, }
   | { "t": "served_to", sessions: Array<ServedTo>, }
+  | { "t": "overrides", policies: Array<PolicyOverrides>, }
   | { "t": "wiki_page", page: WikiPage, }
   | { "t": "scrollback", 
 /**

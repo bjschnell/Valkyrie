@@ -525,6 +525,33 @@ impl Registry {
         })
     }
 
+    /// Every active policy and habit that kept going lately, with how often it
+    /// was overridden and what the user said instead (backlog #309).
+    pub(crate) fn overrides(&self) -> Reply {
+        use valkyrie_context::outcome;
+        let now = now_secs();
+        let store = self.context.locked();
+        let policies = store
+            .projects()
+            .iter()
+            .flat_map(|root| {
+                let records = store.outcomes(root, now);
+                let mut found: Vec<_> = store
+                    .load(root)
+                    .iter()
+                    .filter(|d| {
+                        d.status == valkyrie_proto::DecisionStatus::Active
+                            && d.kind == valkyrie_proto::DecisionKind::Policy
+                    })
+                    .filter_map(|d| outcome::summary(&records, d, outcome::SHOW_QUOTED))
+                    .collect();
+                found.sort_by_key(|p| p.id);
+                found
+            })
+            .collect();
+        Reply::Overrides { policies }
+    }
+
     /// The decisions of the project holding `cwd`, or of every project.
     pub(crate) fn decisions(&self, cwd: Option<PathBuf>, peer: Option<Peer>) -> Reply {
         let agent = self.caller(peer).agent.is_some();

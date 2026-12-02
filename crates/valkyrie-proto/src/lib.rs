@@ -36,8 +36,8 @@ pub use backlog::{
     NewItem, Priority, ShippedItem, order,
 };
 pub use context::{
-    AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Provenance,
-    ReviewAction, ServedTo,
+    AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Override,
+    PolicyOverrides, Provenance, ReviewAction, ServedTo,
 };
 pub use digest::{Digest, DigestEntry, DigestGroup, Outcome, PastSession};
 pub use disk::LowDisk;
@@ -55,7 +55,7 @@ pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
 
 /// Bumped on incompatible protocol changes; clients check it with `Hello`.
-pub const PROTOCOL: u32 = 58;
+pub const PROTOCOL: u32 = 59;
 
 /// What the desktop app asks the daemon to vouch for (`Vouch`), word for word:
 /// the one thing the daemon vouches for a process with no terminal for, once
@@ -909,6 +909,12 @@ pub enum ClientMsg {
         project: PathBuf,
         id: u32,
     },
+    /// Every active policy and habit that kept going lately, with how often it
+    /// was overridden and what the user said instead (backlog #309, protocol 59).
+    /// Read-only. Replies `Overrides`.
+    Overrides {
+        req: ReqId,
+    },
     /// The repositories pickers offer (backlog #240, protocol 49). Replies `Repos`.
     Repos {
         req: ReqId,
@@ -1192,6 +1198,9 @@ pub enum Reply {
     },
     ServedTo {
         sessions: Vec<ServedTo>,
+    },
+    Overrides {
+        policies: Vec<PolicyOverrides>,
     },
     WikiPage {
         page: Box<WikiPage>,
