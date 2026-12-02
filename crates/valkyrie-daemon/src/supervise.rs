@@ -121,13 +121,20 @@ pub(crate) struct Taken {
     trigger: Trigger,
     pr: String,
     root: PathBuf,
-    /// The session's name, for the outcome.
+    /// The session's key, for the outcome.
     session: String,
     via: steps::Via,
     /// The session's prompts before the step, and whether the step typed one.
     prompts: u64,
     typed: bool,
     at: Instant,
+}
+
+impl Taken {
+    /// The number of the first prompt after the step's own: the user's.
+    fn first_theirs(&self) -> u64 {
+        self.prompts + u64::from(self.typed) + 1
+    }
 }
 
 /// How long a policy's step waits for the poll to judge it before it's let go.
@@ -849,9 +856,22 @@ impl Registry {
             .map(|(id, t)| (*id, t.clone()))
             .collect();
         for (id, t) in taken {
-            let judged = match self.get(id) {
-                Ok(s) => judge(&t, s.exited(), s.prompts(), s.resting(), pr),
-                Err(_) => Judged::Drop,
+            let (judged, said, name) = match self.get(id) {
+                Ok(s) => {
+                    let judged = judge(&t, s.exited(), s.prompts(), s.resting(), pr);
+                    // The user's own prompt that came first overrode the step.
+                    let said = matches!(
+                        judged,
+                        Judged::Outcome {
+                            overridden: true,
+                            ..
+                        }
+                    )
+                    .then(|| s.said(t.first_theirs()))
+                    .flatten();
+                    (judged, said, Some(s.info().name))
+                }
+                Err(_) => (Judged::Drop, None, None),
             };
             let (overridden, how) = match judged {
                 Judged::Wait => continue,
@@ -877,8 +897,8 @@ impl Registry {
                 overridden,
                 how: how.to_owned(),
                 via: Some(t.via.as_str().to_owned()),
-                said: None,
-                name: None,
+                said,
+                name,
             };
             tracing::info!(
                 session = id,
@@ -1673,6 +1693,28 @@ mod tests {
             (id, false, "watcher")
         );
 
+        // You prompt after the step's own prompt: overridden, and what you said
+        // is kept with it (backlog #332).
+        let e = spawn();
+        with_pr(&e, 5);
+        registry.ship_merged_prs(conflicting.clone()).await;
+        for prompt in ["merge main in", "no wait,\n  rebase it instead"] {
+            e.hook(
+                "claude",
+                1,
+                json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt}),
+            );
+        }
+        registry.ship_merged_prs(conflicting.clone()).await;
+        let outcomes = registry.context.locked().outcomes(&root, now + 1);
+        assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+        let o = &outcomes[1];
+        assert_eq!(
+            (o.overridden, o.how.as_str(), o.said.as_deref()),
+            (true, "prompt", Some("no wait, rebase it instead"))
+        );
+        assert_eq!(o.name.as_deref(), Some(e.info().name.as_str()));
+
         // Off, the supervisor offers nothing; flags still show.
         registry.supervise(Some(false), None).unwrap();
         let d = spawn();
@@ -1683,7 +1725,7 @@ mod tests {
         registry.supervise(Some(true), None).unwrap();
         AS_CALLER.with(|cell| *cell.borrow_mut() = None);
 
-        for s in [a, b, c, d] {
+        for s in [a, b, c, d, e] {
             s.kill();
         }
         // Best effort: on Windows a just-killed child can still hold the dir.
