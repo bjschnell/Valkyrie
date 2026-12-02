@@ -182,14 +182,22 @@ export function SessionView({ id }: { id: number }) {
     setPane(null);
     setChanges((c) => !c);
   };
-  const toggleDocs = () =>
-    setPane((p) => {
-      if (p) return null;
-      // Just one thing to show: straight to it.
-      if (nDocs === 1 && nFiles === 0 && docs?.[0].key) return { reading: { doc: docs[0].key } };
-      if (nDocs === 0 && nFiles === 1 && files) return { reading: { file: files[0].path } };
-      return { reading: null };
-    });
+  // Just one thing to show: straight to it.
+  const docsPane = (): Beside["pane"] => {
+    if (nDocs === 1 && nFiles === 0 && docs?.[0].key) return { reading: { doc: docs[0].key } };
+    if (nDocs === 0 && nFiles === 1 && files) return { reading: { file: files[0].path } };
+    return { reading: null };
+  };
+  const toggleDocs = () => setPane((p) => (p ? null : docsPane()));
+  // D in the changes pane, C in the docs pane: the other one, in its place (#330).
+  const docsInstead = () => {
+    setChanges(false);
+    setPane(docsPane());
+  };
+  const changesInstead = () => {
+    setPane(null);
+    setChanges(true);
+  };
   const keyboard = typing && mode === "terminal" && live && desktop;
   const dock = sessionDock(mode, desktop);
   // The chat, a window gone narrow or a program gone: it starts again with a
@@ -367,9 +375,10 @@ export function SessionView({ id }: { id: number }) {
               reading={pane.reading}
               onRead={(what) => setPane({ reading: what })}
               onClose={() => setPane(null)}
+              onChanges={changesInstead}
             />
           )}
-          {changes && !pane && <SessionDiff session={id} turn={turn} onClose={() => setChanges(false)} />}
+          {changes && !pane && <SessionDiff session={id} turn={turn} onClose={() => setChanges(false)} onDocs={docsInstead} />}
         </div>
       </FileOpener.Provider>
       </DocOpener.Provider>

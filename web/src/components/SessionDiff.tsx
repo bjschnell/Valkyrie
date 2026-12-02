@@ -23,11 +23,14 @@ export function SessionDiff({
   session,
   turn,
   onClose,
+  onDocs,
 }: {
   session: SessionId;
   /** The session's state: a new turn reads the diff again at once. */
   turn: string | undefined;
   onClose: () => void;
+  /** D: the session's docs in this pane's place. */
+  onDocs: () => void;
 }) {
   const token = useApp((s) => s.token);
   const [review, setReview] = useState<Review | null>(null);
@@ -72,8 +75,8 @@ export function SessionDiff({
       return next;
     });
 
-  const latest = useRef({ files, picked, toggle, onClose });
-  latest.current = { files, picked, toggle, onClose };
+  const latest = useRef({ files, picked, toggle, onClose, onDocs });
+  latest.current = { files, picked, toggle, onClose, onDocs };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -83,7 +86,7 @@ export function SessionDiff({
       if (document.querySelector("dialog[open]")) return;
       // Enter on a focused button or link is that control's.
       if (e.key === "Enter" && target?.closest("button, a, [role=button]")) return;
-      const { files, picked, toggle, onClose } = latest.current;
+      const { files, picked, toggle, onClose, onDocs } = latest.current;
       const at = (n: number) => {
         const to = Math.max(0, Math.min(files.length - 1, n));
         setPicked(to);
@@ -91,6 +94,7 @@ export function SessionDiff({
       };
       let done = true;
       if (e.key === "Escape" || e.key === "C") onClose();
+      else if (e.key === "D") onDocs();
       else if (e.key === "j") at(picked + 1);
       else if (e.key === "k") at(picked - 1);
       else if (e.key === "Enter" && files[picked]) toggle(files[picked].path);

@@ -33,6 +33,7 @@ export function SessionDocs({
   reading,
   onRead,
   onClose,
+  onChanges,
 }: {
   session: SessionId;
   /** The session's docs, null while they load. */
@@ -45,6 +46,8 @@ export function SessionDocs({
   reading: Reading | null;
   onRead: (what: Reading | null) => void;
   onClose: () => void;
+  /** C: the session's changes in this pane's place. */
+  onChanges: () => void;
 }) {
   const [picked, setPicked] = useState(0);
   const list: Entry[] = useMemo(
@@ -59,8 +62,8 @@ export function SessionDocs({
   const back = () => (reading !== null && hasList ? onRead(null) : onClose());
 
   const pane = useRef<HTMLElement>(null);
-  const latest = useRef({ list, picked, reading, back, onRead, onClose });
-  latest.current = { list, picked, reading, back, onRead, onClose };
+  const latest = useRef({ list, picked, reading, back, onRead, onClose, onChanges });
+  latest.current = { list, picked, reading, back, onRead, onClose, onChanges };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -70,12 +73,13 @@ export function SessionDocs({
       if (document.querySelector("dialog[open]")) return;
       // Enter on a focused button or link is that control's.
       if (e.key === "Enter" && target?.closest("button, a, [role=button]")) return;
-      const { list, picked, reading, back, onRead, onClose } = latest.current;
+      const { list, picked, reading, back, onRead, onClose, onChanges } = latest.current;
       const at = (n: number) => setPicked(Math.max(0, Math.min(list.length - 1, n)));
       const by = (dy: number) => pane.current?.querySelector(".session-docs-body")?.scrollBy({ top: dy });
       let done = true;
       if (e.key === "Escape") back();
       else if (e.key === "D") onClose();
+      else if (e.key === "C") onChanges();
       else if (reading !== null && (e.key === "j" || e.key === "k")) by(e.key === "j" ? 80 : -80);
       else if (reading === null && e.key === "j") at(picked + 1);
       else if (reading === null && e.key === "k") at(picked - 1);
