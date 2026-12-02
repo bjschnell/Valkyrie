@@ -301,7 +301,13 @@ struct State {
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
+    /// The last [`SAID_KEPT`] prompts, quoted, by number: what the user said
+    /// when they overrode a policy's step (backlog #332).
+    said: std::collections::VecDeque<(u64, String)>,
 }
+
+/// How many recent prompts a session keeps quoted for a step's outcome.
+const SAID_KEPT: usize = 16;
 
 /// What a hook told the daemon to do next.
 pub struct Heard {
@@ -459,6 +465,7 @@ impl Session {
             overlap: None,
             report: None,
             prompts: 0,
+            said: Default::default(),
             topic: None,
             guard: Default::default(),
             watch: Default::default(),
@@ -582,6 +589,7 @@ impl Session {
             overlap: None,
             report: None,
             prompts: 0,
+            said: Default::default(),
             topic: saved.topic,
             // Not carried over: a confirm up across an upgrade is a narrow window.
             guard: Default::default(),
@@ -1071,6 +1079,15 @@ impl Session {
         }
         if ours && events.contains(&AgentEvent::PromptSubmitted) {
             state.prompts += 1;
+            if let Some(prompt) = payload["prompt"].as_str() {
+                let n = state.prompts;
+                if state.said.len() == SAID_KEPT {
+                    state.said.pop_front();
+                }
+                state
+                    .said
+                    .push_back((n, valkyrie_context::reply::quote(prompt)));
+            }
         }
         if ours && state.tracker.hook(&events, sent_us, now, self.watching()) {
             self.after_change(&mut state, now);
@@ -1326,6 +1343,17 @@ impl Session {
     /// Prompts the agent has reported since the session started.
     pub fn prompts(&self) -> u64 {
         self.state.locked().prompts
+    }
+
+    /// Prompt `n` (counted as [`Self::prompts`] counts), quoted, while it's
+    /// among the last few.
+    pub fn said(&self, n: u64) -> Option<String> {
+        self.state
+            .locked()
+            .said
+            .iter()
+            .find(|(k, _)| *k == n)
+            .map(|(_, q)| q.clone())
     }
 
     /// Whether the agent is sitting between turns: idle, finished, or showing a
