@@ -91,8 +91,8 @@ export const PAGE_KEYS = {
     i: "Write to the agent",
     t: "Switch between chat and terminal",
     r: "Review its changes",
-    D: "Docs this session wrote and files its branch changed, beside it: j and k pick one (in one, scroll), Enter reads it, Esc goes back, then closes",
-    C: "Its changes since the last commit, beside it, read again as they land: j and k pick a file, Enter opens or closes it, Esc closes",
+    D: "Docs this session wrote and files its branch changed, beside it: j and k pick one (in one, scroll), Enter reads it, Esc goes back, then closes; C swaps to its changes",
+    C: "Its changes since the last commit, beside it, read again as they land: j and k pick a file, Enter opens or closes it, Esc closes; D swaps to its docs",
     q: "Back to the inbox",
   },
   review: {
