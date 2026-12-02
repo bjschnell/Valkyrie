@@ -9,7 +9,7 @@
 
 use crate::policy::Until;
 use crate::{reply, stale};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use valkyrie_proto::{Decision, DecisionKind, DecisionStatus};
 
@@ -94,6 +94,9 @@ pub struct Outcome {
     pub overridden: bool,
     /// `stop`, `gave up` or `interrupted`; `reply` is decided by the daemon.
     pub how: &'static str,
+    /// What the user said instead, for an override: the prompt that cut the
+    /// agent off, quoted ([`reply::quote`]).
+    pub said: Option<String>,
 }
 
 /// Follows one session's blocks to their outcomes, from its hooks and the work
@@ -142,7 +145,13 @@ impl Follow {
             Some("UserPromptSubmit") => {
                 // A prompt before the kept-going turn ended cut the agent off.
                 if let Some((kept, _)) = self.block.take_if(|(_, ended)| ended.is_none()) {
-                    self.finish(kept, true, "interrupted");
+                    let said = payload["prompt"].as_str().map(reply::quote);
+                    self.done.push(Outcome {
+                        kept,
+                        overridden: true,
+                        how: "interrupted",
+                        said,
+                    });
                 }
                 match &mut self.reply_to {
                     Some((_, answered @ false)) => *answered = true,
@@ -186,6 +195,7 @@ impl Follow {
             kept,
             overridden,
             how,
+            said: None,
         });
     }
 }
@@ -204,6 +214,11 @@ pub struct Record {
     pub how: String,
     /// A supervisor step's: how its pull request was found (`steps::Via`).
     pub via: Option<String>,
+    /// An override's: what the user said instead, quoted ([`reply::quote`]).
+    /// `None` before backlog #308, and where the prompt isn't known.
+    pub said: Option<String>,
+    /// The session's name when it was recorded, to read beside its key.
+    pub name: Option<String>,
 }
 
 impl Record {
@@ -216,6 +231,12 @@ impl Record {
         });
         if let Some(via) = &self.via {
             v["via"] = via.as_str().into();
+        }
+        if let Some(said) = &self.said {
+            v["said"] = said.as_str().into();
+        }
+        if let Some(name) = &self.name {
+            v["name"] = name.as_str().into();
         }
         v
     }
@@ -230,6 +251,8 @@ impl Record {
             overridden: v["outcome"].as_str()? == "overridden",
             how: v["how"].as_str().unwrap_or_default().to_owned(),
             via: v["via"].as_str().map(str::to_owned),
+            said: v["said"].as_str().map(str::to_owned),
+            name: v["name"].as_str().map(str::to_owned),
         })
     }
 }
@@ -247,31 +270,103 @@ pub struct Flag {
 /// sessions since they were accepted. A session counts once however often it
 /// overrode.
 pub fn flagged(records: &[Record], decisions: &[Decision]) -> Vec<Flag> {
-    let mut sessions: HashMap<u32, (HashSet<&str>, HashSet<&str>)> = HashMap::new();
-    for d in decisions
+    let mut out: Vec<Flag> = decisions
         .iter()
         .filter(|d| d.status == DecisionStatus::Active && d.kind == DecisionKind::Policy)
-    {
-        let since = stale::confirmed(d);
-        let (over, all) = sessions.entry(d.id).or_default();
-        for r in records.iter().filter(|r| r.policy == d.id && r.at > since) {
-            all.insert(&r.session);
-            if r.overridden {
-                over.insert(&r.session);
-            }
-        }
-    }
-    let mut out: Vec<Flag> = sessions
-        .into_iter()
-        .filter(|(_, (over, _))| over.len() >= OVERRIDDEN)
-        .map(|(id, (over, all))| Flag {
-            id,
-            overridden: over.len(),
-            blocked: all.len(),
-        })
+        .map(|d| tally(records, d))
+        .filter(|f| f.overridden >= OVERRIDDEN)
         .collect();
     out.sort_by_key(|f| f.id);
     out
+}
+
+/// In how many sessions `d` was overridden, of those it kept going, since it was
+/// accepted. A session counts once however often it overrode.
+pub fn tally(records: &[Record], d: &Decision) -> Flag {
+    let since = stale::confirmed(d);
+    let (mut over, mut all) = (HashSet::new(), HashSet::new());
+    for r in records.iter().filter(|r| r.policy == d.id && r.at > since) {
+        all.insert(r.session.as_str());
+        if r.overridden {
+            over.insert(r.session.as_str());
+        }
+    }
+    Flag {
+        id: d.id,
+        overridden: over.len(),
+        blocked: all.len(),
+    }
+}
+
+/// How many recent overrides `valk decisions health` quotes under a flagged
+/// policy, and `valk decisions show` under any policy.
+pub const HEALTH_QUOTED: usize = 3;
+pub const SHOW_QUOTED: usize = 10;
+
+/// `policy`'s overrides since it was accepted (`since`), newest first: what the
+/// user did instead (backlog #308).
+pub fn overrides(records: &[Record], policy: u32, since: u64) -> Vec<&Record> {
+    let mut out: Vec<&Record> = records
+        .iter()
+        .filter(|r| r.policy == policy && r.overridden && r.at > since)
+        .collect();
+    out.sort_by_key(|r| std::cmp::Reverse(r.at));
+    out
+}
+
+/// What the user did instead of `policy` since `since`: the `most` recent
+/// overrides with what was said, a line each, then one line counting the rest
+/// (older ones, and those whose prompt wasn't recorded).
+pub fn instead(
+    records: &[Record],
+    policy: u32,
+    since: u64,
+    most: usize,
+    tz: &jiff::tz::TimeZone,
+) -> Vec<String> {
+    let all = overrides(records, policy, since);
+    let (said, unsaid): (Vec<&Record>, Vec<&Record>) =
+        all.into_iter().partition(|r| r.said.is_some());
+    let mut out: Vec<String> = said
+        .iter()
+        .take(most)
+        .map(|r| override_line(r, tz))
+        .collect();
+    let older = said.len().saturating_sub(most);
+    let rest = match (older, unsaid.len()) {
+        (0, 0) => None,
+        (n, 0) => Some(format!("… and {n} older")),
+        (0, u) => Some(format!("{u} where what you said wasn't recorded")),
+        (n, u) => Some(format!(
+            "… and {n} older, and {u} where what you said wasn't recorded"
+        )),
+    };
+    out.extend(rest);
+    out
+}
+
+/// One override on a line: its date, how, where and what was said.
+pub fn override_line(r: &Record, tz: &jiff::tz::TimeZone) -> String {
+    let date = i64::try_from(r.at)
+        .ok()
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        .map_or_else(
+            || "?".into(),
+            |t| {
+                t.to_zoned_datetime(tz.clone())
+                    .strftime("%Y-%m-%d")
+                    .to_string()
+            },
+        );
+    let repo = Path::new(&r.project)
+        .file_name()
+        .map_or_else(|| r.project.clone(), |n| n.to_string_lossy().into_owned());
+    let session = r.name.as_deref().unwrap_or(&r.session);
+    let said = match &r.said {
+        Some(said) => format!("\"{said}\""),
+        None => "(what you said wasn't recorded)".into(),
+    };
+    format!("{date} · {} · {repo}, session {session}: {said}", r.how)
 }
 
 /// What health says about a flagged policy.
@@ -297,6 +392,8 @@ mod tests {
             project: "/r".into(),
             overridden,
             how: if overridden { "interrupted" } else { "stop" }.into(),
+            said: overridden.then(|| format!("said in {session}")),
+            name: None,
         }
     }
 
@@ -357,8 +454,14 @@ mod tests {
             (b.policy, b.scope.as_str(), b.until),
             (9, "user", Some(Until::Pr))
         );
-        let r = rec("s", 9, 5, true);
+        let mut r = rec("s", 9, 5, true);
+        r.name = Some("valkyrie-feat-1".into());
         assert_eq!(Record::from_json(&r.to_json()), Some(r));
+        // A record from before #308 has neither.
+        let old = Record::from_json(&serde_json::json!({"at": 5, "session": "s",
+            "policy": 9, "outcome": "overridden", "how": "reply"}))
+        .unwrap();
+        assert_eq!((old.said, old.name), (None, None));
     }
 
     fn hook(f: &mut Follow, v: serde_json::Value) {
@@ -411,8 +514,18 @@ mod tests {
             &mut f,
             serde_json::json!({"hook_event_name": "Stop", "agent_id": "sub"}),
         );
-        prompt(&mut f);
-        assert_eq!(hows(&mut f), [(true, "interrupted")]);
+        hook(
+            &mut f,
+            serde_json::json!({"hook_event_name": "UserPromptSubmit",
+                "prompt": "no, just\n  fix the test first"}),
+        );
+        let done = f.take();
+        assert_eq!((done[0].overridden, done[0].how), (true, "interrupted"));
+        assert_eq!(
+            done[0].said.as_deref(),
+            Some("no, just fix the test first"),
+            "what you said instead, on one line"
+        );
         stop(&mut f, "ok");
         assert_eq!(f.stopped("uncommitted", false), None);
         assert!(f.take().is_empty(), "that block is over");
@@ -523,5 +636,42 @@ mod tests {
             }]
         );
         assert!(says(&flagged(&records, &list)[0]).contains("3 of the 4 sessions"));
+    }
+
+    #[test]
+    fn lists_what_you_did_instead_newest_first_since_it_was_accepted() {
+        let mut records = vec![
+            rec("old", 1, 50, true),
+            rec("a", 1, 200, true),
+            rec("b", 1, 300, false),
+            rec("c", 1, 400, true),
+            rec("x", 2, 500, true),
+        ];
+        records[3].name = Some("valkyrie-fix".into());
+        records[3].how = "reply".into();
+        records[3].project = "/home/u/repos/valkyrie".into();
+        let got: Vec<&str> = overrides(&records, 1, 100)
+            .iter()
+            .map(|r| r.session.as_str())
+            .collect();
+        assert_eq!(got, ["c", "a"]);
+        let utc = jiff::tz::TimeZone::UTC;
+        assert_eq!(
+            override_line(&records[3], &utc),
+            "1970-01-01 · reply · valkyrie, session valkyrie-fix: \"said in c\""
+        );
+        records[1].said = None;
+        assert!(
+            override_line(&records[1], &utc)
+                .ends_with("session a: (what you said wasn't recorded)")
+        );
+        // Only what was said is quoted; the rest are counted.
+        let lines = instead(&records, 1, 100, 3, &utc);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("\"said in c\""));
+        assert_eq!(lines[1], "1 where what you said wasn't recorded");
+        records[1].said = Some("x".into());
+        assert_eq!(instead(&records, 1, 100, 1, &utc)[1], "… and 1 older");
+        assert!(instead(&records, 2, 1000, 3, &utc).is_empty());
     }
 }

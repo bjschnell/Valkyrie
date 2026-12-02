@@ -2178,6 +2178,8 @@ mod tests {
             overridden,
             how: "interrupted".into(),
             via: None,
+            said: None,
+            name: None,
         };
         for (s, at) in [("a", 20), ("b", 30)] {
             f.store

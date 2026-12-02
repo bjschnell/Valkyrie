@@ -387,8 +387,8 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            for line in crate::context::overridden(&store, &root, &list, &habits, now) {
-                text.push_str(&format!("\n{line}"));
+            for o in crate::context::overridden(&store, &root, &list, &habits, now) {
+                text.push_str(&format!("\n{}", o.line));
             }
             for (id, days) in store.unserved(&root, &list, now) {
                 text.push_str(&format!(

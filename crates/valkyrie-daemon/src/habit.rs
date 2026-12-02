@@ -103,7 +103,14 @@ fn learn(
     // A reply to work a policy left short says whether the user overrode it.
     if let Some(kept) = &answered.block {
         let overridden = class == reply::Class::Other;
-        record_outcome(registry, key, kept, overridden, "reply", now);
+        let said = overridden.then(|| reply::quote(&answered.prompt));
+        let done = outcome::Outcome {
+            kept: kept.clone(),
+            overridden,
+            how: "reply",
+            said,
+        };
+        record_outcome(registry, key, Some(&info.name), &done, now);
     }
     let store = registry.context.locked();
     if let Err(e) = store.record_reply(&record, now) {
@@ -161,20 +168,21 @@ pub(crate) fn record_outcomes(registry: &Registry, session: &crate::session::Ses
         return;
     }
     let key = session.key();
+    let name = session.info().name;
     let now = now_secs();
     for o in &outcomes {
-        record_outcome(registry, &key, &o.kept, o.overridden, o.how, now);
+        record_outcome(registry, &key, Some(&name), o, now);
     }
 }
 
 fn record_outcome(
     registry: &Registry,
     key: &str,
-    kept: &outcome::Kept,
-    overridden: bool,
-    how: &str,
+    name: Option<&str>,
+    done: &outcome::Outcome,
     now: u64,
 ) {
+    let kept = &done.kept;
     let repo = project::root(&kept.cwd);
     let scope = match kept.block.scope.as_str() {
         "user" => project::user(),
@@ -186,9 +194,11 @@ fn record_outcome(
         policy: kept.block.policy,
         scope: kept.block.scope.clone(),
         project: repo.display().to_string(),
-        overridden,
-        how: how.to_owned(),
+        overridden: done.overridden,
+        how: done.how.to_owned(),
         via: None,
+        said: done.said.clone(),
+        name: name.map(str::to_owned),
     };
     let store = registry.context.locked();
     if let Err(e) = store.record_outcome(&scope, &record, now) {
