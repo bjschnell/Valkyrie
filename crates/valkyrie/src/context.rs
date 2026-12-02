@@ -240,6 +240,9 @@ pub async fn decisions(
             } else if d.kind == DecisionKind::Policy {
                 print_policy(client, &here).await?;
             }
+            if d.kind == DecisionKind::Policy {
+                print_overrides(&root, d);
+            }
             Ok(())
         }
         Some(DecisionsCmd::Search { words }) => {
@@ -799,8 +802,11 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
         println!("  #{id} isn't working: {}", not_working(*times));
     }
     let overridden = overridden(&store, root, list, habits, now);
-    for line in &overridden {
-        println!("  {line}");
+    for o in &overridden {
+        println!("  {}", o.line);
+        for line in &o.instead {
+            println!("      {line}");
+        }
     }
     // Whether the supervisor's watch on branches with no item reaches too far
     // (ADR-0019 §7): for the user to judge, so it isn't counted as waiting.
@@ -841,32 +847,85 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
     );
 }
 
+/// A policy the user keeps overriding: health's line for it, and what the user
+/// did instead the last few times (backlog #308).
+pub(crate) struct Overridden {
+    pub line: String,
+    pub instead: Vec<String>,
+}
+
 /// The policies in `root` and the user's habits that the user keeps
-/// overriding (ADR-0013 §6), one line each.
+/// overriding (ADR-0013 §6).
 pub(crate) fn overridden(
     store: &valkyrie_context::Store,
     root: &Path,
     list: &[Decision],
     habits: &[Decision],
     now: u64,
-) -> Vec<String> {
-    use valkyrie_context::outcome::says;
+) -> Vec<Overridden> {
+    use valkyrie_context::outcome::{self, says};
     let user = valkyrie_context::project::user();
-    let mut out: Vec<String> = store
-        .overridden(root, list, now)
-        .iter()
-        .map(|f| format!("#{} is getting overridden: {}", f.id, says(f)))
-        .collect();
+    let tz = jiff::tz::TimeZone::system();
+    let scoped = |scope: &Path, decisions: &[Decision], habit: bool| -> Vec<Overridden> {
+        let records = store.outcomes(scope, now);
+        outcome::flagged(&records, decisions)
+            .iter()
+            .map(|f| {
+                let since = decisions
+                    .iter()
+                    .find(|d| d.id == f.id)
+                    .map_or(0, valkyrie_context::stale::confirmed);
+                let line = match habit {
+                    false => format!("#{} is getting overridden: {}", f.id, says(f)),
+                    true => format!(
+                        "your habit #{} is getting overridden: {} (`valk decisions --user`)",
+                        f.id,
+                        says(f)
+                    ),
+                };
+                let instead = outcome::instead(&records, f.id, since, outcome::HEALTH_QUOTED, &tz);
+                Overridden { line, instead }
+            })
+            .collect()
+    };
+    let mut out = scoped(root, list, root == user);
     if root != user {
-        out.extend(store.overridden(&user, habits, now).iter().map(|f| {
-            format!(
-                "your habit #{} is getting overridden: {} (`valk decisions --user`)",
-                f.id,
-                says(f)
-            )
-        }));
+        out.extend(scoped(&user, habits, true));
     }
     out
+}
+
+/// `valk decisions show` on a policy: how often it was overridden since it was
+/// accepted, and what the user did instead (backlog #308).
+fn print_overrides(root: &Path, d: &Decision) {
+    use valkyrie_context::outcome;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let store = valkyrie_context::Store::new(store_base());
+    let records = store.outcomes(root, now);
+    let tally = outcome::tally(&records, d);
+    if tally.blocked == 0 {
+        return;
+    }
+    println!(
+        "\nOverridden in {} of the {} sessions it kept going since it was accepted \
+         (last {} days).",
+        tally.overridden,
+        tally.blocked,
+        outcome::OUTCOME_DAYS
+    );
+    let tz = jiff::tz::TimeZone::system();
+    let since = valkyrie_context::stale::confirmed(d);
+    let lines = outcome::instead(&records, d.id, since, outcome::SHOW_QUOTED, &tz);
+    if lines.is_empty() {
+        return;
+    }
+    println!("What you did instead, newest first:");
+    for line in &lines {
+        println!("  {line}");
+    }
 }
 
 /// Why a decision whose failure recurred `times` since it was accepted needs you.

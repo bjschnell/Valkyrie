@@ -877,6 +877,8 @@ impl Registry {
                 overridden,
                 how: how.to_owned(),
                 via: Some(t.via.as_str().to_owned()),
+                said: None,
+                name: None,
             };
             tracing::info!(
                 session = id,

@@ -579,6 +579,8 @@ mod tests {
             overridden,
             how: "stop".into(),
             via: Some(via.into()),
+            said: None,
+            name: None,
         };
         let mut stop_policy = outcome("item", true);
         stop_policy.via = None;
