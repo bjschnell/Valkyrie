@@ -1073,6 +1073,15 @@ impl Client {
         }
     }
 
+    /// Every active policy and habit that kept going lately, with its overrides
+    /// (backlog #309).
+    pub async fn overrides(&self) -> Result<Vec<crate::PolicyOverrides>> {
+        match self.request(|req| ClientMsg::Overrides { req }).await? {
+            Reply::Overrides { policies } => Ok(policies),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// Writes down a backlog item (DESIGN §8.12).
     pub async fn add_item(&self, item: crate::NewItem) -> Result<crate::Item> {
         self.add(item, false, None, None).await

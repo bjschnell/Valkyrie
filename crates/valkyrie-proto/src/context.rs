@@ -133,6 +133,44 @@ pub struct ServedTo {
     pub last: u64,
 }
 
+/// How often an active policy or habit was overridden since it was accepted,
+/// and what the user did instead (backlog #309, protocol 59), from the
+/// project's `policy.jsonl` (#308). Only policies that kept going at least once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PolicyOverrides {
+    /// The policy's project root, `~user` for a habit.
+    pub project: PathBuf,
+    pub id: u32,
+    /// Sessions that overrode it, of the sessions it kept going.
+    pub overridden: usize,
+    pub blocked: usize,
+    /// Overridden often enough that `valk decisions health` asks for a reword.
+    pub flagged: bool,
+    /// The latest overrides whose words were recorded, newest first.
+    pub said: Vec<Override>,
+    /// Older recorded overrides left out of `said`.
+    pub older: usize,
+    /// Overrides whose words weren't recorded (before #308, or not known).
+    pub unsaid: usize,
+}
+
+/// One override of a policy: what the user said instead of letting it go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Override {
+    /// Seconds since the epoch.
+    pub at: u64,
+    /// `interrupted`, `reply` or `prompt`.
+    pub how: String,
+    /// The repository it happened in, by its folder's name.
+    pub repo: String,
+    /// The session's name when recorded, else its key.
+    pub session: String,
+    /// What was said, quoted and redacted (`reply::quote`).
+    pub said: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Decision {

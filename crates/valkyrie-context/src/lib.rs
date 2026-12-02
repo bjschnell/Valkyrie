@@ -2213,6 +2213,60 @@ mod tests {
         assert!(f.store.overridden(&f.repo, &list, later).is_empty());
     }
 
+    /// The TUI's reword (backlog #309): `Edit` then `Confirm` on the edited
+    /// one, so the override count runs from the new words.
+    #[test]
+    fn a_reworded_policy_confirmed_counts_its_overrides_afresh() {
+        let f = Fixture::new("reword");
+        let policy = NewDecision {
+            kind: DecisionKind::Policy,
+            body: "template: ship\nuntil: pr".into(),
+            ..f.new_decision("Ship")
+        };
+        let d = f.store.decide(&policy, by("human"), 10).unwrap();
+        for (s, at) in [("a", 20), ("b", 30), ("c", 35)] {
+            let rec = outcome::Record {
+                at,
+                session: s.into(),
+                policy: d.id,
+                scope: "project".into(),
+                project: f.repo.display().to_string(),
+                overridden: true,
+                how: "interrupted".into(),
+                via: None,
+                said: Some(format!("not yet, {s}")),
+                name: None,
+            };
+            f.store.record_outcome(&f.repo, &rec, 40).unwrap();
+        }
+        let before = &f.store.load(&f.repo)[0];
+        let records = f.store.outcomes(&f.repo, 40);
+        assert!(outcome::summary(&records, before, 10).unwrap().flagged);
+        let edit = ReviewAction::Edit {
+            title: "Ship once the item is done".into(),
+            body: "template: ship\nuntil: pr".into(),
+            kind: DecisionKind::Policy,
+            scope: None,
+        };
+        let edited = f
+            .store
+            .review(&f.repo, d.id, &edit, Some(d.updated), None, 50)
+            .unwrap();
+        let confirmed = f
+            .store
+            .review(
+                &f.repo,
+                d.id,
+                &ReviewAction::Confirm,
+                Some(edited.updated),
+                None,
+                50,
+            )
+            .unwrap();
+        assert_eq!(confirmed.title, "Ship once the item is done");
+        assert!(outcome::summary(&records, &confirmed, 10).is_none());
+    }
+
     #[test]
     fn export_writes_only_active_decisions_and_replaces_its_own_files() {
         let f = Fixture::new("export");

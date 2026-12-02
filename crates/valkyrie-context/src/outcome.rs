@@ -345,6 +345,45 @@ pub fn instead(
     out
 }
 
+/// `d`'s overrides for the TUI and web Memory (backlog #309): its tally since it
+/// was accepted and the `most` latest overrides whose words were recorded.
+/// `None` when it hasn't kept going since.
+pub fn summary(
+    records: &[Record],
+    d: &Decision,
+    most: usize,
+) -> Option<valkyrie_proto::PolicyOverrides> {
+    let flag = tally(records, d);
+    if flag.blocked == 0 {
+        return None;
+    }
+    let all = overrides(records, d.id, stale::confirmed(d));
+    let (said, unsaid): (Vec<&Record>, Vec<&Record>) =
+        all.into_iter().partition(|r| r.said.is_some());
+    Some(valkyrie_proto::PolicyOverrides {
+        project: d.project.clone(),
+        id: d.id,
+        overridden: flag.overridden,
+        blocked: flag.blocked,
+        flagged: flag.overridden >= OVERRIDDEN,
+        older: said.len().saturating_sub(most),
+        unsaid: unsaid.len(),
+        said: said
+            .into_iter()
+            .take(most)
+            .map(|r| valkyrie_proto::Override {
+                at: r.at,
+                how: r.how.clone(),
+                repo: Path::new(&r.project)
+                    .file_name()
+                    .map_or_else(|| r.project.clone(), |n| n.to_string_lossy().into_owned()),
+                session: r.name.clone().unwrap_or_else(|| r.session.clone()),
+                said: r.said.clone().unwrap_or_default(),
+            })
+            .collect(),
+    })
+}
+
 /// One override on a line: its date, how, where and what was said.
 pub fn override_line(r: &Record, tz: &jiff::tz::TimeZone) -> String {
     let date = i64::try_from(r.at)
@@ -673,5 +712,36 @@ mod tests {
         records[1].said = Some("x".into());
         assert_eq!(instead(&records, 1, 100, 1, &utc)[1], "… and 1 older");
         assert!(instead(&records, 2, 1000, 3, &utc).is_empty());
+    }
+
+    #[test]
+    fn summary_tallies_since_it_was_accepted_and_keeps_the_latest_words() {
+        let mut records = vec![
+            rec("old", 1, 50, true),
+            rec("a", 1, 200, true),
+            rec("b", 1, 300, false),
+            rec("c", 1, 400, true),
+            rec("d", 1, 500, true),
+            rec("e", 1, 600, true),
+        ];
+        records[1].said = None;
+        records[4].name = Some("valkyrie-fix".into());
+        records[4].project = "/home/u/repos/valkyrie".into();
+        let d = policy(1, DecisionStatus::Active, 100);
+        let s = summary(&records, &d, 2).expect("it kept going");
+        assert_eq!((s.overridden, s.blocked, s.flagged), (4, 5, true));
+        let said: Vec<(&str, &str)> = s
+            .said
+            .iter()
+            .map(|o| (o.session.as_str(), o.said.as_str()))
+            .collect();
+        assert_eq!(said, [("e", "said in e"), ("valkyrie-fix", "said in d")]);
+        assert_eq!(s.said[1].repo, "valkyrie");
+        assert_eq!((s.older, s.unsaid), (1, 1));
+        // Kept going but never overridden: a tally, nothing flagged.
+        let s = summary(&records[2..3], &d, 2).unwrap();
+        assert_eq!((s.overridden, s.blocked, s.flagged), (0, 1, false));
+        // Never kept going since it was accepted.
+        assert!(summary(&records, &policy(1, DecisionStatus::Active, 700), 2).is_none());
     }
 }

@@ -3,7 +3,9 @@
 //! review on top, `a`/`d` answering it (`e` rewrites it in your editor, then
 //! accepts; `z` takes the last answer back), then every accepted one grouped by kind;
 //! Skills the accepted procedures; Notes what agents noted. A selected row's
-//! text shows beside the list on a wide screen; `↩` reads it in full.
+//! text shows beside the list on a wide screen; `↩` reads it in full. A policy
+//! you keep overriding says so on its row, and its text quotes what you said
+//! instead, beside `e` to reword it (backlog #309).
 
 use crate::markdown;
 use crate::next_key;
@@ -13,7 +15,7 @@ use ratatui::style::{self, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::path::{Path, PathBuf};
-use valkyrie_proto::{Decision, DecisionKind, DecisionStatus, Note, NoteStatus};
+use valkyrie_proto::{Decision, DecisionKind, DecisionStatus, Note, NoteStatus, PolicyOverrides};
 
 /// The user scope's root: habits that hold in every project.
 const USER_SCOPE: &str = "~user";
@@ -39,6 +41,8 @@ pub(crate) enum Do {
     Edit {
         index: usize,
     },
+    /// Open an accepted policy in your editor, to reword it in place.
+    Reword(Box<Decision>),
     /// Take back the last answer given here (`Page::undo`).
     Undo,
 }
@@ -182,6 +186,9 @@ pub(crate) struct Page {
     pub(crate) tab: Tab,
     decisions: Option<Vec<Decision>>,
     notes: Option<Vec<Note>>,
+    /// The policies that kept going lately, with their overrides; empty until
+    /// the daemon answers (an older daemon never does).
+    overrides: Vec<PolicyOverrides>,
     failed: Option<String>,
     /// Index among the selectable rows (not the labels); `anchor` wins when
     /// the thing it names is still listed.
@@ -205,6 +212,7 @@ impl Page {
             tab,
             decisions: None,
             notes: None,
+            overrides: Vec::new(),
             failed: None,
             cursor: 0,
             anchor: None,
@@ -231,6 +239,35 @@ impl Page {
             }
             Err(e) => self.failed = Some(e),
         }
+    }
+
+    /// The daemon's override tallies. Failing keeps what was there: they only
+    /// add to what the page shows.
+    pub(crate) fn overrides_loaded(&mut self, got: Result<Vec<PolicyOverrides>, String>) {
+        if let Ok(overrides) = got {
+            self.overrides = overrides;
+        }
+    }
+
+    /// An accepted policy's overrides, if it kept going lately.
+    fn overrides_of(&self, d: &Decision) -> Option<&PolicyOverrides> {
+        if d.kind != DecisionKind::Policy || d.status != DecisionStatus::Active {
+            return None;
+        }
+        self.overrides
+            .iter()
+            .find(|o| o.id == d.id && o.project == d.project)
+    }
+
+    /// The accepted policy a row is, which `e` rewords.
+    fn policy_at(&self, row: Option<&Row>) -> Option<&Decision> {
+        let Some(Row::Decision(i)) = row else {
+            return None;
+        };
+        self.decisions
+            .as_ref()?
+            .get(*i)
+            .filter(|d| d.kind == DecisionKind::Policy && d.status == DecisionStatus::Active)
     }
 
     /// How many each tab holds, for the strip: `Decisions 24 · Skills 4`.
@@ -420,7 +457,8 @@ impl Page {
     }
 
     /// Keys while the page is open. List: j/k pick, ↩ reads in full, `a`/`d`
-    /// accept or reject a proposal, `e` rewrites it then accepts, `z` takes the
+    /// accept or reject a proposal, `e` rewrites it then accepts (an accepted
+    /// policy: rewords it in place), `z` takes the
     /// last answer back, `/` searches, Esc or `q` closes. Reading:
     /// j/k and PgUp/PgDn scroll, Esc back to the list.
     pub(crate) fn keys(&mut self, mut bytes: &[u8], proposals: &[Decision]) -> Vec<Do> {
@@ -484,6 +522,10 @@ impl Page {
                         out.push(Do::Edit { index: *index });
                         break;
                     }
+                    if let Some(d) = self.policy_at(picks.get(self.cursor)) {
+                        out.push(Do::Reword(Box::new(d.clone())));
+                        break;
+                    }
                 }
                 b"z" => {
                     out.push(Do::Undo);
@@ -525,6 +567,9 @@ impl Page {
                 None => format!("by {}", d.provenance.by),
             };
             lines.push(Line::from(from.fg(t.muted)));
+            if matches!(row, Row::Decision(_)) {
+                lines.extend(self.instead(d, width, t));
+            }
             if matches!(row, Row::Review(_)) {
                 let mut keys = vec!["a".fg(t.accent).bold(), " accept · ".fg(t.dim())];
                 // A flagged decision or a proposed scope is in use already.
@@ -560,10 +605,63 @@ impl Page {
         lines
     }
 
+    /// An accepted policy's overrides since it was accepted: the tally, then
+    /// what you said instead, newest first, each quoted under where and when,
+    /// and `e` to reword it on that evidence (backlog #309). Nothing for a
+    /// policy that hasn't kept going lately.
+    fn instead(&self, d: &Decision, width: u16, t: &Theme) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        if d.kind != DecisionKind::Policy || d.status != DecisionStatus::Active {
+            return lines;
+        }
+        if let Some(o) = self.overrides_of(d) {
+            let tally = format!(
+                "overridden in {} of the {} sessions it kept going since it was accepted",
+                o.overridden, o.blocked
+            );
+            lines.push(Line::default());
+            lines.push(Line::from(match o.flagged {
+                true => tally.fg(t.needs),
+                false => tally.fg(t.muted),
+            }));
+            if !o.said.is_empty() {
+                lines.push(Line::from(
+                    "what you said instead, newest first:".fg(t.muted),
+                ));
+            }
+            let tz = jiff::tz::TimeZone::system();
+            let room = usize::from(width).saturating_sub(4).max(10);
+            for said in &o.said {
+                lines.push(Line::from(
+                    format!("  {}", said_where(said, &tz)).fg(t.muted),
+                ));
+                lines.push(Line::from(
+                    format!("  “{}”", crate::fit(&said.said, room)).fg(t.fg),
+                ));
+            }
+            let rest = match (o.older, o.unsaid) {
+                (0, 0) => None,
+                (n, 0) => Some(format!("… and {n} older")),
+                (0, u) => Some(format!("{u} where what you said wasn't recorded")),
+                (n, u) => Some(format!(
+                    "… and {n} older, and {u} where what you said wasn't recorded"
+                )),
+            };
+            lines.extend(rest.map(|r| Line::from(format!("  {r}").fg(t.muted))));
+        }
+        lines.push(Line::from(vec![
+            "e".fg(t.accent).bold(),
+            " reword it".fg(t.dim()),
+        ]));
+        lines
+    }
+
     /// A row as listed: a marker, its title, then its kind and repository as faint
     /// words.
     fn line(&self, row: &Row, proposals: &[Decision], width: usize, t: &Theme) -> Line<'static> {
         let fit = crate::fit;
+        // A policy you keep overriding: its state, as a word in the ask color.
+        let mut flagged = false;
         let (mark, title, words) = match *row {
             Row::Head(ref label, n) => {
                 return Line::from(vec![
@@ -585,6 +683,7 @@ impl Page {
                     Tab::Decisions => format!("{} · {}", d.kind.as_str(), repo_name(&d.project)),
                     _ => repo_name(&d.project),
                 };
+                flagged = self.overrides_of(d).is_some_and(|o| o.flagged);
                 (" ".into(), d.title.clone(), words)
             }
             Row::Note(i) => {
@@ -593,17 +692,28 @@ impl Page {
                 (" ".into(), first, repo_name(&n.project))
             }
         };
-        let room = width.saturating_sub(words.chars().count() + 6);
+        const OVERRIDDEN: &str = "overridden · ";
+        let state = if flagged {
+            OVERRIDDEN.chars().count()
+        } else {
+            0
+        };
+        let room = width.saturating_sub(words.chars().count() + state + 6);
         let title = fit(&title, room);
         let pad = room.saturating_sub(unicode_width::UnicodeWidthStr::width(title.as_str()));
-        Line::from(vec![
+        let mut spans = vec![
             " ".into(),
             mark,
             " ".into(),
             title.fg(t.fg),
             " ".repeat(pad + 2).into(),
-            words.fg(t.muted),
-        ])
+        ];
+        if flagged {
+            spans.push("overridden".fg(t.needs));
+            spans.push(" · ".fg(t.muted));
+        }
+        spans.push(words.fg(t.muted));
+        Line::from(spans)
     }
 
     pub(crate) fn draw(&self, frame: &mut ratatui::Frame, proposals: &[Decision], t: &Theme) {
@@ -633,6 +743,18 @@ impl Page {
                 hints.push(hint(" z ", "undo "));
             }
             hints.push(hint(" ↩ ", "read "));
+            hints.concat()
+        } else if let Some(d) = self.policy_at(here.as_ref()) {
+            // A policy you keep overriding: rewording it is the thing to do.
+            let reword = hint(" e ", "reword ");
+            let mut hints = match self.overrides_of(d).is_some_and(|o| o.flagged) {
+                true => vec![reword, hint(" ↩ ", "read ")],
+                false => vec![hint(" ↩ ", "read "), reword],
+            };
+            if self.undo.is_some() {
+                hints.push(hint(" z ", "undo "));
+            }
+            hints.push(hint(" / ", "search "));
             hints.concat()
         } else {
             let mut hints = vec![hint(" ↩ ", "read ")];
@@ -756,6 +878,22 @@ impl Page {
     }
 }
 
+/// Where and when an override was: `2026-11-30 · interrupted · valkyrie, session x`.
+fn said_where(o: &valkyrie_proto::Override, tz: &jiff::tz::TimeZone) -> String {
+    let date = i64::try_from(o.at)
+        .ok()
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        .map_or_else(
+            || "?".into(),
+            |t| {
+                t.to_zoned_datetime(tz.clone())
+                    .strftime("%Y-%m-%d")
+                    .to_string()
+            },
+        );
+    format!("{date} · {} · {}, session {}", o.how, o.repo, o.session)
+}
+
 /// `rows` grouped under each repository's name, in the order they first come.
 fn by_repo(rows: &mut Vec<Row>, items: &[(usize, &Path)], row: fn(usize) -> Row) {
     let mut repos: Vec<&Path> = Vec::new();
@@ -787,10 +925,15 @@ fn repo_name(project: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+mod tests_support {
     use super::*;
 
-    fn decision(id: u32, project: &str, kind: DecisionKind, status: DecisionStatus) -> Decision {
+    pub(super) fn decision(
+        id: u32,
+        project: &str,
+        kind: DecisionKind,
+        status: DecisionStatus,
+    ) -> Decision {
         serde_json::from_value(serde_json::json!({
             "id": id, "project": project, "title": format!("d{id}"), "body": format!("body {id}"),
             "kind": kind.as_str(), "status": match status {
@@ -803,6 +946,12 @@ mod tests {
         }))
         .unwrap()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::*;
+    use super::*;
 
     #[test]
     fn decisions_put_review_on_top_then_group_accepted_by_kind() {
@@ -1046,5 +1195,114 @@ mod tests {
             // Wide, the selected one's text beside the list.
             assert_eq!(screen.contains("body 9"), width >= 140, "{width}");
         }
+    }
+}
+
+#[cfg(test)]
+mod overrides {
+    use super::tests_support::*;
+    use super::*;
+    use valkyrie_proto::{Override, PolicyOverrides};
+
+    fn overridden(id: u32, flagged: bool) -> PolicyOverrides {
+        PolicyOverrides {
+            project: "/r/api".into(),
+            id,
+            overridden: 3,
+            blocked: 5,
+            flagged,
+            said: vec![Override {
+                at: 1_796_000_000,
+                how: "interrupted".into(),
+                repo: "api".into(),
+                session: "fix login".into(),
+                said: "no, just fix the test first".into(),
+            }],
+            older: 0,
+            unsaid: 2,
+        }
+    }
+
+    fn screen(page: &Page, width: u16) -> String {
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        term.draw(|f| page.draw(f, &[], &crate::theme::DRACULA))
+            .unwrap();
+        term.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn e_rewords_an_accepted_policy_and_nothing_else_accepted() {
+        let mut page = Page::new(Tab::Decisions);
+        let policy = decision(2, "/r/api", DecisionKind::Policy, DecisionStatus::Active);
+        page.loaded(Ok((
+            vec![
+                decision(1, "/r/api", DecisionKind::Gotcha, DecisionStatus::Active),
+                policy.clone(),
+            ],
+            Vec::new(),
+        )));
+        // Gotchas first: `e` there does nothing.
+        assert!(page.keys(b"e", &[]).is_empty());
+        assert_eq!(page.keys(b"je", &[]), [Do::Reword(Box::new(policy))]);
+    }
+
+    #[test]
+    fn a_policy_you_keep_overriding_says_so_and_quotes_what_you_said() {
+        let mut page = Page::new(Tab::Decisions);
+        page.loaded(Ok((
+            vec![
+                decision(1, "/r/api", DecisionKind::Policy, DecisionStatus::Active),
+                decision(2, "/r/api", DecisionKind::Policy, DecisionStatus::Active),
+            ],
+            Vec::new(),
+        )));
+        page.overrides_loaded(Ok(vec![overridden(1, true), overridden(2, false)]));
+        let wide = screen(&page, 160);
+        for want in [
+            "overridden · policy · api",
+            "overridden in 3 of the 5 sessions it kept going",
+            "what you said instead, newest first:",
+            "· interrupted · api, session fix login",
+            "“no, just fix the test first”",
+            "2 where what you said wasn't recorded",
+            "e reword it",
+            // Rewording first in the footer: it's the thing to do here.
+            "e reword  ↩ read",
+        ] {
+            assert!(wide.contains(want), "lacks {want:?}");
+        }
+        // Only the flagged one is marked on its row.
+        assert_eq!(wide.matches("overridden · policy").count(), 1);
+        // Not flagged: its tally still shows, ↩ stays first.
+        page.keys(b"j", &[]);
+        let wide = screen(&page, 160);
+        assert!(wide.contains("overridden in 3 of the 5"));
+        assert!(wide.contains("↩ read  e reword"), "footer");
+        // A failed load keeps what was there.
+        page.overrides_loaded(Err("gone".into()));
+        assert!(screen(&page, 160).contains("overridden · policy"));
+    }
+
+    #[test]
+    fn a_policy_that_never_kept_going_offers_only_the_reword() {
+        let mut page = Page::new(Tab::Decisions);
+        page.loaded(Ok((
+            vec![decision(
+                1,
+                "/r/api",
+                DecisionKind::Policy,
+                DecisionStatus::Active,
+            )],
+            Vec::new(),
+        )));
+        let wide = screen(&page, 160);
+        assert!(wide.contains("e reword it"));
+        assert!(!wide.contains("overridden"));
     }
 }
