@@ -22,7 +22,9 @@ pub enum State {
     /// work of its own, or one whose pull request is open and not failing (or
     /// merged, or closed).
     Clean,
-    /// A branch with changes not committed.
+    /// A branch with changes to tracked files not committed. Untracked files
+    /// alone don't count: they're as often a tool's state or scratch left out of
+    /// `.gitignore` as work, and counting them blocked every stop for good (#357).
     Uncommitted,
     /// Committed, not on its upstream (or, with none, not on the default branch).
     Unpushed,
@@ -133,7 +135,8 @@ pub fn state(
     if default.as_deref() == Some(branch.as_str()) {
         return Some((State::Clean, Some(branch), None));
     }
-    let dirty = git_out(cwd, &["status", "--porcelain"]).is_ok_and(|s| !s.is_empty());
+    let dirty = git_out(cwd, &["status", "--porcelain", "--untracked-files=no"])
+        .is_ok_and(|s| !s.is_empty());
     if dirty {
         return Some((State::Uncommitted, Some(branch), None));
     }
@@ -468,6 +471,11 @@ mod tests {
         let app = repo.app();
         // A fresh branch with nothing of its own.
         git(&app, &["checkout", "--quiet", "-b", "fix"]);
+        assert_eq!(of(&app, Pr::None), State::Clean);
+        // Untracked files alone, such as a tool's state, aren't work (#357), here
+        // or at any step after.
+        std::fs::create_dir(app.join(".tool")).unwrap();
+        std::fs::write(app.join(".tool/state"), "s").unwrap();
         assert_eq!(of(&app, Pr::None), State::Clean);
         // The default branch is never work to ship, even with changes on it.
         git(&app, &["checkout", "--quiet", "main"]);
