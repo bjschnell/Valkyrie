@@ -460,7 +460,8 @@ impl Page {
     /// accept or reject a proposal, `e` rewrites it then accepts (an accepted
     /// policy: rewords it in place), `z` takes the
     /// last answer back, `/` searches, Esc or `q` closes. Reading:
-    /// j/k and PgUp/PgDn scroll, Esc back to the list.
+    /// j/k and PgUp/PgDn scroll, Esc back to the list; `a`, `d`, `e` and `z`
+    /// act on the row being read as they do in the list.
     pub(crate) fn keys(&mut self, mut bytes: &[u8], proposals: &[Decision]) -> Vec<Do> {
         let mut out = Vec::new();
         let picks = self.picks(proposals);
@@ -482,7 +483,10 @@ impl Page {
                     b"g" | b"\x1b[H" | b"\x1b[1~" => *scroll = 0,
                     _ => {}
                 }
-                continue;
+                // The row's own keys go on to the list's handling below.
+                if !matches!(key, b"a" | b"d" | b"e" | b"z") {
+                    continue;
+                }
             }
             let searching = self.search.typing;
             match self.search.key(key, whole) {
@@ -533,6 +537,10 @@ impl Page {
                 }
                 _ => {}
             }
+        }
+        if !out.is_empty() {
+            // An answer changes the row under the reader: back to the list.
+            self.reading = None;
         }
         self.anchor = picks
             .get(self.cursor)
@@ -727,41 +735,47 @@ impl Page {
         let cursor = self.place(&picks, proposals);
         let here = picks.get(cursor).cloned();
         let on_review = matches!(here, Some(Row::Review(_)));
+        // The row's own keys, which act in the list and while reading it.
+        let proposed = matches!(here, Some(Row::Review(i))
+            if proposals.get(i).is_some_and(|d| d.status == DecisionStatus::Proposed));
+        let policy = self.policy_at(here.as_ref());
+        let flagged = policy.is_some_and(|d| self.overrides_of(d).is_some_and(|o| o.flagged));
+        let row_keys: Vec<[Span; 2]> = if on_review {
+            let mut keys = vec![hint(" a ", "accept ")];
+            if proposed {
+                keys.push(hint(" e ", "edit "));
+            }
+            keys.push(hint(" d ", "reject "));
+            keys
+        } else if policy.is_some() {
+            vec![hint(" e ", "reword ")]
+        } else {
+            Vec::new()
+        };
         let hints: Vec<Span> = if self.reading.is_some() {
-            [hint(" ↑↓ ", "scroll "), hint(" esc ", "back ")].concat()
+            // At most five: undo (z) still works here, unlisted.
+            let mut hints = row_keys;
+            hints.push(hint(" ↑↓ ", "scroll "));
+            hints.push(hint(" esc ", "back "));
+            hints.concat()
         } else if self.search.typing {
             [hint(" ↩ ", "keep "), hint(" esc ", "clear ")].concat()
-        } else if on_review {
-            let proposed = matches!(here, Some(Row::Review(i))
-                if proposals.get(i).is_some_and(|d| d.status == DecisionStatus::Proposed));
-            let mut hints = vec![hint(" a ", "accept ")];
-            if proposed {
-                hints.push(hint(" e ", "edit "));
-            }
-            hints.push(hint(" d ", "reject "));
-            if self.undo.is_some() {
-                hints.push(hint(" z ", "undo "));
-            }
-            hints.push(hint(" ↩ ", "read "));
-            hints.concat()
-        } else if let Some(d) = self.policy_at(here.as_ref()) {
-            // A policy you keep overriding: rewording it is the thing to do.
-            let reword = hint(" e ", "reword ");
-            let mut hints = match self.overrides_of(d).is_some_and(|o| o.flagged) {
-                true => vec![reword, hint(" ↩ ", "read ")],
-                false => vec![hint(" ↩ ", "read "), reword],
-            };
-            if self.undo.is_some() {
-                hints.push(hint(" z ", "undo "));
-            }
-            hints.push(hint(" / ", "search "));
-            hints.concat()
         } else {
-            let mut hints = vec![hint(" ↩ ", "read ")];
-            if self.undo.is_some() {
-                hints.push(hint(" z ", "undo "));
+            let read = hint(" ↩ ", "read ");
+            let undo = self.undo.is_some().then(|| hint(" z ", "undo "));
+            let mut hints = row_keys;
+            if on_review {
+                hints.extend(undo);
+                hints.push(read);
+            } else {
+                // A policy you keep overriding: rewording it is the thing to do.
+                match flagged {
+                    true => hints.push(read),
+                    false => hints.insert(0, read),
+                }
+                hints.extend(undo);
+                hints.push(hint(" / ", "search "));
             }
-            hints.push(hint(" / ", "search "));
             hints.concat()
         };
         let around = if self.reading.is_some() || self.search.typing {
@@ -1023,6 +1037,21 @@ mod tests {
         assert!(!page.at_list());
         page.keys(b"\x1b", &proposals);
         assert!(page.at_list());
+        // The keys its text offers work while reading, and answering goes
+        // back to the list; scrolling and other keys stay in the reader.
+        page.keys(b"\rjx", &proposals);
+        assert!(!page.at_list());
+        assert_eq!(
+            page.keys(b"a", &proposals),
+            [Do::Review {
+                index: 0,
+                accept: true
+            }]
+        );
+        assert!(page.at_list());
+        page.keys(b"\r", &proposals);
+        assert_eq!(page.keys(b"e", &proposals), [Do::Edit { index: 0 }]);
+        assert!(page.at_list());
         assert_eq!(page.keys(b"\x1b", &proposals), [Do::Close]);
     }
 
@@ -1249,7 +1278,20 @@ mod overrides {
         )));
         // Gotchas first: `e` there does nothing.
         assert!(page.keys(b"e", &[]).is_empty());
-        assert_eq!(page.keys(b"je", &[]), [Do::Reword(Box::new(policy))]);
+        // Reading a gotcha, e still does nothing and the reader stays open.
+        assert!(page.keys(b"\re", &[]).is_empty());
+        assert!(!page.at_list());
+        page.keys(b"\x1b", &[]);
+        assert_eq!(
+            page.keys(b"je", &[]),
+            [Do::Reword(Box::new(policy.clone()))]
+        );
+        // Reading it in full, e rewords it too.
+        page.keys(b"\r", &[]);
+        let reading = screen(&page, 160);
+        assert!(reading.contains("e reword  ↑↓ scroll  esc back"), "footer");
+        assert_eq!(page.keys(b"e", &[]), [Do::Reword(Box::new(policy))]);
+        assert!(page.at_list());
     }
 
     #[test]
