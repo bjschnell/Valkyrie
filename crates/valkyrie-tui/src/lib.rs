@@ -1247,7 +1247,7 @@ impl App {
             if self.backlog.is_some() {
                 return self.backlog_keys(&bytes[end..]).await;
             }
-            // Or the composer's, once `n`, `/` or `#` focused it.
+            // Or the composer's, once `/` or `#` focused it.
             if self.composing() {
                 return self.compose_keys(&bytes[end..]).await;
             }
@@ -4421,6 +4421,7 @@ impl App {
             },
             HomeKey::Help => self.help = true,
             HomeKey::Back => self.home_detail = false,
+            HomeKey::NewShell => self.new_shell(None).await,
             HomeKey::Compose => self.compose_focus("").await,
             HomeKey::ComposeItem => self.compose_focus("#").await,
             HomeKey::Direct(action) => self.on_direct(action).await,
@@ -6461,7 +6462,8 @@ impl App {
         } else {
             match self.row() {
                 Some(InboxRow::Compose) => {
-                    hint("n", "type", HomeKey::Compose);
+                    hint("/", "type", HomeKey::Compose);
+                    hint("n", "shell", HomeKey::NewShell);
                     if let Some(top) =
                         compose::ready(&self.items, &self.sessions, self.boot()).first()
                     {
@@ -6486,7 +6488,7 @@ impl App {
                         hint("A", "adopt", HomeKey::Adopt);
                     }
                 }
-                None => hint("n", "new session", HomeKey::Compose),
+                None => hint("n", "new shell", HomeKey::NewShell),
             }
         }
         hints.truncate(5);
@@ -6506,7 +6508,7 @@ impl App {
         let around: &[&str] = if typing {
             &["shift-tab agent "]
         } else if self.row() == Some(InboxRow::Compose) {
-            // `n type` is already the first hint.
+            // `/ type` and `n shell` are already the first hints.
             &[
                 "j/k move · g sections · ? keys ",
                 "j/k move · ? keys ",
@@ -6514,7 +6516,7 @@ impl App {
             ]
         } else {
             &[
-                "n new · j/k move · g sections · ? keys ",
+                "n shell · j/k move · g sections · ? keys ",
                 "j/k move · ? keys ",
                 "? keys ",
             ]
@@ -9477,7 +9479,9 @@ enum HomeKey {
     Up,
     Down,
     Enter,
-    /// `n` or `/`: the composer, typing (backlog #276).
+    /// `n`: a blank shell, attached, as quick as a new tab.
+    NewShell,
+    /// `/`: the composer, typing (backlog #276).
     Compose,
     /// `#`: the composer, finding a backlog item to start.
     ComposeItem,
@@ -9573,7 +9577,8 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             b'k' => Some(HomeKey::Up),
             b'j' => Some(HomeKey::Down),
             b'\r' | b'\n' => Some(HomeKey::Enter),
-            b'n' | b'/' => Some(HomeKey::Compose),
+            b'n' => Some(HomeKey::NewShell),
+            b'/' => Some(HomeKey::Compose),
             b'#' => Some(HomeKey::ComposeItem),
             b'x' => Some(HomeKey::Kill),
             b',' => Some(HomeKey::Settings),
@@ -9828,6 +9833,15 @@ mod tests {
 
     fn home_keys_default(bytes: &[u8]) -> Vec<HomeKey> {
         home_keys(bytes, &Keymap::default())
+    }
+
+    #[test]
+    fn n_is_a_blank_shell_and_slash_the_composer() {
+        // home → n → z repo → claude: `n` stays a new tab, not the composer.
+        assert_eq!(
+            home_keys_default(b"n/#"),
+            vec![HomeKey::NewShell, HomeKey::Compose, HomeKey::ComposeItem]
+        );
     }
 
     #[test]
@@ -14336,7 +14350,8 @@ mod tests {
             "describe a task, or # for a backlog item",
             "Ready in the backlog",
             "s  app#1",
-            "n type",
+            "/ type",
+            "n shell",
             "s start app#1",
         ] {
             assert!(wide.contains(want), "lacks {want:?}:\n{wide}");
@@ -14355,7 +14370,7 @@ mod tests {
 
         // Typing: the Inbox's keys are letters now, and the footer is the
         // composer's alone.
-        app.on_input(b"n".to_vec()).await;
+        app.on_input(b"/".to_vec()).await;
         assert!(app.composer.typing);
         app.on_input(b"gx Add a --json flag".to_vec()).await;
         assert_eq!(app.section(), Section::Inbox, "g types");
@@ -14531,7 +14546,7 @@ mod tests {
         app.restore(Anchor::Session(None));
 
         // A pasted list: the footer offers to review it, ↩ opens the dialog.
-        app.on_input(b"n".to_vec()).await;
+        app.on_input(b"/".to_vec()).await;
         app.on_input(
             b"\x1b[200~Add token expiry\nBadge count in web\nCache the release build\x1b[201~"
                 .to_vec(),
