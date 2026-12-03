@@ -2064,10 +2064,19 @@ impl App {
     }
 
     /// Starts `$SHELL` (in `cwd`, else the daemon's default) and attaches to it.
+    /// A `cwd` that's gone (a worktree swept away under its tab) gives way to the
+    /// nearest directory above it that's still there.
     async fn new_shell(&mut self, cwd: Option<PathBuf>) {
         let shell = valkyrie_proto::default_shell();
         let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
-        let spec = SpawnSpec {
+        // Another machine's paths can't be looked at here.
+        let local = remote().is_none();
+        let cwd = if local {
+            cwd.and_then(|d| nearest_dir(&d))
+        } else {
+            cwd
+        };
+        let mut spec = SpawnSpec {
             command: vec![shell],
             cwd,
             name: None,
@@ -2076,7 +2085,12 @@ impl App {
             worktree: None,
             hidden: false,
         };
-        match self.client.spawn(spec).await {
+        let mut got = self.client.spawn(spec.clone()).await;
+        if got.is_err() && !local && spec.cwd.is_some() {
+            spec.cwd = None;
+            got = self.client.spawn(spec).await;
+        }
+        match got {
             Ok(info) => {
                 self.refresh().await;
                 self.attach(info.id).await;
@@ -9693,6 +9707,11 @@ fn in_repository(dir: &Path) -> bool {
     valkyrie_context::project::in_git(dir)
 }
 
+/// `dir`, else the nearest directory above it that's still there.
+fn nearest_dir(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors().find(|d| d.is_dir()).map(Path::to_path_buf)
+}
+
 /// Which repository adding `typed` gave (backlog #240): the daemon keeps a
 /// worktree's main checkout, resolved, so it may not read as typed. The one added
 /// by hand that wasn't before, else the one that reads as typed.
@@ -13657,6 +13676,16 @@ mod tests {
         assert_eq!(buf[(2, 1)].symbol(), "日");
         assert_eq!(buf[(4, 1)].symbol(), "x");
         assert!(buf[(4, 1)].modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn a_new_shell_beside_a_removed_worktree_starts_above_it() {
+        let root = std::env::temp_dir().join(format!("valk-nearest-{}", std::process::id()));
+        let gone = root.join("repo-feat-x/crates/a");
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(nearest_dir(&gone), Some(root.clone()));
+        assert_eq!(nearest_dir(&root), Some(root.clone()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
