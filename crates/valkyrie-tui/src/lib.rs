@@ -3069,8 +3069,9 @@ impl App {
     }
 
     /// The Inbox's rows in the order they're drawn: the sessions waiting on you,
-    /// one row for what's up for a decision, one for the items agents filed, then
-    /// the rest of the sessions, Running before Quiet (spec: Inbox).
+    /// one row for the decisions agents proposed, one for the ready items the
+    /// supervisor offers to start, one for the items agents filed, then the rest
+    /// of the sessions, Running before Quiet (spec: Inbox).
     fn inbox_rows(&self) -> Vec<InboxRow> {
         let mut rows = vec![InboxRow::Compose];
         // First: with the disk full, nothing else gets done.
@@ -3078,8 +3079,11 @@ impl App {
             rows.push(InboxRow::Disk);
         }
         rows.extend((0..self.queue.len()).map(InboxRow::Queue));
-        if self.to_decide() > 0 {
+        if !self.proposals.is_empty() {
             rows.push(InboxRow::Decide);
+        }
+        if !self.launches.is_empty() {
+            rows.push(InboxRow::Ready);
         }
         if !self.filed().is_empty() {
             rows.push(InboxRow::Filed);
@@ -3929,12 +3933,6 @@ impl App {
         self.inbox_rows().get(self.selected).copied()
     }
 
-    /// What waits on a decision: proposals and ready items the supervisor offers
-    /// to start. One Needs-you row, counting each.
-    fn to_decide(&self) -> usize {
-        self.proposals.len() + self.launches.len()
-    }
-
     /// Backlog items agents filed that nobody has kept or dropped yet, oldest
     /// first. One an agent filed and took itself is its own work, under way.
     fn filed(&self) -> Vec<&Item> {
@@ -3951,7 +3949,8 @@ impl App {
     /// counting its items. The header, the ⌂ and the status line all show it.
     fn need_you(&self) -> usize {
         self.queue.len()
-            + self.to_decide()
+            + self.proposals.len()
+            + self.launches.len()
             + self.filed().len()
             + usize::from(!self.disk.is_empty())
     }
@@ -4356,12 +4355,10 @@ impl App {
                         self.home_detail = true;
                     }
                     _ if selected.is_some() => self.attach(selected.unwrap()).await,
-                    // The proposals one at a time, a/d on each; the supervisor's
-                    // page when only its offers wait.
-                    Some(InboxRow::Decide) if !self.proposals.is_empty() => {
-                        self.reviewing = Some(0)
-                    }
-                    Some(InboxRow::Decide) => self.open_supervisor().await,
+                    // The proposals one at a time, a/d on each; the ready items
+                    // on the supervisor's page, where it offers them.
+                    Some(InboxRow::Decide) => self.reviewing = Some(0),
+                    Some(InboxRow::Ready) => self.open_supervisor().await,
                     Some(InboxRow::Disk) => self.free_disk(),
                     // Triage in the backlog, from the oldest.
                     Some(InboxRow::Filed) => {
@@ -6475,6 +6472,7 @@ impl App {
                     }
                 }
                 Some(InboxRow::Decide) => hint("↩", "open", HomeKey::Enter),
+                Some(InboxRow::Ready) => hint("↩", "supervisor", HomeKey::Enter),
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
                 Some(_) => {
@@ -6752,6 +6750,7 @@ impl App {
                 InboxRow::Compose => continue,
                 InboxRow::Queue(q) => inbox_queue_row(&self.queue[q], now, spin, width, t),
                 InboxRow::Decide => self.decide_row(now, width),
+                InboxRow::Ready => self.ready_row(now, width),
                 InboxRow::Filed => self.filed_row(now, width),
                 InboxRow::Disk => self.disk_row(width),
                 InboxRow::Session(id) => {
@@ -6812,24 +6811,42 @@ impl App {
         frame.render_widget(Paragraph::new(shown), inner);
     }
 
-    /// The Decide row: `■ 3 decisions`, then what they are.
+    /// The Decide row: `■ 3 decisions`, then what they are, each with its kind
+    /// (`constraint: Use sqlx`).
     fn decide_row(&self, now: u64, width: usize) -> Line<'static> {
         let t = self.settings.theme;
-        let n = self.to_decide();
-        let mut what: Vec<String> = self.proposals.iter().map(|d| d.title.clone()).collect();
-        what.extend(self.launches.iter().map(|l| format!("start {}", l.title)));
-        let since = self
+        let n = self.proposals.len();
+        let what: Vec<String> = self
             .proposals
             .iter()
-            .map(|d| d.created)
-            .chain(self.launches.iter().map(|l| l.made))
-            .min()
-            .unwrap_or_default();
+            .map(|d| format!("{}: {}", d.kind.as_str(), d.title))
+            .collect();
+        let since = self.proposals.iter().map(|d| d.created).min();
         record_row(
             "■".fg(t.accent),
             &format!("{n} decision{}", if n == 1 { "" } else { "s" }),
             vec![what.join(" · ").fg(t.secondary())],
-            age(since * 1000, now),
+            age(since.unwrap_or_default() * 1000, now),
+            width,
+            t,
+        )
+    }
+
+    /// The Ready row: `■ 2 to start`, then the backlog items the supervisor
+    /// offers to start (`app#12 Fix login`).
+    fn ready_row(&self, now: u64, width: usize) -> Line<'static> {
+        let t = self.settings.theme;
+        let what: Vec<String> = self
+            .launches
+            .iter()
+            .map(|l| format!("{}#{} {}", base_name(&l.project), l.number, l.title))
+            .collect();
+        let since = self.launches.iter().map(|l| l.made).min();
+        record_row(
+            "■".fg(t.accent),
+            &format!("{} to start", self.launches.len()),
+            vec![what.join(" · ").fg(t.secondary())],
+            age(since.unwrap_or_default() * 1000, now),
             width,
             t,
         )
@@ -6938,22 +6955,13 @@ impl App {
                 )
                 .fg(t.muted),
             )];
-            let mut lines = lines;
-            // The row counts the supervisor's offers too; Enter opens the
-            // proposals, so say where the rest are.
-            let offers = self.launches.len();
-            if offers > 0 {
-                lines.push(Line::from(
-                    format!("and {offers} for the supervisor: s opens them").fg(t.muted),
-                ));
-            }
             let block = frame_block(title, t);
             let inner = block.inner(area);
             frame.render_widget(block, area);
             self.draw_proposal_text(frame, inner, d, lines);
             return;
         }
-        if let Some(row @ (InboxRow::Decide | InboxRow::Filed | InboxRow::Disk)) = self.row() {
+        if let Some(row @ (InboxRow::Ready | InboxRow::Filed | InboxRow::Disk)) = self.row() {
             let (title, lines): (&str, Vec<Line>) = match row {
                 InboxRow::Disk => (
                     "disk low",
@@ -7000,10 +7008,15 @@ impl App {
                         .collect(),
                 ),
                 _ => (
-                    "for the supervisor",
+                    "ready to start, offered by the supervisor",
                     self.launches
                         .iter()
-                        .map(|l| Line::from(vec!["start  ".fg(t.muted), l.title.clone().fg(t.fg)]))
+                        .map(|l| {
+                            Line::from(vec![
+                                format!("{}#{}  ", base_name(&l.project), l.number).fg(t.muted),
+                                l.title.clone().fg(t.fg),
+                            ])
+                        })
                         .chain([Line::default(), "↩ open the supervisor".fg(t.muted).into()])
                         .collect(),
                 ),
@@ -9375,8 +9388,10 @@ enum InboxRow {
     Disk,
     /// A session waiting on you, by its place in the queue.
     Queue(usize),
-    /// Proposals and ready items, as one row.
+    /// Decisions agents proposed, as one row.
     Decide,
+    /// Backlog items the supervisor offers to start, as one row.
+    Ready,
     /// Items agents filed, not triaged, as one row.
     Filed,
     /// A session not waiting on you.
@@ -10687,6 +10702,57 @@ mod tests {
     /// One count of what waits on you: the queue, each proposal and each item
     /// agents filed (not one an agent filed and took, nor an open one). The header,
     /// the Inbox and the attached status line all say the same number.
+    /// #338: a ready item the supervisor offers to start is a row of its own, not
+    /// counted among the decisions agents proposed, so the two read apart.
+    #[tokio::test]
+    async fn ready_items_are_not_counted_as_decisions() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-ready-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        app.on_push(ServerMsg::Proposals {
+            items: vec![proposed("/r/a", 1, "Use sqlx")],
+        })
+        .unwrap();
+        app.on_push(ServerMsg::Items {
+            items: vec![],
+            launches: vec![valkyrie_proto::LaunchOffer {
+                id: 5,
+                project: "/r/app".into(),
+                item: 2,
+                number: 2,
+                title: "Fix login".into(),
+                agent: "claude".into(),
+                model: String::new(),
+                why: "next in the backlog".into(),
+                waived: Vec::new(),
+                made: 0,
+            }],
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), 2);
+        assert_eq!(
+            app.inbox_rows(),
+            [InboxRow::Compose, InboxRow::Decide, InboxRow::Ready]
+        );
+        let home = home_screen(&app, 100);
+        let line = |want: &str| {
+            home.iter()
+                .find(|l| l.contains(want))
+                .unwrap_or_else(|| panic!("lacks {want:?}: {home:#?}"))
+                .clone()
+        };
+        let decide = line("1 decision");
+        assert!(
+            decide.contains("Use sqlx") && !decide.contains("Fix login"),
+            "{decide}"
+        );
+        let ready = line("1 to start");
+        assert!(
+            ready.contains("Fix login") && !ready.contains("sqlx"),
+            "{ready}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn one_count_is_shown_the_same_everywhere() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-count-{}", std::process::id()));

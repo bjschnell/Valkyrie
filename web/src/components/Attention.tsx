@@ -1,9 +1,10 @@
-// The records in the attention queue (#251): a disk running low (#300), decision
-// proposals, the supervisor's ready items (Decide), and agent-filed backlog items
-// batched per repository (Filed). Each is a row with a square marker that opens into the
-// card that answers it; sessions keep their round dot and their own card.
+// The records in the attention queue (#251): a disk running low (#300), decisions
+// agents proposed, the supervisor's ready items, and agent-filed backlog items
+// batched per repository. Each is a row with a square marker and its kind in a word
+// (#338) that opens into the card that answers it; sessions keep their round dot
+// and their own card.
 import { useMemo, useState } from "react";
-import { attention, bytes, diskLine, filedLine, type Attn } from "../lib/attention";
+import { attention, bytes, filedLine, recordLine, type Attn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
 import { HASH } from "../lib/routes";
 import { age } from "../lib/time";
@@ -25,33 +26,14 @@ export function useAttention(): Attn[] {
   );
 }
 
-export type RecordItem = Exclude<Attn, { kind: "ask" | "stuck" | "done" }>;
+export type RecordItem = RecordAttn;
 
 export const isRecord = (a: Attn): a is RecordItem =>
   a.kind === "decide" || a.kind === "filed" || a.kind === "disk";
 
-const MARK: Record<RecordItem["kind"], string> = { disk: "Disk low", decide: "Decide", filed: "Filed" };
-
 const triage = () => {
   location.hash = HASH.backlog;
 };
-
-/** A record's row: its name, where it's from, what it asks, and how long it's waited. */
-function line(a: RecordItem): { name: string; where: string; ask: string } {
-  if (a.kind === "filed")
-    return { name: filedLine(a), where: "", ask: a.items.map((i) => i.title).join(" · ") };
-  if (a.kind === "disk") return { name: "Disk low", where: "", ask: diskLine(a.low) };
-  switch (a.what) {
-    case "decision":
-      return {
-        name: a.decision.title,
-        where: `${base(a.decision.project)} · ${a.decision.kind} #${a.decision.id}`,
-        ask: a.decision.fresh?.review ? "still true?" : "to accept or reject",
-      };
-    case "launch":
-      return { name: a.offer.title, where: `${base(a.offer.project)}#${a.offer.number}`, ask: `ready to start · ${a.offer.why}` };
-  }
-}
 
 /**
  * One record in Needs you. A Filed row opens the backlog to triage; a Decide row
@@ -72,7 +54,7 @@ export function RecordRow({
   onToggle: () => void;
 }) {
   const now = useApp((s) => s.now);
-  const { name, where, ask } = line(a);
+  const { word, name, where, ask } = recordLine(a);
   const shown = (open || picked) && !current;
   return (
     <div className={`attn-slot ${picked ? "picked" : ""}`} data-pick>
@@ -82,9 +64,12 @@ export function RecordRow({
         aria-expanded={a.kind !== "filed" ? shown : undefined}
         onClick={a.kind === "filed" ? triage : onToggle}
       >
-        <span className={`attn-mark attn-${a.kind}`} role="img" aria-label={MARK[a.kind]} />
+        <span className={`attn-mark attn-${a.kind}`} aria-hidden />
         <span className="row-main">
-          <span className="row-name">{name}</span>
+          <span className="row-name">
+            {word !== name && <span className="attn-kind">{word} </span>}
+            {name}
+          </span>
           <span className="row-sub">
             {where && <span className="attn-where">{where} · </span>}
             {ask}

@@ -1015,8 +1015,9 @@ html.with-tabs .offline-banner {
 .state-text-idle,
 .state-text-exited { --state: var(--idle); color: var(--idle); }
 
-/* A record in the attention queue (#251): a square, violet for Decide and dim
-   violet for Filed, beside the sessions' round dots. */
+/* A record in the attention queue (#251): a violet square beside the sessions'
+   round dots. Color means state, so every kind wears the same one; the word
+   before the name (.attn-kind) tells them apart (#338). */
 .attn-mark {
   flex: none;
   width: 9px;
@@ -1026,13 +1027,19 @@ html.with-tabs .offline-banner {
   background: var(--accent);
 }
 
-.attn-mark.attn-filed {
-  opacity: 0.55;
-}
-
 /* A disk running low (#300) is a state, so it takes the blocked color. */
 .attn-mark.attn-disk {
   background: var(--blocked);
+}
+
+/* A record's kind, in a word: Decision, Ready, Filed. One width, so the
+   names after it line up. */
+.attn-kind {
+  display: inline-block;
+  min-width: 8ch;
+  margin-right: var(--space-2);
+  font: var(--type-label);
+  color: var(--muted);
 }
 
 .attn-records {
