@@ -155,13 +155,23 @@ pub fn state(
         ],
     );
     if upstream.is_err() {
-        // Never pushed: work of its own is commits the default branch hasn't got.
+        // Never pushed: work of its own is commits neither the default branch nor
+        // any remote branch has got. A branch cut from another's pushed work
+        // carries that work's commits, and they're the other branch's to ship
+        // (#371).
         let base = default.and_then(|d| {
             [format!("origin/{d}"), d]
                 .into_iter()
                 .find(|r| git_out(cwd, &["rev-parse", "--verify", "--quiet", r.as_str()]).is_ok())
         });
-        let work = base.and_then(|b| ahead(&format!("{b}..HEAD")));
+        let work = base.and_then(|b| {
+            git_out(
+                cwd,
+                &["rev-list", "--count", "HEAD", "--not", &b, "--remotes"],
+            )
+            .ok()
+            .and_then(|n| n.parse::<u32>().ok())
+        });
         if work.unwrap_or(0) == 0 {
             return Some((State::Clean, Some(branch), None));
         }
@@ -546,6 +556,25 @@ mod tests {
         // A branch never pushed isn't asked about, whatever a PR of its name says.
         git(&app, &["checkout", "--quiet", "-b", "fresh"]);
         assert_eq!(of(&app, merged), State::Unpushed);
+    }
+
+    /// A branch cut from another's pushed work, and never pushed itself, has no
+    /// work of its own until it commits: those commits are already on the remote,
+    /// under the other branch's name, and are that branch's to ship (#371).
+    #[test]
+    fn commits_already_on_another_remote_branch_arent_this_branchs_work() {
+        let repo = Repo::new("foreign");
+        let app = repo.app();
+        git(&app, &["checkout", "--quiet", "-b", "theirs"]);
+        std::fs::write(app.join("a.txt"), "theirs").unwrap();
+        commit(&app, "theirs");
+        git(&app, &["push", "--quiet", "-u", "origin", "theirs"]);
+        git(&app, &["checkout", "--quiet", "-b", "mine"]);
+        assert_eq!(of(&app, Pr::None), State::Clean);
+        // Its own commit is work, and only that commit.
+        std::fs::write(app.join("a.txt"), "mine").unwrap();
+        commit(&app, "mine");
+        assert_eq!(of(&app, Pr::None), State::Unpushed);
     }
 
     #[test]
