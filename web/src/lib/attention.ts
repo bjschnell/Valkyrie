@@ -84,6 +84,36 @@ export function attention(w: Waiting): Attn[] {
 export const waitingSessions = (list: Attn[]) =>
   list.flatMap((a) => (a.kind === "decide" || a.kind === "filed" || a.kind === "disk" ? [] : [a.item.session]));
 
+/** A record in Needs you: a decision, a ready item, filed items or a low disk. */
+export type RecordAttn = Exclude<Attn, { kind: "ask" | "stuck" | "done" }>;
+
+/**
+ * A record's row: its kind in a word, its name, where it's from, what it asks.
+ * Every record wears the same square, so the word is what tells a decision an
+ * agent proposed from a ready item the supervisor offers to start (#338).
+ */
+export function recordLine(a: RecordAttn): { word: string; name: string; where: string; ask: string } {
+  if (a.kind === "filed")
+    return { word: "Filed", name: filedLine(a), where: "", ask: a.items.map((i) => i.title).join(" · ") };
+  if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: "", ask: diskLine(a.low) };
+  switch (a.what) {
+    case "decision":
+      return {
+        word: "Decision",
+        name: a.decision.title,
+        where: `${base(a.decision.project)} · ${a.decision.kind} #${a.decision.id}`,
+        ask: a.decision.fresh?.review ? "still true?" : "to accept or reject",
+      };
+    case "launch":
+      return {
+        word: "Ready",
+        name: a.offer.title,
+        where: `${base(a.offer.project)}#${a.offer.number}`,
+        ask: a.offer.why ? `start it? · ${a.offer.why}` : "start it?",
+      };
+  }
+}
+
 /** A Filed row's line: `3 items filed · api`. */
 export function filedLine(a: { project: string | null; items: Item[] }): string {
   const n = a.items.length;

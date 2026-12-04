@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, sessionKind, waitingSessions, type Waiting } from "./attention";
+import { attention, bytes, diskLine, filedLine, recordLine, sessionKind, waitingSessions, type Waiting } from "./attention";
 import type { AgentState, Decision, Item, LaunchOffer, QueueItem } from "../proto";
 
 const q = (session: number, state: AgentState, since: number, flag = false): QueueItem =>
@@ -80,5 +80,26 @@ describe("filedLine", () => {
   it("says how many and where", () => {
     expect(filedLine({ project: "/r/api", items: [item(1, "/r/api", 0), item(2, "/r/api", 0)] })).toBe("2 items filed · api");
     expect(filedLine({ project: null, items: [item(1, undefined, 0)] })).toBe("1 item filed · no repository");
+  });
+});
+
+describe("recordLine", () => {
+  // #338: a decision an agent proposed and a ready item the supervisor offers
+  // used to share one violet square and read alike; kinds are words (UI rule 4).
+  it("names each record's kind in a word of its own", () => {
+    const got = list({
+      proposals: [decision(7, 2)],
+      launches: [offer(1, 1)],
+      items: [item(10, "/r/web", 0)],
+      disk: { low: [{ path: "/srv", free: 1, total: 2 }], since: 0 },
+    });
+    const words = got.map((a) => (a.kind === "decide" || a.kind === "filed" || a.kind === "disk" ? recordLine(a).word : ""));
+    expect(words).toEqual(["Disk low", "Ready", "Decision", "Filed"]);
+  });
+
+  it("says what a ready item is: a backlog item to start, not a decision", () => {
+    const [a] = list({ launches: [{ ...offer(1, 1), title: "Fix login", number: 42, why: "next in the backlog" }] });
+    if (a.kind !== "decide") throw new Error(a.kind);
+    expect(recordLine(a)).toEqual({ word: "Ready", name: "Fix login", where: "api#42", ask: "start it? · next in the backlog" });
   });
 });
