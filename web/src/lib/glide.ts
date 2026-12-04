@@ -37,3 +37,15 @@ export function glide(update: () => void, shifts: boolean): void {
   };
   void run.finished.then(done, done);
 }
+
+/** A transition between pages: `kind` names its CSS (forward, back, fade). The
+ * name goes when it ends, or every glide after it would think one still runs (#339). */
+export function pageTransition(kind: string, swap: () => void): void {
+  const root = document.documentElement;
+  root.dataset.vt = kind;
+  const run = document.startViewTransition(swap);
+  const done = () => {
+    if (root.dataset.vt === kind) delete root.dataset.vt;
+  };
+  void run.finished.then(done, done);
+}
