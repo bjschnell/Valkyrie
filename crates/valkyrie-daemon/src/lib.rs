@@ -1360,7 +1360,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                             let registry = registry.clone();
                             tokio::task::spawn_blocking(move || {
                                 let item = registry.item_of(session);
-                                let answered = s.log_work(n, work::at(&cwd, item.as_ref()));
+                                let answered = s.log_work(
+                                    n,
+                                    work::at(&cwd, item.as_ref(), Some(s.started_in())),
+                                );
                                 habit::record_outcomes(&registry, &s);
                                 if let Some(answered) = answered {
                                     let _ = answers.send((session, answered));
