@@ -33,6 +33,7 @@ import { close, connect, open, useApp } from "./store";
 import { getJson } from "./lib/api";
 import { keyed } from "./lib/input";
 import { setPacks, type Pack } from "./lib/theme";
+import { pageTransition } from "./lib/glide";
 
 type Route =
   | { page: "inbox" }
@@ -151,8 +152,7 @@ export function App() {
         return;
       }
       const d = depth(next) - depth(from);
-      document.documentElement.dataset.vt = d > 0 ? "forward" : d < 0 ? "back" : "fade";
-      document.startViewTransition(swap);
+      pageTransition(d > 0 ? "forward" : d < 0 ? "back" : "fade", swap);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
