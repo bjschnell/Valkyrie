@@ -747,7 +747,7 @@ fn clean(title: &str, body: &str) -> Result<(String, String)> {
     Ok((title, body))
 }
 
-/// The branch a launch makes: `fix/12-tab-crash`, `feat/12-…`, `chore/12-…`, `spike/12-…` or `refactor/12-…`,
+/// The branch a launch makes, by the item's number: `fix/12-tab-crash`, `feat/12-…`, `chore/12-…`, `spike/12-…` or `refactor/12-…`,
 /// as the repo's own branches are named. Only ASCII letters, digits and `-`, so it
 /// is always a valid ref.
 pub fn branch(item: &Item) -> String {
@@ -770,11 +770,13 @@ pub fn branch(item: &Item) -> String {
         }
         slug.push_str(&word.to_ascii_lowercase());
     }
+    // The repository's number, as people and `#N` know the item: the global id
+    // can be another item's number (#343).
     match slug.is_empty() {
-        true => format!("{prefix}/{}", item.id),
+        true => format!("{prefix}/{}", item.number),
         false => format!(
             "{prefix}/{}-{}",
-            item.id,
+            item.number,
             slug.chars()
                 .take(40)
                 .collect::<String>()
@@ -1707,6 +1709,24 @@ mod tests {
         assert_eq!(
             branch(&mk(6, "Can we drop sqlite?", ItemKind::Spike)),
             "spike/6-can-we-drop-sqlite"
+        );
+        // The repository's number, which people and `#N` go by, not the global id:
+        // #304 stored as 315 launched on feat/315-…, the number of a shipped item.
+        let numbered = Item {
+            number: 304,
+            ..mk(
+                315,
+                "A rate-limited turn shows as paused",
+                ItemKind::Feature,
+            )
+        };
+        assert_eq!(branch(&numbered), "feat/304-a-rate-limited-turn-shows");
+        assert_eq!(
+            branch(&Item {
+                number: 9,
+                ..mk(40, "日本語", ItemKind::Chore)
+            }),
+            "chore/9"
         );
         let b = brief(
             &Item {
