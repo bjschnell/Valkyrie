@@ -415,6 +415,14 @@ impl Session {
         // (backlog #322).
         cmd.env(STARTED_ENV, now.as_secs().to_string());
         cmd.env("VALK_SOCKET", &host.socket);
+        // Its checkout, not the directory: a launch in `target/` or `build/` that a
+        // clean removes still names the repository.
+        let launch = if valkyrie_context::project::in_git(&cwd) {
+            valkyrie_context::project::checkout(&cwd)
+        } else {
+            cwd.clone()
+        };
+        cmd.env(crate::work::LAUNCH_ENV, &launch);
         cmd.env("VALK_CONTEXT", &host.context_dir);
         if hooked {
             cmd.env("VALK_SESSION_HOOKS", "1");

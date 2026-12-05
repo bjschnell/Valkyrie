@@ -114,9 +114,16 @@ pub fn current_branch(dir: &Path) -> Option<String> {
     git_out(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }
 
-/// The work at a stop in `cwd` of a session on `item` (see `state_for`). `None`
-/// outside a git repository.
-pub fn at(cwd: &Path, item: Option<&Item>) -> Option<Value> {
+/// Where Valkyrie tells a session it started which directory it was launched in,
+/// for its hooks to know its own checkout from one its shell moved into.
+pub const LAUNCH_ENV: &str = "VALK_LAUNCH_DIR";
+
+/// The work at a stop in `cwd` of a session on `item`, launched in `launch` (see
+/// `state_for` and `judged`). `None` outside a git repository, or in a checkout
+/// that isn't the session's.
+pub fn at(cwd: &Path, item: Option<&Item>, launch: Option<&Path>) -> Option<Value> {
+    // Another session's checkout says nothing about this session's work.
+    judged(cwd, item, launch)?;
     let (state, branch, pr, _) = state_for(cwd, item, &|dir, which| gh_pr(dir, which, GH_TIMEOUT))?;
     Some(json!({"state": state.as_str(), "branch": branch, "pr": pr}))
 }
@@ -187,6 +194,15 @@ pub fn state(
     if ahead("@{upstream}..HEAD").unwrap_or(0) > 0 {
         return Some((State::Unpushed, Some(branch), None));
     }
+    // Cut from the default branch and tracking it (`git worktree add -b X <path>
+    // origin/main`), it tracks that: nothing past it is nothing of its own yet.
+    let merge = git_out(cwd, &["config", &format!("branch.{branch}.merge")]).ok();
+    if default
+        .as_deref()
+        .is_some_and(|d| merge.as_deref() == Some(format!("refs/heads/{d}").as_str()))
+    {
+        return Some((State::Clean, Some(branch), None));
+    }
     let (state, url) = match pr(cwd, &branch) {
         Pr::None => (State::NoPr, None),
         Pr::Open { url, failed, .. } if !failed.is_empty() => (State::PrRed, Some(url)),
@@ -222,10 +238,49 @@ pub fn state_for(
     Some((state, branch, url, dir))
 }
 
+/// Where a stop in `cwd` of a session on `item`, launched in `launch`, is judged:
+/// its work's directory (`dir`), or `None` when `cwd` is a checkout that isn't
+/// the session's (`owns`).
+pub fn judged(cwd: &Path, item: Option<&Item>, launch: Option<&Path>) -> Option<PathBuf> {
+    let dir = dir(cwd, item);
+    (dir != cwd || owns(cwd, item, launch)).then_some(dir)
+}
+
 /// Where a session on `item` in `cwd` has its work (see `state_for`).
 pub fn dir(cwd: &Path, item: Option<&Item>) -> PathBuf {
     item.and_then(|item| item_dir(cwd, item))
         .unwrap_or_else(|| cwd.to_path_buf())
+}
+
+/// Whether a stop in `cwd` is the work of a session on `item` launched in
+/// `launch` (ADR-0013 §1): `cwd` is in the launch's checkout (or a checkout nested
+/// in it: a submodule, a worktree kept inside the repository) or the item's, or
+/// has the item's branch checked out. A shell that moved into another session's
+/// checkout doesn't make that checkout's work this session's. A launch that's
+/// gone (its worktree removed) leaves only the item's. No launch known (a session
+/// Valkyrie didn't start), or one outside git, or a `cwd` outside git: `cwd`, as
+/// before.
+pub fn owns(cwd: &Path, item: Option<&Item>, launch: Option<&Path>) -> bool {
+    use valkyrie_context::project::{checkout, in_git};
+    let Some(launch) = launch.filter(|l| !l.exists() || in_git(l)) else {
+        return true;
+    };
+    if !in_git(cwd) {
+        return true;
+    }
+    let here = checkout(cwd);
+    if launch.exists() && here.starts_with(checkout(launch)) {
+        return true;
+    }
+    item.is_some_and(|item| {
+        item.checkout
+            .as_deref()
+            .is_some_and(|c| c.is_dir() && checkout(c) == here)
+            || item
+                .branch
+                .as_deref()
+                .is_some_and(|b| current_branch(cwd).as_deref() == Some(b))
+    })
 }
 
 /// Where `item`'s branch is checked out, when that's not `cwd`.
@@ -575,6 +630,85 @@ mod tests {
         std::fs::write(app.join("a.txt"), "mine").unwrap();
         commit(&app, "mine");
         assert_eq!(of(&app, Pr::None), State::Unpushed);
+    }
+
+    /// A branch cut with `git worktree add -b X <path> origin/main` tracks the
+    /// default branch: until it commits, there's nothing of its own to push or
+    /// open a pull request for.
+    #[test]
+    fn a_branch_tracking_the_default_branch_has_no_work_until_it_commits() {
+        let repo = Repo::new("tracks-main");
+        let app = repo.app();
+        git(
+            &app,
+            &[
+                "checkout",
+                "--quiet",
+                "-b",
+                "spike",
+                "--track",
+                "origin/main",
+            ],
+        );
+        assert_eq!(of(&app, Pr::None), State::Clean);
+        std::fs::write(app.join("a.txt"), "spike").unwrap();
+        commit(&app, "spike");
+        assert_eq!(of(&app, Pr::None), State::Unpushed);
+    }
+
+    /// ADR-0013 §1: a stop is judged in the session's launch checkout or its
+    /// item's, never in a checkout its shell merely ended up in.
+    #[test]
+    fn a_session_owns_its_launch_and_item_checkouts_only() {
+        let repo = Repo::new("owns");
+        let app = repo.app();
+        let mine = repo.0.join("mine");
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "mine",
+                mine.to_str().unwrap(),
+                "main",
+            ],
+        );
+        std::fs::create_dir_all(mine.join("sub")).unwrap();
+        let item = |checkout: &Path, branch: &str| -> Item {
+            serde_json::from_value(json!({"id": 1, "title": "t", "created": 0, "updated": 0,
+                "checkout": checkout, "branch": branch}))
+            .unwrap()
+        };
+        // Launched by hand, with no launch known: as before, the cwd.
+        assert!(owns(&app, None, None));
+        // In its launch checkout, at any depth.
+        assert!(owns(&mine.join("sub"), None, Some(&mine)));
+        assert!(owns(&mine, None, Some(&mine.join("sub"))));
+        // A checkout nested in the launch's is its too.
+        let nested = mine.join("sub/vendored");
+        std::fs::create_dir_all(&nested).unwrap();
+        git(&nested, &["init", "--quiet", "-b", "main"]);
+        assert!(owns(&nested, None, Some(&mine)));
+        // The shell moved to another session's checkout: not this one's work.
+        assert!(!owns(&app, None, Some(&mine)));
+        // Unless that's where its item is.
+        assert!(owns(&app, Some(&item(&app, "fix")), Some(&mine)));
+        assert!(!owns(&app, Some(&item(&mine, "mine")), Some(&mine)));
+        // Its launch worktree removed, as an agent does when it's done with one:
+        // the shell lands elsewhere, and only the item's checkout is still its.
+        git(
+            &app,
+            &["worktree", "remove", "--force", mine.to_str().unwrap()],
+        );
+        assert!(!owns(&app, None, Some(&mine)));
+        assert!(owns(&app, Some(&item(&app, "fix")), Some(&mine)));
+        // Launched outside git: nothing to compare against, so the cwd.
+        let outside = std::env::temp_dir();
+        if git_out(&outside, &["rev-parse", "--is-inside-work-tree"]).is_err() {
+            assert!(owns(&app, None, Some(&outside)));
+        }
     }
 
     #[test]

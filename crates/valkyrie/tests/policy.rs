@@ -107,12 +107,29 @@ fn stop_on(
 }
 
 fn run_hook(dir: &Path, repo: &Path, active: bool, bin: Option<&Path>, socket: &Path) -> String {
+    run_hook_launched(dir, repo, active, bin, socket, None)
+}
+
+/// `run_hook` in a session Valkyrie launched in `launch`, when given.
+fn run_hook_launched(
+    dir: &Path,
+    repo: &Path,
+    active: bool,
+    bin: Option<&Path>,
+    socket: &Path,
+    launch: Option<&Path>,
+) -> String {
     let mut path = std::env::var_os("PATH").unwrap_or_default();
     if let Some(bin) = bin {
         let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
         path = std::env::join_paths(dirs.collect::<Vec<_>>()).unwrap();
     }
-    let mut child = Command::new(BIN)
+    let mut hook = Command::new(BIN);
+    match launch {
+        Some(launch) => hook.env("VALK_LAUNCH_DIR", launch),
+        None => hook.env_remove("VALK_LAUNCH_DIR"),
+    };
+    let mut child = hook
         .args(["hook", "claude"])
         .env("VALK_SESSION", "1")
         .env("VALK_SOCKET", socket)
@@ -619,4 +636,80 @@ fn ci_fix_reads_the_taken_items_worktree_not_the_cwd() {
     let reason = v["reason"].as_str().unwrap();
     assert!(reason.contains("PR #101 (branch `fix/65`)"), "{reason}");
     assert_eq!(payload["valk_continued"]["pr"], red, "{payload}");
+}
+
+/// ADR-0013 §1: a stop is judged where the session works, not wherever its shell
+/// ended up. An agent that removed its own worktree has its shell put back in
+/// another session's checkout, whose work isn't its to ship.
+#[test]
+fn a_stop_in_another_sessions_checkout_is_not_this_sessions_work() {
+    let dir = Dir(std::env::temp_dir().join(format!("valkyrie-foreign-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = dir.0.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(
+        &dir.0,
+        &["init", "--quiet", "--bare", "-b", "main", "origin.git"],
+    );
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    git(&repo, &["remote", "add", "origin", "../origin.git"]);
+    git(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+    // Another session's work in the main checkout: a change not committed.
+    git(&repo, &["checkout", "--quiet", "-b", "theirs"]);
+    std::fs::write(repo.join("a.txt"), "theirs").unwrap();
+    // This session's own worktree, launched in.
+    let mine = dir.0.join("app-mine");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "mine",
+            mine.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let store = valkyrie_context::Store::new(dir.0.join("context"));
+    let human = Provenance {
+        by: "human".into(),
+        ..Default::default()
+    };
+    store
+        .decide(
+            &NewDecision {
+                cwd: repo.clone(),
+                title: "Ship finished work by pushing its branch".into(),
+                body: "template: ship\nuntil: push".into(),
+                kind: DecisionKind::Policy,
+                propose: false,
+                supersedes: None,
+                review_every: None,
+                session: None,
+                scope: None,
+            },
+            human,
+            1,
+        )
+        .unwrap();
+    let socket = dir.0.join("run/none.sock");
+    let stop =
+        |launch: Option<&Path>| run_hook_launched(&dir.0, &repo, false, None, &socket, launch);
+
+    // The session that launched there is told to ship it.
+    assert!(stop(Some(&repo)).contains("aren't committed"));
+    // Not launched by Valkyrie: the cwd, as before.
+    assert!(stop(None).contains("aren't committed"));
+    // Launched in its own worktree: the main checkout's work isn't its.
+    assert_eq!(stop(Some(&mine)), "");
+    // Its worktree removed, the shell put back in the main checkout: still not.
+    git(
+        &repo,
+        &["worktree", "remove", "--force", mine.to_str().unwrap()],
+    );
+    assert_eq!(stop(Some(&mine)), "");
 }
