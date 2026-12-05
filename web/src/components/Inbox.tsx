@@ -57,17 +57,17 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
   const [swiped, setSwiped] = useState<SessionId | null>(null);
   // Everything waiting on you, sessions (Ask, Stuck, Done) then records (Decide,
   // Filed), each drawn once: a waiting session as its card, the rest as a row
-  // under Running or Quiet. A row keeps its number, which Alt+digit goes to.
+  // under Sessions, in tab order whatever their state, so a row only moves when
+  // it starts or stops waiting on you. A row keeps its number, which Alt+digit
+  // goes to.
   const needs = useAttention();
   const records = needs.filter(isRecord);
   const waiting = needs.flatMap((a) => (isRecord(a) ? [] : [a.item]));
   const queued = new Set(queue.map((q) => q.session));
   const rows = sessions.map((s, i) => ({ s, n: i + 1 })).filter(({ s }) => !queued.has(s.id));
-  const running = rows.filter(({ s }) => s.exited === null && s.status.state === "working");
-  const quiet = rows.filter(({ s }) => !(s.exited === null && s.status.state === "working"));
   // What j/k move through, in the order they're drawn: `new` for New session,
   // keys, `s<id>` for a session.
-  const order = [...(wide ? ["new"] : []), ...needs.map((a) => a.key), ...[...running, ...quiet].map(({ s }) => `s${s.id}`)];
+  const order = [...(wide ? ["new"] : []), ...needs.map((a) => a.key), ...rows.map(({ s }) => `s${s.id}`)];
   const selected = order[sel] ?? null;
 
   // n starts a session; j/k pick a card or row, Enter opens it (or a record's
@@ -240,22 +240,13 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
           <NotifyHint />
         </div>
 
-        {running.length > 0 && (
+        {(rows.length > 0 || sessions.length === 0) && (
           <section>
             <h2 className="section-title">
-              Running <span className="count">{running.length}</span>
-            </h2>
-            <div className="list">{running.map(row)}</div>
-          </section>
-        )}
-
-        {(quiet.length > 0 || sessions.length === 0) && (
-          <section>
-            <h2 className="section-title">
-              Quiet <span className="count">{quiet.length}</span>
+              Sessions <span className="count">{rows.length}</span>
             </h2>
             <div className="list">
-              {quiet.map(row)}
+              {rows.map(row)}
               {sessions.length === 0 && (
                 <EmptyState
                   title="No sessions yet"
