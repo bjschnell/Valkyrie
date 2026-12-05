@@ -109,8 +109,12 @@ pub(crate) fn lane(item: &Item, sessions: &[SessionInfo], boot: u64) -> Lane {
         return match s.status.state {
             AgentState::NeedsInput | AgentState::Blocked => Lane::Needs,
             _ if item.pr.is_some() => Lane::Review,
-            // An Esc-interrupted turn finished nothing: it isn't up for review.
-            AgentState::Working | AgentState::Stale | AgentState::Interrupted => Lane::Running,
+            // An Esc-interrupted turn finished nothing: it isn't up for review, and
+            // a rate-limited one carries on by itself.
+            AgentState::Working
+            | AgentState::Stale
+            | AgentState::Interrupted
+            | AgentState::Paused => Lane::Running,
             _ => Lane::Review,
         };
     }

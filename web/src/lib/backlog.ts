@@ -103,6 +103,8 @@ export function lane(item: Item, sessions: SessionInfo[], boot: number): Lane {
         return "needs";
       case "working":
       case "stale":
+      // Waiting out a rate limit: it carries on by itself.
+      case "paused":
         return item.pr ? "review" : "running";
       case "interrupted":
         // An Esc-interrupted turn finished nothing: it isn't up for review.

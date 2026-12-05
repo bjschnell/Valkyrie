@@ -10,6 +10,7 @@ import {
 import { isNegative, plainYes, weakSummary, type Choice } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
+import { resetsAt } from "../lib/paused";
 import { answer, answerAll, kill, refreshUnreadDocs, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
@@ -493,6 +494,7 @@ function SessionRow({
   const now = useApp((st) => st.now);
   const queued = useApp((st) => st.queue.some((q) => q.session === s.id));
   const state = s.exited !== null ? "exited" : s.status.state;
+  const resets = resetsAt(s.status, now);
   // Where the row is while a finger drags it; null when it rests.
   const [drag, setDrag] = useState<number | null>(null);
   // Null until the finger has moved far enough to tell a swipe from a scroll.
@@ -580,6 +582,7 @@ function SessionRow({
               ? `exited ${s.exited ?? ""}`
               : STATE_LABEL[state]}
             {s.status.summary ? ` · ${s.status.summary}` : ""}
+            {resets && state === "paused" ? ` · resets ${resets}` : ""}
             {s.report ? <span className="report"> · {s.report}</span> : null}
           </span>
           {s.overlap ? (

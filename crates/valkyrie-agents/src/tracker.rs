@@ -14,6 +14,9 @@ pub const DENY_AFTER_MS: u64 = 2_000;
 const CLOCK_STEP_US: u64 = 5_000_000;
 /// Working with no output or events for this long → `Stale`.
 pub const STALE_AFTER_MS: u64 = 5 * 60_000;
+/// Claude picks a rate-limited turn back up a minute or so after its window
+/// resets; still paused this long after, it won't, and the session is the human's.
+pub const RESUME_GRACE_MS: u64 = 10 * 60_000;
 /// The summary while a finished turn waits on background work it started.
 const BACKGROUND: &str = "background work still running";
 
@@ -176,6 +179,16 @@ impl Tracker {
             }
             E::TurnFailed { summary } => {
                 self.set(S::Blocked, None, Some(summary.clone()), now, watching)
+            }
+            E::RateLimited { window, resets_at } => {
+                let changed = self.set(S::Paused, None, Some(window.clone()), now, watching);
+                let resets_at = *resets_at;
+                let moved = self.status.resets_at != resets_at;
+                self.status.resets_at = resets_at;
+                if moved && !changed {
+                    self.status.seq += 1;
+                }
+                changed || moved
             }
             // Agents with hooks ring the bell for things their hooks already report.
             E::Bell => {
@@ -382,6 +395,18 @@ impl Tracker {
         {
             return self.set(AgentState::Stale, None, None, now, watching);
         }
+        if self.status.state == AgentState::Paused
+            && let Some(at) = self.status.resets_at
+            && now >= (at * 1000).saturating_add(RESUME_GRACE_MS)
+        {
+            let window = self
+                .status
+                .summary
+                .clone()
+                .unwrap_or_else(|| "limit".into());
+            let summary = format!("{window} reset, but it didn't carry on");
+            return self.set(AgentState::Blocked, None, Some(summary), now, watching);
+        }
         self.status.hooked && self.check_interrupted(now, watching)
     }
 
@@ -477,6 +502,7 @@ impl Tracker {
         s.state = state;
         s.ask = ask;
         s.summary = summary;
+        s.resets_at = None;
         s.seq += 1;
         s.seen = watching;
         self.dialog_seen = false;
@@ -1011,5 +1037,53 @@ mod tests {
             false
         ));
         assert!(t.status().seen, "answering the first isn't news to push");
+    }
+
+    fn limited(resets_at: Option<u64>) -> E {
+        E::RateLimited {
+            window: "5-hour limit".into(),
+            resets_at,
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_pauses_until_claude_carries_on_by_itself() {
+        let mut t = tracker();
+        t.apply(&E::PromptSubmitted, 0, false);
+        assert!(t.apply(&limited(Some(3_600)), 1_000, false));
+        let s = t.status();
+        assert_eq!(s.state, S::Paused);
+        assert_eq!(s.summary.as_deref(), Some("5-hour limit"));
+        assert_eq!(s.resets_at, Some(3_600));
+        // Nothing turns it stale or interrupted while it waits.
+        assert!(!t.tick(3_600_000, false));
+        // Claude's own "usage limit has reset, continue" prompt at the reset.
+        assert!(t.apply(&E::PromptSubmitted, 3_660_000, false));
+        let s = t.status();
+        assert_eq!((s.state, s.resets_at), (S::Working, None));
+    }
+
+    #[test]
+    fn a_pause_past_its_reset_goes_to_the_human() {
+        let mut t = tracker();
+        t.apply(&limited(Some(3_600)), 1_000, false);
+        assert!(!t.tick(3_600_000 + RESUME_GRACE_MS - 1, false));
+        assert!(t.tick(3_600_000 + RESUME_GRACE_MS, false));
+        let s = t.status();
+        assert_eq!(s.state, S::Blocked);
+        assert_eq!(
+            s.summary.as_deref(),
+            Some("5-hour limit reset, but it didn't carry on")
+        );
+        assert!(!s.seen);
+        assert_eq!(s.resets_at, None);
+    }
+
+    #[test]
+    fn a_pause_with_no_known_reset_waits_on_the_agent() {
+        let mut t = tracker();
+        t.apply(&limited(None), 1_000, false);
+        assert!(!t.tick(u64::MAX / 2, false));
+        assert_eq!(t.status().state, S::Paused);
     }
 }

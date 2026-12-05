@@ -802,7 +802,10 @@ mod tests {
                 state(1_000_210, 8, "working", None, "", true),
                 // Seen only on the screen: no hook, no summary.
                 state(1_000_220, 9, "review_ready", None, "", false),
-                state(1_000_300, 10, "blocked", None, "exited with code 1", false),
+                // Waiting out a rate limit, which Claude resumes by itself: not a stop.
+                state(1_000_250, 10, "working", None, "", true),
+                state(1_000_260, 11, "paused", None, "5-hour limit", false),
+                state(1_000_300, 12, "blocked", None, "exited with code 1", false),
                 json!({"k": "state", "t": 1_000_400, "status": {"agent": "claude"}}),
             ],
         );

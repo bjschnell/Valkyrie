@@ -777,7 +777,8 @@ impl Theme {
             AgentState::Blocked => self.blocked,
             AgentState::ReviewReady => self.done,
             AgentState::Interrupted | AgentState::Stale => self.blocked,
-            AgentState::Working => self.working,
+            // Mid-task and carries on by itself once its window resets.
+            AgentState::Working | AgentState::Paused => self.working,
             AgentState::Idle | AgentState::Exited => self.muted,
         }
     }
@@ -999,6 +1000,7 @@ pub fn state_word(state: AgentState) -> &'static str {
         AgentState::Blocked | AgentState::Interrupted | AgentState::Stale => "stuck",
         AgentState::ReviewReady => "finished",
         AgentState::Working => "working",
+        AgentState::Paused => "paused",
         AgentState::Idle | AgentState::Exited => "quiet",
     }
 }
@@ -1066,6 +1068,7 @@ pub fn state_icon(state: AgentState, frame: usize) -> &'static str {
         | AgentState::Interrupted
         | AgentState::Stale => "●",
         AgentState::Working => SPIN[frame % SPIN.len()],
+        AgentState::Paused => "‖",
         AgentState::Idle | AgentState::Exited => "○",
     }
 }

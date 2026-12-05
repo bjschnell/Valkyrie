@@ -890,7 +890,10 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     s.cwd.display()
                 );
                 if let Some(summary) = &s.status.summary {
-                    println!("     {summary}");
+                    match s.status.resets_at.filter(|_| s.exited.is_none()) {
+                        Some(at) => println!("     {summary} · resets {}", local_time(at)),
+                        None => println!("     {summary}"),
+                    }
                 }
                 if let Some(report) = &s.report {
                     println!("     ▸ {report}");
@@ -1962,6 +1965,25 @@ fn init_logging() {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .log_internal_errors(false)
         .init();
+}
+
+/// A reset time in local time: `00:20` within the day, `Thu 08:00` further off.
+fn local_time(at: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let format = if at.saturating_sub(now) >= 86_400 {
+        "%a %H:%M"
+    } else {
+        "%H:%M"
+    };
+    jiff::Timestamp::from_second(at as i64)
+        .map(|ts| {
+            ts.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime(format)
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
