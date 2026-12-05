@@ -305,8 +305,8 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
                 .as_str()
                 .and_then(pick_summary_line),
         },
-        "StopFailure" if let Some(window) = rate_limit_window(p) => E::RateLimited {
-            window: window.to_owned(),
+        "StopFailure" if rate_limit_window(p).is_some() => E::RateLimited {
+            window: rate_limit_window(p).unwrap_or_default().to_owned(),
             resets_at: p["valk_resets_at"].as_u64(),
         },
         "StopFailure" => {
