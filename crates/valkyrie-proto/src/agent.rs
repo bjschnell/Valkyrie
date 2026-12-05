@@ -13,6 +13,10 @@ pub enum AgentState {
     NeedsInput,
     /// A failed turn, or the program exited with an error.
     Blocked,
+    /// The turn hit a plan's rate limit and waits for the window to reset
+    /// (`AgentStatus::resets_at`); the agent picks it back up on its own, so it
+    /// doesn't need the human.
+    Paused,
     /// A turn finished and the human hasn't looked yet.
     ReviewReady,
     Idle,
@@ -30,6 +34,7 @@ impl AgentState {
             AgentState::Working => "working",
             AgentState::NeedsInput => "needs input",
             AgentState::Blocked => "blocked",
+            AgentState::Paused => "paused",
             AgentState::ReviewReady => "done",
             AgentState::Idle => "idle",
             AgentState::Interrupted => "interrupted?",
@@ -70,6 +75,10 @@ pub struct AgentStatus {
     pub seen: bool,
     /// At least one hook event arrived, so state isn't heuristics only.
     pub hooked: bool,
+    /// For `Paused`: when the window it hit resets (seconds since the epoch), if
+    /// the plan's quota reading said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
 }
 
 impl Default for AgentStatus {
@@ -89,6 +98,7 @@ impl AgentStatus {
             seq: 0,
             seen: true,
             hooked: false,
+            resets_at: None,
         }
     }
 }

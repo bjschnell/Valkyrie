@@ -1340,6 +1340,12 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 // agent is still at it, and nothing should say it finished.
                 let turn_ended =
                     payload["hook_event_name"] == "Stop" && payload["valk_continued"].is_null();
+                let mut payload = payload;
+                if payload["hook_event_name"] == "StopFailure"
+                    && let Some(at) = quota::resets_at(registry.quota.borrow().as_deref(), &payload)
+                {
+                    payload["valk_resets_at"] = at.into();
+                }
                 match registry.get(session) {
                     Ok(s) => {
                         let heard = s.hook(&agent, sent_us, payload);

@@ -58,6 +58,34 @@ impl Registry {
     }
 }
 
+/// When the window a rate-limited turn hit resets, for its `StopFailure`
+/// payload: the reading's time for the window Claude named, else the soonest
+/// reset among the full windows. `None` for any other failure, or when the
+/// reading has no reset still ahead.
+pub(crate) fn resets_at(held: Option<&Quota>, payload: &serde_json::Value) -> Option<u64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    reset_of(held?, valkyrie_agents::rate_limit_window(payload)?, now)
+}
+
+fn reset_of(quota: &Quota, window: &str, now: u64) -> Option<u64> {
+    let ahead = |at: &u64| *at > now;
+    let named = valkyrie_agents::quota_window(window);
+    // The window it hit, when the reading has it: a reset already past means the
+    // reading is stale, not that another window applies.
+    if let Some(limit) = named.and_then(|n| quota.limits.iter().find(|l| l.name == n)) {
+        return limit.resets_at.filter(ahead);
+    }
+    quota
+        .limits
+        .iter()
+        .filter(|l| l.used >= 100)
+        .filter_map(|l| l.resets_at)
+        .filter(ahead)
+        .min()
+}
+
 fn save(path: &Path, quota: &Quota) -> anyhow::Result<()> {
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(quota)?)?;
@@ -103,5 +131,28 @@ mod tests {
         save(&path, &reading(5, 42)).unwrap();
         assert_eq!(load(&path).as_deref(), Some(&reading(5, 42)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_rate_limit_resets_with_the_window_it_hit() {
+        let limit = |name: &str, used, resets_at| QuotaLimit {
+            name: name.into(),
+            used,
+            resets_at: Some(resets_at),
+        };
+        let quota = Quota {
+            at: 100,
+            limits: vec![limit("five_hour", 100, 500), limit("seven_day", 100, 900)],
+        };
+        assert_eq!(reset_of(&quota, "5-hour limit", 200), Some(500));
+        assert_eq!(reset_of(&quota, "weekly limit", 200), Some(900));
+        // A window the reading doesn't name: the soonest full one.
+        assert_eq!(reset_of(&quota, "Opus weekly limit", 200), Some(500));
+        // Its window reset already: a stale reading, not the week's reset.
+        assert_eq!(reset_of(&quota, "5-hour limit", 600), None);
+        assert_eq!(reset_of(&quota, "weekly limit", 1000), None);
+        let payload = serde_json::json!({"hook_event_name": "StopFailure",
+            "error": "rate_limit", "last_assistant_message": "You're out of usage credits."});
+        assert_eq!(resets_at(Some(&quota), &payload), None);
     }
 }

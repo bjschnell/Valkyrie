@@ -305,6 +305,10 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
                 .as_str()
                 .and_then(pick_summary_line),
         },
+        "StopFailure" if let Some(window) = rate_limit_window(p) => E::RateLimited {
+            window: window.to_owned(),
+            resets_at: p["valk_resets_at"].as_u64(),
+        },
         "StopFailure" => {
             let error = ["error_type", "error"]
                 .iter()
@@ -316,6 +320,38 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
         }
         _ => return None,
     })
+}
+
+/// For a turn that failed on a plan's rate limit that resets by itself, the
+/// window as Claude words it: "5-hour limit" from "You've hit your 5-hour limit ·
+/// resets 12:20am (…)". `None` for any other failure, and for spent usage
+/// credits ("You're out of usage credits"), which wait on the human.
+pub fn rate_limit_window(p: &Value) -> Option<&str> {
+    let error = ["error_type", "error"].iter().find_map(|k| p[k].as_str());
+    if error != Some("rate_limit") {
+        return None;
+    }
+    let message = p["last_assistant_message"].as_str()?;
+    let (hit, _) = message.split_once(" · resets")?;
+    let window = hit.split_once("hit your ").map_or(hit, |(_, w)| w).trim();
+    (!window.is_empty()).then_some(window)
+}
+
+/// The quota reading's name for a window Claude words as `window`: `five_hour`,
+/// `seven_day`, `seven_day_opus`, … `None` for one it doesn't know.
+pub fn quota_window(window: &str) -> Option<&'static str> {
+    let w = window.to_lowercase();
+    if w.contains("5-hour") || w.contains("session") {
+        Some("five_hour")
+    } else if w.contains("opus") {
+        Some("seven_day_opus")
+    } else if w.contains("sonnet") {
+        Some("seven_day_sonnet")
+    } else if w.contains("weekly") || w.contains("week") {
+        Some("seven_day")
+    } else {
+        None
+    }
 }
 
 /// The spinner (`✽ Drizzling… (8s · ↓ 140 tokens)`, `(1m 5s · …` past a minute;
@@ -526,6 +562,63 @@ mod tests {
                 summary: "Turn failed: rate_limit".into()
             })
         );
+    }
+
+    /// Claude's own words for a rate limit (2.1.30x), and the reset time the daemon
+    /// adds from the quota reading.
+    #[test]
+    fn a_rate_limit_that_resets_pauses_and_spent_credits_still_block() {
+        let n = |p: Value| normalize(&p);
+        let hit = |message: &str, resets: Option<u64>| {
+            let mut p = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+                               "last_assistant_message": message});
+            if let Some(at) = resets {
+                p["valk_resets_at"] = json!(at);
+            }
+            p
+        };
+        assert_eq!(
+            n(hit(
+                "You've hit your 5-hour limit · resets 12:20am (America/Vancouver)",
+                Some(1_796_465_400)
+            )),
+            Some(E::RateLimited {
+                window: "5-hour limit".into(),
+                resets_at: Some(1_796_465_400),
+            })
+        );
+        assert_eq!(
+            n(hit(
+                "You've hit your weekly limit · resets 8am (America/Vancouver)",
+                None
+            )),
+            Some(E::RateLimited {
+                window: "weekly limit".into(),
+                resets_at: None,
+            })
+        );
+        // No reset coming: that one's yours.
+        assert_eq!(
+            n(hit(
+                "You're out of usage credits. Run /usage-credits to keep going",
+                None
+            )),
+            Some(E::TurnFailed {
+                summary: "Turn failed: rate_limit".into()
+            })
+        );
+        // Another failure that happens to mention a reset isn't a rate limit.
+        let mut other = hit("You've hit your 5-hour limit · resets 1am", None);
+        other["error"] = json!("server_error");
+        assert!(matches!(n(other), Some(E::TurnFailed { .. })));
+    }
+
+    #[test]
+    fn claude_windows_map_to_the_quota_reading() {
+        assert_eq!(quota_window("5-hour limit"), Some("five_hour"));
+        assert_eq!(quota_window("weekly limit"), Some("seven_day"));
+        assert_eq!(quota_window("Opus weekly limit"), Some("seven_day_opus"));
+        assert_eq!(quota_window("limit"), None);
     }
 
     #[test]

@@ -12,7 +12,10 @@ use serde_json::Value;
 use std::path::Path;
 use valkyrie_proto::{AgentState, AgentStatus, AskKind, QueueItem};
 
-pub use claude::{ambient_commands, install_ambient, remove_ambient, statusline_quota};
+pub use claude::{
+    ambient_commands, install_ambient, quota_window, rate_limit_window, remove_ambient,
+    statusline_quota,
+};
 pub use tracker::{DENY_AFTER_MS, INTERRUPT_AFTER_MS, STALE_AFTER_MS, Tracker};
 
 /// What adapters normalize hook payloads (and PTY signals) into.
@@ -46,6 +49,14 @@ pub enum AgentEvent {
     },
     TurnFailed {
         summary: String,
+    },
+    /// The turn hit a plan's rate limit that resets on its own (not spent credits).
+    /// `window` says which, as the agent words it ("5-hour limit"); `resets_at`
+    /// (seconds since the epoch) is the daemon's, from the quota reading.
+    RateLimited {
+        window: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
     },
     Interrupted,
     Bell,
@@ -159,7 +170,9 @@ pub fn queued(s: &AgentStatus) -> bool {
         | AgentState::ReviewReady
         | AgentState::Interrupted
         | AgentState::Stale => !s.seen,
-        AgentState::Working | AgentState::Idle | AgentState::Exited => false,
+        // Waiting out a rate limit: the agent carries on by itself, so it shows on
+        // its row, not as something that needs you.
+        AgentState::Paused | AgentState::Working | AgentState::Idle | AgentState::Exited => false,
     }
 }
 
@@ -169,7 +182,7 @@ fn rank(state: AgentState) -> u8 {
         AgentState::Blocked => 1,
         AgentState::ReviewReady => 2,
         AgentState::Interrupted | AgentState::Stale => 3,
-        AgentState::Working | AgentState::Idle | AgentState::Exited => 4,
+        AgentState::Paused | AgentState::Working | AgentState::Idle | AgentState::Exited => 4,
     }
 }
 
@@ -227,6 +240,16 @@ mod tests {
         assert!(queued(&s));
         s.state = AgentState::Working;
         assert!(!queued(&s));
+    }
+
+    #[test]
+    fn a_paused_session_is_never_queued() {
+        let mut s = AgentStatus::new("claude", 0);
+        s.state = AgentState::Paused;
+        for seen in [false, true] {
+            s.seen = seen;
+            assert!(!queued(&s));
+        }
     }
 
     #[test]

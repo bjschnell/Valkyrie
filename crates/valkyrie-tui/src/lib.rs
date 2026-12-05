@@ -8834,11 +8834,20 @@ fn inbox_session_row(
     if s.clients > 0 {
         text.push("◉ ".fg(t.muted));
     }
-    if let Some(summary) = &s.status.summary {
+    let summary = if state == AgentState::Paused {
+        Some(paused_line(
+            &s.status,
+            now / 1000,
+            &jiff::tz::TimeZone::system(),
+        ))
+    } else {
+        s.status.summary.clone()
+    };
+    if let Some(summary) = summary {
         if !text.is_empty() && s.exited.is_some() {
             text.push("  ".into());
         }
-        text.push(summary.clone().fg(t.secondary()));
+        text.push(summary.fg(t.secondary()));
     }
     // What it published on its tab with `valk status`.
     if let Some(report) = &s.report {
@@ -9087,6 +9096,28 @@ fn now_ms() -> u64 {
 }
 
 /// `42s`, `5m`, `3h`, `2d`.
+/// A rate-limited session's line: `paused · 5-hour limit · resets 00:20`, the day
+/// too when the reset is a day or more off (`resets Thu 08:00`).
+fn paused_line(s: &AgentStatus, now_secs: u64, tz: &jiff::tz::TimeZone) -> String {
+    let window = s.summary.as_deref().unwrap_or("rate limit");
+    let Some(at) = s.resets_at else {
+        return format!("paused · {window}");
+    };
+    let when = jiff::Timestamp::from_second(at as i64)
+        .map(|ts| {
+            let format = if at.saturating_sub(now_secs) >= 86_400 {
+                "%a %H:%M"
+            } else {
+                "%H:%M"
+            };
+            ts.to_zoned_datetime(tz.clone())
+                .strftime(format)
+                .to_string()
+        })
+        .unwrap_or_default();
+    format!("paused · {window} · resets {when}")
+}
+
 fn age(since_ms: u64, now_ms: u64) -> String {
     let s = now_ms.saturating_sub(since_ms) / 1000;
     match s {
@@ -9767,6 +9798,26 @@ fn added_repo(
 mod tests {
     use super::*;
     use valkyrie_proto::{Cursor, Span};
+
+    #[test]
+    fn a_paused_row_names_its_window_and_reset() {
+        let tz = jiff::tz::TimeZone::UTC;
+        let mut s = AgentStatus::new("claude", 0);
+        s.state = AgentState::Paused;
+        s.summary = Some("5-hour limit".into());
+        assert_eq!(paused_line(&s, 0, &tz), "paused · 5-hour limit");
+        // 2027-01-01 00:20 UTC, an hour off, then six days off.
+        s.resets_at = Some(1_798_762_800);
+        assert_eq!(
+            paused_line(&s, 1_798_759_200, &tz),
+            "paused · 5-hour limit · resets 00:20"
+        );
+        s.summary = Some("weekly limit".into());
+        assert_eq!(
+            paused_line(&s, 1_798_762_800 - 6 * 86_400, &tz),
+            "paused · weekly limit · resets Fri 00:20"
+        );
+    }
 
     /// `$VISUAL` may quote a path with spaces and carry arguments: it runs
     /// through the shell, the file after it.

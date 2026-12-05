@@ -85,6 +85,7 @@ export const STATE_LABEL: Record<AgentState, string> = {
   working: "working",
   needs_input: "needs input",
   blocked: "blocked",
+  paused: "paused",
   review_ready: "done",
   idle: "idle",
   interrupted: "interrupted?",

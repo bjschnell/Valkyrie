@@ -575,6 +575,7 @@ h1[tabindex="-1"]:focus {
 .state-interrupted { --state: var(--interrupted); }
 .state-stale { --state: var(--interrupted); }
 .state-working { --state: var(--working); }
+.state-paused { --state: var(--working); }
 
 .card-head {
   display: flex;
@@ -1006,12 +1007,20 @@ html.with-tabs .offline-banner {
   --state: var(--faint);
 }
 
+/* Waiting out a rate limit (#304): a pause mark in the working color, since the
+   agent carries on by itself once the window resets. */
+.state-icon.state-text-paused {
+  border-radius: 0;
+  background: linear-gradient(to right, var(--state) 0 35%, transparent 35% 65%, var(--state) 65%);
+}
+
 .state-text-needs_input { --state: var(--needs); color: var(--needs); }
 .state-text-blocked,
 .state-text-interrupted,
 .state-text-stale { --state: var(--blocked); color: var(--blocked); }
 .state-text-review_ready { --state: var(--done); color: var(--done); }
-.state-text-working { --state: var(--working); color: var(--working); }
+.state-text-working,
+.state-text-paused { --state: var(--working); color: var(--working); }
 .state-text-idle,
 .state-text-exited { --state: var(--idle); color: var(--idle); }
 

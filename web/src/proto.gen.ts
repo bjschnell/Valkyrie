@@ -2,7 +2,7 @@
 // After changing a wire type, run `UPDATE_PROTO_TS=1 cargo test -p valkyrie-proto proto_ts`.
 // web/src/proto.ts re-exports these and adds what only the web app sends or reads.
 
-export type AgentState = "working" | "needs_input" | "blocked" | "review_ready" | "idle" | "interrupted" | "stale" | "exited";
+export type AgentState = "working" | "needs_input" | "blocked" | "paused" | "review_ready" | "idle" | "interrupted" | "stale" | "exited";
 
 export type AgentStatus = { 
 /**
@@ -28,7 +28,12 @@ seen: boolean,
 /**
  * At least one hook event arrived, so state isn't heuristics only.
  */
-hooked: boolean, };
+hooked: boolean, 
+/**
+ * For `Paused`: when the window it hit resets (seconds since the epoch), if
+ * the plan's quota reading said.
+ */
+resets_at?: number | null, };
 
 /**
  * What a `NeedsInput` session is waiting for.
