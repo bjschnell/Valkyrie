@@ -3071,7 +3071,7 @@ impl App {
     /// The Inbox's rows in the order they're drawn: the sessions waiting on you,
     /// one row for the decisions agents proposed, one for the ready items the
     /// supervisor offers to start, one for the items agents filed, then the rest
-    /// of the sessions, Running before Quiet (spec: Inbox).
+    /// of the sessions in tab order (spec: Inbox).
     fn inbox_rows(&self) -> Vec<InboxRow> {
         let mut rows = vec![InboxRow::Compose];
         // First: with the disk full, nothing else gets done.
@@ -3971,15 +3971,17 @@ impl App {
             })
     }
 
-    /// The sessions the Inbox lists under Running, then Quiet: each one not
-    /// already in Needs you, so every session is drawn once. Tab order within each.
+    /// The sessions the Inbox lists under Sessions: each one not already in Needs
+    /// you, so every session is drawn once. Tab order whatever their state, so a
+    /// row only moves when it starts or stops waiting on you; the panes of a split
+    /// tab sit together.
     fn others(&self) -> Vec<&SessionInfo> {
-        let (running, quiet): (Vec<&SessionInfo>, Vec<&SessionInfo>) = self
-            .sessions
-            .iter()
+        self.tabs()
+            .into_iter()
+            .flatten()
+            .map(|i| &self.sessions[i])
             .filter(|s| !self.queue.iter().any(|q| q.session == s.id))
-            .partition(|s| is_running(s));
-        running.into_iter().chain(quiet).collect()
+            .collect()
     }
 
     /// The selection's row in the queue, if it is there.
@@ -6650,13 +6652,13 @@ impl App {
         }
     }
 
-    /// The Inbox: Needs you, Running, Quiet, each session once (spec: Inbox). A
-    /// group shows only while it has rows; its state's mark, name and count head
-    /// it, then a hairline to the frame (backlog #286). `area` is inside the frame.
+    /// The Inbox: Needs you, then Sessions in tab order, each session once (spec:
+    /// Inbox, backlog #342). A group shows only while it has rows; its name and
+    /// count head it (Needs you's in its state's mark and color), then a hairline
+    /// to the frame (backlog #286). `area` is inside the frame.
     fn draw_inbox(&self, frame: &mut ratatui::Frame, area: Rect, now: u64, spin: usize) {
         let t = self.settings.theme;
         let others = self.others();
-        let running = others.iter().take_while(|s| is_running(s)).count();
         let inner = area;
 
         if self.need_you() == 0 && others.is_empty() {
@@ -6709,18 +6711,18 @@ impl App {
             if !lines.is_empty() {
                 lines.push((None, Line::default()));
             }
-            // Color means state (rule 4): the group's, on its mark and name.
+            // Color means state (rule 4): Needs you's, on its mark and name.
+            // Sessions holds every state, so it has neither.
             let (mark, color) = match name {
-                "Needs you" => ("●", t.needs),
-                "Running" => ("◐", t.working),
-                _ => ("○", t.muted),
+                "Needs you" => ("● ", t.needs),
+                _ => ("", t.muted),
             };
-            let head = format!(" {mark} {name} {n} ");
+            let head = format!(" {mark}{name} {n} ");
             let rule = width.saturating_sub(head.chars().count() + 1);
             lines.push((
                 None,
                 Line::from(vec![
-                    format!(" {mark} {name} ").fg(color).bold(),
+                    format!(" {mark}{name} ").fg(color).bold(),
                     n.to_string().fg(t.dim()),
                     " ".into(),
                     "─".repeat(rule).fg(t.border),
@@ -6748,28 +6750,21 @@ impl App {
             let line = match *row {
                 // Drawn above, its own lines.
                 InboxRow::Compose => continue,
-                InboxRow::Queue(q) => inbox_queue_row(&self.queue[q], now, spin, width, t),
+                InboxRow::Queue(q) => {
+                    let tab = self.tab_of(self.queue[q].session);
+                    inbox_queue_row(&self.queue[q], tab, now, spin, width, t)
+                }
                 InboxRow::Decide => self.decide_row(now, width),
                 InboxRow::Ready => self.ready_row(now, width),
                 InboxRow::Filed => self.filed_row(now, width),
                 InboxRow::Disk => self.disk_row(width),
                 InboxRow::Session(id) => {
                     let s = others.iter().find(|s| s.id == id).expect("listed");
-                    // A group's label before its first row.
-                    let first = i == 0 || !matches!(rows[i - 1], InboxRow::Session(_));
-                    if first && is_running(s) {
-                        label(&mut lines, "Running", running);
-                    } else if !is_running(s)
-                        && (first || {
-                            let InboxRow::Session(before) = rows[i - 1] else {
-                                unreachable!()
-                            };
-                            others.iter().any(|o| o.id == before && is_running(o))
-                        })
-                    {
-                        label(&mut lines, "Quiet", others.len() - running);
+                    // The group's label before its first row.
+                    if i == 0 || !matches!(rows[i - 1], InboxRow::Session(_)) {
+                        label(&mut lines, "Sessions", others.len());
                     }
-                    inbox_session_row(s, now, spin, width, t)
+                    inbox_session_row(s, self.tab_of(id), now, spin, width, t)
                 }
             };
             lines.push((Some(i), line));
@@ -8695,7 +8690,7 @@ fn answerable(q: &QueueItem) -> bool {
         )
 }
 
-/// Working and still running: the Inbox's Running group.
+/// Working and still running: the strip's running count.
 fn is_running(s: &SessionInfo) -> bool {
     s.exited.is_none() && s.status.state == AgentState::Working
 }
@@ -8717,14 +8712,14 @@ fn record_row(
 ) -> Line<'static> {
     let mut line = inbox_row(
         (AgentState::Idle, 0),
-        (name, false),
+        (None, name, false),
         Path::new(""),
         text,
         age,
         width,
         t,
     );
-    line.spans[1] = Span::styled(format!("{} ", mark.content), mark.style);
+    line.spans[2] = Span::styled(format!("{} ", mark.content), mark.style);
     line
 }
 
@@ -8740,12 +8735,13 @@ fn base_name(path: &Path) -> String {
 const INBOX_NAME: usize = 14;
 const INBOX_REPO: usize = 7;
 
-/// An Inbox row: a gutter for the cursor, the marker, the name (bold, italic when
-/// it's the agent's topic), the repo (faint), one line, and the age right-aligned.
-/// The path, command and adapter are the detail's, not the row's.
+/// An Inbox row: a gutter for the cursor, a session's tab number (faint; the
+/// Alt+digit that goes to it, 1–9), the marker, the name (bold, italic when it's the agent's
+/// topic), the repo (faint), one line, and the age right-aligned. The path,
+/// command and adapter are the detail's, not the row's.
 fn inbox_row(
     (state, spin): (AgentState, usize),
-    (name, auto): (&str, bool),
+    (tab, name, auto): (Option<usize>, &str, bool),
     cwd: &Path,
     text: Vec<Span<'static>>,
     age: String,
@@ -8758,8 +8754,13 @@ fn inbox_row(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // Alt+1–9 reach the first nine tabs; past them the column stays blank.
+    let tab = tab
+        .filter(|&i| i < 9)
+        .map_or(" ".into(), |i| (i + 1).to_string());
     let mut spans = vec![
         " ".into(),
+        format!("{tab} ").fg(t.dim()),
         format!("{} ", state_icon(state, spin)).fg(t.state(state)),
         name,
         " ".into(),
@@ -8783,7 +8784,14 @@ fn inbox_row(
     Line::from(spans)
 }
 
-fn inbox_queue_row(q: &QueueItem, now: u64, spin: usize, width: usize, t: &Theme) -> Line<'static> {
+fn inbox_queue_row(
+    q: &QueueItem,
+    tab: Option<usize>,
+    now: u64,
+    spin: usize,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
     let s = &q.status;
     let mut text = vec![s.summary.clone().unwrap_or_default().fg(t.secondary())];
     // The supervisor's offer on a flag (ADR-0019 §2): `a` takes it.
@@ -8797,7 +8805,7 @@ fn inbox_queue_row(q: &QueueItem, now: u64, spin: usize, width: usize, t: &Theme
     }
     inbox_row(
         (s.state, spin),
-        (&q.name, q.auto_name),
+        (tab, &q.name, q.auto_name),
         &q.cwd,
         text,
         age(s.since_ms, now),
@@ -8808,6 +8816,7 @@ fn inbox_queue_row(q: &QueueItem, now: u64, spin: usize, width: usize, t: &Theme
 
 fn inbox_session_row(
     s: &SessionInfo,
+    tab: Option<usize>,
     now: u64,
     spin: usize,
     width: usize,
@@ -8847,7 +8856,7 @@ fn inbox_session_row(
     }
     inbox_row(
         (state, spin),
-        (&s.name, s.auto_name),
+        (tab, &s.name, s.auto_name),
         &s.cwd,
         text,
         age(s.status.since_ms, now),
@@ -10609,11 +10618,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The Inbox is one list, Needs you then Running then Quiet, and draws each
-    /// session once: a waiting one isn't listed again below. Rows carry no path,
-    /// command or adapter column.
+    /// The Inbox is one list, Needs you then Sessions, and draws each session
+    /// once: a waiting one isn't listed again below. Sessions keeps tab order
+    /// whatever each one's state, and each row shows its tab number (Alt+digit).
+    /// Rows carry no path, command or adapter column.
     #[tokio::test]
-    async fn inbox_draws_each_session_once_in_three_groups() {
+    async fn inbox_draws_each_session_once_in_tab_order() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-inbox-{}", std::process::id()));
@@ -10627,7 +10637,8 @@ mod tests {
             s.status.summary = Some(format!("{name} says hi"));
             s
         };
-        // Tab order puts the quiet shell first; Running still comes before Quiet.
+        // Tab order puts the quiet shell before the working builder, and Sessions
+        // keeps it: working or quiet is the mark, not the place.
         app.sessions = vec![
             session(3, "shell", AgentState::Idle, "/home/u/repos/web"),
             session(1, "builder", AgentState::Working, "/home/u/repos/api"),
@@ -10648,8 +10659,8 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            [None, Some(2), Some(1), Some(3)],
-            "the composer, then each session once"
+            [None, Some(2), Some(3), Some(1)],
+            "the composer, then each session once, the rest in tab order"
         );
 
         for (width, height) in [(80, 24), (100, 30), (140, 40)] {
@@ -10672,12 +10683,15 @@ mod tests {
                 .collect();
             let text = rows.join("\n");
             let find = |what: &str| rows.iter().position(|r| r.contains(what));
-            let (needs, running, quiet) = (
+            let (needs, sessions) = (
                 find("Needs you 1").expect("Needs you"),
-                find("Running 1").expect("Running"),
-                find("Quiet 1").expect("Quiet"),
+                find("Sessions 2").expect("Sessions"),
             );
-            assert!(needs < running && running < quiet, "{text}");
+            assert!(needs < sessions, "{text}");
+            assert!(
+                find(" Running ").is_none() && find(" Quiet ").is_none(),
+                "{text}"
+            );
             // The list (left of any preview) names each session once.
             let list: String = rows
                 .iter()
@@ -10687,10 +10701,18 @@ mod tests {
                 assert_eq!(list.matches(name).count(), 1, "{name} at {width}: {text}");
             }
             assert!(
-                (needs..running).any(|y| rows[y].contains("asker")),
+                (needs..sessions).any(|y| rows[y].contains(" 3 ● asker")),
                 "{text}"
             );
-            assert!(rows[quiet + 1].contains("shell") && rows[quiet + 1].contains("web"));
+            let (shell, builder) = (&rows[sessions + 1], &rows[sessions + 2]);
+            assert!(
+                shell.contains(" 1 ○ shell") && shell.contains("web"),
+                "{text}"
+            );
+            let at = builder.find("builder").expect("builder");
+            // The spinner's frame follows the clock: its tab number, then any.
+            let before: Vec<char> = builder[..at].trim_end().chars().rev().take(3).collect();
+            assert_eq!(before[1..], [' ', '2'], "{text}");
             assert!(
                 !list.contains("fish") && !list.contains("~/repos"),
                 "{text}"
@@ -11150,7 +11172,8 @@ mod tests {
 
     /// Backlog #286: the strip is a bar with the rune and the open section as
     /// chips, the Inbox frame says how many need you, and each group's head is
-    /// its state's mark and color, then a hairline.
+    /// a hairline after its name: Needs you in its state's mark and color,
+    /// Sessions muted with no mark, as its rows are of every state.
     #[tokio::test]
     async fn home_marks_its_groups_and_brands_its_strip() {
         use ratatui::Terminal;
@@ -11202,13 +11225,20 @@ mod tests {
         // Each group's head: its mark and name in its state's color, a hairline.
         let rows: Vec<String> = (0..24).map(row).collect();
         let head = |name: &str| rows.iter().position(|r| r.contains(name)).unwrap() as u16;
-        for (name, mark, color) in [("Needs you", "●", t.needs), ("Running", "◐", t.working)] {
-            let y = head(name);
-            assert!(row(y).contains(&format!("{mark} {name}")), "{}", row(y));
-            assert_eq!(buffer[(at(y, name), y)].fg, color, "{name}");
+        let y = head("Needs you");
+        assert!(row(y).contains("● Needs you"), "{}", row(y));
+        assert_eq!(buffer[(at(y, "Needs you"), y)].fg, t.needs);
+        let y = head("Sessions 2");
+        assert_eq!(buffer[(at(y, "Sessions"), y)].fg, t.muted);
+        assert!(!row(y).contains('○') && !row(y).contains('◐'), "{}", row(y));
+        for y in [head("Needs you"), y] {
             assert!(row(y).contains("──────"), "a hairline: {}", row(y));
         }
-        assert!(row(head("Quiet")).contains("○ Quiet"));
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.contains(" Running ") || r.contains(" Quiet "))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
