@@ -186,9 +186,11 @@ fn policy_block(payload: &mut Value) -> Option<String> {
     let active = payload["stop_hook_active"] == true;
     let cwd = PathBuf::from(payload["cwd"].as_str()?);
     // A session that took another item works it where that item's branch is,
-    // which its cwd may not be (ADR-0013 §1); the policies are that project's.
+    // which its cwd may not be (ADR-0013 §1); the policies are that project's. A
+    // cwd in another session's checkout (its shell moved there) isn't its work.
     let item = my_item();
-    let dir = work::dir(&cwd, item.as_ref());
+    let launch = std::env::var_os(work::LAUNCH_ENV).map(PathBuf::from);
+    let dir = work::judged(&cwd, item.as_ref(), launch.as_deref())?;
     let root = valkyrie_context::project::root(&dir);
     let store = valkyrie_context::Store::new(crate::context::store_base());
     let (project, user) = (
