@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 pub use agent::{AgentState, AgentStatus, AskKind, Flag, QueueItem, Step, StepAction};
 pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,
-    NewItem, Priority, ShippedItem, order,
+    NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,
 };
 pub use context::{
     AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Override,

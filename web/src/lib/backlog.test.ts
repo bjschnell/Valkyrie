@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip } from "./backlog";
+import { GROUPS, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip } from "./backlog";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -499,5 +499,64 @@ describe("groups", () => {
     expect(pieces(all[0], all).map((i) => i.id)).toEqual([2, 3, 4]);
     expect(progress(all[0], all)).toEqual([2, 3]);
     expect(progress(all[4], all)).toEqual([0, 0]);
+  });
+});
+
+describe("a session's work (#346)", () => {
+  const ids = (w: ReturnType<typeof sessionWork>) => w.rows.map((r) => [r.role, r.item.id]);
+
+  it("is its item's pieces, what it waits on, then what it filed, what's left first", () => {
+    const items = [
+      item({ id: 46, number: 346, sessions: [5], blocked_by: [10] }),
+      item({ id: 24, status: "shipped", parent: 46 }),
+      item({ id: 25, parent: 46 }),
+      item({ id: 10 }),
+      item({ id: 65, status: "proposed", filed_by: [7, 5] }),
+      // The same session number on an older daemon is another session.
+      item({ id: 66, status: "proposed", filed_by: [6, 5] }),
+      // A piece it also filed shows once, as required.
+      item({ id: 26, parent: 46, filed_by: [7, 5] }),
+    ];
+    const w = sessionWork(items, 7, 5);
+    expect(w.item?.id).toBe(46);
+    expect(w.parent).toBeNull();
+    expect(ids(w)).toEqual([
+      ["required", 25],
+      ["required", 26],
+      ["required", 10],
+      ["related", 65],
+      ["required", 24],
+    ]);
+    expect([workLeft(w), workTally(w)]).toEqual([4, "4 left"]);
+  });
+
+  it("is on the item it joined last, and names that one's parent", () => {
+    const items = [
+      item({ id: 1, sessions: [5], joined: [[5, 100]] }),
+      item({ id: 2, number: 302, sessions: [5], joined: [[5, 200]], parent: 9 }),
+      item({ id: 9 }),
+    ];
+    const w = sessionWork(items, 7, 5);
+    expect([w.item?.id, w.parent?.id, w.rows.length]).toEqual([2, 9, 0]);
+    expect(workTally(w)).toBe("only #302 left");
+    const other = sessionWork(items, 8, 5);
+    expect([other.item, other.rows]).toEqual([null, []]);
+  });
+
+  it("reads all clear when the chain is done", () => {
+    const w = sessionWork([item({ id: 1, status: "shipped", sessions: [5] }), item({ id: 2, status: "dropped", parent: 1 })], 7, 5);
+    expect(workTally(w)).toBe("all clear");
+    // An ad-hoc session that only filed: its finds are the work.
+    const filed = sessionWork([item({ id: 3, filed_by: [7, 6] })], 7, 6);
+    expect([filed.item, ids(filed), workTally(filed)]).toEqual([null, [["related", 3]], "1 left"]);
+  });
+
+  it("words a row's state as the TUI does", () => {
+    const sessions = [session(2, "working"), session(3, "idle")];
+    expect(workState(item({ sessions: [2] }), sessions, 7)).toEqual({ state: "working", word: "in progress" });
+    expect(workState(item({ sessions: [3], pr: "https://x/pull/4" }), sessions, 7).word).toBe("PR open");
+    expect(workState(item({ status: "shipped" }), sessions, 7)).toEqual({ state: "exited", word: "shipped" });
+    expect(workState(item({}), sessions, 7).word).toBe("open");
+    expect(workState(item({ status: "proposed", filed_by: [7, 1] }), sessions, 7).word).toBe("proposed");
   });
 });

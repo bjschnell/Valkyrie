@@ -125,6 +125,26 @@ pub(crate) fn lane(item: &Item, sessions: &[SessionInfo], boot: u64) -> Lane {
     }
 }
 
+/// Where an item in a session's work stands (backlog #346): the board's lane in a
+/// word, in that lane's color.
+pub(crate) fn work_state(
+    item: &Item,
+    sessions: &[SessionInfo],
+    boot: u64,
+    t: &Theme,
+) -> (&'static str, style::Color) {
+    let lane = lane(item, sessions, boot);
+    let word = match lane {
+        Lane::Done => item.status.as_str(),
+        Lane::Backlog if item.status == ItemStatus::Proposed => "proposed",
+        Lane::Backlog => "open",
+        Lane::Review if item.pr_closed => "PR closed",
+        Lane::Review if item.pr.is_some() => "PR open",
+        _ => lane.title(),
+    };
+    (word, lane.color(t))
+}
+
 /// Items in page order, each with its lane: by lane, then in the order to work
 /// them (`valkyrie_proto::order`), the done ones newest first. Only the newest few
 /// done ones.

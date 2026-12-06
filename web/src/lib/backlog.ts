@@ -386,3 +386,84 @@ export function launchModel(typed: string): string | undefined {
   if (!m) return undefined;
   return m.toLowerCase() === "default" ? "" : m;
 }
+
+/** Why an item is in a session's work (#346): a piece of the item it's on or one
+ * that comes first, or something the session filed while it worked. */
+export type WorkRole = "required" | "related";
+
+/** What's left of a session's work, as the TUI's detail works it out
+ * (`valkyrie_proto::session_work`): the item it's on, the parent that item is a piece
+ * of, and the items that hang off it, what's left first. */
+export interface SessionWork {
+  item: Item | null;
+  parent: Item | null;
+  rows: { role: WorkRole; item: Item }[];
+}
+
+const closed = (i: Item) => i.status === "shipped" || i.status === "dropped";
+
+/** The work of `session` on the daemon `boot`: the item it joined last, then its
+ * pieces and what it comes after (required), then what it filed (related). Done
+ * rows stay, after the rest, so a finished chain reads as finished, not empty. */
+export function sessionWork(items: Item[], boot: number, session: number): SessionWork {
+  const joinedAt = (i: Item) => i.joined?.find(([s]) => s === session)?.[1] ?? 0;
+  let item: Item | null = null;
+  for (const i of items) {
+    if (i.boot !== boot || !(i.sessions ?? []).includes(session)) continue;
+    if (!item || joinedAt(i) > joinedAt(item) || (joinedAt(i) === joinedAt(item) && i.updated >= item.updated)) item = i;
+  }
+  const parent = item?.parent != null ? (items.find((i) => i.id === item.parent) ?? null) : null;
+  const found: { role: WorkRole; item: Item }[] = [];
+  if (item) {
+    for (const c of pieces(item, items)) found.push({ role: "required", item: c });
+    for (const id of item.blocked_by ?? []) {
+      const b = items.find((i) => i.id === id);
+      if (b) found.push({ role: "required", item: b });
+    }
+  }
+  for (const f of items) {
+    if (f.filed_by?.[0] === boot && f.filed_by[1] === session) found.push({ role: "related", item: f });
+  }
+  // Each once, by its first reason; never the item itself or its parent.
+  const rows: typeof found = [];
+  for (const r of found) {
+    if (r.item.id === item?.id || r.item.id === parent?.id || rows.some((x) => x.item.id === r.item.id)) continue;
+    rows.push(r);
+  }
+  const rank = (r: (typeof rows)[number]) => (closed(r.item) ? 2 : 0) + (r.role === "related" ? 1 : 0);
+  rows.sort((a, b) => rank(a) - rank(b));
+  return { item, parent, rows };
+}
+
+/** Rows not shipped or dropped yet. */
+export const workLeft = (w: SessionWork) => w.rows.filter((r) => !closed(r.item)).length;
+
+/** The line under a session's work: `2 left`, `only #346 left`, or `all clear`. */
+export function workTally(w: SessionWork): string {
+  const left = workLeft(w);
+  if (left > 0) return `${left} left`;
+  return w.item && !closed(w.item) ? `only #${w.item.number} left` : "all clear";
+}
+
+/** Where an item in a session's work stands, in the TUI's words: the board's lane
+ * as a word, with the session state whose color it takes. */
+export function workState(
+  item: Item,
+  sessions: SessionInfo[],
+  boot: number,
+): { state: "needs_input" | "working" | "review_ready" | "idle" | "exited"; word: string } {
+  switch (lane(item, sessions, boot)) {
+    case "needs":
+      return { state: "needs_input", word: "needs you" };
+    case "running":
+      return { state: "working", word: "in progress" };
+    case "review":
+      return { state: "review_ready", word: item.pr_closed ? "PR closed" : item.pr ? "PR open" : "review" };
+    case "done":
+      return { state: "exited", word: item.status };
+    case "proposed":
+      return { state: "idle", word: "proposed" };
+    default:
+      return { state: "idle", word: item.status === "proposed" ? "proposed" : "open" };
+  }
+}

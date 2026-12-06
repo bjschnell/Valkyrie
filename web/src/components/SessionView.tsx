@@ -15,6 +15,7 @@ import { sessionDock } from "../lib/sessionDock";
 import { DocOpener, FileOpener, type FileLinks } from "./docRefs";
 import { SessionDocs, type Reading } from "./SessionDocs";
 import { SessionDiff } from "./SessionDiff";
+import { SessionWork } from "./SessionWork";
 import { Slot } from "../lib/slot";
 
 const VIEW_KEY = "valk.view";
@@ -347,6 +348,8 @@ export function SessionView({ id }: { id: number }) {
           />
         )}
       </header>
+
+      <SessionWork session={id} />
 
       {hasChat && (
         <div className="modes" role="tablist">
