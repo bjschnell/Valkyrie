@@ -14,6 +14,7 @@ pub mod files;
 pub mod find;
 pub mod flake;
 pub mod flaketree;
+pub mod git;
 pub mod handoff;
 pub mod inject;
 pub mod mine;

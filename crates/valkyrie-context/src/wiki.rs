@@ -9,8 +9,6 @@ use crate::{Store, project, shown, stale, write_atomic};
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use valkyrie_proto::NoWindow;
 
 /// Longest page body kept, in characters: a page is one area, not the codebase.
 pub const MAX_PAGE: usize = 16_000;
@@ -178,23 +176,18 @@ fn changes(root: &Path, commit: &str) -> Option<Vec<(String, u64)>> {
     if !stale::valid_commit(commit) {
         return None;
     }
-    let out = Command::new("git")
-        .no_window()
-        .args([
+    let range = format!("{commit}...HEAD");
+    let stdout = crate::git::Git::at(root, std::time::Duration::from_secs(30))
+        .run(&[
             "diff",
             "--numstat",
             "--no-renames",
             "--end-of-options",
-            &format!("{commit}...HEAD"),
+            &range,
         ])
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+        .ok()?;
     Some(
-        String::from_utf8_lossy(&out.stdout)
+        String::from_utf8_lossy(&stdout)
             .lines()
             .filter_map(|line| {
                 let mut cols = line.splitn(3, '\t');
@@ -475,7 +468,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = std::process::Command::new("git")
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "t")

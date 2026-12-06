@@ -5,13 +5,13 @@
 //! every listed file and every chat mention that becomes a link goes through it.
 //!
 //! An agent controls the repository it works in, its git config included, so
-//! every git command here runs through [`Repo::git`]: no fsmonitor, no clean or
-//! process filter, no external diff, and a time limit.
+//! every git command here runs through [`Repo::git`], which is [`crate::git::Git`]:
+//! no fsmonitor, hook, filter or external diff, and a time limit.
 
+use crate::git::Git;
 use anyhow::{Context, Result, bail};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use valkyrie_proto::NoWindow;
 
 /// The largest file read, in bytes.
 pub const MAX_FILE: u64 = 200 * 1024;
@@ -44,8 +44,7 @@ const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Debug, Clone)]
 pub struct Repo {
     pub top: PathBuf,
-    hardening: Vec<String>,
-    timeout: std::time::Duration,
+    git: Git,
 }
 
 impl Repo {
@@ -85,107 +84,22 @@ impl Repo {
     /// diff ([`crate::review`]); reading its files goes through [`Repo::open`].
     pub(crate) fn find(cwd: &Path, timeout: std::time::Duration) -> Result<Repo> {
         let cwd = valkyrie_proto::canonical(cwd)?;
-        let mut repo = Repo {
-            top: cwd.clone(),
-            hardening: hardening(&cwd),
-            timeout,
-        };
-        let out = repo
-            .git(&["rev-parse", "--show-toplevel"])
+        let git = Git::at(&cwd, timeout);
+        let out = git
+            .run(&["rev-parse", "--show-toplevel"])
             .with_context(|| format!("{} is not in a git repository", cwd.display()))?;
-        repo.top = valkyrie_proto::canonical(Path::new(out.trim_end_matches(['\n', '\r'])))?;
-        Ok(repo)
+        let out = String::from_utf8(out).context("git's output isn't UTF-8")?;
+        let top = valkyrie_proto::canonical(Path::new(out.trim_end_matches(['\n', '\r'])))?;
+        // Same repository, same config: only where commands run moves.
+        let git = git.moved_to(&top);
+        Ok(Repo { top, git })
     }
 
     /// Runs git in the top level with the repository's command-running settings
     /// turned off, for at most the repo's time limit.
     pub(crate) fn git(&self, args: &[&str]) -> Result<String> {
-        use std::process::{Command, Stdio};
-        let mut child = Command::new("git")
-            .no_window()
-            .args(&self.hardening)
-            .args(args)
-            .current_dir(&self.top)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_CONFIG_PARAMETERS")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("run git")?;
-        let mut stdout = child.stdout.take().context("git's output")?;
-        // Read beside the wait, so a full pipe can't stall it.
-        let reader = std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let _ = (&mut stdout).take(16 << 20).read_to_end(&mut out);
-            out
-        });
-        let deadline = std::time::Instant::now() + self.timeout;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("git {} took too long", args.first().unwrap_or(&""));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
-        let out = reader.join().unwrap_or_default();
-        if !status.success() {
-            bail!("git {} failed", args.join(" "));
-        }
-        String::from_utf8(out).context("git's output isn't UTF-8")
+        String::from_utf8(self.git.run(args)?).context("git's output isn't UTF-8")
     }
-}
-
-/// `-c` settings that turn off what a repository's config could make git run
-/// while reading: its fsmonitor, every clean, smudge and process filter it
-/// names, and external diffs. Reading the config itself runs nothing.
-fn hardening(dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = [
-        "core.fsmonitor=false",
-        "core.untrackedCache=false",
-        "core.hooksPath=/dev/null",
-        "diff.external=",
-    ]
-    .iter()
-    .flat_map(|c| ["-c".to_string(), (*c).to_string()])
-    .collect();
-    let names = std::process::Command::new("git")
-        .no_window()
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "config",
-            "--name-only",
-            "--get-regexp",
-            r"^filter\.",
-        ])
-        .current_dir(dir)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    let mut drivers: Vec<&str> = names
-        .lines()
-        .filter_map(|l| l.strip_prefix("filter.")?.rsplit_once('.').map(|(d, _)| d))
-        .collect();
-    drivers.sort_unstable();
-    drivers.dedup();
-    for d in drivers {
-        for key in ["clean", "smudge", "process"] {
-            out.push("-c".into());
-            out.push(format!("filter.{d}.{key}="));
-        }
-    }
-    out
 }
 
 /// `path` relative to `top`, if it is a plain one: no `..`, `.`, root or drive,

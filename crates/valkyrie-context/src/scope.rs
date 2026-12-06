@@ -63,23 +63,14 @@ const MAX_PATHS: usize = 120;
 /// The `<paths>` a model picks scopes from: the checkout's directories, three
 /// deep, and its top-level files, as git tracks them. Empty outside git.
 pub fn paths(checkout: &Path) -> String {
-    use valkyrie_proto::NoWindow;
-    let Ok(out) = std::process::Command::new("git")
-        .no_window()
-        .args(["ls-files", "-z"])
-        .current_dir(checkout)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(std::process::Stdio::null())
-        .output()
+    let Ok(stdout) =
+        crate::git::Git::at(checkout, std::time::Duration::from_secs(30)).run(&["ls-files", "-z"])
     else {
         return String::new();
     };
-    if !out.status.success() {
-        return String::new();
-    }
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut files: Vec<String> = Vec::new();
-    for file in out.stdout.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+    for file in stdout.split(|b| *b == 0).filter(|f| !f.is_empty()) {
         let file = String::from_utf8_lossy(file);
         let parts: Vec<&str> = file.split('/').collect();
         if parts.len() == 1 {
@@ -351,6 +342,39 @@ pub fn file_section(path: &str, found: &[&Decision], valk: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Listing a checkout's paths runs nothing its config names (backlog #323).
+    #[cfg(unix)]
+    #[test]
+    fn listing_paths_runs_nothing_the_checkout_names() {
+        let dir = std::env::temp_dir().join(format!("valk-scope-arm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("src/a.rs"), "").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "one"]);
+        let ran = dir.with_extension("ran");
+        let _ = std::fs::remove_file(&ran);
+        git(&[
+            "config",
+            "core.fsmonitor",
+            &format!("touch '{}'", ran.display()),
+        ]);
+        assert!(paths(&dir).contains("src"));
+        assert!(!ran.exists(), "listing paths ran the checkout's command");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|g| g.to_string()).collect()

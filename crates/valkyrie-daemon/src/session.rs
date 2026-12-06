@@ -35,10 +35,10 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, broadcast};
 use valkyrie_agents::{Adapter, AgentEvent, Screen, Tracker};
+use valkyrie_proto::AgentStatus;
 use valkyrie_proto::{
     AgentState, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo, Size, SpawnSpec,
 };
-use valkyrie_proto::{AgentStatus, NoWindow};
 use valkyrie_term::{Signal, VtScreen, graphics};
 
 /// Server pushes for one session. Lagging receivers resync from a fresh snapshot.
@@ -1923,20 +1923,11 @@ fn screen_label(verdict: &Option<Screen>) -> Value {
 
 /// `uncommitted: 2 files +10 -3` for a git working tree with changes, else `None`.
 fn diff_stat(cwd: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .no_window()
-        .arg("-C")
-        .arg(cwd)
-        .args(["diff", "--shortstat", "HEAD"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
+    // An agent's checkout: through `Git`, which runs nothing its config names.
+    let out = valkyrie_context::git::Git::at(cwd, std::time::Duration::from_secs(10))
+        .run(&["diff", "--shortstat", "HEAD"])
         .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_shortstat(&String::from_utf8_lossy(&out.stdout))
+    parse_shortstat(&String::from_utf8_lossy(&out))
 }
 
 /// ` 2 files changed, 10 insertions(+), 3 deletions(-)` → `uncommitted: 2 files +10 -3`.
@@ -2349,4 +2340,33 @@ mod tests {
         );
         assert_eq!(p(""), None);
     }
+}
+
+/// The status line's diff stat runs nothing a session's checkout names (backlog
+/// #323).
+#[cfg(all(test, unix))]
+#[test]
+fn the_diff_stat_runs_nothing_a_checkout_names() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-diffstat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    let ran = crate::worktree::tests::arm(&dir);
+    std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+    assert!(diff_stat(&dir).is_some());
+    assert!(!ran.exists(), "the diff stat ran the checkout's command");
+    let _ = std::fs::remove_dir_all(&dir);
 }

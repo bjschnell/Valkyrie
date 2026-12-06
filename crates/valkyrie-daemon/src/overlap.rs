@@ -205,6 +205,53 @@ mod tests {
     }
 }
 
+/// The poll reads a session's checkout without running anything its config
+/// names (backlog #323).
+#[cfg(all(test, unix))]
+#[test]
+fn the_poll_runs_nothing_a_checkout_names() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-overlap-arm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |d: &Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(d)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    let at = dir.join("feat");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/x",
+            at.to_str().unwrap(),
+        ],
+    );
+    let ran = crate::worktree::tests::arm(&at);
+    std::fs::write(at.join("a.txt"), "two\n").unwrap();
+    std::fs::write(at.join("b.txt"), "new\n").unwrap();
+    let (_, _, files) = changes(&at).unwrap();
+    assert!(
+        files.contains("a.txt") && files.contains("b.txt"),
+        "{files:?}"
+    );
+    assert!(!ran.exists(), "the overlap poll ran the checkout's command");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(all(test, unix))]
 mod watch_tests {
     use std::path::Path;
