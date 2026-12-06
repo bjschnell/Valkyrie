@@ -24,6 +24,9 @@ pub struct Tracker {
     status: AgentStatus,
     /// Send time of the newest hook applied; older ones are dropped.
     last_hook_us: u64,
+    /// When the current `Working` began, in send time: the hook's that started it,
+    /// else the moment the screen said so. A hook sent before it isn't mid-turn.
+    turn_from_us: u64,
     last_activity_ms: u64,
     /// Latest PTY output and latest screen scan: an idle verdict only stands while
     /// nothing has been drawn since it was taken (a spinner never leaves the 150 ms
@@ -54,6 +57,7 @@ impl Tracker {
         Self {
             status: AgentStatus::new(agent, now),
             last_hook_us: 0,
+            turn_from_us: 0,
             last_activity_ms: now,
             last_output_ms: 0,
             last_scan_ms: 0,
@@ -90,12 +94,24 @@ impl Tracker {
             return false;
         }
         self.last_hook_us = sent_us;
+        let was = self.status.state;
         let mut changed = !self.status.hooked;
         self.status.hooked = true;
         for event in events {
             changed |= self.apply(event, now, watching);
         }
+        if self.status.state == AgentState::Working && was != AgentState::Working {
+            self.turn_from_us = sent_us;
+        }
         changed
+    }
+
+    /// Whether the agent was mid-turn when a hook sent at `sent_us` was sent. Hooks
+    /// race each other to the daemon, so one sent before the turn began can land
+    /// after a hook that started it (backlog #344): the live state alone would
+    /// call that mid-turn.
+    pub fn mid_turn(&self, sent_us: u64) -> bool {
+        self.status.state == AgentState::Working && sent_us >= self.turn_from_us
     }
 
     /// Applies one event from any source.
@@ -499,6 +515,10 @@ impl Tracker {
         if s.state != state || s.ask != ask {
             s.since_ms = now;
         }
+        if state == AgentState::Working && s.state != AgentState::Working {
+            // A hook that started it replaces this with its send time.
+            self.turn_from_us = now.saturating_mul(1000);
+        }
         s.state = state;
         s.ask = ask;
         s.summary = summary;
@@ -528,6 +548,25 @@ mod tests {
 
     fn hook(t: &mut Tracker, e: E, now: u64) -> bool {
         t.hook(&[e], now * 1000, now, false)
+    }
+
+    #[test]
+    fn a_hook_sent_before_the_turn_began_is_not_mid_turn() {
+        let mut t = tracker();
+        assert!(!t.mid_turn(1_000));
+        // A tool call sent at 2 ms starts the turn; a SessionStart sent at 1 ms
+        // arrives after it.
+        hook(&mut t, E::ToolFinished, 2);
+        assert_eq!(t.status().state, S::Working);
+        assert!(!t.mid_turn(1_000), "sent before the turn began");
+        assert!(t.mid_turn(2_000));
+        assert!(t.mid_turn(3_000));
+        // Still the same turn: its start stays where it was.
+        hook(&mut t, E::ToolStarted, 4);
+        assert!(!t.mid_turn(1_000));
+        assert!(t.mid_turn(3_000));
+        hook(&mut t, E::TurnEnded { summary: None }, 5);
+        assert!(!t.mid_turn(6_000), "between turns");
     }
 
     #[test]

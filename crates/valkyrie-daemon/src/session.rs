@@ -1059,9 +1059,10 @@ impl Session {
         }
         // Only a session start names the conversation, and not mid-turn: Codex hooks
         // are global, so a `codex exec` the agent runs reports its own one-shot id.
+        // Mid-turn as of when the hook was sent: one sent first may land late.
         if ours
             && events.contains(&AgentEvent::SessionStarted)
-            && state.tracker.status().state != AgentState::Working
+            && !state.tracker.mid_turn(sent_us)
             && let Some(id) = adapter.conversation(&payload)
         {
             // Another conversation in the same agent (`/clear`) is another task.
@@ -1078,7 +1079,7 @@ impl Session {
         if ours
             && (events.contains(&AgentEvent::SessionStarted)
                 || events.contains(&AgentEvent::PromptSubmitted))
-            && state.tracker.status().state != AgentState::Working
+            && !state.tracker.mid_turn(sent_us)
             && let Some(path) = chat::from_hook(&payload)
             && state.chat.as_ref() != Some(&path)
         {
