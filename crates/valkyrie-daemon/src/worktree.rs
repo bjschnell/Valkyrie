@@ -5,6 +5,7 @@ use crate::lock::Locked;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use valkyrie_context::git::Git;
 use valkyrie_context::project;
 use valkyrie_proto::{ItemStatus, NoWindow};
 
@@ -832,16 +833,16 @@ fn squashed(repo: &Path, head: &str, tip: &str) -> bool {
 /// count, so a main that moved on still matches. Empty when either fails.
 fn patch_ids(repo: &Path, args: &[&str]) -> Vec<String> {
     use std::process::Stdio;
-    let source = Command::new("git")
-        .no_window()
-        .args(&args[..1])
-        .args(["--no-ext-diff", "--no-color", "--binary"])
-        .args(&args[1..])
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
+    let git = Git::at(repo, GIT_TIMEOUT);
+    let mut full = vec![
+        args[0],
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--binary",
+    ];
+    full.extend(&args[1..]);
+    let source = git.command(&full).stdout(Stdio::piped()).spawn();
     let Ok(mut source) = source else {
         return Vec::new();
     };
@@ -849,12 +850,9 @@ fn patch_ids(repo: &Path, args: &[&str]) -> Vec<String> {
         let _ = source.wait();
         return Vec::new();
     };
-    let ids = Command::new("git")
-        .no_window()
-        .args(["patch-id", "--verbatim"])
-        .current_dir(repo)
+    let ids = git
+        .command(&["patch-id", "--verbatim"])
         .stdin(diff)
-        .stderr(Stdio::null())
         .output();
     let read = source.wait().is_ok_and(|s| s.success());
     match ids {
@@ -866,19 +864,15 @@ fn patch_ids(repo: &Path, args: &[&str]) -> Vec<String> {
     }
 }
 
-/// Runs `git` in `dir`, returning what it printed as it is: for `-z` output.
+/// How long one of the daemon's git reads may take.
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs `git` in `dir`, returning what it printed as it is: for `-z` output. A
+/// read: `dir` may be a checkout an agent controls, so it goes through
+/// [`Git`], which runs nothing the repository's config names (backlog #323).
 pub(crate) fn git_raw(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .no_window()
-        .args(args)
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .context("couldn't run git")?;
-    if !out.status.success() {
-        bail!("git {} failed", args.first().unwrap_or(&""));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = Git::at(dir, GIT_TIMEOUT).run(args)?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Runs `git` in `dir`, returning what it printed, trimmed.
@@ -930,7 +924,7 @@ fn slug(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A repository with one commit and a `src` folder, removed when dropped along
@@ -1537,5 +1531,76 @@ mod tests {
         );
         std::fs::remove_dir_all(&at).unwrap();
         assert!(facts(&repo.main(), &at).is_none());
+    }
+
+    /// Arms a checkout's own config to run a command on any git read that looks at
+    /// its files or prints a diff: an fsmonitor, a clean filter and a diff driver
+    /// named by `.gitattributes`, a hook. Returns the file the command would make.
+    #[cfg(unix)]
+    pub(crate) fn arm(checkout: &Path) -> PathBuf {
+        let ran = checkout.with_extension("ran");
+        let _ = std::fs::remove_file(&ran);
+        let touch = format!("touch '{}'", ran.display());
+        let hooks = checkout.with_extension("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("post-index-change");
+        std::fs::write(&hook, format!("#!/bin/sh\n{touch}\n")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(checkout, &["config", "extensions.worktreeConfig", "true"]).unwrap();
+        for (key, value) in [
+            ("core.fsmonitor", touch.as_str()),
+            ("filter.x.clean", touch.as_str()),
+            ("filter.x.process", touch.as_str()),
+            ("diff.x.textconv", touch.as_str()),
+            ("diff.x.command", touch.as_str()),
+            ("core.hooksPath", hooks.to_str().unwrap()),
+        ] {
+            git(checkout, &["config", "--worktree", key, value]).unwrap();
+        }
+        std::fs::write(checkout.join(".gitattributes"), "* filter=x diff=x\n").unwrap();
+        ran
+    }
+
+    /// The daemon reads a session's checkout without running anything its config
+    /// names (backlog #323): a sandboxed agent could otherwise run a command
+    /// outside its sandbox through the daemon.
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_checkout_runs_nothing_its_config_names() {
+        let repo = Repo::new("hostile");
+        let at = create(&repo.main(), "fix/5-h", None).unwrap().start;
+        std::fs::write(at.join("src/lib.rs"), "fn a() {}\n").unwrap();
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qam",
+            "a",
+        ];
+        git(&at, &commit).unwrap();
+        let ran = arm(&at);
+        std::fs::write(at.join("src/lib.rs"), "fn b() {}\n").unwrap();
+        let checks: [(&str, &dyn Fn()); 5] = [
+            ("facts", &|| assert!(facts(&repo.main(), &at).is_some())),
+            ("survey", &|| {
+                survey(&repo.main(), false).unwrap();
+            }),
+            ("unchanged", &|| {
+                unchanged(&at, "x");
+            }),
+            ("work state", &|| {
+                crate::work::state(&at, &|_, _| crate::work::Pr::Unknown);
+            }),
+            ("patch ids", &|| {
+                assert_eq!(patch_ids(&at, &["diff", "HEAD~1", "HEAD"]).len(), 1);
+            }),
+        ];
+        for (what, check) in checks {
+            check();
+            assert!(!ran.exists(), "{what} ran the checkout's command");
+        }
     }
 }

@@ -3,8 +3,7 @@
 //! deleted or rewritten since the decision was confirmed flags it for review.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
-use valkyrie_proto::{Decision, DecisionStatus, NoWindow};
+use valkyrie_proto::{Decision, DecisionStatus};
 
 /// Review interval, in days, for decisions about versions and endpoints.
 pub const VOLATILE_DAYS: u32 = 30;
@@ -125,18 +124,13 @@ pub fn changed(root: &Path, anchors: &[String], commit: Option<&str>) -> Option<
     // its branch's own unmerged edits aren't changes since (#169). On `root`'s
     // own history the fork point is `commit`, so nothing else changes.
     let range = format!("{commit}...HEAD");
-    let out = Command::new("git")
-        .no_window()
-        .args(["diff", "--numstat", "--end-of-options", &range, "--"])
-        .args(anchors)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+    let mut args = vec!["diff", "--numstat", "--end-of-options", &range, "--"];
+    args.extend(anchors.iter().map(String::as_str));
+    let stdout = crate::git::Git::at(root, std::time::Duration::from_secs(30))
+        .run(&args)
+        .ok()?;
     let (mut added, mut removed) = (0u64, 0u64);
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    for line in String::from_utf8_lossy(&stdout).lines() {
         let mut cols = line.split('\t');
         added += cols.next().and_then(|n| n.parse().ok()).unwrap_or(0);
         removed += cols.next().and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -194,7 +188,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = std::process::Command::new("git")
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "t")
