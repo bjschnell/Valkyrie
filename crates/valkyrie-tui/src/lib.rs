@@ -7030,6 +7030,83 @@ impl App {
         self.draw_session_preview(frame, area, session, false);
     }
 
+    /// The most rows of a session's work its detail lists before `+N more`.
+    const WORK_ROWS: usize = 5;
+
+    /// A session's work in its detail (backlog #346): the item it's on and its
+    /// state, the parent it's a piece of, then each required and related item with
+    /// its state, and what's left. Kinds are words; only states are colored.
+    fn work_lines(&self, id: SessionId, width: usize) -> Vec<Line<'static>> {
+        let t = self.settings.theme;
+        let boot = self.boot();
+        let work = valkyrie_proto::session_work(&self.items, boot, id);
+        if work.is_empty() {
+            return Vec::new();
+        }
+        let state = |i: &Item| backlog::work_state(i, &self.sessions, boot, t);
+        let mut lines = Vec::new();
+        if let Some(item) = work.item {
+            let (word, color) = state(item);
+            let lead = format!("#{} ", item.number);
+            let tail = format!(" · {word}");
+            let room = width.saturating_sub(lead.width() + tail.width());
+            lines.push(Line::from(vec![
+                lead.fg(t.muted),
+                fit(&item.title, room).fg(t.fg).bold(),
+                tail.fg(color),
+            ]));
+        }
+        if let Some(parent) = work.parent {
+            let (done, of) = parent.progress(&self.items);
+            let lead = format!("part of #{} ", parent.number);
+            let tail = format!(" · {done} of {of} done");
+            let room = width.saturating_sub(lead.width() + tail.width());
+            lines.push(Line::from(vec![
+                lead.fg(t.muted),
+                fit(&parent.title, room).fg(t.secondary()),
+                tail.fg(t.muted),
+            ]));
+        }
+        let more = work.rows.len().saturating_sub(Self::WORK_ROWS);
+        let shown = if more > 0 {
+            Self::WORK_ROWS - 1
+        } else {
+            work.rows.len()
+        };
+        for (role, item) in &work.rows[..shown] {
+            let (word, color) = state(item);
+            let mark = if item.closed() { "✓" } else { "·" };
+            let lead = format!("  {mark} #{:<4} {:<9}", item.number, role.as_str());
+            let tail = format!("  {word}");
+            let room = width.saturating_sub(lead.width() + tail.width());
+            let title = fit(&item.title, room);
+            lines.push(Line::from(vec![
+                lead.fg(t.muted),
+                if item.closed() {
+                    title.fg(t.muted)
+                } else {
+                    title.fg(t.fg)
+                },
+                tail.fg(color),
+            ]));
+        }
+        if more > 0 {
+            lines.push(Line::from(
+                format!("  +{} more in the backlog", work.rows.len() - shown).fg(t.muted),
+            ));
+        }
+        let left = work.left();
+        let tally = work.tally();
+        lines.push(Line::from(
+            if left == 0 && work.item.is_none_or(|i| i.closed()) {
+                tally.fg(t.done).bold()
+            } else {
+                tally.fg(t.secondary())
+            },
+        ));
+        lines
+    }
+
     /// A session's state, full summary, then the bottom of its screen, in a panel.
     fn draw_session_preview(
         &self,
@@ -7074,7 +7151,14 @@ impl App {
         if let Some(summary) = &status.summary {
             head.push(Line::from(summary.clone().fg(t.fg)));
         }
-        let head_height = head.len() as u16 + 1 + u16::from(status.summary.is_some()); // a gap, room to wrap
+        let summary_room = u16::from(status.summary.is_some()); // room to wrap
+        // What's left of its work (backlog #346), under a gap, when it has any.
+        let work = self.work_lines(session.id, inner.width as usize);
+        if !work.is_empty() {
+            head.push(Line::default());
+            head.extend(work);
+        }
+        let head_height = head.len() as u16 + 1 + summary_room; // a gap
         let [top, screen] =
             Layout::vertical([Constraint::Length(head_height), Constraint::Fill(1)]).areas(inner);
         frame.render_widget(Paragraph::new(head).wrap(Wrap { trim: true }), top);
@@ -11345,6 +11429,93 @@ mod tests {
         let text = render(&app);
         assert!(text.contains("open") && !text.contains("accept"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A session's detail lists what's left of its work (backlog #346): the item
+    /// it's on, the parent it's a piece of, the required and related items each
+    /// with its state, and a tally.
+    #[tokio::test]
+    async fn a_sessions_detail_lists_whats_left_of_its_work() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-work-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let socket = dir.join("s.sock");
+        valkyrie_proto::ensure_private_dir(&dir).unwrap();
+        let _listener = valkyrie_proto::ipc::Listener::bind(&socket).unwrap();
+        let (client, _) = Client::connect(&socket).await.unwrap();
+        let mut app = App::new(client, PathBuf::new());
+        app.settings = Settings::default();
+        app.sessions = vec![info(1), info(2)];
+        app.sessions[1].status.state = AgentState::Working;
+        let item = |id: u32, title: &str, status: &str| -> Item {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "number": id + 300, "title": title, "status": status,
+                "created": 0, "updated": 0,
+            }))
+            .unwrap()
+        };
+        let mut on = item(46, "Show a session's work", "open");
+        on.sessions = vec![1];
+        on.parent = Some(40);
+        let mut web = item(24, "Add UI to web", "open");
+        web.parent = Some(46);
+        // Another session is working it.
+        web.sessions = vec![2];
+        let mut api = item(25, "Add the api call", "shipped");
+        api.parent = Some(46);
+        let mut bug = item(65, "Daemon answers an empty request badly", "proposed");
+        bug.filed_by = Some((0, 1));
+        let mut sibling = item(41, "Another piece", "shipped");
+        sibling.parent = Some(40);
+        app.items = vec![
+            item(40, "Chains of work", "open"),
+            sibling,
+            on,
+            web,
+            api,
+            bug,
+        ];
+        // Rows for the backlog come first: find the session's.
+        let pick = |app: &mut App, id| {
+            app.cursor_moved = true;
+            let row = (0..30).find(|&n| {
+                app.selected = n;
+                app.selection().0 == Some(id)
+            });
+            app.selected = row.expect("the session's row");
+        };
+        pick(&mut app, 1);
+        let screen = home_screen(&app, 140).join("\n");
+        for want in [
+            "#346 Show a session's work · ",
+            "part of #340 Chains of work · 1 of 2 done",
+            "· #324  required Add UI to web  in progress",
+            "· #365  related  Daemon answers an empty request badly  proposed",
+            "✓ #325  required Add the api call  shipped",
+            "2 left",
+        ] {
+            assert!(screen.contains(want), "lacks {want:?}:\n{screen}");
+        }
+        // Open ones first, the shipped one after.
+        let at = |s: &str| screen.find(s).unwrap();
+        assert!(at("#365") < at("#325"), "{screen}");
+
+        // All done: the tally says so.
+        for i in &mut app.items {
+            if i.id != 40 {
+                i.status = valkyrie_proto::ItemStatus::Shipped;
+            }
+        }
+        let screen = home_screen(&app, 140).join("\n");
+        assert!(screen.contains("all clear"), "{screen}");
+        // A session with no item and nothing filed shows no work at all.
+        pick(&mut app, 2);
+        app.items.iter_mut().for_each(|i| i.sessions.clear());
+        let screen = home_screen(&app, 140).join("\n");
+        assert!(
+            !screen.contains("#346") && !screen.contains("part of"),
+            "{screen}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

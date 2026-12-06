@@ -1745,6 +1745,82 @@ html.with-tabs .offline-banner {
   opacity: 0.6;
 }
 
+/* A session's work (#346): one line under its title, opening to its items. */
+
+.work {
+  margin: var(--space-2) var(--space-3) 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  padding-bottom: var(--space-1);
+}
+
+.work-head,
+.work-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1) 0;
+  text-align: left;
+  color: var(--soft);
+}
+
+.work-head {
+  font: var(--type-label);
+}
+
+.work-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 var(--space-1);
+}
+
+.work-row {
+  font-size: var(--text-sm);
+}
+
+.work-no,
+.work-role {
+  flex: none;
+  color: var(--muted);
+  font: var(--type-mono);
+}
+
+.work-role {
+  width: 8ch;
+}
+
+.work-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.work-row.done .work-title {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent);
+}
+
+.work-state,
+.work-tally {
+  flex: none;
+  font: var(--type-mono);
+  color: var(--state, var(--muted));
+}
+
+.work-tally {
+  color: var(--state, var(--soft));
+}
+
+.work-caret {
+  flex: none;
+  color: var(--muted);
+}
+
 /* Chat ------------------------------------------------------------------ */
 
 .modes {

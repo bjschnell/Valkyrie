@@ -279,6 +279,101 @@ pub fn order(items: &[Item]) -> impl Fn(&Item, &Item) -> std::cmp::Ordering + '_
     }
 }
 
+/// Why an item is in a session's work (backlog #346).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkRole {
+    /// A piece of the session's item, or one it comes after: the work isn't done
+    /// until these are.
+    Required,
+    /// Written down by the session while it worked.
+    Related,
+}
+
+impl WorkRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkRole::Required => "required",
+            WorkRole::Related => "related",
+        }
+    }
+}
+
+/// What's left of a session's work (backlog #346): the item it's on, the parent
+/// that item is a piece of, and the items that hang off it, what's left first.
+#[derive(Debug, Default, PartialEq)]
+pub struct SessionWork<'a> {
+    pub item: Option<&'a Item>,
+    pub parent: Option<&'a Item>,
+    pub rows: Vec<(WorkRole, &'a Item)>,
+}
+
+impl SessionWork<'_> {
+    /// No item and nothing filed: there's no work to show.
+    pub fn is_empty(&self) -> bool {
+        self.item.is_none() && self.rows.is_empty()
+    }
+
+    /// Rows not shipped or dropped yet.
+    pub fn left(&self) -> usize {
+        self.rows.iter().filter(|(_, i)| !i.closed()).count()
+    }
+
+    /// The line under the list: `2 left`, `only #346 left`, or `all clear`.
+    pub fn tally(&self) -> String {
+        match (self.left(), self.item) {
+            (0, Some(item)) if !item.closed() => format!("only #{} left", item.number),
+            (0, _) => "all clear".into(),
+            (n, _) => format!("{n} left"),
+        }
+    }
+}
+
+/// The work of `session` on the daemon `boot`: the item it joined last, then its
+/// pieces and what it comes after (required), then what the session filed
+/// (related). Shipped and dropped rows stay, after the rest, so a finished
+/// chain reads as finished rather than empty.
+pub fn session_work(items: &[Item], boot: u64, session: SessionId) -> SessionWork<'_> {
+    let item = items
+        .iter()
+        .filter(|i| i.boot == boot && i.sessions.contains(&session))
+        .max_by_key(|i| (i.joined_at(session).unwrap_or(0), i.updated));
+    let parent = item
+        .and_then(|i| i.parent)
+        .and_then(|p| items.iter().find(|i| i.id == p));
+    let mut found: Vec<(WorkRole, &Item)> = Vec::new();
+    if let Some(item) = item {
+        found.extend(
+            item.children(items)
+                .into_iter()
+                .map(|c| (WorkRole::Required, c)),
+        );
+        found.extend(
+            item.blocked_by
+                .iter()
+                .filter_map(|id| items.iter().find(|i| i.id == *id))
+                .map(|b| (WorkRole::Required, b)),
+        );
+    }
+    found.extend(
+        items
+            .iter()
+            .filter(|i| i.filed_by == Some((boot, session)))
+            .map(|f| (WorkRole::Related, f)),
+    );
+    // Each once, by its first reason; never the item itself or its parent.
+    let mut rows: Vec<(WorkRole, &Item)> = Vec::new();
+    for (role, it) in found {
+        let shown = [item, parent].iter().flatten().any(|i| i.id == it.id)
+            || rows.iter().any(|(_, r)| r.id == it.id);
+        if !shown {
+            rows.push((role, it));
+        }
+    }
+    // Stable: what's left first, then what's done; required before related in each.
+    rows.sort_by_key(|(role, i)| (i.closed(), *role == WorkRole::Related));
+    SessionWork { item, parent, rows }
+}
+
 /// What an item was last launched with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -571,6 +666,99 @@ mod tests {
         let ids: Vec<u32> = sorted.iter().map(|i| i.id).collect();
         assert_eq!(ids, [6, 3, 4, 1, 7, 5, 2]);
         assert_eq!(items[1].waiting_on(&items), [5]);
+    }
+
+    /// An item on the daemon `boot` 7 with `sessions`, `number` = id + 300.
+    fn on(id: u32, status: ItemStatus, sessions: &[SessionId]) -> Item {
+        let mut i = item(id, Priority::P2, vec![], status);
+        i.number = id + 300;
+        i.boot = 7;
+        i.sessions = sessions.to_vec();
+        i
+    }
+
+    fn work_ids(w: &SessionWork) -> Vec<(&'static str, u32)> {
+        w.rows.iter().map(|(r, i)| (r.as_str(), i.id)).collect()
+    }
+
+    #[test]
+    fn a_sessions_work_is_its_items_pieces_what_it_waits_on_then_what_it_filed() {
+        use ItemStatus::*;
+        let mut main = on(46, Open, &[5]);
+        main.blocked_by = vec![10];
+        let mut done_piece = on(24, Shipped, &[]);
+        done_piece.parent = Some(46);
+        let mut piece = on(25, Open, &[]);
+        piece.parent = Some(46);
+        let mut filed = on(65, Proposed, &[]);
+        filed.filed_by = Some((7, 5));
+        // Filed by the same session number on an older daemon: another session.
+        let mut stale = on(66, Proposed, &[]);
+        stale.filed_by = Some((6, 5));
+        // A piece it also filed is listed once, as required.
+        let mut both = on(26, Open, &[]);
+        (both.parent, both.filed_by) = (Some(46), Some((7, 5)));
+        let items = vec![
+            main,
+            done_piece,
+            piece,
+            on(10, Open, &[]),
+            filed,
+            stale,
+            both,
+        ];
+        let w = session_work(&items, 7, 5);
+        assert_eq!(w.item.map(|i| i.id), Some(46));
+        assert_eq!(w.parent, None);
+        assert_eq!(
+            work_ids(&w),
+            [
+                ("required", 25),
+                ("required", 26),
+                ("required", 10),
+                ("related", 65),
+                ("required", 24)
+            ]
+        );
+        assert_eq!((w.left(), w.tally().as_str()), (4, "4 left"));
+    }
+
+    #[test]
+    fn a_session_is_on_the_item_it_joined_last_and_sees_its_parent() {
+        use ItemStatus::*;
+        let mut first = on(1, Open, &[5]);
+        first.joined = vec![(5, 100)];
+        let mut piece = on(2, Open, &[5]);
+        (piece.joined, piece.parent) = (vec![(5, 200)], Some(9));
+        let items = vec![first, piece, on(9, Open, &[])];
+        let w = session_work(&items, 7, 5);
+        assert_eq!(w.item.map(|i| i.id), Some(2));
+        assert_eq!(w.parent.map(|i| i.id), Some(9));
+        // Its parent isn't a row: the head names it.
+        assert!(w.rows.is_empty());
+        assert_eq!(w.tally(), "only #302 left");
+        // Another daemon's session 5 isn't this one.
+        assert!(session_work(&items, 8, 5).is_empty());
+    }
+
+    #[test]
+    fn a_finished_chain_reads_all_clear() {
+        use ItemStatus::*;
+        let main = on(1, Shipped, &[5]);
+        let mut piece = on(2, Dropped, &[]);
+        piece.parent = Some(1);
+        let items = vec![main, piece];
+        let w = session_work(&items, 7, 5);
+        assert_eq!((w.left(), w.tally().as_str()), (0, "all clear"));
+        // An ad-hoc session that only filed: no item, its finds are the work.
+        let mut filed = on(3, Open, &[]);
+        filed.filed_by = Some((7, 6));
+        let items = vec![filed];
+        let w = session_work(&items, 7, 6);
+        assert_eq!(
+            (w.item, work_ids(&w), w.tally()),
+            (None, vec![("related", 3)], "1 left".into())
+        );
     }
 
     #[test]
