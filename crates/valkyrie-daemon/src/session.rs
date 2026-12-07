@@ -179,6 +179,9 @@ pub struct SavedSession {
     topic: Option<String>,
     #[serde(default)]
     supervisor: bool,
+    /// Its agent's last wrap-up, kept across the upgrade like the rest.
+    #[serde(default)]
+    wrap: Option<valkyrie_proto::Wrap>,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -298,6 +301,8 @@ struct State {
     /// The status published on it with `valk status` (`report`), and when it
     /// expires (ms since the epoch; `u64::MAX`: never).
     report: Option<(String, u64)>,
+    /// Where its agent said its work got to at the end of a turn (`valk wrap`).
+    wrap: Option<valkyrie_proto::Wrap>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
@@ -472,6 +477,7 @@ impl Session {
             flagged: None,
             overlap: None,
             report: None,
+            wrap: None,
             prompts: 0,
             said: Default::default(),
             topic: None,
@@ -596,6 +602,7 @@ impl Session {
             flagged: None,
             overlap: None,
             report: None,
+            wrap: saved.wrap,
             prompts: 0,
             said: Default::default(),
             topic: saved.topic,
@@ -803,6 +810,7 @@ impl Session {
             topic: state.topic.clone(),
             supervisor: self.is_supervisor(),
             chat: state.chat.clone(),
+            wrap: state.wrap.clone(),
             input: self
                 .input
                 .state
@@ -1088,6 +1096,11 @@ impl Session {
         }
         if ours && events.contains(&AgentEvent::PromptSubmitted) {
             state.prompts += 1;
+            // A new turn: the last wrap-up says where things were, not are.
+            if let Some(h) = state.wrap.as_mut().filter(|h| !h.was) {
+                h.was = true;
+                self.changed.notify_one();
+            }
             if let Some(prompt) = payload["prompt"].as_str() {
                 let n = state.prompts;
                 if state.said.len() == SAID_KEPT {
@@ -1820,6 +1833,7 @@ impl Session {
             chat: state.chat.clone(),
             overlap: state.overlap.clone(),
             report: live_report(&state.report, now_ms()),
+            wrap: state.wrap.clone(),
             supervisor: self.is_supervisor(),
         }
     }
@@ -1854,6 +1868,18 @@ impl Session {
         state.report = report;
         drop(state);
         // The queue carries it too.
+        self.changed.notify_one();
+    }
+
+    /// Takes its agent's wrap-up (`valk wrap`), cleaned, stamped `now` and logged,
+    /// replacing any it had; `None`, or one with nothing in it, takes it down.
+    pub fn set_wrap(&self, wrap: Option<valkyrie_proto::Wrap>) {
+        let now = now_ms();
+        let wrap = wrap.map(|w| clean_wrap(w, now)).filter(|w| !w.is_empty());
+        let mut state = self.state.locked();
+        state.log(now, "wrap", json!({ "wrap": wrap }));
+        state.wrap = wrap;
+        drop(state);
         self.changed.notify_one();
     }
 
@@ -1897,6 +1923,35 @@ fn clean_report(text: &str) -> Option<String> {
     cut.truncate(cut.trim_end().len());
     cut.push('…');
     Some(cut)
+}
+
+/// Longest wrap-up line (`done`, `next`) and entry (`left`, `you`), and the most
+/// entries kept: a row shows a line of it, the detail a few more.
+const WRAP_LINE: usize = 120;
+const WRAP_ENTRY: usize = 80;
+const WRAP_ENTRIES: usize = 8;
+
+/// A wrap-up as it's kept: one-line text without control characters or bidi
+/// overrides (another agent may read it), capped, blanks dropped, and the
+/// daemon's own time, not the sender's.
+fn clean_wrap(h: valkyrie_proto::Wrap, now: u64) -> valkyrie_proto::Wrap {
+    use crate::activity::plain;
+    let list = |v: Vec<String>| -> Vec<String> {
+        v.iter()
+            .map(|e| plain(e, WRAP_ENTRY))
+            .filter(|e| !e.is_empty())
+            .take(WRAP_ENTRIES)
+            .collect()
+    };
+    valkyrie_proto::Wrap {
+        stage: h.stage,
+        done: plain(&h.done, WRAP_LINE),
+        left: list(h.left),
+        you: list(h.you),
+        next: plain(&h.next, WRAP_LINE),
+        at_ms: now,
+        was: false,
+    }
 }
 
 /// The status to show at `now`: none once it expired.
@@ -2215,6 +2270,41 @@ fn default_name(command: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wrap_is_cleaned_capped_and_stamped_by_the_daemon() {
+        use super::{WRAP_ENTRIES, clean_wrap};
+        use valkyrie_proto::Wrap;
+        let w = clean_wrap(
+            Wrap {
+                done: "phase 1\n\x1b[31mdone\u{202e}".into(),
+                you: vec!["merge PR #381".into(), "  ".into()],
+                left: (0..20).map(|n| format!("#{n}")).collect(),
+                at_ms: 1,
+                was: true,
+                ..Wrap::default()
+            },
+            42,
+        );
+        assert_eq!(w.done, "phase 1 [31mdone");
+        assert_eq!(w.you, vec!["merge PR #381".to_owned()], "blanks dropped");
+        assert_eq!(w.left.len(), WRAP_ENTRIES);
+        assert_eq!(
+            (w.at_ms, w.was),
+            (42, false),
+            "the daemon's time, a fresh turn end"
+        );
+        assert!(
+            clean_wrap(
+                Wrap {
+                    done: " \n ".into(),
+                    ..Wrap::default()
+                },
+                1
+            )
+            .is_empty()
+        );
+    }
+
     #[test]
     fn a_published_status_is_one_short_line() {
         use super::{REPORT_MAX, clean_report};

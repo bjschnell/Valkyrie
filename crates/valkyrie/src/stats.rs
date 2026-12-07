@@ -170,7 +170,7 @@ fn halves(num: &Weekly, den: &Weekly) -> (Option<f64>, Option<f64>) {
 /// ADR-0013, so counting those would make every later week look worse.
 fn needed_you(p: &Ping) -> bool {
     match p.kind {
-        pings::KEPT_GOING | pings::SUPERVISED => false,
+        pings::KEPT_GOING | pings::SUPERVISED | pings::ASKED_STATUS => false,
         "turn ended" => p.ask.is_some(),
         _ => true,
     }
@@ -197,6 +197,27 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
             .pings
             .iter()
             .filter(|p| p.kind == pings::KEPT_GOING)
+            .map(ping_secs),
+        now,
+    );
+
+    // How often you asked an agent where its work stood, and how often its last
+    // turn had wrapped up (backlog #354): wrap-ups should make asking needless.
+    let asked = counts(
+        w,
+        input
+            .pings
+            .iter()
+            .filter(|p| p.kind == pings::ASKED_STATUS)
+            .map(ping_secs),
+        now,
+    );
+    let asked_wrapped = counts(
+        w,
+        input
+            .pings
+            .iter()
+            .filter(|p| p.kind == pings::ASKED_STATUS && p.source == Some("wrap"))
             .map(ping_secs),
         now,
     );
@@ -383,6 +404,8 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
                 ("stops that needed you", waited.clone()),
                 ("  per session", per(&waited, &sessions)),
                 ("stops a policy kept going", kept),
+                ("asked an agent where things stand", asked),
+                ("  after it wrapped up", asked_wrapped),
             ],
         },
         Section {
