@@ -1,6 +1,6 @@
 import { docHash } from "../lib/routes";
-import { useMemo, type HTMLAttributes, type ReactNode } from "react";
-import { parseInline, parseMarkdown } from "../lib/chat";
+import { memo, useMemo, type HTMLAttributes, type ReactNode } from "react";
+import { parseInline, parseMarkdown, type MdBlock } from "../lib/chat";
 import { quoteOf } from "../lib/docs";
 import { DocRefs } from "./docRefs";
 
@@ -37,6 +37,8 @@ function commentable(c: BlockComments | undefined, text: string, base?: string):
     onClick: (e) => {
       if ((e.target as HTMLElement).closest("a, input, button")) return;
       if (window.getSelection()?.toString()) return;
+      // A block inside a list item is picked, not the item around it.
+      e.stopPropagation();
       c.pick(quote);
     },
     onKeyDown: (e) => {
@@ -53,8 +55,9 @@ function commentable(c: BlockComments | undefined, text: string, base?: string):
  * Everything is React text, so HTML in it shows as text; only http(s) links
  * open, and a `[[wikilink]]` only to a doc `wiki` knows (in docs; text elsewhere).
  * A relative link opens only where `rel` places it, as `a.md-rel` with its path.
+ * Memoised: chat redraws on every clock tick, and a long reply needn't be read again.
  */
-export function Markdown({
+export const Markdown = memo(function Markdown({
   text,
   className,
   wiki,
@@ -68,10 +71,39 @@ export function Markdown({
   comments?: BlockComments;
 }) {
   const parsed = useMemo(() => parseMarkdown(text), [text]);
-  const inline = (s: string) => inlines(s, wiki, rel);
   return (
     <div className={className ? `md ${className}` : "md"}>
-      {parsed.map((b, i) => {
+      <Blocks blocks={parsed} wiki={wiki} rel={rel} comments={comments} />
+    </div>
+  );
+});
+
+/** A list item or quote holds markdown of its own; past this depth it shows as text. */
+const MAX_DEPTH = 12;
+
+function Blocks({
+  blocks,
+  wiki,
+  rel,
+  comments,
+  depth = 0,
+}: {
+  blocks: MdBlock[];
+  wiki?: WikiResolver;
+  rel?: RelResolver;
+  comments?: BlockComments;
+  depth?: number;
+}) {
+  const inline = (s: string) => inlines(s, wiki, rel);
+  /** What's inside a list item or quote: its text alone, or its blocks when it holds more. */
+  const inner = (s: string): { text: string } | { blocks: MdBlock[] } => {
+    if (depth >= MAX_DEPTH) return { text: s };
+    const parsed = parseMarkdown(s);
+    return parsed.length === 1 && parsed[0].t === "p" ? { text: parsed[0].text } : { blocks: parsed };
+  };
+  return (
+    <>
+      {blocks.map((b, i) => {
         switch (b.t) {
           case "p":
             return (
@@ -87,7 +119,7 @@ export function Markdown({
             );
           case "code":
             return (
-              <pre key={i} {...commentable(comments, b.text, "md-code")}>
+              <pre key={i} {...commentable(comments, b.text, "md-code")} data-lang={b.lang || undefined}>
                 {b.text}
               </pre>
             );
@@ -130,25 +162,47 @@ export function Markdown({
               <List key={i} start={b.start} className={b.checks ? "md-tasks" : undefined}>
                 {b.items.map((item, j) => {
                   const check = b.checks?.[j];
+                  const box = check != null && (
+                    <input type="checkbox" checked={check} disabled readOnly aria-label={check ? "done" : "not done"} />
+                  );
+                  const base = check == null ? undefined : check ? "md-task done" : "md-task";
+                  const body = inner(item);
+                  if ("text" in body) {
+                    return (
+                      <li key={j} {...commentable(comments, body.text, base)}>
+                        {box}
+                        {inline(body.text)}
+                      </li>
+                    );
+                  }
+                  // An item holding more than a line: its parts are picked one by one.
                   return (
-                    <li key={j} {...commentable(comments, item, check == null ? undefined : check ? "md-task done" : "md-task")}>
-                      {check != null && (
-                        <input type="checkbox" checked={check} disabled readOnly aria-label={check ? "done" : "not done"} />
-                      )}
-                      {inline(item)}
+                    <li key={j} className={base ? `${base} md-li-blocks` : "md-li-blocks"}>
+                      {box}
+                      <Blocks blocks={body.blocks} wiki={wiki} rel={rel} comments={comments} depth={depth + 1} />
                     </li>
                   );
                 })}
               </List>
             );
           }
-          case "quote":
-            return <blockquote key={i}>{inline(b.text)}</blockquote>;
+          case "quote": {
+            const body = inner(b.text);
+            return (
+              <blockquote key={i}>
+                {"text" in body ? (
+                  inline(body.text)
+                ) : (
+                  <Blocks blocks={body.blocks} wiki={wiki} rel={rel} comments={comments} depth={depth + 1} />
+                )}
+              </blockquote>
+            );
+          }
           case "hr":
             return <hr key={i} />;
         }
       })}
-    </div>
+    </>
   );
 }
 
@@ -172,10 +226,13 @@ function inlines(text: string, wiki?: WikiResolver, rel?: RelResolver): ReactNod
             <DocRefs text={part.v} />
           </code>
         );
+      // Emphasis can hold code and links: `**`lib.rs`**`, `*see [docs](https://…)*`.
       case "b":
-        return <strong key={i}>{part.v}</strong>;
+        return <strong key={i}>{inlines(part.v, wiki, rel)}</strong>;
       case "i":
-        return <em key={i}>{part.v}</em>;
+        return <em key={i}>{inlines(part.v, wiki, rel)}</em>;
+      case "s":
+        return <del key={i}>{inlines(part.v, wiki, rel)}</del>;
       case "rel": {
         const path = rel?.(part.href) ?? null;
         if (path === null) return part.v;

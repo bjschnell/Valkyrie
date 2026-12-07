@@ -150,14 +150,27 @@ export type MdBlock =
   /** Pipe lines that aren't a table (no separator row), kept as their text in a monospace block. */
   | { t: "pre"; text: string }
   /** `start` is an ordered list's first number, so steps split by a heading still count on.
+   * Each item is markdown of its own: a list or code block indented under it is in it.
    * `checks`: a task list's boxes (`- [x] done`), null for an item without one; shown, never ticked. */
   | { t: "list"; ordered: boolean; items: string[]; start?: number; checks?: (boolean | null)[] }
+  /** Its text is markdown of its own: a quote can hold a list or a heading. */
   | { t: "quote"; text: string }
   | { t: "hr" };
 
 export type Align = "left" | "center" | "right" | null;
 
 const LIST_ITEM = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
+
+/** Leading spaces, a tab counted as four. */
+function indentOf(line: string): number {
+  let n = 0;
+  for (const ch of line) {
+    if (ch === " ") n++;
+    else if (ch === "\t") n += 4;
+    else break;
+  }
+  return n;
+}
 
 /** A table row's cells: `| a | b |` or `a | b`, with `\|` kept in a cell. */
 function cells(line: string): string[] {
@@ -242,14 +255,21 @@ export function parseMarkdown(src: string): MdBlock[] {
     if (item) {
       flush();
       const ordered = /\d/.test(item[1]);
+      // A line indented this far past the list's own markers belongs to the item
+      // above it: a nested list, a code block, or more of its text.
+      const base = indentOf(line);
+      const inner = (l: string) => indentOf(l) >= base + 2;
+      // What an inner line keeps: its indent past the item's text, so a list
+      // nested in it reads as nested once the item is read on its own.
+      const strip = (l: string) => l.slice(Math.min(indentOf(l), base + item[1].length + 1));
       const items = [item[2]];
       const sameList = (l: string | undefined) => {
         const m = l === undefined ? null : LIST_ITEM.exec(l);
-        return !!m && /\d/.test(m[1]) === ordered;
+        return !!m && !inner(l!) && /\d/.test(m[1]) === ordered;
       };
       for (i++; i < lines.length; i++) {
         const next = lines[i];
-        if (LIST_ITEM.test(next)) {
+        if (LIST_ITEM.test(next) && !inner(next)) {
           if (!sameList(next)) break;
           items.push(LIST_ITEM.exec(next)![2]);
         } else if (!next.trim()) {
@@ -258,13 +278,14 @@ export function parseMarkdown(src: string): MdBlock[] {
           let j = i + 1;
           while (j < lines.length && !lines[j].trim()) j++;
           if (sameList(lines[j])) i = j - 1;
-          else if (j < lines.length && /^\s{2,}\S/.test(lines[j])) {
-            items[items.length - 1] += "\n\n" + lines[j].trim();
+          else if (j < lines.length && inner(lines[j])) {
+            items[items.length - 1] += "\n\n" + strip(lines[j]);
             i = j;
           } else break;
-        } else if (/^\s{2,}\S/.test(next) || !startsBlock(next)) {
-          // An indented line, or a plain one right under the item (a command
-          // below a step), continues the item above it.
+        } else if (inner(next)) {
+          items[items.length - 1] += "\n" + strip(next);
+        } else if (!startsBlock(next) && !LIST_ITEM.test(next)) {
+          // A plain line right under the item (a command below a step) continues it.
           items[items.length - 1] += "\n" + next.trim();
         } else break;
       }
@@ -299,6 +320,7 @@ export type Inline =
   | { t: "code"; v: string }
   | { t: "b"; v: string }
   | { t: "i"; v: string }
+  | { t: "s"; v: string }
   | { t: "a"; v: string; href: string }
   /** A link that isn't to the web, `[label](docs/x.md)`: text, except beside a
    * session where one to a markdown file in its repository opens there. */
@@ -308,7 +330,7 @@ export type Inline =
 
 // No class here takes a `[`, so a long run of them can't make the match re-scan
 // from every position (a doc can be one 2 MB line).
-const INLINE = /\[\[([^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(?<![\w*])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![\w*])|\[([^[\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+const INLINE = /\[\[([^[\]|\n]+)(?:\|([^[\]\n]+))?\]\]|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(?<![\w*])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![\w*])|\[([^[\]\n]+)\]\(([^)\s]+)\)|~~([^~\n]+)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
 
 export function parseInline(src: string): Inline[] {
   const out: Inline[] = [];
@@ -325,7 +347,8 @@ export function parseInline(src: string): Inline[] {
       // Any other scheme, or a host (`//x`), is never a link.
       else if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(m[7])) out.push({ t: "text", v: m[6] });
       else out.push({ t: "rel", v: m[6], href: m[7] });
-    } else out.push({ t: "a", v: m[8], href: m[8] });
+    } else if (m[8] !== undefined) out.push({ t: "s", v: m[8] });
+    else out.push({ t: "a", v: m[9], href: m[9] });
     last = m.index + m[0].length;
   }
   if (last < src.length) out.push({ t: "text", v: src.slice(last) });
