@@ -82,6 +82,8 @@ client?: ClientBuild | null, }
   | { "t": "dump", req: number, session: number, }
   | { "t": "scrollback", req: number, session: number, anchor: ScrollAnchor, }
   | { "t": "input", session: number, data: Array<number>, }
+  | { "t": "here" }
+  | { "t": "presence", req: number, }
   | { "t": "resize", session: number, size: Size, }
   | { "t": "cell_pixels", session: number | null, width: number, height: number, }
   | { "t": "term_colors", session: number | null, colors: TermColors | null, }
@@ -1152,6 +1154,7 @@ dev: boolean,
  */
 exe?: string | null, }
   | { "t": "clients", clients: Array<ConnectedClient>, }
+  | { "t": "presence", last_ms: number, }
   | { "t": "session", info: SessionInfo, }
   | { "t": "sessions", sessions: Array<SessionInfo>, 
 /**

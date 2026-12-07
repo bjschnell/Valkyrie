@@ -108,7 +108,7 @@ impl Tray {
         self.watch.has_pending()
     }
 
-    /// What to show now. `last_input_ms`: the latest keypress into any session.
+    /// What to show now. `last_input_ms`: your latest keypress in Valkyrie.
     pub fn due(&mut self, now_ms: u64, last_input_ms: u64, front: bool) -> Vec<Note> {
         self.watch.due(now_ms, last_input_ms, front)
     }
@@ -254,13 +254,8 @@ async fn follow(
                 if !tray.waiting() {
                     continue;
                 }
-                let last_input = client
-                    .list()
-                    .await?
-                    .iter()
-                    .map(|s| s.last_input_ms)
-                    .max()
-                    .unwrap_or(0);
+                // Your last keystroke, into a session or on a TUI's own screens.
+                let last_input = client.presence().await?;
                 for mut note in tray.due(now_ms(), last_input, front()) {
                     // Nothing better to say than "bell": the screen says more.
                     if note.from_screen
@@ -446,7 +441,9 @@ mod tests {
         assert!(tray.waiting());
         // Typing into a session a moment ago: at the keyboard, not away.
         assert_eq!(tray.due(11 * MINUTE, 11 * MINUTE - 1000, false), []);
-        let notes = tray.due(13 * MINUTE, 11 * MINUTE, false);
+        // Two minutes reading at the desk is still there (backlog #361).
+        assert_eq!(tray.due(13 * MINUTE, 11 * MINUTE, false), []);
+        let notes = tray.due(14 * MINUTE, 11 * MINUTE, false);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].session, Some(1));
         // Once.

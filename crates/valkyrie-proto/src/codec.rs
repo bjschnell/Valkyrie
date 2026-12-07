@@ -76,6 +76,8 @@ mod tests {
                 session: 3,
                 data: vec![0x1b, b'[', b'A', 0xff],
             },
+            ClientMsg::Here,
+            ClientMsg::Presence { req: 4 },
         ];
         let mut buf = Vec::new();
         for m in &msgs {

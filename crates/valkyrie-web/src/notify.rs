@@ -1,13 +1,20 @@
 //! When to buzz the phone. The server watches the daemon's queue. A session that
-//! starts needing you (or finishes, or fails) becomes pending. Once you're away it
-//! is pushed, once, to every subscribed device. "Away" means:
-//! - nobody has typed into any session for `AWAY`;
+//! starts needing you (or stops on a failure) becomes pending. Once you're away it
+//! is pushed, once, to every subscribed device. A turn that just finished never
+//! is: it's on the board when you look, and a buzz for each one buried the pushes
+//! that needed you (backlog #361). "Away" means:
+//! - no keypress in Valkyrie for `AWAY`: into a session, or on the TUI's own
+//!   screens (the daemon's presence, which the TUI keeps fresh);
 //! - no web app is on screen (an app on screen shows the inbox itself, and anything
 //!   it showed counts as seen);
 //! - the item has been waiting `GRACE` (a desk that answers at once never pushes).
 //!
 //! A supervisor's flag (ADR-0019 §5) names its reason, and one still unseen an
 //! hour after its push pushes once more.
+//!
+//! What was pushed and then dealt with at the desk is closed on the phone with the
+//! next push (`Note::clear`): a push can't be silent (iOS revokes those), so the
+//! next one carries it.
 
 use crate::App;
 use crate::auth::Subscription;
@@ -23,8 +30,9 @@ use valkyrie_proto::{
     QueueItem, ServerMsg, SessionId,
 };
 
-/// How long without a keypress before you count as away.
-const AWAY_MS: u64 = 90_000;
+/// How long without a keypress before you count as away: long enough to read a
+/// diff or a plan at the desk without the phone starting to collect pushes.
+const AWAY_MS: u64 = 180_000;
 /// How long an item waits before it may push.
 const GRACE_MS: u64 = 20_000;
 /// How long a pushed flag may go unseen before it pushes once more.
@@ -32,7 +40,7 @@ const REMIND_MS: u64 = 3_600_000;
 /// How often pending items are checked against the above.
 const TICK: Duration = Duration::from_secs(5);
 /// How long a push service keeps an undelivered message: a prompt still matters
-/// later, a "done" mostly doesn't.
+/// later, the rest mostly don't.
 const TTL_ASK: Duration = Duration::from_secs(12 * 3600);
 const TTL_DONE: Duration = Duration::from_secs(3600);
 
@@ -53,6 +61,10 @@ pub struct Note {
     /// Nothing better to say than "bell": the screen's last line says more.
     #[serde(skip)]
     pub from_screen: bool,
+    /// Tags of earlier pushes dealt with since: the service worker closes them
+    /// before showing this one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clear: Vec<String>,
 }
 
 impl Note {
@@ -99,13 +111,20 @@ pub struct Watch {
     /// New ones not pushed yet, and when each arrived.
     launches_new: Vec<(LaunchOffer, u64)>,
     launches_started: bool,
+    /// What's on the phone now: each session's pushed transition, the ready items
+    /// pushed, and whether decisions were. Once dealt with, its tag is closed.
+    shown: HashMap<SessionId, u64>,
+    launches_shown: std::collections::HashSet<u32>,
+    decisions_shown: bool,
+    /// Tags to close with the next push.
+    closing: Vec<String>,
 }
 
 impl Watch {
     /// The push for a `valk notify`. Always sent, even with the app open: nothing in
     /// the app shows a notice. Its tag is its own, so notices don't replace each
     /// other; asking for you is urgent.
-    pub fn notice(&self, text: &str, sound: Option<NoticeSound>, now_ms: u64) -> Note {
+    pub fn notice(&mut self, text: &str, sound: Option<NoticeSound>, now_ms: u64) -> Note {
         Note {
             title: "Valkyrie".into(),
             body: text.into(),
@@ -119,6 +138,7 @@ impl Watch {
                 Urgency::Normal
             },
             from_screen: false,
+            clear: std::mem::take(&mut self.closing),
         }
     }
 
@@ -139,6 +159,17 @@ impl Watch {
                     && !i.status.seen
                     && i.flag.is_some()
             })
+        });
+        // Pushed, then answered or moved on: close it on the phone.
+        let closing = &mut self.closing;
+        self.shown.retain(|id, seq| {
+            let still = items
+                .iter()
+                .any(|i| i.session == *id && i.status.seq == *seq);
+            if !still {
+                closing.push(format!("s{id}"));
+            }
+            still
         });
         for item in items {
             let seq = item.status.seq;
@@ -187,6 +218,9 @@ impl Watch {
             }
             self.decisions_new.push((key, d.title.clone()));
         }
+        if items.is_empty() && std::mem::take(&mut self.decisions_shown) {
+            self.closing.push("decisions".into());
+        }
         self.proposals_len = items.len();
         self.decisions_known = keys;
         self.decisions_started = true;
@@ -198,6 +232,14 @@ impl Watch {
     pub fn launches(&mut self, offers: &[LaunchOffer], visible: bool, now_ms: u64) {
         let ids: std::collections::HashSet<u64> = offers.iter().map(|o| o.id).collect();
         self.launches_new.retain(|(o, _)| ids.contains(&o.id));
+        let closing = &mut self.closing;
+        self.launches_shown.retain(|item| {
+            let still = offers.iter().any(|o| o.item == *item);
+            if !still {
+                closing.push(format!("launch-{item}"));
+            }
+            still
+        });
         for o in offers {
             if self.launches_known.contains(&o.id) || !self.launches_started || visible {
                 continue;
@@ -257,6 +299,7 @@ impl Watch {
                 self.reminders
                     .insert(p.item.session, (p.item.clone(), now_ms + REMIND_MS));
             }
+            self.shown.insert(p.item.session, p.item.status.seq);
             notes.push(note(&p.item, badge));
         }
         // Flags pushed an hour ago and still unseen: once more, then not again.
@@ -279,6 +322,7 @@ impl Watch {
             .partition(|(_, at)| now_ms.saturating_sub(*at) >= GRACE_MS);
         self.launches_new = young;
         for (o, _) in ripe {
+            self.launches_shown.insert(o.item);
             notes.push(Note {
                 title: format!("Ready to start: #{} {}", o.number, o.title),
                 body: o.why.clone(),
@@ -288,6 +332,7 @@ impl Watch {
                 badge: self.badge(),
                 urgency: Urgency::Normal,
                 from_screen: false,
+                clear: Vec::new(),
             });
         }
         if !self.decisions_new.is_empty() && now_ms.saturating_sub(self.decisions_since) >= GRACE_MS
@@ -296,6 +341,7 @@ impl Watch {
                 .into_iter()
                 .map(|(_, title)| title)
                 .collect();
+            self.decisions_shown = true;
             notes.push(Note {
                 title: match titles.len() {
                     1 => "A decision to review".into(),
@@ -308,18 +354,28 @@ impl Watch {
                 badge: self.badge(),
                 urgency: Urgency::Normal,
                 from_screen: false,
+                clear: Vec::new(),
             });
+        }
+        // What was dealt with since the last push rides on each of these: any one
+        // that arrives closes it.
+        if !notes.is_empty() {
+            let clear = std::mem::take(&mut self.closing);
+            for n in &mut notes {
+                n.clear.clone_from(&clear);
+            }
         }
         notes
     }
 }
 
-/// Needing you always is; finishing or failing is only if you didn't watch it.
+/// Needing you always is; stopping on a failure is only if you didn't watch it. A
+/// finished turn never is (backlog #361).
 fn worth_a_push(item: &QueueItem) -> bool {
     let s = &item.status;
     match s.state {
         AgentState::NeedsInput => !(s.seen && s.ask == Some(AskKind::Bell)),
-        AgentState::ReviewReady | AgentState::Blocked => !s.seen,
+        AgentState::Blocked => !s.seen,
         _ => false,
     }
 }
@@ -353,6 +409,7 @@ fn note(item: &QueueItem, badge: usize) -> Note {
             badge,
             urgency: Urgency::Normal,
             from_screen: false,
+            clear: Vec::new(),
         };
     }
     Note {
@@ -372,6 +429,7 @@ fn note(item: &QueueItem, badge: usize) -> Note {
             Urgency::Normal
         },
         from_screen: s.summary.is_none() || matches!(s.ask, Some(AskKind::Bell | AskKind::Screen)),
+        clear: Vec::new(),
     }
 }
 
@@ -453,13 +511,8 @@ async fn watch_daemon(
                 if !watch.has_pending() {
                     continue;
                 }
-                let last_input = client
-                    .list()
-                    .await?
-                    .iter()
-                    .map(|s| s.last_input_ms)
-                    .max()
-                    .unwrap_or(0);
+                // Your last keystroke, into a session or on a TUI's own screens.
+                let last_input = client.presence().await?;
                 for mut note in watch.due(now_ms(), last_input, app.visible()) {
                     if note.from_screen
                         && let Some(id) = note.session
@@ -712,7 +765,7 @@ mod tests {
         // The same transition again is not news; the next one is.
         w.queue(&[item(1, AgentState::NeedsInput, 5, false)], false, AWAY);
         assert!(!w.has_pending());
-        w.queue(&[item(1, AgentState::ReviewReady, 6, false)], false, AWAY);
+        w.queue(&[item(1, AgentState::Blocked, 6, false)], false, AWAY);
         assert!(w.has_pending());
     }
 
@@ -811,6 +864,84 @@ mod tests {
         assert!(!w.has_pending(), "finished while you watched");
         w.queue(&[item(3, AgentState::Interrupted, 1, false)], false, AWAY);
         assert!(!w.has_pending(), "a guess, not worth a buzz");
+    }
+
+    #[test]
+    fn a_finished_turn_never_buzzes_the_phone() {
+        let mut w = Watch::default();
+        w.queue(&[], false, 0);
+        w.queue(&[item(1, AgentState::ReviewReady, 1, false)], false, AWAY);
+        assert!(!w.has_pending(), "done is on the board, not worth a buzz");
+        assert!(w.due(AWAY + GRACE_MS, 0, false).is_empty());
+        // Stopping on a failure still needs you.
+        w.queue(&[item(2, AgentState::Blocked, 1, false)], false, AWAY);
+        assert_eq!(w.due(AWAY + GRACE_MS, 0, false).len(), 1);
+    }
+
+    #[test]
+    fn reading_at_the_desk_for_a_couple_of_minutes_is_not_away() {
+        let mut w = Watch::default();
+        w.queue(&[], false, 0);
+        w.queue(&[item(1, AgentState::NeedsInput, 1, false)], false, AWAY);
+        let now = AWAY + GRACE_MS;
+        assert!(
+            w.due(now, now - 120_000, false).is_empty(),
+            "two minutes on a diff"
+        );
+        assert_eq!(w.due(now + AWAY_MS, now, false).len(), 1, "walked off");
+    }
+
+    #[test]
+    fn a_push_closes_the_ones_you_dealt_with_since() {
+        let ask = |id| item(id, AgentState::NeedsInput, 1, false);
+        let mut w = Watch::default();
+        w.queue(&[], false, 0);
+        w.queue(&[ask(1), ask(2)], false, AWAY);
+        let first = w.due(AWAY + GRACE_MS, 0, false);
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().all(|n| n.clear.is_empty()));
+        // Back at the desk: #1 answered, #2 still waiting. Then #3 asks.
+        let t = AWAY + GRACE_MS;
+        w.queue(&[ask(2)], false, t + 1);
+        w.queue(&[ask(2), ask(3)], false, t + 2);
+        let next = w.due(t + 2 + GRACE_MS, 0, false);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].session, Some(3));
+        assert_eq!(next[0].clear, vec!["s1".to_owned()]);
+        // Said once; a notice carries what's handled since, too.
+        w.queue(&[ask(3)], false, t + 3 + GRACE_MS);
+        assert_eq!(
+            w.notice("deploy done", None, 9).clear,
+            vec!["s2".to_owned()]
+        );
+        assert!(w.notice("again", None, 10).clear.is_empty());
+    }
+
+    #[test]
+    fn a_handled_ready_item_or_reviewed_decisions_are_closed_too() {
+        let offer = |id: u64| LaunchOffer {
+            id,
+            project: "/r".into(),
+            item: id as u32,
+            number: id as u32,
+            title: "Tab rename".into(),
+            agent: "claude".into(),
+            model: String::new(),
+            why: "ready".into(),
+            waived: Vec::new(),
+            made: 0,
+        };
+        let mut w = Watch::default();
+        w.launches(&[], false, 0);
+        w.proposals(&[], false, 0);
+        w.launches(&[offer(4)], false, AWAY);
+        w.proposals(&[decision(1, "Use pnpm")], false, AWAY);
+        assert_eq!(w.due(AWAY + GRACE_MS, 0, false).len(), 2);
+        w.launches(&[], false, AWAY + GRACE_MS + 1);
+        w.proposals(&[], false, AWAY + GRACE_MS + 1);
+        let mut clear = w.notice("x", None, 1).clear;
+        clear.sort();
+        assert_eq!(clear, vec!["decisions".to_owned(), "launch-4".to_owned()]);
     }
 
     #[test]

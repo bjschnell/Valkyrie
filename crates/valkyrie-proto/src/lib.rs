@@ -55,7 +55,7 @@ pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
 
 /// Bumped on incompatible protocol changes; clients check it with `Hello`.
-pub const PROTOCOL: u32 = 60;
+pub const PROTOCOL: u32 = 61;
 
 /// What the desktop app asks the daemon to vouch for (`Vouch`), word for word:
 /// the one thing the daemon vouches for a process with no terminal for, once
@@ -341,6 +341,14 @@ pub enum ClientMsg {
     Input {
         session: SessionId,
         data: Vec<u8>,
+    },
+    /// You're at this TUI: a key or the mouse on its own screens, which no `Input`
+    /// carries. Counts as being at the keyboard, for the away digest and phone
+    /// pushes (protocol 61, backlog #361). No reply.
+    Here,
+    /// When you were last at the keyboard (protocol 61). Replies `Presence`.
+    Presence {
+        req: ReqId,
     },
     Resize {
         session: SessionId,
@@ -1043,6 +1051,11 @@ pub enum Reply {
     },
     Clients {
         clients: Vec<ConnectedClient>,
+    },
+    /// Your last keystroke into a session or a TUI's own screens, in ms since the
+    /// epoch; 0 when none is recorded (protocol 61).
+    Presence {
+        last_ms: u64,
     },
     Session {
         info: Box<SessionInfo>,
