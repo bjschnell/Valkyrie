@@ -271,20 +271,10 @@ fn typed(e: &Value) -> Option<String> {
         }
         _ => return None,
     };
-    let text = text.trim();
     // Older ones don't, so what rides in a user turn without being typed is
-    // told by how it starts.
-    let tooling = [
-        "<",
-        "Caveat:",
-        "[Request interrupted",
-        "Another Claude session sent a message",
-        "This session is being continued",
-    ];
-    if text.is_empty() || tooling.iter().any(|t| text.starts_with(t)) {
-        return None;
-    }
-    Some(cleaned(&extract::redact(text)))
+    // told by how it starts (#367). A reply from the web app is a paste: its body.
+    let text = extract::yours(&text)?;
+    Some(cleaned(&extract::redact(&text)))
 }
 
 /// `text` on one line, without control characters or bidi overrides.

@@ -112,10 +112,14 @@ impl Pairing {
 
     fn apply(&mut self, agent: &str, payload: &Value, cwd: &Path) {
         self.blocks.hook(agent, payload, cwd);
-        // The user's first prompt after a stop short of shipping answers it.
-        if payload["hook_event_name"] == "UserPromptSubmit" {
+        // The user's first prompt after a stop short of shipping answers it. One
+        // they didn't type (a task notification, Valkyrie's own) doesn't (#367).
+        let prompt = payload["prompt"].as_str();
+        if payload["hook_event_name"] == "UserPromptSubmit"
+            && !prompt.is_some_and(valkyrie_context::extract::injected)
+        {
             let unshipped = self.unshipped.take();
-            if let (Some(before), Some(prompt)) = (unshipped, payload["prompt"].as_str()) {
+            if let (Some(before), Some(prompt)) = (unshipped, prompt) {
                 self.answer = Some((before, prompt.to_owned()));
             }
         }
@@ -154,6 +158,25 @@ mod tests {
 
     fn s(a: &str, b: &str, c: &str) -> Option<(String, String, String)> {
         Some((a.into(), b.into(), c.into()))
+    }
+
+    #[test]
+    fn a_prompt_the_user_did_not_type_does_not_answer_the_stop() {
+        // #367: a task notification arriving after a stop short of shipping
+        // isn't the user's reply; the next thing they type is.
+        let mut p = Pairing::default();
+        let n = stop(&mut p);
+        assert_eq!(read(&mut p, n, "uncommitted"), None);
+        prompt(
+            &mut p,
+            "<task-notification> <task-id>b4f</task-id> </task-notification>",
+        );
+        prompt(&mut p, "ship it");
+        let n = stop(&mut p);
+        assert_eq!(
+            read(&mut p, n, "no-pr"),
+            s("uncommitted", "ship it", "no-pr")
+        );
     }
 
     #[test]

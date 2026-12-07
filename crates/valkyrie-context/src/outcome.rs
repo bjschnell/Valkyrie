@@ -142,6 +142,13 @@ impl Follow {
                     );
                 }
             }
+            // What the user didn't type (a task notification, another agent's
+            // message, Valkyrie's own prompt) overrides nothing and answers
+            // nothing (#367).
+            Some("UserPromptSubmit")
+                if payload["prompt"]
+                    .as_str()
+                    .is_some_and(crate::extract::injected) => {}
             Some("UserPromptSubmit") => {
                 // A prompt before the kept-going turn ended cut the agent off.
                 if let Some((kept, _)) = self.block.take_if(|(_, ended)| ended.is_none()) {
@@ -242,16 +249,19 @@ impl Record {
     }
 
     pub fn from_json(v: &serde_json::Value) -> Option<Record> {
+        let said = v["said"].as_str().map(str::to_owned);
+        // Recorded before #367, an override by a prompt the user didn't type.
+        let injected = said.as_deref().is_some_and(crate::extract::injected);
         Some(Record {
             at: v["at"].as_u64()?,
             session: v["session"].as_str()?.to_owned(),
             policy: u32::try_from(v["policy"].as_u64()?).ok()?,
             scope: v["scope"].as_str().unwrap_or_default().to_owned(),
             project: v["project"].as_str().unwrap_or_default().to_owned(),
-            overridden: v["outcome"].as_str()? == "overridden",
+            overridden: v["outcome"].as_str()? == "overridden" && !injected,
             how: v["how"].as_str().unwrap_or_default().to_owned(),
             via: v["via"].as_str().map(str::to_owned),
-            said: v["said"].as_str().map(str::to_owned),
+            said,
             name: v["name"].as_str().map(str::to_owned),
         })
     }
@@ -533,6 +543,39 @@ mod tests {
 
     fn hows(f: &mut Follow) -> Vec<(bool, &'static str)> {
         f.take().iter().map(|o| (o.overridden, o.how)).collect()
+    }
+
+    #[test]
+    fn a_prompt_the_user_did_not_type_overrides_nothing() {
+        // #367: Claude Code's task notifications, other agents' messages and
+        // Valkyrie's own prompts arrive as prompts too.
+        for said in [
+            "<task-notification> <task-id>b4f</task-id> </task-notification>",
+            "<agent-message from=\"a0\">done</agent-message>",
+            "Valkyrie: the user merged your PR https://github.com/o/r/pull/3.",
+            "<pasted_content id=\"1e30\">\nValkyrie supervisor step ci-fix, taken by the user: fix it\n</pasted_content id=\"1e30\">",
+        ] {
+            let mut f = Follow::default();
+            block(&mut f);
+            hook(
+                &mut f,
+                serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": said}),
+            );
+            assert!(f.take().is_empty(), "{said}");
+            // The block still turns out by how the work ends.
+            stop(&mut f, "Opened PR #3.");
+            assert_eq!(f.stopped("clean", true), None);
+            assert_eq!(hows(&mut f), [(false, "stop")], "{said}");
+        }
+
+        // Recorded before #367: an override by a task notification is read as none.
+        let v = serde_json::json!({"at": 1, "session": "s", "policy": 1,
+            "outcome": "overridden", "how": "interrupted",
+            "said": "<task-notification> <task-id>b4f…"});
+        assert!(!Record::from_json(&v).unwrap().overridden);
+        let v = serde_json::json!({"at": 1, "session": "s", "policy": 1,
+            "outcome": "overridden", "how": "interrupted", "said": "no, fix the test first"});
+        assert!(Record::from_json(&v).unwrap().overridden);
     }
 
     #[test]
