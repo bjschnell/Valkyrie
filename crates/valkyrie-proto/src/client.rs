@@ -249,6 +249,14 @@ impl Client {
         }
     }
 
+    /// Your last keystroke the daemon knows of, ms since the epoch (0: none).
+    pub async fn presence(&self) -> Result<u64> {
+        match self.request(|req| ClientMsg::Presence { req }).await? {
+            Reply::Presence { last_ms } => Ok(last_ms),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// Asks the daemon to re-exec as `exe`. `Ok` means the daemon accepted and closed
     /// the connection to hand off; confirm with a fresh connection's generation.
     pub async fn upgrade(&self, exe: PathBuf) -> Result<()> {
@@ -1387,6 +1395,13 @@ impl Client {
     pub fn input(&self, session: SessionId, data: Vec<u8>) -> Result<()> {
         self.out
             .send(ClientMsg::Input { session, data })
+            .map_err(|_| anyhow!("daemon connection closed"))
+    }
+
+    /// Tells the daemon you're at the keyboard (`ClientMsg::Here`).
+    pub fn here(&self) -> Result<()> {
+        self.out
+            .send(ClientMsg::Here)
             .map_err(|_| anyhow!("daemon connection closed"))
     }
 

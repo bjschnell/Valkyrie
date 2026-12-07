@@ -1257,6 +1257,12 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 )
             }
             ClientMsg::Clients { req } => (req, Ok(registry.clients())),
+            ClientMsg::Presence { req } => (
+                req,
+                Ok(Reply::Presence {
+                    last_ms: registry.presence.locked().last_ms,
+                }),
+            ),
             ClientMsg::Input { session, data } => {
                 if let Ok(s) = registry.get(session) {
                     let from = overseer.get_or_insert_with(|| {
@@ -1291,6 +1297,16 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         registry.you_typed();
                     }
                     s.typed(data);
+                }
+                continue;
+            }
+            ClientMsg::Here => {
+                // A TUI an agent drives isn't you at the keyboard.
+                if driver
+                    .get_or_insert_with(|| registry.caller(peer).agent)
+                    .is_none()
+                {
+                    registry.you_typed();
                 }
                 continue;
             }

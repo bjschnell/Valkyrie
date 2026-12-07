@@ -610,12 +610,19 @@ impl App {
         self.shipping = Some(shipping_tx);
         let (said_tx, mut said) = mpsc::unbounded_channel();
         self.said = Some(said_tx);
+        // Keys and the mouse on the home screen, menus and pages count as being at
+        // the keyboard, not only what's typed into a session (backlog #361).
+        let mut here_at: Option<Instant> = None;
 
         while !self.quit {
             self.draw(terminal)?;
             tokio::select! {
                 bytes = stdin.recv() => match bytes {
                     Some(bytes) => {
+                        if is_you(&bytes) && here_at.is_none_or(|t| t.elapsed() >= HERE_EVERY) {
+                            let _ = self.client.here();
+                            here_at = Some(Instant::now());
+                        }
                         self.on_input(bytes).await;
                         self.sync_paste();
                     }
@@ -6195,6 +6202,15 @@ fn one_line(text: &str) -> String {
 
 /// How often the working spinner advances.
 const SPIN_EVERY: Duration = Duration::from_millis(100);
+/// How often the daemon hears you're at this TUI while you use it (`here`).
+const HERE_EVERY: Duration = Duration::from_secs(15);
+
+/// Whether `bytes` from the terminal are you, not a focus report (a window
+/// changing hands).
+fn is_you(bytes: &[u8]) -> bool {
+    !matches!(bytes, b"\x1b[I" | b"\x1b[O")
+}
+
 /// Wide enough for the lists plus a preview of the selected session.
 /// Rows the wheel scrolls a proposal's text by, a notch.
 const WHEEL_ROWS: i32 = 3;
@@ -10001,6 +10017,15 @@ mod tests {
             home_keys_default(b"n/#"),
             vec![HomeKey::NewShell, HomeKey::Compose, HomeKey::ComposeItem]
         );
+    }
+
+    #[test]
+    fn a_key_or_the_mouse_is_you_and_a_focus_report_is_not() {
+        assert!(is_you(b"j"));
+        assert!(is_you(b"\x1b[<0;10;5M"), "a click");
+        assert!(is_you(b"\x1b[I\x1b[A"), "focus, then a key, in one read");
+        assert!(!is_you(b"\x1b[I"));
+        assert!(!is_you(b"\x1b[O"));
     }
 
     #[test]
