@@ -329,6 +329,8 @@ fn keep_said(run: &mut Run, v: &Value, since: u64, until: u64) {
     }
     let p = &v["payload"];
     let (field, text) = match p["hook_event_name"].as_str().unwrap_or_default() {
+        // Only what you typed is what you said (#367).
+        "UserPromptSubmit" if p["prompt"].as_str().is_some_and(crate::extract::injected) => return,
         "UserPromptSubmit" => (SearchField::You, &p["prompt"]),
         "Stop" => (SearchField::Agent, &p["last_assistant_message"]),
         // Reading a file isn't working on it.

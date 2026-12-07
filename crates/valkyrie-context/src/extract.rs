@@ -104,15 +104,37 @@ fn codex_message(event: &Value) -> Option<Message> {
 pub fn yours(text: &str) -> Option<String> {
     let text = text.trim();
     let text = whole_paste(text).unwrap_or(text);
-    if text.is_empty()
-        || text.starts_with('<')
-        || text.starts_with("Another Claude session")
-        || from_valkyrie(text)
-    {
+    if text.is_empty() || injected(text) {
         return None;
     }
     Some(text.to_owned())
 }
+
+/// Whether a prompt is something the user didn't type: a harness tag
+/// (`<task-notification>`, a command's output, reminders), another agent's
+/// message, the agent's own resume or interrupt marker, or a prompt Valkyrie
+/// typed in itself (a supervisor step, a policy, the wrap-up after a merge, a
+/// backlog launch's brief). A paste is the user's, since the web app sends a
+/// reply as one, unless what's pasted is one of Valkyrie's prompts, as when a
+/// supervisor step is tapped on the web. Also reads a [`crate::reply::quote`]d
+/// prompt, which may be clipped before its paste closes.
+pub fn injected(text: &str) -> bool {
+    let text = text.trim_start();
+    if let Some(after) = text.strip_prefix("<pasted_content id=\"") {
+        let body = whole_paste(text).or_else(|| after.split_once("\">").map(|(_, b)| b));
+        return body.is_some_and(|b| from_valkyrie(b.trim_start()));
+    }
+    text.starts_with('<') || NOT_TYPED.iter().any(|p| text.starts_with(p)) || from_valkyrie(text)
+}
+
+/// How what rides in a user turn without being typed starts, tags aside.
+const NOT_TYPED: &[&str] = &[
+    "Another Claude session",
+    "Caveat:",
+    "[Request interrupted",
+    "This session is being continued",
+    "Your claude.ai usage limit has reset",
+];
 
 /// A prompt that is one paste and nothing else, as Claude Code writes it:
 /// `<pasted_content id="ab12">…</pasted_content id="ab12">`. Its body, trimmed.
@@ -124,11 +146,12 @@ pub fn whole_paste(text: &str) -> Option<&str> {
 }
 
 /// Valkyrie's own prompts, typed into a session for you: supervisor steps,
-/// policies, the wrap-up after a merge.
+/// policies, the wrap-up after a merge, a backlog launch's brief.
 fn from_valkyrie(text: &str) -> bool {
     ["Valkyrie supervisor step", "Valkyrie policy ", "Valkyrie: "]
         .iter()
         .any(|p| text.starts_with(p))
+        || crate::backlog::is_brief(text)
 }
 
 fn message(you: bool, text: &str) -> Option<Message> {
@@ -562,6 +585,35 @@ mod tests {
         let mixed = format!("new error {}", paste("> cargo test\nfailed"));
         assert_eq!(yours(&mixed).as_deref(), Some(mixed.trim()));
         assert_eq!(yours("<command-name>/clear</command-name>"), None);
+    }
+
+    #[test]
+    fn tells_a_prompt_the_user_did_not_type() {
+        // #367: what reaches UserPromptSubmit without the user typing it.
+        for text in [
+            "<task-notification> <task-id>b4f</task-id> </task-notification>",
+            "<agent-message from=\"a0\">done</agent-message>",
+            "<cross-session-message from=\"x\">hi</cross-session-message>",
+            "Valkyrie: the user merged your PR https://github.com/o/r/pull/3.",
+            "Valkyrie supervisor step merge-base, taken by the user: PR #3 conflicts",
+            "Your claude.ai usage limit has reset. Continue the task.",
+            "[Request interrupted by user]",
+            "Do this task from my backlog.\n\n# Tidy the docs\n",
+            // Tapped on the web: Valkyrie's prompt, pasted, whole or quoted and clipped.
+            "<pasted_content id=\"1e30\">\nValkyrie supervisor step ci-fix: fix it\n</pasted_content id=\"1e30\">",
+            "<pasted_content id=\"1e30\"> Valkyrie supervisor step ci-fix: a pull…",
+        ] {
+            assert!(injected(text), "{text}");
+            assert_eq!(yours(text), None, "{text}");
+        }
+        for text in [
+            "ship it",
+            "Valkyrie looks broken: the web app won't load",
+            "<pasted_content id=\"ab12\">\nrename the flag\nand docs\n</pasted_content id=\"ab12\">",
+            "<pasted_content id=\"ab12\"> rename the flag and…",
+        ] {
+            assert!(!injected(text), "{text}");
+        }
     }
 
     #[test]
