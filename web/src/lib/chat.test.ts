@@ -132,6 +132,51 @@ describe("markdown", () => {
     ]);
   });
 
+  it("keeps a list nested under an item inside it, at any indent agents use", () => {
+    const md = [
+      "1. Parser",
+      "   - nested lists",
+      "     - deeper",
+      "   - line breaks",
+      "2. Styles",
+      "  - headings",
+      "- not this list",
+    ].join("\n");
+    expect(parseMarkdown(md)).toEqual([
+      { t: "list", ordered: true, start: 1, items: ["Parser\n- nested lists\n  - deeper\n- line breaks", "Styles\n- headings"] },
+      { t: "list", ordered: false, items: ["not this list"] },
+    ]);
+    // Read on its own, the item is a line and a list.
+    expect(parseMarkdown("Parser\n- nested lists\n  - deeper\n- line breaks")).toEqual([
+      { t: "p", text: "Parser" },
+      { t: "list", ordered: false, items: ["nested lists\n- deeper", "line breaks"] },
+    ]);
+  });
+
+  it("keeps a code block indented under a step in the step", () => {
+    const md = ["1. Build:", "   ```sh", "   cargo build", "     --release", "   ```", "2. Ship."].join("\n");
+    const [list] = parseMarkdown(md);
+    expect(list).toEqual({ t: "list", ordered: true, start: 1, items: ["Build:\n```sh\ncargo build\n  --release\n```", "Ship."] });
+    expect(parseMarkdown((list as { items: string[] }).items[0])).toEqual([
+      { t: "p", text: "Build:" },
+      { t: "code", lang: "sh", text: "cargo build\n  --release" },
+    ]);
+  });
+
+  it("keeps a paragraph's line breaks in its text", () => {
+    expect(parseMarkdown("Status: green\nNext: ship it")).toEqual([{ t: "p", text: "Status: green\nNext: ship it" }]);
+  });
+
+  it("reads strikethrough, and leaves what's inside emphasis for the next pass", () => {
+    expect(parseInline("~~old~~ **`lib.rs`** *see [docs](https://x.dev)*")).toEqual([
+      { t: "s", v: "old" },
+      { t: "text", v: " " },
+      { t: "b", v: "`lib.rs`" },
+      { t: "text", v: " " },
+      { t: "i", v: "see [docs](https://x.dev)" },
+    ]);
+  });
+
   it("reads inline code, emphasis and links, and keeps a file link apart from a web one", () => {
     expect(parseInline("Run `cargo test` **now**, see [docs](https://x.dev/a) or [lib.rs](src/lib.rs).")).toEqual([
       { t: "text", v: "Run " },
