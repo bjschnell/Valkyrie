@@ -795,13 +795,17 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             };
             match next {
                 update::Next::Stop => Ok(()),
-                // A daemon on another protocol runs an older valk; on the same one,
-                // a handoff would only cost a replay (a restart, on Windows).
+                // A daemon on another protocol or binary runs an older valk; on
+                // this one, a handoff would only cost a replay (a restart, on
+                // Windows). The protocol alone can match across releases.
                 update::Next::Current => match Client::connect(&socket).await {
-                    Ok((client, _))
-                        if client.hello_info().await?.protocol != valkyrie_proto::PROTOCOL =>
-                    {
-                        upgrade(&socket, None).await
+                    Ok((client, _)) => {
+                        let daemon = client.hello_info().await?;
+                        if daemon.protocol != valkyrie_proto::PROTOCOL || daemon.other_build() {
+                            upgrade(&socket, None).await
+                        } else {
+                            Ok(())
+                        }
                     }
                     _ => Ok(()),
                 },

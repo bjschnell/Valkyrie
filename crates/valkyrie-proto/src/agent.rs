@@ -26,6 +26,9 @@ pub enum AgentState {
     /// Working, but no output or events for a long time.
     Stale,
     Exited,
+    /// A state from a newer daemon that this build doesn't know. Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 impl AgentState {
@@ -40,6 +43,7 @@ impl AgentState {
             AgentState::Interrupted => "interrupted?",
             AgentState::Stale => "stale",
             AgentState::Exited => "exited",
+            AgentState::Unknown => "unknown",
         }
     }
 }
@@ -56,6 +60,9 @@ pub enum AskKind {
     Screen,
     /// A terminal bell from a program without hooks.
     Bell,
+    /// A kind from a newer daemon that this build doesn't know. Never sent.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

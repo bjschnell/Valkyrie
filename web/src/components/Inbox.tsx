@@ -2,7 +2,7 @@ import { wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
-  STATE_LABEL,
+  stateLabel,
   program,
   type QueueItem,
   type SessionId,
@@ -390,7 +390,7 @@ function QueueCard({
           <span className="card-age">{age(s.since_ms, now)}</span>
         </button>
         <div className="card-state">
-          {STATE_LABEL[s.state]}
+          {stateLabel(s.state)}
           {item.report ? <span className="report"> · {item.report}</span> : null}
         </div>
         {wrapShown(s.state, item.wrap) ? (
@@ -583,7 +583,7 @@ function SessionRow({
             {program(s)} ·{" "}
             {state === "exited"
               ? `exited ${s.exited ?? ""}`
-              : STATE_LABEL[state]}
+              : stateLabel(state)}
             {(() => {
               const said = wrapShown(s.status.state, s.wrap) ?? s.status.summary;
               return said ? ` · ${said}` : "";

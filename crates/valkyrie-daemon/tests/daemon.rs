@@ -1609,3 +1609,59 @@ fn one_daemon_claims_a_state_dir() {
     let _claim = valkyrie_daemon::claim(&state, &next).unwrap();
     assert_eq!(valkyrie_proto::claimed_socket(&state), Some(next));
 }
+
+/// A newer client's request this daemon doesn't know fails on its own, saying to
+/// upgrade, and the connection carries on: additions don't bump `PROTOCOL`.
+#[tokio::test]
+async fn a_request_from_a_newer_client_fails_alone() {
+    use valkyrie_proto::codec::{read_frame, write_frame};
+    use valkyrie_proto::{ClientMsg, Reply};
+    let (_client, _pushes, dir) = start().await;
+    let mut raw = valkyrie_proto::ipc::connect(&dir.join("run/o.sock"))
+        .await
+        .unwrap();
+    let future = serde_json::json!({"t": "from_the_future", "req": 9, "what": 1});
+    write_frame(&mut raw, &future).await.unwrap();
+    // One without a `req`, like `Input`, is dropped without an answer.
+    write_frame(&mut raw, &serde_json::json!({"t": "nudge_the_future"}))
+        .await
+        .unwrap();
+    write_frame(&mut raw, &ClientMsg::List { req: 10 })
+        .await
+        .unwrap();
+    let mut replies = Vec::new();
+    while replies.len() < 2 {
+        let msg = read_frame::<_, ServerMsg>(&mut raw).await.unwrap().unwrap();
+        if matches!(msg, ServerMsg::Ok { .. } | ServerMsg::Err { .. }) {
+            replies.push(msg);
+        }
+    }
+    match &replies[0] {
+        ServerMsg::Err { req: 9, message } => {
+            assert!(message.contains("from_the_future"), "{message}");
+            assert!(message.contains("valk upgrade"), "{message}");
+        }
+        other => panic!("expected an error for req 9, got {other:?}"),
+    }
+    assert!(
+        matches!(
+            &replies[1],
+            ServerMsg::Ok {
+                req: 10,
+                reply: Reply::Sessions { .. }
+            }
+        ),
+        "{:?}",
+        replies[1]
+    );
+}
+
+/// The daemon's `Hello` names its binary, so `valk upgrade` can tell another build
+/// on the same protocol; this test process is the daemon's build.
+#[tokio::test]
+async fn hello_names_the_daemons_binary() {
+    let (client, _pushes, _dir) = start().await;
+    let info = client.hello_info().await.unwrap();
+    assert_eq!(info.binary, valkyrie_proto::binary_id());
+    assert!(!info.other_build());
+}
