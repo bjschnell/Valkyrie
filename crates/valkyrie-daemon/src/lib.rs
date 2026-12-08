@@ -439,6 +439,32 @@ impl Registry {
             .cloned()
             .with_context(|| format!("no session {id}"))
     }
+
+    /// Puts session `id` on the board, or takes it off (backlog #378). The board
+    /// holds `BOARD_MAX`: one more is refused, rather than another quietly
+    /// dropping off it.
+    fn set_board(&self, id: SessionId, on: bool) -> Result<Reply> {
+        let sessions = self.sessions.locked();
+        let session = sessions
+            .get(&id)
+            .with_context(|| format!("no session {id}"))?;
+        if !on {
+            session.set_board(None);
+            return Ok(Reply::Done);
+        }
+        if session.board().is_some() {
+            return Ok(Reply::Done);
+        }
+        let on_board = sessions.values().filter(|s| s.board().is_some()).count();
+        if on_board >= valkyrie_proto::BOARD_MAX {
+            anyhow::bail!(
+                "the board holds {} sessions: take one off first",
+                valkyrie_proto::BOARD_MAX
+            );
+        }
+        session.set_board(Some(session::now_ms()));
+        Ok(Reply::Done)
+    }
 }
 
 /// Per-connection queue of outgoing frames. When a slow client fills it, its screen
@@ -1598,6 +1624,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                     Reply::Done
                 }),
             ),
+            ClientMsg::Board { req, session, on } => (req, registry.set_board(session, on)),
             ClientMsg::Rename { req, session, name } => (
                 req,
                 registry.get(session).map(|s| {

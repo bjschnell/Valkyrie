@@ -1976,6 +1976,7 @@ mod tests {
             report: None,
             wrap: None,
             supervisor: false,
+            board: None,
         }
     }
 

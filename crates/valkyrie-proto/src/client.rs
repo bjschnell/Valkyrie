@@ -432,6 +432,13 @@ impl Client {
             .map(drop)
     }
 
+    /// Puts a session on the board, or with `on` false takes it off.
+    pub async fn board(&self, session: SessionId, on: bool) -> Result<()> {
+        self.request(|req| ClientMsg::Board { req, session, on })
+            .await
+            .map(drop)
+    }
+
     pub async fn rename(&self, session: SessionId, name: Option<String>) -> Result<()> {
         self.request(|req| ClientMsg::Rename { req, session, name })
             .await

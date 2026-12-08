@@ -327,6 +327,41 @@ async fn kill_removes_session_and_unknown_ids_error() {
 }
 
 #[tokio::test]
+async fn the_board_holds_four_sessions_in_the_order_they_went_on() {
+    let (client, _pushes, _dir) = start().await;
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        ids.push(client.spawn(sh("sleep 30", SIZE)).await.unwrap().id);
+    }
+    let board = |list: &[valkyrie_proto::SessionInfo]| {
+        let mut on: Vec<_> = list.iter().filter_map(|s| Some((s.board?, s.id))).collect();
+        on.sort();
+        on.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+    };
+    assert!(board(&client.list().await.unwrap()).is_empty());
+    for &id in ids[..4].iter().rev() {
+        client.board(id, true).await.unwrap();
+        // One millisecond apart at least, so the order is the order they went on.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let on = vec![ids[3], ids[2], ids[1], ids[0]];
+    assert_eq!(board(&client.list().await.unwrap()), on);
+    // Again is no change; a fifth is refused.
+    client.board(ids[2], true).await.unwrap();
+    assert_eq!(board(&client.list().await.unwrap()), on);
+    let full = client.board(ids[4], true).await.unwrap_err();
+    assert!(format!("{full:#}").contains("holds 4"), "{full:#}");
+    // Off makes room.
+    client.board(ids[1], false).await.unwrap();
+    client.board(ids[4], true).await.unwrap();
+    assert_eq!(
+        board(&client.list().await.unwrap()),
+        vec![ids[3], ids[2], ids[0], ids[4]]
+    );
+    assert!(client.board(999, true).await.is_err());
+}
+
+#[tokio::test]
 async fn spawn_failure_is_an_error_reply() {
     let (client, _pushes, _dir) = start().await;
     let mut spec = sh("true", SIZE);

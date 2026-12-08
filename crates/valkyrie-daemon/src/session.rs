@@ -182,6 +182,9 @@ pub struct SavedSession {
     /// Its agent's last wrap-up, kept across the upgrade like the rest.
     #[serde(default)]
     wrap: Option<valkyrie_proto::Wrap>,
+    /// On the board since (backlog #378).
+    #[serde(default)]
+    board: Option<u64>,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -197,6 +200,9 @@ pub struct RestoreEntry {
     /// It was the supervisor session (ADR-0019 §10), and comes back as it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervisor: bool,
+    /// It was on the board (backlog #378), and comes back on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<u64>,
 }
 
 /// When the session was created (Unix seconds), as its programs are told.
@@ -218,6 +224,8 @@ pub struct Session {
     /// The supervisor session (ADR-0019 §10): it sees every agent session and may
     /// prompt the idle ones.
     supervisor: AtomicBool,
+    /// On the board since, in ms since the epoch; 0: not on it (backlog #378).
+    board: AtomicU64,
     /// When a client last typed into it (ms since the epoch; 0: never).
     last_input_ms: AtomicU64,
     adapter: &'static dyn Adapter,
@@ -639,6 +647,7 @@ impl Session {
         if saved.supervisor {
             session.make_supervisor();
         }
+        session.set_board(saved.board);
         if !saved.input.is_empty() {
             session.input.push(saved.input);
         }
@@ -665,6 +674,7 @@ impl Session {
             clients: AtomicU32::new(0),
             hidden: meta.hidden,
             supervisor: AtomicBool::new(false),
+            board: AtomicU64::new(0),
             last_input_ms: AtomicU64::new(0),
             adapter,
             state: Mutex::new(state),
@@ -813,6 +823,7 @@ impl Session {
             supervisor: self.is_supervisor(),
             chat: state.chat.clone(),
             wrap: state.wrap.clone(),
+            board: self.board(),
             input: self
                 .input
                 .state
@@ -1808,6 +1819,7 @@ impl Session {
             conversation: state.conversation.clone(),
             topic: state.topic.clone(),
             supervisor: self.is_supervisor(),
+            board: self.board(),
         })
     }
 
@@ -1840,6 +1852,7 @@ impl Session {
             report: live_report(&state.report, now_ms()),
             wrap: state.wrap.clone(),
             supervisor: self.is_supervisor(),
+            board: self.board(),
         }
     }
 
@@ -1851,6 +1864,17 @@ impl Session {
     /// Whether it's the supervisor session.
     pub fn is_supervisor(&self) -> bool {
         self.supervisor.load(Ordering::Relaxed)
+    }
+
+    /// Since when it's been on the board (backlog #378), if it is.
+    pub fn board(&self) -> Option<u64> {
+        Some(self.board.load(Ordering::Relaxed)).filter(|&at| at > 0)
+    }
+
+    /// Puts it on the board as of `at` (ms since the epoch), or takes it off.
+    pub fn set_board(&self, at: Option<u64>) {
+        self.board.store(at.unwrap_or(0), Ordering::Relaxed);
+        self.changed.notify_one();
     }
 
     /// Publishes a short status on the session (`valk status`), replacing any it

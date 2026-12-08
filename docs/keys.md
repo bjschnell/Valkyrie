@@ -16,6 +16,9 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `#` | find a backlog item by number or title: `↩` starts a ready one, opens the session of one already running |
 | | `s` | on the composer: start the top ready item |
 | | `x` · `r` | kill · rename |
+| | `f` · `F` | put the selected session on the board, or take it off · the board: up to four sessions side by side, live, the same on the web ([board](usage.md#the-board-several-sessions-side-by-side)) |
+| Board | `j` / `k` · `↩` | the next / previous tile · attach it (`Alt-h` comes back to the board) |
+| | `1`–`9` · `f` · `Esc` | answer the tile that asks · take it off the board · back to the Inbox |
 | | `w` · `h` | away summary · past sessions, `↩` resumes one |
 | | `s` | elsewhere, the supervisor: what waits on you and what it did ([supervisor](supervisor.md)) |
 | | `W` | the selected session's repository wiki: read pages, `s` maps the repository, `S` rewrites stale pages ([wiki](wiki.md)) |

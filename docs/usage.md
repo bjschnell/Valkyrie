@@ -160,6 +160,23 @@ valk wrap --clear
 `valk stats` counts how often you still asked an agent where things stand, and
 how often it had wrapped up when you did.
 
+## The board: several sessions side by side
+
+The Inbox tells you who needs you. When you'd rather watch a few agents
+actually work, put them on the board: `f` on a session in the Inbox (on the web,
+too, or **Put on the board** in a session's menu), then `F` to open it.
+
+The board holds four. Each tile is one session, kept live: its state and what
+it says it's doing, then its screen in the terminal, or its conversation on the
+web. `j` and `k` move between tiles, `↩` opens the one you're on, `1`–`9`
+answer it when it asks, and `f` takes it off. On the web a tile's name opens
+it and its answers are buttons; on a phone the tiles are a row you swipe
+through.
+
+Valkyrie keeps one board for all your clients, so the terminal and the web app
+show the same sessions. It's a view, not a layout: your tabs and splits stay as
+they are.
+
 ## What happened while you were gone
 
 `valk summary` gives a line for each agent session since you were last away, grouped
