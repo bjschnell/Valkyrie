@@ -1484,9 +1484,11 @@ last_input_ms: number,
  */
 chat?: string | null, 
 /**
- * One line when another live agent in the same repository has changed the
- * same files, e.g. "overlaps session api on src/foo.rs" (ADR-0019 §1, protocol
- * 31). Shown beside the state, which it never changes.
+ * One line when another live agent's work in the same repository would
+ * conflict with this one's, e.g. "conflicts with session api on src/foo.rs
+ * lines 40–72", or "overlaps session api on src/foo.rs" when only the files
+ * are known (ADR-0019 §1, protocol 31; backlog #347). Shown beside the state,
+ * which it never changes.
  */
 overlap?: string | null, 
 /**
