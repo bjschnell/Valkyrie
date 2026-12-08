@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { STATE_LABEL, program, type Doc, type SessionFile } from "../proto";
+import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
@@ -301,7 +301,7 @@ export function SessionView({ id }: { id: number }) {
           )}
           <div className="title-sub">
             <StateIcon state={state} />
-            {info ? program(info) : ""} · {STATE_LABEL[state]}
+            {info ? program(info) : ""} · {stateLabel(state)}
             {info && <span className="muted"> · {age(info.status.since_ms, now)}</span>}
           </div>
         </div>

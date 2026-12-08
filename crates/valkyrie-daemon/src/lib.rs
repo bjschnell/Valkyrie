@@ -65,7 +65,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use valkyrie_proto::codec::{read_frame, write_frame};
+use valkyrie_proto::codec::{Frame, read_message, write_frame};
 use valkyrie_proto::ipc::{Listener, Stream};
 use valkyrie_proto::{
     ClientBuild, ClientMsg, ConnectedClient, Decision, Pane, QueueItem, Reply, ReqId, ServerMsg,
@@ -1224,8 +1224,23 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
     // Cleanup below must run however the connection ends: a client that dies with
     // unread frames shows up as a read error (ECONNRESET), not EOF.
     let ended = loop {
-        let msg = match read_frame::<_, ClientMsg>(&mut rd).await {
-            Ok(Some(msg)) => msg,
+        let msg = match read_message::<_, ClientMsg>(&mut rd).await {
+            Ok(Some(Frame::Known(msg))) => msg,
+            // A newer client's request: refuse it and keep the connection, so
+            // the rest of what it does still works (`PROTOCOL` moves only on
+            // breaking changes).
+            Ok(Some(Frame::Unknown { req, t, error })) => {
+                tracing::debug!(?t, %error, "request this daemon doesn't know");
+                if let Some(req) = req {
+                    let what = t.as_deref().unwrap_or("that request");
+                    let why = anyhow::anyhow!(
+                        "the daemon is older than this valk and doesn't know `{what}`; \
+                         run `valk upgrade` (keeps every session)"
+                    );
+                    reply(&out, req, Err(why)).await;
+                }
+                continue;
+            }
             Ok(None) => break Ok(()),
             Err(e) => break Err(e),
         };
@@ -1254,6 +1269,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         boot: registry.boot,
                         dev: registry.dev,
                         exe: Some(registry.host.hook_exe.clone()),
+                        binary: valkyrie_proto::binary_id(),
                     }),
                 )
             }

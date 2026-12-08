@@ -2,7 +2,7 @@
 // After changing a wire type, run `UPDATE_PROTO_TS=1 cargo test -p valkyrie-proto proto_ts`.
 // web/src/proto.ts re-exports these and adds what only the web app sends or reads.
 
-export type AgentState = "working" | "needs_input" | "blocked" | "paused" | "review_ready" | "idle" | "interrupted" | "stale" | "exited";
+export type AgentState = "working" | "needs_input" | "blocked" | "paused" | "review_ready" | "idle" | "interrupted" | "stale" | "exited" | "unknown";
 
 export type AgentStatus = { 
 /**
@@ -38,7 +38,7 @@ resets_at?: number | null, };
 /**
  * What a `NeedsInput` session is waiting for.
  */
-export type AskKind = "permission" | "question" | "input" | "screen" | "bell";
+export type AskKind = "permission" | "question" | "input" | "screen" | "bell" | "unknown";
 
 /**
  * Which sessions' corrections are read for decisions (DESIGN §6.3).
@@ -1157,7 +1157,14 @@ dev: boolean,
  * this one, so it ends up on the daemon's build whichever valk it started
  * from. `None` from a daemon before it.
  */
-exe?: string | null, }
+exe?: string | null, 
+/**
+ * The daemon's binary as `binary_id` gives it: a client with the same one
+ * is its build. With `PROTOCOL` moving only on breaking changes, a match
+ * there no longer means the same build. `None` from a daemon before it, or
+ * where that's unknown (Windows).
+ */
+binary?: [number, number] | null, }
   | { "t": "clients", clients: Array<ConnectedClient>, }
   | { "t": "presence", last_ms: number, }
   | { "t": "session", info: SessionInfo, }

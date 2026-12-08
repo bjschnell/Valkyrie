@@ -172,7 +172,11 @@ pub fn queued(s: &AgentStatus) -> bool {
         | AgentState::Stale => !s.seen,
         // Waiting out a rate limit: the agent carries on by itself, so it shows on
         // its row, not as something that needs you.
-        AgentState::Paused | AgentState::Working | AgentState::Idle | AgentState::Exited => false,
+        AgentState::Paused
+        | AgentState::Working
+        | AgentState::Idle
+        | AgentState::Exited
+        | AgentState::Unknown => false,
     }
 }
 
@@ -182,7 +186,11 @@ fn rank(state: AgentState) -> u8 {
         AgentState::Blocked => 1,
         AgentState::ReviewReady => 2,
         AgentState::Interrupted | AgentState::Stale => 3,
-        AgentState::Paused | AgentState::Working | AgentState::Idle | AgentState::Exited => 4,
+        AgentState::Paused
+        | AgentState::Working
+        | AgentState::Idle
+        | AgentState::Exited
+        | AgentState::Unknown => 4,
     }
 }
 

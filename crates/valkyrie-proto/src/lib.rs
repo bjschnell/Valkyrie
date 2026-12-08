@@ -56,8 +56,20 @@ pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
 pub use wrap::{Stage, Wrap};
 
-/// Bumped on incompatible protocol changes; clients check it with `Hello`.
-pub const PROTOCOL: u32 = 62;
+/// Bumped only on a breaking change; clients check it with `Hello`, and the two
+/// sides talk whenever it matches, even across builds.
+///
+/// Since 63, additions don't bump it: a new request, push, reply, `#[serde(default)]`
+/// field or enum value. Each side reads frames with `codec::read_message`, so
+/// what it doesn't know fails just that request (the daemon answers "run `valk
+/// upgrade`") or is skipped (a push), and the connection carries on. A new value
+/// in an enum the daemon sends inside other messages fails the whole message for
+/// an older client, unless that enum has a `#[serde(other)]` variant, as
+/// `AgentState` and `AskKind` do. Give one to an enum that grows often.
+///
+/// Breaking, and bumped: removing or renaming a message, field or value, a field
+/// without a default, or changing what one means. See docs/contributing.md.
+pub const PROTOCOL: u32 = 63;
 
 /// What the desktop app asks the daemon to vouch for (`Vouch`), word for word:
 /// the one thing the daemon vouches for a process with no terminal for, once
@@ -1065,6 +1077,12 @@ pub enum Reply {
         /// from. `None` from a daemon before it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exe: Option<PathBuf>,
+        /// The daemon's binary as `binary_id` gives it: a client with the same one
+        /// is its build. With `PROTOCOL` moving only on breaking changes, a match
+        /// there no longer means the same build. `None` from a daemon before it, or
+        /// where that's unknown (Windows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binary: Option<(u64, u64)>,
     },
     Clients {
         clients: Vec<ConnectedClient>,

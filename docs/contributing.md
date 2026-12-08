@@ -49,6 +49,25 @@ The web app's wire types, `web/src/proto.gen.ts`, are generated from
 `cargo test` fails while it's stale, and the web typecheck then catches what the
 change broke.
 
+### When to bump `PROTOCOL`
+
+Only for a breaking change. The daemon and every client talk whenever their
+`PROTOCOL` matches, even when they're different builds, such as a remote machine one
+release behind. So an addition leaves it alone:
+
+- a new request, reply or push: an older daemon answers a request it doesn't know
+  with "run `valk upgrade`", and an older client skips a push it doesn't know;
+- a new field with `#[serde(default)]` (and `skip_serializing_if` where it's
+  optional);
+- a new value in an enum. An older client can't read a message that carries the
+  new value, so for an enum the daemon sends often (in sessions or the queue), give it
+  a `#[serde(other)]` variant, as `AgentState` and `AskKind` have, and handle it
+  as "unknown".
+
+Bump it for a removal or a rename (message, field or value), a field without a
+default, or a field whose meaning changes. A change that can't be read either way
+is better done as a new message beside the old one.
+
 What only the web app and `valk web` speak (the Chat view's updates, the app's
 own notices, what `valk web` adds to the hello) is generated the same way from
 `valkyrie-web` into `web/src/web.gen.ts`: after changing one of those types, run

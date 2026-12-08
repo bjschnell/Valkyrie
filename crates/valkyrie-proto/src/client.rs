@@ -1,6 +1,6 @@
 //! Async daemon client: request/response matching plus a stream of server pushes.
 
-use crate::codec::{read_frame, write_frame};
+use crate::codec::{Frame, read_message, write_frame};
 use crate::{
     ClientBuild, ClientMsg, ConnectedClient, NoticeSound, Reply, ReqId, ServerMsg, SessionId,
     SessionInfo, Size, SpawnSpec, TermColors,
@@ -84,6 +84,8 @@ pub struct DaemonInfo {
     pub dev: bool,
     /// The binary it runs as, when it says.
     pub exe: Option<PathBuf>,
+    /// That binary's `binary_id`, when it says.
+    pub binary: Option<(u64, u64)>,
 }
 
 impl DaemonInfo {
@@ -92,6 +94,14 @@ impl DaemonInfo {
     /// binary is then out of date, even on the same protocol.
     pub fn upgraded_from(&self, before: &DaemonInfo) -> bool {
         self.boot == before.boot && self.generation > before.generation
+    }
+
+    /// Whether the daemon runs another build than this process, as far as both
+    /// know their binary. The protocol can match across builds.
+    pub fn other_build(&self) -> bool {
+        self.binary
+            .zip(crate::binary_id())
+            .is_some_and(|(theirs, ours)| theirs != ours)
     }
 
     /// What a client following the daemon restarts as: the daemon's binary when it
@@ -141,7 +151,19 @@ impl Client {
         let reader_pending = pending.clone();
         let reader_closed = closed.clone();
         tokio::spawn(async move {
-            while let Ok(Some(msg)) = read_frame::<_, ServerMsg>(&mut rd).await {
+            while let Ok(Some(frame)) = read_message::<_, ServerMsg>(&mut rd).await {
+                let msg = match frame {
+                    Frame::Known(msg) => msg,
+                    // A newer daemon's reply this build can't read fails just
+                    // that request; a push it doesn't know is skipped.
+                    Frame::Unknown { req: Some(req), .. } => ServerMsg::Err {
+                        req,
+                        message: "the daemon is newer than this valk and answered in a \
+                                  way it can't read; run `valk upgrade`"
+                            .into(),
+                    },
+                    Frame::Unknown { req: None, .. } => continue,
+                };
                 let req = match &msg {
                     ServerMsg::Ok { req, .. } | ServerMsg::Err { req, .. } => Some(*req),
                     _ => None,
@@ -228,6 +250,7 @@ impl Client {
                 boot,
                 dev,
                 exe,
+                binary,
             } => Ok(DaemonInfo {
                 protocol,
                 generation,
@@ -235,6 +258,8 @@ impl Client {
                 dev,
                 // A socket another user listens on mustn't pick what this one runs.
                 exe: exe.filter(|_| self.same_user),
+                // Another machine's (device, inode) says nothing about this one.
+                binary: binary.filter(|_| self.same_user),
             }),
             other => bail!("unexpected reply: {other:?}"),
         }
@@ -1433,6 +1458,7 @@ mod tests {
             boot,
             dev: false,
             exe: None,
+            binary: None,
         };
         assert!(at(7, 1).upgraded_from(&at(7, 0)));
         assert!(!at(7, 1).upgraded_from(&at(7, 1)));
@@ -1449,6 +1475,7 @@ mod tests {
             boot: 0,
             dev: false,
             exe,
+            binary: None,
         };
         let here = std::env::current_exe().unwrap();
         assert_eq!(daemon(Some(here.clone())).follow(own.clone()), Some(here));
@@ -1457,5 +1484,71 @@ mod tests {
         assert_eq!(daemon(Some("valk".into())).follow(own.clone()), own);
         assert_eq!(daemon(None).follow(own.clone()), own);
         assert_eq!(daemon(None).follow(None), None);
+    }
+
+    /// A newer daemon's push this build doesn't know is skipped, and its reply
+    /// in a shape it can't read fails only that request: the connection, and
+    /// what comes after on it, still work.
+    #[tokio::test]
+    async fn a_newer_daemons_frames_fail_alone() {
+        use crate::codec::{read_frame, write_frame};
+        use crate::{AgentState, ClientMsg, ServerMsg};
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (rd, wr) = tokio::io::split(ours);
+        let (client, mut pushes) = Client::over(rd, wr, true);
+        let daemon = tokio::spawn(async move {
+            let (mut rd, mut wr) = tokio::io::split(theirs);
+            // `list` #1: a session in a state from the future, then a push this
+            // build doesn't know, then a reply it can't read.
+            let Some(ClientMsg::List { req }) = read_frame(&mut rd).await.unwrap() else {
+                panic!("expected List");
+            };
+            let session = serde_json::json!({
+                "id": 1, "name": "a", "command": ["sh"], "cwd": "/", "pid": null,
+                "created_unix": 0, "title": null, "clients": 0, "exited": null,
+                "status": {"agent": "claude", "state": "dreaming", "ask": "telepathy",
+                           "summary": null, "since_ms": 0, "seq": 0, "seen": false,
+                           "hooked": false},
+            });
+            let reply = serde_json::json!({"t": "ok", "req": req,
+                "reply": {"t": "sessions", "sessions": [session]}});
+            write_frame(&mut wr, &reply).await.unwrap();
+            write_frame(&mut wr, &serde_json::json!({"t": "hologram", "x": 1}))
+                .await
+                .unwrap();
+            let Some(ClientMsg::List { req }) = read_frame(&mut rd).await.unwrap() else {
+                panic!("expected List");
+            };
+            let unreadable = serde_json::json!({"t": "ok", "req": req,
+                "reply": {"t": "from_the_future"}});
+            write_frame(&mut wr, &unreadable).await.unwrap();
+            let Some(ClientMsg::List { req }) = read_frame(&mut rd).await.unwrap() else {
+                panic!("expected List");
+            };
+            let empty = serde_json::json!({"t": "ok", "req": req,
+                "reply": {"t": "sessions", "sessions": []}});
+            write_frame(&mut wr, &empty).await.unwrap();
+            write_frame(
+                &mut wr,
+                &ServerMsg::Exited {
+                    session: 1,
+                    code: None,
+                },
+            )
+            .await
+            .unwrap();
+        });
+        let sessions = client.list().await.unwrap();
+        assert_eq!(sessions[0].status.state, AgentState::Unknown);
+        assert_eq!(sessions[0].status.ask, Some(crate::AskKind::Unknown));
+        let err = client.list().await.unwrap_err().to_string();
+        assert!(err.contains("valk upgrade"), "{err}");
+        assert!(client.list().await.unwrap().is_empty());
+        // The unknown push never arrives; the known one after it does.
+        assert!(matches!(
+            pushes.recv().await,
+            Some(ServerMsg::Exited { session: 1, .. })
+        ));
+        daemon.await.unwrap();
     }
 }
