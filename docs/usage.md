@@ -243,11 +243,13 @@ branch and pull request). `"Quote"` a phrase to keep it whole. You get one hit
 per session, newest first, with the time and the line that matched. Each hit
 also says how to get back to that session: `valk attach N` while it's running,
 or for a closed one a `valk new … -- claude --resume <id>` that picks its
-conversation up again in a new session where it worked. It looks back up to 31
-days, the same logs the summary reads.
+conversation up again in a new session where it worked. It reads the same logs
+the summary does, all of them: Valkyrie keeps them after the agents delete their
+own transcripts (Claude Code's go after about 30 days), so an old session is
+still found, though resuming it may not work.
 
 ```sh
-valk search zoom pane                 # every session, the last 31 days
+valk search zoom pane                 # every session Valkyrie kept
 valk search '"merge guard"' --since 3d
 valk search layout.rs --repo .        # only this repository
 valk search flaky test --json

@@ -203,22 +203,22 @@ pub fn jump(hit: &SearchHit) -> Option<String> {
 
 /// The results as text for a terminal: a few lines a session.
 pub fn render(results: &SearchResults, tz: &TimeZone) -> String {
+    // From the first log on, no date says more than "session" does.
+    let since = match results.since_ms {
+        0 => String::new(),
+        ms => format!(" since {}", digest::when(ms, tz)),
+    };
     if results.hits.is_empty() {
-        return format!(
-            "No session since {} holds {}.\n",
-            digest::when(results.since_ms, tz),
-            shown_query(&results.query)
-        );
+        return format!("No session{since} holds {}.\n", shown_query(&results.query));
     }
     let mut out = format!(
-        "{} {} since {} {} {}{}:\n",
+        "{} {}{since} {} {}{}:\n",
         results.total,
         if results.total == 1 {
             "session"
         } else {
             "sessions"
         },
-        digest::when(results.since_ms, tz),
         if results.total == 1 { "holds" } else { "hold" },
         shown_query(&results.query),
         if results.hits.len() < results.total as usize {
@@ -487,15 +487,23 @@ mod tests {
             hits: vec![hit],
         };
         let text = render(&results, &TimeZone::UTC);
-        assert!(text.starts_with("2 sessions since"), "{text}");
-        assert!(text.contains("hold “zoom”, the newest 1:"), "{text}");
+        // Every log searched (#370): no date to start from.
+        assert!(
+            text.starts_with("2 sessions hold “zoom”, the newest 1:"),
+            "{text}"
+        );
         assert!(text.contains("you: zoom the pane"), "{text}");
         assert!(text.contains("→ valk attach 3"), "{text}");
         let none = SearchResults {
             hits: vec![],
             total: 0,
-            ..results
+            ..results.clone()
         };
-        assert!(render(&none, &TimeZone::UTC).starts_with("No session since"));
+        assert!(render(&none, &TimeZone::UTC).starts_with("No session holds “zoom”."));
+        let since = SearchResults {
+            since_ms: 86_400_000,
+            ..none
+        };
+        assert!(render(&since, &TimeZone::UTC).starts_with("No session since Fri 2 Jan"));
     }
 }

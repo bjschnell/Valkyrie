@@ -100,7 +100,7 @@ pub struct Run {
     pub finished: Option<String>,
     /// The supervisor's last flag on it.
     pub flag: Option<String>,
-    /// Your first prompt in the window, and how many.
+    /// Your first prompt in the window, and how many: the ones you typed.
     pub prompt: Option<String>,
     pub prompts: u32,
     /// Pull requests this log was told merged: any session in the repository is.
@@ -265,7 +265,12 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
                 // A new turn: the last one's closing line isn't about it.
                 run.finished = None;
             }
-            if p["hook_event_name"] == "UserPromptSubmit" && t >= since {
+            // What you asked and how often: a prompt you didn't type (a task
+            // notification, Valkyrie's own) still starts a turn, but isn't you (#367).
+            if p["hook_event_name"] == "UserPromptSubmit"
+                && t >= since
+                && !p["prompt"].as_str().is_some_and(crate::extract::injected)
+            {
                 run.prompts += 1;
                 if run.prompt.is_none() {
                     run.prompt = text(&p["prompt"]);
@@ -898,6 +903,13 @@ mod tests {
                 hook(NOON - 5 * H, "/r/app", "UserPromptSubmit", Some("old ask")),
                 json!({"k": "work", "t": NOON - 4 * H, "off": 0, "state": "clean", "branch": "feat/x", "pr": "https://github.com/o/r/pull/12"}),
                 json!({"k": "out", "t": NOON - H, "off": 0}),
+                // Not typed: neither the first ask nor counted (#367).
+                hook(
+                    NOON - H,
+                    "/r/app",
+                    "UserPromptSubmit",
+                    Some("<task-notification>done</task-notification>"),
+                ),
                 hook(
                     NOON - H,
                     "/r/app",
