@@ -1230,12 +1230,12 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             // the rest of what it does still works (`PROTOCOL` moves only on
             // breaking changes).
             Ok(Some(Frame::Unknown { req, t, error })) => {
-                tracing::debug!(?t, %error, "request this daemon doesn't know");
+                tracing::warn!(?t, %error, "a request this daemon can't read");
                 if let Some(req) = req {
                     let what = t.as_deref().unwrap_or("that request");
                     let why = anyhow::anyhow!(
-                        "the daemon is older than this valk and doesn't know `{what}`; \
-                         run `valk upgrade` (keeps every session)"
+                        "the daemon couldn't read `{what}` ({error}); if this valk is newer \
+                         than the daemon, run `valk upgrade` (keeps every session)"
                     );
                     reply(&out, req, Err(why)).await;
                 }

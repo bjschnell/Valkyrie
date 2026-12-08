@@ -156,11 +156,16 @@ impl Client {
                     Frame::Known(msg) => msg,
                     // A newer daemon's reply this build can't read fails just
                     // that request; a push it doesn't know is skipped.
-                    Frame::Unknown { req: Some(req), .. } => ServerMsg::Err {
+                    Frame::Unknown {
+                        req: Some(req),
+                        error,
+                        ..
+                    } => ServerMsg::Err {
                         req,
-                        message: "the daemon is newer than this valk and answered in a \
-                                  way it can't read; run `valk upgrade`"
-                            .into(),
+                        message: format!(
+                            "couldn't read the daemon's answer ({error}); if the daemon \
+                             is newer than this valk, run `valk upgrade`"
+                        ),
                     },
                     Frame::Unknown { req: None, .. } => continue,
                 };
@@ -1463,6 +1468,23 @@ mod tests {
         assert!(at(7, 1).upgraded_from(&at(7, 0)));
         assert!(!at(7, 1).upgraded_from(&at(7, 1)));
         assert!(!at(8, 0).upgraded_from(&at(7, 1)));
+    }
+
+    /// Another binary is another build; an unknown one on either side isn't.
+    #[cfg(unix)]
+    #[test]
+    fn another_binary_is_another_build() {
+        let daemon = |binary| DaemonInfo {
+            protocol: crate::PROTOCOL,
+            generation: 0,
+            boot: 0,
+            dev: false,
+            exe: None,
+            binary,
+        };
+        assert!(!daemon(crate::binary_id()).other_build());
+        assert!(daemon(Some((0, 0))).other_build());
+        assert!(!daemon(None).other_build());
     }
 
     /// A client follows the daemon's binary when it is there, else its own.
