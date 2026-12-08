@@ -392,8 +392,8 @@ enum Cmd {
     Search {
         #[arg(required = true)]
         words: Vec<String>,
-        /// How far back to look (at most 31 days): 90m, 12h, 3d, today,
-        /// yesterday, 2026-11-10 or "2026-11-10 09:00" (local time).
+        /// How far back to look (by default, every session Valkyrie kept): 90m,
+        /// 12h, 3d, today, yesterday, 2026-11-10 or "2026-11-10 09:00" (local time).
         #[arg(long)]
         since: Option<String>,
         /// Only sessions in this repository: its folder name, or a path in it

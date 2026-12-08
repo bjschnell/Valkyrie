@@ -306,8 +306,10 @@ struct State {
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
-    /// The last [`SAID_KEPT`] prompts, quoted, by number: what the user said
-    /// when they overrode a policy's step (backlog #332).
+    /// The last [`SAID_KEPT`] prompts the user typed, quoted, by number: what
+    /// they said when they overrode a policy's step (backlog #332). One they
+    /// didn't type (a task notification, Valkyrie's own) is counted in
+    /// `prompts` but never kept here: it overrides nothing (#367).
     said: std::collections::VecDeque<(u64, String)>,
 }
 
@@ -1101,7 +1103,10 @@ impl Session {
                 h.was = true;
                 self.changed.notify_one();
             }
-            if let Some(prompt) = payload["prompt"].as_str() {
+            if let Some(prompt) = payload["prompt"]
+                .as_str()
+                .filter(|p| !valkyrie_context::extract::injected(p))
+            {
                 let n = state.prompts;
                 if state.said.len() == SAID_KEPT {
                     state.said.pop_front();
@@ -1367,14 +1372,14 @@ impl Session {
         self.state.locked().prompts
     }
 
-    /// Prompt `n` (counted as [`Self::prompts`] counts), quoted, while it's
-    /// among the last few.
-    pub fn said(&self, n: u64) -> Option<String> {
+    /// The first prompt the user typed after prompt `n` (counted as
+    /// [`Self::prompts`] counts), quoted, while it's among the last few.
+    pub fn typed_after(&self, n: u64) -> Option<String> {
         self.state
             .locked()
             .said
             .iter()
-            .find(|(k, _)| *k == n)
+            .find(|(k, _)| *k > n)
             .map(|(_, q)| q.clone())
     }
 

@@ -117,25 +117,67 @@ pub fn session_files(claude_home: &Path, root: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Valkyrie's session event logs in `dir` (its state's `sessions`), which keep
+/// the agents' hooks after Claude Code deletes its transcripts, about a month on.
+pub fn event_logs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut logs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".events.jsonl"))
+        })
+        .collect();
+    logs.sort();
+    logs
+}
+
 /// Live notes and moments in `files` that have `query`'s words: stale notes last,
 /// then most words first, then newest, at most [`MAX_HITS`]. A moment repeated
 /// across transcripts (a resumed session copies what came before) is kept once,
-/// where it first happened. Sessions' commits aren't resolved yet ([`resolve`]).
-pub fn search(notes: &[Note], files: &[PathBuf], query: &str) -> Vec<Hit> {
+/// where it first happened. The event `logs` stand in for the transcripts of
+/// conversations in `root` that Claude has deleted (#370). Sessions' commits
+/// aren't resolved yet ([`resolve`]).
+pub fn search(
+    notes: &[Note],
+    files: &[PathBuf],
+    logs: &[PathBuf],
+    root: &Path,
+    query: &str,
+) -> Vec<Hit> {
     let words = find::query_words(query);
     if words.is_empty() {
         return Vec::new();
     }
     let mut hits = note_hits(notes, &words);
     let mut sessions = Vec::new();
-    for path in files {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        // Most transcripts don't have a word at all; reading the rest is the cost.
+    // Most files don't have a word at all; reading the rest is the cost.
+    let read = |path: &Path| {
+        let text = std::fs::read_to_string(path).ok()?;
         let lower = text.to_lowercase();
-        if words.iter().any(|w| lower.contains(w.as_str())) {
+        words
+            .iter()
+            .any(|w| lower.contains(w.as_str()))
+            .then_some(text)
+    };
+    for path in files {
+        if let Some(text) = read(path) {
             sessions.extend(session_hits(path, &text, &words));
+        }
+    }
+    // A transcript is named for its conversation: those still kept are read there.
+    let kept: BTreeSet<String> = files
+        .iter()
+        .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))
+        .collect();
+    for path in logs {
+        if let Some(text) = read(path) {
+            let events = log_events(&text, root, &kept);
+            sessions.extend(hits_in(path, &events, &words));
         }
     }
     sessions.sort_by_key(|h| h.at);
@@ -183,6 +225,77 @@ pub fn session_hits(path: &Path, jsonl: &str, words: &[String]) -> Vec<Hit> {
         .enumerate()
         .filter_map(|(at, line)| Some((at + 1, serde_json::from_str::<Value>(line).ok()?)))
         .collect();
+    hits_in(path, &events, words)
+}
+
+/// A Valkyrie event log's hooks as the transcript events they stand for, each
+/// with its line in the log: a prompt as a user turn, a finished tool call as
+/// its call and result (#370). Only conversations in `root` whose transcript
+/// isn't `kept`, so a moment isn't read twice.
+fn log_events(log: &str, root: &Path, kept: &BTreeSet<String>) -> Vec<(usize, Value)> {
+    // The branch its last turn end was on, as a transcript names each event's.
+    let mut branch = Value::Null;
+    let mut out = Vec::new();
+    for (at, line) in log.lines().enumerate() {
+        // Most of a log is output and screen scans: skip them unparsed.
+        if line.starts_with(r#"{"k":"out""#) || line.starts_with(r#"{"k":"scan""#) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v["k"] == "work" {
+            branch = v["branch"].clone();
+            continue;
+        }
+        if v["k"] != "hook" || v["ignored"] == true {
+            continue;
+        }
+        let p = &v["payload"];
+        let Some(conversation) = p["session_id"].as_str() else {
+            continue;
+        };
+        let here = p["cwd"]
+            .as_str()
+            .is_some_and(|c| project::in_repo(Path::new(c), root, root));
+        if !here || kept.contains(conversation) {
+            continue;
+        }
+        let (kind, content) = match p["hook_event_name"].as_str() {
+            Some("UserPromptSubmit") => ("user", p["prompt"].clone()),
+            Some(event @ ("PostToolUse" | "PostToolUseFailure")) => {
+                let id = &p["tool_use_id"];
+                let failed = event == "PostToolUseFailure";
+                (
+                    "assistant",
+                    serde_json::json!([
+                        {"type": "tool_use", "id": id, "name": p["tool_name"], "input": p["tool_input"]},
+                        {"type": "tool_result", "tool_use_id": id, "is_error": failed,
+                         "content": if failed { p["error"].clone() } else { Value::Null }},
+                    ]),
+                )
+            }
+            _ => continue,
+        };
+        let secs = v["t"].as_u64().unwrap_or(0) / 1000;
+        out.push((
+            at + 1,
+            serde_json::json!({
+                "type": kind,
+                // A subagent's call, as a transcript keeps it on the side.
+                "isSidechain": !p["agent_id"].is_null(),
+                "sessionId": conversation,
+                "gitBranch": branch,
+                "timestamp": crate::docs::rfc3339(secs),
+                "message": {"content": content},
+            }),
+        ));
+    }
+    out
+}
+
+/// The moments and typed messages among `events` that have any of `words`.
+fn hits_in(path: &Path, events: &[(usize, Value)], words: &[String]) -> Vec<Hit> {
     // A hit is a label (what it is) and its text, clipped around the match.
     let hit = |line: usize, (label, text): (String, String)| -> Option<Hit> {
         let score = find::score(words, &format!("{label} {text}"));
@@ -218,7 +331,7 @@ pub fn session_hits(path: &Path, jsonl: &str, words: &[String]) -> Vec<Hit> {
             text: format!("{label} {}", around(&text, words)),
         })
     };
-    let mut out: Vec<Hit> = retro::moments_in(&events)
+    let mut out: Vec<Hit> = retro::moments_in(events)
         .into_iter()
         .filter_map(|m| hit(m.line, moment_text(&m)))
         .collect();
@@ -519,7 +632,7 @@ mod tests {
             note(3, "flaky socket test: run it with --test-threads 1", None),
             note(4, "unrelated", None),
         ];
-        let hits = search(&notes, &[], "flaky socket");
+        let hits = search(&notes, &[], &[], Path::new("/r"), "flaky socket");
         let ids: Vec<u32> = hits
             .iter()
             .map(|h| match h.from {
@@ -545,14 +658,117 @@ mod tests {
         std::fs::write(&b, transcript()).unwrap();
         let mut gone = note(5, "socket socket", None);
         gone.status = NoteStatus::Replaced;
-        let hits = search(&[gone], &[a, b], "socket");
+        let hits = search(&[gone], &[a, b], &[], Path::new("/r"), "socket");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(hits.len(), 3);
         assert!(
             hits.iter()
                 .all(|h| matches!(h.from, Source::Session { .. }))
         );
-        assert!(search(&[], &[], "  ").is_empty());
+        assert!(search(&[], &[], &[], Path::new("/r"), "  ").is_empty());
+    }
+
+    fn hook(t: u64, conversation: &str, cwd: &str, payload: Value) -> String {
+        let mut payload = payload;
+        payload["session_id"] = json!(conversation);
+        payload["cwd"] = json!(cwd);
+        json!({"k": "hook", "agent": "claude", "t": t, "payload": payload}).to_string()
+    }
+
+    #[test]
+    fn an_event_log_stands_in_for_a_transcript_claude_deleted() {
+        // #370: Claude deletes its transcripts after about a month; the event
+        // log keeps the hooks, and recall reads them for a conversation it lost.
+        let t = 1_794_000_000_000;
+        let tool = |event: &str, id: &str, command: &str, error: Option<&str>| {
+            json!({"hook_event_name": event, "tool_name": "Bash", "tool_use_id": id,
+                   "tool_input": {"command": command}, "error": error})
+        };
+        let log = [
+            r#"{"k":"out","off":0,"t":1}"#.to_owned(),
+            json!({"k": "work", "t": t, "state": "uncommitted", "branch": "feat/x"}).to_string(),
+            hook(
+                t,
+                "gone-conv",
+                "/r",
+                json!({"hook_event_name": "UserPromptSubmit",
+                "prompt": "why does the flaky socket test fail?"}),
+            ),
+            hook(
+                t,
+                "gone-conv",
+                "/r",
+                json!({"hook_event_name": "UserPromptSubmit",
+                "prompt": "<task-notification>socket</task-notification>"}),
+            ),
+            hook(
+                t + 1000,
+                "gone-conv",
+                "/r/sub",
+                tool(
+                    "PostToolUseFailure",
+                    "a",
+                    "cargo test socket",
+                    Some("Exit code 101\nerror: socket path too long"),
+                ),
+            ),
+            hook(
+                t + 2000,
+                "gone-conv",
+                "/r",
+                tool(
+                    "PostToolUse",
+                    "b",
+                    "cargo test socket -- --test-threads 1",
+                    None,
+                ),
+            ),
+            // Its transcript is still there: read from it, not twice.
+            hook(
+                t,
+                "kept-conv",
+                "/r",
+                json!({"hook_event_name": "UserPromptSubmit",
+                "prompt": "the socket again"}),
+            ),
+            // Another repository's.
+            hook(
+                t,
+                "other-conv",
+                "/elsewhere",
+                json!({"hook_event_name": "UserPromptSubmit",
+                "prompt": "socket elsewhere"}),
+            ),
+        ]
+        .join("\n");
+        let dir = std::env::temp_dir().join(format!("valk-recall-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("1-1.events.jsonl");
+        std::fs::write(&path, &log).unwrap();
+        std::fs::write(dir.join("not-a-log.json"), "socket").unwrap();
+        let logs = event_logs(&dir);
+        let kept = dir.join("kept-conv.jsonl");
+        let hits = search(&[], &[kept], &logs, Path::new("/r"), "socket");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(logs, std::slice::from_ref(&path));
+        let texts: Vec<&str> = hits.iter().map(|h| h.text.as_str()).collect();
+        assert_eq!(hits.len(), 2, "{texts:#?}");
+        let failed = hits
+            .iter()
+            .find(|h| h.text.contains("failed"))
+            .expect("the failure");
+        assert!(
+            failed
+                .text
+                .contains("then this worked: `cargo test socket -- --test-threads 1`"),
+            "{}",
+            failed.text
+        );
+        assert_eq!(failed.from, Source::Session { path, line: 5 });
+        assert_eq!(failed.session, "gone-con");
+        assert_eq!(failed.branch.as_deref(), Some("feat/x"));
+        assert_eq!(failed.at, (t + 1000) / 1000);
+        assert!(texts.contains(&"the user said: why does the flaky socket test fail?"));
     }
 
     #[test]
