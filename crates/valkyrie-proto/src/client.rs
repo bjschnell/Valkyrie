@@ -408,6 +408,13 @@ impl Client {
             .map(drop)
     }
 
+    /// Sets (or with `None`, takes down) a session's wrap-up.
+    pub async fn wrap(&self, session: SessionId, wrap: Option<crate::Wrap>) -> Result<()> {
+        self.request(|req| ClientMsg::Wrap { req, session, wrap })
+            .await
+            .map(drop)
+    }
+
     pub async fn report(
         &self,
         session: SessionId,

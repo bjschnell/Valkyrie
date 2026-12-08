@@ -1,0 +1,184 @@
+//! An agent's wrap-up (backlog #354; doc 14 calls it a handoff): where its work
+//! got to at the end of a turn, in its own words. Unlike `valk status` it doesn't time out: the next one
+//! replaces it, and a new turn marks it `was`. Clients show it on a finished
+//! session's row in place of the guessed summary line, your move first.
+
+use serde::{Deserialize, Serialize};
+
+/// Where a piece of work is in its life (doc 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// Exploring or asking scoping questions.
+    Shaping,
+    /// A plan written, waiting on the user's approval.
+    Planning,
+    Building,
+    /// Running tests or checking the change at its real surface.
+    Verifying,
+    /// A pull request open: CI running, or red and being fixed.
+    InPr,
+    /// A green pull request, the user's to merge.
+    YourReview,
+    /// Merged, not shipped yet.
+    Merged,
+    Shipped,
+}
+
+impl Stage {
+    pub const ALL: [Stage; 8] = [
+        Self::Shaping,
+        Self::Planning,
+        Self::Building,
+        Self::Verifying,
+        Self::InPr,
+        Self::YourReview,
+        Self::Merged,
+        Self::Shipped,
+    ];
+
+    /// The word typed and shown: `in-pr`, `your-review`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Shaping => "shaping",
+            Self::Planning => "planning",
+            Self::Building => "building",
+            Self::Verifying => "verifying",
+            Self::InPr => "in-pr",
+            Self::YourReview => "your-review",
+            Self::Merged => "merged",
+            Self::Shipped => "shipped",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        let s = s.trim().to_ascii_lowercase().replace('_', "-");
+        Self::ALL.into_iter().find(|stage| stage.name() == s)
+    }
+}
+
+/// What an agent said at the end of a turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Wrap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
+    /// What this turn or session got done, one line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub done: String,
+    /// What's left: item numbers or short phrases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    /// What only the user can do now, each a verb and its object: "merge PR #381".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub you: Vec<String>,
+    /// What the agent does next when told to go.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next: String,
+    /// When the daemon took it (ms since the epoch).
+    #[serde(default)]
+    pub at_ms: u64,
+    /// A turn began after it, so it says where things were, not where they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was: bool,
+}
+
+impl Wrap {
+    /// Nothing worth showing.
+    pub fn is_empty(&self) -> bool {
+        self.stage.is_none()
+            && self.done.is_empty()
+            && self.left.is_empty()
+            && self.you.is_empty()
+            && self.next.is_empty()
+    }
+
+    /// The row's text, your move first: "you: merge PR #381 · 2 left · phase 1
+    /// done", or "all clear · rewrote phone.md". The web app mirrors it
+    /// (`wrapLine` in web/src/lib/wrap.ts).
+    pub fn line(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.you.is_empty() {
+            parts.push(format!("you: {}", self.you.join(", ")));
+        }
+        if !self.left.is_empty() {
+            parts.push(format!("{} left", self.left.len()));
+        }
+        if parts.is_empty() {
+            parts.push("all clear".to_owned());
+        }
+        if !self.done.is_empty() {
+            parts.push(self.done.clone());
+        }
+        let mut line = parts.join(" · ");
+        if !self.next.is_empty() {
+            line.push_str(&format!(" (next: {})", self.next));
+        }
+        line
+    }
+}
+
+/// What a session's row says in place of its summary: its wrap-up's line, once
+/// its turn ended (finished or quiet) and no turn began since. The web app mirrors
+/// it (`wrapShown` in web/src/lib/wrap.ts).
+pub fn shown(state: crate::AgentState, wrap: Option<&Wrap>) -> Option<String> {
+    use crate::AgentState as S;
+    wrap.filter(|w| !w.was && matches!(state, S::ReviewReady | S::Idle))
+        .map(Wrap::line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h() -> Wrap {
+        Wrap {
+            done: "phase 1: hunk detection".into(),
+            ..Wrap::default()
+        }
+    }
+
+    #[test]
+    fn your_move_comes_first_then_whats_left_then_what_it_did() {
+        let mut x = h();
+        x.you = vec!["merge PR #381".into()];
+        x.left = vec!["#348".into(), "#349".into()];
+        assert_eq!(
+            x.line(),
+            "you: merge PR #381 · 2 left · phase 1: hunk detection"
+        );
+    }
+
+    #[test]
+    fn nothing_on_you_and_nothing_left_is_all_clear() {
+        assert_eq!(h().line(), "all clear · phase 1: hunk detection");
+        let mut x = h();
+        x.left = vec!["#349".into()];
+        x.next = "#349".into();
+        assert_eq!(x.line(), "1 left · phase 1: hunk detection (next: #349)");
+    }
+
+    #[test]
+    fn a_row_shows_it_only_once_the_turn_ended_and_until_the_next_began() {
+        use crate::AgentState as S;
+        let w = h();
+        assert!(shown(S::ReviewReady, Some(&w)).is_some());
+        assert!(shown(S::Idle, Some(&w)).is_some());
+        for state in [S::Working, S::NeedsInput, S::Blocked] {
+            assert_eq!(shown(state, Some(&w)), None, "{state:?}");
+        }
+        let was = Wrap { was: true, ..h() };
+        assert_eq!(shown(S::ReviewReady, Some(&was)), None);
+        assert_eq!(shown(S::ReviewReady, None), None);
+    }
+
+    #[test]
+    fn stages_read_as_typed() {
+        for stage in Stage::ALL {
+            assert_eq!(Stage::parse_str(stage.name()), Some(stage));
+        }
+        assert_eq!(Stage::parse_str("In_PR"), Some(Stage::InPr));
+        assert_eq!(Stage::parse_str("done"), None);
+    }
+}

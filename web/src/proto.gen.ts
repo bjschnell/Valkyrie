@@ -99,6 +99,7 @@ sent_us: number, payload: JsonValue, }
   | { "t": "mark_seen", req: number, session: number, seq: number, }
   | { "t": "move", req: number, session: number, to: number, }
   | { "t": "report", req: number, session: number, text: string | null, ttl_secs: number, }
+  | { "t": "wrap", req: number, session: number, wrap: Wrap | null, }
   | { "t": "rename", req: number, session: number, name: string | null, }
   | { "t": "upgrade", req: number, exe: string, }
   | { "t": "decide", req: number, decision: NewDecision, }
@@ -1098,7 +1099,11 @@ flag?: Flag | null,
 /**
  * The session's published status (`SessionInfo::report`).
  */
-report?: string | null, };
+report?: string | null, 
+/**
+ * Its agent's last wrap-up (`SessionInfo::wrap`).
+ */
+wrap?: Wrap | null, };
 
 /**
  * The latest reading, from whichever Claude session last drew its status line.
@@ -1490,6 +1495,12 @@ overlap?: string | null,
  */
 report?: string | null, 
 /**
+ * Where its agent said its work got to at the end of its last turn (`valk
+ * wrap`, backlog #354, protocol 62). Kept until the next one; `was` once a
+ * turn began after it.
+ */
+wrap?: Wrap | null, 
+/**
  * The supervisor session (ADR-0019 §10, protocol 45): there's at most one
  * running, and clients mark its tab.
  */
@@ -1547,6 +1558,11 @@ worktree?: string | null,
  * TUI's mini terminal is one.
  */
 hidden?: boolean, };
+
+/**
+ * Where a piece of work is in its life (doc 14).
+ */
+export type Stage = "shaping" | "planning" | "building" | "verifying" | "in_pr" | "your_review" | "merged" | "shipped";
 
 /**
  * The step offered for a flag (ADR-0019 §2): one action from a fixed list, why
@@ -1724,3 +1740,32 @@ why: string,
  * deletes too.
  */
 ignored: Array<string>, };
+
+/**
+ * What an agent said at the end of a turn.
+ */
+export type Wrap = { stage?: Stage | null, 
+/**
+ * What this turn or session got done, one line.
+ */
+done?: string, 
+/**
+ * What's left: item numbers or short phrases.
+ */
+left?: Array<string>, 
+/**
+ * What only the user can do now, each a verb and its object: "merge PR #381".
+ */
+you?: Array<string>, 
+/**
+ * What the agent does next when told to go.
+ */
+next?: string, 
+/**
+ * When the daemon took it (ms since the epoch).
+ */
+at_ms: number, 
+/**
+ * A turn began after it, so it says where things were, not where they are.
+ */
+was?: boolean, };

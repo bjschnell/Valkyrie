@@ -80,6 +80,10 @@ async fn handle(client: &Client, cwd: &std::path::Path, msg: &Value) -> Result<V
 fn tools() -> Value {
     let kinds: Vec<&str> = DecisionKind::ALL.iter().map(|k| k.as_str()).collect();
     let doc_kinds: Vec<&str> = DocKind::ALL.iter().map(|k| k.as_str()).collect();
+    let stages: Vec<&str> = valkyrie_proto::Stage::ALL
+        .iter()
+        .map(|s| s.name())
+        .collect();
     json!([
         {
             "name": "search_decisions",
@@ -117,6 +121,17 @@ fn tools() -> Value {
                 "supersedes": {"type": "integer", "description": "The active decision this replaces"},
                 "scope": {"type": "array", "items": {"type": "string"}, "description": "Path globs relative to the project root it's about (crates/foo/**, web/src/*.ts); agents get it when they open a file in them. Leave out for the files it names; [] when it holds everywhere"}
             }, "required": ["title", "body"]}
+        },
+        {
+            "name": "set_wrap",
+            "description": "At the end of a turn that did work (changed files, opened or updated a pull request, or needs something from the user), say where the work got to. It shows on this session's row, the user's move first, until the next one. Same as `valk wrap`.",
+            "inputSchema": {"type": "object", "properties": {
+                "stage": {"type": "string", "enum": stages},
+                "done": {"type": "string", "description": "What this turn got done, one line"},
+                "left": {"type": "array", "items": {"type": "string"}, "description": "What's left: item numbers (#348) or a few words each"},
+                "you": {"type": "array", "items": {"type": "string"}, "description": "What only the user can do now, each a verb and its object: \"merge PR #381\", \"answer: pnpm or npm?\""},
+                "next": {"type": "string", "description": "What you'll do next when told to go"}
+            }}
         },
         {
             "name": "write_doc",
@@ -180,6 +195,42 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
     let all = || client.decisions(Some(cwd.to_path_buf()));
     match name {
         "list_wiki" | "get_wiki_page" | "write_wiki_page" => wiki(cwd, name, args),
+        "set_wrap" => {
+            let session = std::env::var("VALK_SESSION")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| anyhow::anyhow!("not in a Valkyrie session"))?;
+            let list = |key: &str| -> Vec<String> {
+                args[key]
+                    .as_array()
+                    .map(|v| {
+                        v.iter()
+                            .filter_map(|e| e.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let stage = match args["stage"].as_str() {
+                Some(s) => Some(
+                    valkyrie_proto::Stage::parse_str(s)
+                        .ok_or_else(|| anyhow::anyhow!("no stage {s}"))?,
+                ),
+                None => None,
+            };
+            let wrap = valkyrie_proto::Wrap {
+                stage,
+                done: args["done"].as_str().unwrap_or("").into(),
+                left: list("left"),
+                you: list("you"),
+                next: args["next"].as_str().unwrap_or("").into(),
+                ..Default::default()
+            };
+            if wrap.is_empty() {
+                anyhow::bail!("say something: done, left, you, next or stage");
+            }
+            client.wrap(session, Some(wrap)).await?;
+            Ok("wrapped: it shows on this session's row until the next one".into())
+        }
         "write_doc" => {
             let kind = match args["kind"].as_str() {
                 Some(k) => DocKind::parse(k).ok_or_else(|| anyhow::anyhow!("no doc kind {k}"))?,

@@ -425,6 +425,7 @@ impl Registry {
                 cwd: info.cwd,
                 status: info.status,
                 report: info.report,
+                wrap: info.wrap,
             })
             .collect();
         valkyrie_agents::sort_queue(&mut items);
@@ -1571,6 +1572,13 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 req,
                 registry.get(session).map(|s| {
                     s.report(text, ttl_secs);
+                    Reply::Done
+                }),
+            ),
+            ClientMsg::Wrap { req, session, wrap } => (
+                req,
+                registry.get(session).map(|s| {
+                    s.set_wrap(wrap);
                     Reply::Done
                 }),
             ),

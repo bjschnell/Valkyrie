@@ -1,3 +1,4 @@
+import { wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
@@ -392,7 +393,9 @@ function QueueCard({
           {STATE_LABEL[s.state]}
           {item.report ? <span className="report"> · {item.report}</span> : null}
         </div>
-        {weakSummary(s.summary) && prompt?.context ? (
+        {wrapShown(s.state, item.wrap) ? (
+          <p className="card-summary">{wrapShown(s.state, item.wrap)}</p>
+        ) : weakSummary(s.summary) && prompt?.context ? (
           <p className="card-summary">{prompt.context}</p>
         ) : (
           s.summary && <p className="card-summary">{s.summary}</p>
@@ -581,7 +584,10 @@ function SessionRow({
             {state === "exited"
               ? `exited ${s.exited ?? ""}`
               : STATE_LABEL[state]}
-            {s.status.summary ? ` · ${s.status.summary}` : ""}
+            {(() => {
+              const said = wrapShown(s.status.state, s.wrap) ?? s.status.summary;
+              return said ? ` · ${said}` : "";
+            })()}
             {resets && state === "paused" ? ` · resets ${resets}` : ""}
             {s.report ? <span className="report"> · {s.report}</span> : null}
           </span>

@@ -136,6 +136,30 @@ valk pane resize 4 30 · valk pane close 4
 
 Agents learn of it from their session-start context.
 
+## Where each agent got to
+
+At the end of a turn that did work, an agent wraps up: what it got done, what's
+left, and what only you can do now. Its row in the Inbox, in the terminal and on
+the web, shows that in place of a guessed summary, your move first:
+
+```
+api-fix    finished   you: merge PR #381 · 2 left · phase 1: hunk detection
+docs-pass  finished   all clear · rewrote phone.md
+```
+
+It stays until the agent's next wrap-up; once you prompt it again, the row goes
+back to what it's doing. Agents learn to do it from their session-start context;
+you or a script can too:
+
+```sh
+valk wrap --done "phase 1: hunk detection" --left "#348" --left "#349" \
+  --you "merge PR #381" --next "#348" --stage your-review
+valk wrap --clear
+```
+
+`valk stats` counts how often you still asked an agent where things stand, and
+how often it had wrapped up when you did.
+
 ## What happened while you were gone
 
 `valk summary` gives a line for each agent session since you were last away, grouped

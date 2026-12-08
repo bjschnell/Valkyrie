@@ -26,6 +26,7 @@ pub mod themes;
 #[cfg(test)]
 mod ts;
 pub mod wiki;
+pub mod wrap;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -53,9 +54,10 @@ pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Sty
 pub use search::{SearchField, SearchHit, SearchResults};
 pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
+pub use wrap::{Stage, Wrap};
 
 /// Bumped on incompatible protocol changes; clients check it with `Hello`.
-pub const PROTOCOL: u32 = 61;
+pub const PROTOCOL: u32 = 62;
 
 /// What the desktop app asks the daemon to vouch for (`Vouch`), word for word:
 /// the one thing the daemon vouches for a process with no terminal for, once
@@ -258,6 +260,11 @@ pub struct SessionInfo {
     /// e.g. "tests 41/50" (backlog #117, protocol 39). Gone once its time is up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// Where its agent said its work got to at the end of its last turn (`valk
+    /// wrap`, backlog #354, protocol 62). Kept until the next one; `was` once a
+    /// turn began after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<Wrap>,
     /// The supervisor session (ADR-0019 §10, protocol 45): there's at most one
     /// running, and clients mark its tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -428,6 +435,14 @@ pub enum ClientMsg {
         session: SessionId,
         text: Option<String>,
         ttl_secs: u64,
+    },
+    /// Where a session's work got to, from its agent at the end of a turn (`valk
+    /// wrap`, protocol 62); `None` takes it down. The daemon cleans it and stamps
+    /// the time. Replies `Done`.
+    Wrap {
+        req: ReqId,
+        session: SessionId,
+        wrap: Option<Wrap>,
     },
     /// Give a session its own name; `None` goes back to the default, its directory.
     Rename {

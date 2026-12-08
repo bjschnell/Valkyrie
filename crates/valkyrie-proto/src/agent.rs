@@ -121,6 +121,9 @@ pub struct QueueItem {
     /// The session's published status (`SessionInfo::report`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// Its agent's last wrap-up (`SessionInfo::wrap`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<crate::Wrap>,
 }
 
 /// A watcher's flag on an idle session (ADR-0019 §1): the reason the queue shows,

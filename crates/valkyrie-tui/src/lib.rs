@@ -8893,7 +8893,11 @@ fn inbox_queue_row(
     t: &Theme,
 ) -> Line<'static> {
     let s = &q.status;
-    let mut text = vec![s.summary.clone().unwrap_or_default().fg(t.secondary())];
+    // Its agent's wrap-up, once its turn ended, says more than the guessed summary.
+    let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref())
+        .or_else(|| s.summary.clone())
+        .unwrap_or_default();
+    let mut text = vec![said.fg(t.secondary())];
     // The supervisor's offer on a flag (ADR-0019 §2): `a` takes it.
     if let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref()) {
         text.push("  → ".fg(t.muted));
@@ -8941,7 +8945,9 @@ fn inbox_session_row(
             &jiff::tz::TimeZone::system(),
         ))
     } else {
-        s.status.summary.clone()
+        // Its agent's wrap-up, once its turn ended, says more than the guessed one.
+        valkyrie_proto::wrap::shown(s.status.state, s.wrap.as_ref())
+            .or_else(|| s.status.summary.clone())
     };
     if let Some(summary) = summary {
         if !text.is_empty() && s.exited.is_some() {
@@ -10140,6 +10146,7 @@ mod tests {
             chat: None,
             overlap: None,
             report: None,
+            wrap: None,
             supervisor: false,
         }
     }
@@ -10153,6 +10160,7 @@ mod tests {
             status: AgentStatus::default(),
             flag: None,
             report: None,
+            wrap: None,
         }
     }
 
@@ -11677,6 +11685,7 @@ mod tests {
                     status: s.status.clone(),
                     flag: None,
                     report: None,
+                    wrap: None,
                 }
             })
             .collect();
@@ -11865,6 +11874,7 @@ mod tests {
                         status: s.status.clone(),
                         flag: None,
                         report: None,
+                        wrap: None,
                     }
                 })
                 .collect();
