@@ -283,7 +283,15 @@ pub struct SessionInfo {
     /// running, and clients mark its tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervisor: bool,
+    /// On the board, the view that shows several sessions' work side by side
+    /// (backlog #378): since when, in ms since the epoch, which orders the board.
+    /// Every client shows the same board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<u64>,
 }
+
+/// How many sessions the board holds at once.
+pub const BOARD_MAX: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -457,6 +465,13 @@ pub enum ClientMsg {
         req: ReqId,
         session: SessionId,
         wrap: Option<Wrap>,
+    },
+    /// Put a session on the board (`on`), or take it off (backlog #378). The board
+    /// holds `BOARD_MAX`; one more is refused. Replies `Done`.
+    Board {
+        req: ReqId,
+        session: SessionId,
+        on: bool,
     },
     /// Give a session its own name; `None` goes back to the default, its directory.
     Rename {

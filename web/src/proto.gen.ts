@@ -100,6 +100,7 @@ sent_us: number, payload: JsonValue, }
   | { "t": "move", req: number, session: number, to: number, }
   | { "t": "report", req: number, session: number, text: string | null, ttl_secs: number, }
   | { "t": "wrap", req: number, session: number, wrap: Wrap | null, }
+  | { "t": "board", req: number, session: number, on: boolean, }
   | { "t": "rename", req: number, session: number, name: string | null, }
   | { "t": "upgrade", req: number, exe: string, }
   | { "t": "decide", req: number, decision: NewDecision, }
@@ -1513,7 +1514,13 @@ wrap?: Wrap | null,
  * The supervisor session (ADR-0019 §10, protocol 45): there's at most one
  * running, and clients mark its tab.
  */
-supervisor?: boolean, };
+supervisor?: boolean, 
+/**
+ * On the board, the view that shows several sessions' work side by side
+ * (backlog #378): since when, in ms since the epoch, which orders the board.
+ * Every client shows the same board.
+ */
+board?: number | null, };
 
 /**
  * An item `ShipMerged` shipped.

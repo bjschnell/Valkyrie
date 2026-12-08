@@ -5,6 +5,7 @@ import { DecisionList } from "./components/DecisionList";
 import { HistoryView } from "./components/History";
 import { WikiView } from "./components/Wiki";
 import { SupervisorView } from "./components/Supervisor";
+import { Board } from "./components/Board";
 import { DocView, DocsList } from "./components/Docs";
 import { Inbox } from "./components/Inbox";
 import { Launcher } from "./components/Launcher";
@@ -49,7 +50,8 @@ type Route =
   | { page: "doc"; key: string }
   | { page: "item"; id: number | null }
   | { page: "session"; id: number }
-  | { page: "review"; id: number };
+  | { page: "review"; id: number }
+  | { page: "board" };
 
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
@@ -71,6 +73,7 @@ function route(): Route {
   if (hash === "#/new") return { page: "new" };
   if (hash === HASH.start) return { page: "start" };
   if (hash === HASH.settings) return { page: "settings" };
+  if (hash === HASH.board) return { page: "board" };
   if (hash === HASH.backlog) return { page: "backlog" };
   const shelf = memoryShelf(hash);
   if (shelf !== undefined) return { page: "decisions", shelf };
@@ -93,6 +96,7 @@ function navKey(r: Route): NavKey | null {
     case "inbox":
     case "session":
     case "review":
+    case "board":
       return "inbox";
     case "backlog":
     case "item":
@@ -434,6 +438,7 @@ export function App() {
       {at.page === "item" && <ItemEditor key={at.id ?? "new"} id={at.id} />}
       {at.page === "session" && <SessionView id={at.id} />}
       {at.page === "review" && <ReviewView id={at.id} />}
+      {at.page === "board" && <Board />}
       {chrome}
     </>
   );

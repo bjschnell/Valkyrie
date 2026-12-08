@@ -6805,3 +6805,127 @@ html.with-tabs .composer-phone {
   font-family: var(--mono);
   font-size: var(--text-sm);
 }
+
+/* Board (#378) ---------------------------------------------------------------
+   The sessions you follow, side by side: a row you swipe through on a phone, a
+   grid of up to four on a wider screen. Each tile is its session's chat. */
+
+.page.board-page {
+  height: var(--app-height, 100dvh);
+  min-height: 0;
+}
+
+.board {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: var(--space-25);
+  padding: var(--space-25) var(--space-35);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+}
+
+.tile {
+  flex: 0 0 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  scroll-snap-align: center;
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.tile.picked {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-inset);
+}
+
+.tile-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-25) var(--space-3) 0;
+  min-width: 0;
+}
+
+.tile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  text-align: left;
+}
+
+.tile-state {
+  flex: none;
+  font: var(--type-label);
+  color: var(--state);
+}
+
+.tile-prog {
+  flex: none;
+  color: var(--muted);
+  font: var(--type-mono);
+}
+
+.tile-off {
+  margin-left: auto;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+@media (hover: hover) {
+  .tile-off:hover {
+    color: var(--fg);
+    background: var(--line);
+  }
+}
+
+.tile-said {
+  margin: var(--space-1) var(--space-3) 0;
+  font: var(--type-label);
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile .chat-inner {
+  padding: var(--space-25) var(--space-3) var(--space-35);
+}
+
+.tile-choices {
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-25);
+  border-top: 1px solid var(--line);
+}
+
+/* Room for two side by side: a grid that fills the screen, no swiping. */
+@media (min-width: 760px) {
+  .board {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);
+    overflow: hidden;
+    scroll-snap-type: none;
+  }
+
+  .board-1 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Three: the third takes its whole row. */
+  .board-3 > .tile:last-child {
+    grid-column: 1 / -1;
+  }
+}

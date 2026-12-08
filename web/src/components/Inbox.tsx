@@ -12,7 +12,8 @@ import { isNegative, plainYes, weakSummary, type Choice } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
-import { answer, answerAll, kill, refreshUnreadDocs, takeStep, useApp } from "../store";
+import { answer, answerAll, kill, refreshUnreadDocs, setBoard, takeStep, useApp } from "../store";
+import { onBoard } from "../lib/board";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
 import { Chevron, Gear, Plus } from "./icons";
@@ -66,6 +67,7 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
   const records = needs.filter(isRecord);
   const waiting = needs.flatMap((a) => (isRecord(a) ? [] : [a.item]));
   const queued = new Set(queue.map((q) => q.session));
+  const board = onBoard(sessions).length;
   const rows = sessions.map((s, i) => ({ s, n: i + 1 })).filter(({ s }) => !queued.has(s.id));
   // What j/k move through, in the order they're drawn: `new` for New session,
   // keys, `s<id>` for a session.
@@ -125,6 +127,12 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
       o: open,
       Escape: close,
       r: () => sessionOf(selected) !== null && (location.hash = `#/s/${sessionOf(selected)}/review`),
+      f: () => {
+        const id = sessionOf(selected);
+        const s = sessions.find((x) => x.id === id);
+        if (s) void setBoard(s.id, s.board == null);
+      },
+      F: to(HASH.board),
     },
     { off: beside != null },
   );
@@ -246,6 +254,11 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
           <section>
             <h2 className="section-title">
               Sessions <span className="count">{rows.length}</span>
+              {board > 0 && (
+                <a className="section-link" href={HASH.board} title="Sessions you follow, side by side (F)">
+                  Board {board}
+                </a>
+              )}
             </h2>
             <div className="list">
               {rows.map(row)}

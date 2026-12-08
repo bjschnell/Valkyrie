@@ -16,6 +16,8 @@ export const HASH = {
   search: "#/history/search",
   supervisor: "#/history/supervisor",
   settings: "#/settings",
+  /** The board (#378): several sessions' work side by side. */
+  board: "#/board",
   /** Start agents (#282): several tasks, a session each. */
   start: "#/start",
 } as const;

@@ -4,7 +4,7 @@ import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
-import { answer, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, toast, useApp } from "../store";
+import { answer, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setBoard, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -343,6 +343,7 @@ export function SessionView({ id }: { id: number }) {
           <SessionMenu
             id={id}
             agent={info ? program(info) : ""}
+            onBoard={info?.board != null}
             onRename={startNaming}
             onClose={() => setMenu(false)}
           />
@@ -591,11 +592,14 @@ function Composer({ id, area }: { id: number; area: RefObject<HTMLTextAreaElemen
 function SessionMenu({
   id,
   agent,
+  onBoard,
   onRename,
   onClose,
 }: {
   id: number;
   agent: string;
+  /** It's on the board (#378). */
+  onBoard: boolean;
   onRename: () => void;
   onClose: () => void;
 }) {
@@ -621,6 +625,15 @@ function SessionMenu({
           }}
         >
           Review changes
+        </button>
+        <button
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            void setBoard(id, !onBoard);
+          }}
+        >
+          {onBoard ? "Take off the board" : "Put on the board"}
         </button>
         <button
           role="menuitem"
