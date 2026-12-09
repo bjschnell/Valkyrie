@@ -2506,3 +2506,86 @@ fn the_wiki_is_written_indexed_and_goes_stale() {
     assert!(said.contains("has no wiki yet"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Backlog #348: before an Edit, the hook asks the daemon about the lines it
+/// changes, as the file stands, and hands its answer to the agent; a Read
+/// doesn't ask, and an empty answer adds nothing.
+#[cfg(unix)]
+#[test]
+fn an_edit_asks_the_daemon_about_its_lines_first() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    let dir = std::env::temp_dir().join(format!("valk-editcheck-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.rs"), "one\ntwo\nthree\n").unwrap();
+    let socket = dir.join("v.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    // A daemon that answers each EditCheck with a warning, then nothing.
+    let asked = std::thread::spawn(move || {
+        let mut asked = Vec::new();
+        for (n, conn) in listener.incoming().take(2).enumerate() {
+            let mut conn = conn.unwrap();
+            let mut len = [0u8; 4];
+            conn.read_exact(&mut len).unwrap();
+            let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+            conn.read_exact(&mut body).unwrap();
+            let msg: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let text = if n == 0 {
+                "Session web changed line 2."
+            } else {
+                ""
+            };
+            let reply = serde_json::json!({"t": "ok", "req": msg["req"],
+                "reply": {"t": "text", "text": text}});
+            let out = serde_json::to_vec(&reply).unwrap();
+            conn.write_all(&(out.len() as u32).to_be_bytes()).unwrap();
+            conn.write_all(&out).unwrap();
+            asked.push(msg);
+        }
+        asked
+    });
+    let hook = |tool: &str, input: serde_json::Value| -> String {
+        let mut c = Command::new(BIN);
+        c.args(["context-hook", "claude"])
+            .current_dir(&dir)
+            .env("VALK_SESSION", "7")
+            .env("VALK_SOCKET", &socket)
+            .env("VALK_CONTEXT", dir.join("ctx"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env_remove("VALK_SESSION_HOOKS")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
+                    "tool_name": tool, "tool_input": input, "cwd": dir})
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let edit = serde_json::json!({"file_path": "a.rs", "old_string": "two\n", "new_string": "2\n"});
+    assert_eq!(
+        hook("Read", serde_json::json!({"file_path": "a.rs"})).trim(),
+        ""
+    );
+    let said: serde_json::Value = serde_json::from_str(hook("Edit", edit.clone()).trim()).unwrap();
+    assert_eq!(
+        said["hookSpecificOutput"]["additionalContext"],
+        "Session web changed line 2."
+    );
+    assert_eq!(hook("Edit", edit).trim(), "", "nothing new, nothing added");
+    let asked = asked.join().unwrap();
+    assert_eq!(asked[0]["t"], "edit_check");
+    assert_eq!(asked[0]["session"], 7);
+    assert_eq!(asked[0]["lines"], serde_json::json!([[2, 2]]));
+    assert!(asked[0]["file"].as_str().unwrap().ends_with("a.rs"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

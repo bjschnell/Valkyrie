@@ -708,6 +708,7 @@ async fn serve_forever(
     }
     tokio::spawn(watch_stale(registry.clone()));
     tokio::spawn(watch_prs(registry.clone()));
+    tokio::spawn(watch_overlaps(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
@@ -1090,6 +1091,27 @@ const PRS_EVERY: Duration = Duration::from_secs(300);
 /// nothing. Then the supervisor's watch on the branches of sessions no item covers
 /// (`branches`), once `gh` says who the user is, and the order to merge the open
 /// ones in (`merge_order`).
+/// How often live agents' worktrees are compared (`overlap`): local git only,
+/// and often, since an agent is warned before an edit from the last one
+/// (backlog #348).
+const OVERLAPS_EVERY: Duration = Duration::from_secs(60);
+
+/// Compares live agents' worktrees for conflicting work every `OVERLAPS_EVERY`
+/// (in a debug build, `$VALK_OVERLAPS_EVERY_MS`).
+async fn watch_overlaps(registry: Arc<Registry>) {
+    let every = std::env::var("VALK_OVERLAPS_EVERY_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map_or(OVERLAPS_EVERY, Duration::from_millis);
+    let mut interval = tokio::time::interval(every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        registry.watch_overlaps().await;
+    }
+}
+
 async fn watch_prs(registry: Arc<Registry>) {
     let lookup: work::PrLookup = Arc::new(|dir, url| work::gh_pr(dir, url, work::GH_TIMEOUT));
     // In a debug build, `$VALK_PRS_EVERY_MS` for trying the watchers out.
@@ -1103,8 +1125,6 @@ async fn watch_prs(registry: Arc<Registry>) {
     let mut me: Option<String> = None;
     loop {
         interval.tick().await;
-        // Local git only, so it comes before the calls to `gh` that can be slow.
-        registry.watch_overlaps().await;
         // A merge that leaves another PR conflicting reads them all again at once,
         // so its agent hears now rather than a pass later (backlog #215).
         for _ in 0..2 {
@@ -1719,6 +1739,12 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 (req, result)
             }
             ClientMsg::Siblings { req, session } => (req, registry.siblings(session)),
+            ClientMsg::EditCheck {
+                req,
+                session,
+                file,
+                lines,
+            } => (req, registry.edit_check(session, &file, lines)),
             ClientMsg::Auto { req, mode } => (req, registry.auto(mode, peer)),
             ClientMsg::Supervise { req, on } => (req, registry.supervise(on, peer)),
             ClientMsg::WebServer { req, on } => (req, registry.web_server(on, peer)),

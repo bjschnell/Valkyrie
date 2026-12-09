@@ -522,6 +522,19 @@ pub enum ClientMsg {
         req: ReqId,
         session: SessionId,
     },
+    /// What a session's agent should hear before it edits `file` (an absolute
+    /// path): the regions other live agents changed there that the edit meets,
+    /// each version once (backlog #348). `lines` are the edited lines,
+    /// `start..=end` from 1, as the file stands; `None` for anywhere in it, as a
+    /// whole-file write. Asked by its `PreToolUse` hook and answered from the
+    /// daemon's last overlap poll. Replies `Text`, empty when there's nothing new.
+    EditCheck {
+        req: ReqId,
+        session: SessionId,
+        file: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<Vec<(u32, u32)>>,
+    },
     /// Asks whether the connecting process is a human's (ADR-0007 §4), before doing
     /// something only the user may, like pairing a phone. Replies `Done`, or an
     /// error naming `what`.
