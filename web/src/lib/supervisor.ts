@@ -2,7 +2,7 @@
 // attention queue (lib/attention.ts, #251).
 import { age } from "./time";
 
-/** The Watching section's line: `2 PRs · read 2m ago · next in 3m`. `nowMs` in
+/** The Pull requests section's line: `2 PRs · read 2m ago · next in 3m`. `nowMs` in
  * ms, the poll's times in seconds. */
 export function watchLine(w: { prs: unknown[]; polled_at?: number; next_at?: number; on: boolean }, nowMs: number): string {
   if (!w.on) return "off: nothing is read";

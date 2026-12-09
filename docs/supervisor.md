@@ -96,7 +96,7 @@ requests it watches and opens its session.
   rejects). They still show
   where they always did, on the session and the board, too. On the web a flag is
   on its session's card, and the rest are Decide rows in the Inbox.
-- **Watching:** each open pull request of yours the poll read on its last
+- **Pull requests:** each open pull request of yours the poll read on its last
   pass, each repository's in the order to merge them (numbered when there are
   two or more), with why, whom each collides with, and when it reads them next. One
   that merges, closes, or stops being read (its item shipped, its session

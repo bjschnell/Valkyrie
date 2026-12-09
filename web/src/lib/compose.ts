@@ -181,10 +181,10 @@ export function readyItems(items: Item[], sessions: SessionInfo[], boot: number,
     .slice(0, n);
 }
 
-/** The supervisor's line under the composer: `supervisor watching 3 · last nudge 4m`. */
+/** The supervisor's line under the composer: `supervisor on 3 PRs · last nudge 4m`. */
 export function supervisorLine(watching: number | null, on: boolean, lastAt: number | null, nowMs: number, age: (ms: number, now: number) => string): string {
   if (!on) return "supervisor off";
-  const parts = [`supervisor watching ${watching ?? "…"}`];
+  const parts = [`supervisor on ${watching ?? "…"} PR${watching === 1 ? "" : "s"}`];
   if (lastAt !== null) parts.push(`last nudge ${age(lastAt * 1000, nowMs)}`);
   return parts.join(" · ");
 }

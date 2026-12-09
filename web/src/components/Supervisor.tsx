@@ -55,7 +55,7 @@ export function SupervisorView() {
       </header>
       <HistoryTabs />
       <main className="inbox supervisor">
-        <Watching refresh={pending} />
+        <PullRequests refresh={pending} />
       </main>
     </div>
   );
@@ -75,7 +75,7 @@ const STATE_LABEL: Record<WatchedPr["state"], string> = {
  * with, and when the poll reads them next. Read again
  * every minute while the page is open, since the poll runs every five.
  */
-function Watching({ refresh }: { refresh: number }) {
+function PullRequests({ refresh }: { refresh: number }) {
   const items = useApp((s) => s.items);
   const status = useApp((s) => s.status);
   const now = useApp((s) => s.now);
@@ -89,7 +89,7 @@ function Watching({ refresh }: { refresh: number }) {
   return (
     <section>
       <h2 className="section-title">
-        Watching <span className="count">{watch?.prs.length ?? ""}</span>
+        Pull requests <span className="count">{watch?.prs.length ?? ""}</span>
       </h2>
       {watch && <div className="supervisor-watch-line">{watchLine(watch, now)}</div>}
       {failed && !watch && <ErrorState what="the pull requests it watches" why={failed} onRetry={reload} />}
