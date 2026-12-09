@@ -105,8 +105,26 @@ describe("docRefs", () => {
     const text = "see doc #3 and doc #4, done";
     expect(docRefs(text).map((r) => r.v).join("")).toBe(text);
   });
+  it("finds a doc the way agents name one in what they say (#383)", () => {
+    expect(docs("Full write-up is doc 16: `/home/me/docs/repos/x/retro.md`")).toEqual([["doc 16", "16"]]);
+    expect(docs("Recording the analysis in Doc 16 so it doesn't live only here")).toEqual([["Doc 16", "16"]]);
+    expect(docs("doc 16 edited: repos/x/retro.md (hash 6eeed57f)")).toEqual([["doc 16", "16"]]);
+    expect(docs("doc 16 · hash c2fc1a6f · repos/x/retro.md")).toEqual([["doc 16", "16"]]);
+    expect(docs("Beyond docs 14 and 15: yes, four things.")).toEqual([
+      ["docs 14", "14"],
+      ["15", "15"],
+    ]);
+    expect(docs("see docs #3, #4 & 5")).toEqual([
+      ["docs #3", "3"],
+      ["#4", "4"],
+      ["5", "5"],
+    ]);
+    expect(docs("docs 0 and 4")).toEqual([["4", "4"]]);
+    const text = "Beyond docs 14 and 15: yes, docs 0, 2";
+    expect(docRefs(text).map((r) => r.v).join("")).toBe(text);
+  });
   it("leaves other numbers and words alone", () => {
-    for (const text of ["doc 8", "docs 8 written", "the 2nd doc", "doc #0", "undoc #5", "valk doc list 3"]) {
+    for (const text of ["the 2nd doc", "doc #0", "doc 0", "undoc #5", "valk doc list 3", "doc #12ab", "doc 2.5"]) {
       expect(docs(text), text).toEqual([]);
     }
     expect(docRefs("")).toEqual([]);
