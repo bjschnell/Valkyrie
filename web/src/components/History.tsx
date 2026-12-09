@@ -442,8 +442,11 @@ function HitRow({ hit, words, picked }: { hit: SearchHit; words: string[]; picke
         <span className="search-field">{fieldLabel(hit.field)}</span>{" "}
         {marks(hit.snippet, words).map((m, i) => (m.hit ? <mark key={i}>{m.text}</mark> : <span key={i}>{m.text}</span>))}
       </span>
-      {hit.gone && hit.session === undefined && (
-        <span className="search-gone">Its folder is gone ({hit.cwd}), so it can't be resumed from here.</span>
+      {hit.forgotten && hit.session === undefined ? (
+        <span className="search-gone">Its agent deleted the conversation (Claude Code keeps them about 30 days), so it can't be resumed.</span>
+      ) : (
+        hit.gone &&
+        hit.session === undefined && <span className="search-gone">Its folder is gone ({hit.cwd}), so it can't be resumed from here.</span>
       )}
     </span>
   );

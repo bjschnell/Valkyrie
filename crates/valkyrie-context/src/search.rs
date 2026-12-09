@@ -162,6 +162,7 @@ pub fn hits(runs: &[Run], known: &Known, query: &Query, repo: Option<&str>) -> V
                 last_ms: run.last_ms,
                 ended_ms: run.exited_ms,
                 resume: None,
+                forgotten: false,
             })
         })
         .collect();
@@ -243,7 +244,11 @@ pub fn render(results: &SearchResults, tz: &TimeZone) -> String {
             hit.field.label(),
             hit.snippet,
         ));
-        if let Some(jump) = jump(hit) {
+        if hit.forgotten && hit.session.is_none() {
+            out.push_str(
+                "  (can't resume: its agent deleted the conversation; Claude Code keeps them about 30 days)\n",
+            );
+        } else if let Some(jump) = jump(hit) {
             out.push_str(&format!("  → {jump}\n"));
             if let Some(cwd) = hit
                 .cwd
@@ -494,6 +499,14 @@ mod tests {
         );
         assert!(text.contains("you: zoom the pane"), "{text}");
         assert!(text.contains("→ valk attach 3"), "{text}");
+        // #382: a closed one whose conversation its agent deleted says so.
+        let mut forgotten = results.clone();
+        forgotten.hits[0].session = None;
+        forgotten.hits[0].forgotten = true;
+        forgotten.hits[0].resume = None;
+        let text = render(&forgotten, &TimeZone::UTC);
+        assert!(text.contains("can't resume: its agent deleted"), "{text}");
+        assert!(!text.contains('→'), "{text}");
         let none = SearchResults {
             hits: vec![],
             total: 0,
