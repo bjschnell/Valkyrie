@@ -3095,8 +3095,8 @@ impl App {
 
     /// The Inbox's rows in the order they're drawn: the sessions waiting on you,
     /// one row for the decisions agents proposed, one for the ready items the
-    /// supervisor offers to start, one for the items agents filed, then the rest
-    /// of the sessions in tab order (spec: Inbox).
+    /// supervisor offers to start, one for the items agents filed, then every
+    /// session in tab order, the waiting ones too (spec: Inbox, backlog #387).
     fn inbox_rows(&self) -> Vec<InboxRow> {
         let mut rows = vec![InboxRow::Compose];
         // First: with the disk full, nothing else gets done.
@@ -3113,7 +3113,7 @@ impl App {
         if !self.filed().is_empty() {
             rows.push(InboxRow::Filed);
         }
-        rows.extend(self.others().iter().map(|s| InboxRow::Session(s.id)));
+        rows.extend(self.listed().iter().map(|s| InboxRow::Session(s.id)));
         rows
     }
 
@@ -4016,16 +4016,15 @@ impl App {
             })
     }
 
-    /// The sessions the Inbox lists under Sessions: each one not already in Needs
-    /// you, so every session is drawn once. Tab order whatever their state, so a
-    /// row only moves when it starts or stops waiting on you; the panes of a split
-    /// tab sit together.
-    fn others(&self) -> Vec<&SessionInfo> {
+    /// The sessions the Inbox lists under Sessions: every one, the ones in Needs
+    /// you too, so its count is how many you have going and never drops when one
+    /// asks (backlog #387). Tab order whatever their state, so a row never moves;
+    /// the panes of a split tab sit together.
+    fn listed(&self) -> Vec<&SessionInfo> {
         self.tabs()
             .into_iter()
             .flatten()
             .map(|i| &self.sessions[i])
-            .filter(|s| !self.queue.iter().any(|q| q.session == s.id))
             .collect()
     }
 
@@ -4178,7 +4177,7 @@ impl App {
     fn anchor(&self) -> Anchor {
         match self.row() {
             Some(InboxRow::Queue(i)) => Anchor::Session(Some(self.queue[i].session)),
-            Some(InboxRow::Session(id)) => Anchor::Session(Some(id)),
+            Some(InboxRow::Session(id)) => Anchor::Listed(id),
             Some(row) => Anchor::Record(row),
             None => Anchor::Session(None),
         }
@@ -4190,10 +4189,12 @@ impl App {
             return;
         }
         let rows = self.inbox_rows();
-        // A session can move between Needs you and the rows below it (it asks,
-        // or it's seen): the cursor goes with it, wherever it is now.
+        // A session's ask comes and goes in Needs you: on it, the cursor follows
+        // the session to its row under Sessions once it's answered. On a row under
+        // Sessions, it stays there, since those never move (backlog #387).
         let found = match anchor {
             Anchor::Record(row) => rows.iter().position(|r| *r == row),
+            Anchor::Listed(id) => rows.iter().position(|r| *r == InboxRow::Session(id)),
             Anchor::Session(id) => rows.iter().position(|r| match *r {
                 InboxRow::Queue(i) => Some(self.queue[i].session) == id,
                 InboxRow::Session(s) => Some(s) == id,
@@ -6718,16 +6719,16 @@ impl App {
         }
     }
 
-    /// The Inbox: Needs you, then Sessions in tab order, each session once (spec:
-    /// Inbox, backlog #342). A group shows only while it has rows; its name and
+    /// The Inbox: Needs you, then Sessions: every session in tab order (spec:
+    /// Inbox, backlog #342, #387). A group shows only while it has rows; its name and
     /// count head it (Needs you's in its state's mark and color), then a hairline
     /// to the frame (backlog #286). `area` is inside the frame.
     fn draw_inbox(&self, frame: &mut ratatui::Frame, area: Rect, now: u64, spin: usize) {
         let t = self.settings.theme;
-        let others = self.others();
+        let listed = self.listed();
         let inner = area;
 
-        if self.need_you() == 0 && others.is_empty() {
+        if self.need_you() == 0 && listed.is_empty() {
             let calm = if t.rain.is_some() {
                 Line::from(vec![
                     "> ".fg(t.accent).bold(),
@@ -6825,10 +6826,10 @@ impl App {
                 InboxRow::Filed => self.filed_row(now, width),
                 InboxRow::Disk => self.disk_row(width),
                 InboxRow::Session(id) => {
-                    let s = others.iter().find(|s| s.id == id).expect("listed");
+                    let s = listed.iter().find(|s| s.id == id).expect("listed");
                     // The group's label before its first row.
                     if i == 0 || !matches!(rows[i - 1], InboxRow::Session(_)) {
-                        label(&mut lines, "Sessions", others.len());
+                        label(&mut lines, "Sessions", listed.len());
                     }
                     inbox_session_row(s, self.tab_of(id), now, spin, width, t)
                 }
@@ -9571,8 +9572,10 @@ fn stdin_bytes() -> mpsc::Receiver<Vec<u8>> {
 enum Anchor {
     /// The Decide or Filed row.
     Record(InboxRow),
-    /// A session, in Needs you or below it.
+    /// A session, by its ask in Needs you, else its row under Sessions.
     Session(Option<SessionId>),
+    /// A session's row under Sessions.
+    Listed(SessionId),
 }
 
 /// A row of the Inbox (spec: Inbox).
@@ -10789,7 +10792,7 @@ mod tests {
     }
 
     /// One selection runs over the Inbox: the queue, then one row for every
-    /// proposal, then the sessions not in the queue (each session once). It stays
+    /// proposal, then every session, the queued one too (backlog #387). It stays
     /// on its row as the rows above it come and go.
     #[tokio::test]
     async fn selection_runs_over_queue_decisions_and_sessions() {
@@ -10828,6 +10831,7 @@ mod tests {
                 // a/d answer the oldest proposal, the one the detail shows.
                 (Some("one".into()), None, None),
                 (None, None, Some(1)),
+                (None, None, Some(2)),
             ]
         );
 
@@ -10844,12 +10848,13 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The Inbox is one list, Needs you then Sessions, and draws each session
-    /// once: a waiting one isn't listed again below. Sessions keeps tab order
-    /// whatever each one's state, and each row shows its tab number (Alt+digit).
-    /// Rows carry no path, command or adapter column.
+    /// The Inbox is one list, Needs you then Sessions. Sessions lists every
+    /// session, waiting or not, so its count is how many you have going and never
+    /// drops when one asks (backlog #387). It keeps tab order whatever each one's
+    /// state, and each row shows its tab number (Alt+digit). Rows carry no path,
+    /// command or adapter column.
     #[tokio::test]
-    async fn inbox_draws_each_session_once_in_tab_order() {
+    async fn inbox_sessions_list_every_session_in_tab_order() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-inbox-{}", std::process::id()));
@@ -10885,8 +10890,8 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            [None, Some(2), Some(3), Some(1)],
-            "the composer, then each session once, the rest in tab order"
+            [None, Some(2), Some(3), Some(1), Some(2)],
+            "the composer, the ask, then every session in tab order"
         );
 
         for (width, height) in [(80, 24), (100, 30), (140, 40)] {
@@ -10911,20 +10916,25 @@ mod tests {
             let find = |what: &str| rows.iter().position(|r| r.contains(what));
             let (needs, sessions) = (
                 find("Needs you 1").expect("Needs you"),
-                find("Sessions 2").expect("Sessions"),
+                find("Sessions 3").expect("Sessions"),
             );
             assert!(needs < sessions, "{text}");
             assert!(
                 find(" Running ").is_none() && find(" Quiet ").is_none(),
                 "{text}"
             );
-            // The list (left of any preview) names each session once.
+            // The list (left of any preview) names every session under Sessions,
+            // the waiting one too.
             let list: String = rows
                 .iter()
                 .map(|r| r.chars().take(70).collect::<String>())
                 .collect();
+            let below: String = rows[sessions..]
+                .iter()
+                .map(|r| r.chars().take(70).collect::<String>())
+                .collect();
             for name in ["asker says hi", "builder says hi", "shell says hi"] {
-                assert_eq!(list.matches(name).count(), 1, "{name} at {width}: {text}");
+                assert_eq!(below.matches(name).count(), 1, "{name} at {width}: {text}");
             }
             assert!(
                 (needs..sessions).any(|y| rows[y].contains(" 3 ● asker")),
@@ -11038,6 +11048,7 @@ mod tests {
                 InboxRow::Queue(0),
                 InboxRow::Decide,
                 InboxRow::Filed,
+                InboxRow::Session(1),
                 InboxRow::Session(2)
             ]
         );
@@ -11454,7 +11465,7 @@ mod tests {
         let y = head("Needs you");
         assert!(row(y).contains("● Needs you"), "{}", row(y));
         assert_eq!(buffer[(at(y, "Needs you"), y)].fg, t.needs);
-        let y = head("Sessions 2");
+        let y = head("Sessions 3");
         assert_eq!(buffer[(at(y, "Sessions"), y)].fg, t.muted);
         assert!(!row(y).contains('○') && !row(y).contains('◐'), "{}", row(y));
         for y in [head("Needs you"), y] {
@@ -11643,29 +11654,33 @@ mod tests {
             items: vec![queued(1)],
         })
         .unwrap();
-        assert_eq!(app.selection().0, Some(3));
-        // Session 1 moved up into the queue, so it's no longer listed below it.
-        assert_eq!(app.selected, 3);
+        // Session 1's ask came in above; Sessions still lists all three, so the
+        // cursor moves down one with its row (backlog #387).
+        assert_eq!((app.selected, app.selection().0), (4, Some(3)));
         app.selected = 1; // queue row for session 1
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
         })
         .unwrap();
         assert_eq!(app.selection(), (Some(1), app.queue.get(1)));
-        // A session below that starts asking moves up into the queue; the cursor
-        // goes with it, and back down when it's answered.
-        app.selected = 3; // session 3, under the queue's two rows
+        // On a row under Sessions, the cursor stays on it when that session
+        // starts asking: the row doesn't leave Sessions.
+        app.selected = 5; // session 3, under the queue's two rows and S1, S2
         assert_eq!(app.selection(), (Some(3), None));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(3), queued(2), queued(1)],
         })
         .unwrap();
-        assert_eq!((app.selected, app.selection().0), (1, Some(3)));
+        assert_eq!((app.selected, app.selection()), (6, (Some(3), None)));
+        // On its ask, the cursor follows the session down to its row under
+        // Sessions once it's answered.
+        app.selected = 1;
+        assert_eq!(app.selection().0, Some(3));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
         })
         .unwrap();
-        assert_eq!((app.selected, app.selection()), (3, (Some(3), None)));
+        assert_eq!((app.selected, app.selection()), (5, (Some(3), None)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
