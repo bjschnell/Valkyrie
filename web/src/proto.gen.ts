@@ -1391,7 +1391,12 @@ last_ms: number, ended_ms?: number | null,
  * `cwd` (`claude --resume <id>`). `None` while it runs, or when its agent
  * can't resume.
  */
-resume?: Array<string> | null, };
+resume?: Array<string> | null, 
+/**
+ * Its agent deleted the conversation (Claude Code keeps them about 30
+ * days), so it can't be resumed (#382).
+ */
+forgotten?: boolean, };
 
 export type SearchResults = { query: string, 
 /**

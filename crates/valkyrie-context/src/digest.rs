@@ -118,6 +118,9 @@ pub struct Run {
     pub conversation: Option<String>,
     /// The daemon wrote down `conversation` itself: a hook's guess doesn't replace it.
     pub conversation_logged: bool,
+    /// Where the agent keeps that conversation, as its hooks last said (#382).
+    /// Claude Code deletes them after about 30 days, and with it goes the resume.
+    pub transcript: Option<PathBuf>,
     /// First and last activity in the window; `None`: nothing happened in it.
     pub first_ms: Option<u64>,
     pub last_ms: u64,
@@ -260,6 +263,9 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
                 && (p["hook_event_name"] == "SessionStart" || run.conversation.is_none())
             {
                 run.conversation = Some(id.to_owned());
+            }
+            if let Some(path) = p["transcript_path"].as_str().filter(|c| !c.is_empty()) {
+                run.transcript = Some(PathBuf::from(path));
             }
             if p["hook_event_name"] == "UserPromptSubmit" {
                 // A new turn: the last one's closing line isn't about it.

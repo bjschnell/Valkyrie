@@ -76,6 +76,10 @@ pub struct SearchHit {
     /// can't resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Vec<String>>,
+    /// Its agent deleted the conversation (Claude Code keeps them about 30
+    /// days), so it can't be resumed (#382).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forgotten: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
