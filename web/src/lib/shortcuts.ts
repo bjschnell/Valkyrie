@@ -34,7 +34,7 @@ export type PageKey =
   | "item"
   | "session"
   | "review"
-  | "board";
+  | "watch";
 
 /** Whether a key press toggles the sheet: a bare `?`, never while you're typing. */
 export function shortcutsKey(e: KeyLike, target: Element | null): boolean {
@@ -83,14 +83,15 @@ export const PAGE_KEYS = {
     s: "Supervisor",
     "/": "Type in the composer when it shows, else search session history",
     ",": "Settings",
-    f: "Put the picked session on the board, or take it off",
-    F: "The board: sessions you follow, side by side",
+    f: "Watch the picked session, or stop watching it",
+    F: "Watch: the sessions you watch, side by side, live",
   },
-  board: {
+  watch: {
     j: "Pick the next, previous session",
     k: "Pick the next, previous session",
     Enter: "Open it",
-    f: "Take it off the board",
+    f: "Stop watching it",
+    "/": "Write to it",
     Escape: "Back to the inbox",
     q: "Back to the inbox",
   },
@@ -166,7 +167,7 @@ const TITLE: Record<PageKey, string> = {
   item: "Item",
   session: "Session",
   review: "Review",
-  board: "Board",
+  watch: "Watch",
 };
 
 /** How a key reads on a keycap. */
@@ -214,5 +215,5 @@ const ALSO: Partial<Record<PageKey, (mac: boolean) => Shortcut[]>> = {
     { keys: [["Esc"]], does: "Back to the box, or close and keep the lines in the composer" },
   ],
   doc: (mac) => [ctrlEnter(mac, "Save, when editing")],
-  board: () => [{ keys: [["1…9"]], does: "Answer the picked session with that choice" }],
+  watch: () => [{ keys: [["1…9"]], does: "Answer the picked session with that choice" }],
 };

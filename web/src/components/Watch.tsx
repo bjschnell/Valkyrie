@@ -4,9 +4,10 @@ import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { usePageKeys } from "../lib/pageKeys";
 import { wrapShown } from "../lib/wrap";
-import { answer, followBoard, setBoard, useApp } from "../store";
-import { onBoard } from "../lib/board";
-import { Back } from "./icons";
+import { answer, followWatch, sendTo, setWatch, useApp } from "../store";
+import { onWatch } from "../lib/watch";
+import { HASH } from "../lib/routes";
+import { InboxTabs } from "./Nav";
 import { StateIcon } from "./bits";
 import { ChatView } from "./Chat";
 import { EmptyState } from "./states";
@@ -16,25 +17,26 @@ const open = (id: number) => {
 };
 
 /**
- * The board (backlog #378): the conversations of the sessions you follow, side
- * by side, live. `f` on a session in the Inbox (or its menu) puts it here; the
- * daemon keeps which, so the TUI shows the same board. It holds four: a grid on
- * a wide screen, a row you swipe through on a phone. One tile is picked: j and
- * k move, Enter opens it, 1-9 answer it, f takes it off.
+ * Watch (backlog #378, #381), a tab of the Inbox: the conversations of the
+ * sessions you watch, side by side, live. `f` on a session in the Inbox (or
+ * Watch in its menu) puts it here; the daemon keeps which (the wire calls it
+ * the board), so the TUI's Watch shows the same ones. It holds four: a grid on a
+ * wide screen, a row you swipe through on a phone. One tile is picked: j and k
+ * move, Enter opens it, 1-9 answer it, / writes to it, f stops watching it.
  */
-export function Board() {
+export function Watch() {
   const sessions = useApp((s) => s.sessions);
-  const tiles = onBoard(sessions);
+  const tiles = onWatch(sessions);
   const ids = tiles.map((s) => s.id).join(",");
   const [pick, setPick] = useState(0);
   const picked = Math.min(pick, Math.max(0, tiles.length - 1));
   const grid = useRef<HTMLDivElement>(null);
 
-  // Follow what's on the board while it shows, and nothing once it's gone.
+  // Follow what's watched while this shows, and nothing once it's gone.
   useEffect(() => {
-    followBoard(ids ? ids.split(",").map(Number) : []);
+    followWatch(ids ? ids.split(",").map(Number) : []);
   }, [ids]);
-  useEffect(() => () => followBoard([]), []);
+  useEffect(() => () => followWatch([]), []);
 
   const move = (step: number) => {
     if (tiles.length === 0) return;
@@ -46,15 +48,19 @@ export function Board() {
   };
   const here = tiles[picked];
   const prompt = useApp((s) => (here ? s.prompts[here.id] : undefined));
-  const back = () => (location.hash = "#/");
-  usePageKeys("board", {
+  const back = () => (location.hash = HASH.inbox);
+  // `/` writes to the picked tile, as it types in the Inbox's composer.
+  const write = () =>
+    grid.current?.querySelectorAll<HTMLElement>(".tile")[picked]?.querySelector<HTMLInputElement>(".tile-say input")?.focus();
+  usePageKeys("watch", {
     j: () => move(1),
     k: () => move(-1),
     Enter: () => here && open(here.id),
-    f: () => here && void setBoard(here.id, false),
+    f: () => here && void setWatch(here.id, false),
+    "/": write,
     Escape: back,
     q: back,
-  });
+  }, { blurOnEscape: true });
   // 1-9 answer the picked tile with that choice, as on an Inbox card.
   const latest = useRef({ here, prompt });
   latest.current = { here, prompt };
@@ -73,28 +79,26 @@ export function Board() {
   }, []);
 
   return (
-    <div className="page board-page">
+    <div className="page watch-page">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={back}>
-          <Back />
-        </button>
         <div className="title">
-          <h1 className="title-name">Board</h1>
+          <h1 className="title-name">Watch</h1>
           <div className="title-sub">
-            {tiles.length === 0 ? "follow sessions side by side" : `${tiles.length} of 4 · live`}
+            {tiles.length === 0 ? "sessions side by side, live" : `${tiles.length} of 4 · live`}
           </div>
         </div>
       </header>
+      <InboxTabs at={HASH.watch} />
       {tiles.length === 0 ? (
         <main className="inbox">
           <EmptyState
-            title="Nothing on the board"
-            hint="Press f on a session in the Inbox, or choose Put on the board in its menu, to follow its work here beside the others. The board holds four."
+            title="Not watching anything"
+            hint="Press f on a session in the Inbox, or choose Watch in its menu, to follow its work here beside the others. Watch holds four."
             action={{ label: "Back to the Inbox", run: back }}
           />
         </main>
       ) : (
-        <div ref={grid} className={`board board-${tiles.length}`}>
+        <div ref={grid} className={`watch-grid watch-${tiles.length}`}>
           {tiles.map((s, i) => (
             <Tile key={s.id} s={s} picked={i === picked} onPick={() => setPick(i)} />
           ))}
@@ -105,7 +109,7 @@ export function Board() {
 }
 
 function Tile({ s, picked, onPick }: { s: SessionInfo; picked: boolean; onPick: () => void }) {
-  const chat = useApp((st) => st.boardChats[s.id] ?? null);
+  const chat = useApp((st) => st.watchChats[s.id] ?? null);
   const prompt = useApp((st) => st.prompts[s.id]);
   const queued = useApp((st) => st.queue.some((q) => q.session === s.id));
   const sent = useApp((st) => answeringLabel(st.answering[s.id], prompt?.choices ?? [], s.status.seq));
@@ -128,7 +132,7 @@ function Tile({ s, picked, onPick }: { s: SessionInfo; picked: boolean; onPick: 
         </button>
         <span className="tile-state">{stateLabel(state)}</span>
         <span className="tile-prog">{program(s)}</span>
-        <button className="tile-off" aria-label={`Take ${s.name} off the board`} title="Take it off the board (f)" onClick={() => void setBoard(s.id, false)}>
+        <button className="tile-off" aria-label={`Stop watching ${s.name}`} title="Stop watching it (f)" onClick={() => void setWatch(s.id, false)}>
           ×
         </button>
       </header>
@@ -154,6 +158,34 @@ function Tile({ s, picked, onPick }: { s: SessionInfo; picked: boolean; onPick: 
           ))}
         </div>
       )}
+      {s.exited === null && <Say s={s} />}
     </section>
+  );
+}
+
+/**
+ * One line to the agent, under its chat (#381): Enter types it in and sends it.
+ * One line, since its terminal's modes aren't here to paste several with; Esc
+ * gives the keys back to the page.
+ */
+function Say({ s }: { s: SessionInfo }) {
+  const [text, setText] = useState("");
+  return (
+    <label className="tile-say">
+      <span className="sr-only">Write to {s.name}</span>
+      <input
+        value={text}
+        placeholder={`Write to ${s.name}…`}
+        enterKeyHint="send"
+        autoComplete="off"
+        onChange={(e) => setText(e.target.value.replace(/[\r\n]+/g, " "))}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            if (sendTo(s.id, text)) setText("");
+          }
+        }}
+      />
+    </label>
   );
 }

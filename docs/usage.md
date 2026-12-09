@@ -160,22 +160,24 @@ valk wrap --clear
 `valk stats` counts how often you still asked an agent where things stand, and
 how often it had wrapped up when you did.
 
-## The board: several sessions side by side
+## Watch: several sessions side by side
 
 The Inbox tells you who needs you. When you'd rather watch a few agents
-actually work, put them on the board: `f` on a session in the Inbox (on the web,
-too, or **Put on the board** in a session's menu), then `F` to open it.
+actually work, watch them: `f` on a session in the Inbox (on the web, too, or
+**Watch** in a session's menu), then `F` to open Watch. On the web it's the
+Inbox's second tab, next to Sessions.
 
-The board holds four. Each tile is one session, kept live: its state and what
-it says it's doing, then its screen in the terminal, or its conversation on the
+Watch holds four. Each tile is one session, kept live: its state and what it
+says it's doing, then its screen in the terminal, or its conversation on the
 web. `j` and `k` move between tiles, `↩` opens the one you're on, `1`–`9`
-answer it when it asks, and `f` takes it off. On the web a tile's name opens
-it and its answers are buttons; on a phone the tiles are a row you swipe
+answer it when it asks, `/` writes a line to it without opening it, and `f`
+stops watching it. On the web a tile's name opens it, its answers are buttons,
+and each tile has a line to write in; on a phone the tiles are a row you swipe
 through.
 
-Valkyrie keeps one board for all your clients, so the terminal and the web app
-show the same sessions. It's a view, not a layout: your tabs and splits stay as
-they are.
+Valkyrie keeps one list for all your clients, so the terminal and the web app
+watch the same sessions. It's a view, not a layout: your tabs and splits stay
+as they are.
 
 ## What happened while you were gone
 
