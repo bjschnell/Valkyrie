@@ -458,7 +458,7 @@ impl Registry {
         let on_board = sessions.values().filter(|s| s.board().is_some()).count();
         if on_board >= valkyrie_proto::BOARD_MAX {
             anyhow::bail!(
-                "the board holds {} sessions: take one off first",
+                "Watch holds {} sessions: stop watching one first",
                 valkyrie_proto::BOARD_MAX
             );
         }

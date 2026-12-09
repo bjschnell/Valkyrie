@@ -16,8 +16,8 @@ export const HASH = {
   search: "#/history/search",
   supervisor: "#/history/supervisor",
   settings: "#/settings",
-  /** The board (#378): several sessions' work side by side. */
-  board: "#/board",
+  /** Watch (#378, #381): the sessions you watch, side by side; a tab of the Inbox. */
+  watch: "#/watch",
   /** Start agents (#282): several tasks, a session each. */
   start: "#/start",
 } as const;
@@ -52,6 +52,7 @@ const MOVED: Record<string, string> = {
   "#/history/summary": HASH.history,
   "#/search": HASH.search,
   "#/supervisor": HASH.supervisor,
+  "#/board": HASH.watch,
 };
 
 /** Where an old page's hash lives now, or null for one that hasn't moved. */

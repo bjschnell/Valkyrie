@@ -8,7 +8,6 @@ mod avatar;
 mod backlog;
 mod batch;
 mod blocks;
-mod board;
 mod clip;
 mod comments;
 mod compose;
@@ -35,6 +34,7 @@ mod settings;
 mod supervisor;
 mod term;
 mod theme;
+mod watch;
 mod webserver;
 mod wiki;
 
@@ -316,8 +316,8 @@ struct App {
     digest: Option<digest::Page>,
     /// The supervisor page is open (`s` on the home screen).
     supervisor: Option<supervisor::Page>,
-    /// The board is open (`F` on the home screen, backlog #378).
-    board: Option<board::Page>,
+    /// Watch is open (`F` on the home screen, backlog #378, #381).
+    watch: Option<watch::Page>,
     /// The Docs page is open (`D` on the home screen).
     docs: Option<docs::Page>,
     /// The docs a session wrote, read beside its panes (`D` in tab mode, or a
@@ -536,7 +536,7 @@ impl App {
             web_page: None,
             digest: None,
             supervisor: None,
-            board: None,
+            watch: None,
             docs: None,
             beside: None,
             docs_on: DocsOn::Home,
@@ -687,7 +687,7 @@ impl App {
                     // An editor that ended while you were elsewhere.
                     self.finish_edit().await;
                     self.update_preview().await;
-                    self.load_board().await;
+                    self.load_watch().await;
                     if let Some(newer) = self.newer_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
                         self.newer = newer;
                         self.newer_rx = None;
@@ -933,8 +933,8 @@ impl App {
         if self.supervisor.is_some() {
             return self.supervisor_keys(&bytes).await;
         }
-        if self.board.is_some() {
-            return self.board_keys(&bytes).await;
+        if self.watch.is_some() {
+            return self.watch_keys(&bytes).await;
         }
         if self.wiki.is_some() {
             return self.wiki_keys(&bytes).await;
@@ -1077,8 +1077,8 @@ impl App {
         if self.supervisor.is_some() {
             return self.supervisor_keys(&bytes).await;
         }
-        if self.board.is_some() {
-            return self.board_keys(&bytes).await;
+        if self.watch.is_some() {
+            return self.watch_keys(&bytes).await;
         }
         if self.wiki.is_some() {
             return self.wiki_keys(&bytes).await;
@@ -1141,9 +1141,9 @@ impl App {
         if self.docs.is_some() {
             return self.on_docs_mouse(m).await;
         }
-        if self.board.is_some() {
+        if self.watch.is_some() {
             if m.kind == MouseKind::Press {
-                self.board_mouse(m.x, m.y).await;
+                self.watch_mouse(m.x, m.y).await;
             }
             return;
         }
@@ -1768,7 +1768,7 @@ impl App {
             || self.wiki.is_some()
             || self.prs.is_some()
             || self.supervisor.is_some()
-            || self.board.is_some()
+            || self.watch.is_some()
     }
 
     /// A page's `/` search is being typed.
@@ -3141,7 +3141,7 @@ impl App {
             && !self.composing()
             && self.batch.is_none()
             && self.supervisor.is_none()
-            && self.board.is_none()
+            && self.watch.is_none()
             && self.backlog.as_ref().is_none_or(backlog::Page::at_list)
             && self.docs.as_ref().is_none_or(docs::Page::at_list)
             && self.wiki.as_ref().is_none_or(wiki::Page::at_list)
@@ -3218,7 +3218,7 @@ impl App {
             ("r", "rename"),
             (
                 "f · F",
-                "put a session on the board or take it off · the board",
+                "watch a session or stop · Watch: them side by side",
             ),
             ("n · s", "new session, typed · start the top ready item"),
             ("# · ^f", "a backlog item to start · file what you typed"),
@@ -3333,7 +3333,7 @@ impl App {
         self.wiki = None;
         self.memory = None;
         self.digest = None;
-        self.board = None;
+        self.watch = None;
         match section {
             Section::Inbox => {}
             Section::Backlog => self.open_backlog().await,
@@ -3792,8 +3792,8 @@ impl App {
         }
         let page = if let Some(p) = self.backlog.take() {
             Some(Parked::Backlog(Box::new(p)))
-        } else if let Some(p) = self.board.take() {
-            Some(Parked::Board(Box::new(p)))
+        } else if let Some(p) = self.watch.take() {
+            Some(Parked::Watch(Box::new(p)))
         } else if let Some(p) = self.wiki.take() {
             Some(Parked::Wiki(Box::new(p)))
         } else {
@@ -3817,11 +3817,11 @@ impl App {
         let open = self.backlog.is_some()
             || self.wiki.is_some()
             || self.digest.is_some()
-            || self.board.is_some();
+            || self.watch.is_some();
         match self.parked.take() {
             _ if open => {}
             Some(Parked::Backlog(p)) => self.backlog = Some(*p),
-            Some(Parked::Board(p)) => self.board = Some(*p),
+            Some(Parked::Watch(p)) => self.watch = Some(*p),
             Some(Parked::Wiki(p)) => self.wiki = Some(*p),
             Some(Parked::Digest(p)) => self.digest = Some(*p),
             None => {}
@@ -3942,11 +3942,11 @@ impl App {
                 format!("{need} need{} you ", if need == 1 { "s" } else { "" }).fg(t.needs)
             },
         ];
-        // The board, when anything is on it: F shows it.
-        let board = self.board_ids().len();
-        if board > 0 {
+        // Watch, when you watch anything: F shows it.
+        let watched = self.watch_ids().len();
+        if watched > 0 {
             title.push("· ".fg(t.dim()));
-            title.push(format!("{board} on the board ").fg(t.muted));
+            title.push(format!("{watched} watched ").fg(t.muted));
             title.push("F ".fg(t.accent).bold());
         }
         Line::from(title)
@@ -4482,10 +4482,10 @@ impl App {
             }
             HomeKey::Digest => self.open_digest().await,
             HomeKey::Follow => match selected {
-                Some(id) => self.toggle_board(id).await,
-                None => self.say("f puts a session on the board".into()),
+                Some(id) => self.toggle_watch(id).await,
+                None => self.say("f watches the selected session".into()),
             },
-            HomeKey::Board => self.open_board().await,
+            HomeKey::Watch => self.open_watch().await,
             // On the composer, `s` starts the top ready item (spec: n · s).
             HomeKey::Supervisor if self.row() == Some(InboxRow::Compose) => {
                 self.start_ready().await
@@ -6034,8 +6034,8 @@ impl App {
             if let Some(page) = &self.supervisor {
                 page.draw(frame, &self.waiting(), now_ms(), self.settings.theme);
             }
-            if let Some(page) = self.board.as_ref().filter(|_| self.view.is_none()) {
-                self.draw_board(frame, page);
+            if let Some(page) = self.watch.as_ref().filter(|_| self.view.is_none()) {
+                self.draw_watch(frame, page);
             }
             if let Some(page) = &self.wiki {
                 page.draw(frame, self.settings.theme);
@@ -9677,7 +9677,7 @@ const MEMORY_TABS: [MemoryTab; 5] = [
 /// is boxed: the pages differ a lot in size, more so on some platforms.
 enum Parked {
     Backlog(Box<backlog::Page>),
-    Board(Box<board::Page>),
+    Watch(Box<watch::Page>),
     Wiki(Box<wiki::Page>),
     Digest(Box<digest::Page>),
 }
@@ -9736,10 +9736,10 @@ enum HomeKey {
     Help,
     /// Esc: back from a session's detail screen.
     Back,
-    /// `f`: put the selected session on the board, or take it off.
+    /// `f`: watch the selected session, or stop.
     Follow,
-    /// `F`: the board.
-    Board,
+    /// `F`: Watch, the sessions you watch side by side.
+    Watch,
     Quit,
 }
 
@@ -9811,7 +9811,7 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             b'A' => Some(HomeKey::Adopt),
             b'o' => Some(HomeKey::Other),
             b'f' => Some(HomeKey::Follow),
-            b'F' => Some(HomeKey::Board),
+            b'F' => Some(HomeKey::Watch),
             b'q' | 0x03 => Some(HomeKey::Quit),
             // A lone Esc: sequences and Alt keys were taken above.
             0x1b if rest.len() == 1 => Some(HomeKey::Back),
