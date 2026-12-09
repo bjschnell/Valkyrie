@@ -179,6 +179,12 @@ pub struct SavedSession {
     topic: Option<String>,
     #[serde(default)]
     supervisor: bool,
+    /// Its agent's last wrap-up, kept across the upgrade like the rest.
+    #[serde(default)]
+    wrap: Option<valkyrie_proto::Wrap>,
+    /// On the board since (backlog #378).
+    #[serde(default)]
+    board: Option<u64>,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -194,6 +200,9 @@ pub struct RestoreEntry {
     /// It was the supervisor session (ADR-0019 §10), and comes back as it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervisor: bool,
+    /// It was on the board (backlog #378), and comes back on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<u64>,
 }
 
 /// When the session was created (Unix seconds), as its programs are told.
@@ -215,6 +224,8 @@ pub struct Session {
     /// The supervisor session (ADR-0019 §10): it sees every agent session and may
     /// prompt the idle ones.
     supervisor: AtomicBool,
+    /// On the board since, in ms since the epoch; 0: not on it (backlog #378).
+    board: AtomicU64,
     /// When a client last typed into it (ms since the epoch; 0: never).
     last_input_ms: AtomicU64,
     adapter: &'static dyn Adapter,
@@ -295,14 +306,22 @@ struct State {
     /// Which live agents in the repository changed the same files as this one
     /// (`overlap`), shown beside its state.
     overlap: Option<String>,
+    /// What other live agents changed in its files, as the last overlap poll
+    /// placed it in its own lines (backlog #348), for its edits to be checked
+    /// against.
+    foreign: std::sync::Arc<crate::overlap::Foreign>,
     /// The status published on it with `valk status` (`report`), and when it
     /// expires (ms since the epoch; `u64::MAX`: never).
     report: Option<(String, u64)>,
+    /// Where its agent said its work got to at the end of a turn (`valk wrap`).
+    wrap: Option<valkyrie_proto::Wrap>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
-    /// The last [`SAID_KEPT`] prompts, quoted, by number: what the user said
-    /// when they overrode a policy's step (backlog #332).
+    /// The last [`SAID_KEPT`] prompts the user typed, quoted, by number: what
+    /// they said when they overrode a policy's step (backlog #332). One they
+    /// didn't type (a task notification, Valkyrie's own) is counted in
+    /// `prompts` but never kept here: it overrides nothing (#367).
     said: std::collections::VecDeque<(u64, String)>,
 }
 
@@ -471,7 +490,9 @@ impl Session {
             live_cwd: None,
             flagged: None,
             overlap: None,
+            foreign: Default::default(),
             report: None,
+            wrap: None,
             prompts: 0,
             said: Default::default(),
             topic: None,
@@ -595,7 +616,9 @@ impl Session {
             live_cwd: None,
             flagged: None,
             overlap: None,
+            foreign: Default::default(),
             report: None,
+            wrap: saved.wrap,
             prompts: 0,
             said: Default::default(),
             topic: saved.topic,
@@ -630,6 +653,7 @@ impl Session {
         if saved.supervisor {
             session.make_supervisor();
         }
+        session.set_board(saved.board);
         if !saved.input.is_empty() {
             session.input.push(saved.input);
         }
@@ -656,6 +680,7 @@ impl Session {
             clients: AtomicU32::new(0),
             hidden: meta.hidden,
             supervisor: AtomicBool::new(false),
+            board: AtomicU64::new(0),
             last_input_ms: AtomicU64::new(0),
             adapter,
             state: Mutex::new(state),
@@ -803,6 +828,8 @@ impl Session {
             topic: state.topic.clone(),
             supervisor: self.is_supervisor(),
             chat: state.chat.clone(),
+            wrap: state.wrap.clone(),
+            board: self.board(),
             input: self
                 .input
                 .state
@@ -1088,7 +1115,15 @@ impl Session {
         }
         if ours && events.contains(&AgentEvent::PromptSubmitted) {
             state.prompts += 1;
-            if let Some(prompt) = payload["prompt"].as_str() {
+            // A new turn: the last wrap-up says where things were, not are.
+            if let Some(h) = state.wrap.as_mut().filter(|h| !h.was) {
+                h.was = true;
+                self.changed.notify_one();
+            }
+            if let Some(prompt) = payload["prompt"]
+                .as_str()
+                .filter(|p| !valkyrie_context::extract::injected(p))
+            {
                 let n = state.prompts;
                 if state.said.len() == SAID_KEPT {
                     state.said.pop_front();
@@ -1354,14 +1389,14 @@ impl Session {
         self.state.locked().prompts
     }
 
-    /// Prompt `n` (counted as [`Self::prompts`] counts), quoted, while it's
-    /// among the last few.
-    pub fn said(&self, n: u64) -> Option<String> {
+    /// The first prompt the user typed after prompt `n` (counted as
+    /// [`Self::prompts`] counts), quoted, while it's among the last few.
+    pub fn typed_after(&self, n: u64) -> Option<String> {
         self.state
             .locked()
             .said
             .iter()
-            .find(|(k, _)| *k == n)
+            .find(|(k, _)| *k > n)
             .map(|(_, q)| q.clone())
     }
 
@@ -1790,6 +1825,7 @@ impl Session {
             conversation: state.conversation.clone(),
             topic: state.topic.clone(),
             supervisor: self.is_supervisor(),
+            board: self.board(),
         })
     }
 
@@ -1820,7 +1856,9 @@ impl Session {
             chat: state.chat.clone(),
             overlap: state.overlap.clone(),
             report: live_report(&state.report, now_ms()),
+            wrap: state.wrap.clone(),
             supervisor: self.is_supervisor(),
+            board: self.board(),
         }
     }
 
@@ -1832,6 +1870,17 @@ impl Session {
     /// Whether it's the supervisor session.
     pub fn is_supervisor(&self) -> bool {
         self.supervisor.load(Ordering::Relaxed)
+    }
+
+    /// Since when it's been on the board (backlog #378), if it is.
+    pub fn board(&self) -> Option<u64> {
+        Some(self.board.load(Ordering::Relaxed)).filter(|&at| at > 0)
+    }
+
+    /// Puts it on the board as of `at` (ms since the epoch), or takes it off.
+    pub fn set_board(&self, at: Option<u64>) {
+        self.board.store(at.unwrap_or(0), Ordering::Relaxed);
+        self.changed.notify_one();
     }
 
     /// Publishes a short status on the session (`valk status`), replacing any it
@@ -1857,6 +1906,18 @@ impl Session {
         self.changed.notify_one();
     }
 
+    /// Takes its agent's wrap-up (`valk wrap`), cleaned, stamped `now` and logged,
+    /// replacing any it had; `None`, or one with nothing in it, takes it down.
+    pub fn set_wrap(&self, wrap: Option<valkyrie_proto::Wrap>) {
+        let now = now_ms();
+        let wrap = wrap.map(|w| clean_wrap(w, now)).filter(|w| !w.is_empty());
+        let mut state = self.state.locked();
+        state.log(now, "wrap", json!({ "wrap": wrap }));
+        state.wrap = wrap;
+        drop(state);
+        self.changed.notify_one();
+    }
+
     /// Sets the note on files this agent shares with another's (`overlap`), and
     /// says whether it changed. Never touches the agent's state.
     pub fn set_overlap(&self, overlap: Option<String>) -> bool {
@@ -1866,6 +1927,16 @@ impl Session {
         }
         state.overlap = overlap;
         true
+    }
+
+    /// Keeps what the overlap poll found other agents changed in its files.
+    pub fn set_foreign(&self, foreign: crate::overlap::Foreign) {
+        self.state.locked().foreign = std::sync::Arc::new(foreign);
+    }
+
+    /// What the last overlap poll found other agents changed in its files.
+    pub(crate) fn foreign(&self) -> std::sync::Arc<crate::overlap::Foreign> {
+        self.state.locked().foreign.clone()
     }
 }
 
@@ -1897,6 +1968,35 @@ fn clean_report(text: &str) -> Option<String> {
     cut.truncate(cut.trim_end().len());
     cut.push('…');
     Some(cut)
+}
+
+/// Longest wrap-up line (`done`, `next`) and entry (`left`, `you`), and the most
+/// entries kept: a row shows a line of it, the detail a few more.
+const WRAP_LINE: usize = 120;
+const WRAP_ENTRY: usize = 80;
+const WRAP_ENTRIES: usize = 8;
+
+/// A wrap-up as it's kept: one-line text without control characters or bidi
+/// overrides (another agent may read it), capped, blanks dropped, and the
+/// daemon's own time, not the sender's.
+fn clean_wrap(h: valkyrie_proto::Wrap, now: u64) -> valkyrie_proto::Wrap {
+    use crate::activity::plain;
+    let list = |v: Vec<String>| -> Vec<String> {
+        v.iter()
+            .map(|e| plain(e, WRAP_ENTRY))
+            .filter(|e| !e.is_empty())
+            .take(WRAP_ENTRIES)
+            .collect()
+    };
+    valkyrie_proto::Wrap {
+        stage: h.stage,
+        done: plain(&h.done, WRAP_LINE),
+        left: list(h.left),
+        you: list(h.you),
+        next: plain(&h.next, WRAP_LINE),
+        at_ms: now,
+        was: false,
+    }
 }
 
 /// The status to show at `now`: none once it expired.
@@ -2215,6 +2315,41 @@ fn default_name(command: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wrap_is_cleaned_capped_and_stamped_by_the_daemon() {
+        use super::{WRAP_ENTRIES, clean_wrap};
+        use valkyrie_proto::Wrap;
+        let w = clean_wrap(
+            Wrap {
+                done: "phase 1\n\x1b[31mdone\u{202e}".into(),
+                you: vec!["merge PR #381".into(), "  ".into()],
+                left: (0..20).map(|n| format!("#{n}")).collect(),
+                at_ms: 1,
+                was: true,
+                ..Wrap::default()
+            },
+            42,
+        );
+        assert_eq!(w.done, "phase 1 [31mdone");
+        assert_eq!(w.you, vec!["merge PR #381".to_owned()], "blanks dropped");
+        assert_eq!(w.left.len(), WRAP_ENTRIES);
+        assert_eq!(
+            (w.at_ms, w.was),
+            (42, false),
+            "the daemon's time, a fresh turn end"
+        );
+        assert!(
+            clean_wrap(
+                Wrap {
+                    done: " \n ".into(),
+                    ..Wrap::default()
+                },
+                1
+            )
+            .is_empty()
+        );
+    }
+
     #[test]
     fn a_published_status_is_one_short_line() {
         use super::{REPORT_MAX, clean_report};

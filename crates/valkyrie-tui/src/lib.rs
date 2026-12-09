@@ -34,6 +34,7 @@ mod settings;
 mod supervisor;
 mod term;
 mod theme;
+mod watch;
 mod webserver;
 mod wiki;
 
@@ -315,6 +316,8 @@ struct App {
     digest: Option<digest::Page>,
     /// The supervisor page is open (`s` on the home screen).
     supervisor: Option<supervisor::Page>,
+    /// Watch is open (`F` on the home screen, backlog #378, #381).
+    watch: Option<watch::Page>,
     /// The Docs page is open (`D` on the home screen).
     docs: Option<docs::Page>,
     /// The docs a session wrote, read beside its panes (`D` in tab mode, or a
@@ -533,6 +536,7 @@ impl App {
             web_page: None,
             digest: None,
             supervisor: None,
+            watch: None,
             docs: None,
             beside: None,
             docs_on: DocsOn::Home,
@@ -610,12 +614,19 @@ impl App {
         self.shipping = Some(shipping_tx);
         let (said_tx, mut said) = mpsc::unbounded_channel();
         self.said = Some(said_tx);
+        // Keys and the mouse on the home screen, menus and pages count as being at
+        // the keyboard, not only what's typed into a session (backlog #361).
+        let mut here_at: Option<Instant> = None;
 
         while !self.quit {
             self.draw(terminal)?;
             tokio::select! {
                 bytes = stdin.recv() => match bytes {
                     Some(bytes) => {
+                        if is_you(&bytes) && here_at.is_none_or(|t| t.elapsed() >= HERE_EVERY) {
+                            let _ = self.client.here();
+                            here_at = Some(Instant::now());
+                        }
                         self.on_input(bytes).await;
                         self.sync_paste();
                     }
@@ -676,6 +687,7 @@ impl App {
                     // An editor that ended while you were elsewhere.
                     self.finish_edit().await;
                     self.update_preview().await;
+                    self.load_watch().await;
                     if let Some(newer) = self.newer_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
                         self.newer = newer;
                         self.newer_rx = None;
@@ -921,6 +933,9 @@ impl App {
         if self.supervisor.is_some() {
             return self.supervisor_keys(&bytes).await;
         }
+        if self.watch.is_some() {
+            return self.watch_keys(&bytes).await;
+        }
         if self.wiki.is_some() {
             return self.wiki_keys(&bytes).await;
         }
@@ -1062,6 +1077,9 @@ impl App {
         if self.supervisor.is_some() {
             return self.supervisor_keys(&bytes).await;
         }
+        if self.watch.is_some() {
+            return self.watch_keys(&bytes).await;
+        }
         if self.wiki.is_some() {
             return self.wiki_keys(&bytes).await;
         }
@@ -1122,6 +1140,12 @@ impl App {
         }
         if self.docs.is_some() {
             return self.on_docs_mouse(m).await;
+        }
+        if self.watch.is_some() {
+            if m.kind == MouseKind::Press {
+                self.watch_mouse(m.x, m.y).await;
+            }
+            return;
         }
         // A section page's list: a click or the wheel is the j/k and ↩ it takes.
         if let Some(keys) = self.page_mouse_keys(&m) {
@@ -1744,6 +1768,7 @@ impl App {
             || self.wiki.is_some()
             || self.prs.is_some()
             || self.supervisor.is_some()
+            || self.watch.is_some()
     }
 
     /// A page's `/` search is being typed.
@@ -3116,6 +3141,7 @@ impl App {
             && !self.composing()
             && self.batch.is_none()
             && self.supervisor.is_none()
+            && self.watch.is_none()
             && self.backlog.as_ref().is_none_or(backlog::Page::at_list)
             && self.docs.as_ref().is_none_or(docs::Page::at_list)
             && self.wiki.as_ref().is_none_or(wiki::Page::at_list)
@@ -3190,6 +3216,10 @@ impl App {
             ("a · d", "accept or allow · reject or deny"),
             ("x", "close, after a second x"),
             ("r", "rename"),
+            (
+                "f · F",
+                "watch a session or stop · Watch: them side by side",
+            ),
             ("n · s", "new session, typed · start the top ready item"),
             ("# · ^f", "a backlog item to start · file what you typed"),
             ("/ · [ ]", "search · cycle a section's tabs or filter"),
@@ -3303,6 +3333,7 @@ impl App {
         self.wiki = None;
         self.memory = None;
         self.digest = None;
+        self.watch = None;
         match section {
             Section::Inbox => {}
             Section::Backlog => self.open_backlog().await,
@@ -3761,6 +3792,8 @@ impl App {
         }
         let page = if let Some(p) = self.backlog.take() {
             Some(Parked::Backlog(Box::new(p)))
+        } else if let Some(p) = self.watch.take() {
+            Some(Parked::Watch(Box::new(p)))
         } else if let Some(p) = self.wiki.take() {
             Some(Parked::Wiki(Box::new(p)))
         } else {
@@ -3781,10 +3814,14 @@ impl App {
 
     /// Back home: the page you attached from, as you left it, unless one is open.
     fn unpark(&mut self) {
-        let open = self.backlog.is_some() || self.wiki.is_some() || self.digest.is_some();
+        let open = self.backlog.is_some()
+            || self.wiki.is_some()
+            || self.digest.is_some()
+            || self.watch.is_some();
         match self.parked.take() {
             _ if open => {}
             Some(Parked::Backlog(p)) => self.backlog = Some(*p),
+            Some(Parked::Watch(p)) => self.watch = Some(*p),
             Some(Parked::Wiki(p)) => self.wiki = Some(*p),
             Some(Parked::Digest(p)) => self.digest = Some(*p),
             None => {}
@@ -3896,7 +3933,7 @@ impl App {
     fn inbox_title(&self) -> Line<'static> {
         let t = self.settings.theme;
         let need = self.need_you();
-        Line::from(vec![
+        let mut title = vec![
             " Inbox".fg(t.fg).bold(),
             " · ".fg(t.dim()),
             if need == 0 {
@@ -3904,7 +3941,15 @@ impl App {
             } else {
                 format!("{need} need{} you ", if need == 1 { "s" } else { "" }).fg(t.needs)
             },
-        ])
+        ];
+        // Watch, when you watch anything: F shows it.
+        let watched = self.watch_ids().len();
+        if watched > 0 {
+            title.push("· ".fg(t.dim()));
+            title.push(format!("{watched} watched ").fg(t.muted));
+            title.push("F ".fg(t.accent).bold());
+        }
+        Line::from(title)
     }
 
     /// The strip's right end, longest first: the host, how many are running and
@@ -4437,6 +4482,11 @@ impl App {
                 }
             }
             HomeKey::Digest => self.open_digest().await,
+            HomeKey::Follow => match selected {
+                Some(id) => self.toggle_watch(id).await,
+                None => self.say("f watches the selected session".into()),
+            },
+            HomeKey::Watch => self.open_watch().await,
             // On the composer, `s` starts the top ready item (spec: n · s).
             HomeKey::Supervisor if self.row() == Some(InboxRow::Compose) => {
                 self.start_ready().await
@@ -5985,6 +6035,9 @@ impl App {
             if let Some(page) = &self.supervisor {
                 page.draw(frame, &self.waiting(), now_ms(), self.settings.theme);
             }
+            if let Some(page) = self.watch.as_ref().filter(|_| self.view.is_none()) {
+                self.draw_watch(frame, page);
+            }
             if let Some(page) = &self.wiki {
                 page.draw(frame, self.settings.theme);
             }
@@ -6196,6 +6249,15 @@ fn one_line(text: &str) -> String {
 
 /// How often the working spinner advances.
 const SPIN_EVERY: Duration = Duration::from_millis(100);
+/// How often the daemon hears you're at this TUI while you use it (`here`).
+const HERE_EVERY: Duration = Duration::from_secs(15);
+
+/// Whether `bytes` from the terminal are you, not a focus report (a window
+/// changing hands).
+fn is_you(bytes: &[u8]) -> bool {
+    !matches!(bytes, b"\x1b[I" | b"\x1b[O")
+}
+
 /// Wide enough for the lists plus a preview of the selected session.
 /// Rows the wheel scrolls a proposal's text by, a notch.
 const WHEEL_ROWS: i32 = 3;
@@ -8878,7 +8940,11 @@ fn inbox_queue_row(
     t: &Theme,
 ) -> Line<'static> {
     let s = &q.status;
-    let mut text = vec![s.summary.clone().unwrap_or_default().fg(t.secondary())];
+    // Its agent's wrap-up, once its turn ended, says more than the guessed summary.
+    let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref())
+        .or_else(|| s.summary.clone())
+        .unwrap_or_default();
+    let mut text = vec![said.fg(t.secondary())];
     // The supervisor's offer on a flag (ADR-0019 §2): `a` takes it.
     if let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref()) {
         text.push("  → ".fg(t.muted));
@@ -8926,7 +8992,9 @@ fn inbox_session_row(
             &jiff::tz::TimeZone::system(),
         ))
     } else {
-        s.status.summary.clone()
+        // Its agent's wrap-up, once its turn ended, says more than the guessed one.
+        valkyrie_proto::wrap::shown(s.status.state, s.wrap.as_ref())
+            .or_else(|| s.status.summary.clone())
     };
     if let Some(summary) = summary {
         if !text.is_empty() && s.exited.is_some() {
@@ -9612,6 +9680,7 @@ const MEMORY_TABS: [MemoryTab; 5] = [
 /// is boxed: the pages differ a lot in size, more so on some platforms.
 enum Parked {
     Backlog(Box<backlog::Page>),
+    Watch(Box<watch::Page>),
     Wiki(Box<wiki::Page>),
     Digest(Box<digest::Page>),
 }
@@ -9670,6 +9739,10 @@ enum HomeKey {
     Help,
     /// Esc: back from a session's detail screen.
     Back,
+    /// `f`: watch the selected session, or stop.
+    Follow,
+    /// `F`: Watch, the sessions you watch side by side.
+    Watch,
     Quit,
 }
 
@@ -9740,6 +9813,8 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             d @ b'1'..=b'9' => Some(HomeKey::Answer(d - b'0')),
             b'A' => Some(HomeKey::Adopt),
             b'o' => Some(HomeKey::Other),
+            b'f' => Some(HomeKey::Follow),
+            b'F' => Some(HomeKey::Watch),
             b'q' | 0x03 => Some(HomeKey::Quit),
             // A lone Esc: sequences and Alt keys were taken above.
             0x1b if rest.len() == 1 => Some(HomeKey::Back),
@@ -10007,6 +10082,15 @@ mod tests {
     }
 
     #[test]
+    fn a_key_or_the_mouse_is_you_and_a_focus_report_is_not() {
+        assert!(is_you(b"j"));
+        assert!(is_you(b"\x1b[<0;10;5M"), "a click");
+        assert!(is_you(b"\x1b[I\x1b[A"), "focus, then a key, in one read");
+        assert!(!is_you(b"\x1b[I"));
+        assert!(!is_you(b"\x1b[O"));
+    }
+
+    #[test]
     fn parses_home_keys() {
         assert_eq!(
             home_keys_default(b"j\x1b[Ak\x1bOB\r.q"),
@@ -10118,7 +10202,9 @@ mod tests {
             chat: None,
             overlap: None,
             report: None,
+            wrap: None,
             supervisor: false,
+            board: None,
         }
     }
 
@@ -10131,6 +10217,7 @@ mod tests {
             status: AgentStatus::default(),
             flag: None,
             report: None,
+            wrap: None,
         }
     }
 
@@ -11667,6 +11754,7 @@ mod tests {
                     status: s.status.clone(),
                     flag: None,
                     report: None,
+                    wrap: None,
                 }
             })
             .collect();
@@ -11855,6 +11943,7 @@ mod tests {
                         status: s.status.clone(),
                         flag: None,
                         report: None,
+                        wrap: None,
                     }
                 })
                 .collect();

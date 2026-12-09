@@ -1918,13 +1918,18 @@ html.with-tabs .offline-banner {
 
 .msg-say {
   overflow-wrap: anywhere;
+  line-height: 1.55;
 }
 
-.md > :first-child {
+.md > :first-child,
+.md-li-blocks > :first-child,
+.md blockquote > :first-child {
   margin-top: 0;
 }
 
-.md > :last-child {
+.md > :last-child,
+.md-li-blocks > :last-child,
+.md blockquote > :last-child {
   margin-bottom: 0;
 }
 
@@ -1932,7 +1937,14 @@ html.with-tabs .offline-banner {
 .md ul,
 .md ol,
 .md blockquote {
-  margin: 0 0 var(--space-2);
+  margin: 0 0 var(--space-25);
+}
+
+/* A line break an agent wrote stays one ("Status: x", then "Next: y"). */
+.md p,
+.md li,
+.md blockquote {
+  white-space: pre-line;
 }
 
 .md ul,
@@ -1941,33 +1953,72 @@ html.with-tabs .offline-banner {
 }
 
 .md li + li {
-  margin-top: var(--space-05);
+  margin-top: var(--space-1);
 }
 
+.md li::marker {
+  color: var(--muted);
+}
+
+.md ol > li::marker {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A list in a list item: indented under its parent, closer to it than to the next item. */
+.md li > ul,
+.md li > ol,
+.md-li-blocks > p,
+.md-li-blocks > .md-code {
+  margin: var(--space-1) 0 0;
+}
+
+.md li ul {
+  list-style-type: circle;
+}
+
+.md li li ul {
+  list-style-type: square;
+}
+
+.md-task.md-li-blocks > input {
+  float: left;
+  margin-top: 0.3em;
+}
+
+/* Headings break a reply into sections: room above, a rule under the top two. */
 .md-h {
-  margin: var(--space-3) 0 var(--space-15);
+  margin: var(--space-5) 0 var(--space-2);
   font-weight: var(--weight-bold);
+  line-height: 1.3;
+  white-space: normal;
 }
 
 .md-h1 {
   font-size: var(--text-xl);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--line);
 }
 
 .md-h2 {
   font-size: var(--text-lg);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
 
 .md-h3 {
   font-size: var(--text-base);
-  color: var(--soft);
 }
 
 .md a {
   color: var(--working);
 }
 
+.md del {
+  color: var(--muted);
+}
+
 .md blockquote {
-  padding-left: var(--space-25);
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 3px solid var(--line);
   color: var(--soft);
 }
@@ -1975,7 +2026,17 @@ html.with-tabs .offline-banner {
 .md hr {
   border: 0;
   border-top: 1px solid var(--line);
-  margin: var(--space-25) 0;
+  margin: var(--space-4) 0;
+}
+
+/* A fenced block's language, as a word over it. */
+.md-code[data-lang]::before {
+  content: attr(data-lang);
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--muted);
+  user-select: none;
 }
 
 .md-code,
@@ -6743,4 +6804,162 @@ html.with-tabs .composer-phone {
   overflow-wrap: anywhere;
   font-family: var(--mono);
   font-size: var(--text-sm);
+}
+
+/* Watch (#378, #381) --------------------------------------------------------
+   The sessions you watch, side by side: a row you swipe through on a phone, a
+   grid of up to four on a wider screen. Each tile is its session's chat. */
+
+.page.watch-page {
+  height: var(--app-height, 100dvh);
+  min-height: 0;
+}
+
+/* Full width, so its tabs line up with the tiles rather than a 720px column. */
+.watch-page .section-tabs {
+  margin-left: var(--space-35);
+}
+
+.watch-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: var(--space-25);
+  padding: var(--space-25) var(--space-35);
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+}
+
+.tile {
+  flex: 0 0 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  scroll-snap-align: center;
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.tile.picked {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-inset);
+}
+
+.tile-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-25) var(--space-3) 0;
+  min-width: 0;
+}
+
+.tile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  text-align: left;
+}
+
+.tile-state {
+  flex: none;
+  font: var(--type-label);
+  color: var(--state);
+}
+
+.tile-prog {
+  flex: none;
+  color: var(--muted);
+  font: var(--type-mono);
+}
+
+.tile-off {
+  margin-left: auto;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+@media (hover: hover) {
+  .tile-off:hover {
+    color: var(--fg);
+    background: var(--line);
+  }
+}
+
+.tile-said {
+  margin: var(--space-1) var(--space-3) 0;
+  font: var(--type-label);
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile .chat-inner {
+  padding: var(--space-25) var(--space-3) var(--space-35);
+}
+
+.tile-choices {
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-25);
+  border-top: 1px solid var(--line);
+}
+
+/* A line to the agent, under its chat: Enter sends. */
+.tile-say {
+  display: block;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.tile-say:focus-within {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-inset);
+}
+
+.tile-say input {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  /* 16px: a phone doesn't zoom in on focus. */
+  font-size: var(--text-lg);
+  color: var(--fg);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.tile-say input::placeholder {
+  color: var(--muted);
+}
+
+/* Room for two side by side: a grid that fills the screen, no swiping. */
+@media (min-width: 760px) {
+  .watch-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(0, 1fr);
+    overflow: hidden;
+    scroll-snap-type: none;
+  }
+
+  .watch-1 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Three: the third takes its whole row. */
+  .watch-3 > .tile:last-child {
+    grid-column: 1 / -1;
+  }
 }

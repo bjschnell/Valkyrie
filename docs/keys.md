@@ -16,11 +16,15 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `#` | find a backlog item by number or title: `↩` starts a ready one, opens the session of one already running |
 | | `s` | on the composer: start the top ready item |
 | | `x` · `r` | kill · rename |
+| | `f` · `F` | watch the selected session, or stop · Watch: up to four sessions side by side, live, the same as the web app's Watch tab ([Watch](usage.md#watch-several-sessions-side-by-side)) |
 | | `w` · `h` | away summary · past sessions, `↩` resumes one |
 | | `s` | elsewhere, the supervisor: what waits on you and what it did ([supervisor](supervisor.md)) |
 | | `W` | the selected session's repository wiki: read pages, `s` maps the repository, `S` rewrites stale pages ([wiki](wiki.md)) |
 | | `,` · `.` | settings · keys |
 | | `?` | the tutor: an agent that teaches Valkyrie, one lesson at a time |
+| Watch | `j` / `k` · `↩` | the next / previous tile · attach it (`Alt-h` comes back to Watch) |
+| | `/` · `1`–`9` | write a line to the tile (`↩` sends it, `Esc` drops it) · answer the tile that asks |
+| | `f` · `Esc` | stop watching it · back to the Inbox |
 | Pages | `a` · `d` · `e` | accept · reject (or drop) · edit, wherever there's one to answer or change |
 | | `x` · `z` · `/` | delete, then `x` again to confirm · undo the last answer (Memory) or delete (Docs) · search the list (`↩` keeps it, `Esc` clears it) |
 | | `[` / `]` | the section's tabs: the backlog's filter row (All · Ready · Running · Review · Pull requests), Memory's tabs, History's window. Lists stay up to date on their own, so there's no reload key. |

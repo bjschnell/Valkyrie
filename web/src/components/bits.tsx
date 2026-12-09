@@ -1,9 +1,9 @@
-import { STATE_LABEL, type AgentState } from "../proto";
+import { stateLabel, type AgentState } from "../proto";
 import { useApp } from "../store";
 
 /** A session's state as a dot (the word beside it says which). */
 export function StateIcon({ state }: { state: AgentState }) {
-  return <span className={`state-icon state-text-${state}`} role="img" aria-label={STATE_LABEL[state]} />;
+  return <span className={`state-icon state-text-${state}`} role="img" aria-label={stateLabel(state)} />;
 }
 
 const LABEL = {

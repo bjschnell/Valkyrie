@@ -1074,10 +1074,16 @@ pub fn hook(agent: &str, ambient: bool) {
             }
             text
         }
-        "PreToolUse" => match file_decisions(&payload, &cwd) {
-            Some(text) => text,
-            None => return,
-        },
+        "PreToolUse" => {
+            let parts: Vec<String> = [edit_warning(&payload, &cwd), file_decisions(&payload, &cwd)]
+                .into_iter()
+                .flatten()
+                .collect();
+            if parts.is_empty() {
+                return;
+            }
+            parts.join("\n\n")
+        }
         _ => return,
     };
     println!("{}", valkyrie_context::inject::hook_output(event, &text));
@@ -1136,6 +1142,76 @@ fn file_decisions(payload: &serde_json::Value, cwd: &Path) -> Option<String> {
         found.iter().map(|d| (d.id, served::Layer::File)),
     )
     .then(|| scope::file_section(&path, &found, &valk_command()))
+}
+
+/// A file an edit changes, and its lines there (`None`: anywhere).
+pub(crate) type EditTarget = (PathBuf, Option<Vec<(u32, u32)>>);
+
+/// The file an editing tool call changes and the lines it changes there, from
+/// 1, as the file stands: where `Edit`'s and `MultiEdit`'s `old_string`s are,
+/// or `None` for anywhere in it (a `Write`, or an `Edit` making the file).
+/// `None` for a call that edits no file, or an edit whose text isn't there,
+/// which will fail anyway.
+pub(crate) fn edit_target(payload: &serde_json::Value, cwd: &Path) -> Option<EditTarget> {
+    let tool = payload["tool_name"].as_str()?;
+    let input = &payload["tool_input"];
+    let file = input["file_path"].as_str().filter(|f| !f.is_empty())?;
+    let file = cwd.join(file);
+    let edits: Vec<&serde_json::Value> = match tool {
+        "Write" => return Some((file, None)),
+        "Edit" => vec![input],
+        "MultiEdit" => input["edits"].as_array()?.iter().collect(),
+        _ => return None,
+    };
+    if edits.iter().any(|e| e["old_string"].as_str() == Some("")) {
+        return Some((file, None));
+    }
+    let text = std::fs::read_to_string(&file).ok()?;
+    let mut lines = Vec::new();
+    for e in edits {
+        let Some(old) = e["old_string"].as_str() else {
+            continue;
+        };
+        let spread = u32::try_from(old.trim_end_matches('\n').matches('\n').count()).ok()?;
+        let at: Vec<usize> = text.match_indices(old).map(|(i, _)| i).collect();
+        let take = if e["replace_all"].as_bool() == Some(true) {
+            at.len()
+        } else {
+            1
+        };
+        for i in at.into_iter().take(take) {
+            let start = u32::try_from(text[..i].matches('\n').count() + 1).ok()?;
+            lines.push((start, start + spread));
+        }
+    }
+    (!lines.is_empty()).then_some((file, Some(lines)))
+}
+
+/// Before an edit, what other live agents changed in the lines it touches
+/// (backlog #348), from the daemon's last look at their worktrees. Quick to
+/// give up, like `siblings`: an edit must never wait long on Valkyrie.
+fn edit_warning(payload: &serde_json::Value, cwd: &Path) -> Option<String> {
+    use std::time::Duration;
+    let (file, lines) = edit_target(payload, cwd)?;
+    let session = std::env::var("VALK_SESSION").ok()?.parse().ok()?;
+    let socket = std::env::var_os("VALK_SOCKET")?;
+    let frame = valkyrie_proto::codec::encode(&valkyrie_proto::ClientMsg::EditCheck {
+        req: 1,
+        session,
+        file,
+        lines,
+    })
+    .ok()?;
+    let body =
+        valkyrie_proto::ipc::exchange(Path::new(&socket), &frame, true, Duration::from_secs(1))
+            .ok()?;
+    match serde_json::from_slice(&body).ok()? {
+        valkyrie_proto::ServerMsg::Ok {
+            reply: valkyrie_proto::Reply::Text { text },
+            ..
+        } => Some(text).filter(|t| !t.is_empty()),
+        _ => None,
+    }
 }
 
 /// Logs decisions served to `session` in `root` (ADR-0014 §5), and says whether
@@ -1310,6 +1386,62 @@ pub fn save_handoff(text: &str, from: valkyrie_proto::SessionId) -> Result<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Backlog #348: an edit's lines are where its text is in the file as it
+    /// stands, every place for `replace_all`, each of a `MultiEdit`'s; a
+    /// `Write` is anywhere, and text that isn't there is no edit.
+    #[test]
+    fn an_edit_is_placed_by_its_text() {
+        let dir = std::env::temp_dir().join(format!("valk-edit-target-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "one\ntwo\nthree\ntwo\nfive\n").unwrap();
+        let at = |tool: &str, input: serde_json::Value| {
+            edit_target(
+                &serde_json::json!({"tool_name": tool, "tool_input": input}),
+                &dir,
+            )
+            .map(|(f, l)| (f.strip_prefix(&dir).unwrap().to_owned(), l))
+        };
+        let file = PathBuf::from("a.rs");
+        assert_eq!(
+            at(
+                "Edit",
+                serde_json::json!({"file_path": "a.rs", "old_string": "two\nthree\n"})
+            ),
+            Some((file.clone(), Some(vec![(2, 3)])))
+        );
+        assert_eq!(
+            at(
+                "Edit",
+                serde_json::json!({"file_path": "a.rs", "old_string": "two", "replace_all": true})
+            ),
+            Some((file.clone(), Some(vec![(2, 2), (4, 4)])))
+        );
+        assert_eq!(
+            at(
+                "MultiEdit",
+                serde_json::json!({"file_path": "a.rs",
+                    "edits": [{"old_string": "one"}, {"old_string": "five"}, {"old_string": "nope"}]})
+            ),
+            Some((file.clone(), Some(vec![(1, 1), (5, 5)])))
+        );
+        assert_eq!(
+            at(
+                "Write",
+                serde_json::json!({"file_path": "new.rs", "content": "x"})
+            ),
+            Some((PathBuf::from("new.rs"), None))
+        );
+        assert_eq!(
+            at(
+                "Edit",
+                serde_json::json!({"file_path": "a.rs", "old_string": "nope"})
+            ),
+            None
+        );
+        assert_eq!(at("Read", serde_json::json!({"file_path": "a.rs"})), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #63: an empty habit list must suggest recording a habit, not a project
     /// decision, and the habit it suggests must be one `valk decide --user` takes.

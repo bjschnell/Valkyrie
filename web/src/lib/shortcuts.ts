@@ -33,7 +33,8 @@ export type PageKey =
   | "doc"
   | "item"
   | "session"
-  | "review";
+  | "review"
+  | "watch";
 
 /** Whether a key press toggles the sheet: a bare `?`, never while you're typing. */
 export function shortcutsKey(e: KeyLike, target: Element | null): boolean {
@@ -82,6 +83,17 @@ export const PAGE_KEYS = {
     s: "Supervisor",
     "/": "Type in the composer when it shows, else search session history",
     ",": "Settings",
+    f: "Watch the picked session, or stop watching it",
+    F: "Watch: the sessions you watch, side by side, live",
+  },
+  watch: {
+    j: "Pick the next, previous session",
+    k: "Pick the next, previous session",
+    Enter: "Open it",
+    f: "Stop watching it",
+    "/": "Write to it",
+    Escape: "Back to the inbox",
+    q: "Back to the inbox",
   },
   session: {
     j: "Scroll down, up",
@@ -155,10 +167,11 @@ const TITLE: Record<PageKey, string> = {
   item: "Item",
   session: "Session",
   review: "Review",
+  watch: "Watch",
 };
 
 /** How a key reads on a keycap. */
-const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"] };
+const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"] };
 
 /** What the keys do on `page`, and then what they do everywhere. */
 export function sections(page: PageKey, mac: boolean): Section[] {
@@ -202,4 +215,5 @@ const ALSO: Partial<Record<PageKey, (mac: boolean) => Shortcut[]>> = {
     { keys: [["Esc"]], does: "Back to the box, or close and keep the lines in the composer" },
   ],
   doc: (mac) => [ctrlEnter(mac, "Save, when editing")],
+  watch: () => [{ keys: [["1…9"]], does: "Answer the picked session with that choice" }],
 };

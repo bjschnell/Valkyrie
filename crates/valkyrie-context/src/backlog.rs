@@ -785,12 +785,22 @@ pub fn branch(item: &Item) -> String {
     }
 }
 
-/// What the agent is told first: a brief for the kind of work, then the item.
-/// Ideas written on a phone are rough, so a feature asks for a plan and questions
-/// before code; a bug asks for a reproduction before a fix. `items` are the rest
-/// of the backlog, for what this one still waits on.
-pub fn brief(item: &Item, items: &[Item]) -> String {
-    let how = match item.kind {
+/// Whether `text` is a launch's brief, which Valkyrie typed, not the user.
+pub fn is_brief(text: &str) -> bool {
+    [
+        ItemKind::Bug,
+        ItemKind::Feature,
+        ItemKind::Chore,
+        ItemKind::Debt,
+        ItemKind::Spike,
+    ]
+    .into_iter()
+    .any(|k| text.starts_with(how(k)))
+}
+
+/// A brief's opening, for the kind of work.
+fn how(kind: ItemKind) -> &'static str {
+    match kind {
         ItemKind::Bug => {
             "Fix this bug from my backlog. Reproduce it first, as a failing test where you can, then fix it and show the test passing. If you can't reproduce it, stop and tell me what you tried."
         }
@@ -804,7 +814,15 @@ pub fn brief(item: &Item, items: &[Item]) -> String {
         ItemKind::Spike => {
             "Explore this spike from my backlog. Read the relevant code and any docs first, and keep it time-boxed: answer the question, don't build the thing. Don't ship production code; a throwaway prototype is fine if it settles the question, but leave it out of the change. Write what you found up with `valk doc write \"<title>\" -k research -` (what you tried, what you learned, a recommendation with the alternatives you rejected), and say where the doc is. If the answer needs a decision from me or you're unsure what I'm after, ask before digging further. Don't file follow-up backlog items on your own guess: once I've accepted a direction, propose the work it implies as backlog items with `valk todo add`, one per piece, and tell me which you filed."
         }
-    };
+    }
+}
+
+/// What the agent is told first: a brief for the kind of work, then the item.
+/// Ideas written on a phone are rough, so a feature asks for a plan and questions
+/// before code; a bug asks for a reproduction before a fix. `items` are the rest
+/// of the backlog, for what this one still waits on.
+pub fn brief(item: &Item, items: &[Item]) -> String {
+    let how = how(item.kind);
     let mut text = format!("{how}\n\n# {}\n", item.title);
     if !item.body.is_empty() {
         text.push('\n');
@@ -1693,6 +1711,17 @@ mod tests {
             created: 0,
             updated: 0,
         };
+        // Every kind's brief reads as Valkyrie's, not the user's (#367).
+        for kind in [
+            ItemKind::Bug,
+            ItemKind::Feature,
+            ItemKind::Chore,
+            ItemKind::Debt,
+            ItemKind::Spike,
+        ] {
+            assert!(is_brief(&brief(&mk(1, "Tidy up", kind), &[])), "{kind:?}");
+        }
+        assert!(!is_brief("Fix this bug: the tab title eats a letter"));
         assert_eq!(
             branch(&mk(12, "Tab rename eats the last letter!", ItemKind::Bug)),
             "fix/12-tab-rename-eats-the-last"

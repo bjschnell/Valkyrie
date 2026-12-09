@@ -1,7 +1,8 @@
+import { wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
-  STATE_LABEL,
+  stateLabel,
   program,
   type QueueItem,
   type SessionId,
@@ -11,13 +12,14 @@ import { isNegative, plainYes, weakSummary, type Choice } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
-import { answer, answerAll, kill, refreshUnreadDocs, takeStep, useApp } from "../store";
+import { answer, answerAll, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
 import { Chevron, Gear, Plus } from "./icons";
 import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
+import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
 import { isRecord, RecordRow, useAttention } from "./Attention";
 import { sessionKind, sessionRows } from "../lib/attention";
@@ -122,6 +124,12 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
       o: open,
       Escape: close,
       r: () => sessionOf(selected) !== null && (location.hash = `#/s/${sessionOf(selected)}/review`),
+      f: () => {
+        const id = sessionOf(selected);
+        const s = sessions.find((x) => x.id === id);
+        if (s) void setWatch(s.id, s.board == null);
+      },
+      F: to(HASH.watch),
     },
     { off: beside != null },
   );
@@ -162,6 +170,7 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
           </button>
         )}
       </header>
+      <InboxTabs at={HASH.inbox} />
 
       <main className={`inbox ${phoneHome ? "with-composer" : ""}`}>
         {wide && (
@@ -387,10 +396,12 @@ function QueueCard({
           <span className="card-age">{age(s.since_ms, now)}</span>
         </button>
         <div className="card-state">
-          {STATE_LABEL[s.state]}
+          {stateLabel(s.state)}
           {item.report ? <span className="report"> · {item.report}</span> : null}
         </div>
-        {weakSummary(s.summary) && prompt?.context ? (
+        {wrapShown(s.state, item.wrap) ? (
+          <p className="card-summary">{wrapShown(s.state, item.wrap)}</p>
+        ) : weakSummary(s.summary) && prompt?.context ? (
           <p className="card-summary">{prompt.context}</p>
         ) : (
           s.summary && <p className="card-summary">{s.summary}</p>
@@ -578,8 +589,11 @@ function SessionRow({
             {program(s)} ·{" "}
             {state === "exited"
               ? `exited ${s.exited ?? ""}`
-              : STATE_LABEL[state]}
-            {s.status.summary ? ` · ${s.status.summary}` : ""}
+              : stateLabel(state)}
+            {(() => {
+              const said = wrapShown(s.status.state, s.wrap) ?? s.status.summary;
+              return said ? ` · ${said}` : "";
+            })()}
             {resets && state === "paused" ? ` · resets ${resets}` : ""}
             {s.report ? <span className="report"> · {s.report}</span> : null}
           </span>

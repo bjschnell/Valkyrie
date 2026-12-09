@@ -116,7 +116,16 @@ export function HistoryView({ find = false }: { find?: boolean }) {
   const shown = list?.filter((t) => tile === null || tileOf(t) === tile) ?? null;
 
   const searching = terms(query).length > 0;
-  const search = useSearch(query, since);
+  // Past the month the timeline shows, search reads every log Valkyrie kept (#370).
+  const [everything, setEverything] = useState(false);
+  useEffect(() => setEverything(false), [win]);
+  const search = useSearch(query, everything ? null : since);
+  const wider =
+    win !== "month"
+      ? { label: "Search a month back", run: () => setWin("month") }
+      : everything
+        ? null
+        : { label: "Search everything", run: () => setEverything(true) };
 
   // j/k pick a row, Enter does its one thing (open, resume, the PR), / searches,
   // Esc clears the search and then goes back.
@@ -202,7 +211,7 @@ export function HistoryView({ find = false }: { find?: boolean }) {
         </div>
 
         {searching ? (
-          <SearchResultsList search={search} words={terms(query)} next={next} sel={sel} onWider={win === "month" ? null : () => setWin("month")} />
+          <SearchResultsList search={search} words={terms(query)} next={next} sel={sel} wider={wider} />
         ) : (
           <>
             {tiles && (
@@ -376,25 +385,26 @@ function SearchResultsList({
   words,
   next,
   sel,
-  onWider,
+  wider,
 }: {
   search: Search;
   words: string[];
   next: () => number;
   sel: number;
-  onWider: (() => void) | null;
+  wider: { label: string; run: () => void } | null;
 }) {
   const { results, busy, failed, retry } = search;
   if (failed) return <ErrorState what="the search" why={failed} onRetry={retry} />;
   if (results === null || busy) return <div className="empty">Searching…</div>;
   if (results.total === 0)
-    return <EmptyState title="No session in that time holds every word" action={onWider ? { label: "Search a month back", run: onWider } : undefined} />;
+    return <EmptyState title="No session in that time holds every word" action={wider ?? undefined} />;
   return (
     <>
       <p className="digest-about">
         {results.total > results.hits.length
-          ? `${results.total} sessions; the newest ${results.hits.length}.`
-          : `${results.total} ${results.total === 1 ? "session" : "sessions"}.`}
+          ? `${results.total} sessions; the newest ${results.hits.length}`
+          : `${results.total} ${results.total === 1 ? "session" : "sessions"}`}
+        {results.since_ms === 0 ? ", from every log Valkyrie kept." : "."}
       </p>
       <div className="list">
         {results.hits.map((h) => {

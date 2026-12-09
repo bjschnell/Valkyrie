@@ -327,6 +327,41 @@ async fn kill_removes_session_and_unknown_ids_error() {
 }
 
 #[tokio::test]
+async fn the_board_holds_four_sessions_in_the_order_they_went_on() {
+    let (client, _pushes, _dir) = start().await;
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        ids.push(client.spawn(sh("sleep 30", SIZE)).await.unwrap().id);
+    }
+    let board = |list: &[valkyrie_proto::SessionInfo]| {
+        let mut on: Vec<_> = list.iter().filter_map(|s| Some((s.board?, s.id))).collect();
+        on.sort();
+        on.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+    };
+    assert!(board(&client.list().await.unwrap()).is_empty());
+    for &id in ids[..4].iter().rev() {
+        client.board(id, true).await.unwrap();
+        // One millisecond apart at least, so the order is the order they went on.
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let on = vec![ids[3], ids[2], ids[1], ids[0]];
+    assert_eq!(board(&client.list().await.unwrap()), on);
+    // Again is no change; a fifth is refused.
+    client.board(ids[2], true).await.unwrap();
+    assert_eq!(board(&client.list().await.unwrap()), on);
+    let full = client.board(ids[4], true).await.unwrap_err();
+    assert!(format!("{full:#}").contains("holds 4"), "{full:#}");
+    // Off makes room.
+    client.board(ids[1], false).await.unwrap();
+    client.board(ids[4], true).await.unwrap();
+    assert_eq!(
+        board(&client.list().await.unwrap()),
+        vec![ids[3], ids[2], ids[0], ids[4]]
+    );
+    assert!(client.board(999, true).await.is_err());
+}
+
+#[tokio::test]
 async fn spawn_failure_is_an_error_reply() {
     let (client, _pushes, _dir) = start().await;
     let mut spec = sh("true", SIZE);
@@ -1608,4 +1643,60 @@ fn one_daemon_claims_a_state_dir() {
     let next = dir.join("run/after.sock");
     let _claim = valkyrie_daemon::claim(&state, &next).unwrap();
     assert_eq!(valkyrie_proto::claimed_socket(&state), Some(next));
+}
+
+/// A newer client's request this daemon doesn't know fails on its own, saying to
+/// upgrade, and the connection carries on: additions don't bump `PROTOCOL`.
+#[tokio::test]
+async fn a_request_from_a_newer_client_fails_alone() {
+    use valkyrie_proto::codec::{read_frame, write_frame};
+    use valkyrie_proto::{ClientMsg, Reply};
+    let (_client, _pushes, dir) = start().await;
+    let mut raw = valkyrie_proto::ipc::connect(&dir.join("run/o.sock"))
+        .await
+        .unwrap();
+    let future = serde_json::json!({"t": "from_the_future", "req": 9, "what": 1});
+    write_frame(&mut raw, &future).await.unwrap();
+    // One without a `req`, like `Input`, is dropped without an answer.
+    write_frame(&mut raw, &serde_json::json!({"t": "nudge_the_future"}))
+        .await
+        .unwrap();
+    write_frame(&mut raw, &ClientMsg::List { req: 10 })
+        .await
+        .unwrap();
+    let mut replies = Vec::new();
+    while replies.len() < 2 {
+        let msg = read_frame::<_, ServerMsg>(&mut raw).await.unwrap().unwrap();
+        if matches!(msg, ServerMsg::Ok { .. } | ServerMsg::Err { .. }) {
+            replies.push(msg);
+        }
+    }
+    match &replies[0] {
+        ServerMsg::Err { req: 9, message } => {
+            assert!(message.contains("from_the_future"), "{message}");
+            assert!(message.contains("valk upgrade"), "{message}");
+        }
+        other => panic!("expected an error for req 9, got {other:?}"),
+    }
+    assert!(
+        matches!(
+            &replies[1],
+            ServerMsg::Ok {
+                req: 10,
+                reply: Reply::Sessions { .. }
+            }
+        ),
+        "{:?}",
+        replies[1]
+    );
+}
+
+/// The daemon's `Hello` names its binary, so `valk upgrade` can tell another build
+/// on the same protocol; this test process is the daemon's build.
+#[tokio::test]
+async fn hello_names_the_daemons_binary() {
+    let (client, _pushes, _dir) = start().await;
+    let info = client.hello_info().await.unwrap();
+    assert_eq!(info.binary, valkyrie_proto::binary_id());
+    assert!(!info.other_build());
 }
