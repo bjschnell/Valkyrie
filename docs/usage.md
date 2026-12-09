@@ -136,6 +136,49 @@ valk pane resize 4 30 · valk pane close 4
 
 Agents learn of it from their session-start context.
 
+## Where each agent got to
+
+At the end of a turn that did work, an agent wraps up: what it got done, what's
+left, and what only you can do now. Its row in the Inbox, in the terminal and on
+the web, shows that in place of a guessed summary, your move first:
+
+```
+api-fix    finished   you: merge PR #381 · 2 left · phase 1: hunk detection
+docs-pass  finished   all clear · rewrote phone.md
+```
+
+It stays until the agent's next wrap-up; once you prompt it again, the row goes
+back to what it's doing. Agents learn to do it from their session-start context;
+you or a script can too:
+
+```sh
+valk wrap --done "phase 1: hunk detection" --left "#348" --left "#349" \
+  --you "merge PR #381" --next "#348" --stage your-review
+valk wrap --clear
+```
+
+`valk stats` counts how often you still asked an agent where things stand, and
+how often it had wrapped up when you did.
+
+## Watch: several sessions side by side
+
+The Inbox tells you who needs you. When you'd rather watch a few agents
+actually work, watch them: `f` on a session in the Inbox (on the web, too, or
+**Watch** in a session's menu), then `F` to open Watch. On the web it's the
+Inbox's second tab, next to Sessions.
+
+Watch holds four. Each tile is one session, kept live: its state and what it
+says it's doing, then its screen in the terminal, or its conversation on the
+web. `j` and `k` move between tiles, `↩` opens the one you're on, `1`–`9`
+answer it when it asks, `/` writes a line to it without opening it, and `f`
+stops watching it. On the web a tile's name opens it, its answers are buttons,
+and each tile has a line to write in; on a phone the tiles are a row you swipe
+through.
+
+Valkyrie keeps one list for all your clients, so the terminal and the web app
+watch the same sessions. It's a view, not a layout: your tabs and splits stay
+as they are.
+
 ## What happened while you were gone
 
 `valk summary` gives a line for each agent session since you were last away, grouped
@@ -219,11 +262,13 @@ branch and pull request). `"Quote"` a phrase to keep it whole. You get one hit
 per session, newest first, with the time and the line that matched. Each hit
 also says how to get back to that session: `valk attach N` while it's running,
 or for a closed one a `valk new … -- claude --resume <id>` that picks its
-conversation up again in a new session where it worked. It looks back up to 31
-days, the same logs the summary reads.
+conversation up again in a new session where it worked. It reads the same logs
+the summary does, all of them: Valkyrie keeps them after the agents delete their
+own transcripts (Claude Code's go after about 30 days), so an old session is
+still found, though resuming it may not work.
 
 ```sh
-valk search zoom pane                 # every session, the last 31 days
+valk search zoom pane                 # every session Valkyrie kept
 valk search '"merge guard"' --since 3d
 valk search layout.rs --repo .        # only this repository
 valk search flaky test --json

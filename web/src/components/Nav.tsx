@@ -41,6 +41,12 @@ export interface Tab {
   warm?: () => void;
 }
 
+/** The Inbox's tabs (#381): its sessions, and the ones you watch side by side. */
+export const INBOX_TABS: Tab[] = [
+  { label: "Sessions", hash: HASH.inbox },
+  { label: "Watch", hash: HASH.watch },
+];
+
 export const MEMORY_TABS: Tab[] = [
   { label: "Decisions", hash: HASH.memory, warm: DESTS.memory.warm },
   { label: "Skills", hash: HASH.skills, warm: DESTS.memory.warm },
@@ -59,6 +65,7 @@ export const HISTORY_TABS: Tab[] = [
 /** Every page, for the command palette. */
 export const PAGES = [
   { label: "Inbox", hash: HASH.inbox },
+  { label: "Inbox: Watch", hash: HASH.watch },
   { label: "Backlog", hash: HASH.backlog },
   ...MEMORY_TABS.map((t) => ({ label: t.label === "Decisions" ? "Memory" : `Memory: ${t.label}`, hash: t.hash })),
   ...HISTORY_TABS.map((t) => ({ label: t.label === "Timeline" ? "History" : `History: ${t.label}`, hash: t.hash })),
@@ -134,8 +141,19 @@ export function TabBar({ at }: { at: NavKey | null }) {
  * The pages inside a section, as tabs under its top bar. `counts` puts a number
  * on a tab (unread docs), never a badge on the nav.
  */
-export function SectionTabs({ tabs, label, counts }: { tabs: Tab[]; label: string; counts?: Record<string, number> }) {
-  const here = location.hash || "#/";
+export function SectionTabs({
+  tabs,
+  label,
+  counts,
+  at,
+}: {
+  tabs: Tab[];
+  label: string;
+  counts?: Record<string, number>;
+  /** The tab that's current, when the address alone doesn't say: the Inbox beside an open session. */
+  at?: string;
+}) {
+  const here = at ?? (location.hash || "#/");
   // The longest tab the address is in: `#/memory/docs/12` is Docs, not Decisions.
   const current = tabs
     .filter((t) => here === t.hash || here.startsWith(`${t.hash}/`))
@@ -155,7 +173,7 @@ export function SectionTabs({ tabs, label, counts }: { tabs: Tab[]; label: strin
             onPointerDown={t.warm}
             onClick={(e) => {
               // The section's page already; no history entry for staying put.
-              if (on && here === t.hash) e.preventDefault();
+              if (on && (location.hash || "#/") === t.hash) e.preventDefault();
             }}
           >
             {t.label}
@@ -172,6 +190,12 @@ export function MemoryTabs() {
   // Docs agents wrote since you last looked: a count on the tab (ADR-0021 §5).
   const unread = useApp((s) => s.unreadDocs);
   return <SectionTabs tabs={MEMORY_TABS} label="Memory" counts={{ Docs: unread }} />;
+}
+
+/** The Inbox's tabs (#381). `at` is the one showing; Watch counts the sessions on it. */
+export function InboxTabs({ at }: { at: string }) {
+  const watched = useApp((s) => s.sessions.filter((x) => x.board != null).length);
+  return <SectionTabs tabs={INBOX_TABS} label="Inbox" at={at} counts={{ Watch: watched }} />;
 }
 
 /** History's tabs: the timeline (#254) and what the supervisor watches. */

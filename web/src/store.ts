@@ -50,6 +50,7 @@ import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choic
 import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
+import { HASH } from "./lib/routes";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
 import { editPatch, landed, overlay, statusDone, type Change, type Lists } from "./lib/optimistic";
 import { answeringLabel, batchSummary, choicesKey, type Answering } from "./lib/answering";
@@ -123,6 +124,8 @@ interface State {
   exited: { code: number | null } | null;
   /** The open session's agent conversation, from its transcript; `null` until it loads. */
   chat: Chat | null;
+  /** The conversations Watch shows, by session, while it shows (#378). */
+  watchChats: Record<SessionId, Chat>;
   /** Choices on the screens of queued sessions, by session, for the inbox. */
   prompts: Record<SessionId, Prompt>;
   /** Answers sent and not yet confirmed, or confirmed while the screen catches up. */
@@ -166,6 +169,7 @@ export const useApp = create<State>(() => ({
   screen: null,
   exited: null,
   chat: null,
+  watchChats: {},
   prompts: {},
   answering: {},
   toast: null,
@@ -384,6 +388,7 @@ export function connect(): void {
       if (open !== null) void attach(open);
       // The server forgets what a dropped connection followed.
       if (open !== null) conn?.send({ t: "chat", session: open });
+      if (watchFollowed.length > 0) conn?.send({ t: "follow_board", sessions: watchFollowed });
     },
   });
   conn.start();
@@ -445,6 +450,12 @@ function onPush(msg: ServerMsg): void {
     case "chat":
       if (msg.session === get().openId)
         set({ chat: applyChat(get().chat, msg) });
+      break;
+    case "board_chat":
+      if (watchFollowed.includes(msg.session)) {
+        const chats = get().watchChats;
+        set({ watchChats: { ...chats, [msg.session]: applyChat(chats[msg.session] ?? null, msg) } });
+      }
       break;
     case "exited":
       if (msg.session === get().openId) set({ exited: { code: msg.code } });
@@ -833,6 +844,30 @@ export async function rename(
     ?.request({ t: "rename", session: id, name })
     .catch((e) => toast(String(e.message)));
   void refresh();
+}
+
+/** The sessions whose conversations Watch follows (#378). The wire calls it the board. */
+let watchFollowed: SessionId[] = [];
+
+/** Follows these sessions' conversations for Watch; none stops them. */
+export function followWatch(ids: SessionId[]): void {
+  if (ids.join() === watchFollowed.join()) return;
+  watchFollowed = ids;
+  const chats = get().watchChats;
+  set({ watchChats: Object.fromEntries(ids.filter((id) => chats[id]).map((id) => [id, chats[id]])) });
+  conn?.send({ t: "follow_board", sessions: ids });
+}
+
+/** Watches a session, or stops; Watch holds four. */
+export async function setWatch(id: SessionId, on: boolean): Promise<void> {
+  const name = get().sessions.find((s) => s.id === id)?.name ?? "it";
+  try {
+    await conn?.request({ t: "board", session: id, on });
+    toast(on ? `Watching ${name}` : `Stopped watching ${name}`, on ? { label: "Show", run: () => (location.hash = HASH.watch) } : undefined);
+  } catch (e) {
+    toast((e as Error).message);
+  }
+  await refresh();
 }
 
 export async function kill(id: SessionId): Promise<void> {

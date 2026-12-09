@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { STATE_LABEL, program, type Doc, type SessionFile } from "../proto";
+import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
-import { answer, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, toast, useApp } from "../store";
+import { answer, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -301,7 +301,7 @@ export function SessionView({ id }: { id: number }) {
           )}
           <div className="title-sub">
             <StateIcon state={state} />
-            {info ? program(info) : ""} · {STATE_LABEL[state]}
+            {info ? program(info) : ""} · {stateLabel(state)}
             {info && <span className="muted"> · {age(info.status.since_ms, now)}</span>}
           </div>
         </div>
@@ -343,6 +343,7 @@ export function SessionView({ id }: { id: number }) {
           <SessionMenu
             id={id}
             agent={info ? program(info) : ""}
+            watched={info?.board != null}
             onRename={startNaming}
             onClose={() => setMenu(false)}
           />
@@ -591,11 +592,14 @@ function Composer({ id, area }: { id: number; area: RefObject<HTMLTextAreaElemen
 function SessionMenu({
   id,
   agent,
+  watched,
   onRename,
   onClose,
 }: {
   id: number;
   agent: string;
+  /** You watch it (#378). */
+  watched: boolean;
   onRename: () => void;
   onClose: () => void;
 }) {
@@ -621,6 +625,15 @@ function SessionMenu({
           }}
         >
           Review changes
+        </button>
+        <button
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            void setWatch(id, !watched);
+          }}
+        >
+          {watched ? "Stop watching" : "Watch"}
         </button>
         <button
           role="menuitem"

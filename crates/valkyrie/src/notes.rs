@@ -286,7 +286,8 @@ pub async fn run(client: &Client, cmd: Option<NotesCmd>) -> Result<()> {
 pub(crate) fn search(notes: &[Note], cwd: &Path, query: &str) -> String {
     let root = valkyrie_context::project::root(cwd);
     let files = recall::session_files(&recall::claude_home(), &root);
-    let mut hits = recall::search(notes, &files, query);
+    let logs = recall::event_logs(&valkyrie_proto::state_dir().join("sessions"));
+    let mut hits = recall::search(notes, &files, &logs, &root, query);
     if hits.is_empty() {
         return "Nothing in this repository's notes or past sessions has those words.\n".into();
     }

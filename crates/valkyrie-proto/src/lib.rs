@@ -26,6 +26,7 @@ pub mod themes;
 #[cfg(test)]
 mod ts;
 pub mod wiki;
+pub mod wrap;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -53,9 +54,22 @@ pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Sty
 pub use search::{SearchField, SearchHit, SearchResults};
 pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
+pub use wrap::{Stage, Wrap};
 
-/// Bumped on incompatible protocol changes; clients check it with `Hello`.
-pub const PROTOCOL: u32 = 60;
+/// Bumped only on a breaking change; clients check it with `Hello`, and the two
+/// sides talk whenever it matches, even across builds.
+///
+/// Since 63, additions don't bump it: a new request, push, reply, `#[serde(default)]`
+/// field or enum value. Each side reads frames with `codec::read_message`, so
+/// what it doesn't know fails just that request (the daemon answers "run `valk
+/// upgrade`") or is skipped (a push), and the connection carries on. A new value
+/// in an enum the daemon sends inside other messages fails the whole message for
+/// an older client, unless that enum has a `#[serde(other)]` variant, as
+/// `AgentState` and `AskKind` do. Give one to an enum that grows often.
+///
+/// Breaking, and bumped: removing or renaming a message, field or value, a field
+/// without a default, or changing what one means. See docs/contributing.md.
+pub const PROTOCOL: u32 = 63;
 
 /// What the desktop app asks the daemon to vouch for (`Vouch`), word for word:
 /// the one thing the daemon vouches for a process with no terminal for, once
@@ -249,20 +263,35 @@ pub struct SessionInfo {
     /// web app's Chat view reads it (DESIGN §8.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<PathBuf>,
-    /// One line when another live agent in the same repository has changed the
-    /// same files, e.g. "overlaps session api on src/foo.rs" (ADR-0019 §1, protocol
-    /// 31). Shown beside the state, which it never changes.
+    /// One line when another live agent's work in the same repository would
+    /// conflict with this one's, e.g. "conflicts with session api on src/foo.rs
+    /// lines 40–72", or "overlaps session api on src/foo.rs" when only the files
+    /// are known (ADR-0019 §1, protocol 31; backlog #347). Shown beside the state,
+    /// which it never changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlap: Option<String>,
     /// A short status the agent or a script published on it with `valk status`,
     /// e.g. "tests 41/50" (backlog #117, protocol 39). Gone once its time is up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// Where its agent said its work got to at the end of its last turn (`valk
+    /// wrap`, backlog #354, protocol 62). Kept until the next one; `was` once a
+    /// turn began after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<Wrap>,
     /// The supervisor session (ADR-0019 §10, protocol 45): there's at most one
     /// running, and clients mark its tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervisor: bool,
+    /// Watched: on the board, which clients show as Watch, several sessions'
+    /// work side by side (backlog #378, #381). Since when, in ms since the epoch,
+    /// which orders it. Every client watches the same sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<u64>,
 }
+
+/// How many sessions the board (Watch) holds at once.
+pub const BOARD_MAX: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -341,6 +370,14 @@ pub enum ClientMsg {
     Input {
         session: SessionId,
         data: Vec<u8>,
+    },
+    /// You're at this TUI: a key or the mouse on its own screens, which no `Input`
+    /// carries. Counts as being at the keyboard, for the away digest and phone
+    /// pushes (protocol 61, backlog #361). No reply.
+    Here,
+    /// When you were last at the keyboard (protocol 61). Replies `Presence`.
+    Presence {
+        req: ReqId,
     },
     Resize {
         session: SessionId,
@@ -421,6 +458,21 @@ pub enum ClientMsg {
         text: Option<String>,
         ttl_secs: u64,
     },
+    /// Where a session's work got to, from its agent at the end of a turn (`valk
+    /// wrap`, protocol 62); `None` takes it down. The daemon cleans it and stamps
+    /// the time. Replies `Done`.
+    Wrap {
+        req: ReqId,
+        session: SessionId,
+        wrap: Option<Wrap>,
+    },
+    /// Put a session on the board, which clients show as Watch (`on`), or take
+    /// it off (backlog #378). The board holds `BOARD_MAX`; one more is refused. Replies `Done`.
+    Board {
+        req: ReqId,
+        session: SessionId,
+        on: bool,
+    },
     /// Give a session its own name; `None` goes back to the default, its directory.
     Rename {
         req: ReqId,
@@ -469,6 +521,19 @@ pub enum ClientMsg {
     Siblings {
         req: ReqId,
         session: SessionId,
+    },
+    /// What a session's agent should hear before it edits `file` (an absolute
+    /// path): the regions other live agents changed there that the edit meets,
+    /// each version once (backlog #348). `lines` are the edited lines,
+    /// `start..=end` from 1, as the file stands; `None` for anywhere in it, as a
+    /// whole-file write. Asked by its `PreToolUse` hook and answered from the
+    /// daemon's last overlap poll. Replies `Text`, empty when there's nothing new.
+    EditCheck {
+        req: ReqId,
+        session: SessionId,
+        file: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<Vec<(u32, u32)>>,
     },
     /// Asks whether the connecting process is a human's (ADR-0007 §4), before doing
     /// something only the user may, like pairing a phone. Replies `Done`, or an
@@ -1040,9 +1105,20 @@ pub enum Reply {
         /// from. `None` from a daemon before it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exe: Option<PathBuf>,
+        /// The daemon's binary as `binary_id` gives it: a client with the same one
+        /// is its build. With `PROTOCOL` moving only on breaking changes, a match
+        /// there no longer means the same build. `None` from a daemon before it, or
+        /// where that's unknown (Windows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binary: Option<(u64, u64)>,
     },
     Clients {
         clients: Vec<ConnectedClient>,
+    },
+    /// Your last keystroke into a session or a TUI's own screens, in ms since the
+    /// epoch; 0 when none is recorded (protocol 61).
+    Presence {
+        last_ms: u64,
     },
     Session {
         info: Box<SessionInfo>,

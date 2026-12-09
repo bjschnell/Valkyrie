@@ -15,6 +15,7 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
         ClientMsg::Split { .. } => "split",
         ClientMsg::Move { .. } => "move",
         ClientMsg::Rename { .. } => "rename",
+        ClientMsg::Board { .. } => "board",
         ClientMsg::Upgrade { .. } => "upgrade",
         ClientMsg::Notify { .. } => "notify",
         ClientMsg::Decide { .. } => "decide",

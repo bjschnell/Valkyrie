@@ -134,6 +134,34 @@ enum Cmd {
         #[arg(long, short)]
         session: Option<SessionId>,
     },
+    /// Say where this session's work got to, at the end of a turn that did work:
+    /// it shows on the session's row, your move first, until the next one. E.g.
+    /// `valk wrap --stage your-review --done "phase 1" --you "merge PR #381"`.
+    Wrap {
+        /// shaping, planning, building, verifying, in-pr, your-review, merged or
+        /// shipped.
+        #[arg(long, value_parser = parse_stage)]
+        stage: Option<valkyrie_proto::Stage>,
+        /// What this turn got done, one line.
+        #[arg(long, default_value = "")]
+        done: String,
+        /// Something left: an item number or a few words; repeat for more.
+        #[arg(long)]
+        left: Vec<String>,
+        /// Something only the user can do now, a verb and its object ("merge PR
+        /// #381"); repeat for more.
+        #[arg(long)]
+        you: Vec<String>,
+        /// What you'll do next when told to go.
+        #[arg(long, default_value = "")]
+        next: String,
+        /// Take the wrap-up down.
+        #[arg(long, conflicts_with_all = ["stage", "done", "left", "you", "next"])]
+        clear: bool,
+        /// The session it's about, when not run inside one.
+        #[arg(long, short)]
+        session: Option<SessionId>,
+    },
     /// Print a session's visible screen as plain text.
     Dump { session: SessionId },
     /// Send input to a session. Understands \r \n \t \e and \xHH escapes.
@@ -364,8 +392,8 @@ enum Cmd {
     Search {
         #[arg(required = true)]
         words: Vec<String>,
-        /// How far back to look (at most 31 days): 90m, 12h, 3d, today,
-        /// yesterday, 2026-11-10 or "2026-11-10 09:00" (local time).
+        /// How far back to look (by default, every session Valkyrie kept): 90m,
+        /// 12h, 3d, today, yesterday, 2026-11-10 or "2026-11-10 09:00" (local time).
         #[arg(long)]
         since: Option<String>,
         /// Only sessions in this repository: its folder name, or a path in it
@@ -767,13 +795,17 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             };
             match next {
                 update::Next::Stop => Ok(()),
-                // A daemon on another protocol runs an older valk; on the same one,
-                // a handoff would only cost a replay (a restart, on Windows).
+                // A daemon on another protocol or binary runs an older valk; on
+                // this one, a handoff would only cost a replay (a restart, on
+                // Windows). The protocol alone can match across releases.
                 update::Next::Current => match Client::connect(&socket).await {
-                    Ok((client, _))
-                        if client.hello_info().await?.protocol != valkyrie_proto::PROTOCOL =>
-                    {
-                        upgrade(&socket, None).await
+                    Ok((client, _)) => {
+                        let daemon = client.hello_info().await?;
+                        if daemon.protocol != valkyrie_proto::PROTOCOL || daemon.other_build() {
+                            upgrade(&socket, None).await
+                        } else {
+                            Ok(())
+                        }
                     }
                     _ => Ok(()),
                 },
@@ -1075,6 +1107,33 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             )?;
             let text = if clear { None } else { text };
             connect(&socket).await?.0.report(session, text, ttl).await
+        }
+        Some(Cmd::Wrap {
+            stage,
+            done,
+            left,
+            you,
+            next,
+            clear,
+            session,
+        }) => {
+            let session = session.or_else(pane::me).context(
+                "not in a Valkyrie session: say which with --session (`valk ls` lists them)",
+            )?;
+            let wrap = (!clear).then_some(valkyrie_proto::Wrap {
+                stage,
+                done,
+                left,
+                you,
+                next,
+                ..Default::default()
+            });
+            if wrap.as_ref().is_some_and(valkyrie_proto::Wrap::is_empty) {
+                anyhow::bail!(
+                    "say something: --done, --left, --you, --next or --stage (or --clear)"
+                );
+            }
+            connect(&socket).await?.0.wrap(session, wrap).await
         }
         Some(Cmd::Dump { session }) => {
             print!("{}", connect(&socket).await?.0.dump(session).await?);
@@ -1984,6 +2043,17 @@ fn local_time(at: u64) -> String {
                 .to_string()
         })
         .unwrap_or_default()
+}
+
+/// A `--stage` as typed: `in-pr`, `your-review`.
+fn parse_stage(s: &str) -> Result<valkyrie_proto::Stage, String> {
+    valkyrie_proto::Stage::parse_str(s).ok_or_else(|| {
+        let names: Vec<&str> = valkyrie_proto::Stage::ALL
+            .iter()
+            .map(|s| s.name())
+            .collect();
+        format!("one of {}", names.join(", "))
+    })
 }
 
 #[cfg(test)]

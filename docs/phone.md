@@ -12,8 +12,11 @@ agents:
   to commit, run the tests or explain.
 - Start Claude Code, Codex or a shell in any folder, dictate messages, and send
   files and screenshots to an agent.
-- Push notifications tell you when an agent needs you, finishes or stops while
-  you're away, and the away summary sums up what every agent did meanwhile.
+- Push notifications tell you when an agent needs you or stops on a failure
+  while you're away: three minutes with no key or click in Valkyrie, on the
+  terminal or the app. A finished turn doesn't buzz; it's on the board. What you
+  dealt with at the desk is cleared from the phone with the next push, and the
+  away summary sums up what every agent did meanwhile.
 - **History** is one timeline of what every agent and the supervisor did, by
   day, with counts of what finished, got stuck or shipped; Resume picks an
   ended session up where it left off.

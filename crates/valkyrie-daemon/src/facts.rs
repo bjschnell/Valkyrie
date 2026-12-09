@@ -59,6 +59,14 @@ impl Watch {
                 }
                 None
             }
+            // A prompt the user didn't type isn't them asking (#367).
+            "UserPromptSubmit"
+                if payload["prompt"]
+                    .as_str()
+                    .is_some_and(valkyrie_context::extract::injected) =>
+            {
+                None
+            }
             "UserPromptSubmit" => {
                 let asked = std::mem::take(&mut self.clean_pr);
                 let prompt = payload["prompt"].as_str()?;

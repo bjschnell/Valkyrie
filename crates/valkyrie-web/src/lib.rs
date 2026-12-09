@@ -715,6 +715,7 @@ async fn push_test(State(app): State<Arc<App>>, headers: HeaderMap) -> Response 
         badge: 0,
         urgency: push::Urgency::High,
         from_screen: false,
+        clear: Vec::new(),
     };
     Json(notify::send(&app, &note, Some(device.id())).await).into_response()
 }
@@ -849,6 +850,10 @@ pub enum WebNotice {
     Visible { visible: bool },
     /// Follow this session's agent transcript (`null`: stop; DESIGN §8.7).
     Chat { session: Option<SessionId> },
+    /// Follow these sessions' transcripts too, for the board (backlog #378): each
+    /// comes as `board_chat`, apart from the one `chat` follows. An empty list
+    /// stops them.
+    FollowBoard { sessions: Vec<SessionId> },
 }
 
 /// What `valk web` sends the app of its own, beside the daemon's frames.
@@ -858,6 +863,8 @@ pub enum WebNotice {
 pub enum WebMsg {
     /// The followed session's chat (`WebNotice::Chat`).
     Chat(chat::ChatUpdate),
+    /// A chat on the board (`WebNotice::FollowBoard`).
+    BoardChat(chat::ChatUpdate),
 }
 
 /// What `valk web` adds to the daemon's hello: the build of the app it serves
@@ -902,6 +909,10 @@ async fn bridge(mut ws: WebSocket, presence: &mut Presence) -> Result<()> {
     let (chat_tx, mut chat_rx) = tokio::sync::mpsc::channel::<chat::ChatUpdate>(16);
     // Held only to stop the task when replaced or when the browser leaves.
     let mut _chat: Option<AbortOnDrop> = None;
+    // The board's, on a channel of their own: replacing the open chat drains
+    // its channel, which must not take the board's updates with it.
+    let (board_tx, mut board_rx) = tokio::sync::mpsc::channel::<chat::ChatUpdate>(16);
+    let mut board: std::collections::HashMap<SessionId, AbortOnDrop> = Default::default();
     loop {
         tokio::select! {
             msg = ws.recv() => {
@@ -927,6 +938,18 @@ async fn bridge(mut ws: WebSocket, presence: &mut Presence) -> Result<()> {
                         if let Some(session) = session {
                             let task = chat::follow(socket.clone(), session, chat_tx.clone());
                             _chat = Some(AbortOnDrop(tokio::spawn(task)));
+                        }
+                        continue;
+                    }
+                    Ok(WebNotice::FollowBoard { sessions }) => {
+                        // Those taken off stop; those put on start, each from a
+                        // fresh load; the rest carry on.
+                        board.retain(|id, _| sessions.contains(id));
+                        for id in sessions.into_iter().take(valkyrie_proto::BOARD_MAX) {
+                            board.entry(id).or_insert_with(|| {
+                                let task = chat::follow(socket.clone(), id, board_tx.clone());
+                                AbortOnDrop(tokio::spawn(task))
+                            });
                         }
                         continue;
                     }
@@ -968,6 +991,13 @@ async fn bridge(mut ws: WebSocket, presence: &mut Presence) -> Result<()> {
             Some(update) = chat_rx.recv() => {
                 let update = serde_json::to_string(&WebMsg::Chat(update))?;
                 ws.send(Message::Text(update.into())).await?;
+            }
+            Some(update) = board_rx.recv() => {
+                // One taken off since it was sent is dropped here.
+                if board.contains_key(&update.session) {
+                    let update = serde_json::to_string(&WebMsg::BoardChat(update))?;
+                    ws.send(Message::Text(update.into())).await?;
+                }
             }
             _ = ping.tick() => ws.send(Message::Ping(Vec::new().into())).await?,
         }
@@ -1101,6 +1131,12 @@ mod tests {
             notice(serde_json::json!({"t": "chat", "session": null})),
             Some(WebNotice::Chat { session: None })
         );
+        assert_eq!(
+            notice(serde_json::json!({"t": "follow_board", "sessions": [3, 9]})),
+            Some(WebNotice::FollowBoard {
+                sessions: vec![3, 9]
+            })
+        );
         assert_eq!(notice(serde_json::json!({"t": "list", "req": 1})), None);
 
         let update = chat::ChatUpdate {
@@ -1112,8 +1148,12 @@ mod tests {
             gone: false,
         };
         assert_eq!(
-            serde_json::to_value(WebMsg::Chat(update)).unwrap(),
+            serde_json::to_value(WebMsg::Chat(update.clone())).unwrap(),
             serde_json::json!({"t": "chat", "session": 3, "items": [], "reset": true, "missing": true})
+        );
+        assert_eq!(
+            serde_json::to_value(WebMsg::BoardChat(update)).unwrap(),
+            serde_json::json!({"t": "board_chat", "session": 3, "items": [], "reset": true, "missing": true})
         );
     }
 

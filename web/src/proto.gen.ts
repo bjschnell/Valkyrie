@@ -2,7 +2,7 @@
 // After changing a wire type, run `UPDATE_PROTO_TS=1 cargo test -p valkyrie-proto proto_ts`.
 // web/src/proto.ts re-exports these and adds what only the web app sends or reads.
 
-export type AgentState = "working" | "needs_input" | "blocked" | "paused" | "review_ready" | "idle" | "interrupted" | "stale" | "exited";
+export type AgentState = "working" | "needs_input" | "blocked" | "paused" | "review_ready" | "idle" | "interrupted" | "stale" | "exited" | "unknown";
 
 export type AgentStatus = { 
 /**
@@ -38,7 +38,7 @@ resets_at?: number | null, };
 /**
  * What a `NeedsInput` session is waiting for.
  */
-export type AskKind = "permission" | "question" | "input" | "screen" | "bell";
+export type AskKind = "permission" | "question" | "input" | "screen" | "bell" | "unknown";
 
 /**
  * Which sessions' corrections are read for decisions (DESIGN §6.3).
@@ -82,6 +82,8 @@ client?: ClientBuild | null, }
   | { "t": "dump", req: number, session: number, }
   | { "t": "scrollback", req: number, session: number, anchor: ScrollAnchor, }
   | { "t": "input", session: number, data: Array<number>, }
+  | { "t": "here" }
+  | { "t": "presence", req: number, }
   | { "t": "resize", session: number, size: Size, }
   | { "t": "cell_pixels", session: number | null, width: number, height: number, }
   | { "t": "term_colors", session: number | null, colors: TermColors | null, }
@@ -97,6 +99,8 @@ sent_us: number, payload: JsonValue, }
   | { "t": "mark_seen", req: number, session: number, seq: number, }
   | { "t": "move", req: number, session: number, to: number, }
   | { "t": "report", req: number, session: number, text: string | null, ttl_secs: number, }
+  | { "t": "wrap", req: number, session: number, wrap: Wrap | null, }
+  | { "t": "board", req: number, session: number, on: boolean, }
   | { "t": "rename", req: number, session: number, name: string | null, }
   | { "t": "upgrade", req: number, exe: string, }
   | { "t": "decide", req: number, decision: NewDecision, }
@@ -109,6 +113,7 @@ seen: number | null, }
   | { "t": "decisions", req: number, cwd: string | null, }
   | { "t": "auto", req: number, mode: AutoMode | null, }
   | { "t": "siblings", req: number, session: number, }
+  | { "t": "edit_check", req: number, session: number, file: string, lines?: Array<[number, number]> | null, }
   | { "t": "vouch", req: number, what: string, }
   | { "t": "add_item", req: number, item: NewItem, 
 /**
@@ -1096,7 +1101,11 @@ flag?: Flag | null,
 /**
  * The session's published status (`SessionInfo::report`).
  */
-report?: string | null, };
+report?: string | null, 
+/**
+ * Its agent's last wrap-up (`SessionInfo::wrap`).
+ */
+wrap?: Wrap | null, };
 
 /**
  * The latest reading, from whichever Claude session last drew its status line.
@@ -1150,8 +1159,16 @@ dev: boolean,
  * this one, so it ends up on the daemon's build whichever valk it started
  * from. `None` from a daemon before it.
  */
-exe?: string | null, }
+exe?: string | null, 
+/**
+ * The daemon's binary as `binary_id` gives it: a client with the same one
+ * is its build. With `PROTOCOL` moving only on breaking changes, a match
+ * there no longer means the same build. `None` from a daemon before it, or
+ * where that's unknown (Windows).
+ */
+binary?: [number, number] | null, }
   | { "t": "clients", clients: Array<ConnectedClient>, }
+  | { "t": "presence", last_ms: number, }
   | { "t": "session", info: SessionInfo, }
   | { "t": "sessions", sessions: Array<SessionInfo>, 
 /**
@@ -1476,9 +1493,11 @@ last_input_ms: number,
  */
 chat?: string | null, 
 /**
- * One line when another live agent in the same repository has changed the
- * same files, e.g. "overlaps session api on src/foo.rs" (ADR-0019 §1, protocol
- * 31). Shown beside the state, which it never changes.
+ * One line when another live agent's work in the same repository would
+ * conflict with this one's, e.g. "conflicts with session api on src/foo.rs
+ * lines 40–72", or "overlaps session api on src/foo.rs" when only the files
+ * are known (ADR-0019 §1, protocol 31; backlog #347). Shown beside the state,
+ * which it never changes.
  */
 overlap?: string | null, 
 /**
@@ -1487,10 +1506,22 @@ overlap?: string | null,
  */
 report?: string | null, 
 /**
+ * Where its agent said its work got to at the end of its last turn (`valk
+ * wrap`, backlog #354, protocol 62). Kept until the next one; `was` once a
+ * turn began after it.
+ */
+wrap?: Wrap | null, 
+/**
  * The supervisor session (ADR-0019 §10, protocol 45): there's at most one
  * running, and clients mark its tab.
  */
-supervisor?: boolean, };
+supervisor?: boolean, 
+/**
+ * Watched: on the board, which clients show as Watch, several sessions'
+ * work side by side (backlog #378, #381). Since when, in ms since the epoch,
+ * which orders it. Every client watches the same sessions.
+ */
+board?: number | null, };
 
 /**
  * An item `ShipMerged` shipped.
@@ -1544,6 +1575,11 @@ worktree?: string | null,
  * TUI's mini terminal is one.
  */
 hidden?: boolean, };
+
+/**
+ * Where a piece of work is in its life (doc 14).
+ */
+export type Stage = "shaping" | "planning" | "building" | "verifying" | "in_pr" | "your_review" | "merged" | "shipped";
 
 /**
  * The step offered for a flag (ADR-0019 §2): one action from a fixed list, why
@@ -1721,3 +1757,32 @@ why: string,
  * deletes too.
  */
 ignored: Array<string>, };
+
+/**
+ * What an agent said at the end of a turn.
+ */
+export type Wrap = { stage?: Stage | null, 
+/**
+ * What this turn or session got done, one line.
+ */
+done?: string, 
+/**
+ * What's left: item numbers or short phrases.
+ */
+left?: Array<string>, 
+/**
+ * What only the user can do now, each a verb and its object: "merge PR #381".
+ */
+you?: Array<string>, 
+/**
+ * What the agent does next when told to go.
+ */
+next?: string, 
+/**
+ * When the daemon took it (ms since the epoch).
+ */
+at_ms: number, 
+/**
+ * A turn began after it, so it says where things were, not where they are.
+ */
+was?: boolean, };

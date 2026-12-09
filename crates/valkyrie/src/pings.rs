@@ -117,6 +117,48 @@ pub const KEPT_GOING: &str = "kept going";
 /// [`KINDS`].
 pub const SUPERVISED: &str = "supervisor step";
 
+/// You asked an agent where its work stands ("where are we?", "what's left?",
+/// "is this done?"): what a wrap-up should make needless (backlog #354). `source`
+/// is `wrap` when the agent had wrapped up its last turn, `no wrap` when not. Not
+/// one of [`KINDS`].
+pub const ASKED_STATUS: &str = "asked where it stands";
+
+/// Whether `prompt` asks the agent where its work stands, in the words people use
+/// for it ("does this leave us complete?", "what remains of our plan and where it
+/// is at?"). Only a short prompt:
+/// a long one that mentions it is about something else.
+pub fn asks_status(prompt: &str) -> bool {
+    const SAYS: &[&str] = &[
+        "where are we",
+        "where we at",
+        "where did we get",
+        "where do we stand",
+        "where things stand",
+        "what's left",
+        "whats left",
+        "what is left",
+        "anything left",
+        "is this done",
+        "is it done",
+        "are we done",
+        "did we ship",
+        "what's the status",
+        "whats the status",
+        "what remains",
+        "what's remaining",
+        "anything remaining",
+        "where it is at",
+        "where it's at",
+        "leave us complete",
+        "are we complete",
+        "are we all clear",
+        "final state",
+    ];
+    let p = prompt.trim().to_lowercase().replace('’', "'");
+    p.chars().count() <= 300
+        && (p == "status?" || p == "status" || SAYS.iter().any(|s| p.contains(s)))
+}
+
 /// Work states that leave the next step to you, whatever the reply says.
 const SHORT: &[&str] = &["uncommitted", "unpushed", "no-pr", "pr-red"];
 
@@ -192,6 +234,8 @@ fn read_log(
     // The last ping this log added, when it's a turn end: the daemon writes where
     // that turn left its work a moment later, once git has been read.
     let mut last_end: Option<usize> = None;
+    // The agent wrapped up since your last prompt.
+    let mut wrapped = false;
     // A live session's last line may be half written.
     for line in text
         .lines()
@@ -221,6 +265,22 @@ fn read_log(
                             cwd: cwd.clone(),
                         });
                     }
+                } else if p["hook_event_name"] == "UserPromptSubmit" {
+                    let prompt = p["prompt"].as_str().unwrap_or("");
+                    if t >= since_ms && asks_status(prompt) {
+                        out.push(Ping {
+                            kind: ASKED_STATUS,
+                            session: stem.to_owned(),
+                            t,
+                            seen: true,
+                            summary: clip(prompt),
+                            ask: None,
+                            source: Some(if wrapped { "wrap" } else { "no wrap" }),
+                            work: None,
+                            cwd: cwd.clone(),
+                        });
+                    }
+                    wrapped = false;
                 } else if p["hook_event_name"] == "Stop" {
                     stop = Some(Stop {
                         message: p["last_assistant_message"].as_str().map(str::to_owned),
@@ -228,6 +288,7 @@ fn read_log(
                     });
                 }
             }
+            "wrap" => wrapped = !line["wrap"].is_null(),
             // `leave` does nothing, so it's no step taken.
             "supervisor" if t >= since_ms && line["action"] != "leave" => {
                 out.push(Ping {
@@ -632,6 +693,32 @@ pub fn json(pings: &[Ping], days: u64, since_ms: u64, now_ms: u64) -> Value {
             "cwd": p.cwd,
         })).collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod asks_status_tests {
+    use super::asks_status;
+
+    #[test]
+    fn asking_where_work_stands_counts_and_other_prompts_dont() {
+        for p in [
+            "perfect. yep commit and pr. does this leave us complete?",
+            "both merged. what remains of our plan and where it is at?",
+            "perfect where do we stand so i can earmark things",
+            "Status?",
+            "did we ship everything or is there anything left over",
+        ] {
+            assert!(asks_status(p), "{p}");
+        }
+        for p in [
+            "ship it :)",
+            "lets remove the status part of the readme",
+            "the tab on the top left hides",
+        ] {
+            assert!(!asks_status(p), "{p}");
+        }
+        assert!(!asks_status(&format!("{} what's left", "x".repeat(400))));
+    }
 }
 
 #[cfg(test)]

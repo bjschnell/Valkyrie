@@ -23,6 +23,13 @@ self.addEventListener("push", (event) => {
           /* no badge here */
         }
       }
+      // What was dealt with at the desk since the last push: close it, so the
+      // tray holds only what still waits (backlog #361).
+      if (Array.isArray(note.clear) && note.clear.length) {
+        for (const n of await self.registration.getNotifications()) {
+          if (note.clear.includes(n.tag)) n.close();
+        }
+      }
       // Every push must show something (iOS revokes silent ones).
       await self.registration.showNotification(note.title || "Valkyrie", {
         body: note.body || "",

@@ -65,7 +65,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use valkyrie_proto::codec::{read_frame, write_frame};
+use valkyrie_proto::codec::{Frame, read_message, write_frame};
 use valkyrie_proto::ipc::{Listener, Stream};
 use valkyrie_proto::{
     ClientBuild, ClientMsg, ConnectedClient, Decision, Pane, QueueItem, Reply, ReqId, ServerMsg,
@@ -425,6 +425,7 @@ impl Registry {
                 cwd: info.cwd,
                 status: info.status,
                 report: info.report,
+                wrap: info.wrap,
             })
             .collect();
         valkyrie_agents::sort_queue(&mut items);
@@ -437,6 +438,32 @@ impl Registry {
             .get(&id)
             .cloned()
             .with_context(|| format!("no session {id}"))
+    }
+
+    /// Puts session `id` on the board, or takes it off (backlog #378). The board
+    /// holds `BOARD_MAX`: one more is refused, rather than another quietly
+    /// dropping off it.
+    fn set_board(&self, id: SessionId, on: bool) -> Result<Reply> {
+        let sessions = self.sessions.locked();
+        let session = sessions
+            .get(&id)
+            .with_context(|| format!("no session {id}"))?;
+        if !on {
+            session.set_board(None);
+            return Ok(Reply::Done);
+        }
+        if session.board().is_some() {
+            return Ok(Reply::Done);
+        }
+        let on_board = sessions.values().filter(|s| s.board().is_some()).count();
+        if on_board >= valkyrie_proto::BOARD_MAX {
+            anyhow::bail!(
+                "Watch holds {} sessions: stop watching one first",
+                valkyrie_proto::BOARD_MAX
+            );
+        }
+        session.set_board(Some(session::now_ms()));
+        Ok(Reply::Done)
     }
 }
 
@@ -681,6 +708,7 @@ async fn serve_forever(
     }
     tokio::spawn(watch_stale(registry.clone()));
     tokio::spawn(watch_prs(registry.clone()));
+    tokio::spawn(watch_overlaps(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
@@ -1063,6 +1091,27 @@ const PRS_EVERY: Duration = Duration::from_secs(300);
 /// nothing. Then the supervisor's watch on the branches of sessions no item covers
 /// (`branches`), once `gh` says who the user is, and the order to merge the open
 /// ones in (`merge_order`).
+/// How often live agents' worktrees are compared (`overlap`): local git only,
+/// and often, since an agent is warned before an edit from the last one
+/// (backlog #348).
+const OVERLAPS_EVERY: Duration = Duration::from_secs(60);
+
+/// Compares live agents' worktrees for conflicting work every `OVERLAPS_EVERY`
+/// (in a debug build, `$VALK_OVERLAPS_EVERY_MS`).
+async fn watch_overlaps(registry: Arc<Registry>) {
+    let every = std::env::var("VALK_OVERLAPS_EVERY_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map_or(OVERLAPS_EVERY, Duration::from_millis);
+    let mut interval = tokio::time::interval(every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        registry.watch_overlaps().await;
+    }
+}
+
 async fn watch_prs(registry: Arc<Registry>) {
     let lookup: work::PrLookup = Arc::new(|dir, url| work::gh_pr(dir, url, work::GH_TIMEOUT));
     // In a debug build, `$VALK_PRS_EVERY_MS` for trying the watchers out.
@@ -1076,8 +1125,6 @@ async fn watch_prs(registry: Arc<Registry>) {
     let mut me: Option<String> = None;
     loop {
         interval.tick().await;
-        // Local git only, so it comes before the calls to `gh` that can be slow.
-        registry.watch_overlaps().await;
         // A merge that leaves another PR conflicting reads them all again at once,
         // so its agent hears now rather than a pass later (backlog #215).
         for _ in 0..2 {
@@ -1223,8 +1270,23 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
     // Cleanup below must run however the connection ends: a client that dies with
     // unread frames shows up as a read error (ECONNRESET), not EOF.
     let ended = loop {
-        let msg = match read_frame::<_, ClientMsg>(&mut rd).await {
-            Ok(Some(msg)) => msg,
+        let msg = match read_message::<_, ClientMsg>(&mut rd).await {
+            Ok(Some(Frame::Known(msg))) => msg,
+            // A newer client's request: refuse it and keep the connection, so
+            // the rest of what it does still works (`PROTOCOL` moves only on
+            // breaking changes).
+            Ok(Some(Frame::Unknown { req, t, error })) => {
+                tracing::warn!(?t, %error, "a request this daemon can't read");
+                if let Some(req) = req {
+                    let what = t.as_deref().unwrap_or("that request");
+                    let why = anyhow::anyhow!(
+                        "the daemon couldn't read `{what}` ({error}); if this valk is newer \
+                         than the daemon, run `valk upgrade` (keeps every session)"
+                    );
+                    reply(&out, req, Err(why)).await;
+                }
+                continue;
+            }
             Ok(None) => break Ok(()),
             Err(e) => break Err(e),
         };
@@ -1253,10 +1315,17 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         boot: registry.boot,
                         dev: registry.dev,
                         exe: Some(registry.host.hook_exe.clone()),
+                        binary: valkyrie_proto::binary_id(),
                     }),
                 )
             }
             ClientMsg::Clients { req } => (req, Ok(registry.clients())),
+            ClientMsg::Presence { req } => (
+                req,
+                Ok(Reply::Presence {
+                    last_ms: registry.presence.locked().last_ms,
+                }),
+            ),
             ClientMsg::Input { session, data } => {
                 if let Ok(s) = registry.get(session) {
                     let from = overseer.get_or_insert_with(|| {
@@ -1291,6 +1360,16 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         registry.you_typed();
                     }
                     s.typed(data);
+                }
+                continue;
+            }
+            ClientMsg::Here => {
+                // A TUI an agent drives isn't you at the keyboard.
+                if driver
+                    .get_or_insert_with(|| registry.caller(peer).agent)
+                    .is_none()
+                {
+                    registry.you_typed();
                 }
                 continue;
             }
@@ -1558,6 +1637,14 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                     Reply::Done
                 }),
             ),
+            ClientMsg::Wrap { req, session, wrap } => (
+                req,
+                registry.get(session).map(|s| {
+                    s.set_wrap(wrap);
+                    Reply::Done
+                }),
+            ),
+            ClientMsg::Board { req, session, on } => (req, registry.set_board(session, on)),
             ClientMsg::Rename { req, session, name } => (
                 req,
                 registry.get(session).map(|s| {
@@ -1652,6 +1739,12 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 (req, result)
             }
             ClientMsg::Siblings { req, session } => (req, registry.siblings(session)),
+            ClientMsg::EditCheck {
+                req,
+                session,
+                file,
+                lines,
+            } => (req, registry.edit_check(session, &file, lines)),
             ClientMsg::Auto { req, mode } => (req, registry.auto(mode, peer)),
             ClientMsg::Supervise { req, on } => (req, registry.supervise(on, peer)),
             ClientMsg::WebServer { req, on } => (req, registry.web_server(on, peer)),

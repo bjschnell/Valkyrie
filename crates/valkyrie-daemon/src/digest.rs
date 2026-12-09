@@ -138,8 +138,11 @@ impl Registry {
         }
     }
 
-    /// The sessions whose history since `since_ms` (by default, as far back as a
-    /// digest reaches) holds every word of `query`, newest first (backlog #106).
+    /// The sessions whose history since `since_ms` (by default, every log kept)
+    /// holds every word of `query`, newest first (backlog #106). Unlike the
+    /// digest it has no horizon: the event logs outlive the agents' own
+    /// transcripts, and they're what's left to find an old session by (#370).
+    /// Reading them all is a fraction of a second; output lines aren't parsed.
     pub(crate) async fn search(
         &self,
         query: String,
@@ -148,10 +151,7 @@ impl Registry {
         limit: Option<u32>,
     ) -> anyhow::Result<Reply> {
         let now = now_ms();
-        let since = since_ms
-            .unwrap_or(0)
-            .min(now)
-            .max(now.saturating_sub(digest::LONGEST_MS));
+        let since = since_ms.unwrap_or(0).min(now);
         let limit = limit.unwrap_or(search::DEFAULT_LIMIT).max(1) as usize;
         let around = self.around();
         let dir = self.host.transcript_dir.clone();
@@ -511,6 +511,14 @@ mod tests {
             .unwrap();
         }
 
+        let Reply::Search { results: month } = registry
+            .search("zoom".into(), Some(now - 31 * 86_400_000), None, None)
+            .await
+            .unwrap()
+        else {
+            panic!("not search results");
+        };
+        assert_eq!(month.total, 2, "asked for a month, it keeps to a month");
         let Reply::Search { results } = registry
             .search("zoom".into(), None, None, Some(1))
             .await
@@ -519,8 +527,8 @@ mod tests {
             panic!("not search results");
         };
         assert_eq!(
-            results.total, 2,
-            "a log older than a digest reaches is left out"
+            results.total, 3,
+            "a log older than a digest reaches is still searched (#370)"
         );
         assert_eq!(results.hits.len(), 1, "the limit");
         let hit = &results.hits[0];

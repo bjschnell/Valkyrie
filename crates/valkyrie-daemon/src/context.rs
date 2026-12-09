@@ -479,6 +479,19 @@ impl Registry {
         let mut text = tell(&root, &my_checkout, &me.activity(), &siblings, now)
             .filter(|text| me.tell(text))
             .unwrap_or_default();
+        // Codex's PreToolUse context isn't known to reach it (backlog #67), so it
+        // hears what others changed in the files it changed on its next prompt.
+        if me.agent_behind().as_deref() == Some("codex") {
+            let foreign = me.foreign();
+            for file in &foreign.mine {
+                if let Some(warn) = crate::overlap::warning(&foreign, file, None, |k| me.tell(k)) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&warn);
+                }
+            }
+        }
         // Adopted into the backlog, or its finds accepted, since its last prompt:
         // said once, first.
         let adopted = me
