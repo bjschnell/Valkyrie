@@ -108,22 +108,37 @@ export function onlyIn(text: string, other: string): Set<number> {
 export type DocRef = { t: "text"; v: string } | { t: "doc"; v: string; key: string };
 
 /**
- * What `valk doc write` and `write_doc` print ("doc 8 written: …"), a read or an
- * edit of one (`valk doc read 8`), and "doc #8" in what an agent says.
+ * A doc by its id: what `valk doc write` and `write_doc` print ("doc 8 written:
+ * …"), a read or an edit of one (`valk doc read 8`), and how agents name docs in
+ * what they say: "doc 8", "doc #8", "docs 14 and 15" (#383). Not "doc 2.5" or
+ * "doc 8b".
  */
-const MENTION = /\b(?:valk doc (?:read|edit) (\d{1,10})\b|doc #(\d{1,10})\b|doc (\d{1,10})(?= written\b))/gi;
+const ID = String.raw`#?(\d{1,10})(?![\w]|\.\d)`;
+const MENTION = new RegExp(String.raw`\b(?:valk doc (?:read|edit) (\d{1,10})\b|(docs?) ${ID})`, "gi");
+/** The next id in a list after "docs 14": ", 15", " and 15", ", & #16". */
+const MORE = new RegExp(String.raw`(,? (?:and|&) |, ?)${ID}`, "y");
 
 /** `text` cut where it mentions a doc by id, so each mention can open it. */
 export function docRefs(text: string): DocRef[] {
   const out: DocRef[] = [];
   let at = 0;
+  const push = (from: number, v: string, id: string) => {
+    if (from > at) out.push({ t: "text", v: text.slice(at, from) });
+    out.push({ t: "doc", v, key: String(Number(id)) });
+    at = from + v.length;
+  };
   for (const m of text.matchAll(MENTION)) {
-    const id = m[1] ?? m[2] ?? m[3];
+    // Past a list already taken.
+    if (m.index < at) continue;
+    const id = m[1] ?? m[3];
     // An id of 0 is a doc that has none yet: nothing to open.
-    if (!id || Number(id) === 0) continue;
-    if (m.index > at) out.push({ t: "text", v: text.slice(at, m.index) });
-    out.push({ t: "doc", v: m[0], key: String(Number(id)) });
-    at = m.index + m[0].length;
+    if (Number(id) > 0) push(m.index, m[0], id);
+    if (m[2]?.toLowerCase() !== "docs") continue;
+    MORE.lastIndex = m.index + m[0].length;
+    for (let more = MORE.exec(text); more; more = MORE.exec(text)) {
+      const sep = more[1].length;
+      if (Number(more[2]) > 0) push(more.index + sep, more[0].slice(sep), more[2]);
+    }
   }
   if (at < text.length) out.push({ t: "text", v: text.slice(at) });
   return out;
