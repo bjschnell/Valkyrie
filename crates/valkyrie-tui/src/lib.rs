@@ -6701,7 +6701,11 @@ impl App {
             let line = if !g.on {
                 "◦ supervisor off".to_owned()
             } else {
-                let mut said = format!("◦ supervisor watching {}", g.watching);
+                let mut said = format!(
+                    "◦ supervisor on {} PR{}",
+                    g.watching,
+                    if g.watching == 1 { "" } else { "s" }
+                );
                 if let Some(last) = &g.last {
                     said.push_str(&format!(" · {} {}", last.said, age(last.at * 1000, now)));
                 }
