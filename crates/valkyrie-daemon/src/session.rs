@@ -306,6 +306,10 @@ struct State {
     /// Which live agents in the repository changed the same files as this one
     /// (`overlap`), shown beside its state.
     overlap: Option<String>,
+    /// What other live agents changed in its files, as the last overlap poll
+    /// placed it in its own lines (backlog #348), for its edits to be checked
+    /// against.
+    foreign: std::sync::Arc<crate::overlap::Foreign>,
     /// The status published on it with `valk status` (`report`), and when it
     /// expires (ms since the epoch; `u64::MAX`: never).
     report: Option<(String, u64)>,
@@ -486,6 +490,7 @@ impl Session {
             live_cwd: None,
             flagged: None,
             overlap: None,
+            foreign: Default::default(),
             report: None,
             wrap: None,
             prompts: 0,
@@ -611,6 +616,7 @@ impl Session {
             live_cwd: None,
             flagged: None,
             overlap: None,
+            foreign: Default::default(),
             report: None,
             wrap: saved.wrap,
             prompts: 0,
@@ -1921,6 +1927,16 @@ impl Session {
         }
         state.overlap = overlap;
         true
+    }
+
+    /// Keeps what the overlap poll found other agents changed in its files.
+    pub fn set_foreign(&self, foreign: crate::overlap::Foreign) {
+        self.state.locked().foreign = std::sync::Arc::new(foreign);
+    }
+
+    /// What the last overlap poll found other agents changed in its files.
+    pub(crate) fn foreign(&self) -> std::sync::Arc<crate::overlap::Foreign> {
+        self.state.locked().foreign.clone()
     }
 }
 

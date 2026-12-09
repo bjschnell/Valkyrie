@@ -113,6 +113,7 @@ seen: number | null, }
   | { "t": "decisions", req: number, cwd: string | null, }
   | { "t": "auto", req: number, mode: AutoMode | null, }
   | { "t": "siblings", req: number, session: number, }
+  | { "t": "edit_check", req: number, session: number, file: string, lines?: Array<[number, number]> | null, }
   | { "t": "vouch", req: number, what: string, }
   | { "t": "add_item", req: number, item: NewItem, 
 /**

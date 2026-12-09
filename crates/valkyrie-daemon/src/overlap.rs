@@ -21,6 +21,14 @@
 //! first step's note, "overlaps session X on src/foo.rs", so a real conflict
 //! never goes quiet.
 //!
+//! The same snapshots warn an agent before it collides (backlog #348): for each
+//! session, every region another live agent in its repository changed, placed in
+//! this session's own lines, is kept with that agent's version of it. When the
+//! agent is about to edit lines that meet one, its `PreToolUse` hook asks
+//! ([`Registry::edit_check`]) and hears whose change it is and what it says,
+//! once per version of the change. That answer reads only what the last poll
+//! kept: no git in the hook's path.
+//!
 //! A poll of `git diff <merge-base>` reads what a merge would collide on, in any
 //! worktree, committed or not. A file watch would need a watcher per worktree,
 //! ignores for build output, and a diff afterwards anyway to learn what differs
@@ -50,6 +58,7 @@ struct Place {
     repo: PathBuf,
     /// This session's own checkout: two sessions in one checkout share every file.
     checkout: PathBuf,
+    branch: String,
     files: BTreeSet<String>,
 }
 
@@ -57,7 +66,7 @@ struct Place {
 /// the branch left it (committed, staged or not) and files git doesn't track yet.
 /// `None` outside git, on a detached head, on the default branch itself (its work
 /// has no pull request to conflict) or when there's no base to compare with.
-fn changes(cwd: &Path) -> Option<(PathBuf, PathBuf, BTreeSet<String>)> {
+fn changes(cwd: &Path) -> Option<(PathBuf, PathBuf, String, BTreeSet<String>)> {
     let checkout =
         std::fs::canonicalize(git_out(cwd, &["rev-parse", "--show-toplevel"]).ok()?).ok()?;
     let branch = work::current_branch(cwd)?;
@@ -86,7 +95,7 @@ fn changes(cwd: &Path) -> Option<(PathBuf, PathBuf, BTreeSet<String>)> {
                 .map(str::to_owned),
         );
     }
-    Some((project::root(cwd), checkout, files))
+    Some((project::root(cwd), checkout, branch, files))
 }
 
 /// A commit of everything in `checkout` as it is now, its parent the checkout's
@@ -438,19 +447,266 @@ fn notes(
     out
 }
 
-/// Each suspect pair with its verdict, snapshotting each checkout (with
-/// `snapshot`) at most once, and only those in a suspect pair.
-fn judge(
-    places: &[Place],
-    mut snapshot: impl FnMut(&Path) -> Option<String>,
-) -> Vec<(usize, usize, Vec<String>, Verdict)> {
-    let mut snaps: HashMap<PathBuf, Option<String>> = HashMap::new();
-    let mut snap = |p: &Place| {
-        snaps
-            .entry(p.checkout.clone())
-            .or_insert_with(|| snapshot(&p.checkout))
-            .clone()
+/// The most lines of another agent's version kept for a warning, and of
+/// characters; past either it's cut and the rest counted.
+const HUNK_LINES: usize = 20;
+const HUNK_CHARS: usize = 1500;
+
+/// A region another live agent changed in one of this session's files, placed
+/// in this session's own lines (as of its last snapshot).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Changed {
+    pub by: SessionId,
+    pub name: String,
+    pub branch: String,
+    /// The file, from the top of the checkout, `/` between parts.
+    pub file: String,
+    /// Where, in half lines: line n is 2n, the gap after it 2n+1.
+    pub at: (u32, u32),
+    /// Their version of it, cut to size; empty for lines they deleted.
+    pub hunk: String,
+}
+
+/// What a session's last poll kept for its edits to be checked against.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Foreign {
+    /// The session's checkout, which edited paths are taken from.
+    pub checkout: PathBuf,
+    /// The files it changed itself.
+    pub mine: BTreeSet<String>,
+    pub regions: Vec<Changed>,
+}
+
+/// Whether half-line spans `a` and `b` meet as git's merge sees changes: with
+/// no unchanged line between them.
+pub(crate) fn meets(a: (u32, u32), b: (u32, u32)) -> bool {
+    let (first, second) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+    second.0 <= (first.1 / 2 + 1) * 2
+}
+
+/// Lines `start..=end`, as a half-line span.
+pub(crate) fn span(start: u32, end: u32) -> (u32, u32) {
+    (2 * start, 2 * end.max(start))
+}
+
+/// "lines 3–5", "line 3", or "after line 3" for a span.
+fn where_(at: (u32, u32)) -> String {
+    let (lo, hi) = (at.0.div_ceil(2), at.1 / 2);
+    if hi < lo {
+        return match lo.saturating_sub(1) {
+            0 => "at the top".to_owned(),
+            n => format!("after line {n}"),
+        };
+    }
+    if lo == hi {
+        format!("line {lo}")
+    } else {
+        format!("lines {lo}–{hi}")
+    }
+}
+
+/// A file's hunks from `git diff -U0`, each with the lines it adds.
+fn file_hunks(diff: &str) -> BTreeMap<String, Vec<(Hunk, String)>> {
+    let mut out: BTreeMap<String, Vec<(Hunk, String)>> = BTreeMap::new();
+    let mut file: Option<String> = None;
+    let mut old: Option<String> = None;
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            file = None;
+            old = None;
+        } else if let Some(p) = line.strip_prefix("--- ") {
+            old = p.strip_prefix("a/").map(str::to_owned);
+        } else if let Some(p) = line.strip_prefix("+++ ") {
+            file = p.strip_prefix("b/").map(str::to_owned).or(old.take());
+        } else if line.starts_with("@@ ") {
+            if let (Some(f), Some(h)) = (&file, hunks(line).first()) {
+                out.entry(f.clone()).or_default().push((*h, String::new()));
+            }
+        } else if let Some(added) = line.strip_prefix('+')
+            && let Some(f) = &file
+            && let Some((_, text)) = out.get_mut(f).and_then(|v| v.last_mut())
+        {
+            text.push_str(added);
+            text.push('\n');
+        }
+    }
+    out
+}
+
+/// Base line `n` in this side's lines, as a half-line span: where its own hunks
+/// put it.
+fn map_line(n: u32, mine: &[Hunk]) -> (u32, u32) {
+    let mut shift: i64 = 0;
+    for h in mine {
+        if h.base_len == 0 {
+            if h.base < n {
+                shift += i64::from(h.side_len);
+            }
+        } else if n >= h.base && n < h.base + h.base_len {
+            return if h.side_len == 0 {
+                (2 * h.side + 1, 2 * h.side + 1)
+            } else {
+                span(h.side, h.side + h.side_len - 1)
+            };
+        } else if h.base + h.base_len <= n {
+            shift += i64::from(h.side_len) - i64::from(h.base_len);
+        }
+    }
+    let at = u32::try_from((i64::from(n) + shift).max(0)).unwrap_or(0);
+    (2 * at, 2 * at)
+}
+
+/// Their hunk's base lines, as a half-line span in this side's lines.
+fn place_hunk(theirs: &Hunk, mine: &[Hunk]) -> (u32, u32) {
+    if theirs.base_len == 0 {
+        let gap = if theirs.base == 0 {
+            1
+        } else {
+            map_line(theirs.base, mine).1 + 1
+        };
+        return (gap, gap);
+    }
+    let lo = map_line(theirs.base, mine).0;
+    let hi = map_line(theirs.base + theirs.base_len - 1, mine).1;
+    (lo, hi.max(lo))
+}
+
+/// Their added lines, cut to size.
+fn cut(hunk: &str) -> String {
+    let lines: Vec<&str> = hunk.lines().collect();
+    let mut out = String::new();
+    let mut kept = 0;
+    for l in &lines {
+        if kept == HUNK_LINES || out.len() + l.len() > HUNK_CHARS {
+            break;
+        }
+        out.push_str(l);
+        out.push('\n');
+        kept += 1;
+    }
+    if kept < lines.len() {
+        out.push_str(&format!("… {} more lines\n", lines.len() - kept));
+    }
+    out
+}
+
+/// The regions `other` changed in its snapshot `theirs`, in `me`'s lines as of
+/// its snapshot `mine`: only in files `other` changed since its branch left
+/// the default one, so what the default branch moved on with isn't counted.
+/// `None` when git fails.
+fn foreign(me: &Place, mine: &str, other: &Place, theirs: &str) -> Option<Vec<Changed>> {
+    let git = Git::at(&me.checkout, GIT_TIMEOUT);
+    let base = String::from_utf8_lossy(&git.run(&["merge-base", mine, theirs]).ok()?)
+        .trim()
+        .to_owned();
+    let diff = |to: &str| -> Option<BTreeMap<String, Vec<(Hunk, String)>>> {
+        let out = git
+            .run(&[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "-U0",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--no-renames",
+                "--no-color",
+                &base,
+                to,
+            ])
+            .ok()?;
+        Some(file_hunks(&String::from_utf8_lossy(&out)))
     };
+    let theirs = diff(theirs)?;
+    let mine = diff(mine)?;
+    let mut out = Vec::new();
+    for (file, hunks) in theirs {
+        if !other.files.contains(&file) {
+            continue;
+        }
+        let own: Vec<Hunk> = mine
+            .get(&file)
+            .map(|v| v.iter().map(|(h, _)| *h).collect())
+            .unwrap_or_default();
+        for (h, text) in hunks {
+            out.push(Changed {
+                by: other.session,
+                name: other.name.clone(),
+                branch: other.branch.clone(),
+                file: file.clone(),
+                at: place_hunk(&h, &own),
+                hunk: cut(&text),
+            });
+        }
+    }
+    Some(out)
+}
+
+/// For each session in a repository with live agents in other checkouts, what
+/// they changed in its lines. `snap` gives a checkout's snapshot.
+fn foreigners(
+    places: &[Place],
+    mut snap: impl FnMut(&Place) -> Option<String>,
+) -> BTreeMap<SessionId, Foreign> {
+    let mut out = BTreeMap::new();
+    for me in places {
+        let others: Vec<&Place> = places
+            .iter()
+            .filter(|o| o.repo == me.repo && o.checkout != me.checkout && !o.files.is_empty())
+            .collect();
+        if others.is_empty() {
+            continue;
+        }
+        let Some(mine) = snap(me) else { continue };
+        let mut regions = Vec::new();
+        for other in others {
+            if let Some(theirs) = snap(other)
+                && let Some(found) = foreign(me, &mine, other, &theirs)
+            {
+                regions.extend(found);
+            }
+        }
+        out.insert(
+            me.session,
+            Foreign {
+                checkout: me.checkout.clone(),
+                mine: me.files.clone(),
+                regions,
+            },
+        );
+    }
+    out
+}
+
+/// Snapshots by checkout, each taken at most once a poll.
+struct Snaps<F: FnMut(&Path) -> Option<String>> {
+    taken: HashMap<PathBuf, Option<String>>,
+    take: F,
+}
+
+impl<F: FnMut(&Path) -> Option<String>> Snaps<F> {
+    fn new(take: F) -> Self {
+        Snaps {
+            taken: HashMap::new(),
+            take,
+        }
+    }
+
+    fn of(&mut self, p: &Place) -> Option<String> {
+        if let Some(s) = self.taken.get(&p.checkout) {
+            return s.clone();
+        }
+        let s = (self.take)(&p.checkout);
+        self.taken.insert(p.checkout.clone(), s.clone());
+        s
+    }
+}
+
+/// Each suspect pair with its verdict: `git merge-tree` runs on these alone.
+fn judge<F: FnMut(&Path) -> Option<String>>(
+    places: &[Place],
+    snaps: &mut Snaps<F>,
+) -> Vec<(usize, usize, Vec<String>, Verdict)> {
+    let mut snap = |p: &Place| snaps.of(p);
     suspects(places)
         .into_iter()
         .map(|(i, j, shared)| {
@@ -474,7 +730,108 @@ fn judge(
         .collect()
 }
 
+/// What to tell an agent about to edit `file` (from the top of its checkout) at
+/// half-line `spans`, or anywhere in it for `None`: each region another agent
+/// changed there that the edit meets, unless `told` says it heard that version
+/// already. `None` when there's nothing new.
+pub(crate) fn warning(
+    foreign: &Foreign,
+    file: &str,
+    spans: Option<&[(u32, u32)]>,
+    mut told: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    for c in foreign.regions.iter().filter(|c| c.file == file) {
+        if let Some(spans) = spans
+            && !spans.iter().any(|s| meets(*s, c.at))
+        {
+            continue;
+        }
+        // One version of one change: the same text moved by other edits is the
+        // same news; a deletion is known by where it is.
+        let key = if c.hunk.is_empty() {
+            format!("edit-check {} {} at {:?}", c.by, c.file, c.at)
+        } else {
+            let mark = c.hunk.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+            });
+            format!("edit-check {} {} {mark:x}", c.by, c.file)
+        };
+        if !told(&key) {
+            continue;
+        }
+        let who = format!(
+            "Session {} ({})",
+            plain(&c.name, MAX_NAME),
+            plain(&c.branch, MAX_NAME)
+        );
+        // Lines as your copy numbers them; an insertion sits between two.
+        let at = where_(c.at);
+        let did = if c.hunk.is_empty() {
+            "deleted"
+        } else if c.at.0 % 2 == 1 {
+            "added lines"
+        } else {
+            "changed"
+        };
+        parts.push(if c.hunk.is_empty() {
+            format!("{who} {did} {at} (your copy's numbering) in its worktree.")
+        } else {
+            let fence = if c.hunk.contains("```") { "~~~~" } else { "```" };
+            format!(
+                "{who} {did} {at} (your copy's numbering) in its worktree. Their version:\n{fence}\n{}{fence}",
+                c.hunk
+            )
+        });
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Another live agent changed {} where you're editing (Valkyrie, backlog #348):\n{}\n\
+         Build against their change rather than editing these lines; if your change can't work \
+         that way, say so and ask the user.",
+        plain(file, MAX_FILE),
+        parts.join("\n")
+    ))
+}
+
+/// `path` from the top of `checkout`, `/` between parts; `None` outside it. A
+/// file not there yet (a `Write` making it) is found by its folder.
+fn inside(checkout: &Path, path: &Path) -> Option<String> {
+    let real = std::fs::canonicalize(path).ok().or_else(|| {
+        let dir = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(dir.join(path.file_name()?))
+    })?;
+    let rel = real.strip_prefix(checkout).ok()?;
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 impl Registry {
+    /// What session `id`'s agent should hear before it edits `file` at `lines`
+    /// (`start..=end` from 1; `None`: anywhere, as a `Write` does), from what the
+    /// last overlap poll kept: no git here, the hook waits on it. Replies `Text`,
+    /// empty when there's nothing it hasn't been told.
+    pub(crate) fn edit_check(
+        &self,
+        id: SessionId,
+        file: &Path,
+        lines: Option<Vec<(u32, u32)>>,
+    ) -> anyhow::Result<valkyrie_proto::Reply> {
+        let me = self.get(id)?;
+        let foreign = me.foreign();
+        let spans: Option<Vec<(u32, u32)>> =
+            lines.map(|ls| ls.into_iter().map(|(a, b)| span(a, b)).collect());
+        let text = inside(&foreign.checkout, file)
+            .and_then(|rel| warning(&foreign, &rel, spans.as_deref(), |k| me.tell(k)))
+            .unwrap_or_default();
+        Ok(valkyrie_proto::Reply::Text { text })
+    }
+
     /// Notes on every live agent session whose work would conflict with another's
     /// in its repository, and clears the notes that no longer hold. Returns how
     /// many sessions show one now.
@@ -495,23 +852,30 @@ impl Registry {
             let places: Vec<Place> = asked
                 .into_iter()
                 .filter_map(|(session, name, cwd)| {
-                    let (repo, checkout, files) = changes(&cwd)?;
+                    let (repo, checkout, branch, files) = changes(&cwd)?;
                     Some(Place {
                         session,
                         name,
                         repo,
                         checkout,
+                        branch,
                         files,
                     })
                 })
                 .collect();
-            notes(&places, &judge(&places, snapshot))
+            let mut snaps = Snaps::new(snapshot);
+            let notes = notes(&places, &judge(&places, &mut snaps));
+            let foreign = foreigners(&places, |p| snaps.of(p));
+            (notes, foreign)
         })
         .await
         .unwrap_or_default();
+        let (notes, mut foreign) = notes;
         let mut changed = false;
         for s in self.listed() {
-            changed |= s.set_overlap(notes.get(&s.info().id).cloned());
+            let id = s.info().id;
+            changed |= s.set_overlap(notes.get(&id).cloned());
+            s.set_foreign(foreign.remove(&id).unwrap_or_default());
         }
         if changed {
             self.host.changed.notify_one();
@@ -530,6 +894,7 @@ mod tests {
             name: name.into(),
             repo: repo.into(),
             checkout: checkout.into(),
+            branch: format!("feat/{name}"),
             files: files.iter().map(|f| (*f).to_owned()).collect(),
         }
     }
@@ -596,29 +961,120 @@ mod tests {
         assert_eq!(suspects(&places), [(0, 3, vec!["y.rs".to_owned()])]);
     }
 
-    /// Poll cost stays bounded: a checkout in no suspect pair isn't snapshotted,
-    /// and one in several pairs is snapshotted once.
+    /// Poll cost stays bounded: a checkout alone in its repository isn't
+    /// snapshotted, one in several pairs is snapshotted once, and merge-tree
+    /// (judge) is asked only of pairs sharing a file.
     #[test]
-    fn only_suspect_checkouts_are_snapshotted_once_each() {
+    fn only_shared_repositories_are_snapshotted_once_each() {
         let places = [
             place(1, "a", "/r", "/r-a", &["x.rs"]),
             place(2, "b", "/r", "/r-b", &["x.rs"]),
             place(3, "c", "/r", "/r-c", &["x.rs"]),
             place(4, "d", "/r", "/r-d", &["quiet.rs"]),
+            place(5, "e", "/alone", "/alone", &["x.rs"]),
         ];
         let mut seen = Vec::new();
-        // No snapshot means unknown: the old per-file note stands in.
-        let judged = judge(&places, |p| {
+        let mut snaps = Snaps::new(|p: &Path| {
             seen.push(p.to_owned());
             None
         });
+        // No snapshot means unknown: the old per-file note stands in.
+        let judged = judge(&places, &mut snaps);
+        assert_eq!(judged.len(), 3);
+        assert!(judged.iter().all(|(.., v)| *v == Verdict::Unknown));
+        let foreign = foreigners(&places, |p| snaps.of(p));
+        assert!(foreign.is_empty(), "no snapshot, nothing kept");
+        drop(snaps);
         seen.sort();
         assert_eq!(
             seen,
-            [Path::new("/r-a"), Path::new("/r-b"), Path::new("/r-c")]
+            ["/r-a", "/r-b", "/r-c", "/r-d"].map(Path::new),
+            "each shared checkout once"
         );
-        assert_eq!(judged.len(), 3);
-        assert!(judged.iter().all(|(.., v)| *v == Verdict::Unknown));
+    }
+
+    #[test]
+    fn spans_meet_as_gits_merge_sees_them() {
+        // Lines 5 and 6: nothing between, they meet; 5 and 7 don't.
+        assert!(meets(span(5, 5), span(6, 6)));
+        assert!(!meets(span(5, 5), span(7, 7)));
+        // An insertion after line 5 meets lines 5 and 6, not 4 or 7.
+        let gap = (11, 11);
+        assert!(meets(gap, span(5, 5)) && meets(gap, span(6, 6)));
+        assert!(!meets(gap, span(4, 4)) && !meets(gap, span(7, 7)));
+        assert_eq!(where_(span(3, 5)), "lines 3–5");
+        assert_eq!(where_(span(3, 3)), "line 3");
+        assert_eq!(where_(gap), "after line 5");
+        assert_eq!(where_((1, 1)), "at the top");
+    }
+
+    #[test]
+    fn their_base_lines_land_where_my_own_hunks_put_them() {
+        // I added two lines after line 1 and rewrote base 8–9 into one line (10).
+        let mine = [hunk(1, 0, 2, 2), hunk(8, 2, 10, 1)];
+        assert_eq!(map_line(1, &mine), span(1, 1));
+        assert_eq!(map_line(5, &mine), span(7, 7));
+        assert_eq!(
+            map_line(9, &mine),
+            span(10, 10),
+            "inside my hunk: all of it"
+        );
+        assert_eq!(map_line(12, &mine), span(13, 13));
+        // Their rewrite of base 5–6, an insertion after base 12, a top insertion.
+        assert_eq!(place_hunk(&hunk(5, 2, 5, 3), &mine), span(7, 8));
+        assert_eq!(place_hunk(&hunk(12, 0, 13, 1), &mine), (27, 27));
+        assert_eq!(place_hunk(&hunk(0, 0, 1, 1), &mine), (1, 1));
+    }
+
+    #[test]
+    fn a_diff_is_split_by_file_with_each_hunks_new_lines() {
+        let diff = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -3 +3,2 @@\n-x\n+y\n+z\n\
+                    diff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-p\n-q\n";
+        let got = file_hunks(diff);
+        assert_eq!(got["a.rs"], [(hunk(3, 1, 3, 2), "y\nz\n".to_owned())]);
+        assert_eq!(got["gone.rs"], [(hunk(1, 2, 0, 0), String::new())]);
+        let long: String = (0..30).map(|n| format!("{n}\n")).collect();
+        assert!(cut(&long).ends_with("19\n… 10 more lines\n"));
+    }
+
+    fn changed(file: &str, at: (u32, u32), hunk: &str) -> Changed {
+        Changed {
+            by: 2,
+            name: "web".into(),
+            branch: "feat/web".into(),
+            file: file.into(),
+            at,
+            hunk: hunk.into(),
+        }
+    }
+
+    /// An edit that meets a region hears it once, one that doesn't hears
+    /// nothing, and a new version of the change is news again.
+    #[test]
+    fn an_edit_hears_of_each_version_of_a_change_it_meets_once() {
+        let mut foreign = Foreign {
+            regions: vec![changed("src/a.rs", span(40, 42), "fn web() {}\n")],
+            ..Foreign::default()
+        };
+        let mut told = std::collections::HashSet::new();
+        let mut ask = |f: &Foreign, file: &str, spans: Option<&[(u32, u32)]>| {
+            warning(f, file, spans, |k| told.insert(k.to_owned()))
+        };
+        assert_eq!(ask(&foreign, "src/a.rs", Some(&[span(10, 12)])), None);
+        assert_eq!(ask(&foreign, "src/b.rs", None), None);
+        let text = ask(&foreign, "src/a.rs", Some(&[span(43, 50)])).unwrap();
+        assert!(
+            text.contains("Session web (feat/web) changed lines 40–42")
+                && text.contains("```\nfn web() {}\n```")
+                && text.contains("Build against their change"),
+            "{text}"
+        );
+        assert_eq!(ask(&foreign, "src/a.rs", None), None, "said once");
+        // Moved by other edits, the same change isn't news; rewritten, it is.
+        foreign.regions[0].at = span(44, 46);
+        assert_eq!(ask(&foreign, "src/a.rs", None), None);
+        foreign.regions[0].hunk = "fn web2() {}\n".into();
+        assert!(ask(&foreign, "src/a.rs", None).unwrap().contains("fn web2"));
     }
 
     #[test]
@@ -733,7 +1189,7 @@ fn the_poll_runs_nothing_a_checkout_names() {
     let ran = crate::worktree::tests::arm(&at);
     std::fs::write(at.join("a.txt"), "two\n").unwrap();
     std::fs::write(at.join("b.txt"), "new\n").unwrap();
-    let (_, _, files) = changes(&at).unwrap();
+    let (_, _, _, files) = changes(&at).unwrap();
     assert!(
         files.contains("a.txt") && files.contains("b.txt"),
         "{files:?}"
@@ -869,6 +1325,69 @@ mod watch_tests {
             .output()
             .unwrap();
         assert!(staged.stdout.is_empty(), "the poll staged something");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #348: an agent about to edit lines another live agent changed
+    /// hears whose change it is and their version, in its own line numbers, even
+    /// in a file it hasn't touched yet; an edit elsewhere hears nothing, a repeat
+    /// nothing, and a rewrite of the change is news again.
+    #[tokio::test]
+    async fn an_edit_of_lines_another_agent_changed_is_warned_once() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-warn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let base: String = (1..=20).map(|n| format!("{n}\n")).collect();
+        write(&repo, "src/foo.rs", &base);
+        write(&repo, "src/bar.rs", &base);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let wt = |branch: &str| {
+            let path = dir.join(branch.replace('/', "-"));
+            let at = path.to_str().unwrap();
+            git(&repo, &["worktree", "add", "-q", "-b", branch, at]);
+            path
+        };
+        let (api, web) = (wt("feat/api"), wt("feat/web"));
+        let edit = |at: &Path, file: &str, from: &str, to: &str| {
+            let now = std::fs::read_to_string(at.join(file)).unwrap();
+            write(at, file, &now.replacen(from, to, 1));
+        };
+        // api adds two lines up top of foo.rs; web rewrites base line 10 of both
+        // files, uncommitted.
+        edit(&api, "src/foo.rs", "1\n", "1\nnew\nnew\n");
+        edit(&web, "src/foo.rs", "10\n", "web 10\n");
+        edit(&web, "src/bar.rs", "10\n", "web 10\n");
+
+        let registry = registry(&dir);
+        let a = agent(&registry, &api, "api");
+        let _w = agent(&registry, &web, "web");
+        registry.watch_overlaps().await;
+        let id = a.info().id;
+        let ask = |file: &str, lines: Option<Vec<(u32, u32)>>| {
+            let Reply::Text { text } = registry.edit_check(id, &api.join(file), lines).unwrap()
+            else {
+                panic!("not text");
+            };
+            text
+        };
+        // api's copy has base line 10 at line 12.
+        assert_eq!(ask("src/foo.rs", Some(vec![(3, 5)])), "", "far away");
+        let text = ask("src/foo.rs", Some(vec![(12, 12)]));
+        assert!(
+            text.contains("Session web (feat/web) changed line 12")
+                && text.contains("```\nweb 10\n```"),
+            "{text}"
+        );
+        assert_eq!(ask("src/foo.rs", Some(vec![(11, 13)])), "", "said once");
+        // A file api hasn't touched: warned before the collision, at web's line.
+        assert!(ask("src/bar.rs", None).contains("changed line 10"));
+        // web rewrites its change: the next poll makes it news again.
+        edit(&web, "src/foo.rs", "web 10\n", "web ten\n");
+        registry.watch_overlaps().await;
+        assert!(ask("src/foo.rs", Some(vec![(12, 12)])).contains("web ten"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
