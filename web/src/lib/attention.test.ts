@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, recordLine, sessionKind, waitingSessions, type Waiting } from "./attention";
-import type { AgentState, Decision, Item, LaunchOffer, QueueItem } from "../proto";
+import { attention, bytes, diskLine, filedLine, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import type { AgentState, Decision, Item, LaunchOffer, QueueItem, SessionInfo } from "../proto";
 
 const q = (session: number, state: AgentState, since: number, flag = false): QueueItem =>
   ({
@@ -101,5 +101,18 @@ describe("recordLine", () => {
     const [a] = list({ launches: [{ ...offer(1, 1), title: "Fix login", number: 42, why: "next in the backlog" }] });
     if (a.kind !== "decide") throw new Error(a.kind);
     expect(recordLine(a)).toEqual({ word: "Ready", name: "Fix login", where: "api#42", ask: "start it? · next in the backlog" });
+  });
+});
+
+describe("sessionRows", () => {
+  const session = (id: number) => ({ id }) as unknown as SessionInfo;
+  it("lists every session, the ones waiting on you too, so the count never drops when one asks (#387)", () => {
+    const sessions = [session(3), session(1), session(2)];
+    const rows = sessionRows(sessions);
+    expect(rows.map(({ s, n }) => [s.id, n])).toEqual([
+      [3, 1],
+      [1, 2],
+      [2, 3],
+    ]);
   });
 });

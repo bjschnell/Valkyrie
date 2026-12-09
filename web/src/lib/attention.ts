@@ -3,7 +3,7 @@
 // Sessions are round dots (Ask, Stuck, Done); records are squares (Disk,
 // Decide, Filed).
 import { agentFiled, base } from "./backlog";
-import type { Decision, Item, LaunchOffer, LowDisk, QueueItem } from "../proto";
+import type { Decision, Item, LaunchOffer, LowDisk, QueueItem, SessionInfo } from "../proto";
 
 export type AttnKind = "disk" | "ask" | "stuck" | "done" | "decide" | "filed";
 
@@ -131,3 +131,8 @@ export function bytes(n: number): string {
 export function diskLine(low: LowDisk[]): string {
   return low.map((d) => `${bytes(d.free)} free · ${d.path}`).join(" · ");
 }
+
+/** The Inbox's Sessions rows, each with its tab number (Alt+digit goes to it):
+ * every session, the ones waiting on you too, so the count is how many you have
+ * going and never drops when one asks (#387). */
+export const sessionRows = (sessions: SessionInfo[]) => sessions.map((s, i) => ({ s, n: i + 1 }));
