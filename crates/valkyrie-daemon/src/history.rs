@@ -16,6 +16,10 @@ use valkyrie_proto::{PastSession, Reply, Size, SpawnSpec};
 /// How far back the history reaches: as far as the digest does.
 pub const REACH_MS: u64 = digest::LONGEST_MS;
 
+/// Why a session whose agent deleted its conversation can't come back (#382).
+pub(crate) const FORGOTTEN: &str =
+    "its agent deleted the conversation (Claude Code keeps them about 30 days)";
+
 /// How a past session comes back, or why it can't.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -38,6 +42,9 @@ pub(crate) struct Regrow {
 pub(crate) fn plan(run: &Run) -> Result<Plan, String> {
     if run.conversation.is_none() {
         return Err("its agent never named its conversation".into());
+    }
+    if crate::digest::forgotten(run) {
+        return Err(FORGOTTEN.into());
     }
     let command = command(run)?;
     let dir = run
@@ -328,6 +335,15 @@ mod tests {
         let mut r = run("claude", "claude", &dir);
         r.conversation = None;
         assert!(plan(&r).unwrap_err().contains("conversation"));
+        // #382: its transcript is where the hooks said, so it comes back; once
+        // Claude has deleted it, it can't, and says why.
+        let mut r = run("claude", "claude", &dir);
+        let transcript = dir.join("c1.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        r.transcript = Some(transcript.clone());
+        assert!(plan(&r).is_ok());
+        std::fs::remove_file(&transcript).unwrap();
+        assert_eq!(plan(&r).unwrap_err(), FORGOTTEN);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

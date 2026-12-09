@@ -164,9 +164,11 @@ impl Registry {
             let by_key: BTreeMap<&str, &digest::Run> =
                 runs.iter().map(|r| (r.key.as_str(), r)).collect();
             for hit in hits.iter_mut().filter(|h| h.session.is_none()) {
-                hit.resume = by_key
-                    .get(hit.key.as_str())
-                    .and_then(|run| resume(run, &around.talking));
+                let Some(run) = by_key.get(hit.key.as_str()) else {
+                    continue;
+                };
+                hit.forgotten = forgotten(run);
+                hit.resume = resume(run, &around.talking);
             }
             SearchResults {
                 query,
@@ -272,6 +274,9 @@ fn unnamed(session: &str) -> String {
 /// shell in it resumes as the agent alone, its options unknown. `None` while a
 /// live session is in that conversation: two agents would write one transcript.
 pub(crate) fn resume(run: &digest::Run, talking: &HashSet<String>) -> Option<Vec<String>> {
+    if forgotten(run) {
+        return None;
+    }
     let conversation = run
         .conversation
         .as_deref()
@@ -287,6 +292,13 @@ pub(crate) fn resume(run: &digest::Run, talking: &HashSet<String>) -> Option<Vec
         return None;
     }
     adapter.restore(&command, Some(conversation))
+}
+
+/// Whether the run's agent deleted its conversation: its hooks named where it
+/// was kept and it isn't there any more (Claude Code keeps them about 30 days).
+/// Not known, it's assumed still there (#382).
+pub(crate) fn forgotten(run: &digest::Run) -> bool {
+    run.transcript.as_deref().is_some_and(|p| !p.exists())
 }
 
 /// The runs of every log written to since `since` that started by `until`, each
@@ -451,6 +463,12 @@ mod tests {
         );
         let talking = std::collections::HashSet::from(["c1".to_owned()]);
         assert_eq!(super::resume(&run, &talking), None, "already resumed");
+        // #382: Claude deleted the conversation; not known where, assume it's there.
+        run.transcript = Some("/nowhere/c1.jsonl".into());
+        assert!(super::forgotten(&run));
+        assert_eq!(super::resume(&run, &none), None, "nothing to resume");
+        run.transcript = None;
+        assert!(!super::forgotten(&run));
         run.agent = Some("codex".into());
         run.command = vec!["claude".into()];
         assert_eq!(
