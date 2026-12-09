@@ -1,10 +1,12 @@
-//! The board (backlog #378): several sessions' work side by side, `F` from the
-//! Inbox. `f` on a session puts it on the board or takes it off; the daemon
-//! keeps which sessions are on it, so the web app shows the same board. Each
-//! tile is a session's state, what it says it's doing, and the bottom of its
-//! screen, kept live. One tile has the keys: ↩ attaches it, 1-9 answer it when
-//! it asks. It's a view, not a layout: tabs and splits stay as they are.
+//! Watch (backlog #378, #381): several sessions' work side by side, `F` from the
+//! Inbox. `f` on a session watches it or stops; the daemon keeps which sessions
+//! you watch (the wire calls it the board), so the web app's Watch tab shows the
+//! same ones. Each tile is a session's state, what it says it's doing, and the
+//! bottom of its screen, kept live. One tile has the keys: ↩ attaches it, 1-9
+//! answer it when it asks, `/` writes a line to it. It's a view, not a layout:
+//! tabs and splits stay as they are.
 
+use crate::edit::LineEdit;
 use crate::theme::{state_icon, state_word};
 use crate::{App, answerable, fit, next_key, now_ms};
 use ratatui::layout::Rect;
@@ -17,37 +19,54 @@ use valkyrie_proto::{AgentState, BOARD_MAX, SessionId, SessionInfo};
 /// Under this many columns the tiles stack; from it, two go side by side.
 const SIDE_BY_SIDE: u16 = 100;
 
-/// The board page's own state: which tile has the keys, and each tile's screen.
+/// Between a line and its Enter: long enough that the two can't arrive as one
+/// read, which an agent takes for a paste (the web app waits as long).
+const ENTER_GAP: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Watch's own state: which tile has the keys, and each tile's screen.
 #[derive(Debug, Default)]
 pub(crate) struct Page {
-    /// The tile with the keys, by its place on the board.
+    /// The tile with the keys, by its place on Watch.
     pub(crate) focus: usize,
+    /// A line being written to a tile (`/`): which session, and the text.
+    typing: Option<(SessionId, LineEdit)>,
+    /// The start of a character split across reads, while typing.
+    partial: Vec<u8>,
+    /// Inside a bracketed paste, while typing: its line breaks become spaces.
+    paste: bool,
     /// Each tile's screen text, as last read.
     screens: HashMap<SessionId, String>,
     /// Where each tile was last drawn, for the mouse.
     hits: std::cell::RefCell<Vec<(Rect, SessionId)>>,
 }
 
-/// What a key on the board asks the app to do.
+/// What a key on Watch asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Do {
     Close,
     Attach(SessionId),
     /// Type this digit into the session: an answer to what it asks.
     Answer(SessionId, u8),
-    /// Take it off the board.
+    /// Stop watching it.
     Off(SessionId),
+    /// Type this line into it, then Enter.
+    Say(SessionId, String),
 }
 
 impl Page {
-    /// Keys while the board is open: j/k (or the arrows) move between tiles, ↩
-    /// attaches one, 1-9 answer it, `f` takes it off, Esc, `q` or `F` close.
+    /// Keys while Watch is open: j/k (or the arrows) move between tiles, ↩
+    /// attaches one, 1-9 answer it, `/` writes a line to it, `f` stops watching
+    /// it, Esc, `q` or `F` close.
     pub(crate) fn keys(&mut self, mut bytes: &[u8], tiles: &[SessionId]) -> Vec<Do> {
         let mut out = Vec::new();
         while !bytes.is_empty() {
             let key = next_key(bytes);
             let whole = key.len() == bytes.len();
             bytes = &bytes[key.len()..];
+            if self.typing.is_some() {
+                self.type_key(key, whole, &mut out);
+                continue;
+            }
             let n = tiles.len();
             self.focus = self.focus.min(n.saturating_sub(1));
             let here = tiles.get(self.focus).copied();
@@ -63,12 +82,52 @@ impl Page {
                 b"\r" | b"\n" => out.extend(here.map(Do::Attach)),
                 [d @ b'1'..=b'9'] => out.extend(here.map(|id| Do::Answer(id, d - b'0'))),
                 b"f" => out.extend(here.map(Do::Off)),
+                b"/" => self.typing = here.map(|id| (id, LineEdit::default())),
                 b"\x1b" if whole => out.push(Do::Close),
                 b"q" | b"F" | [0x03] => out.push(Do::Close),
                 _ => {}
             }
         }
         out
+    }
+
+    /// A key while writing to a tile: ↩ sends the line, Esc drops it, a paste's
+    /// line breaks are spaces, the rest edits it.
+    fn type_key(&mut self, key: &[u8], whole: bool, out: &mut Vec<Do>) {
+        let Some((id, text)) = &mut self.typing else {
+            return;
+        };
+        match key {
+            b"\x1b[200~" => self.paste = true,
+            b"\x1b[201~" => self.paste = false,
+            b"\r" | b"\n" | b"\t" if self.paste => text.insert(" "),
+            b"\r" | b"\n" => {
+                let line = text.text().trim().to_owned();
+                if !line.is_empty() {
+                    out.push(Do::Say(*id, line));
+                }
+                self.typing = None;
+            }
+            b"\x1b" if whole => self.typing = None,
+            [0x03] => self.typing = None,
+            [b] if *b >= 0x20 && *b != 0x7f => {
+                let typed = crate::backlog::decode(&mut self.partial, key);
+                text.insert(&typed);
+            }
+            _ => {
+                text.key(key);
+            }
+        }
+        if self.typing.is_none() {
+            self.partial.clear();
+            self.paste = false;
+        }
+    }
+
+    /// The session a line is being written to, if one is.
+    #[cfg(test)]
+    pub(crate) fn typing_to(&self) -> Option<SessionId> {
+        self.typing.as_ref().map(|(id, _)| *id)
     }
 
     /// The tile at a point, from the last draw.
@@ -81,8 +140,8 @@ impl Page {
     }
 }
 
-/// The sessions on the board, in the order they went on.
-pub(crate) fn on_board(sessions: &[SessionInfo]) -> Vec<&SessionInfo> {
+/// The sessions you watch, in the order you started watching them.
+pub(crate) fn on_watch(sessions: &[SessionInfo]) -> Vec<&SessionInfo> {
     let mut on: Vec<&SessionInfo> = sessions.iter().filter(|s| s.board.is_some()).collect();
     on.sort_by_key(|s| (s.board, s.id));
     on
@@ -135,75 +194,76 @@ fn tile_areas(area: Rect, n: usize) -> (Vec<Rect>, Vec<Rect>) {
 }
 
 impl App {
-    /// The ids on the board, in the order they went on.
-    pub(crate) fn board_ids(&self) -> Vec<SessionId> {
-        on_board(&self.sessions).iter().map(|s| s.id).collect()
+    /// The ids you watch, in the order you started watching them.
+    pub(crate) fn watch_ids(&self) -> Vec<SessionId> {
+        on_watch(&self.sessions).iter().map(|s| s.id).collect()
     }
 
-    /// `f`: puts session `id` on the board, or takes it off.
-    pub(crate) async fn toggle_board(&mut self, id: SessionId) {
+    /// `f`: watches session `id`, or stops.
+    pub(crate) async fn toggle_watch(&mut self, id: SessionId) {
         let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
             return;
         };
         let on = s.board.is_none();
         let name = s.name.clone();
         match self.client.board(id, on).await {
-            Ok(()) if on => self.say(format!("{name} is on the board · F shows it")),
-            Ok(()) => self.say(format!("{name} is off the board")),
+            Ok(()) if on => self.say(format!("watching {name} · F shows it")),
+            Ok(()) => self.say(format!("stopped watching {name}")),
             Err(e) => self.say(format!("{e:#}")),
         }
         self.refresh().await;
     }
 
-    /// `F`: opens the board.
-    pub(crate) async fn open_board(&mut self) {
-        self.board = Some(Page::default());
-        self.load_board().await;
+    /// `F`: opens Watch.
+    pub(crate) async fn open_watch(&mut self) {
+        self.watch = Some(Page::default());
+        self.load_watch().await;
     }
 
     /// Reads each tile's screen; a slow daemon keeps the last one.
-    pub(crate) async fn load_board(&mut self) {
-        if self.board.is_none() {
+    pub(crate) async fn load_watch(&mut self) {
+        if self.watch.is_none() {
             return;
         }
-        for id in self.board_ids() {
+        for id in self.watch_ids() {
             let dump = tokio::time::timeout(crate::PREVIEW_WAIT, self.client.dump(id)).await;
-            if let (Ok(Ok(text)), Some(page)) = (dump, &mut self.board) {
+            if let (Ok(Ok(text)), Some(page)) = (dump, &mut self.watch) {
                 page.screens.insert(id, text);
             }
         }
-        if let Some(page) = &mut self.board {
-            let ids = on_board(&self.sessions);
+        if let Some(page) = &mut self.watch {
+            let ids = on_watch(&self.sessions);
             page.screens.retain(|id, _| ids.iter().any(|s| s.id == *id));
         }
     }
 
-    /// Keys while the board is open.
-    pub(crate) async fn board_keys(&mut self, bytes: &[u8]) {
-        let tiles = self.board_ids();
-        let Some(page) = &mut self.board else {
+    /// Keys while Watch is open.
+    pub(crate) async fn watch_keys(&mut self, bytes: &[u8]) {
+        let tiles = self.watch_ids();
+        let Some(page) = &mut self.watch else {
             return;
         };
         for act in page.keys(bytes, &tiles) {
             match act {
-                Do::Close => self.board = None,
+                Do::Close => self.watch = None,
                 Do::Attach(id) => {
                     self.park();
                     self.attach(id).await;
                     self.unpark_unless_attached();
                     return;
                 }
-                Do::Answer(id, n) => self.answer_on_board(id, n),
-                Do::Off(id) => self.toggle_board(id).await,
+                Do::Answer(id, n) => self.answer_on_watch(id, n),
+                Do::Off(id) => self.toggle_watch(id).await,
+                Do::Say(id, line) => self.say_to(id, line),
             }
         }
     }
 
-    /// A press on the board: a tile gets the keys; a press on the one that has
+    /// A press on Watch: a tile gets the keys; a press on the one that has
     /// them attaches it.
-    pub(crate) async fn board_mouse(&mut self, x: u16, y: u16) {
-        let tiles = self.board_ids();
-        let Some(page) = &mut self.board else {
+    pub(crate) async fn watch_mouse(&mut self, x: u16, y: u16) {
+        let tiles = self.watch_ids();
+        let Some(page) = &mut self.watch else {
             return;
         };
         let Some(id) = page.tile_at(x, y) else {
@@ -211,13 +271,31 @@ impl App {
         };
         let place = tiles.iter().position(|&t| t == id);
         if place == Some(page.focus) {
-            self.board_keys(b"\r").await;
+            self.watch_keys(b"\r").await;
         } else if let Some(place) = place {
             page.focus = place;
         }
     }
 
-    fn answer_on_board(&mut self, id: SessionId, n: u8) {
+    /// Types `line` into session `id`, then Enter a moment later.
+    fn say_to(&mut self, id: SessionId, line: String) {
+        let name = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map_or_else(|| "it".to_owned(), |s| s.name.clone());
+        if let Err(e) = self.client.input(id, line.into_bytes()) {
+            return self.status = format!("couldn't write to {name}: {e:#}");
+        }
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(ENTER_GAP).await;
+            let _ = client.input(id, b"\r".to_vec());
+        });
+        self.status = format!("sent to {name}");
+    }
+
+    fn answer_on_watch(&mut self, id: SessionId, n: u8) {
         let Some(q) = self.queue.iter().find(|q| q.session == id) else {
             return self.say("1-9 answer a session that asks".into());
         };
@@ -231,12 +309,12 @@ impl App {
         }
     }
 
-    /// The board over home, under the section strip.
-    pub(crate) fn draw_board(&self, frame: &mut ratatui::Frame, page: &Page) {
+    /// Watch over home, under the section strip.
+    pub(crate) fn draw_watch(&self, frame: &mut ratatui::Frame, page: &Page) {
         let t = self.settings.theme;
         let rect = crate::section_rect(frame.area());
         frame.render_widget(Clear, rect);
-        let tiles = on_board(&self.sessions);
+        let tiles = on_watch(&self.sessions);
         let focus = page.focus.min(tiles.len().saturating_sub(1));
         let asks = tiles
             .get(focus)
@@ -244,19 +322,32 @@ impl App {
             .is_some_and(answerable);
 
         let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let mut hints = hint(" ↩ ", "attach ").to_vec();
-        if asks {
-            hints.extend(hint(" 1-9 ", "answer "));
-        }
-        hints.extend(hint(" f ", "take off "));
-        hints.extend(hint(" esc ", "back "));
         let title = Line::from(vec![
-            " Board ".fg(t.fg).bold(),
+            " Watch ".fg(t.fg).bold(),
             format!("· {} of {BOARD_MAX} ", tiles.len()).fg(t.muted),
         ]);
-        let block = crate::section_block(t).title(title).title_bottom(
-            crate::page_footer(hints, "j/k move", rect.width.saturating_sub(2), t).left_aligned(),
-        );
+        // Writing to a tile, the footer is the line being written.
+        let footer = if let Some((id, text)) = &page.typing {
+            let name = tiles
+                .iter()
+                .find(|s| s.id == *id)
+                .map_or("it", |s| s.name.as_str());
+            let label = format!(" to {} ", fit(name, 24));
+            let room = (rect.width as usize).saturating_sub(label.chars().count() + 4);
+            let mut spans = vec![label.fg(t.accent).bold(), " ".into()];
+            spans.extend(text.spans(room, t));
+            Line::from(spans)
+        } else {
+            let mut hints = hint(" ↩ ", "attach ").to_vec();
+            if asks {
+                hints.extend(hint(" 1-9 ", "answer "));
+            }
+            hints.extend(hint(" / ", "write "));
+            hints.extend(hint(" f ", "stop watching "));
+            hints.extend(hint(" esc ", "back "));
+            crate::page_footer(hints, "j/k move", rect.width.saturating_sub(2), t).left_aligned()
+        };
+        let block = crate::section_block(t).title(title).title_bottom(footer);
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         // A row between the title and the tiles.
@@ -269,10 +360,10 @@ impl App {
         page.hits.borrow_mut().clear();
         if tiles.is_empty() {
             let lines = vec![
-                Line::from("Nothing on the board.".fg(t.secondary())),
+                Line::from("Not watching anything.".fg(t.secondary())),
                 Line::from(
                     format!(
-                        "f on a session in the Inbox puts it here, to follow its work beside the others' ({BOARD_MAX} at most)."
+                        "f on a session in the Inbox watches it here, beside the others ({BOARD_MAX} at most)."
                     )
                     .fg(t.muted),
                 ),
@@ -452,13 +543,35 @@ mod tests {
         assert_eq!(page.keys(b"f", &tiles), vec![Do::Off(9)]);
         assert_eq!(page.keys(b"\x1b", &tiles), vec![Do::Close]);
         assert_eq!(page.keys(b"F", &tiles), vec![Do::Close]);
+        // `/` writes a line to the tile with the keys; ↩ sends it, Esc drops it.
+        assert!(page.keys(b"/fix it", &tiles).is_empty());
+        assert_eq!(page.typing_to(), Some(9));
+        assert_eq!(
+            page.keys(b"\x7fs\r", &tiles),
+            vec![Do::Say(9, "fix is".into())]
+        );
+        assert_eq!(page.typing_to(), None);
+        page.keys(b"/j\x1b", &tiles);
+        assert_eq!(page.typing_to(), None, "Esc drops the line");
+        assert_eq!(page.focus, 2, "keys typed in the line don't move the focus");
+        // A paste is one line; an empty one sends nothing.
+        assert_eq!(
+            page.keys(b"/\x1b[200~a\nb\x1b[201~\r", &tiles),
+            vec![Do::Say(9, "a b".into())]
+        );
+        assert!(page.keys(b"/  \r", &tiles).is_empty());
+        assert_eq!(
+            page.keys("/é\r".as_bytes(), &tiles),
+            vec![Do::Say(9, "é".into())]
+        );
         // Nothing on it: keys that need a tile do nothing.
         let mut empty = Page::default();
-        assert!(empty.keys(b"j\rf1", &[]).is_empty());
+        assert!(empty.keys(b"j\rf1/", &[]).is_empty());
+        assert_eq!(empty.typing_to(), None);
     }
 
     #[test]
-    fn the_board_is_in_the_order_sessions_went_on() {
+    fn watch_is_in_the_order_sessions_were_watched() {
         let s = |id: SessionId, board: Option<u64>| -> SessionInfo {
             let mut s: SessionInfo = serde_json::from_value(serde_json::json!({
                 "id": id, "name": "s", "command": ["sh"], "cwd": "/",
@@ -469,7 +582,7 @@ mod tests {
             s
         };
         let sessions = [s(1, Some(30)), s(2, None), s(3, Some(10)), s(4, Some(20))];
-        let ids: Vec<_> = on_board(&sessions).iter().map(|s| s.id).collect();
+        let ids: Vec<_> = on_watch(&sessions).iter().map(|s| s.id).collect();
         assert_eq!(ids, vec![3, 4, 1]);
     }
 }

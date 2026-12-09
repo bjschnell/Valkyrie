@@ -1517,9 +1517,9 @@ wrap?: Wrap | null,
  */
 supervisor?: boolean, 
 /**
- * On the board, the view that shows several sessions' work side by side
- * (backlog #378): since when, in ms since the epoch, which orders the board.
- * Every client shows the same board.
+ * Watched: on the board, which clients show as Watch, several sessions'
+ * work side by side (backlog #378, #381). Since when, in ms since the epoch,
+ * which orders it. Every client watches the same sessions.
  */
 board?: number | null, };
 

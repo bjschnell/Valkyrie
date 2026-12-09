@@ -35,7 +35,7 @@ export function ChatView({
   info: SessionInfo | undefined;
   scroller: RefObject<HTMLDivElement | null>;
   onTerminal: () => void;
-  /** Another conversation than the open session's: a tile's on the board. */
+  /** Another conversation than the open session's: a tile's on Watch. */
   chat?: Chat | null;
 }) {
   const open = useApp((s) => s.chat);
@@ -64,7 +64,7 @@ export function ChatView({
           Chat reads Claude Code's and Codex's own transcripts. This session hasn't named one, so start a
           prompt, or use the terminal.
         </p>
-        {/* On the board, one of several: not the view's primary button (rule 2). */}
+        {/* On Watch, one of several: not the view's primary button (rule 2). */}
         <button className={given === undefined ? "primary" : "ghost"} onClick={onTerminal}>
           {given === undefined ? "Show the terminal" : "Open it"}
         </button>
