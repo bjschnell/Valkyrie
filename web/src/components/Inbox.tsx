@@ -22,7 +22,7 @@ import { ConnectionPill, StateIcon } from "./bits";
 import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
 import { isRecord, RecordRow, useAttention } from "./Attention";
-import { sessionKind } from "../lib/attention";
+import { sessionKind, sessionRows } from "../lib/attention";
 import { NotifyHint } from "./Notify";
 import { QuotaMeter } from "./Quota";
 import { Backdrop } from "./Backdrop";
@@ -37,7 +37,6 @@ const go = (id: number) => {
 /** Home: who needs you, with the answers right on the card, then every session.
  * `home`: the pane beside it shows the home composer (#275). */
 export function Inbox({ beside, pane, home = false }: { beside?: number | null; pane?: string | null; home?: boolean } = {}) {
-  const queue = useApp((s) => s.queue);
   const sessions = useApp((s) => s.sessions);
   const status = useApp((s) => s.status);
   useEffect(() => {
@@ -59,18 +58,17 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
   // The one row swiped open to show its Close button.
   const [swiped, setSwiped] = useState<SessionId | null>(null);
   // Everything waiting on you, sessions (Ask, Stuck, Done) then records (Decide,
-  // Filed), each drawn once: a waiting session as its card, the rest as a row
-  // under Sessions, in tab order whatever their state, so a row only moves when
-  // it starts or stops waiting on you. A row keeps its number, which Alt+digit
-  // goes to.
+  // Filed): a waiting session as its card. Sessions lists every session in tab
+  // order whatever its state, the waiting ones too, so its rows never move and
+  // its count never drops when one asks (#387). A row keeps its number, which
+  // Alt+digit goes to.
   const needs = useAttention();
   const records = needs.filter(isRecord);
   const waiting = needs.flatMap((a) => (isRecord(a) ? [] : [a.item]));
-  const queued = new Set(queue.map((q) => q.session));
-  const rows = sessions.map((s, i) => ({ s, n: i + 1 })).filter(({ s }) => !queued.has(s.id));
+  const rows = sessionRows(sessions);
   // What j/k move through, in the order they're drawn: `new` for New session,
-  // keys, `s<id>` for a session.
-  const order = [...(wide ? ["new"] : []), ...needs.map((a) => a.key), ...rows.map(({ s }) => `s${s.id}`)];
+  // keys (`s<id>` for a waiting session's card), `r<id>` for a row under Sessions.
+  const order = [...(wide ? ["new"] : []), ...needs.map((a) => a.key), ...rows.map(({ s }) => `r${s.id}`)];
   const selected = order[sel] ?? null;
 
   // n starts a session; j/k pick a card or row, Enter opens it (or a record's
@@ -81,7 +79,7 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
     setSel(next);
     document.querySelectorAll<HTMLElement>("[data-pick]")[next]?.scrollIntoView({ block: "nearest" });
   };
-  const sessionOf = (key: string | null) => (key?.startsWith("s") ? Number(key.slice(1)) : null);
+  const sessionOf = (key: string | null) => (key && /^[sr]\d+$/.test(key) ? Number(key.slice(1)) : null);
   const open = () => {
     if (selected === "new") return void (location.hash = "#/new");
     const id = sessionOf(selected);
@@ -141,7 +139,7 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
       key={s.id}
       s={s}
       n={n}
-      picked={selected === `s${s.id}`}
+      picked={selected === `r${s.id}`}
       current={beside === s.id}
       swiped={swiped === s.id}
       onSwipe={(open) => setSwiped((was) => (open ? s.id : was === s.id ? null : was))}
