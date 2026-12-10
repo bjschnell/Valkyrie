@@ -9014,6 +9014,12 @@ fn inbox_session_row(
     if s.status.agent != "generic" && !s.status.hooked {
         text.push("  no hooks yet".fg(t.secondary()).italic());
     }
+    // A cheap model's second look at it while it's stuck (backlog #352): words,
+    // in the text's own color, since it says nothing of its state.
+    if let Some(ghost) = &s.ghost {
+        text.push("  · ".fg(t.muted));
+        text.push(ghost.clone().fg(t.secondary()));
+    }
     // Another live agent's work conflicts with this one's (ADR-0019 §1). Being
     // untangled carries its own ⇄ (backlog #349); a bare overlap gets ⚠.
     if let Some(overlap) = &s.overlap {
@@ -10234,6 +10240,7 @@ mod tests {
             chat: None,
             overlap: None,
             report: None,
+            ghost: None,
             wrap: None,
             supervisor: false,
             board: None,

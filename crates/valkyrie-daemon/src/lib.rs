@@ -14,6 +14,7 @@ mod extract;
 mod facts;
 mod files;
 mod foreground;
+mod ghost;
 mod guard;
 mod habit;
 mod history;
@@ -1434,6 +1435,17 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         let heard = s.hook(&agent, sent_us, payload);
                         if let Some((cwd, seen)) = heard.seen {
                             let _ = registry.seen.send((session, cwd, seen));
+                        }
+                        match heard.ghost {
+                            Some(ghost::Heard::Stuck(moment)) => registry.start_ghost(&s, moment),
+                            Some(ghost::Heard::Outcome(record)) => {
+                                let registry = registry.clone();
+                                let s = s.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    registry.ghost_outcome(&s, record)
+                                });
+                            }
+                            None => {}
                         }
                         habit::record_outcomes(&registry, &s);
                         // Git and `gh` take a while; the record can wait, the hook can't.

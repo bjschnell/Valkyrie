@@ -1974,6 +1974,7 @@ mod tests {
             chat: None,
             overlap: None,
             report: None,
+            ghost: None,
             wrap: None,
             supervisor: false,
             board: None,

@@ -1512,6 +1512,13 @@ overlap?: string | null,
  */
 report?: string | null, 
 /**
+ * A second look (backlog #352): while a cheap model reads this stuck
+ * agent's moment, "second look…"; then "second look: <its suggestion>",
+ * until the next attempt shows whether it helped. Beside the state, which
+ * it never changes.
+ */
+ghost?: string | null, 
+/**
  * Where its agent said its work got to at the end of its last turn (`valk
  * wrap`, backlog #354, protocol 62). Kept until the next one; `was` once a
  * turn began after it.

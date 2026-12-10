@@ -81,6 +81,40 @@ is ready, a model is asked once whether the first waiting item really needs its
 unfinished blocker. Start two items this way and a `template: launch` / `on:
 ready` policy is proposed, and once accepted it starts them on its own.
 
+## A second look at a stuck agent
+
+When a live Claude agent keeps hitting the same wall, a cheap model takes one
+look and suggests one thing. Stuck means either:
+
+- the same failure (the same tool, and the same error once numbers, paths and
+  ids are taken out) three times, with no call of that tool working in between;
+- or `ghost_calls` tool calls (40 by default) without a file changing, with at
+  least two of them failing. An agent that's only reading code isn't stuck.
+
+The model (Haiku unless `ghost_model` says otherwise) runs with no tools, hooks,
+MCP servers or settings: it can't edit, run anything or talk to you. It reads
+the failing call and its output, the branch's diff against its base, and up to
+five hits from agent notes and past sessions for that error, all redacted. The
+hits are logged in `served.jsonl` like a search's. It answers with one
+suggestion, or with nothing.
+
+The agent gets the suggestion once, framed as an unreviewed observation and not
+an instruction. It comes with the result of its next tool call, or with your
+next prompt, whichever is first. While the model reads, the session line says
+`second look…`, then `second look: <the suggestion>` until the agent's next call
+of that tool shows whether it helped.
+
+Guards:
+
+- at most one a session an hour;
+- not with the supervisor or Context off, or `ghost = off` in `settings.toml`;
+- not once the week's quota is at `quota_hold` percent (95 by default).
+
+Every suggestion is recorded in `supervisor.jsonl`, along with how the next
+attempt went (worked, failed the same way, failed another way, or never came).
+`valk supervise` shows the tally for the repository, so you can turn it off if
+it doesn't help. Only Claude runs it for now (`ghost_agent = claude`).
+
 ## The supervisor page
 
 Everything the supervisor waits on you for, and what it did, in one place.

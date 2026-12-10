@@ -596,6 +596,7 @@ function SessionRow({
             })()}
             {resets && state === "paused" ? ` · resets ${resets}` : ""}
             {s.report ? <span className="report"> · {s.report}</span> : null}
+            {s.ghost ? <span> · {s.ghost}</span> : null}
           </span>
           {s.overlap ? (
             <span className="row-sub row-overlap">

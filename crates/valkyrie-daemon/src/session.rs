@@ -313,6 +313,8 @@ struct State {
     /// The status published on it with `valk status` (`report`), and when it
     /// expires (ms since the epoch; `u64::MAX`: never).
     report: Option<(String, u64)>,
+    /// Its stuck detector and second look (backlog #352).
+    ghost: crate::ghost::Ghost,
     /// Where its agent said its work got to at the end of a turn (`valk wrap`).
     wrap: Option<valkyrie_proto::Wrap>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
@@ -335,6 +337,8 @@ pub struct Heard {
     /// A turn end of the session's own agent: the work state to read (the read's
     /// number and where), off the hook path.
     pub read: Option<(u64, PathBuf)>,
+    /// Stuck, or how the attempt after a second look went (backlog #352).
+    pub ghost: Option<crate::ghost::Heard>,
 }
 
 /// A reply to a stop short of shipping, and how far the work got by the next
@@ -492,6 +496,7 @@ impl Session {
             overlap: None,
             foreign: Default::default(),
             report: None,
+            ghost: Default::default(),
             wrap: None,
             prompts: 0,
             said: Default::default(),
@@ -618,6 +623,7 @@ impl Session {
             overlap: None,
             foreign: Default::default(),
             report: None,
+            ghost: Default::default(),
             wrap: saved.wrap,
             prompts: 0,
             said: Default::default(),
@@ -1068,6 +1074,7 @@ impl Session {
         let now = now_ms();
         let mut state = self.state.locked();
         let mut read = None;
+        let mut ghost = None;
         state.log(
             now,
             "hook",
@@ -1083,6 +1090,11 @@ impl Session {
             state.activity.note(&payload, now);
             state.guard.hook(&payload);
             read = state.pairing.hook(agent, &payload, &self.cwd);
+            let line = state.ghost.line();
+            ghost = state.ghost.note(&payload, now, crate::ghost::calls());
+            if state.ghost.line() != line {
+                self.changed.notify_one();
+            }
         }
         // Only a session start names the conversation, and not mid-turn: Codex hooks
         // are global, so a `codex exec` the agent runs reports its own one-shot id.
@@ -1136,7 +1148,7 @@ impl Session {
         if ours && state.tracker.hook(&events, sent_us, now, self.watching()) {
             self.after_change(&mut state, now);
         }
-        Heard { seen, read }
+        Heard { seen, read, ghost }
     }
 
     /// Periodic: screen heuristics once output is quiet (glances in between), then
@@ -1677,6 +1689,41 @@ impl Session {
             .log(now_ms(), "merged", json!({"pr": pr, "typed": typed}));
     }
 
+    /// Starts a second look, if one may start now: its run number.
+    pub fn ghost_start(&self) -> Option<u64> {
+        let now = now_ms();
+        let mut state = self.state.locked();
+        let run = state.ghost.start(now)?;
+        state.log(now, "ghost", json!({"run": run, "started": true}));
+        self.changed.notify_one();
+        Some(run)
+    }
+
+    /// A second look came back with `suggestion`, or with nothing.
+    pub fn ghost_ready(
+        &self,
+        run: u64,
+        moment: &valkyrie_context::ghost::Moment,
+        model: &str,
+        suggestion: Option<&str>,
+    ) {
+        let mut state = self.state.locked();
+        state.ghost.ready(run, moment, model, suggestion);
+        state.log(
+            now_ms(),
+            "ghost",
+            json!({"run": run, "model": model, "suggestion": suggestion}),
+        );
+        self.changed.notify_one();
+    }
+
+    /// Its agent was handed the second look on a prompt.
+    pub fn ghost_delivered(&self) {
+        let mut state = self.state.locked();
+        state.ghost.delivered();
+        state.log(now_ms(), "ghost", json!({"delivered": "prompt"}));
+    }
+
     /// The name the user gave it, if they did.
     pub fn own_name(&self) -> Option<String> {
         self.name.locked().clone()
@@ -1862,6 +1909,7 @@ impl Session {
             chat: state.chat.clone(),
             overlap: state.overlap.clone(),
             report: live_report(&state.report, now_ms()),
+            ghost: state.ghost.line(),
             wrap: state.wrap.clone(),
             supervisor: self.is_supervisor(),
             board: self.board(),

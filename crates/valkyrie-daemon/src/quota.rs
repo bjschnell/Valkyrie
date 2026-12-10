@@ -86,6 +86,34 @@ fn reset_of(quota: &Quota, window: &str, now: u64) -> Option<u64> {
         .min()
 }
 
+/// The default for `quota_hold`: the share of the seven-day window past which
+/// work Valkyrie would start on its own waits (backlog #306).
+pub(crate) const HOLD: u8 = 95;
+
+/// `quota_hold` from `settings.toml`, a percent of the seven-day window, else
+/// [`HOLD`].
+pub(crate) fn hold() -> u8 {
+    valkyrie_proto::setting("quota_hold")
+        .and_then(|v| v.trim_end_matches('%').trim().parse::<u8>().ok())
+        .filter(|n| *n <= 100)
+        .unwrap_or(HOLD)
+}
+
+/// Why work Valkyrie starts on its own should wait at `now`: the week's window
+/// at or past `hold` percent, as of a reading whose window hasn't reset yet.
+/// `None` without a reading: nothing says to wait.
+pub(crate) fn held_back(held: Option<&Quota>, hold: u8, now: u64) -> Option<String> {
+    let week = held?.limits.iter().find(|l| l.name == "seven_day")?;
+    // Past its reset, the reading says nothing of this week.
+    if week.resets_at.is_some_and(|at| at <= now) || week.used < hold {
+        return None;
+    }
+    Some(format!(
+        "the week's quota is at {}% (hold at {hold}%)",
+        week.used
+    ))
+}
+
 fn save(path: &Path, quota: &Quota) -> anyhow::Result<()> {
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(quota)?)?;
@@ -131,6 +159,29 @@ mod tests {
         save(&path, &reading(5, 42)).unwrap();
         assert_eq!(load(&path).as_deref(), Some(&reading(5, 42)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn work_waits_past_the_hold_until_the_week_resets() {
+        let week = |used, resets_at| Quota {
+            at: 100,
+            limits: vec![QuotaLimit {
+                name: "seven_day".into(),
+                used,
+                resets_at: Some(resets_at),
+            }],
+        };
+        assert_eq!(held_back(None, 95, 200), None);
+        assert_eq!(held_back(Some(&week(94, 900)), 95, 200), None);
+        assert!(
+            held_back(Some(&week(95, 900)), 95, 200)
+                .unwrap()
+                .contains("95%")
+        );
+        // Reset since the reading.
+        assert_eq!(held_back(Some(&week(99, 900)), 95, 1000), None);
+        // The five-hour window doesn't hold it.
+        assert_eq!(held_back(Some(&reading(100, 99)), 95, 5), None);
     }
 
     #[test]

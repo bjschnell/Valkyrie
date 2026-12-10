@@ -1553,6 +1553,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 bail!("--attach goes with `valk supervise session`");
             }
             let client = connect(&socket).await?.0;
+            let asked = mode.is_none();
             let on = client.supervise(mode.map(|m| m == "on")).await?;
             println!(
                 "{on}: {}",
@@ -1563,6 +1564,9 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     "flagged sessions show their flag and offer nothing; no step runs on its own"
                 }
             );
+            if asked {
+                print!("{}", second_looks(&std::env::current_dir()?));
+            }
             Ok(())
         }
         Some(Cmd::Notify { text, sound }) => {
@@ -2054,6 +2058,34 @@ fn parse_stage(s: &str) -> Result<valkyrie_proto::Stage, String> {
             .collect();
         format!("one of {}", names.join(", "))
     })
+}
+
+/// How the ghost pair (backlog #352) has done in the repository at `cwd`, for
+/// `valk supervise`: whether it's on, and how the attempt after each suggestion
+/// went, so it can be turned off if it doesn't help.
+fn second_looks(cwd: &std::path::Path) -> String {
+    use valkyrie_context::{ghost, steps};
+    let root = valkyrie_context::project::root(cwd);
+    let store = valkyrie_context::Store::new(context::store_base());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let t = ghost::tally(&store.ghosts(&root, now));
+    let on = match valkyrie_proto::setting_on("VALK_GHOST", "ghost") {
+        true => "on",
+        false => "off (ghost = off in settings.toml)",
+    };
+    format!(
+        "second looks: {on}. Last {days} days here: {runs} run, {suggested} suggested; \
+         the next attempt worked {worked}, failed {failed}, never came {none}.\n",
+        days = steps::STEP_DAYS,
+        runs = t.runs,
+        suggested = t.suggested,
+        worked = t.worked,
+        failed = t.failed,
+        none = t.no_attempt,
+    )
 }
 
 #[cfg(test)]

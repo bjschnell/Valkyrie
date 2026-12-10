@@ -14,6 +14,7 @@ pub mod files;
 pub mod find;
 pub mod flake;
 pub mod flaketree;
+pub mod ghost;
 pub mod git;
 pub mod handoff;
 pub mod inject;
@@ -993,12 +994,26 @@ impl Store {
         self.append_supervisor(root, &record, now)
     }
 
-    /// Appends `line` to `root`'s `supervisor.jsonl`. Past [`FAILURES_COMPACT`]
-    /// bytes, the steps and conflicts older than [`steps::STEP_DAYS`] days, and
-    /// any line neither, are dropped first.
+    /// Appends `line` to `root`'s `supervisor.jsonl`, compacted first
+    /// ([`Store::compact_steps`]).
     fn append_supervisor(&self, root: &Path, line: &serde_json::Value, now: u64) -> Result<()> {
         use std::io::Write;
         self.mark_project(root)?;
+        let path = self.steps_file(root);
+        self.compact_steps(root, now)?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .with_context(|| format!("open {}", path.display()))?;
+        writeln!(file, "{line}")?;
+        Ok(())
+    }
+
+    /// Past [`FAILURES_COMPACT`] bytes, drops from `supervisor.jsonl` what's
+    /// older than [`steps::STEP_DAYS`] days, keeping every kind of record in
+    /// it: steps, conflicts (backlog #349) and ghosts (#352), in their order.
+    fn compact_steps(&self, root: &Path, now: u64) -> Result<()> {
         let path = self.steps_file(root);
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > FAILURES_COMPACT) {
             let fresh = |at: u64| now.saturating_sub(at) <= steps::STEP_DAYS * 86_400;
@@ -1010,6 +1025,9 @@ impl Store {
                     if v["kind"] == "conflict" {
                         return v["at"].as_u64().is_some_and(fresh).then_some(v);
                     }
+                    if let Some(g) = ghost::Record::from_json(&v) {
+                        return fresh(g.at).then(|| g.to_json());
+                    }
                     steps::Record::from_json(&v)
                         .filter(|r| fresh(r.at))
                         .map(|r| r.to_json())
@@ -1018,13 +1036,25 @@ impl Store {
                 .collect();
             write_atomic(&path, &kept)?;
         }
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .with_context(|| format!("open {}", path.display()))?;
-        writeln!(file, "{line}")?;
         Ok(())
+    }
+
+    /// Records a ghost's suggestion or its outcome in `root`'s `supervisor.jsonl`
+    /// (backlog #352).
+    pub fn record_ghost(&self, root: &Path, record: &ghost::Record, now: u64) -> Result<()> {
+        self.append_supervisor(root, &record.to_json(), now)
+    }
+
+    /// The ghosts recorded in `root` over the last [`steps::STEP_DAYS`] days,
+    /// oldest first.
+    pub fn ghosts(&self, root: &Path, now: u64) -> Vec<ghost::Record> {
+        std::fs::read_to_string(self.steps_file(root))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| ghost::Record::from_json(&v))
+            .filter(|r| now.saturating_sub(r.at) <= steps::STEP_DAYS * 86_400)
+            .collect()
     }
 
     /// The conflicts recorded in `root`, oldest first, as written.
@@ -1605,6 +1635,24 @@ mod tests {
         f.store
             .record_conflict(&f.repo, &conflict(now), now)
             .unwrap();
+        // Ghosts (backlog #352) share the file too.
+        let ghost = |at: u64| ghost::Record {
+            at,
+            session: "web".into(),
+            run: 1,
+            why: ghost::Why::Repeat,
+            tool: "Bash".into(),
+            signature: 1,
+            model: "haiku".into(),
+            suggestion: Some("Try X.".into()),
+            outcome: None,
+        };
+        f.store
+            .record_ghost(&f.repo, &ghost(now - 100 * day), now)
+            .unwrap();
+        f.store.record_ghost(&f.repo, &ghost(now), now).unwrap();
+        let lines = std::fs::read_to_string(f.store.steps_file(&f.repo)).unwrap();
+        assert_eq!(lines.matches("\"ghost\":true").count(), 2);
         // Steps read past the conflicts, and the conflicts are marked as such.
         assert_eq!(f.store.steps(&f.repo, now), vec![step(now - 1)]);
         let found = f.store.conflicts(&f.repo);
@@ -1621,6 +1669,9 @@ mod tests {
         let found = f.store.conflicts(&f.repo);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["at"], now);
+        assert_eq!(f.store.ghosts(&f.repo, now), vec![ghost(now)]);
+        let lines = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(lines.matches("\"ghost\":true").count(), 1);
         assert!(std::fs::metadata(&path).unwrap().len() < 4096);
     }
 
