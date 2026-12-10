@@ -599,7 +599,10 @@ function SessionRow({
             {s.ghost ? <span> · {s.ghost}</span> : null}
           </span>
           {s.overlap ? (
-            <span className="row-sub row-overlap">⚠ {s.overlap}</span>
+            <span className="row-sub row-overlap">
+              {/* An untangling note carries its own ⇄ (backlog #349). */}
+              {s.overlap.startsWith("⇄") ? s.overlap : `⚠ ${s.overlap}`}
+            </span>
           ) : null}
         </span>
         <span className="row-age">{age(s.status.since_ms, now)}</span>

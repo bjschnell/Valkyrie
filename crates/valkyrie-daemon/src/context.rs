@@ -492,6 +492,13 @@ impl Registry {
                 }
             }
         }
+        // A conflict it doesn't own: who does, and to build around it (#349).
+        if let Some(says) = crate::overlap::instruction(&me.foreign(), |k| me.tell(k)) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&says);
+        }
         // Adopted into the backlog, or its finds accepted, since its last prompt:
         // said once, first.
         let adopted = me

@@ -1442,6 +1442,12 @@ impl Session {
         });
     }
 
+    /// Writes into the event log that a conflict with another live agent is
+    /// over (backlog #349).
+    pub fn log_untangled(&self, fields: Value) {
+        self.state.locked().log(now_ms(), "untangled", fields);
+    }
+
     /// Writes a supervisor step into the session's event log (ADR-0019 §6).
     pub fn log_step(&self, fields: Value) {
         self.state.locked().log(now_ms(), "supervisor", fields);

@@ -237,6 +237,15 @@ impl Watching {
         }
     }
 
+    /// The repositories and branches with an open PR, as last read (one `gh`
+    /// couldn't read this time counts: it was open when it last could).
+    pub(crate) fn open_branches(&self) -> HashSet<(PathBuf, String)> {
+        self.prs
+            .values()
+            .filter_map(|e| Some((e.pr.project.clone(), e.pr.branch.clone()?)))
+            .collect()
+    }
+
     /// Whether a merge doomed a PR since this was last asked.
     pub(crate) fn take_rerun(&mut self) -> bool {
         std::mem::take(&mut self.rerun)

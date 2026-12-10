@@ -9020,10 +9020,16 @@ fn inbox_session_row(
         text.push("  · ".fg(t.muted));
         text.push(ghost.clone().fg(t.secondary()));
     }
-    // Another live agent changed the same files (ADR-0019 §1).
+    // Another live agent's work conflicts with this one's (ADR-0019 §1). Being
+    // untangled carries its own ⇄ (backlog #349); a bare overlap gets ⚠.
     if let Some(overlap) = &s.overlap {
         // A warning, not a state: the glyph says so, the stuck color would lie.
-        text.push("  ⚠ ".fg(t.secondary()));
+        let glyph = if overlap.starts_with('⇄') {
+            "  "
+        } else {
+            "  ⚠ "
+        };
+        text.push(glyph.fg(t.secondary()));
         text.push(overlap.clone().fg(t.secondary()));
     }
     inbox_row(
@@ -9989,6 +9995,28 @@ mod tests {
             paused_line(&s, 1_798_762_800 - 6 * 86_400, &tz),
             "paused · weekly limit · resets Fri 00:20"
         );
+    }
+
+    /// A session being untangled from another (backlog #349) shows its ⇄ note as
+    /// it comes; a bare overlap is marked as a warning.
+    #[test]
+    fn an_untangling_note_keeps_its_own_glyph() {
+        let shown = |overlap: &str| {
+            let mut s = info(1);
+            s.overlap = Some(overlap.into());
+            let line = inbox_session_row(&s, None, 0, 0, 200, &theme::DRACULA);
+            line.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        let untangling = shown("⇄ untangling src/a.rs line 3 with #2 web (#2 owns it)");
+        assert!(
+            untangling.contains("  ⇄ untangling src/a.rs line 3 with #2 web (#2 owns it)")
+                && !untangling.contains('⚠'),
+            "{untangling}"
+        );
+        assert!(shown("overlaps session web on src/a.rs").contains("⚠ overlaps session web"));
     }
 
     /// `$VISUAL` may quote a path with spaces and carry arguments: it runs

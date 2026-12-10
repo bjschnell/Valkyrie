@@ -264,10 +264,11 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<PathBuf>,
     /// One line when another live agent's work in the same repository would
-    /// conflict with this one's, e.g. "conflicts with session api on src/foo.rs
-    /// lines 40–72", or "overlaps session api on src/foo.rs" when only the files
-    /// are known (ADR-0019 §1, protocol 31; backlog #347). Shown beside the state,
-    /// which it never changes.
+    /// conflict with this one's, e.g. "⇄ untangling src/foo.rs lines 40–72 with
+    /// #3 api (#3 owns it)" until the two merge cleanly (backlog #347, #349), or
+    /// "overlaps session api on src/foo.rs" when only the files are known
+    /// (ADR-0019 §1, protocol 31). Shown beside the state, which it never
+    /// changes; clients mark a line not starting with ⇄ as a warning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlap: Option<String>,
     /// A short status the agent or a script published on it with `valk status`,

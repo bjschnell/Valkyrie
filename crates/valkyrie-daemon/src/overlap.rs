@@ -2,8 +2,8 @@
 //! backlogs #107 and #347). Two agents in separate worktrees of one repository
 //! only find out when one's pull request conflicts, so each poll compares what
 //! they changed and notes each agent of a pair whose work wouldn't merge:
-//! "conflicts with session X on src/foo.rs lines 40–72", shown beside its state.
-//! It flags only, and types nothing into an agent.
+//! "⇄ untangling src/foo.rs lines 40–72 with #3 api", shown beside its state.
+//! It types nothing into an agent.
 //!
 //! Two steps, the cheap one first:
 //!
@@ -29,6 +29,17 @@
 //! once per version of the change. That answer reads only what the last poll
 //! kept: no git in the hook's path.
 //!
+//! Each file a pair conflicts on gets one owner when the conflict opens
+//! (backlog #349), by rule, never by the agents talking it out: an open pull
+//! request beats none; then whoever changed the file first (its first commit's
+//! author date, or the poll that first saw it changed); then the lower session
+//! number. The owner hears nothing and its edit warnings about those lines go
+//! quiet; the other agent is told on its next prompt to build on the owner's
+//! version or keep out of those lines, and to ask the user if it can't. Only a
+//! later poll's clean merge of the two snapshots resolves it (or one session
+//! ending); that leaves an `untangled` line in both event logs and a record in
+//! the repository's `supervisor.jsonl`.
+//!
 //! A poll of `git diff <merge-base>` reads what a merge would collide on, in any
 //! worktree, committed or not. A file watch would need a watcher per worktree,
 //! ignores for build output, and a diff afterwards anyway to learn what differs
@@ -36,6 +47,7 @@
 
 use crate::Registry;
 use crate::activity::plain;
+use crate::lock::Locked;
 use crate::work;
 use crate::worktree::{GIT_TIMEOUT, git_out, git_raw};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -59,14 +71,16 @@ struct Place {
     /// This session's own checkout: two sessions in one checkout share every file.
     checkout: PathBuf,
     branch: String,
+    /// Where its branch left the default one.
+    fork: String,
     files: BTreeSet<String>,
 }
 
-/// What differs from the default branch in `cwd`'s checkout: files changed since
-/// the branch left it (committed, staged or not) and files git doesn't track yet.
+/// Session `session`'s place, from its `cwd`, and what differs there from the
+/// default branch: files changed since the branch left it (committed, staged or not) and files git doesn't track yet.
 /// `None` outside git, on a detached head, on the default branch itself (its work
 /// has no pull request to conflict) or when there's no base to compare with.
-fn changes(cwd: &Path) -> Option<(PathBuf, PathBuf, String, BTreeSet<String>)> {
+fn changes(cwd: &Path, session: SessionId, name: String) -> Option<Place> {
     let checkout =
         std::fs::canonicalize(git_out(cwd, &["rev-parse", "--show-toplevel"]).ok()?).ok()?;
     let branch = work::current_branch(cwd)?;
@@ -95,7 +109,15 @@ fn changes(cwd: &Path) -> Option<(PathBuf, PathBuf, String, BTreeSet<String>)> {
                 .map(str::to_owned),
         );
     }
-    Some((project::root(cwd), checkout, branch, files))
+    Some(Place {
+        session,
+        name,
+        repo: project::root(cwd),
+        checkout,
+        branch,
+        fork,
+        files,
+    })
 }
 
 /// A commit of everything in `checkout` as it is now, its parent the checkout's
@@ -392,17 +414,19 @@ fn listed(items: Vec<String>) -> String {
 }
 
 /// The note for each session in a pair that conflicts, none for the rest.
-/// `pairs` is `suspects` with each pair's verdict.
+/// `pairs` is `suspects` with each pair's verdict; `tangles` says who owns each
+/// conflicting file.
 fn notes(
     places: &[Place],
     pairs: &[(usize, usize, Vec<String>, Verdict)],
+    tangles: &Tangles,
 ) -> BTreeMap<SessionId, String> {
-    let mut conflicts: BTreeMap<SessionId, Vec<String>> = BTreeMap::new();
+    let mut untangling: BTreeMap<SessionId, Vec<String>> = BTreeMap::new();
     let mut overlaps: BTreeMap<SessionId, Vec<String>> = BTreeMap::new();
     for (i, j, shared, verdict) in pairs {
         for (me, other, mine) in [(*i, *j, true), (*j, *i, false)] {
-            let with = plain(&places[other].name, MAX_NAME);
-            let session = places[me].session;
+            let (session, with) = (places[me].session, places[other].session);
+            let name = plain(&places[other].name, MAX_NAME);
             match verdict {
                 Verdict::Clean => {}
                 Verdict::Unknown => {
@@ -410,7 +434,7 @@ fn notes(
                     overlaps
                         .entry(session)
                         .or_default()
-                        .push(format!("session {with} on {}", listed(files)));
+                        .push(format!("session {name} on {}", listed(files)));
                 }
                 Verdict::Clashes(clashes) => {
                     let regions = clashes
@@ -423,10 +447,21 @@ fn notes(
                             }
                         })
                         .collect();
-                    conflicts
+                    let owners: BTreeSet<SessionId> = clashes
+                        .iter()
+                        .filter_map(|c| tangles.get(&tangle_key(session, with, &c.file)))
+                        .map(|t| t.owner)
+                        .collect();
+                    let owns = match owners.iter().next() {
+                        _ if owners.len() > 1 => " (owners split by file)".to_owned(),
+                        Some(o) if *o == session => " (this one owns it)".to_owned(),
+                        Some(o) => format!(" (#{o} owns it)"),
+                        None => String::new(),
+                    };
+                    untangling
                         .entry(session)
                         .or_default()
-                        .push(format!("session {with} on {}", listed(regions)));
+                        .push(format!("{} with #{with} {name}{owns}", listed(regions)));
                 }
             }
         }
@@ -434,8 +469,8 @@ fn notes(
     let mut out = BTreeMap::new();
     for p in places {
         let mut parts = Vec::new();
-        if let Some(c) = conflicts.get(&p.session) {
-            parts.push(format!("conflicts with {}", c.join("; ")));
+        if let Some(c) = untangling.get(&p.session) {
+            parts.push(format!("⇄ untangling {}", c.join("; ")));
         }
         if let Some(o) = overlaps.get(&p.session) {
             parts.push(format!("overlaps {}", o.join("; ")));
@@ -445,6 +480,306 @@ fn notes(
         }
     }
     out
+}
+
+/// How a conflict's owner was picked (backlog #349): the first rule that tells
+/// the two sessions apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    /// One has an open pull request and the other doesn't.
+    Pr,
+    /// One changed the file first.
+    First,
+    /// The lower session number.
+    Lower,
+}
+
+impl Rule {
+    fn as_str(self) -> &'static str {
+        match self {
+            Rule::Pr => "open-pr",
+            Rule::First => "first",
+            Rule::Lower => "lower-number",
+        }
+    }
+
+    /// Why the owner owns it, said to the other agent.
+    fn why(self) -> &'static str {
+        match self {
+            Rule::Pr => "it has an open pull request",
+            Rule::First => "it changed the file first",
+            Rule::Lower => {
+                "neither has a pull request or changed it first, and its session number is lower"
+            }
+        }
+    }
+}
+
+/// Two live agents' work conflicting on one file, open until a poll merges
+/// their snapshots cleanly. Its owner is picked once, when it opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tangle {
+    pub owner: SessionId,
+    pub rule: Rule,
+    repo: PathBuf,
+    /// Both sessions as they were when it opened: id, name, branch.
+    sides: [(SessionId, String, String); 2],
+    /// When it opened, in seconds.
+    opened: u64,
+    /// The other session's prompts then, for the turns it took.
+    prompts: u64,
+}
+
+impl Tangle {
+    /// The session that doesn't own it.
+    fn other(&self) -> SessionId {
+        if self.sides[0].0 == self.owner {
+            self.sides[1].0
+        } else {
+            self.sides[0].0
+        }
+    }
+}
+
+/// Open conflicts by the pair's sessions, lower first, and the file.
+pub(crate) type Tangles = BTreeMap<(SessionId, SessionId, String), Tangle>;
+
+fn tangle_key(a: SessionId, b: SessionId, file: &str) -> (SessionId, SessionId, String) {
+    (a.min(b), a.max(b), file.to_owned())
+}
+
+/// What the overlap poll keeps between polls for owning conflicts.
+#[derive(Debug, Default)]
+pub(crate) struct Untangling {
+    pub tangles: Tangles,
+    /// When a poll first saw each session's change to each file, in seconds.
+    seen: HashMap<(SessionId, String), u64>,
+}
+
+/// A conflict that's over: its pair merges cleanly ("resolved") or one of its
+/// sessions ended ("ended").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Closed {
+    pub file: String,
+    pub tangle: Tangle,
+    pub outcome: &'static str,
+    /// The non-owner's prompts while it was open, when known.
+    pub turns: Option<u64>,
+}
+
+/// When the earliest commit since `p`'s branch left the default one that
+/// changed `file` was written (its author date, which a rebase keeps), in
+/// seconds; `None` when none did (it's uncommitted) or git fails.
+fn first_commit(p: &Place, file: &str) -> Option<u64> {
+    let range = format!("{}..HEAD", p.fork);
+    let out = Git::at(&p.checkout, GIT_TIMEOUT)
+        .with_env("GIT_LITERAL_PATHSPECS", "1")
+        .run(&["log", "--format=%at", "--no-renames", &range, "--", file])
+        .ok()?;
+    String::from_utf8_lossy(&out)
+        .lines()
+        .last()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Opens a tangle for each file a pair now conflicts on, with an owner picked by
+/// rule, and closes those that are over. A pair git couldn't judge, or with a
+/// session that's live but couldn't be read, keeps its tangles open: only a
+/// clean merge resolves one. `live` is every live agent session; `open_pr` each
+/// repository's branches with an open PR; `began` when a place's first commit
+/// changed a file; `prompts` each session's prompts so far; `now` in seconds.
+#[allow(clippy::too_many_arguments)]
+fn settle(
+    u: &mut Untangling,
+    places: &[Place],
+    pairs: &[(usize, usize, Vec<String>, Verdict)],
+    live: &BTreeSet<SessionId>,
+    open_pr: &std::collections::HashSet<(PathBuf, String)>,
+    mut began: impl FnMut(&Place, &str) -> Option<u64>,
+    prompts: &HashMap<SessionId, u64>,
+    now: u64,
+) -> Vec<Closed> {
+    let read: BTreeSet<SessionId> = places.iter().map(|p| p.session).collect();
+    u.seen
+        .retain(|(s, f), _| match places.iter().find(|p| p.session == *s) {
+            Some(p) => p.files.contains(f),
+            None => live.contains(s),
+        });
+    for p in places {
+        for f in &p.files {
+            u.seen.entry((p.session, f.clone())).or_insert(now);
+        }
+    }
+    let mut held = BTreeSet::new();
+    for (i, j, _, verdict) in pairs {
+        let (a, b) = (&places[*i], &places[*j]);
+        match verdict {
+            Verdict::Clean => {}
+            Verdict::Unknown => {
+                let pair = (a.session.min(b.session), a.session.max(b.session));
+                held.extend(u.tangles.keys().filter(|k| (k.0, k.1) == pair).cloned());
+            }
+            Verdict::Clashes(clashes) => {
+                for c in clashes {
+                    let key = tangle_key(a.session, b.session, &c.file);
+                    held.insert(key.clone());
+                    if u.tangles.contains_key(&key) {
+                        continue;
+                    }
+                    let has_pr = |p: &Place| open_pr.contains(&(p.repo.clone(), p.branch.clone()));
+                    let mut when = |p: &Place| {
+                        let seen = u.seen.get(&(p.session, c.file.clone())).copied();
+                        [seen, began(p, &c.file)].into_iter().flatten().min()
+                    };
+                    let (owner, rule) = if has_pr(a) != has_pr(b) {
+                        (if has_pr(a) { a } else { b }, Rule::Pr)
+                    } else {
+                        match (when(a), when(b)) {
+                            (Some(x), Some(y)) if x != y => {
+                                (if x < y { a } else { b }, Rule::First)
+                            }
+                            _ => (if a.session < b.session { a } else { b }, Rule::Lower),
+                        }
+                    };
+                    let other = if owner.session == a.session { b } else { a };
+                    let mut sides = [a, b].map(|p| (p.session, p.name.clone(), p.branch.clone()));
+                    sides.sort();
+                    u.tangles.insert(
+                        key,
+                        Tangle {
+                            owner: owner.session,
+                            rule,
+                            repo: a.repo.clone(),
+                            sides,
+                            opened: now,
+                            prompts: prompts.get(&other.session).copied().unwrap_or(0),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    // A live session the poll couldn't read can't be judged either way.
+    for key in u.tangles.keys() {
+        let unread = |s: &SessionId| live.contains(s) && !read.contains(s);
+        if unread(&key.0) || unread(&key.1) {
+            held.insert(key.clone());
+        }
+    }
+    let over: Vec<_> = u
+        .tangles
+        .keys()
+        .filter(|k| !held.contains(*k))
+        .cloned()
+        .collect();
+    over.into_iter()
+        .filter_map(|key| {
+            let tangle = u.tangles.remove(&key)?;
+            let ended = !live.contains(&key.0) || !live.contains(&key.1);
+            let turns = prompts
+                .get(&tangle.other())
+                .map(|n| n.saturating_sub(tangle.prompts));
+            Some(Closed {
+                file: key.2,
+                tangle,
+                outcome: if ended { "ended" } else { "resolved" },
+                turns,
+            })
+        })
+        .collect()
+}
+
+/// Each session's side of the open conflicts it's in, for `Foreign::held`.
+fn held_by(
+    places: &[Place],
+    pairs: &[(usize, usize, Vec<String>, Verdict)],
+    tangles: &Tangles,
+) -> BTreeMap<SessionId, Vec<Held>> {
+    let mut out: BTreeMap<SessionId, Vec<Held>> = BTreeMap::new();
+    for (i, j, _, verdict) in pairs {
+        let Verdict::Clashes(clashes) = verdict else {
+            continue;
+        };
+        for c in clashes {
+            let (a, b) = (&places[*i], &places[*j]);
+            let Some(t) = tangles.get(&tangle_key(a.session, b.session, &c.file)) else {
+                continue;
+            };
+            for (me, other, lines) in [(a, b, &c.a), (b, a, &c.b)] {
+                out.entry(me.session).or_default().push(Held {
+                    with: other.session,
+                    name: other.name.clone(),
+                    branch: other.branch.clone(),
+                    file: c.file.clone(),
+                    owner: t.owner,
+                    rule: t.rule,
+                    opened: t.opened,
+                    lines: lines.clone().unwrap_or_default(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// A conflict a session is in, as its agent hears of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Held {
+    /// The other session.
+    pub with: SessionId,
+    pub name: String,
+    pub branch: String,
+    pub file: String,
+    pub owner: SessionId,
+    pub rule: Rule,
+    pub opened: u64,
+    /// The conflicting lines in this session's copy; empty when unknown.
+    lines: Vec<Lines>,
+}
+
+/// What a session's agent is told, once per conflict, when it doesn't own one
+/// it's in: who does and why, and to build on their version or keep out of
+/// those lines. The owner hears nothing. `None` when there's nothing new.
+pub(crate) fn instruction(foreign: &Foreign, mut told: impl FnMut(&str) -> bool) -> Option<String> {
+    let parts: Vec<String> = foreign
+        .held
+        .iter()
+        .filter(|h| h.owner == h.with)
+        .filter(|h| told(&format!("untangle {} {} {}", h.with, h.file, h.opened)))
+        .map(|h| {
+            let at = match h.lines.as_slice() {
+                [] => String::new(),
+                ls => format!(
+                    " {}",
+                    ls.iter()
+                        .map(|l| region("", Some(*l)).trim_start().to_owned())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            format!(
+                "- {}{at} (your copy's numbering): session #{} {} ({}) owns it, because {}.",
+                plain(&h.file, MAX_FILE),
+                h.with,
+                plain(&h.name, MAX_NAME),
+                plain(&h.branch, MAX_NAME),
+                h.rule.why()
+            )
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Your uncommitted or unmerged work conflicts with another live agent's, which owns \
+         these lines (Valkyrie, backlog #349):\n{}\n\
+         Build on its version of those lines, or keep your change outside them; don't \
+         overwrite its code. If your feature can't work without changing them, say so and \
+         ask the user. Valkyrie checks the two merge cleanly again on its own.",
+        parts.join("\n")
+    ))
 }
 
 /// The most lines of another agent's version kept for a warning, and of
@@ -470,11 +805,14 @@ pub(crate) struct Changed {
 /// What a session's last poll kept for its edits to be checked against.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Foreign {
+    pub me: SessionId,
     /// The session's checkout, which edited paths are taken from.
     pub checkout: PathBuf,
     /// The files it changed itself.
     pub mine: BTreeSet<String>,
     pub regions: Vec<Changed>,
+    /// The open conflicts it's in, and who owns each (backlog #349).
+    pub held: Vec<Held>,
 }
 
 /// Whether half-line spans `a` and `b` meet as git's merge sees changes: with
@@ -668,9 +1006,11 @@ fn foreigners(
         out.insert(
             me.session,
             Foreign {
+                me: me.session,
                 checkout: me.checkout.clone(),
                 mine: me.files.clone(),
                 regions,
+                held: Vec::new(),
             },
         );
     }
@@ -742,6 +1082,15 @@ pub(crate) fn warning(
 ) -> Option<String> {
     let mut parts = Vec::new();
     for c in foreign.regions.iter().filter(|c| c.file == file) {
+        let owner = foreign
+            .held
+            .iter()
+            .find(|h| h.with == c.by && h.file == c.file)
+            .map(|h| (h.owner, h.rule));
+        // The owner of a conflict carries on without a word (backlog #349).
+        if owner.is_some_and(|(o, _)| o == foreign.me) {
+            continue;
+        }
         if let Some(spans) = spans
             && !spans.iter().any(|s| meets(*s, c.at))
         {
@@ -774,12 +1123,16 @@ pub(crate) fn warning(
         } else {
             "changed"
         };
+        let owns = match owner {
+            Some((_, rule)) => format!(" It owns these lines, because {}.", rule.why()),
+            None => String::new(),
+        };
         parts.push(if c.hunk.is_empty() {
-            format!("{who} {did} {at} (your copy's numbering) in its worktree.")
+            format!("{who} {did} {at} (your copy's numbering) in its worktree.{owns}")
         } else {
             let fence = if c.hunk.contains("```") { "~~~~" } else { "```" };
             format!(
-                "{who} {did} {at} (your copy's numbering) in its worktree. Their version:\n{fence}\n{}{fence}",
+                "{who} {did} {at} (your copy's numbering) in its worktree.{owns} Their version:\n{fence}\n{}{fence}",
                 c.hunk
             )
         });
@@ -833,14 +1186,18 @@ impl Registry {
     }
 
     /// Notes on every live agent session whose work would conflict with another's
-    /// in its repository, and clears the notes that no longer hold. Returns how
-    /// many sessions show one now.
+    /// in its repository, and clears the notes that no longer hold. Each conflict
+    /// gets an owner by rule when it opens, and is logged when it's over (backlog
+    /// #349). Returns how many sessions show a note now.
     pub(crate) async fn watch_overlaps(&self) -> usize {
-        let sessions: Vec<_> = self
-            .listed()
-            .into_iter()
+        let all = self.listed();
+        let sessions: Vec<_> = all
+            .iter()
             .filter(|s| !s.exited() && s.agent_behind().is_some())
             .collect();
+        let live: BTreeSet<SessionId> = sessions.iter().map(|s| s.info().id).collect();
+        let prompts: HashMap<SessionId, u64> =
+            all.iter().map(|s| (s.info().id, s.prompts())).collect();
         let asked: Vec<(SessionId, String, PathBuf)> = sessions
             .iter()
             .map(|s| {
@@ -848,39 +1205,83 @@ impl Registry {
                 (info.id, info.name, info.cwd)
             })
             .collect();
-        let notes = tokio::task::spawn_blocking(move || {
+        let open_pr = self.watching.locked().open_branches();
+        let mut untangling = std::mem::take(&mut *self.untangling.locked());
+        let now = crate::session::now_ms() / 1000;
+        let polled = tokio::task::spawn_blocking(move || {
             let places: Vec<Place> = asked
                 .into_iter()
-                .filter_map(|(session, name, cwd)| {
-                    let (repo, checkout, branch, files) = changes(&cwd)?;
-                    Some(Place {
-                        session,
-                        name,
-                        repo,
-                        checkout,
-                        branch,
-                        files,
-                    })
-                })
+                .filter_map(|(session, name, cwd)| changes(&cwd, session, name))
                 .collect();
             let mut snaps = Snaps::new(snapshot);
-            let notes = notes(&places, &judge(&places, &mut snaps));
-            let foreign = foreigners(&places, |p| snaps.of(p));
-            (notes, foreign)
+            let pairs = judge(&places, &mut snaps);
+            let closed = settle(
+                &mut untangling,
+                &places,
+                &pairs,
+                &live,
+                &open_pr,
+                first_commit,
+                &prompts,
+                now,
+            );
+            let notes = notes(&places, &pairs, &untangling.tangles);
+            let mut held = held_by(&places, &pairs, &untangling.tangles);
+            let mut foreign = foreigners(&places, |p| snaps.of(p));
+            for (id, f) in foreign.iter_mut() {
+                f.held = held.remove(id).unwrap_or_default();
+            }
+            (notes, foreign, untangling, closed)
         })
-        .await
-        .unwrap_or_default();
-        let (notes, mut foreign) = notes;
+        .await;
+        let Ok((notes, mut foreign, untangling, closed)) = polled else {
+            return 0;
+        };
+        *self.untangling.locked() = untangling;
         let mut changed = false;
         for s in self.listed() {
             let id = s.info().id;
             changed |= s.set_overlap(notes.get(&id).cloned());
             s.set_foreign(foreign.remove(&id).unwrap_or_default());
         }
+        for c in &closed {
+            self.untangled(c, now);
+        }
         if changed {
             self.host.changed.notify_one();
         }
         notes.len()
+    }
+
+    /// A conflict is over: a line in both sessions' event logs, and one in the
+    /// repository's `supervisor.jsonl` to tune the rules with later.
+    fn untangled(&self, c: &Closed, now: u64) {
+        let t = &c.tangle;
+        for (me, other) in [(&t.sides[0], &t.sides[1]), (&t.sides[1], &t.sides[0])] {
+            if let Ok(s) = self.get(me.0) {
+                s.log_untangled(serde_json::json!({
+                    "text": format!("untangled {} with #{}", plain(&c.file, MAX_FILE), other.0),
+                    "file": c.file,
+                    "with": other.0,
+                    "owner": t.owner,
+                    "outcome": c.outcome,
+                }));
+            }
+        }
+        let side = |s: &(SessionId, String, String)| serde_json::json!({"id": s.0, "name": s.1, "branch": s.2});
+        let record = serde_json::json!({
+            "at": now,
+            "opened": t.opened,
+            "files": [c.file],
+            "sessions": [side(&t.sides[0]), side(&t.sides[1])],
+            "owner": t.owner,
+            "rule": t.rule.as_str(),
+            "turns": c.turns,
+            "outcome": c.outcome,
+        });
+        if let Err(e) = self.context.locked().record_conflict(&t.repo, &record, now) {
+            tracing::warn!("couldn't log a conflict to supervisor.jsonl: {e:#}");
+        }
     }
 }
 
@@ -895,7 +1296,211 @@ mod tests {
             repo: repo.into(),
             checkout: checkout.into(),
             branch: format!("feat/{name}"),
+            fork: "f0rk".into(),
             files: files.iter().map(|f| (*f).to_owned()).collect(),
+        }
+    }
+
+    fn clash(file: &str) -> Verdict {
+        Verdict::Clashes(vec![Clash {
+            file: file.into(),
+            a: Some(vec![lines(3, 5)]),
+            b: Some(vec![lines(4, 4)]),
+        }])
+    }
+
+    /// One poll's `settle` of sessions 1 (api) and 2 (web) with `verdict`.
+    fn poll(
+        u: &mut Untangling,
+        verdict: Verdict,
+        live: &[SessionId],
+        pr: Option<&str>,
+        began: &[(SessionId, u64)],
+        prompts: &[(SessionId, u64)],
+        now: u64,
+    ) -> Vec<Closed> {
+        let places: Vec<Place> = [
+            place(1, "api", "/r", "/r-a", &["f"]),
+            place(2, "web", "/r", "/r-b", &["f"]),
+        ]
+        .into_iter()
+        .filter(|p| live.contains(&p.session))
+        .collect();
+        let pairs = if places.len() == 2 {
+            vec![(0, 1, vec!["f".to_owned()], verdict)]
+        } else {
+            Vec::new()
+        };
+        let open_pr = pr
+            .map(|b| (PathBuf::from("/r"), b.to_owned()))
+            .into_iter()
+            .collect();
+        settle(
+            u,
+            &places,
+            &pairs,
+            &live.iter().copied().collect(),
+            &open_pr,
+            |p, _| began.iter().find(|(s, _)| *s == p.session).map(|(_, t)| *t),
+            &prompts.iter().copied().collect(),
+            now,
+        )
+    }
+
+    #[test]
+    fn an_owner_is_picked_by_open_pr_then_first_change_then_number() {
+        let owner = |pr: Option<&str>, began: &[(SessionId, u64)], seen: &[(SessionId, u64)]| {
+            let mut u = Untangling::default();
+            for (s, at) in seen {
+                u.seen.insert((*s, "f".into()), *at);
+            }
+            assert!(poll(&mut u, clash("f"), &[1, 2], pr, began, &[], 100).is_empty());
+            let t = &u.tangles[&tangle_key(1, 2, "f")];
+            (t.owner, t.rule)
+        };
+        // web has a PR: it wins even though api changed the file first.
+        assert_eq!(owner(Some("feat/web"), &[(1, 10)], &[]), (2, Rule::Pr));
+        // No PR: whichever changed it first, by commit or by when a poll saw it.
+        assert_eq!(owner(None, &[(2, 10)], &[]), (2, Rule::First));
+        assert_eq!(owner(None, &[], &[(2, 50)]), (2, Rule::First));
+        assert_eq!(owner(None, &[(2, 90)], &[(1, 50)]), (1, Rule::First));
+        // Both PRs, or neither and seen together: the lower number.
+        assert_eq!(owner(None, &[], &[]), (1, Rule::Lower));
+    }
+
+    #[test]
+    fn a_conflict_keeps_its_owner_until_its_pair_merges_cleanly() {
+        let mut u = Untangling::default();
+        let key = tangle_key(1, 2, "f");
+        let prompts = [(1, 7), (2, 3)];
+        assert!(poll(&mut u, clash("f"), &[1, 2], None, &[], &prompts, 100).is_empty());
+        assert_eq!(u.tangles[&key].owner, 1);
+        // web opens a PR: the owner stays as picked.
+        assert!(
+            poll(
+                &mut u,
+                clash("f"),
+                &[1, 2],
+                Some("feat/web"),
+                &[],
+                &prompts,
+                160
+            )
+            .is_empty()
+        );
+        assert_eq!(u.tangles[&key].owner, 1);
+        // git couldn't tell, or web couldn't be read: not resolved on that.
+        assert!(poll(&mut u, Verdict::Unknown, &[1, 2], None, &[], &prompts, 220).is_empty());
+        let unread = settle(
+            &mut u,
+            &[place(1, "api", "/r", "/r-a", &["f"])],
+            &[],
+            &[1, 2].into_iter().collect(),
+            &Default::default(),
+            |_, _| None,
+            &HashMap::new(),
+            280,
+        );
+        assert!(unread.is_empty());
+        // Clean: over, after web's 4 prompts since it opened.
+        let closed = poll(
+            &mut u,
+            Verdict::Clean,
+            &[1, 2],
+            None,
+            &[],
+            &[(1, 9), (2, 7)],
+            340,
+        );
+        assert_eq!(closed.len(), 1, "{closed:?}");
+        assert_eq!(
+            (closed[0].file.as_str(), closed[0].outcome, closed[0].turns),
+            ("f", "resolved", Some(4))
+        );
+        assert!(u.tangles.is_empty());
+        // Open again, then web's session ends: over, as ended.
+        poll(&mut u, clash("f"), &[1, 2], None, &[], &prompts, 400);
+        let closed = poll(&mut u, Verdict::Clean, &[1], None, &[], &[(1, 9)], 460);
+        assert_eq!(
+            (closed.len(), closed[0].outcome, closed[0].turns),
+            (1, "ended", None)
+        );
+    }
+
+    #[test]
+    fn only_the_non_owner_is_told_and_once_per_conflict() {
+        let held = |owner: SessionId, opened: u64| Held {
+            with: 2,
+            name: "web".into(),
+            branch: "feat/web".into(),
+            file: "src/a.rs".into(),
+            owner,
+            rule: Rule::Pr,
+            opened,
+            lines: vec![lines(3, 5)],
+        };
+        let mut told = std::collections::HashSet::new();
+        let mut tell = |k: &str| told.insert(k.to_owned());
+        let mut foreign = Foreign {
+            me: 1,
+            held: vec![held(1, 100)],
+            ..Foreign::default()
+        };
+        assert_eq!(
+            instruction(&foreign, &mut tell),
+            None,
+            "the owner hears nothing"
+        );
+        foreign.held = vec![held(2, 100)];
+        let says = instruction(&foreign, &mut tell).unwrap();
+        assert!(
+            says.contains(
+                "src/a.rs lines 3–5 (your copy's numbering): session #2 web (feat/web) owns it, \
+                 because it has an open pull request."
+            ) && says.contains("don't overwrite its code"),
+            "{says}"
+        );
+        assert_eq!(instruction(&foreign, &mut tell), None, "said once");
+        // The same files conflicting again later is news again.
+        foreign.held = vec![held(2, 900)];
+        assert!(instruction(&foreign, &mut tell).is_some());
+    }
+
+    #[test]
+    fn an_edit_warning_is_kept_from_the_owner_and_names_it_to_the_other() {
+        let held = |owner: SessionId| Held {
+            with: 2,
+            name: "web".into(),
+            branch: "feat/web".into(),
+            file: "src/a.rs".into(),
+            owner,
+            rule: Rule::First,
+            opened: 1,
+            lines: Vec::new(),
+        };
+        let mut foreign = Foreign {
+            me: 1,
+            regions: vec![changed("src/a.rs", span(3, 3), "fn web() {}\n")],
+            held: vec![held(1)],
+            ..Foreign::default()
+        };
+        assert_eq!(warning(&foreign, "src/a.rs", None, |_| true), None);
+        foreign.held = vec![held(2)];
+        let text = warning(&foreign, "src/a.rs", None, |_| true).unwrap();
+        assert!(
+            text.contains("It owns these lines, because it changed the file first."),
+            "{text}"
+        );
+    }
+
+    fn tangle(owner: SessionId, rule: Rule, a: SessionId, b: SessionId) -> Tangle {
+        Tangle {
+            owner,
+            rule,
+            repo: "/r".into(),
+            sides: [a, b].map(|s| (s, format!("s{s}"), format!("feat/s{s}"))),
+            opened: 100,
+            prompts: 0,
         }
     }
 
@@ -1098,14 +1703,20 @@ mod tests {
             ),
             (1, 2, vec!["src/bar.rs".into()], Verdict::Clean),
         ];
-        let notes = notes(&places, &pairs);
+        let mut tangles = Tangles::new();
+        let n = notes(&places, &pairs, &tangles);
+        assert_eq!(n[&1], "⇄ untangling src/foo.rs lines 40–72 with #2 web");
+        assert_eq!(n[&2], "⇄ untangling src/foo.rs line 38 with #1 api");
+        // Once it has an owner, both say whose it is.
+        tangles.insert(tangle_key(2, 1, "src/foo.rs"), tangle(2, Rule::Pr, 1, 2));
+        let notes = notes(&places, &pairs, &tangles);
         assert_eq!(
             notes[&1],
-            "conflicts with session web on src/foo.rs lines 40–72"
+            "⇄ untangling src/foo.rs lines 40–72 with #2 web (#2 owns it)"
         );
         assert_eq!(
             notes[&2],
-            "conflicts with session api on src/foo.rs line 38"
+            "⇄ untangling src/foo.rs line 38 with #1 api (this one owns it)"
         );
         assert!(!notes.contains_key(&3), "{notes:?}");
     }
@@ -1138,14 +1749,18 @@ mod tests {
             ),
             (0, 2, vec!["4".into()], Verdict::Unknown),
         ];
-        let notes = notes(&places, &pairs);
+        let mut tangles = Tangles::new();
+        tangles.insert(tangle_key(1, 2, "1"), tangle(1, Rule::Lower, 1, 2));
+        tangles.insert(tangle_key(1, 2, "2"), tangle(2, Rule::First, 1, 2));
+        let notes = notes(&places, &pairs, &tangles);
         assert_eq!(
             notes[&1],
-            "conflicts with session b on 1 lines 1–2, 1 line 9, 1 more; overlaps session c on 4"
+            "⇄ untangling 1 lines 1–2, 1 line 9, 1 more with #2 b (owners split by file); \
+             overlaps session c on 4"
         );
         assert_eq!(
             notes[&2],
-            "conflicts with session a on 1 line 1, 1 line 8, 1 more"
+            "⇄ untangling 1 line 1, 1 line 8, 1 more with #1 a (owners split by file)"
         );
         assert_eq!(notes[&3], "overlaps session a on 4");
     }
@@ -1189,7 +1804,7 @@ fn the_poll_runs_nothing_a_checkout_names() {
     let ran = crate::worktree::tests::arm(&at);
     std::fs::write(at.join("a.txt"), "two\n").unwrap();
     std::fs::write(at.join("b.txt"), "new\n").unwrap();
-    let (_, _, _, files) = changes(&at).unwrap();
+    let files = changes(&at, 1, "x".into()).unwrap().files;
     assert!(
         files.contains("a.txt") && files.contains("b.txt"),
         "{files:?}"
@@ -1307,12 +1922,13 @@ mod watch_tests {
         assert_eq!(
             overlap(&a).as_deref(),
             Some(
-                "conflicts with session web on src/foo.rs line 5; session beside on src/foo.rs line 5"
+                "⇄ untangling src/foo.rs line 5 with #2 web (this one owns it); \
+                 src/foo.rs line 5 with #3 beside (this one owns it)"
             )
         );
         assert_eq!(
             overlap(&w).as_deref(),
-            Some("conflicts with session api on src/foo.rs line 3")
+            Some("⇄ untangling src/foo.rs line 3 with #1 api (#1 owns it)")
         );
         assert_eq!(overlap(&beside), overlap(&w), "only api counts against it");
         for ran in &ran {
@@ -1423,7 +2039,11 @@ mod watch_tests {
         };
         let (api, web, docs) = (wt("feat/api"), wt("feat/web"), wt("feat/docs"));
         write(&api, "src/foo.rs", "api\n");
-        git(&api, &["commit", "-q", "-am", "api"]);
+        // Written long ago: api changed the file first.
+        git(
+            &api,
+            &["commit", "-q", "-am", "api", "--date=@1000000000 +0000"],
+        );
         // Uncommitted, and the same new file as another's would collide on too.
         write(&web, "src/foo.rs", "web\n");
         write(&web, "src/new.rs", "web\n");
@@ -1469,14 +2089,35 @@ mod watch_tests {
 
         assert_eq!(registry.watch_overlaps().await, 2);
         let overlap = |s: &std::sync::Arc<crate::session::Session>| s.info().overlap;
+        let (ai, wi) = (a.info().id, w.info().id);
         assert_eq!(
-            overlap(&a).as_deref(),
-            Some("conflicts with session web on src/foo.rs line 1")
+            overlap(&a),
+            Some(format!(
+                "⇄ untangling src/foo.rs line 1 with #{wi} web (this one owns it)"
+            ))
         );
         assert_eq!(
-            overlap(&w).as_deref(),
-            Some("conflicts with session api on src/foo.rs line 1")
+            overlap(&w),
+            Some(format!(
+                "⇄ untangling src/foo.rs line 1 with #{ai} api (#{ai} owns it)"
+            ))
         );
+        // web, which doesn't own it, hears so on its next prompt, once; api nothing.
+        let heard = |id| {
+            let Reply::Text { text } = registry.siblings(id).unwrap() else {
+                panic!("not text");
+            };
+            text
+        };
+        let told = heard(wi);
+        assert!(
+            told.contains(&format!(
+                "session #{ai} api (feat/api) owns it, because it changed the file first"
+            )),
+            "{told}"
+        );
+        assert!(!heard(wi).contains("owns it"), "said once");
+        assert!(!heard(ai).contains("owns it"));
         for s in [&d, &on_main, &human] {
             assert_eq!(overlap(s), None, "session {}", s.info().id);
         }
@@ -1486,6 +2127,29 @@ mod watch_tests {
         git(&web, &["checkout", "-q", "--", "src/foo.rs"]);
         assert_eq!(registry.watch_overlaps().await, 0);
         assert_eq!((overlap(&a), overlap(&w)), (None, None));
+        // The conflict is logged once, for tuning the rules.
+        use crate::lock::Locked;
+        let root = valkyrie_context::project::root(&api);
+        let logged = registry.context.locked().conflicts(&root);
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        let c = &logged[0];
+        assert_eq!(
+            (
+                &c["files"][0],
+                &c["owner"],
+                &c["rule"],
+                &c["outcome"],
+                &c["turns"]
+            ),
+            (
+                &"src/foo.rs".into(),
+                &ai.into(),
+                &"first".into(),
+                &"resolved".into(),
+                &0.into()
+            )
+        );
+        assert_eq!(c["sessions"][1]["branch"], "feat/web");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

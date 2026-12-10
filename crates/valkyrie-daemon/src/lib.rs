@@ -247,6 +247,9 @@ struct Registry {
     items: watch::Sender<backlog::Items>,
     /// What the PR poll read on its last pass (backlog #181).
     watching: Mutex<watching::Watching>,
+    /// Live agents' conflicts and who owns each, kept between overlap polls
+    /// (backlog #349).
+    untangling: Mutex<overlap::Untangling>,
     /// Ready items the supervisor offers to start (ADR-0019 §2 `launch`), pushed
     /// with the items.
     launches: watch::Sender<dispatch::Launches>,
@@ -653,6 +656,7 @@ fn new_registry(
         )),
         items: watch::Sender::new(Arc::default()),
         watching: Mutex::default(),
+        untangling: Mutex::default(),
         launches: watch::Sender::new(Arc::default()),
         notices: broadcast::channel(16).0,
         notice_viewers: AtomicU32::new(0),
