@@ -18,6 +18,7 @@ mod ghost;
 mod guard;
 mod habit;
 mod history;
+mod lifecycle;
 mod lock;
 mod merge_order;
 mod merged;
@@ -430,6 +431,7 @@ impl Registry {
                 status: info.status,
                 report: info.report,
                 wrap: info.wrap,
+                work: info.work,
             })
             .collect();
         valkyrie_agents::sort_queue(&mut items);
@@ -713,6 +715,7 @@ async fn serve_forever(
     }
     tokio::spawn(watch_stale(registry.clone()));
     tokio::spawn(watch_prs(registry.clone()));
+    tokio::spawn(lifecycle::on_backlog(registry.clone()));
     tokio::spawn(watch_overlaps(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
@@ -1162,6 +1165,9 @@ async fn read_prs(
     let now = session::now_ms() / 1000;
     registry.watching.locked().end(now, every);
     registry.plan_merges().await;
+    // What the pass read, set against each session's wrap-up (backlog #355).
+    let again = registry.clone();
+    let _ = tokio::task::spawn_blocking(move || again.reclassify_all()).await;
 }
 
 async fn tick(registry: Arc<Registry>) {
@@ -1460,6 +1466,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                                     work::at(&cwd, item.as_ref(), Some(s.started_in())),
                                 );
                                 habit::record_outcomes(&registry, &s);
+                                registry.reclassify(&s);
                                 if let Some(answered) = answered {
                                     let _ = answers.send((session, answered));
                                 }
@@ -1657,6 +1664,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 req,
                 registry.get(session).map(|s| {
                     s.set_wrap(wrap);
+                    registry.reclassify(&s);
                     Reply::Done
                 }),
             ),

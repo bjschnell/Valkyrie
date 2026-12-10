@@ -54,7 +54,7 @@ pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Sty
 pub use search::{SearchField, SearchHit, SearchResults};
 pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
-pub use wrap::{Stage, Wrap};
+pub use wrap::{Stage, Work, WorkSide, Wrap};
 
 /// Bumped only on a breaking change; clients check it with `Hello`, and the two
 /// sides talk whenever it matches, even across builds.
@@ -286,6 +286,10 @@ pub struct SessionInfo {
     /// turn began after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap: Option<Wrap>,
+    /// Where its work is, checked against the wrap-up (backlog #355): what the
+    /// row shows once its turn ended. Additive: older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
     /// The supervisor session (ADR-0019 §10, protocol 45): there's at most one
     /// running, and clients mark its tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

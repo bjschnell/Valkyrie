@@ -170,7 +170,7 @@ fn halves(num: &Weekly, den: &Weekly) -> (Option<f64>, Option<f64>) {
 /// ADR-0013, so counting those would make every later week look worse.
 fn needed_you(p: &Ping) -> bool {
     match p.kind {
-        pings::KEPT_GOING | pings::SUPERVISED | pings::ASKED_STATUS => false,
+        pings::KEPT_GOING | pings::SUPERVISED | pings::ASKED_STATUS | pings::CHECKED => false,
         "turn ended" => p.ask.is_some(),
         _ => true,
     }
@@ -218,6 +218,27 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
             .pings
             .iter()
             .filter(|p| p.kind == pings::ASKED_STATUS && p.source == Some("wrap"))
+            .map(ping_secs),
+        now,
+    );
+
+    // How far to trust wrap-ups: how many the daemon checked against the facts,
+    // and how many it caught saying otherwise (backlog #355).
+    let checked = counts(
+        w,
+        input
+            .pings
+            .iter()
+            .filter(|p| p.kind == pings::CHECKED)
+            .map(ping_secs),
+        now,
+    );
+    let contradicted = counts(
+        w,
+        input
+            .pings
+            .iter()
+            .filter(|p| p.kind == pings::CHECKED && p.source == Some("contradicted"))
             .map(ping_secs),
         now,
     );
@@ -406,6 +427,9 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
                 ("stops a policy kept going", kept),
                 ("asked an agent where things stand", asked),
                 ("  after it wrapped up", asked_wrapped),
+                ("wrap-ups fact-checked", checked.clone()),
+                ("  the facts contradicted", contradicted.clone()),
+                ("  share", per(&contradicted, &checked)),
             ],
         },
         Section {

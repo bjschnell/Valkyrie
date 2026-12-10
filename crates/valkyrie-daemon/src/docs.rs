@@ -57,6 +57,8 @@ impl Registry {
         let author = self.author(peer, Some(&new.cwd));
         let doc = self.docs.locked().write(&new, &author, now_secs())?;
         tracing::info!(id = doc.id, path = doc.path, by = author.by, "doc written");
+        // A plan waits on the user now (backlog #355).
+        self.reclassify_all();
         Ok(Reply::Doc { doc: Box::new(doc) })
     }
 
@@ -199,10 +201,11 @@ impl Registry {
         }
         let to = to.map(|s| s.info().name);
         tracing::info!(doc = origin.id, comment = comment.id, to, "doc commented");
-        Ok(Reply::DocComments {
-            comments: docs.comments().list(origin.id),
-            to,
-        })
+        let comments = docs.comments().list(origin.id);
+        drop(docs);
+        // An approving comment approves the plan (backlog #355).
+        self.reclassify_all();
+        Ok(Reply::DocComments { comments, to })
     }
 
     /// The user closes a comment.
