@@ -1499,10 +1499,11 @@ last_input_ms: number,
 chat?: string | null, 
 /**
  * One line when another live agent's work in the same repository would
- * conflict with this one's, e.g. "conflicts with session api on src/foo.rs
- * lines 40–72", or "overlaps session api on src/foo.rs" when only the files
- * are known (ADR-0019 §1, protocol 31; backlog #347). Shown beside the state,
- * which it never changes.
+ * conflict with this one's, e.g. "⇄ untangling src/foo.rs lines 40–72 with
+ * #3 api (#3 owns it)" until the two merge cleanly (backlog #347, #349), or
+ * "overlaps session api on src/foo.rs" when only the files are known
+ * (ADR-0019 §1, protocol 31). Shown beside the state, which it never
+ * changes; clients mark a line not starting with ⇄ as a warning.
  */
 overlap?: string | null, 
 /**
