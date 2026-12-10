@@ -981,14 +981,40 @@ impl Store {
     /// taken by a policy (ADR-0019 §3). Past [`FAILURES_COMPACT`] bytes, what no
     /// longer counts is dropped first.
     pub fn record_step(&self, root: &Path, record: &steps::Record, now: u64) -> Result<()> {
+        self.append_supervisor(root, &record.to_json(), now)
+    }
+
+    /// Records a conflict between two live agents in `root`, once it's over
+    /// (backlog #349): a `"kind": "conflict"` line beside the steps, which
+    /// [`Self::steps`] passes over. `record["at"]` is in seconds.
+    pub fn record_conflict(&self, root: &Path, record: &serde_json::Value, now: u64) -> Result<()> {
+        let mut record = record.clone();
+        record["kind"] = "conflict".into();
+        self.append_supervisor(root, &record, now)
+    }
+
+    /// Appends `line` to `root`'s `supervisor.jsonl`. Past [`FAILURES_COMPACT`]
+    /// bytes, the steps and conflicts older than [`steps::STEP_DAYS`] days, and
+    /// any line neither, are dropped first.
+    fn append_supervisor(&self, root: &Path, line: &serde_json::Value, now: u64) -> Result<()> {
         use std::io::Write;
         self.mark_project(root)?;
         let path = self.steps_file(root);
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > FAILURES_COMPACT) {
-            let kept: String = self
-                .steps(root, now)
-                .iter()
-                .map(|r| format!("{}\n", r.to_json()))
+            let fresh = |at: u64| now.saturating_sub(at) <= steps::STEP_DAYS * 86_400;
+            let kept: String = std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter_map(|v| {
+                    if v["kind"] == "conflict" {
+                        return v["at"].as_u64().is_some_and(fresh).then_some(v);
+                    }
+                    steps::Record::from_json(&v)
+                        .filter(|r| fresh(r.at))
+                        .map(|r| r.to_json())
+                })
+                .map(|v| format!("{v}\n"))
                 .collect();
             write_atomic(&path, &kept)?;
         }
@@ -997,8 +1023,18 @@ impl Store {
             .append(true)
             .open(&path)
             .with_context(|| format!("open {}", path.display()))?;
-        writeln!(file, "{}", record.to_json())?;
+        writeln!(file, "{line}")?;
         Ok(())
+    }
+
+    /// The conflicts recorded in `root`, oldest first, as written.
+    pub fn conflicts(&self, root: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.steps_file(root))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["kind"] == "conflict")
+            .collect()
     }
 
     /// The supervisor steps recorded in `root` over the last
@@ -1543,6 +1579,49 @@ mod tests {
             by: who.into(),
             ..Provenance::default()
         }
+    }
+
+    #[test]
+    fn conflicts_sit_beside_the_steps_and_outlive_a_compaction_while_fresh() {
+        let f = Fixture::new("conflicts");
+        let day = 86_400;
+        let now = 200 * day;
+        let step = |at: u64| steps::Record {
+            at,
+            session: "web".into(),
+            trigger: policy::Trigger::Conflicting,
+            offered: valkyrie_proto::StepAction::MergeBase,
+            taken: valkyrie_proto::StepAction::MergeBase,
+            pr: "https://x/pull/1".into(),
+            policy: None,
+            features: None,
+            via: steps::Via::Item,
+        };
+        let conflict = |at: u64| serde_json::json!({"at": at, "files": ["a.rs"], "rule": "first"});
+        f.store
+            .record_conflict(&f.repo, &conflict(now - 100 * day), now)
+            .unwrap();
+        f.store.record_step(&f.repo, &step(now - 1), now).unwrap();
+        f.store
+            .record_conflict(&f.repo, &conflict(now), now)
+            .unwrap();
+        // Steps read past the conflicts, and the conflicts are marked as such.
+        assert_eq!(f.store.steps(&f.repo, now), vec![step(now - 1)]);
+        let found = f.store.conflicts(&f.repo);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|c| c["kind"] == "conflict"));
+        // Past the size cap a write compacts: the stale conflict goes, the rest stay.
+        let path = f.store.steps_file(&f.repo);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str(&"x".repeat(FAILURES_COMPACT as usize + 1));
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+        f.store.record_step(&f.repo, &step(now), now).unwrap();
+        assert_eq!(f.store.steps(&f.repo, now), vec![step(now - 1), step(now)]);
+        let found = f.store.conflicts(&f.repo);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["at"], now);
+        assert!(std::fs::metadata(&path).unwrap().len() < 4096);
     }
 
     #[test]
