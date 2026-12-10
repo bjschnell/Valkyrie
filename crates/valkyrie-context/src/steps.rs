@@ -166,6 +166,10 @@ pub fn said(r: &Record) -> String {
         StepAction::Rerun => format!("rerun failed jobs on {on}"),
         StepAction::Launch => format!("start {on}"),
         StepAction::Leave => format!("leave {on}"),
+        // A live conflict's answers aren't steps on a PR (backlog #350); never
+        // recorded as one.
+        StepAction::Reassign => format!("reassign {on}"),
+        StepAction::Combine => format!("combine {on}"),
     };
     match (r.policy, r.taken) {
         (Some(id), taken) => format!("policy #{id}: {}", what(taken)),

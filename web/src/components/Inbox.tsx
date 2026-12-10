@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   stateLabel,
   program,
+  type Conflict,
   type QueueItem,
   type SessionId,
   type SessionInfo,
@@ -457,6 +458,7 @@ function StepOffer({ item }: { item: QueueItem }) {
       <p className="step-why">
         <span className="step-label">Supervisor:</span> {flag.step!.why}
       </p>
+      {flag.conflict ? <ConflictSides conflict={flag.conflict} /> : null}
       <div className="step-actions">
         {choices.map((c) => (
           <button
@@ -471,6 +473,32 @@ function StepOffer({ item }: { item: QueueItem }) {
           >
             {c.label}
           </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Two agents' versions of the lines they conflict on, side by side (backlog
+ * #350): the owner's first.
+ */
+function ConflictSides({ conflict }: { conflict: Conflict }) {
+  return (
+    <div className="conflict">
+      <p className="conflict-file">
+        Conflict in <code>{conflict.file}</code>
+      </p>
+      <div className="conflict-sides">
+        {conflict.sides.map((s) => (
+          <div key={s.session} className="conflict-side">
+            <p className="conflict-who">
+              #{s.session} {s.name}
+              {s.session === conflict.owner ? " · owner" : ""}
+              {s.lines ? ` · ${s.lines}` : ""}
+            </p>
+            <pre>{s.text || "(removed, or not kept)"}</pre>
+          </div>
         ))}
       </div>
     </div>

@@ -785,6 +785,7 @@ mod tests {
                     alt: None,
                 }),
                 working: !step,
+                conflict: None,
             });
             i
         };

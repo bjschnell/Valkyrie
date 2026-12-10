@@ -31,7 +31,9 @@ pub mod wrap;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub use agent::{AgentState, AgentStatus, AskKind, Flag, QueueItem, Step, StepAction};
+pub use agent::{
+    AgentState, AgentStatus, AskKind, Conflict, ConflictSide, Flag, QueueItem, Step, StepAction,
+};
 pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,
     NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,
@@ -676,6 +678,14 @@ pub enum ClientMsg {
         session: SessionId,
         seq: u64,
         action: StepAction,
+    },
+    /// From an agent's session: it can't work around lines another live agent
+    /// owns (backlog #350), with one line on why. Its conflicts go to the user's
+    /// queue once it stops. Replies `Text`, what it was told.
+    Untangle {
+        req: ReqId,
+        session: SessionId,
+        why: String,
     },
     /// Claims an accepted item for the caller's session, as a launch would link it,
     /// so its lane follows that session; and records its branch and pull request,

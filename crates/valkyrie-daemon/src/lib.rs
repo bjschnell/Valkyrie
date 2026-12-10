@@ -1755,6 +1755,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 (req, result)
             }
             ClientMsg::Siblings { req, session } => (req, registry.siblings(session)),
+            ClientMsg::Untangle { req, session, why } => (req, registry.untangle(session, &why)),
             ClientMsg::EditCheck {
                 req,
                 session,

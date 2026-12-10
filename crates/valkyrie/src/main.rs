@@ -134,6 +134,16 @@ enum Cmd {
         #[arg(long, short)]
         session: Option<SessionId>,
     },
+    /// From an agent told another live agent owns lines it needs: say it can't
+    /// work around them, e.g. `valk untangle "the parser must change for this"`.
+    /// The conflict goes to the user, both versions side by side, once it stops.
+    Untangle {
+        /// One line on why.
+        why: String,
+        /// The session saying it, when not run inside one.
+        #[arg(long, short)]
+        session: Option<SessionId>,
+    },
     /// Say where this session's work got to, at the end of a turn that did work:
     /// it shows on the session's row, your move first, until the next one. E.g.
     /// `valk wrap --stage your-review --done "phase 1" --you "merge PR #381"`.
@@ -1107,6 +1117,16 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             )?;
             let text = if clear { None } else { text };
             connect(&socket).await?.0.report(session, text, ttl).await
+        }
+        Some(Cmd::Untangle { why, session }) => {
+            let session = session.or_else(pane::me).context(
+                "not in a Valkyrie session: say which with --session (`valk ls` lists them)",
+            )?;
+            println!(
+                "{}",
+                connect(&socket).await?.0.untangle(session, why).await?
+            );
+            Ok(())
         }
         Some(Cmd::Wrap {
             stage,
