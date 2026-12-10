@@ -9014,6 +9014,12 @@ fn inbox_session_row(
     if s.status.agent != "generic" && !s.status.hooked {
         text.push("  no hooks yet".fg(t.secondary()).italic());
     }
+    // A cheap model's second look at it while it's stuck (backlog #352): words,
+    // in the text's own color, since it says nothing of its state.
+    if let Some(ghost) = &s.ghost {
+        text.push("  · ".fg(t.muted));
+        text.push(ghost.clone().fg(t.secondary()));
+    }
     // Another live agent changed the same files (ADR-0019 §1).
     if let Some(overlap) = &s.overlap {
         // A warning, not a state: the glyph says so, the stuck color would lie.
@@ -10206,6 +10212,7 @@ mod tests {
             chat: None,
             overlap: None,
             report: None,
+            ghost: None,
             wrap: None,
             supervisor: false,
             board: None,

@@ -14,6 +14,7 @@ pub mod files;
 pub mod find;
 pub mod flake;
 pub mod flaketree;
+pub mod ghost;
 pub mod git;
 pub mod handoff;
 pub mod inject;
@@ -984,14 +985,7 @@ impl Store {
         use std::io::Write;
         self.mark_project(root)?;
         let path = self.steps_file(root);
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > FAILURES_COMPACT) {
-            let kept: String = self
-                .steps(root, now)
-                .iter()
-                .map(|r| format!("{}\n", r.to_json()))
-                .collect();
-            write_atomic(&path, &kept)?;
-        }
+        self.compact_steps(root, now)?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -999,6 +993,55 @@ impl Store {
             .with_context(|| format!("open {}", path.display()))?;
         writeln!(file, "{}", record.to_json())?;
         Ok(())
+    }
+
+    /// Past [`FAILURES_COMPACT`] bytes, drops from `supervisor.jsonl` the steps
+    /// and ghosts older than [`steps::STEP_DAYS`] days, keeping both kinds.
+    fn compact_steps(&self, root: &Path, now: u64) -> Result<()> {
+        let path = self.steps_file(root);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > FAILURES_COMPACT) {
+            let steps = self
+                .steps(root, now)
+                .into_iter()
+                .map(|r| (r.at, r.to_json()));
+            let ghosts = self
+                .ghosts(root, now)
+                .into_iter()
+                .map(|r| (r.at, r.to_json()));
+            let mut all: Vec<_> = steps.chain(ghosts).collect();
+            all.sort_by_key(|(at, _)| *at);
+            let kept: String = all.iter().map(|(_, v)| format!("{v}\n")).collect();
+            write_atomic(&path, &kept)?;
+        }
+        Ok(())
+    }
+
+    /// Records a ghost's suggestion or its outcome in `root`'s `supervisor.jsonl`
+    /// (backlog #352).
+    pub fn record_ghost(&self, root: &Path, record: &ghost::Record, now: u64) -> Result<()> {
+        use std::io::Write;
+        self.mark_project(root)?;
+        self.compact_steps(root, now)?;
+        let path = self.steps_file(root);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .with_context(|| format!("open {}", path.display()))?;
+        writeln!(file, "{}", record.to_json())?;
+        Ok(())
+    }
+
+    /// The ghosts recorded in `root` over the last [`steps::STEP_DAYS`] days,
+    /// oldest first.
+    pub fn ghosts(&self, root: &Path, now: u64) -> Vec<ghost::Record> {
+        std::fs::read_to_string(self.steps_file(root))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| ghost::Record::from_json(&v))
+            .filter(|r| now.saturating_sub(r.at) <= steps::STEP_DAYS * 86_400)
+            .collect()
     }
 
     /// The supervisor steps recorded in `root` over the last

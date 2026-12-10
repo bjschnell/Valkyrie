@@ -14,6 +14,11 @@
 //! The other: the merge guard (ADR-0015 §1). On `PreToolUse`, a shell command that
 //! merges a pull request or pushes to the default branch gets Claude's "ask", a
 //! confirm the user answers at their own terminal, or Codex's refusal.
+//!
+//! And a second look (backlog #352): after Claude's tool call, a suggestion the
+//! daemon left for this session is claimed and printed as the call's context,
+//! once, and the payload says so, so the daemon takes the next call of that tool
+//! as the attempt it's measured by.
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -85,7 +90,13 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     let block = (agent == "claude")
         .then(|| policy_block(&mut payload))
         .flatten();
+    let look = (agent == "claude")
+        .then(|| second_look(&mut payload, socket, session))
+        .flatten();
     let sent = send(socket, session, agent, sent_us, payload);
+    if let Some(look) = look {
+        println!("{look}");
+    }
     // Blocked whether or not the daemon heard: the policy is the user's either way.
     if let Some(reason) = block {
         println!(
@@ -139,6 +150,31 @@ fn merge_guard(agent: &str, payload: &mut Value, repo: &dyn crate::guard::Repo) 
             "permissionDecision": decision,
             "permissionDecisionReason": reason,
         }
+    }))
+}
+
+/// After a main-thread tool call, the second look the daemon left for this
+/// session, claimed once, as the call's added context (backlog #352).
+fn second_look(
+    payload: &mut Value,
+    socket: &Path,
+    session: valkyrie_proto::SessionId,
+) -> Option<Value> {
+    let event = payload["hook_event_name"].as_str()?.to_owned();
+    if !matches!(event.as_str(), "PostToolUse" | "PostToolUseFailure")
+        || !payload["agent_id"].is_null()
+    {
+        return None;
+    }
+    let path = valkyrie_context::ghost::pending(socket, session);
+    // Nearly always absent: one stat on the hot path.
+    if !path.exists() {
+        return None;
+    }
+    let text = valkyrie_context::ghost::claim(&path)?;
+    payload["valk_ghost_delivered"] = true.into();
+    Some(serde_json::json!({
+        "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
     }))
 }
 
@@ -696,6 +732,38 @@ mod tests {
     fn pre_tool(command: &str) -> Value {
         json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/repo",
                "tool_input": {"command": command}})
+    }
+
+    #[test]
+    fn a_second_look_is_handed_over_once_after_a_main_thread_tool_call() {
+        let dir = std::env::temp_dir().join(format!("valk-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("d.sock");
+        let path = valkyrie_context::ghost::pending(&socket, 7);
+        let failed = || json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"});
+        // Nothing left: nothing said, the payload untouched.
+        let mut p = failed();
+        assert_eq!(second_look(&mut p, &socket, 7), None);
+        assert!(p["valk_ghost_delivered"].is_null());
+        valkyrie_context::ghost::leave(&path, "Try X.").unwrap();
+        // Not before a call, and not in a subagent's.
+        let mut pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"});
+        assert_eq!(second_look(&mut pre, &socket, 7), None);
+        let mut sub = failed();
+        sub["agent_id"] = "a1".into();
+        assert_eq!(second_look(&mut sub, &socket, 7), None);
+        // Another session's isn't this one's.
+        assert_eq!(second_look(&mut failed(), &socket, 8), None);
+        let mut p = failed();
+        let out = second_look(&mut p, &socket, 7).unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["hookEventName"],
+            "PostToolUseFailure"
+        );
+        assert_eq!(out["hookSpecificOutput"]["additionalContext"], "Try X.");
+        assert_eq!(p["valk_ghost_delivered"], true);
+        assert_eq!(second_look(&mut failed(), &socket, 7), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

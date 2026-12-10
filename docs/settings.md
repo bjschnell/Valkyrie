@@ -72,6 +72,17 @@ returns `{ update(state), destroy() }`. `state` is `{ needs, working,
 workingSince }`, and the module's other files are served from `base`, but only
 to paired devices.
 
+## Settings only in the file
+
+- `ghost` (`on`/`off`, on by default; `VALK_GHOST` overrides it): a cheap model
+  takes [a second look](supervisor.md#a-second-look-at-a-stuck-agent) at a
+  stuck agent. `ghost_model` (default `haiku`) is the Claude model it uses, and
+  `ghost_agent` the agent (only `claude` for now). `ghost_calls` (default 40) is
+  how many tool calls without a file changing count as stuck.
+- `quota_hold` (default 95): the percent of the week's quota past which work
+  Valkyrie starts on its own waits for the week to reset. For now that's only
+  the second look.
+
 ## Where settings are kept
 
 Settings are kept in `~/.config/valkyrie/settings.toml`

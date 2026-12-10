@@ -504,6 +504,12 @@ impl Registry {
         said.extend(self.accepted_for(&me));
         said.extend(self.comments_for(&me));
         said.extend(me.take_merged());
+        // A second look its hooks haven't handed over on a tool call (#352).
+        let pending = valkyrie_context::ghost::pending(&self.host.socket, id);
+        if let Some(look) = valkyrie_context::ghost::claim(&pending) {
+            me.ghost_delivered();
+            said.push(look);
+        }
         if !said.is_empty() {
             if !text.is_empty() {
                 said.push(text);
