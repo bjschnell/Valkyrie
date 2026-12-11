@@ -12,10 +12,11 @@ export type TermLink = { doc: string } | { file: string };
 export type LinkedRun = Run & { link?: TermLink };
 
 /**
- * `runs` cut where their text mentions a doc, or a file `passing` maps to a
- * path; the same array when nothing does, so a row without links costs nothing.
+ * `runs` cut where their text mentions a doc, or a path `passing` maps to what
+ * it opens (a file of the session's, or a doc by its docs-folder path, #385);
+ * the same array when nothing does, so a row without links costs nothing.
  */
-export function linkRuns(runs: Run[], passing: ReadonlyMap<string, string | null> | null): LinkedRun[] {
+export function linkRuns(runs: Run[], passing: ReadonlyMap<string, TermLink | null> | null): LinkedRun[] {
   const text = runs.map((r) => r.text).join("");
   const found: { from: number; to: number; link: TermLink }[] = [];
   let at = 0;
@@ -24,8 +25,8 @@ export function linkRuns(runs: Run[], passing: ReadonlyMap<string, string | null
     else if (passing) {
       let in_ = at;
       for (const f of fileRefs(r.v)) {
-        const path = f.t === "file" ? passing.get(f.v) : null;
-        if (path) found.push({ from: in_, to: in_ + f.v.length, link: { file: path } });
+        const link = f.t === "file" ? passing.get(f.v) : null;
+        if (link) found.push({ from: in_, to: in_ + f.v.length, link });
         in_ += f.v.length;
       }
     }
