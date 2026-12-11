@@ -192,8 +192,8 @@ pub(crate) fn judge(
             let clean = match taken.trigger {
                 Trigger::Conflicting => conflicts.is_none(),
                 Trigger::Red => failed.is_empty(),
-                // A launch isn't judged by a pull request.
-                Trigger::Ready => true,
+                // A launch or a continue isn't judged by a pull request.
+                Trigger::Ready | Trigger::Shipped => true,
             };
             if clean {
                 Judged::Outcome {
@@ -695,6 +695,7 @@ impl Registry {
         let said = match action {
             StepAction::Leave => format!("left session {id}'s flag for you"),
             StepAction::Launch => bail!("launch is offered on a ready item, not a flagged session"),
+            StepAction::Continue => bail!("continue is learned from a shipped item, not offered"),
             StepAction::Reassign | StepAction::Combine => {
                 bail!(
                     "{} is offered on a conflict between agents",

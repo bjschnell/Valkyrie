@@ -70,6 +70,28 @@ being woken. For a PR with no backlog item, only one you opened, and that
 Valkyrie saw open before it merged, counts. With the supervisor or Context off,
 nothing is typed and the wrap-up waits for the next prompt.
 
+### Carrying on to the next piece of the chain
+
+If the item that shipped has a next piece, the wrap-up names it. A next piece
+is an accepted sibling under the same parent, or an item whose `after` link
+this ship cleared, with nobody on it and nothing unfinished in its way. Answer
+"next", "keep going" or "do #N next" and the same agent takes it, with the
+context it already has. Do that after two ships and a `template: continue` /
+`on: shipped` policy is proposed. Once you accept it, the agent carries on by
+itself:
+
+- It takes the next piece on a new branch off the base in its own worktree,
+  with the piece's brief. While it gets there, the piece isn't offered to anyone
+  else.
+- Past `quota_hold` (95% of the week unless `settings.toml` says otherwise), it
+  stops instead, and its tab says the continue is held and why.
+- Every third item goes to a fresh session instead, with the piece's brief and
+  a note of the last wrap, so one session's context doesn't keep growing. That
+  needs room under `max_running`, the old session counted until it stops.
+- The chain stops at a piece that waits on something outside it, and the
+  wrap-up says which piece and what it waits on. Anything outside the chain
+  still waits for you.
+
 ## Keeping the backlog moving
 
 When an accepted item nobody's on has every

@@ -225,6 +225,9 @@ pub enum StepAction {
     /// A conflict between live agents: the flagged session's work is folded into
     /// the owner's, which its agent is asked to commit and hand over.
     Combine,
+    /// When a session's item ships, the session carries on to the next ready
+    /// piece of its own chain (backlog #363). Learned, never offered on a flag.
+    Continue,
 }
 
 impl StepAction {
@@ -237,6 +240,7 @@ impl StepAction {
             StepAction::Launch => "launch",
             StepAction::Reassign => "reassign",
             StepAction::Combine => "combine",
+            StepAction::Continue => "continue",
         }
     }
 
@@ -252,6 +256,7 @@ impl StepAction {
             StepAction::Launch => "start an agent on it",
             StepAction::Reassign => "make it the owner",
             StepAction::Combine => "fold its work into the owner's",
+            StepAction::Continue => "carry on to the next piece of its chain",
         }
     }
 }
