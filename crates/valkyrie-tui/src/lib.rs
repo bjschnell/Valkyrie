@@ -9021,7 +9021,7 @@ fn inbox_queue_row(
 ) -> Line<'static> {
     let s = &q.status;
     // Its agent's wrap-up, once its turn ended, says more than the guessed summary.
-    let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref())
+    let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref(), q.work.as_ref())
         .or_else(|| s.summary.clone())
         .unwrap_or_default();
     let mut text = vec![said.fg(t.secondary())];
@@ -9073,7 +9073,7 @@ fn inbox_session_row(
         ))
     } else {
         // Its agent's wrap-up, once its turn ended, says more than the guessed one.
-        valkyrie_proto::wrap::shown(s.status.state, s.wrap.as_ref())
+        valkyrie_proto::wrap::shown(s.status.state, s.wrap.as_ref(), s.work.as_ref())
             .or_else(|| s.status.summary.clone())
     };
     if let Some(summary) = summary {
@@ -10359,6 +10359,7 @@ mod tests {
             report: None,
             ghost: None,
             wrap: None,
+            work: None,
             supervisor: false,
             board: None,
         }
@@ -10374,6 +10375,7 @@ mod tests {
             flag: None,
             report: None,
             wrap: None,
+            work: None,
         }
     }
 
@@ -11911,6 +11913,7 @@ mod tests {
                     flag: None,
                     report: None,
                     wrap: None,
+                    work: None,
                 }
             })
             .collect();
@@ -12101,6 +12104,7 @@ mod tests {
                         flag: None,
                         report: None,
                         wrap: None,
+                        work: None,
                     }
                 })
                 .collect();

@@ -317,6 +317,15 @@ struct State {
     ghost: crate::ghost::Ghost,
     /// Where its agent said its work got to at the end of a turn (`valk wrap`).
     wrap: Option<valkyrie_proto::Wrap>,
+    /// What the daemon read of its work (backlog #355), and when the last turn
+    /// end's git read came in (ms; 0: none yet).
+    facts: valkyrie_context::lifecycle::Facts,
+    read_ms: u64,
+    /// Where its work is, checked against the wrap-up: what the row shows.
+    work: Option<valkyrie_proto::Work>,
+    /// The wrap-up last checked (its `at_ms`) and what the check found, so each
+    /// finding is logged once.
+    checked: Option<(u64, Vec<valkyrie_context::lifecycle::Mark>)>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
@@ -503,6 +512,10 @@ impl Session {
             report: None,
             ghost: Default::default(),
             wrap: None,
+            facts: Default::default(),
+            read_ms: 0,
+            work: None,
+            checked: None,
             prompts: 0,
             said: Default::default(),
             chain_named: None,
@@ -631,6 +644,10 @@ impl Session {
             report: None,
             ghost: Default::default(),
             wrap: saved.wrap,
+            facts: Default::default(),
+            read_ms: 0,
+            work: None,
+            checked: None,
             prompts: 0,
             said: Default::default(),
             chain_named: None,
@@ -1044,6 +1061,10 @@ impl Session {
                 w["pr"].is_string(),
             )
         });
+        if let Some(work) = &work {
+            read_facts(&mut state.facts, work);
+            state.read_ms = now_ms();
+        }
         if let Some(work) = work {
             state.log(now_ms(), "work", work);
         }
@@ -1103,6 +1124,13 @@ impl Session {
             if state.ghost.line() != line {
                 self.changed.notify_one();
             }
+            // A turn that ends on a question waits on the user (backlog #355); a
+            // stop a policy kept going didn't end it.
+            if payload["hook_event_name"] == "Stop" && payload["valk_continued"].is_null() {
+                state.facts.question = payload["last_assistant_message"]
+                    .as_str()
+                    .and_then(valkyrie_context::lifecycle::question_line);
+            }
         }
         // Only a session start names the conversation, and not mid-turn: Codex hooks
         // are global, so a `codex exec` the agent runs reports its own one-shot id.
@@ -1135,6 +1163,18 @@ impl Session {
         }
         if ours && events.contains(&AgentEvent::PromptSubmitted) {
             state.prompts += 1;
+            // Answered or moved on: the question the last turn ended on is done,
+            // and the row's checked line is the last turn's.
+            state.facts.question = None;
+            if state.work.take().is_some() {
+                self.changed.notify_one();
+            }
+            if !payload["prompt"]
+                .as_str()
+                .is_some_and(valkyrie_context::extract::injected)
+            {
+                state.facts.prompt_ms = now;
+            }
             // A new turn: the last wrap-up says where things were, not are.
             if let Some(h) = state.wrap.as_mut().filter(|h| !h.was) {
                 h.was = true;
@@ -1936,6 +1976,7 @@ impl Session {
             report: live_report(&state.report, now_ms()),
             ghost: state.ghost.line(),
             wrap: state.wrap.clone(),
+            work: state.work.clone(),
             supervisor: self.is_supervisor(),
             board: self.board(),
         }
@@ -1995,6 +2036,49 @@ impl Session {
         state.wrap = wrap;
         drop(state);
         self.changed.notify_one();
+    }
+
+    /// The pull request the PR poll read for its branch or item (backlog #355).
+    pub fn saw_pr(&self, pr: valkyrie_context::lifecycle::PrSeen) {
+        self.state.locked().facts.pr = Some(pr);
+    }
+
+    /// Classifies its work again (backlog #355) against `item` and `plans`, and
+    /// says whether what the row shows changed. A wrap-up checked once its turn
+    /// ended and its git read came in logs what the check found, each finding once.
+    pub fn reclassify(
+        &self,
+        item: Option<&valkyrie_proto::Item>,
+        plans: &[valkyrie_context::lifecycle::Plan],
+    ) -> bool {
+        use valkyrie_proto::AgentState as S;
+        let mut state = self.state.locked();
+        let ended = matches!(state.tracker.status().state, S::ReviewReady | S::Idle);
+        let wrap = state.wrap.clone().filter(|w| !w.was);
+        let verdict =
+            valkyrie_context::lifecycle::classify(&state.facts, item, plans, wrap.as_ref());
+        if let Some(w) = &wrap
+            && ended
+            && state.read_ms >= w.at_ms
+            && state.checked.as_ref() != Some(&(w.at_ms, verdict.marks.clone()))
+        {
+            let now = now_ms();
+            let marks: Vec<&str> = verdict.marks.iter().map(|m| m.key()).collect();
+            state.log(
+                now,
+                "check",
+                json!({"wrap_at": w.at_ms, "marks": marks,
+                       "stage": verdict.work.as_ref().and_then(|v| v.stage)}),
+            );
+            state.checked = Some((w.at_ms, verdict.marks.clone()));
+        }
+        if state.work == verdict.work {
+            return false;
+        }
+        state.work = verdict.work;
+        drop(state);
+        self.changed.notify_one();
+        true
     }
 
     /// Sets the note on files this agent shares with another's (`overlap`), and
@@ -2076,6 +2160,46 @@ fn clean_wrap(h: valkyrie_proto::Wrap, now: u64) -> valkyrie_proto::Wrap {
         at_ms: now,
         was: false,
     }
+}
+
+/// Takes a turn end's git read (`work::at`) into `facts`. A read on another
+/// branch starts the pull request over; one that couldn't look a PR up
+/// (uncommitted, unpushed) keeps what the poll last read.
+fn read_facts(facts: &mut valkyrie_context::lifecycle::Facts, work: &Value) {
+    use valkyrie_context::lifecycle::PrSeen;
+    let state = work["state"].as_str().map(str::to_owned);
+    let branch = work["branch"].as_str().map(str::to_owned);
+    if branch != facts.branch {
+        facts.pr = None;
+    }
+    let same = |url: &str| matches!(&facts.pr, Some(PrSeen::Open { url: u, .. } | PrSeen::Merged { url: u } | PrSeen::Closed { url: u }) if u == url);
+    match (state.as_deref(), work["pr"].as_str()) {
+        (Some("no-pr"), _) => facts.pr = Some(PrSeen::None),
+        (Some("pr-red"), Some(url)) => {
+            facts.pr = Some(PrSeen::Open {
+                url: url.to_owned(),
+                red: true,
+                conflicts: false,
+                green: false,
+            });
+        }
+        // Clean with a PR: open and not failing, merged or closed. The poll
+        // knows which; until it says, a new one is open.
+        (Some("clean"), Some(url)) => {
+            let red = matches!(&facts.pr, Some(PrSeen::Open { red: true, .. }));
+            if !same(url) || red {
+                facts.pr = Some(PrSeen::Open {
+                    url: url.to_owned(),
+                    red: false,
+                    conflicts: false,
+                    green: false,
+                });
+            }
+        }
+        _ => {}
+    }
+    facts.work = state;
+    facts.branch = branch;
 }
 
 /// The status to show at `now`: none once it expired.
@@ -2544,6 +2668,109 @@ mod tests {
         assert_eq!(session.save().id, 1);
         session.kill();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #355: a turn end's git read is checked against the wrap-up the
+    /// agent wrote that turn, the row shows what the check found, and the finding
+    /// is logged once for `valk stats`.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_ends_read_checks_its_wrap_up_and_logs_it_once() {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("valkyrie-check-{}", std::process::id()));
+        let host = super::Host {
+            transcript_dir: dir.join("sessions"),
+            hook_exe: "valk".into(),
+            socket: dir.join("o.sock"),
+            changed: Arc::default(),
+            stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
+            cell_px: Mutex::default(),
+            colors: Mutex::default(),
+            context_dir: dir.join("context"),
+        };
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            cwd: Some(std::env::temp_dir()),
+            name: None,
+            size: valkyrie_proto::Size { cols: 40, rows: 10 },
+            env: Vec::new(),
+            worktree: None,
+            hidden: false,
+        };
+        let session = super::Session::spawn(1, spec, &host).unwrap();
+        let cwd = std::env::temp_dir().display().to_string();
+        session.hook(
+            "claude",
+            1,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "fix it", "cwd": cwd}),
+        );
+        session.set_wrap(Some(valkyrie_proto::Wrap {
+            done: "fixed it".into(),
+            ..Default::default()
+        }));
+        let heard = session.hook(
+            "claude",
+            2,
+            json!({"hook_event_name": "Stop", "cwd": cwd,
+                   "last_assistant_message": "Fixed it. Want me to open the PR?"}),
+        );
+        let (n, _) = heard.read.expect("a turn end reads the work");
+        session.log_work(n, Some(json!({"state": "uncommitted", "branch": "fix/x"})));
+        assert!(session.reclassify(None, &[]));
+        let work = session.info().work.expect("checked");
+        assert_eq!(work.line, "all clear · fixed it · ⚠ uncommitted changes");
+        // Nothing new: nothing changes, nothing more is logged.
+        assert!(!session.reclassify(None, &[]));
+        let log = std::fs::read_to_string(&session.events).unwrap();
+        let checks: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains(r#""k":"check""#))
+            .collect();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert!(
+            checks[0].contains(r#""marks":["uncommitted"]"#),
+            "{}",
+            checks[0]
+        );
+        // A new prompt takes the checked line down with the wrap-up.
+        session.hook(
+            "claude",
+            3,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "go on", "cwd": cwd}),
+        );
+        assert_eq!(session.info().work, None);
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_turn_ends_read_becomes_the_facts() {
+        use super::read_facts;
+        use serde_json::json;
+        use valkyrie_context::lifecycle::{Facts, PrSeen};
+        let url = "https://github.com/o/r/pull/4";
+        let mut f = Facts::default();
+        read_facts(&mut f, &json!({"state": "no-pr", "branch": "b"}));
+        assert_eq!(f.pr, Some(PrSeen::None));
+        read_facts(
+            &mut f,
+            &json!({"state": "pr-red", "branch": "b", "pr": url}),
+        );
+        assert!(matches!(f.pr, Some(PrSeen::Open { red: true, .. })));
+        // Clean on the same PR: no longer red.
+        read_facts(&mut f, &json!({"state": "clean", "branch": "b", "pr": url}));
+        assert!(matches!(f.pr, Some(PrSeen::Open { red: false, .. })));
+        // The poll said merged; a clean read of the same PR keeps that.
+        f.pr = Some(PrSeen::Merged { url: url.into() });
+        read_facts(&mut f, &json!({"state": "clean", "branch": "b", "pr": url}));
+        assert_eq!(f.pr, Some(PrSeen::Merged { url: url.into() }));
+        // Uncommitted couldn't look: keeps it. Another branch starts over.
+        read_facts(&mut f, &json!({"state": "uncommitted", "branch": "b"}));
+        assert!(f.pr.is_some());
+        read_facts(&mut f, &json!({"state": "uncommitted", "branch": "c"}));
+        assert_eq!(f.pr, None);
+        assert_eq!(f.work.as_deref(), Some("uncommitted"));
     }
 
     #[test]

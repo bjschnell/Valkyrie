@@ -19,6 +19,7 @@ pub mod ghost;
 pub mod git;
 pub mod handoff;
 pub mod inject;
+pub mod lifecycle;
 pub mod mine;
 pub mod model;
 pub mod notes;

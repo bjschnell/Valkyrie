@@ -119,13 +119,54 @@ impl Wrap {
     }
 }
 
-/// What a session's row says in place of its summary: its wrap-up's line, once
-/// its turn ended (finished or quiet) and no turn began since. The web app mirrors
-/// it (`wrapShown` in web/src/lib/wrap.ts).
-pub fn shown(state: crate::AgentState, wrap: Option<&Wrap>) -> Option<String> {
+/// A state on top of any stage (doc 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WorkSide {
+    /// Its last turn ended on a question for the user.
+    AskedYou,
+    /// Stopped short (uncommitted, unpushed, pushed with no PR).
+    Stalled,
+    /// Its pull request closed without merging.
+    Parked,
+}
+
+/// Where a session's work is, as the daemon reads it from git, the pull request,
+/// the backlog and its plan docs, set against its wrap-up (backlog #355). The
+/// facts set the stage; where the wrap-up says otherwise, `marks` say so
+/// ("⚠ no PR found") and the wrap-up's own words stay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Work {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<WorkSide>,
+    /// What only the user can do now: the wrap-up's, or the facts' without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub you: Vec<String>,
+    /// Where the facts contradict the wrap-up: "⚠ no PR found".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<String>,
+    /// The row's text once the turn ended: the wrap-up's line with the marks, or
+    /// the facts' own ("asked you: pnpm or npm?", "you: merge PR #12").
+    pub line: String,
+}
+
+/// What a session's row says in place of its summary, once its turn ended
+/// (finished or quiet) and no turn began since: the daemon's checked line, else
+/// its wrap-up's (a daemon from before #355). The web app mirrors it
+/// (`wrapShown` in web/src/lib/wrap.ts).
+pub fn shown(state: crate::AgentState, wrap: Option<&Wrap>, work: Option<&Work>) -> Option<String> {
     use crate::AgentState as S;
-    wrap.filter(|w| !w.was && matches!(state, S::ReviewReady | S::Idle))
-        .map(Wrap::line)
+    if !matches!(state, S::ReviewReady | S::Idle) {
+        return None;
+    }
+    if let Some(work) = work.filter(|w| !w.line.is_empty()) {
+        return Some(work.line.clone());
+    }
+    wrap.filter(|w| !w.was).map(Wrap::line)
 }
 
 #[cfg(test)]
@@ -163,14 +204,24 @@ mod tests {
     fn a_row_shows_it_only_once_the_turn_ended_and_until_the_next_began() {
         use crate::AgentState as S;
         let w = h();
-        assert!(shown(S::ReviewReady, Some(&w)).is_some());
-        assert!(shown(S::Idle, Some(&w)).is_some());
+        assert!(shown(S::ReviewReady, Some(&w), None).is_some());
+        assert!(shown(S::Idle, Some(&w), None).is_some());
         for state in [S::Working, S::NeedsInput, S::Blocked] {
-            assert_eq!(shown(state, Some(&w)), None, "{state:?}");
+            assert_eq!(shown(state, Some(&w), None), None, "{state:?}");
         }
         let was = Wrap { was: true, ..h() };
-        assert_eq!(shown(S::ReviewReady, Some(&was)), None);
-        assert_eq!(shown(S::ReviewReady, None), None);
+        assert_eq!(shown(S::ReviewReady, Some(&was), None), None);
+        assert_eq!(shown(S::ReviewReady, None, None), None);
+        // The daemon's checked line wins over the wrap-up's own.
+        let work = Work {
+            line: "all clear · x · ⚠ uncommitted changes".into(),
+            ..Work::default()
+        };
+        assert_eq!(
+            shown(S::ReviewReady, Some(&w), Some(&work)).as_deref(),
+            Some("all clear · x · ⚠ uncommitted changes")
+        );
+        assert_eq!(shown(S::Working, Some(&w), Some(&work)), None);
     }
 
     #[test]

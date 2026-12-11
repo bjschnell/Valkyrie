@@ -1326,7 +1326,7 @@ pub fn rfc3339(secs: u64) -> String {
 }
 
 /// Seconds from `2026-11-09T21:04:05Z`, the form `rfc3339` writes.
-fn parse_rfc3339(s: &str) -> Option<u64> {
+pub fn parse_rfc3339(s: &str) -> Option<u64> {
     let s = s.trim().strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
