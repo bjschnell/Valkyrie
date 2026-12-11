@@ -96,6 +96,7 @@ impl Record {
                 StepAction::Rerun,
                 StepAction::Leave,
                 StepAction::Launch,
+                StepAction::Continue,
             ]
             .into_iter()
             .find(|a| a.as_str() == s)
@@ -170,6 +171,7 @@ pub fn said(r: &Record) -> String {
         // recorded as one.
         StepAction::Reassign => format!("reassign {on}"),
         StepAction::Combine => format!("combine {on}"),
+        StepAction::Continue => format!("carry on to the next piece after {on}"),
     };
     match (r.policy, r.taken) {
         (Some(id), taken) => format!("policy #{id}: {}", what(taken)),
@@ -307,6 +309,10 @@ pub fn proposal(offer: &Offer) -> (String, String) {
         StepAction::MergeBase => "Merge the base into a PR that conflicts with it, without asking",
         StepAction::CiFix => "Send the agent to fix a PR whose CI went red, without asking",
         StepAction::Launch => "Start the next ready backlog item when there's room, without asking",
+        StepAction::Continue => {
+            "When a session's item ships, carry on to the next ready piece of its chain, \
+             without asking"
+        }
         _ => "Rerun failed jobs the supervisor calls a flake, without asking",
     };
     let mut body = format!(
@@ -315,8 +321,13 @@ pub fn proposal(offer: &Offer) -> (String, String) {
         offer.step.on.as_str()
     );
     let launch = offer.step.action == StepAction::Launch;
+    let carry = offer.step.action == StepAction::Continue;
     body.push_str(&if launch {
         "> Learned from the supervisor's offers you took (launch on a ready item):\n".to_owned()
+    } else if carry {
+        "> Learned from your replies to a wrap-up that named the next piece of a chain \
+         (\"next\", \"keep going\"):\n"
+            .to_owned()
     } else {
         format!(
             "> Learned from the supervisor's offers you took ({} on a {} PR):\n",
@@ -334,6 +345,12 @@ pub fn proposal(offer: &Offer) -> (String, String) {
     body.push_str(if launch {
         "> Accepted, it starts the next ready item while fewer than max_running agent \
          sessions run in the repository; retiring it stops it.\n"
+    } else if carry {
+        "> Accepted, a session whose item ships takes the next ready piece of its chain \
+         (a sibling under the same parent, or an item that waited on it) in the same \
+         session, while the week's quota is under quota_hold. Every third item goes to a \
+         fresh session with its brief and the last wrap. The chain stops at a piece \
+         waiting on anything outside it; retiring it stops it.\n"
     } else {
         "> Accepted, it runs without asking on an idle session; retiring it stops it.\n"
     });
@@ -383,7 +400,7 @@ mod tests {
         }
     }
 
-    use StepAction::{CiFix, Launch, Leave, MergeBase, Rerun};
+    use StepAction::{CiFix, Continue, Launch, Leave, MergeBase, Rerun};
     const NOW: u64 = 100 * 86_400;
 
     fn learned(records: &[Record], decisions: &[Decision]) -> Vec<(StepAction, Trigger)> {
@@ -433,6 +450,44 @@ mod tests {
         for r in &records {
             assert_eq!(Record::from_json(&r.to_json()).as_ref(), Some(r));
         }
+    }
+
+    /// "next" after two ships, by the item that shipped: a `continue` policy.
+    #[test]
+    fn going_on_after_two_ships_becomes_a_continue_policy() {
+        let after = |at: u64, shipped: u32| {
+            let mut r = rec(at, &format!("after #{shipped}"), Continue, Continue);
+            r.trigger = Trigger::Shipped;
+            r
+        };
+        let one = [after(NOW - 10, 4)];
+        assert!(learned(&one, &[]).is_empty());
+        let records = [after(NOW - 10, 4), after(NOW - 5, 5)];
+        assert_eq!(learned(&records, &[]), vec![(Continue, Trigger::Shipped)]);
+        let (title, body) = proposal(&offers(&records, &[], NOW).remove(0));
+        assert!(
+            title.starts_with("When a session's item ships, carry on"),
+            "{title}"
+        );
+        assert!(
+            body.starts_with("template: continue\non: shipped\n"),
+            "{body}"
+        );
+        assert!(body.contains("(after #5)"), "{body}");
+        assert!(
+            body.contains("Every third item goes to a fresh session"),
+            "{body}"
+        );
+        assert!(policy::check(&body, false).is_ok(), "{body}");
+        // A habit is the user's everywhere; a continue is learned in a repository.
+        assert!(policy::check(&body, true).is_err(), "{body}");
+        for r in &records {
+            assert_eq!(Record::from_json(&r.to_json()).as_ref(), Some(r));
+        }
+        assert_eq!(
+            said(&records[1]),
+            format!("you took: carry on to the next piece after PR #{}", NOW - 5)
+        );
     }
 
     #[test]
