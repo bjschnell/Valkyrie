@@ -115,6 +115,61 @@ pub const ASKED_STATUS: &str = "asked where it stands";
 /// Not one of [`KINDS`].
 pub const CHECKED: &str = "wrap checked";
 
+/// A turn that did work (changed files, committed, pushed, worked a pull
+/// request), as its Stop hook saw it (backlog #357): `source` is `unprompted`
+/// when the agent wrapped up on its own, `nudged` when the hook asked for one,
+/// `nudged, wrapped` when it then did, and `not asked` when the turn ended on a
+/// question or a permission and wasn't nudged. Not one of [`KINDS`].
+pub const WORKED: &str = "turn did work";
+
+/// A main-thread stop's `valk_turn` (backlog #357): a turn that did work gets a
+/// [`WORKED`] ping; the stop after a nudge says whether the agent then wrapped up.
+fn turn_wrap(
+    out: &mut Vec<Ping>,
+    nudged: &mut Option<usize>,
+    stem: &str,
+    t: u64,
+    since_ms: u64,
+    turn: &Value,
+) {
+    if turn.is_null() {
+        return;
+    }
+    if turn["after_block"] == true {
+        if let Some(i) = nudged.take()
+            && turn["wrapped"] == true
+        {
+            out[i].source = Some("nudged, wrapped");
+        }
+        return;
+    }
+    *nudged = None;
+    if turn["worked"] != true || t < since_ms {
+        return;
+    }
+    let source = if turn["wrapped"] == true {
+        "unprompted"
+    } else if turn["nudged"] == true {
+        "nudged"
+    } else {
+        "not asked"
+    };
+    out.push(Ping {
+        kind: WORKED,
+        session: stem.to_owned(),
+        t,
+        seen: true,
+        summary: String::new(),
+        ask: None,
+        source: Some(source),
+        work: None,
+        cwd: None,
+    });
+    if source == "nudged" {
+        *nudged = Some(out.len() - 1);
+    }
+}
+
 /// Whether `prompt` asks the agent where its work stands, in the words people use
 /// for it ("does this leave us complete?", "what remains of our plan and where it
 /// is at?"). Only a short prompt:
@@ -228,6 +283,8 @@ fn read_log(
     let mut last_end: Option<usize> = None;
     // The agent wrapped up since your last prompt.
     let mut wrapped = false;
+    // The `WORKED` ping of a turn the hook just nudged, for the stop after it.
+    let mut nudged: Option<usize> = None;
     // Each wrap-up's check, by its time: later checks add what they found.
     let mut checks: HashMap<u64, usize> = HashMap::new();
     // A live session's last line may be half written.
@@ -242,7 +299,14 @@ fn read_log(
                 if let Some(dir) = p["cwd"].as_str() {
                     cwd = Some(dir.into());
                 }
-                if p["hook_event_name"] == "Stop" && !p["valk_continued"].is_null() {
+                if p["hook_event_name"] == "Stop" && p["agent_id"].is_null() {
+                    turn_wrap(out, &mut nudged, stem, t, since_ms, &p["valk_turn"]);
+                }
+                if p["hook_event_name"] == "Stop" && p["valk_continued"]["template"] == "wrap" {
+                    // The wrap-up nudge (backlog #357): not a turn end, and no
+                    // policy's doing.
+                    last_end = None;
+                } else if p["hook_event_name"] == "Stop" && !p["valk_continued"].is_null() {
                     // A stop a policy answered for you (ADR-0013): not a turn end,
                     // but what the policy saved you.
                     if line["t"].as_u64().unwrap_or(0) >= since_ms {
@@ -580,6 +644,18 @@ pub fn report(pings: &[Ping], days: u64, since_ms: u64, now_ms: u64) -> Result<S
             } else {
                 format!(": {}", by.join(", "))
             }
+        )?;
+    }
+    let worked: Vec<&Ping> = pings.iter().filter(|p| p.kind == WORKED).collect();
+    if !worked.is_empty() {
+        let n = |src: &str| worked.iter().filter(|p| p.source == Some(src)).count();
+        let after = n("nudged, wrapped");
+        writeln!(
+            s,
+            "  turns that did work         {} ({} wrapped up unprompted, {} nudged, {after} then wrapped up)",
+            worked.len(),
+            n("unprompted"),
+            n("nudged") + after,
         )?;
     }
     let steps: Vec<&Ping> = pings.iter().filter(|p| p.kind == SUPERVISED).collect();
@@ -1110,6 +1186,44 @@ mod tests {
         assert!(
             text.contains(
                 "wrap-ups fact-checked       3 (2 contradicted: no-pr 1, ready-but-red 1, uncommitted 1)"
+            ),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn turns_that_did_work_count_wrap_ups_unprompted_and_nudged() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-pings-nudge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stop = |t: u64, turn: Value, kept: Value| {
+            json!({"k": "hook", "t": t, "payload": {"hook_event_name": "Stop",
+                "valk_turn": turn, "valk_continued": kept}})
+        };
+        let turn = |worked, wrapped, nudged, after| json!({"worked": worked, "wrapped": wrapped, "nudged": nudged, "after_block": after});
+        let wrap = json!({"template": "wrap"});
+        write_log(
+            &dir,
+            "5-1",
+            &[
+                stop(1000, turn(true, true, false, false), Value::Null),
+                // Nudged, then wrapped up.
+                stop(2000, turn(true, false, true, false), wrap.clone()),
+                stop(2100, turn(true, true, false, true), Value::Null),
+                // Nudged, and didn't.
+                stop(3000, turn(true, false, true, false), wrap),
+                stop(3100, turn(true, false, false, true), Value::Null),
+                // No work: not counted.
+                stop(4000, turn(false, false, false, false), Value::Null),
+            ],
+        );
+        let pings = collect(&dir, 0, None).unwrap();
+        // A nudge isn't a policy keeping the turn going.
+        assert!(pings.iter().all(|p| p.kind != KEPT_GOING));
+        let text = report(&pings, 30, 0, 86_400_000).unwrap();
+        assert!(
+            text.contains(
+                "turns that did work         3 (1 wrapped up unprompted, 2 nudged, 1 then wrapped up)"
             ),
             "{text}"
         );

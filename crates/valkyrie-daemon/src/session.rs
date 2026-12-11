@@ -278,6 +278,9 @@ struct State {
     driven_by: Option<String>,
     /// What its agent has been doing, for the agents beside it.
     activity: crate::activity::Activity,
+    /// The current turn changed files, committed, pushed or worked a pull
+    /// request (backlog #357): one that should end on a wrap-up.
+    worked: bool,
     /// The agent's own transcript, for the web app's Chat view (DESIGN §8.7).
     chat: Option<PathBuf>,
     /// When the program exited (ms), if it did while this image ran.
@@ -500,6 +503,7 @@ impl Session {
             conversation: None,
             driven_by: None,
             activity: Default::default(),
+            worked: false,
             chat: None,
             exited_ms: None,
             graphics: graphics::Log::new(GRAPHICS_LIMIT),
@@ -631,6 +635,7 @@ impl Session {
             conversation: saved.conversation,
             driven_by: saved.driven_by,
             activity: Default::default(),
+            worked: false,
             chat: saved.chat,
             // Exited under the old image: long enough ago to drop from the restore list.
             exited_ms: saved.exited.map(|_| 0),
@@ -1117,6 +1122,9 @@ impl Session {
         };
         if ours {
             state.activity.note(&payload, now);
+            if payload["hook_event_name"] == "PostToolUse" && did_work(&payload) {
+                state.worked = true;
+            }
             state.guard.hook(&payload);
             read = state.pairing.hook(agent, &payload, &self.cwd);
             let line = state.ghost.line();
@@ -1163,6 +1171,7 @@ impl Session {
         }
         if ours && events.contains(&AgentEvent::PromptSubmitted) {
             state.prompts += 1;
+            state.worked = false;
             // Answered or moved on: the question the last turn ended on is done,
             // and the row's checked line is the last turn's.
             state.facts.question = None;
@@ -2038,6 +2047,18 @@ impl Session {
         self.changed.notify_one();
     }
 
+    /// What its current turn has done so far, for the Stop hook's wrap-up nudge
+    /// (backlog #357): a wrap-up written since the turn's prompt, work done, and
+    /// whether it waits on a permission.
+    pub fn turn(&self) -> valkyrie_context::lifecycle::Turn {
+        let state = self.state.locked();
+        valkyrie_context::lifecycle::Turn {
+            wrapped: state.wrap.as_ref().is_some_and(|w| !w.was),
+            worked: state.worked,
+            asking: state.tracker.status().state == valkyrie_proto::AgentState::NeedsInput,
+        }
+    }
+
     /// The pull request the PR poll read for its branch or item (backlog #355).
     pub fn saw_pr(&self, pr: valkyrie_context::lifecycle::PrSeen) {
         self.state.locked().facts.pr = Some(pr);
@@ -2160,6 +2181,18 @@ fn clean_wrap(h: valkyrie_proto::Wrap, now: u64) -> valkyrie_proto::Wrap {
         at_ms: now,
         was: false,
     }
+}
+
+/// Whether a tool call is work a wrap-up should report (backlog #357): it
+/// changed files, or ran a commit, a push or a pull request change.
+fn did_work(payload: &Value) -> bool {
+    let tool = payload["tool_name"].as_str().unwrap_or("");
+    let input = &payload["tool_input"];
+    !crate::activity::edited(tool, input).is_empty()
+        || (matches!(tool, "Bash" | "PowerShell" | "shell")
+            && input["command"]
+                .as_str()
+                .is_some_and(valkyrie_context::lifecycle::ships))
 }
 
 /// Takes a turn end's git read (`work::at`) into `facts`. A read on another
@@ -2740,6 +2773,60 @@ mod tests {
             json!({"hook_event_name": "UserPromptSubmit", "prompt": "go on", "cwd": cwd}),
         );
         assert_eq!(session.info().work, None);
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_says_whether_it_did_work_and_wrapped_up_until_the_next_prompt() {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("valkyrie-turn-{}", std::process::id()));
+        let host = super::Host {
+            transcript_dir: dir.join("sessions"),
+            hook_exe: "valk".into(),
+            socket: dir.join("o.sock"),
+            changed: Arc::default(),
+            stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
+            cell_px: Mutex::default(),
+            colors: Mutex::default(),
+            context_dir: dir.join("context"),
+        };
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            cwd: Some(std::env::temp_dir()),
+            name: None,
+            size: valkyrie_proto::Size { cols: 40, rows: 10 },
+            env: Vec::new(),
+            worktree: None,
+            hidden: false,
+        };
+        let session = super::Session::spawn(1, spec, &host).unwrap();
+        let tool = |name: &str, input: serde_json::Value| json!({"hook_event_name": "PostToolUse", "tool_name": name, "tool_input": input});
+        let prompt = json!({"hook_event_name": "UserPromptSubmit", "prompt": "fix it"});
+        session.hook("claude", 1, prompt.clone());
+        // Reading and testing aren't work to report.
+        session.hook("claude", 2, tool("Read", json!({"file_path": "/r/a.rs"})));
+        session.hook("claude", 3, tool("Bash", json!({"command": "cargo test"})));
+        assert!(!session.turn().worked);
+        session.hook(
+            "claude",
+            4,
+            tool("Bash", json!({"command": "git commit -m x"})),
+        );
+        assert!(session.turn().worked);
+        assert!(!session.turn().wrapped);
+        session.set_wrap(Some(valkyrie_proto::Wrap {
+            done: "fixed it".into(),
+            ..Default::default()
+        }));
+        assert!(session.turn().wrapped);
+        // A new turn: nothing done yet, and the wrap-up is the last turn's.
+        session.hook("claude", 5, prompt);
+        assert_eq!(session.turn(), valkyrie_context::lifecycle::Turn::default());
+        session.hook("claude", 6, tool("Edit", json!({"file_path": "/r/a.rs"})));
+        assert!(session.turn().worked);
         session.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }
