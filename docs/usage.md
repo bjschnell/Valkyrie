@@ -208,6 +208,13 @@ to the agents. Every conflict ends up as a line in the repository's
 `supervisor.jsonl`: owner, the rule that picked it, turns, what you chose, and
 how it ended.
 
+Work that merges cleanly can still fail to build: one agent changes what
+`parse` takes while another adds new calls to the old one. The agent adding the
+calls is told, once, on its next edit or prompt: "session #3 api is changing
+`fn parse(cfg)` to `fn parse(cfg, opts)` in src/config.rs; your branch adds 4
+lines that use `parse`". It goes by the definition's first line, so a change
+further down a signature spread over several lines isn't seen.
+
 ## Watch: several sessions side by side
 
 The Inbox tells you who needs you. When you'd rather watch a few agents

@@ -7,6 +7,7 @@ mod branches;
 mod chain;
 mod chat;
 mod context;
+mod contract;
 mod digest;
 mod disk;
 mod dispatch;
