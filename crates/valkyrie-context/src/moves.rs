@@ -1,0 +1,572 @@
+//! The away digest rebuilt from wrap-ups (backlog #358, doc 14 §4): each
+//! session's work as its agent wrapped it up and the facts checked it
+//! (`lifecycle::classify`), the digest's group for it (`Lane`), and "your moves":
+//! every `you` across the sessions, deduplicated, with the facts winning, most
+//! urgent first. Every line carries what it opens (`Door`). No summary pass: the
+//! agents wrote it. Pure: the daemon gathers, this decides.
+
+use crate::digest::{Run, pr_label};
+use crate::lifecycle::{self, Facts, PrSeen};
+use std::collections::HashSet;
+use valkyrie_proto::{
+    DigestEntry, Door, Item, ItemStatus, Lane, Move, MoveKind, Outcome, Stage, Work, WorkSide,
+};
+
+/// What a running session's daemon state adds to its log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Live {
+    /// The daemon's checked read of its work: fresher than the log's (the PR
+    /// poll, the plan docs).
+    pub work: Option<Work>,
+    /// The supervisor's flag on it holds a ci-fix step for you: CI is red and
+    /// ci-fix won't take it on its own.
+    pub fix_ci: bool,
+}
+
+/// The run's agent is mid-turn or waiting at a prompt: what its wrap-up said is
+/// from before.
+pub fn busy(run: &Run, live: bool) -> bool {
+    live && run.exited_ms.is_none()
+        && !matches!(
+            run.state.as_deref(),
+            None | Some("review_ready" | "idle" | "exited")
+        )
+}
+
+/// Where a session that isn't running left its work, from its log alone: its
+/// last turn end's git read and PR, the merges it heard of, the question it
+/// ended on, and its wrap-up. A running session's comes from the daemon.
+pub fn work_of(run: &Run, item: Option<&Item>, merged: &HashSet<String>) -> Option<Work> {
+    let pr = match (&run.pr, run.work.as_deref()) {
+        (Some(url), _) if merged.contains(url) => Some(PrSeen::Merged { url: url.clone() }),
+        (Some(url), state) => Some(PrSeen::Open {
+            url: url.clone(),
+            red: state == Some("pr-red"),
+            conflicts: false,
+            // A log can't tell a green PR from one still running CI.
+            green: false,
+        }),
+        (None, Some("no-pr")) => Some(PrSeen::None),
+        (None, _) => None,
+    };
+    let facts = Facts {
+        work: run.work.clone(),
+        branch: run.branch.clone(),
+        pr,
+        question: run.question.clone(),
+        prompt_ms: 0,
+    };
+    lifecycle::classify(&facts, item, &[], run.wrap.as_ref()).work
+}
+
+/// Which group a line is under: what's being worked on or stopped short, what
+/// waits on CI, what's finished.
+pub fn lane(work: Option<&Work>, outcome: Outcome, busy: bool) -> Lane {
+    if busy {
+        return Lane::InFlight;
+    }
+    if let Some(w) = work {
+        match w.side {
+            Some(WorkSide::AskedYou | WorkSide::Stalled) => return Lane::InFlight,
+            Some(WorkSide::Parked) => return Lane::Finished,
+            None => {}
+        }
+        match w.stage {
+            Some(Stage::Shaping | Stage::Planning | Stage::Building | Stage::Verifying) => {
+                return Lane::InFlight;
+            }
+            Some(Stage::InPr) => return Lane::WaitingOnCi,
+            Some(Stage::YourReview | Stage::Merged | Stage::Shipped) => return Lane::Finished,
+            None => {}
+        }
+    }
+    match outcome {
+        Outcome::Stuck | Outcome::Abandoned | Outcome::Working => Lane::InFlight,
+        Outcome::Waiting => Lane::WaitingOnCi,
+        Outcome::Shipped | Outcome::Done => Lane::Finished,
+    }
+}
+
+/// The first number after `#` in `text`: `merge PR #381` → 381.
+fn number_after_hash(text: &str) -> Option<u32> {
+    let at = text.find('#')?;
+    let digits: String = text[at + 1..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// The doc a `you` names: "approve plan (doc 15)".
+fn doc_in(text: &str) -> Option<u32> {
+    let lower = text.to_lowercase();
+    let at = lower.find("doc")?;
+    let digits: String = lower[at + 3..]
+        .trim_start_matches([' ', '#'])
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// The PR number at the end of a pull request URL.
+fn pr_number(url: &str) -> Option<u32> {
+    url.trim_end_matches('/').rsplit('/').next()?.parse().ok()
+}
+
+/// One move as a session said it, before it's merged with the others'.
+struct Said {
+    kind: MoveKind,
+    text: String,
+    door: Door,
+    /// What makes two sessions' moves the same move.
+    same: String,
+}
+
+/// What kind of move a `you` is, what it opens, and what makes it the same as
+/// another session's.
+fn read_you(you: &str, e: &DigestEntry, item: Option<&Item>) -> Said {
+    let text = you.trim().to_owned();
+    let lower = text.to_lowercase();
+    let entry = e.door();
+    let said = |kind, door, same: String| Said {
+        kind,
+        text: text.clone(),
+        door,
+        same,
+    };
+    if lower.starts_with("answer") || lower.starts_with("reply") {
+        return said(MoveKind::Answer, entry, format!("{}\u{0}{lower}", e.key));
+    }
+    if lower.starts_with("approve") || lower.contains("plan") && doc_in(&text).is_some() {
+        return match doc_in(&text) {
+            Some(id) => said(MoveKind::Approve, Door::Doc { id }, format!("doc {id}")),
+            None => said(MoveKind::Approve, entry, lower.clone()),
+        };
+    }
+    if lower.starts_with("merge") {
+        let n = number_after_hash(&text);
+        // The entry's own PR when it's the one named, or none is.
+        return match e
+            .pr
+            .as_ref()
+            .filter(|url| n.is_none() || pr_number(url) == n)
+        {
+            Some(url) => said(
+                MoveKind::Merge,
+                Door::Pr { url: url.clone() },
+                pr_label(url),
+            ),
+            None => said(
+                MoveKind::Merge,
+                entry,
+                n.map_or(lower.clone(), |n| format!("PR #{n}")),
+            ),
+        };
+    }
+    let item_door = |kind| match item {
+        Some(i) => said(kind, Door::Item { id: i.id }, format!("#{}", i.number)),
+        None => said(kind, entry.clone(), lower.clone()),
+    };
+    if lower.starts_with("ship") {
+        return item_door(MoveKind::Ship);
+    }
+    if lower.starts_with("accept") {
+        return item_door(MoveKind::Accept);
+    }
+    said(MoveKind::Other, entry, lower.clone())
+}
+
+/// What one session leaves on you, the facts winning over its wrap-up: a merge
+/// of a PR that's since merged is a ship; once shipped, nothing; red CI that
+/// ci-fix gave up on is yours to fix, not to merge.
+fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: bool) -> Vec<Said> {
+    let mut out = Vec::new();
+    if busy {
+        // Mid-turn: the agent's move. A prompt waiting on you is yours.
+        if e.outcome == Outcome::Stuck
+            && let Some(what) = e.detail.strip_prefix("needs you: ")
+        {
+            out.push(Said {
+                kind: MoveKind::Answer,
+                text: format!("answer: {what}"),
+                door: e.door(),
+                same: format!("{}\u{0}prompt", e.key),
+            });
+        }
+        return out;
+    }
+    let stage = e.work.as_ref().and_then(|w| w.stage);
+    if let Some(w) = &e.work {
+        out.extend(w.you.iter().map(|y| read_you(y, e, item)));
+    }
+    // A session that ended can't be answered or told anything: its line says
+    // what it was waiting on, with a resume. What's left on a PR, a plan doc or
+    // an item still is yours.
+    if e.session.is_none() {
+        out.retain(|s| !matches!(s.kind, MoveKind::Answer | MoveKind::Other));
+    }
+    let shipped = stage == Some(Stage::Shipped)
+        || item.is_some_and(|i| matches!(i.status, ItemStatus::Shipped | ItemStatus::Dropped));
+    if shipped || stage == Some(Stage::Merged) {
+        out.retain(|s| !matches!(s.kind, MoveKind::Merge | MoveKind::FixCi));
+    }
+    if shipped {
+        out.retain(|s| !matches!(s.kind, MoveKind::Ship | MoveKind::Accept));
+        return out;
+    }
+    if live.is_some_and(|l| l.fix_ci) {
+        out.retain(|s| s.kind != MoveKind::Merge);
+        let on = e.pr.as_deref().map(pr_label);
+        out.push(Said {
+            kind: MoveKind::FixCi,
+            text: match &on {
+                Some(pr) => format!("fix CI on {pr} (ci-fix gave up)"),
+                None => "fix CI (ci-fix gave up)".into(),
+            },
+            door: e.door(),
+            same: on.unwrap_or_else(|| e.key.clone()),
+        });
+    }
+    if let Some(i) = item {
+        let has = |out: &[Said], k| out.iter().any(|s| s.kind == k);
+        if stage == Some(Stage::Merged) && !has(&out, MoveKind::Ship) {
+            out.push(Said {
+                kind: MoveKind::Ship,
+                text: format!("ship #{}", i.number),
+                door: Door::Item { id: i.id },
+                same: format!("#{}", i.number),
+            });
+        }
+        if i.status == ItemStatus::Proposed
+            && !has(&out, MoveKind::Ship)
+            && !has(&out, MoveKind::Accept)
+        {
+            out.push(Said {
+                kind: MoveKind::Accept,
+                text: format!("accept #{}", i.number),
+                door: Door::Item { id: i.id },
+                same: format!("#{}", i.number),
+            });
+        }
+    }
+    out
+}
+
+/// One entry's part in the moves: the entry, its item, what the daemon adds
+/// while it runs, and whether it's mid-turn.
+pub struct Source<'a> {
+    pub entry: &'a DigestEntry,
+    pub item: Option<&'a Item>,
+    pub live: Option<&'a Live>,
+    pub busy: bool,
+}
+
+/// Every move on you across `sources`, one per thing to do (two sessions saying
+/// "merge PR #12" are one move naming both), most urgent first, then the most
+/// recent.
+pub fn moves(sources: &[Source]) -> Vec<Move> {
+    let mut out: Vec<(String, Move)> = Vec::new();
+    for s in sources {
+        let e = s.entry;
+        let marks = e.work.as_ref().map(|w| w.marks.clone()).unwrap_or_default();
+        for said in of_entry(e, s.item, s.live, s.busy) {
+            let same = format!("{:?}\u{0}{}", said.kind, said.same);
+            match out.iter_mut().find(|(k, _)| *k == same) {
+                Some((_, m)) => {
+                    if !m.from.contains(&e.key) {
+                        m.from.push(e.key.clone());
+                    }
+                    for mark in &marks {
+                        if !m.marks.contains(mark) {
+                            m.marks.push(mark.clone());
+                        }
+                    }
+                    if e.last_ms > m.last_ms {
+                        m.last_ms = e.last_ms;
+                        m.from.retain(|k| *k != e.key);
+                        m.from.insert(0, e.key.clone());
+                        m.what = e.what.clone();
+                        // The newest session is the one to open, unless the move
+                        // opens a PR, doc or item.
+                        if matches!(m.door, Door::Session { .. } | Door::Resume { .. }) {
+                            m.door = said.door;
+                        }
+                    }
+                }
+                None => out.push((
+                    same,
+                    Move {
+                        kind: said.kind,
+                        text: said.text,
+                        what: e.what.clone(),
+                        door: said.door,
+                        from: vec![e.key.clone()],
+                        marks: marks.clone(),
+                        last_ms: e.last_ms,
+                    },
+                )),
+            }
+        }
+    }
+    let mut out: Vec<Move> = out.into_iter().map(|(_, m)| m).collect();
+    out.sort_by(|a, b| a.kind.cmp(&b.kind).then(b.last_ms.cmp(&a.last_ms)));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use valkyrie_proto::Wrap;
+
+    const PR: &str = "https://github.com/o/r/pull/12";
+
+    fn entry(key: &str, last_ms: u64) -> DigestEntry {
+        DigestEntry {
+            key: key.into(),
+            session: Some(1),
+            repo: "r".into(),
+            cwd: None,
+            agent: "claude".into(),
+            what: format!("work {key}"),
+            item: None,
+            branch: None,
+            pr: None,
+            outcome: Outcome::Done,
+            detail: "finished".into(),
+            summary: None,
+            prompts: 1,
+            first_ms: 0,
+            last_ms,
+            ended_ms: None,
+            work: None,
+            lane: Lane::Finished,
+        }
+    }
+
+    fn work(stage: Option<Stage>, you: &[&str]) -> Work {
+        Work {
+            stage,
+            side: None,
+            you: you.iter().map(|s| s.to_string()).collect(),
+            marks: Vec::new(),
+            line: "x".into(),
+        }
+    }
+
+    fn item(status: ItemStatus) -> Item {
+        let mut i: Item = serde_json::from_value(serde_json::json!({
+            "id": 40, "title": "t", "created": 0, "updated": 0,
+        }))
+        .unwrap();
+        (i.status, i.number) = (status, 358);
+        i
+    }
+
+    fn src(e: &DigestEntry) -> Source<'_> {
+        Source {
+            entry: e,
+            item: None,
+            live: None,
+            busy: false,
+        }
+    }
+
+    #[test]
+    fn moves_come_most_urgent_first_each_with_its_door() {
+        let mut a = entry("a", 10);
+        a.pr = Some(PR.into());
+        a.work = Some(work(Some(Stage::YourReview), &["merge PR #12"]));
+        let mut b = entry("b", 5);
+        b.work = Some(work(None, &["answer: pnpm or npm?"]));
+        let mut c = entry("c", 7);
+        c.work = Some(work(Some(Stage::Planning), &["approve plan (doc 15)"]));
+        let got = moves(&[src(&a), src(&b), src(&c)]);
+        let kinds: Vec<_> = got.iter().map(|m| (m.kind, m.door.clone())).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (MoveKind::Answer, Door::Session { id: 1 }),
+                (MoveKind::Approve, Door::Doc { id: 15 }),
+                (MoveKind::Merge, Door::Pr { url: PR.into() }),
+            ]
+        );
+    }
+
+    #[test]
+    fn two_sessions_saying_the_same_move_are_one_naming_both() {
+        let mut a = entry("a", 10);
+        a.pr = Some(PR.into());
+        a.work = Some(work(Some(Stage::YourReview), &["merge PR #12"]));
+        let mut b = entry("b", 20);
+        b.pr = Some(PR.into());
+        b.work = Some(work(Some(Stage::YourReview), &["Merge PR #12 when green"]));
+        let got = moves(&[src(&a), src(&b)]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].from, vec!["b".to_string(), "a".to_string()]);
+        assert_eq!(got[0].what, "work b");
+        assert_eq!(got[0].last_ms, 20);
+    }
+
+    #[test]
+    fn the_facts_win_a_merged_pr_is_a_ship_and_a_shipped_item_nothing() {
+        let mut e = entry("a", 10);
+        e.pr = Some(PR.into());
+        e.work = Some(work(Some(Stage::Merged), &[]));
+        let open = item(ItemStatus::Open);
+        let s = Source {
+            entry: &e,
+            item: Some(&open),
+            live: None,
+            busy: false,
+        };
+        let got = moves(&[s]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].kind, MoveKind::Ship);
+        assert_eq!(got[0].text, "ship #358");
+        assert_eq!(got[0].door, Door::Item { id: 40 });
+
+        e.work = Some(work(Some(Stage::Shipped), &["merge PR #12"]));
+        let shipped = item(ItemStatus::Shipped);
+        let s = Source {
+            entry: &e,
+            item: Some(&shipped),
+            live: None,
+            busy: false,
+        };
+        assert!(moves(&[s]).is_empty());
+    }
+
+    #[test]
+    fn red_ci_ci_fix_gave_up_on_is_yours_to_fix_not_to_merge() {
+        let mut e = entry("a", 10);
+        e.pr = Some(PR.into());
+        e.work = Some(Work {
+            marks: vec!["⚠ says merge-ready, CI red".into()],
+            ..work(Some(Stage::InPr), &["merge PR #12"])
+        });
+        let live = Live {
+            work: None,
+            fix_ci: true,
+        };
+        let s = Source {
+            entry: &e,
+            item: None,
+            live: Some(&live),
+            busy: false,
+        };
+        let got = moves(&[s]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].kind, MoveKind::FixCi);
+        assert_eq!(got[0].text, "fix CI on PR #12 (ci-fix gave up)");
+        assert_eq!(got[0].marks, vec!["⚠ says merge-ready, CI red".to_string()]);
+        // Without ci-fix giving up, the merge stays, with its mark.
+        let got = moves(&[src(&e)]);
+        assert_eq!(got[0].kind, MoveKind::Merge);
+        assert_eq!(got[0].marks.len(), 1);
+    }
+
+    #[test]
+    fn an_unaccepted_item_its_session_took_is_yours_to_accept() {
+        let mut e = entry("a", 10);
+        e.work = Some(work(Some(Stage::Building), &[]));
+        let proposed = item(ItemStatus::Proposed);
+        let s = Source {
+            entry: &e,
+            item: Some(&proposed),
+            live: None,
+            busy: false,
+        };
+        let got = moves(&[s]);
+        assert_eq!(got[0].kind, MoveKind::Accept);
+        assert_eq!(got[0].text, "accept #358");
+    }
+
+    #[test]
+    fn mid_turn_only_a_prompt_waiting_on_you_is_a_move() {
+        let mut e = entry("a", 10);
+        e.work = Some(work(Some(Stage::YourReview), &["merge PR #12"]));
+        let s = Source {
+            entry: &e,
+            item: None,
+            live: None,
+            busy: true,
+        };
+        assert!(moves(&[s]).is_empty());
+        e.outcome = Outcome::Stuck;
+        e.detail = "needs you: allow Bash(rm -rf target)?".into();
+        let s = Source {
+            entry: &e,
+            item: None,
+            live: None,
+            busy: true,
+        };
+        let got = moves(&[s]);
+        assert_eq!(got[0].kind, MoveKind::Answer);
+        assert_eq!(got[0].text, "answer: allow Bash(rm -rf target)?");
+    }
+
+    #[test]
+    fn an_ended_session_leaves_only_what_a_pr_doc_or_item_still_needs() {
+        let mut e = entry("a", 10);
+        e.session = None;
+        e.pr = Some(PR.into());
+        e.work = Some(work(
+            Some(Stage::YourReview),
+            &["answer: which port?", "check the copy", "merge PR #12"],
+        ));
+        let got = moves(&[src(&e)]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].kind, MoveKind::Merge);
+        assert_eq!(got[0].door, Door::Pr { url: PR.into() });
+    }
+
+    #[test]
+    fn lanes_follow_the_stage_then_the_outcome() {
+        let w = |stage| work(Some(stage), &[]);
+        assert_eq!(
+            lane(Some(&w(Stage::Building)), Outcome::Done, false),
+            Lane::InFlight
+        );
+        assert_eq!(
+            lane(Some(&w(Stage::InPr)), Outcome::Done, false),
+            Lane::WaitingOnCi
+        );
+        assert_eq!(
+            lane(Some(&w(Stage::Merged)), Outcome::Waiting, false),
+            Lane::Finished
+        );
+        assert_eq!(
+            lane(Some(&w(Stage::Merged)), Outcome::Done, true),
+            Lane::InFlight
+        );
+        let asked = Work {
+            side: Some(WorkSide::AskedYou),
+            ..work(None, &[])
+        };
+        assert_eq!(lane(Some(&asked), Outcome::Done, false), Lane::InFlight);
+        assert_eq!(lane(None, Outcome::Waiting, false), Lane::WaitingOnCi);
+        assert_eq!(lane(None, Outcome::Abandoned, false), Lane::InFlight);
+        assert_eq!(lane(None, Outcome::Shipped, false), Lane::Finished);
+    }
+
+    #[test]
+    fn an_ended_run_is_checked_from_its_log() {
+        let run = Run {
+            pr: Some(PR.into()),
+            work: Some("pr-red".into()),
+            wrap: Some(Wrap {
+                stage: Some(Stage::YourReview),
+                you: vec!["merge PR #12".into()],
+                ..Wrap::default()
+            }),
+            ..Run::default()
+        };
+        let w = work_of(&run, None, &HashSet::new()).unwrap();
+        assert_eq!(w.stage, Some(Stage::InPr));
+        assert_eq!(w.marks, vec!["⚠ says merge-ready, CI red".to_string()]);
+        let merged: HashSet<String> = [PR.to_string()].into();
+        let w = work_of(&run, None, &merged).unwrap();
+        assert_eq!(w.stage, Some(Stage::Merged));
+    }
+}

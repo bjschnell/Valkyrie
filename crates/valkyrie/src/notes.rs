@@ -417,6 +417,8 @@ mod tests {
                 first_ms: 0,
                 last_ms: 0,
                 ended_ms: Some(0),
+                work: None,
+                lane: valkyrie_proto::Lane::InFlight,
             },
             started_ms: 0,
             cannot: cannot.map(Into::into),

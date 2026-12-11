@@ -22,6 +22,7 @@ pub mod inject;
 pub mod lifecycle;
 pub mod mine;
 pub mod model;
+pub mod moves;
 pub mod notes;
 pub mod outcome;
 pub mod policy;

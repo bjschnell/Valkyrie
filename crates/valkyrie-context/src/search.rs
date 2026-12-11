@@ -310,10 +310,12 @@ mod tests {
     }
 
     fn known<'a>(items: &'a [Item], live: &'a BTreeMap<String, u32>) -> Known<'a> {
+        static NONE: BTreeMap<String, crate::moves::Live> = BTreeMap::new();
         Known {
             items,
             live,
             roots: &[],
+            works: &NONE,
         }
     }
 

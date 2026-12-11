@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DigestEntry } from "../proto";
-import { counts, groupDigest, outcomeLabel, spanOf, windowStart } from "./digest";
+import { byLane, counts, doorWord, entryLine, groupDigest, moveRepo, moveWord, outcomeLabel, spanOf, windowStart } from "./digest";
 
 const at = (y: number, m: number, d: number, h: number, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 
@@ -14,6 +14,7 @@ const entry = (key: string, repo: string, last: number, outcome: DigestEntry["ou
   prompts: 1,
   first_ms: last - 3_600_000,
   last_ms: last,
+  lane: "finished",
 });
 
 describe("away digest", () => {
@@ -49,5 +50,37 @@ describe("away digest", () => {
     expect(windowStart("away", now)).toBeNull();
     expect(windowStart("12h", now)).toBe(now - 12 * 3_600_000);
     expect(windowStart("today", now)).toBe(at(2026, 11, 10, 0));
+  });
+});
+
+describe("since you left (#358)", () => {
+  it("groups sessions in flight, waiting on CI, then finished, newest first in each", () => {
+    const es = [
+      { ...entry("a", "r", 1), lane: "finished" as const },
+      { ...entry("b", "r", 3), lane: "in_flight" as const },
+      { ...entry("c", "r", 2), lane: "finished" as const },
+      // A daemon from before #358 sends no lane.
+      { ...entry("d", "r", 4), lane: undefined as unknown as "finished" },
+    ];
+    expect(byLane(es).map(([lane, label, list]) => [lane, label, list.map((e) => e.key)])).toEqual([
+      ["in_flight", "In flight", ["b"]],
+      ["finished", "Finished", ["d", "c", "a"]],
+    ]);
+  });
+
+  it("reads the agent's checked wrap-up over the guessed detail", () => {
+    const e = { ...entry("a", "r", 1), detail: "finished" };
+    expect(entryLine(e)).toBe("finished");
+    expect(entryLine({ ...e, work: { line: "all clear · rewrote phone.md" } })).toBe("all clear · rewrote phone.md");
+  });
+
+  it("says each move's kind in a word and what opening it does", () => {
+    expect(moveWord("fix_ci")).toBe("fix CI");
+    expect(moveWord("other")).toBe("to do");
+    expect(doorWord({ to: "pr", url: "https://github.com/o/r/pull/12/" })).toBe("opens PR #12");
+    expect(doorWord({ to: "doc", id: 15 })).toBe("opens doc 15");
+    expect(doorWord({ to: "session", id: 3 })).toBe("opens its session");
+    const m = { kind: "merge" as const, text: "merge PR #12", what: "x", door: { to: "session" as const, id: 1 }, from: ["b"], last_ms: 0 };
+    expect(moveRepo(m, [entry("a", "one", 1), entry("b", "two", 1)])).toBe("two");
   });
 });

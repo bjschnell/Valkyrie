@@ -229,10 +229,17 @@ as they are.
 
 ## What happened while you were gone
 
-`valk summary` gives a line for each agent session since you were last away, grouped
-by repository: shipped, stuck, abandoned, waiting on PR/CI, still working or
-done, with why ("PR #12 merged", "CI red on PR #9", "ended with uncommitted
-changes") and the agent's own last line. It counts you as gone after 30
+`valk summary` starts with **your moves**: everything only you can do, across
+every session, most urgent first. That means a question an agent asked, then a
+plan waiting for your approval, red CI that ci-fix gave up on, a PR ready to
+merge, and an item to ship or accept. The list comes from what each agent said
+in its wrap-up (`valk wrap`), checked against git, the PR and the backlog.
+When the two disagree, you see a ⚠ ("says merge-ready, CI red"), and a PR that
+merged since the wrap-up shows as "ship #N", not "merge". Two sessions asking
+for the same thing show up as one move.
+
+After that comes a line for each agent session since you were last away, with
+what its agent said it got done and what's left. It counts you as gone after 30
 minutes without typing into any session. It's markdown, so you can paste it as
 a standup.
 
@@ -242,10 +249,13 @@ valk summary --since yesterday --by day
 valk summary --since 12h --json
 ```
 
-The TUI has it too: `w` on the home screen. `w` steps through since you left,
-12 hours, today and 3 days, `t` switches between repository and day, `↩` opens a
-session that's still running and `y` copies the markdown. The web app has the
-same view behind the clock on the home screen, with a Copy button.
+History (`h` in the TUI, History in the web app) shows the same thing under
+**Since you left**: your moves on top, then the sessions in flight, waiting on
+CI, and finished. Every line opens something. `↩` or a tap on a move opens the
+PR, the plan doc or the item it's about, or its session with the reply box
+focused. A session that has ended resumes with `R`. The other windows (today,
+3 days and longer) keep the by-day timeline with the supervisor's steps, and
+`y` or Copy copies the markdown.
 
 ## Is it helping?
 

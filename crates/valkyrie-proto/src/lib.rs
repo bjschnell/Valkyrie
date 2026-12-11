@@ -42,7 +42,9 @@ pub use context::{
     AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Override,
     PolicyOverrides, Provenance, ReviewAction, ServedTo,
 };
-pub use digest::{Digest, DigestEntry, DigestGroup, Outcome, PastSession};
+pub use digest::{
+    Digest, DigestEntry, DigestGroup, Door, Lane, Move, MoveKind, Outcome, PastSession,
+};
 pub use disk::LowDisk;
 pub use docs::{
     CommentState, DeletedDoc, Doc, DocComment, DocKind, DocVersion, DocsListing, FileMention,

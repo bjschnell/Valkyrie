@@ -14,7 +14,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use valkyrie_proto::{Digest, DigestEntry, DigestGroup, Item, ItemStatus, Outcome, SearchField};
+use valkyrie_proto::{
+    Digest, DigestEntry, DigestGroup, Item, ItemStatus, Move, Outcome, SearchField, Wrap,
+};
 
 /// No typing anywhere for this long counts as being gone.
 pub const AWAY_GAP_MS: u64 = 30 * 60 * 1000;
@@ -100,6 +102,9 @@ pub struct Run {
     pub finished: Option<String>,
     /// The question its last turn ended on (backlog #355).
     pub question: Option<String>,
+    /// Its agent's last wrap-up (`valk wrap`), marked `was` once a turn began
+    /// after it (backlog #358).
+    pub wrap: Option<Wrap>,
     /// The supervisor's last flag on it.
     pub flag: Option<String>,
     /// Your first prompt in the window, and how many: the ones you typed.
@@ -273,6 +278,9 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
                 // A new turn: the last one's closing line isn't about it.
                 run.finished = None;
                 run.question = None;
+                if let Some(w) = &mut run.wrap {
+                    w.was = true;
+                }
             }
             // A turn that ended on a question waits on you (backlog #355); a stop a
             // policy kept going didn't end it.
@@ -321,6 +329,11 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
                 run.prs.push(pr.clone());
             }
             run.active(t, since, until);
+        }
+        "wrap" => {
+            run.wrap = serde_json::from_value::<Option<Wrap>>(v["wrap"].clone())
+                .ok()
+                .flatten();
         }
         "flag" => {
             run.flag = text(&v["summary"]);
@@ -660,11 +673,20 @@ pub struct Known<'a> {
     pub live: &'a BTreeMap<String, u32>,
     /// Repository roots known to exist, to place gone worktrees.
     pub roots: &'a [PathBuf],
+    /// What the daemon adds for running sessions, by log key (backlog #358).
+    pub works: &'a BTreeMap<String, crate::moves::Live>,
 }
 
 /// The entries for the runs active in the window, most urgent first. Shells are
 /// left out.
 pub fn entries(runs: &[Run], known: &Known, now: u64) -> Vec<DigestEntry> {
+    build(runs, known, now).0
+}
+
+/// The entries, most urgent first, and every move they leave on you (backlog
+/// #358). Shells are left out.
+pub fn build(runs: &[Run], known: &Known, now: u64) -> (Vec<DigestEntry>, Vec<Move>) {
+    use crate::moves;
     let mut merged: HashSet<String> = runs.iter().flat_map(|r| r.merged.iter().cloned()).collect();
     merged.extend(
         known
@@ -673,7 +695,7 @@ pub fn entries(runs: &[Run], known: &Known, now: u64) -> Vec<DigestEntry> {
             .filter(|i| i.status == ItemStatus::Shipped)
             .filter_map(|i| i.pr.clone()),
     );
-    let mut out: Vec<DigestEntry> = runs
+    let mut out: Vec<(DigestEntry, Option<&Item>, bool)> = runs
         .iter()
         .filter_map(|run| {
             let first_ms = run.first_ms?;
@@ -683,33 +705,63 @@ pub fn entries(runs: &[Run], known: &Known, now: u64) -> Vec<DigestEntry> {
             let (outcome, detail) = classify(run, item, &merged, session.is_some(), now);
             let cwd = cwd_of(run).map(Path::to_path_buf);
             let repo = repo_of(run, item, known.roots);
-            Some(DigestEntry {
-                key: run.key.clone(),
-                session,
-                repo,
-                what: what(run, item, &agent),
-                agent,
-                cwd,
-                item: item.map(|i| i.id),
-                branch: run.branch.clone(),
-                pr: run.pr.clone().or_else(|| item.and_then(|i| i.pr.clone())),
-                outcome,
-                detail,
-                summary: run.finished.clone(),
-                prompts: run.prompts,
-                first_ms,
-                last_ms: run.last_ms,
-                ended_ms: run.exited_ms,
-            })
+            let busy = moves::busy(run, session.is_some());
+            // Mid-turn, what it said last turn is from before: the state says it.
+            let work = if busy {
+                None
+            } else {
+                match known.works.get(&run.key).filter(|_| session.is_some()) {
+                    Some(live) => live
+                        .work
+                        .clone()
+                        .or_else(|| moves::work_of(run, item, &merged)),
+                    None => moves::work_of(run, item, &merged),
+                }
+            };
+            let lane = moves::lane(work.as_ref(), outcome, busy);
+            Some((
+                DigestEntry {
+                    key: run.key.clone(),
+                    session,
+                    repo,
+                    what: what(run, item, &agent),
+                    agent,
+                    cwd,
+                    item: item.map(|i| i.id),
+                    branch: run.branch.clone(),
+                    pr: run.pr.clone().or_else(|| item.and_then(|i| i.pr.clone())),
+                    outcome,
+                    detail,
+                    summary: run.finished.clone(),
+                    prompts: run.prompts,
+                    first_ms,
+                    last_ms: run.last_ms,
+                    ended_ms: run.exited_ms,
+                    work,
+                    lane,
+                },
+                item,
+                busy,
+            ))
         })
         .collect();
-    out.sort_by(|a, b| {
+    out.sort_by(|(a, ..), (b, ..)| {
         a.outcome
             .cmp(&b.outcome)
             .then(b.last_ms.cmp(&a.last_ms))
             .then(a.key.cmp(&b.key))
     });
-    out
+    let sources: Vec<moves::Source> = out
+        .iter()
+        .map(|(e, item, busy)| moves::Source {
+            entry: e,
+            item: *item,
+            live: known.works.get(&e.key).filter(|_| e.session.is_some()),
+            busy: *busy,
+        })
+        .collect();
+    let moves = moves::moves(&sources);
+    (out.into_iter().map(|(e, ..)| e).collect(), moves)
 }
 
 fn zoned(ms: u64, tz: &TimeZone) -> Option<ZonedDateTime> {
@@ -740,6 +792,13 @@ pub fn render(digest: &Digest, tz: &TimeZone) -> String {
         return out;
     }
     out.push_str(&format!("{}.\n", tally(&digest.entries)));
+    if !digest.moves.is_empty() {
+        out.push_str("\n## Your moves\n\n");
+        for m in &digest.moves {
+            let marks = m.marks.iter().map(|k| format!(" {k}")).collect::<String>();
+            out.push_str(&format!("- **{}** ({}){marks}\n", m.text, m.what));
+        }
+    }
     for (key, list) in grouped(digest, tz) {
         out.push_str(&format!("\n## {key}\n\n"));
         for e in list {
@@ -747,7 +806,7 @@ pub fn render(digest: &Digest, tz: &TimeZone) -> String {
                 "- **{}**: {}: {} ({})\n",
                 e.outcome.label(),
                 e.what,
-                e.detail,
+                e.line(),
                 at(e, digest.by, tz)
             ));
             if let Some(summary) = &e.summary {
@@ -1270,10 +1329,12 @@ mod tests {
         let items = [on_it];
         let live: BTreeMap<String, u32> = [("b".to_owned(), 4)].into();
         let roots = [PathBuf::from("/gone/repos/app")];
+        let works = BTreeMap::new();
         let known = Known {
             items: &items,
             live: &live,
             roots: &roots,
+            works: &works,
         };
         let got = entries(&[shipped, stuck, shell, quiet], &known, NOON);
         assert_eq!(got.len(), 2);
@@ -1353,6 +1414,8 @@ mod tests {
             first_ms: last_ms - H,
             last_ms,
             ended_ms: None,
+            work: None,
+            lane: valkyrie_proto::Lane::WaitingOnCi,
         };
         let mut digest = Digest {
             since_ms: NOON - 26 * H,
@@ -1368,6 +1431,7 @@ mod tests {
                 ),
                 entry(Outcome::Waiting, "dotfiles", NOON - 20 * H, None),
             ],
+            moves: Vec::new(),
             markdown: String::new(),
         };
         let md = render(&digest, &TimeZone::UTC);
