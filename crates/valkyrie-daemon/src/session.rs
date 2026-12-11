@@ -325,6 +325,9 @@ struct State {
     /// didn't type (a task notification, Valkyrie's own) is counted in
     /// `prompts` but never kept here: it overrides nothing (#367).
     said: std::collections::VecDeque<(u64, String)>,
+    /// The next piece of its chain its merged wrap-up named (backlog #363), until
+    /// the user's next prompt.
+    chain_named: Option<crate::chain::Named>,
 }
 
 /// How many recent prompts a session keeps quoted for a step's outcome.
@@ -339,6 +342,8 @@ pub struct Heard {
     pub read: Option<(u64, PathBuf)>,
     /// Stuck, or how the attempt after a second look went (backlog #352).
     pub ghost: Option<crate::ghost::Heard>,
+    /// The user said to go on to the next piece a wrap-up named (backlog #363).
+    pub chain: Option<crate::chain::Named>,
 }
 
 /// A reply to a stop short of shipping, and how far the work got by the next
@@ -500,6 +505,7 @@ impl Session {
             wrap: None,
             prompts: 0,
             said: Default::default(),
+            chain_named: None,
             topic: None,
             guard: Default::default(),
             watch: Default::default(),
@@ -627,6 +633,7 @@ impl Session {
             wrap: saved.wrap,
             prompts: 0,
             said: Default::default(),
+            chain_named: None,
             topic: saved.topic,
             // Not carried over: a confirm up across an upgrade is a narrow window.
             guard: Default::default(),
@@ -1075,6 +1082,7 @@ impl Session {
         let mut state = self.state.locked();
         let mut read = None;
         let mut ghost = None;
+        let mut chain = None;
         state.log(
             now,
             "hook",
@@ -1136,6 +1144,12 @@ impl Session {
                 .as_str()
                 .filter(|p| !valkyrie_context::extract::injected(p))
             {
+                // A reply to a wrap-up that named the next piece: "next" counts.
+                if let Some(named) = state.chain_named.take()
+                    && valkyrie_context::chain::says_continue(prompt)
+                {
+                    chain = Some(named);
+                }
                 let n = state.prompts;
                 if state.said.len() == SAID_KEPT {
                     state.said.pop_front();
@@ -1148,7 +1162,12 @@ impl Session {
         if ours && state.tracker.hook(&events, sent_us, now, self.watching()) {
             self.after_change(&mut state, now);
         }
-        Heard { seen, read, ghost }
+        Heard {
+            seen,
+            read,
+            ghost,
+            chain,
+        }
     }
 
     /// Periodic: screen heuristics once output is quiet (glances in between), then
@@ -1669,6 +1688,12 @@ impl Session {
     /// See `Activity::take_comments`.
     pub fn take_comments(&self) -> Vec<(u32, u32)> {
         self.state.locked().activity.take_comments()
+    }
+
+    /// Keeps the next piece its merged wrap-up named, for the user's reply
+    /// (backlog #363).
+    pub fn name_next(&self, named: crate::chain::Named) {
+        self.state.locked().chain_named = Some(named);
     }
 
     /// See `Activity::merged`.

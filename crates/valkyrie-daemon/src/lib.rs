@@ -4,6 +4,7 @@
 mod activity;
 mod backlog;
 mod branches;
+mod chain;
 mod chat;
 mod context;
 mod digest;
@@ -261,6 +262,11 @@ struct Registry {
     /// Items a launch is starting a session on, not yet recorded on the item: a
     /// second launch or a take meanwhile would put two sessions on one.
     launching: Mutex<HashSet<u32>>,
+    /// Items chain-continue handed to a session that hasn't taken them yet
+    /// (backlog #363), kept off the ready watcher meanwhile.
+    continuing: Mutex<HashMap<u32, std::time::Instant>>,
+    /// Pieces chain-continue hands to a fresh session, for the dispatch watcher.
+    chain_fresh: Mutex<Vec<chain::Fresh>>,
     /// The connected clients that said who they are in their `Hello`, by
     /// connection, for `valk upgrade` to name the ones left on an old build.
     clients: Mutex<HashMap<u64, ClientBuild>>,
@@ -678,6 +684,8 @@ fn new_registry(
             "reruns",
         ))),
         launching: Mutex::default(),
+        continuing: Mutex::default(),
+        chain_fresh: Mutex::default(),
         clients: Mutex::default(),
         next_conn: AtomicU64::new(0),
     });
@@ -1446,6 +1454,9 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                                 });
                             }
                             None => {}
+                        }
+                        if let Some(named) = heard.chain {
+                            registry.user_continued(&s, named);
                         }
                         habit::record_outcomes(&registry, &s);
                         // Git and `gh` take a while; the record can wait, the hook can't.

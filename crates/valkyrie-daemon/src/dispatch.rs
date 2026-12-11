@@ -39,7 +39,7 @@ const EVERY: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_millis(500);
 const MODEL_TIMEOUT: Duration = Duration::from_secs(90);
 /// A started session's screen until a client attaches and sizes it.
-const SIZE: Size = Size {
+pub(crate) const SIZE: Size = Size {
     cols: 120,
     rows: 40,
 };
@@ -135,7 +135,7 @@ fn now_secs() -> u64 {
 
 /// `max_running` from `$VALK_MAX_RUNNING` or `settings.toml`, else
 /// [`MAX_RUNNING`]. Read when it matters, as the hooks read their settings.
-fn max_running() -> usize {
+pub(crate) fn max_running() -> usize {
     let parse = |v: &str| v.trim().trim_matches('"').parse::<usize>().ok();
     if let Some(n) = std::env::var("VALK_MAX_RUNNING")
         .ok()
@@ -260,7 +260,7 @@ impl Registry {
 
     /// Agent sessions running in each repository, with items being launched
     /// counted where they'll run.
-    fn running(&self, items: &[Item]) -> HashMap<PathBuf, usize> {
+    pub(crate) fn running(&self, items: &[Item]) -> HashMap<PathBuf, usize> {
         let mut out: HashMap<PathBuf, usize> = HashMap::new();
         for s in self.all() {
             if s.exited() || s.agent_behind().is_none() {
@@ -280,6 +280,7 @@ impl Registry {
     /// One look: per repository, the offer to show, the policy's launch, or the
     /// blocker question to ask.
     pub(crate) async fn dispatch_tick(self: &Arc<Self>) {
+        self.start_fresh().await;
         let items = self.backlog.locked().load();
         if !self.supervisor.locked().on() {
             let cleared = {
@@ -296,9 +297,15 @@ impl Registry {
         }
         let busy: HashSet<u32> = {
             let launching = self.launching.locked().clone();
+            // Pieces chain-continue handed on (#363) are that session's.
+            let continuing = self.continuing();
             items
                 .iter()
-                .filter(|i| launching.contains(&i.id) || !self.holders(i, None).is_empty())
+                .filter(|i| {
+                    launching.contains(&i.id)
+                        || continuing.contains(&i.id)
+                        || !self.holders(i, None).is_empty()
+                })
                 .map(|i| i.id)
                 .collect()
         };

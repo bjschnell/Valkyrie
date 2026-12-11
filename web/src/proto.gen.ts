@@ -1648,7 +1648,7 @@ why: string, alt?: StepAction | null, };
  * What the supervisor can do for a flagged session. Each is a fixed template;
  * no free text reaches an agent.
  */
-export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch" | "reassign" | "combine";
+export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch" | "reassign" | "combine" | "continue";
 
 export type Style = { fg?: Color, bg?: Color, flags?: number, };
 

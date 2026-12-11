@@ -51,6 +51,7 @@ export const STEP_LABEL: Record<StepAction, string> = {
   launch: "Start an agent on it",
   reassign: "Make it the owner",
   combine: "Fold its work into the owner's",
+  continue: "Carry on to the next piece of its chain",
 };
 
 export const DECISION_KINDS: DecisionKind[] = [
