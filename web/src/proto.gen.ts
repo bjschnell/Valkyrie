@@ -1144,7 +1144,11 @@ report?: string | null,
 /**
  * Its agent's last wrap-up (`SessionInfo::wrap`).
  */
-wrap?: Wrap | null, };
+wrap?: Wrap | null, 
+/**
+ * Where its work is, checked (`SessionInfo::work`).
+ */
+work?: Work | null, };
 
 /**
  * The latest reading, from whichever Claude session last drew its status line.
@@ -1564,6 +1568,11 @@ ghost?: string | null,
  */
 wrap?: Wrap | null, 
 /**
+ * Where its work is, checked against the wrap-up (backlog #355): what the
+ * row shows once its turn ended. Additive: older clients ignore it.
+ */
+work?: Work | null, 
+/**
  * The supervisor session (ADR-0019 §10, protocol 45): there's at most one
  * running, and clients mark its tab.
  */
@@ -1787,6 +1796,32 @@ updated: number,
  * Why it may be out of date, if it may.
  */
 stale: string | null, body: string, };
+
+/**
+ * Where a session's work is, as the daemon reads it from git, the pull request,
+ * the backlog and its plan docs, set against its wrap-up (backlog #355). The
+ * facts set the stage; where the wrap-up says otherwise, `marks` say so
+ * ("⚠ no PR found") and the wrap-up's own words stay.
+ */
+export type Work = { stage?: Stage | null, side?: WorkSide | null, 
+/**
+ * What only the user can do now: the wrap-up's, or the facts' without one.
+ */
+you?: Array<string>, 
+/**
+ * Where the facts contradict the wrap-up: "⚠ no PR found".
+ */
+marks?: Array<string>, 
+/**
+ * The row's text once the turn ended: the wrap-up's line with the marks, or
+ * the facts' own ("asked you: pnpm or npm?", "you: merge PR #12").
+ */
+line: string, };
+
+/**
+ * A state on top of any stage (doc 14).
+ */
+export type WorkSide = "asked_you" | "stalled" | "parked";
 
 /**
  * A linked worktree as `PruneWorktrees` judged it.

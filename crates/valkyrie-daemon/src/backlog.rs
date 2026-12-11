@@ -745,6 +745,8 @@ impl Registry {
                 .unwrap_or(Pr::Unknown);
             // A merge this poll read may have left it conflicting (backlog #215).
             let pr = self.foresee(&url, pr);
+            // What its sessions' rows check their wrap-ups against (backlog #355).
+            self.saw_pr_for(&item.sessions, &pr);
             let id = item.id;
             self.watching.locked().saw(
                 &url,

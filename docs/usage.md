@@ -157,8 +157,32 @@ valk wrap --done "phase 1: hunk detection" --left "#348" --left "#349" \
 valk wrap --clear
 ```
 
-`valk stats` counts how often you still asked an agent where things stand, and
-how often it had wrapped up when you did.
+A wrap-up is the agent's word, so Valkyrie checks it. It compares it with the
+branch in git, the pull request, the backlog item and the plan docs the agent
+wrote. When they disagree, the row says so next to the agent's words, which are
+left as written:
+
+```
+api-fix    finished   you: merge PR #381 · phase 1 · ⚠ says merge-ready, CI red
+docs-pass  finished   all clear · rewrote phone.md · ⚠ uncommitted changes
+ui-tweak   finished   PR #377 merged · was: you: merge PR #377 · tab colors
+```
+
+The checks are: a merge-ready claim against red CI or a conflict, a claim of
+being in review with no PR on the branch, and "done, nothing left" with
+uncommitted or unpushed changes. A PR that merged after the wrap-up moves the
+work to merged. With no wrap-up, the row says what the facts show: `asked you:
+<the question>` when the last reply ended on one, `you: merge PR #12`, `CI red
+on PR #12`, `waiting on CI`, `stalled: commits not pushed`, or `you: approve
+plan (doc 18)` for a plan doc no comment has approved yet. Any approving
+comment counts ("lgtm", "go", "sounds good"). A session with no item, branch or
+plan only shows when it asked you something. Pull requests are read every five
+minutes, whether `valk supervise` is on or off. Off, they're only read, never
+flagged.
+
+`valk stats` counts how often you still asked an agent where things stand, how
+often it had wrapped up when you did, and how often the facts contradicted a
+wrap-up. `valk pings` breaks that down by check.
 
 ## When two agents' work collides
 

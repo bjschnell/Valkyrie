@@ -98,6 +98,8 @@ pub struct Run {
     pub seen: bool,
     /// The agent's own last line at the end of a turn.
     pub finished: Option<String>,
+    /// The question its last turn ended on (backlog #355).
+    pub question: Option<String>,
     /// The supervisor's last flag on it.
     pub flag: Option<String>,
     /// Your first prompt in the window, and how many: the ones you typed.
@@ -270,6 +272,14 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
             if p["hook_event_name"] == "UserPromptSubmit" {
                 // A new turn: the last one's closing line isn't about it.
                 run.finished = None;
+                run.question = None;
+            }
+            // A turn that ended on a question waits on you (backlog #355); a stop a
+            // policy kept going didn't end it.
+            if p["hook_event_name"] == "Stop" && p["valk_continued"].is_null() {
+                run.question = p["last_assistant_message"]
+                    .as_str()
+                    .and_then(crate::lifecycle::question_line);
             }
             // What you asked and how often: a prompt you didn't type (a task
             // notification, Valkyrie's own) still starts a turn, but isn't you (#367).
@@ -501,10 +511,15 @@ pub fn classify(
         return (Outcome::Stuck, format!("stopped with {short}"));
     }
     if ended {
-        if matches!(run.state.as_deref(), Some("needs_input" | "blocked")) {
+        if matches!(run.state.as_deref(), Some("needs_input" | "blocked")) || run.question.is_some()
+        {
             return (Outcome::Abandoned, "ended while it waited on you".into());
         }
         return (Outcome::Done, "ended".into());
+    }
+    // It ended its turn on a question: not finished, waiting on you.
+    if let Some(q) = &run.question {
+        return (Outcome::Stuck, format!("asked you: {q}"));
     }
     if run.seen {
         (Outcome::Done, "finished".into())

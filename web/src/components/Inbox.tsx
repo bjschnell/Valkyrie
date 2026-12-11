@@ -400,8 +400,8 @@ function QueueCard({
           {stateLabel(s.state)}
           {item.report ? <span className="report"> · {item.report}</span> : null}
         </div>
-        {wrapShown(s.state, item.wrap) ? (
-          <p className="card-summary">{wrapShown(s.state, item.wrap)}</p>
+        {wrapShown(s.state, item.wrap, item.work) ? (
+          <p className="card-summary">{wrapShown(s.state, item.wrap, item.work)}</p>
         ) : weakSummary(s.summary) && prompt?.context ? (
           <p className="card-summary">{prompt.context}</p>
         ) : (
@@ -619,7 +619,7 @@ function SessionRow({
               ? `exited ${s.exited ?? ""}`
               : stateLabel(state)}
             {(() => {
-              const said = wrapShown(s.status.state, s.wrap) ?? s.status.summary;
+              const said = wrapShown(s.status.state, s.wrap, s.work) ?? s.status.summary;
               return said ? ` · ${said}` : "";
             })()}
             {resets && state === "paused" ? ` · resets ${resets}` : ""}

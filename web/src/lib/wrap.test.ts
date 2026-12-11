@@ -25,4 +25,10 @@ describe("wrapShown", () => {
     expect(wrapShown("review_ready", w({ was: true }))).toBeNull();
     expect(wrapShown("review_ready", null)).toBeNull();
   });
+  it("prefers the daemon's checked line", () => {
+    const work = { line: "all clear · x · ⚠ uncommitted changes" };
+    expect(wrapShown("review_ready", w(), work)).toBe("all clear · x · ⚠ uncommitted changes");
+    expect(wrapShown("idle", null, work)).toBe("all clear · x · ⚠ uncommitted changes");
+    expect(wrapShown("working", w(), work)).toBeNull();
+  });
 });
