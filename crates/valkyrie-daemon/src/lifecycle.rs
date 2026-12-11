@@ -36,6 +36,23 @@ pub(crate) fn seen(pr: &Pr) -> Option<PrSeen> {
 }
 
 impl Registry {
+    /// The caller's session's current turn (`ClientMsg::MyTurn`, backlog #357),
+    /// for its Stop hook.
+    pub(crate) fn my_turn(
+        &self,
+        peer: Option<crate::context::Peer>,
+    ) -> anyhow::Result<valkyrie_proto::Reply> {
+        let Some(session) = self.caller(peer).session else {
+            anyhow::bail!("not in a valk session");
+        };
+        let turn = session.turn();
+        Ok(valkyrie_proto::Reply::Turn {
+            wrapped: turn.wrapped,
+            worked: turn.worked,
+            asking: turn.asking,
+        })
+    }
+
     /// The plan docs `session` wrote, each with whether a comment approves it.
     fn plans_of(&self, session: &Session) -> Vec<Plan> {
         let info = session.info();

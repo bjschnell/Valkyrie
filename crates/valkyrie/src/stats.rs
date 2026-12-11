@@ -170,7 +170,11 @@ fn halves(num: &Weekly, den: &Weekly) -> (Option<f64>, Option<f64>) {
 /// ADR-0013, so counting those would make every later week look worse.
 fn needed_you(p: &Ping) -> bool {
     match p.kind {
-        pings::KEPT_GOING | pings::SUPERVISED | pings::ASKED_STATUS | pings::CHECKED => false,
+        pings::KEPT_GOING
+        | pings::SUPERVISED
+        | pings::ASKED_STATUS
+        | pings::CHECKED
+        | pings::WORKED => false,
         "turn ended" => p.ask.is_some(),
         _ => true,
     }
@@ -242,6 +246,26 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
             .map(ping_secs),
         now,
     );
+
+    // How well agents wrap up on their own, and how often the hook had to ask
+    // (backlog #357).
+    let worked_of = |sources: &[&str]| {
+        counts(
+            w,
+            input
+                .pings
+                .iter()
+                .filter(|p| {
+                    p.kind == pings::WORKED
+                        && (sources.is_empty() || p.source.is_some_and(|s| sources.contains(&s)))
+                })
+                .map(ping_secs),
+            now,
+        )
+    };
+    let worked = worked_of(&[]);
+    let unprompted = worked_of(&["unprompted"]);
+    let nudged = worked_of(&["nudged", "nudged, wrapped"]);
 
     // Context: what reached the agents, and whether the failures learned from
     // kept happening.
@@ -430,6 +454,9 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
                 ("wrap-ups fact-checked", checked.clone()),
                 ("  the facts contradicted", contradicted.clone()),
                 ("  share", per(&contradicted, &checked)),
+                ("turns that did work", worked.clone()),
+                ("  wrapped up unprompted", per(&unprompted, &worked)),
+                ("  nudged for a wrap-up", nudged),
             ],
         },
         Section {

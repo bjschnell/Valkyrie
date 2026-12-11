@@ -2968,10 +2968,7 @@ impl App {
                         // A file of its own it mentions, once the daemon passes it.
                         let passed = self.client.session_files(id, vec![path]).await;
                         match passed.map(|(_, p)| p.into_iter().next()) {
-                            Ok(Some(m)) => {
-                                self.open_beside(Some(format!("{}{}", docs::FILE, m.path)))
-                                    .await
-                            }
+                            Ok(Some(m)) => self.open_beside(Some(beside_key(&m))).await,
                             Ok(None) => {
                                 self.say("that file isn't one this session's pane shows".into())
                             }
@@ -10063,6 +10060,16 @@ fn added_repo(
         .map(|r| r.path.clone())
 }
 
+/// What the column beside a session opens for a mention the daemon passed: the
+/// doc a docs-folder path is, by its key (backlog #385), or a file of the
+/// session's by its path.
+fn beside_key(m: &valkyrie_proto::FileMention) -> String {
+    match &m.doc {
+        Some(key) => key.clone(),
+        None => format!("{}{}", docs::FILE, m.path),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10704,6 +10711,22 @@ mod tests {
         });
         app.sessions = sessions;
         (app, sent)
+    }
+
+    /// A passed mention opens a file of the session's by its path, or the doc a
+    /// docs-folder path is by its key (backlog #385).
+    #[test]
+    fn a_passed_mention_opens_its_file_or_its_doc() {
+        let m = |doc: Option<&str>| valkyrie_proto::FileMention {
+            given: "/home/me/docs/repos/x/retro.md".into(),
+            path: "/home/me/docs/repos/x/retro.md".into(),
+            doc: doc.map(Into::into),
+        };
+        assert_eq!(beside_key(&m(Some("16"))), "16");
+        assert_eq!(
+            beside_key(&m(None)),
+            format!("{}/home/me/docs/repos/x/retro.md", docs::FILE)
+        );
     }
 
     /// Doc 8, as `answering_app` has it: with its text when read.

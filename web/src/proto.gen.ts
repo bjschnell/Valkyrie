@@ -144,6 +144,7 @@ listen?: string | null, url?: string | null, }
   | { "t": "take_item", req: number, id: number, branch?: string | null, pr?: string | null, steal?: boolean, }
   | { "t": "adopt_session", req: number, session: number, title?: string | null, kind: ItemKind, }
   | { "t": "my_item", req: number, }
+  | { "t": "my_turn", req: number, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }
   | { "t": "launch_item", req: number, id: number, 
 /**
@@ -511,7 +512,12 @@ export type Door = { "to": "session", id: number, }
  * A path mentioned in chat or a pane that passed the checks: what was written,
  * and the file it names.
  */
-export type FileMention = { given: string, path: string, };
+export type FileMention = { given: string, path: string, 
+/**
+ * The key of the doc it is, for a path in the docs folder (backlog #385):
+ * it opens as that doc, and `path` is only what was written.
+ */
+doc?: string | null, };
 
 /**
  * A watcher's flag on an idle session (ADR-0019 §1): the reason the queue shows,
@@ -1324,6 +1330,7 @@ at: number, }
  * why it was kept).
  */
 note?: string | null, }
+  | { "t": "turn", wrapped: boolean, worked: boolean, asking: boolean, }
   | { "t": "items", items: Array<Item>, 
 /**
  * Ready items the supervisor offers to start (protocol 27).

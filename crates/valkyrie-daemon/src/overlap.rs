@@ -47,6 +47,10 @@
 //! reassign the owner, fold its work into the owner's, or let both run until
 //! their pull requests meet ([`Registry::untangle_step`]).
 //!
+//! The same poll lays contract tripwires (backlog #351, [`crate::contract`]):
+//! new calls on one agent's branch to a definition another is changing, which
+//! merge cleanly and still break the build.
+//!
 //! A poll of `git diff <merge-base>` reads what a merge would collide on, in any
 //! worktree, committed or not. A file watch would need a watcher per worktree,
 //! ignores for build output, and a diff afterwards anyway to learn what differs
@@ -338,6 +342,8 @@ fn conflicts(checkout: &Path, a: &str, b: &str) -> Option<Vec<Clash>> {
     let base = String::from_utf8_lossy(&git.run(&["merge-base", a, b]).ok()?)
         .trim()
         .to_owned();
+    // A file's name is a path, not a pathspec: `:!a` isn't "all but a".
+    let git = git.with_env("GIT_LITERAL_PATHSPECS", "1");
     let side = |to: &str, file: &str| -> Vec<Hunk> {
         git.run(&[
             "diff",
@@ -894,6 +900,9 @@ pub(crate) struct Foreign {
     pub regions: Vec<Changed>,
     /// The open conflicts it's in, and who owns each (backlog #349).
     pub held: Vec<Held>,
+    /// Definitions other live agents are changing that its branch adds uses of
+    /// (backlog #351).
+    pub tripwires: Vec<crate::contract::Tripwire>,
 }
 
 /// Whether half-line spans `a` and `b` meet as git's merge sees changes: with
@@ -1092,10 +1101,63 @@ fn foreigners(
                 mine: me.files.clone(),
                 regions,
                 held: Vec::new(),
+                tripwires: Vec::new(),
             },
         );
     }
     out
+}
+
+/// Each session's tripwires (backlog #351): what its branch, as its snapshot
+/// stands, adds uses of that another live agent's is changing. Read only in a
+/// repository with live agents in two checkouts or more.
+fn contract_wires(
+    places: &[Place],
+    mut snap: impl FnMut(&Place) -> Option<String>,
+) -> BTreeMap<SessionId, Vec<crate::contract::Tripwire>> {
+    let shared: Vec<&Place> = places
+        .iter()
+        .filter(|p| {
+            !p.files.is_empty()
+                && places
+                    .iter()
+                    .any(|o| o.repo == p.repo && o.checkout != p.checkout && !o.files.is_empty())
+        })
+        .collect();
+    let deltas: Vec<(&Place, crate::contract::Delta)> = shared
+        .into_iter()
+        .filter_map(|p| {
+            let to = snap(p)?;
+            let out = Git::at(&p.checkout, GIT_TIMEOUT)
+                .run(&[
+                    "-c",
+                    "core.quotePath=false",
+                    "diff",
+                    "-U0",
+                    "--no-textconv",
+                    "--no-ext-diff",
+                    "--no-renames",
+                    "--no-color",
+                    &p.fork,
+                    &to,
+                ])
+                .ok()?;
+            let out = &out[..out.len().min(crate::contract::MAX_DIFF)];
+            Some((p, crate::contract::delta(&String::from_utf8_lossy(out))))
+        })
+        .collect();
+    let sides: Vec<crate::contract::Side> = deltas
+        .iter()
+        .map(|(p, d)| crate::contract::Side {
+            session: p.session,
+            name: &p.name,
+            branch: &p.branch,
+            repo: &p.repo,
+            checkout: &p.checkout,
+            delta: d,
+        })
+        .collect();
+    crate::contract::tripwires(&sides)
 }
 
 /// Snapshots by checkout, each taken at most once a poll.
@@ -1260,9 +1322,17 @@ impl Registry {
         let foreign = me.foreign();
         let spans: Option<Vec<(u32, u32)>> =
             lines.map(|ls| ls.into_iter().map(|(a, b)| span(a, b)).collect());
-        let text = inside(&foreign.checkout, file)
+        let mut text = inside(&foreign.checkout, file)
             .and_then(|rel| warning(&foreign, &rel, spans.as_deref(), |k| me.tell(k)))
             .unwrap_or_default();
+        // A definition its new code relies on is changing elsewhere (#351):
+        // heard on whichever comes first, an edit or a prompt.
+        if let Some(says) = crate::contract::note(&foreign.tripwires, |k| me.tell(k)) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&says);
+        }
         Ok(valkyrie_proto::Reply::Text { text })
     }
 
@@ -1307,7 +1377,12 @@ impl Registry {
                     }
                 }
             }
-            let foreign = foreigners(&places, |p| snaps.of(p));
+            let mut foreign = foreigners(&places, |p| snaps.of(p));
+            for (id, wires) in contract_wires(&places, |p| snaps.of(p)) {
+                if let Some(f) = foreign.get_mut(&id) {
+                    f.tripwires = wires;
+                }
+            }
             (places, pairs, began, foreign)
         })
         .await;
@@ -2341,6 +2416,50 @@ mod watch_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Backlog #394: a conflicting file's name is a path, not a pathspec, so
+    /// one named like git's pathspec magic still gets its own lines.
+    #[test]
+    fn a_file_named_like_pathspec_magic_gets_its_own_lines() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-magic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        let base: String = (1..=9).map(|n| format!("{n}\n")).collect();
+        write(&dir, ":!a", &base);
+        write(&dir, "a", &base);
+        write(&dir, "b", &base);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        let side = |branch: &str, line: &str| {
+            git(&dir, &["checkout", "-q", "-b", branch, "main"]);
+            write(&dir, ":!a", &base.replace("5\n", line));
+            // `:!a` as a pathspec means every file but `a`: `b` too, which both
+            // sides change alike, so it merges cleanly.
+            write(&dir, "b", &base.replace("1\n", "same\n"));
+            git(&dir, &["commit", "-q", "-am", branch]);
+            let out = Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let a = side("x", "x 5\n");
+        let b = side("y", "y 5\n");
+        use super::{Clash, Lines, conflicts};
+        let found = conflicts(&dir, &a, &b).unwrap();
+        let at = Some(vec![Lines { start: 5, end: 5 }]);
+        assert_eq!(
+            found,
+            vec![Clash {
+                file: ":!a".into(),
+                a: at.clone(),
+                b: at
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Backlog #348: an agent about to edit lines another live agent changed
     /// hears whose change it is and their version, in its own line numbers, even
     /// in a file it hasn't touched yet; an edit elsewhere hears nothing, a repeat
@@ -2404,6 +2523,105 @@ mod watch_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Backlog #351: an agent whose branch adds calls to a function another live
+    /// agent is changing hears of it once, on its next edit or prompt, though
+    /// the two merge cleanly; the agent changing it hears nothing for its own
+    /// call sites, and one adding unrelated code nothing at all.
+    #[tokio::test]
+    async fn new_calls_to_a_definition_another_agent_is_changing_trip_a_wire() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-wire-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        write(
+            &repo,
+            "src/config.rs",
+            "pub fn parse(cfg: &str) -> u32 {\n    cfg.len() as u32\n}\n",
+        );
+        write(&repo, "src/main.rs", "fn main() {\n    parse(\"a\");\n}\n");
+        write(&repo, "src/cli.rs", "pub fn cli() {}\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let wt = |branch: &str| {
+            let path = dir.join(branch.replace('/', "-"));
+            let at = path.to_str().unwrap();
+            git(&repo, &["worktree", "add", "-q", "-b", branch, at]);
+            path
+        };
+        let (api, web, docs) = (wt("feat/api"), wt("feat/web"), wt("feat/docs"));
+        let edit = |at: &Path, file: &str, from: &str, to: &str| {
+            let now = std::fs::read_to_string(at.join(file)).unwrap();
+            write(at, file, &now.replacen(from, to, 1));
+        };
+        // api changes parse's signature and its own call site, committed.
+        edit(
+            &api,
+            "src/config.rs",
+            "pub fn parse(cfg: &str) -> u32 {",
+            "pub fn parse(cfg: &str, strict: bool) -> u32 {",
+        );
+        edit(&api, "src/main.rs", "parse(\"a\")", "parse(\"a\", true)");
+        git(&api, &["commit", "-q", "-am", "api"]);
+        // web adds two new calls to the old one, uncommitted, in another file:
+        // a clean merge. docs adds unrelated code.
+        edit(
+            &web,
+            "src/cli.rs",
+            "pub fn cli() {}",
+            "pub fn cli() {\n    let a = parse(\"x\");\n    let b = crate::config::parse(\"y\");\n}",
+        );
+        write(&docs, "src/usage.rs", "pub fn usage() -> u32 {\n    7\n}\n");
+
+        let registry = registry(&dir);
+        let a = agent(&registry, &api, "api");
+        let w = agent(&registry, &web, "web");
+        let d = agent(&registry, &docs, "docs");
+        assert_eq!(registry.watch_overlaps().await, 0, "no lines conflict");
+        let ask = |s: &std::sync::Arc<crate::session::Session>, at: &Path| {
+            let Reply::Text { text } = registry
+                .edit_check(s.info().id, &at.join("src/cli.rs"), None)
+                .unwrap()
+            else {
+                panic!("not text");
+            };
+            text
+        };
+        let prompt = |s: &std::sync::Arc<crate::session::Session>| match registry
+            .siblings(s.info().id)
+            .unwrap()
+        {
+            Reply::Text { text } => text,
+            other => panic!("{other:?}"),
+        };
+        let text = ask(&w, &web);
+        assert!(
+            text.contains(&format!(
+                "session #{} api (feat/api) is changing `pub fn parse(cfg: &str) -> u32` to \
+                 `pub fn parse(cfg: &str, strict: bool) -> u32` in src/config.rs; your branch \
+                 adds 2 lines that use `parse`.",
+                a.info().id
+            )),
+            "{text}"
+        );
+        assert!(!ask(&w, &web).contains("#351"), "said once");
+        assert!(!prompt(&w).contains("#351"), "nor again on its prompt");
+        for (s, at) in [(&a, &api), (&d, &docs)] {
+            assert!(!ask(s, at).contains("#351"), "{}", s.info().name);
+            assert!(!prompt(s).contains("#351"));
+        }
+        // api changes it again: news again, this time on web's prompt.
+        edit(
+            &api,
+            "src/config.rs",
+            "strict: bool) -> u32 {",
+            "strict: bool) -> u64 {",
+        );
+        registry.watch_overlaps().await;
+        assert!(prompt(&w).contains("-> u64`"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Backlog #350: an agent that says it can't work around the owner's lines
     /// puts the conflict in the user's queue, both versions side by side. The
     /// user's answer (reassign, then let both run) is taken there, said to the
@@ -2454,6 +2672,10 @@ mod watch_tests {
             panic!("not text");
         };
         assert!(text.starts_with("Put to the user"), "{text}");
+        // The user opening it (a wide web app opens the top waiting session
+        // itself) leaves the step in Needs you until it's answered (#396).
+        w.mark_seen(w.info().status.seq);
+        assert!(w.info().status.seen);
         let queue = registry.compute_queue();
         let flag = queue
             .iter()
@@ -2520,6 +2742,10 @@ mod watch_tests {
             .await
             .unwrap();
         assert!(matches!(taken, Reply::StepTaken { .. }), "{taken:?}");
+        assert!(
+            registry.compute_queue().iter().all(|q| q.session != wi),
+            "answered and seen: out of Needs you"
+        );
         assert!(
             registry
                 .take_step(wi, flag.seq, StepAction::Leave, None)

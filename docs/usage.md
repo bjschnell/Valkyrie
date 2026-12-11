@@ -180,9 +180,20 @@ plan only shows when it asked you something. Pull requests are read every five
 minutes, whether `valk supervise` is on or off. Off, they're only read, never
 flagged.
 
+When a turn that did work (edited files, committed, pushed, or opened or
+changed a pull request) ends without a wrap-up, Valkyrie asks the agent for one
+through its Stop hook, once, before the turn reaches you. It never asks twice in
+a row. It doesn't ask when the turn ended on a question or waits on a
+permission, since those already say what your move is. It doesn't ask when the
+turn only read, built or tested. When a `ship` or `ci-fix` policy blocks the stop
+too, the request for a wrap-up rides along with the policy's own. This works for
+Claude and Codex.
+
 `valk stats` counts how often you still asked an agent where things stand, how
 often it had wrapped up when you did, and how often the facts contradicted a
-wrap-up. `valk pings` breaks that down by check.
+wrap-up. It also counts how many turns that did work were wrapped up without
+being asked, and how often the hook had to ask. `valk pings` breaks that down by
+check.
 
 ## When two agents' work collides
 
@@ -207,6 +218,13 @@ Nothing commits, rebases or merges for an agent: each choice is a fixed message
 to the agents. Every conflict ends up as a line in the repository's
 `supervisor.jsonl`: owner, the rule that picked it, turns, what you chose, and
 how it ended.
+
+Work that merges cleanly can still fail to build: one agent changes what
+`parse` takes while another adds new calls to the old one. The agent adding the
+calls is told, once, on its next edit or prompt: "session #3 api is changing
+`fn parse(cfg)` to `fn parse(cfg, opts)` in src/config.rs; your branch adds 4
+lines that use `parse`". It goes by the definition's first line, so a change
+further down a signature spread over several lines isn't seen.
 
 ## Watch: several sessions side by side
 

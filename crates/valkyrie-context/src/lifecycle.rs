@@ -444,6 +444,68 @@ pub fn approves(comment: &str) -> bool {
     })
 }
 
+/// What the daemon saw of a turn so far, for the Stop hook's nudge (backlog #357):
+/// whether the agent wrapped up since the turn's prompt, whether the turn did
+/// work (changed files, committed, pushed, or worked a pull request), and whether
+/// it waits on a permission prompt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Turn {
+    pub wrapped: bool,
+    pub worked: bool,
+    pub asking: bool,
+}
+
+/// The block that asks for a missing wrap-up (doc 14 phase 3).
+pub const NUDGE: &str = "Valkyrie: this turn did work but ended without a wrap-up. Run \
+`valk wrap --done \"<what got done>\" [--left \"...\"] [--you \"<the user's move>\"] \
+[--stage <building|in-pr|your-review|...>]` (MCP `set_wrap`) now, then stop. Don't start \
+anything new and don't repeat your last message: the wrap-up is what the user reads on \
+your row.";
+
+/// Added to a policy's own block when the turn hasn't wrapped up: that block
+/// takes the stop, and the stop after it is never nudged.
+pub const NUDGE_TOO: &str = "When that's done, end the turn with `valk wrap` (MCP \
+`set_wrap`): what got done, what's left, and the user's move.";
+
+/// Whether a turn's main-thread stop gets the nudge: once (never the stop right
+/// after a block, `active`), only for a turn that did work and didn't wrap up,
+/// and not when it ended on a question or waits on a permission, which already
+/// say what the user's move is.
+pub fn nudge(turn: Turn, active: bool, last: Option<&str>) -> bool {
+    !active
+        && turn.worked
+        && !turn.wrapped
+        && !turn.asking
+        && last.and_then(trailing_question).is_none()
+}
+
+/// Whether a shell command is work a wrap-up should report: a commit, a push, or
+/// a pull request opened or changed. Reading, building and testing aren't.
+pub fn ships(command: &str) -> bool {
+    let words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.windows(2).any(|w| {
+        matches!(
+            w,
+            [
+                "git",
+                "commit" | "push" | "merge" | "rebase" | "cherry-pick"
+            ]
+        )
+    }) || words.windows(3).any(|w| {
+        matches!(
+            w,
+            [
+                "gh",
+                "pr",
+                "create" | "edit" | "comment" | "ready" | "review" | "close"
+            ]
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,6 +798,51 @@ mod tests {
     fn marks_read_back_from_their_keys() {
         for m in Mark::ALL {
             assert_eq!(Mark::parse_str(m.key()), Some(m));
+        }
+    }
+
+    #[test]
+    fn a_turn_that_did_work_is_nudged_once_unless_it_wrapped_asked_or_waits() {
+        let t = |wrapped, worked, asking| Turn {
+            wrapped,
+            worked,
+            asking,
+        };
+        assert!(nudge(t(false, true, false), false, Some("Pushed the fix.")));
+        // Never twice in a row.
+        assert!(!nudge(t(false, true, false), true, Some("Pushed the fix.")));
+        assert!(!nudge(t(true, true, false), false, None));
+        // Answering a question isn't work to report.
+        assert!(!nudge(
+            t(false, false, false),
+            false,
+            Some("It's in lib.rs.")
+        ));
+        assert!(!nudge(t(false, true, true), false, None));
+        assert!(!nudge(
+            t(false, true, false),
+            false,
+            Some("Fixed it. Should I also update the docs?")
+        ));
+    }
+
+    #[test]
+    fn commits_pushes_and_pr_changes_ship_but_reads_and_builds_dont() {
+        for c in [
+            "git add -A && git commit -m x",
+            "cd /r && git push -u origin feat/x",
+            "gh pr create --title t",
+            "(cd r; gh pr comment 3 -b hi)",
+        ] {
+            assert!(ships(c), "{c}");
+        }
+        for c in [
+            "git status",
+            "git log --oneline",
+            "cargo test",
+            "gh pr view 3",
+        ] {
+            assert!(!ships(c), "{c}");
         }
     }
 }

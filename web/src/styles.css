@@ -6784,6 +6784,18 @@ html.with-tabs .composer-phone {
   font: inherit;
 }
 
+/* A doc or file a terminal row mentions (#384): underlined, in the row's own colour. */
+.screen .term-link {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .screen .term-link:hover {
+    text-decoration-style: solid;
+  }
+}
+
 /* On a desktop it's a column beside the chat or terminal. */
 @media (min-width: 760px) and (pointer: fine) {
   .session-main.with-docs {

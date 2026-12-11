@@ -728,6 +728,11 @@ pub enum ClientMsg {
     MyItem {
         req: ReqId,
     },
+    /// What the daemon saw of the caller's session's current turn, for the Stop
+    /// hook's wrap-up nudge (backlog #357). Replies `Turn`.
+    MyTurn {
+        req: ReqId,
+    },
     /// Ships every open item whose branch is merged into the default branch, as
     /// last fetched (the daemon doesn't fetch): the user only. With `dry_run`,
     /// anyone may ask what would ship; `only` ships just those items, each checked
@@ -1222,6 +1227,15 @@ pub enum Reply {
         /// why it was kept).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+    },
+    /// What `MyTurn` asked for: whether the agent wrapped up since the turn's
+    /// prompt, whether the turn did work worth a wrap-up (changed files,
+    /// committed, pushed, worked a pull request), and whether it waits on a
+    /// permission.
+    Turn {
+        wrapped: bool,
+        worked: bool,
+        asking: bool,
     },
     Items {
         items: Vec<Item>,

@@ -14,6 +14,7 @@ import { usePageKeys } from "../lib/pageKeys";
 import { sessionDock } from "../lib/sessionDock";
 import { takeReply } from "../lib/reply";
 import { DocOpener, FileOpener, type FileLinks } from "./docRefs";
+import type { TermLink } from "../lib/termLinks";
 import { SessionDocs, type Reading } from "./SessionDocs";
 import { SessionDiff } from "./SessionDiff";
 import { SessionWork } from "./SessionWork";
@@ -91,7 +92,7 @@ export function SessionView({ id }: { id: number }) {
   // Its markdown and text files (ADR-0021 item 9), and what the daemon said of
   // each path mentioned in its chat: the file it names, or null when refused.
   const [files, setFiles] = useState<SessionFile[] | null>(null);
-  const [passing, setPassing] = useState<ReadonlyMap<string, string | null>>(new Map());
+  const [passing, setPassing] = useState<ReadonlyMap<string, TermLink | null>>(new Map());
   // Mentions are asked about in a batch, each path once per session.
   const asked = useRef(new Set<string>());
   const waiting = useRef<string[]>([]);
@@ -163,7 +164,7 @@ export function SessionView({ id }: { id: number }) {
                 if (forId !== idRef.current) return old;
                 const next = new Map(old);
                 check.forEach((p) => next.set(p, null));
-                got.passing.forEach((m) => next.set(m.given, m.path));
+                got.passing.forEach((m) => next.set(m.given, m.doc ? { doc: m.doc } : { file: m.path }));
                 return next;
               }),
             // Asked again next time it's mentioned.

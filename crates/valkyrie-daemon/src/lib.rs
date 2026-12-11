@@ -7,6 +7,7 @@ mod branches;
 mod chain;
 mod chat;
 mod context;
+mod contract;
 mod digest;
 mod disk;
 mod dispatch;
@@ -427,9 +428,18 @@ impl Registry {
             .listed()
             .iter()
             .map(|s| (s.info(), s))
-            .filter(|(info, _)| valkyrie_agents::queued(&info.status))
-            .map(|(info, s)| QueueItem {
-                flag: self.flag_of(s, info.id),
+            .filter_map(|(info, s)| {
+                let flag = self.flag_of(s, info.id);
+                // A supervisor step waits on the user's answer, not their look:
+                // opening the session (as a wide web app does with the top
+                // waiting one, #248) leaves it in Needs you until a step is taken
+                // or left, or the agent moves on (backlog #396).
+                let offered = info.status.state == valkyrie_proto::AgentState::Blocked
+                    && flag.as_ref().is_some_and(|f| f.step.is_some());
+                (valkyrie_agents::queued(&info.status) || offered).then_some((info, s, flag))
+            })
+            .map(|(info, _, flag)| QueueItem {
+                flag,
                 session: info.id,
                 name: info.name,
                 auto_name: info.auto_name,
@@ -1745,6 +1755,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 registry.adopt_session(session, title, kind, peer).await,
             ),
             ClientMsg::MyItem { req } => (req, registry.my_item(peer)),
+            ClientMsg::MyTurn { req } => (req, registry.my_turn(peer)),
             ClientMsg::ShipMerged { req, dry_run, only } => {
                 (req, registry.ship_merged(dry_run, only, peer).await)
             }
