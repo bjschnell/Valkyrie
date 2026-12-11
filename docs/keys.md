@@ -41,7 +41,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `r` · `,` | rename the tab · settings |
 | | `m` | minimal tabs: one row each; at the side, a rail of icons that opens under the mouse |
 | | `d` | decisions to review, over the session (`a`/`d` accept/reject) |
-| | `D` | the docs this session wrote, and the markdown and text files its branch changed (read-only), in a column beside its panes: `↩` reads one, `esc` goes back, then closes it, `D` again closes it. A click on a doc the session mentions (`doc 8 written`, `valk doc read 8`, `doc #8`), or on a `.md`, `.markdown` or `.txt` path in its repository that git doesn't ignore, reads it there too |
+| | `D` | the docs this session wrote, and the markdown and text files its branch changed (read-only), in a column beside its panes: `↩` reads one, `esc` goes back, then closes it, `D` again closes it. A click on a doc the session mentions (`doc 8`, `doc #8`, `docs 14 and 15`, `valk doc read 8`, or its path in the docs folder), or on a `.md`, `.markdown` or `.txt` path in its repository that git doesn't ignore, reads it there too |
 | | `C` | its changes since the last commit, untracked files included, in the same column (it takes the place of the docs): `↩` reads a file's hunks, `esc` goes back, then closes it, `C` again closes it. It's read again as the agent works |
 
 **Remapping.** Press `.` on the home screen (or in the settings panel), then `↩`

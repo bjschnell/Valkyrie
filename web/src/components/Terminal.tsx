@@ -5,8 +5,10 @@
 
 import {
   memo,
+  useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -15,7 +17,10 @@ import {
 import { program, type Cursor, type Modes, type Row, type ScrollAnchor } from "../proto";
 import { pathBytes } from "../lib/keys";
 import { cellAt, mouseBytes, wantsMouse, type MouseAction } from "../lib/mouse";
-import { cssStyle, reflow, rowRuns, textWidth, type Run } from "../lib/screen";
+import { cssStyle, reflow, rowRuns, rowText, textWidth, type Run } from "../lib/screen";
+import { mentions } from "../lib/files";
+import { linkRuns, type LinkedRun, type TermLink } from "../lib/termLinks";
+import { DocOpener, FileOpener } from "./docRefs";
 import { chord as shellChord } from "../lib/chords";
 import { paletteKey } from "../lib/palette";
 import { copiedRows, copiedText, type CopiedRow, encodeKey, fitSize, focusBytes, pasteBytes, wheelBytes } from "../lib/termkeys";
@@ -342,6 +347,19 @@ export function ScreenView({
     };
   }, [fit, ref]);
 
+  // Doc and file mentions open beside the session (#384), as in its chat: the
+  // daemon is asked about each file path on show, once.
+  const openDoc = useContext(DocOpener);
+  const files = useContext(FileOpener);
+  const linkPress = useRef(false);
+  const onShow = back ? back.rows : screen?.rows;
+  const found = useMemo(() => (files && onShow ? mentions(onShow.map(rowText).join("\n")) : []), [files, onShow]);
+  const ask = files?.ask;
+  useEffect(() => {
+    if (ask && found.length) ask(found);
+  }, [ask, found]);
+  const openLink = (link: TermLink) => ("doc" in link ? openDoc?.(link.doc) : files?.open(link.file));
+
   if (!screen) return <div ref={ref} className="screen loading">Opening…</div>;
 
   const rows = back ? back.rows : screen.rows;
@@ -416,6 +434,10 @@ export function ScreenView({
       onWheel={onWheel}
       onPointerDown={(e) => {
         byMouse.current = e.pointerType === "mouse";
+        // A press on a link is the link's, unless the program has the mouse
+        // (Shift takes it back, as for selecting).
+        linkPress.current = e.button === 0 && (!mouse || e.shiftKey) && linkOf(e.target) !== null;
+        if (linkPress.current) return;
         // The click that gives the terminal the keyboard is only that.
         if (desktop && live && e.button === 0 && !typing) return onTyping(true);
         if (!mouse || e.shiftKey || e.button > 2 || !byMouse.current || openId === null) return;
@@ -465,6 +487,13 @@ export function ScreenView({
         // The field holds the keyboard for input methods; a selection stays put.
         if (keys && getSelection()?.isCollapsed) field.current?.focus({ preventScroll: true });
       }}
+      onClick={(e) => {
+        if (!taken(linkPress)) return;
+        // A drag that selected text isn't a click on the link.
+        if (getSelection()?.isCollapsed === false) return;
+        const link = linkOf(e.target);
+        if (link) openLink(link);
+      }}
       onCopy={(e) => {
         const text = view === "grid" ? selectedText(screen.cols) : "";
         if (!text) return;
@@ -504,16 +533,49 @@ function cell(at: Cursor): React.CSSProperties {
   return { left: `calc(var(--screen-pad) + ${at.x}ch)`, top: `calc(var(--screen-pad) + ${at.y} * var(--screen-line))` };
 }
 
+/** Whether the flag was up; it is down after. */
+function taken(flag: { current: boolean }): boolean {
+  const was = flag.current;
+  flag.current = false;
+  return was;
+}
+
+/** The link a pointer event landed on, by the data its span carries. */
+function linkOf(target: EventTarget): TermLink | null {
+  const el = (target as Element | null)?.closest?.<HTMLElement>(".term-link");
+  if (!el) return null;
+  if (el.dataset.doc) return { doc: el.dataset.doc };
+  if (el.dataset.file) return { file: el.dataset.file };
+  return null;
+}
+
 function Line({ runs, wrapped }: { runs: Run[]; wrapped?: boolean }) {
+  // Only the session view opens links; elsewhere a row is only text.
+  const links = useContext(DocOpener) !== null;
+  const passing = useContext(FileOpener)?.passing ?? null;
+  const shown: LinkedRun[] = links ? linkRuns(runs, passing) : runs;
   return (
     <div className="line" data-wrapped={wrapped || undefined}>
-      {runs.length === 0
+      {shown.length === 0
         ? " "
-        : runs.map((r, j) => (
-            <span key={j} style={cssStyle(r.style)}>
-              {r.text}
-            </span>
-          ))}
+        : shown.map((r, j) =>
+            r.link ? (
+              <span
+                key={j}
+                style={cssStyle(r.style)}
+                className="term-link"
+                data-doc={"doc" in r.link ? r.link.doc : undefined}
+                data-file={"file" in r.link ? r.link.file : undefined}
+                title="Read it beside the session"
+              >
+                {r.text}
+              </span>
+            ) : (
+              <span key={j} style={cssStyle(r.style)}>
+                {r.text}
+              </span>
+            ),
+        )}
     </div>
   );
 }
