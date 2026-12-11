@@ -560,6 +560,9 @@ impl Registry {
 
     /// The flag `session` shows, with its offer, for its queue row.
     pub(crate) fn flag_of(&self, session: &crate::session::Session, id: SessionId) -> Option<Flag> {
+        if let Some(flag) = self.conflict_flag(session, id) {
+            return Some(flag);
+        }
         let (seq, reason) = session.flag()?;
         let sup = self.supervisor.locked();
         let offer = sup.offers.get(&id).filter(|o| o.seq == seq);
@@ -569,6 +572,7 @@ impl Registry {
             seq,
             step: offer.and_then(|o| o.step.clone()),
             working: offer.is_some_and(|o| o.step.is_none()),
+            conflict: None,
         })
     }
 
@@ -612,6 +616,10 @@ impl Registry {
         peer: Option<Peer>,
     ) -> Result<Reply> {
         self.caller(peer).vouch("taking a supervisor step")?;
+        // A conflict between live agents that went to the user (backlog #350).
+        if let Some(said) = self.untangle_step(id, seq, action)? {
+            return Ok(Reply::StepTaken { said });
+        }
         let session = self.get(id)?;
         let shown = session.flag().map(|(s, _)| s);
         let offer = {
@@ -687,6 +695,12 @@ impl Registry {
         let said = match action {
             StepAction::Leave => format!("left session {id}'s flag for you"),
             StepAction::Launch => bail!("launch is offered on a ready item, not a flagged session"),
+            StepAction::Reassign | StepAction::Combine => {
+                bail!(
+                    "{} is offered on a conflict between agents",
+                    action.as_str()
+                )
+            }
             StepAction::MergeBase => {
                 let base = offer.base.as_deref().unwrap_or("its base branch");
                 let checks = self.checks_of(&offer.project);

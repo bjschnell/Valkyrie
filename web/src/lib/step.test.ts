@@ -25,6 +25,18 @@ describe("stepChoices", () => {
     ).toEqual(["merge-base", "leave"]);
   });
 
+  it("lets both run when it leaves a conflict between agents", () => {
+    const f: Flag = {
+      ...flag({ action: "reassign", why: "won't settle", alt: "combine" }),
+      conflict: { file: "src/a.rs", owner: 1, sides: [] },
+    };
+    expect(stepChoices(f).map((c) => c.label)).toEqual([
+      "Make it the owner",
+      "Fold its work into the owner's",
+      "Let both run",
+    ]);
+  });
+
   it("offers nothing until a step is picked", () => {
     expect(stepChoices(flag())).toEqual([]);
     expect(stepChoices(undefined)).toEqual([]);

@@ -49,6 +49,8 @@ export const STEP_LABEL: Record<StepAction, string> = {
   rerun: "Rerun failed jobs",
   leave: "Leave it",
   launch: "Start an agent on it",
+  reassign: "Make it the owner",
+  combine: "Fold its work into the owner's",
 };
 
 export const DECISION_KINDS: DecisionKind[] = [

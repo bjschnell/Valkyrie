@@ -140,6 +140,7 @@ take?: boolean, branch?: string | null, pr?: string | null, }
 listen?: string | null, url?: string | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
+  | { "t": "untangle", req: number, session: number, why: string, }
   | { "t": "take_item", req: number, id: number, branch?: string | null, pr?: string | null, steal?: boolean, }
   | { "t": "adopt_session", req: number, session: number, title?: string | null, kind: ItemKind, }
   | { "t": "my_item", req: number, }
@@ -218,6 +219,38 @@ export type Color = "default" | { "indexed": number }
  * Where a comment on a doc stands (ADR-0021 §6).
  */
 export type CommentState = "open" | "sent" | "answered" | "resolved";
+
+/**
+ * Two live agents' work conflicting on one file, as the user decides it
+ * (backlog #350).
+ */
+export type Conflict = { 
+/**
+ * From the top of the checkout.
+ */
+file: string, 
+/**
+ * The session that owns the lines now.
+ */
+owner: number, 
+/**
+ * The owner's side first, then the flagged session's.
+ */
+sides: Array<ConflictSide>, };
+
+/**
+ * One session's side of a conflict.
+ */
+export type ConflictSide = { session: number, name: string, branch: string, 
+/**
+ * "lines 40–72" in its own copy; empty when unknown.
+ */
+lines: string, 
+/**
+ * Its version of them, cut to size; empty for lines it deleted or when
+ * the last poll didn't keep it.
+ */
+text: string, };
 
 export type ConnectedClient = { client: ClientBuild, 
 /**
@@ -485,7 +518,13 @@ step?: Step | null,
  * The supervisor is still working out its step (the flake call can take a
  * while).
  */
-working?: boolean, };
+working?: boolean, 
+/**
+ * For a conflict between live agents that won't settle (backlog #350): the
+ * file and each side's version of the lines, to show side by side. Its step
+ * is `reassign`, its alternative `combine`, and `leave` lets both run.
+ */
+conflict?: Conflict | null, };
 
 /**
  * Whether a decision may be out of date (DESIGN §6.4).
@@ -1618,7 +1657,7 @@ why: string, alt?: StepAction | null, };
  * What the supervisor can do for a flagged session. Each is a fixed template;
  * no free text reaches an agent.
  */
-export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch";
+export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch" | "reassign" | "combine";
 
 export type Style = { fg?: Color, bg?: Color, flags?: number, };
 

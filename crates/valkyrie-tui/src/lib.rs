@@ -4508,6 +4508,12 @@ impl App {
         Some((q.session, flag.seq, flag.step.clone()?))
     }
 
+    /// The conflict between agents the selected flagged session waits on.
+    fn offered_conflict(&self) -> Option<&valkyrie_proto::Conflict> {
+        let q = self.queue.get(self.queue_index()?)?;
+        q.flag.as_ref()?.conflict.as_ref()
+    }
+
     /// `a` takes the step offered on the selected flagged session, `o` the other
     /// one, `d` leaves the flag for later.
     async fn take_step(&mut self, key: HomeKey) {
@@ -6506,7 +6512,12 @@ impl App {
             if let Some(alt) = step.alt {
                 hint("o", alt.label(), HomeKey::Other);
             }
-            hint("d", "leave it", HomeKey::Reject);
+            // For a conflict between agents, leaving it lets both run (#350).
+            let leave = match self.offered_conflict() {
+                Some(_) => "let both run",
+                None => "leave it",
+            };
+            hint("d", leave, HomeKey::Reject);
             hint("↩", "open", HomeKey::Enter);
         } else if on_proposal {
             let d = self.proposal();
@@ -7097,6 +7108,61 @@ impl App {
         self.draw_session_preview(frame, area, session, false);
     }
 
+    /// The most rows of each side's version a conflict shows in a detail.
+    const CONFLICT_ROWS: usize = 8;
+
+    /// Two agents' versions of the lines they conflict on, side by side (backlog
+    /// #350): the owner's on the left. Text only, no box: a rule between them.
+    fn conflict_lines(c: &valkyrie_proto::Conflict, width: usize, t: &Theme) -> Vec<Line<'static>> {
+        let col = width.saturating_sub(3) / 2;
+        let mut lines = vec![Line::from(vec![
+            "conflict in ".fg(t.muted),
+            fit(&c.file, width.saturating_sub(12)).fg(t.fg).bold(),
+        ])];
+        let [Some(a), Some(b)] = [c.sides.first(), c.sides.get(1)] else {
+            return lines;
+        };
+        let head = |s: &valkyrie_proto::ConflictSide| {
+            let owns = if s.session == c.owner {
+                " · owner"
+            } else {
+                ""
+            };
+            let at = if s.lines.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", s.lines)
+            };
+            format!("#{} {}{owns}{at}", s.session, s.name)
+        };
+        let row = |l: String, r: String, style: fn(String, &Theme) -> Span<'static>| {
+            Line::from(vec![
+                style(pad(&fit(&l, col), col), t),
+                " │ ".fg(t.border),
+                style(fit(&r, col), t),
+            ])
+        };
+        lines.push(row(head(a), head(b), |s, t| s.fg(t.muted)));
+        let text = |s: &valkyrie_proto::ConflictSide| -> Vec<String> {
+            if s.text.is_empty() {
+                return vec!["(removed, or not kept)".into()];
+            }
+            s.text.lines().map(|l| l.replace('\t', "    ")).collect()
+        };
+        let (left, right) = (text(a), text(b));
+        let n = left.len().max(right.len());
+        for i in 0..n.min(Self::CONFLICT_ROWS) {
+            let at = |v: &[String]| v.get(i).cloned().unwrap_or_default();
+            lines.push(row(at(&left), at(&right), |s, t| s.fg(t.fg)));
+        }
+        if n > Self::CONFLICT_ROWS {
+            lines.push(Line::from(
+                format!("  +{} more lines", n - Self::CONFLICT_ROWS).fg(t.muted),
+            ));
+        }
+        lines
+    }
+
     /// The most rows of a session's work its detail lists before `+N more`.
     const WORK_ROWS: usize = 5;
 
@@ -7219,6 +7285,16 @@ impl App {
             head.push(Line::from(summary.clone().fg(t.fg)));
         }
         let summary_room = u16::from(status.summary.is_some()); // room to wrap
+        // A conflict with another agent it waits on you for: both versions.
+        let conflict = self
+            .queue
+            .iter()
+            .find(|q| q.session == session.id)
+            .and_then(|q| q.flag.as_ref()?.conflict.as_ref());
+        if let Some(c) = conflict {
+            head.push(Line::default());
+            head.extend(Self::conflict_lines(c, inner.width as usize, t));
+        }
         // What's left of its work (backlog #346), under a gap, when it has any.
         let work = self.work_lines(session.id, inner.width as usize);
         if !work.is_empty() {
@@ -9997,6 +10073,47 @@ mod tests {
         );
     }
 
+    /// A conflict that went to the user shows both versions side by side, the
+    /// owner's on the left, cut to the rows it has (backlog #350).
+    #[test]
+    fn a_conflict_shows_both_versions_side_by_side() {
+        use valkyrie_proto::{Conflict, ConflictSide};
+        let side = |session, name: &str, text: &str| ConflictSide {
+            session,
+            name: name.into(),
+            branch: format!("feat/{name}"),
+            lines: "line 3".into(),
+            text: text.into(),
+        };
+        let more: String = (0..12).map(|n| format!("web {n}\n")).collect();
+        let c = Conflict {
+            file: "src/a.rs".into(),
+            owner: 1,
+            sides: vec![side(1, "api", "api 3\n"), side(2, "web", &more)],
+        };
+        // 25 columns each, a rule between.
+        let text: Vec<String> = App::conflict_lines(&c, 53, &theme::DRACULA)
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert_eq!(text[0], "conflict in src/a.rs");
+        assert_eq!(
+            text[1],
+            format!("{:<25} │ #2 web · line 3", "#1 api · owner · line 3")
+        );
+        assert_eq!(text[2], format!("{:<25} │ web 0", "api 3"));
+        assert_eq!(text[3], format!("{:<25} │ web 1", ""));
+        // Too narrow for a side: it's cut, not wrapped.
+        let narrow = App::conflict_lines(&c, 23, &theme::DRACULA);
+        let row: String = narrow[1].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            row.starts_with("#1 api · …") && row.contains(" │ "),
+            "{row}"
+        );
+        assert_eq!(text.len(), 2 + App::CONFLICT_ROWS + 1);
+        assert_eq!(text.last().unwrap(), "  +4 more lines");
+    }
+
     /// A session being untangled from another (backlog #349) shows its ⇄ note as
     /// it comes; a bare overlap is marked as a warning.
     #[test]
@@ -11898,6 +12015,7 @@ mod tests {
                 alt: Some(StepAction::CiFix),
             }),
             working: false,
+            conflict: None,
         });
         app.sessions = vec![s];
         app.queue = vec![row];

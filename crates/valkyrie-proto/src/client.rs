@@ -452,6 +452,18 @@ impl Client {
             .map(drop)
     }
 
+    /// Says session `session`'s agent can't work around lines another live agent
+    /// owns (backlog #350). Returns what it's told.
+    pub async fn untangle(&self, session: SessionId, why: String) -> Result<String> {
+        match self
+            .request(|req| ClientMsg::Untangle { req, session, why })
+            .await?
+        {
+            Reply::Text { text } => Ok(text),
+            other => anyhow::bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     pub async fn report(
         &self,
         session: SessionId,

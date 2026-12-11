@@ -156,6 +156,38 @@ pub struct Flag {
     /// while).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub working: bool,
+    /// For a conflict between live agents that won't settle (backlog #350): the
+    /// file and each side's version of the lines, to show side by side. Its step
+    /// is `reassign`, its alternative `combine`, and `leave` lets both run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<Conflict>,
+}
+
+/// Two live agents' work conflicting on one file, as the user decides it
+/// (backlog #350).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Conflict {
+    /// From the top of the checkout.
+    pub file: String,
+    /// The session that owns the lines now.
+    pub owner: SessionId,
+    /// The owner's side first, then the flagged session's.
+    pub sides: Vec<ConflictSide>,
+}
+
+/// One session's side of a conflict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ConflictSide {
+    pub session: SessionId,
+    pub name: String,
+    pub branch: String,
+    /// "lines 40–72" in its own copy; empty when unknown.
+    pub lines: String,
+    /// Its version of them, cut to size; empty for lines it deleted or when
+    /// the last poll didn't keep it.
+    pub text: String,
 }
 
 /// The step offered for a flag (ADR-0019 §2): one action from a fixed list, why
@@ -187,6 +219,12 @@ pub enum StepAction {
     Leave,
     /// Starts a ready backlog item on its last agent and model (ADR-0019 §2).
     Launch,
+    /// A conflict between live agents (backlog #350): the flagged session takes
+    /// over the lines from their owner.
+    Reassign,
+    /// A conflict between live agents: the flagged session's work is folded into
+    /// the owner's, which its agent is asked to commit and hand over.
+    Combine,
 }
 
 impl StepAction {
@@ -197,6 +235,8 @@ impl StepAction {
             StepAction::Rerun => "rerun",
             StepAction::Leave => "leave",
             StepAction::Launch => "launch",
+            StepAction::Reassign => "reassign",
+            StepAction::Combine => "combine",
         }
     }
 
@@ -210,6 +250,8 @@ impl StepAction {
             StepAction::Rerun => "rerun failed jobs",
             StepAction::Leave => "leave it",
             StepAction::Launch => "start an agent on it",
+            StepAction::Reassign => "make it the owner",
+            StepAction::Combine => "fold its work into the owner's",
         }
     }
 }
