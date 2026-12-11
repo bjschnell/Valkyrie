@@ -160,6 +160,30 @@ valk wrap --clear
 `valk stats` counts how often you still asked an agent where things stand, and
 how often it had wrapped up when you did.
 
+## When two agents' work collides
+
+Two agents in separate worktrees of one repository that change the same lines
+each show `⇄ untangling src/foo.rs lines 40–72 with #3 api (#3 owns it)`.
+Valkyrie picks one owner by rule (an open pull request, else whoever changed the
+file first, else the lower session number), and tells the other agent to build
+around the owner's version. It clears once a later check finds their work merges
+cleanly.
+
+It comes to you in Needs you when it won't settle: still conflicting after three
+of the other agent's turns, or that agent says it can't work around the owner's
+lines (`valk untangle "<why>"`, which agents learn from the instruction). The
+session's detail shows both versions side by side, and you pick one:
+
+- `a` **make it the owner**: the owner's agent is told to build around it now.
+- `o` **fold its work into the owner's**: its agent commits and hands over; the
+  owner's agent merges that branch in.
+- `d` **let both run**: they settle it when their pull requests meet.
+
+Nothing commits, rebases or merges for an agent: each choice is a fixed message
+to the agents. Every conflict ends up as a line in the repository's
+`supervisor.jsonl`: owner, the rule that picked it, turns, what you chose, and
+how it ended.
+
 ## Watch: several sessions side by side
 
 The Inbox tells you who needs you. When you'd rather watch a few agents
