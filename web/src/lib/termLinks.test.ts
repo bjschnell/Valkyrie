@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { linkRuns } from "./termLinks";
+import { linkRuns, type TermLink } from "./termLinks";
 
 const bold = { flags: 1 };
-const passing = new Map<string, string | null>([
-  ["docs/plan.md", "docs/plan.md"],
+const passing = new Map<string, TermLink | null>([
+  ["docs/plan.md", { file: "docs/plan.md" }],
   ["secret.md", null],
+  ["/home/me/docs/repos/x/retro.md", { doc: "16" }],
 ]);
 const shown = (runs: ReturnType<typeof linkRuns>) =>
   runs.map((r) => [r.text, r.link ? ("doc" in r.link ? `doc:${r.link.doc}` : `file:${r.link.file}`) : null]);
@@ -23,6 +24,13 @@ describe("linkRuns", () => {
       ["Wrote ", null],
       ["docs/plan.md", "file:docs/plan.md"],
       [" and secret.md and other.md", null],
+    ]);
+  });
+
+  it("opens a doc named by its path in the docs folder as that doc (#385)", () => {
+    expect(shown(linkRuns([{ text: "Wrote /home/me/docs/repos/x/retro.md" }], passing))).toEqual([
+      ["Wrote ", null],
+      ["/home/me/docs/repos/x/retro.md", "doc:16"],
     ]);
   });
 

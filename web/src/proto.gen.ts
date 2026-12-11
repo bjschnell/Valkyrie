@@ -489,7 +489,12 @@ size: number, };
  * A path mentioned in chat or a pane that passed the checks: what was written,
  * and the file it names.
  */
-export type FileMention = { given: string, path: string, };
+export type FileMention = { given: string, path: string, 
+/**
+ * The key of the doc it is, for a path in the docs folder (backlog #385):
+ * it opens as that doc, and `path` is only what was written.
+ */
+doc?: string | null, };
 
 /**
  * A watcher's flag on an idle session (ADR-0019 §1): the reason the queue shows,

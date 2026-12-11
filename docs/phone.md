@@ -65,8 +65,9 @@ Ctrl+Shift+C and Ctrl+Shift+V (Cmd+C and Cmd+V on a Mac). Click anywhere else,
 or press Ctrl+Shift+Enter, to get the keyboard back.
 A program that uses the mouse (vim, htop, lazygit) gets your clicks, drags and
 wheel there too; hold Shift to select text instead.
-A doc the session mentions ("doc 16", "docs 14 and 15", `valk doc read 16`), or
-a markdown or text file in its repository, is underlined in its chat and its
+A doc the session mentions ("doc 16", "docs 14 and 15", `valk doc read 16`, or
+its path in your docs folder), or a markdown or text file in its repository, is
+underlined in its chat and its
 terminal; click it to read it beside the session (Shift-click while a program
 has the mouse).
 

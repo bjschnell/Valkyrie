@@ -422,6 +422,24 @@ impl Docs {
         Ok(d)
     }
 
+    /// The key of the doc at `path`, an absolute path to a `.md` file under the
+    /// root: what a session's mention of a doc by its path opens (backlog #385).
+    /// Reads only, so a doc with no id yet stays without one.
+    pub fn key_at(&mut self, path: &Path) -> Option<String> {
+        if !path.is_absolute() || path.extension().is_none_or(|e| e != "md") {
+            return None;
+        }
+        let root = self.real_root().ok()?;
+        let real = valkyrie_proto::canonical(path).ok()?;
+        if !real.starts_with(&root) {
+            return None;
+        }
+        self.keyed(&root)
+            .into_iter()
+            .find(|(p, _, key)| *p == real && !key.is_empty())
+            .map(|(_, _, key)| key)
+    }
+
     /// The file a key names, checked to be a plain file under the root, and its
     /// text. The web app's reads and writes all start here.
     fn locate(&mut self, key_: &str) -> Result<Located> {
@@ -1398,6 +1416,45 @@ mod tests {
     }
 
     const NOV_9: u64 = 1_794_258_000; // 2026-11-09T21:00:00Z
+
+    #[test]
+    fn a_path_under_the_root_names_its_doc() {
+        let mut f = Fixture::new("key-at");
+        let d = f
+            .docs
+            .write(&f.new_doc("Retro", false), &claude(), NOV_9)
+            .unwrap();
+        let root = f.docs.real_root().unwrap();
+        let at = root.join(&d.path);
+        assert_eq!(
+            f.docs.key_at(&at).as_deref(),
+            Some(d.id.to_string().as_str())
+        );
+        // Its path as written, through `..`, is the same file.
+        let around = root.join("repos/../").join(&d.path);
+        assert_eq!(
+            f.docs.key_at(&around).as_deref(),
+            Some(d.id.to_string().as_str())
+        );
+        // A doc the user made, with no id yet, opens by its handle and gets none.
+        let bare = root.join("mine.md");
+        std::fs::write(&bare, "# Mine\n").unwrap();
+        let key = f.docs.key_at(&bare).expect("the user's own doc");
+        assert!(!key.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&bare).unwrap(),
+            "# Mine\n",
+            "nothing written"
+        );
+        // Not a doc: outside the root, missing, or not markdown.
+        let outside = f.base.join("elsewhere.md");
+        std::fs::write(&outside, "# Out\n").unwrap();
+        assert_eq!(f.docs.key_at(&outside), None);
+        assert_eq!(f.docs.key_at(&root.join("gone.md")), None);
+        std::fs::write(root.join("notes.txt"), "x").unwrap();
+        assert_eq!(f.docs.key_at(&root.join("notes.txt")), None);
+        assert_eq!(f.docs.key_at(Path::new("relative/x.md")), None);
+    }
 
     #[test]
     fn dates_read_as_rfc3339() {
