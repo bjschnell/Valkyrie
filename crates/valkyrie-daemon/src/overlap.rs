@@ -342,6 +342,8 @@ fn conflicts(checkout: &Path, a: &str, b: &str) -> Option<Vec<Clash>> {
     let base = String::from_utf8_lossy(&git.run(&["merge-base", a, b]).ok()?)
         .trim()
         .to_owned();
+    // A file's name is a path, not a pathspec: `:!a` isn't "all but a".
+    let git = git.with_env("GIT_LITERAL_PATHSPECS", "1");
     let side = |to: &str, file: &str| -> Vec<Hunk> {
         git.run(&[
             "diff",
@@ -2411,6 +2413,50 @@ mod watch_tests {
             .output()
             .unwrap();
         assert!(staged.stdout.is_empty(), "the poll staged something");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #394: a conflicting file's name is a path, not a pathspec, so
+    /// one named like git's pathspec magic still gets its own lines.
+    #[test]
+    fn a_file_named_like_pathspec_magic_gets_its_own_lines() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-magic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        let base: String = (1..=9).map(|n| format!("{n}\n")).collect();
+        write(&dir, ":!a", &base);
+        write(&dir, "a", &base);
+        write(&dir, "b", &base);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        let side = |branch: &str, line: &str| {
+            git(&dir, &["checkout", "-q", "-b", branch, "main"]);
+            write(&dir, ":!a", &base.replace("5\n", line));
+            // `:!a` as a pathspec means every file but `a`: `b` too, which both
+            // sides change alike, so it merges cleanly.
+            write(&dir, "b", &base.replace("1\n", "same\n"));
+            git(&dir, &["commit", "-q", "-am", branch]);
+            let out = Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let a = side("x", "x 5\n");
+        let b = side("y", "y 5\n");
+        use super::{Clash, Lines, conflicts};
+        let found = conflicts(&dir, &a, &b).unwrap();
+        let at = Some(vec![Lines { start: 5, end: 5 }]);
+        assert_eq!(
+            found,
+            vec![Clash {
+                file: ":!a".into(),
+                a: at.clone(),
+                b: at
+            }]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
