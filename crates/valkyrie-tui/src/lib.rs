@@ -4657,6 +4657,21 @@ impl App {
                     Err(e) => self.say(format!("couldn't copy: {e}")),
                 },
                 digest::Do::Say(text) => self.say(text),
+                digest::Do::Url(url) => self.open_url(&url),
+                // A plan doc or an item a move is about (backlog #358): its page
+                // in place of History, as a section key would.
+                digest::Do::Doc(id) => {
+                    self.digest = None;
+                    self.open_docs().await;
+                    self.docs_on = DocsOn::Home;
+                    Box::pin(self.docs_do(docs::Do::Open(id.to_string()))).await;
+                    return;
+                }
+                digest::Do::Item(id) => {
+                    self.digest = None;
+                    self.open_backlog_at(id).await;
+                    return;
+                }
                 digest::Do::Resume(key) => {
                     let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
                     match self.client.resume(&key, size).await {

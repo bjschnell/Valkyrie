@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HistoryTabs } from "./Nav";
-import type { PastSession, SearchHit, SearchResults } from "../proto";
+import type { DigestEntry, Door, Move, PastSession, SearchHit, SearchResults } from "../proto";
 import { base } from "../lib/backlog";
-import { clockOf, dayLabel, spanOf } from "../lib/digest";
+import { byLane, clockOf, dayLabel, doorWord, entryLine, moveRepo, moveWord, spanOf } from "../lib/digest";
+import { openToReply } from "../lib/reply";
+import { docHash } from "../lib/routes";
 import {
   byDay,
   historyStart,
   HISTORY_WINDOWS,
   shownCounts,
   shownLabel,
+  shownOutcome,
   tileCounts,
   tileOf,
   TILES,
@@ -70,6 +73,32 @@ async function resumePast(p: PastSession): Promise<void> {
   }
 }
 
+/** Opens what a line of Since you left is about (#358): a running session with
+ * its reply box focused, a resume of one that ended, the PR, the plan doc or the
+ * item. */
+async function openDoor(door: Door, past: Map<string, PastSession>): Promise<void> {
+  switch (door.to) {
+    case "session":
+      openToReply(door.id);
+      return;
+    case "resume": {
+      const p = past.get(door.key);
+      if (p) await resumePast(p);
+      else toast("That session has ended and can't be resumed from here.");
+      return;
+    }
+    case "pr":
+      window.open(door.url, "_blank", "noopener");
+      return;
+    case "doc":
+      location.hash = docHash(String(door.id));
+      return;
+    case "item":
+      location.hash = `#/backlog/${door.id}`;
+      return;
+  }
+}
+
 /**
  * History as one timeline (#254): what every agent did (the away digest, #105),
  * with Resume on the ones that ended (#150), and what the supervisor did (#180),
@@ -112,8 +141,11 @@ export function HistoryView({ find = false }: { find?: boolean }) {
       asking,
     });
   }, [digest.data, past.data, log.data, queue]);
-  const tiles = list ? tileCounts(list) : null;
-  const shown = list?.filter((t) => tile === null || tileOf(t) === tile) ?? null;
+  // Since you left is the digest by group (#358): no tiles, its groups say it.
+  const away = win === "away";
+  const tiles = list && !away ? tileCounts(list) : null;
+  const shown = list?.filter((t) => away || tile === null || tileOf(t) === tile) ?? null;
+  const pastByKey = useMemo(() => new Map((past.data ?? []).map((p) => [p.key, p])), [past.data]);
 
   const searching = terms(query).length > 0;
   // Past the month the timeline shows, search reads every log Valkyrie kept (#370).
@@ -235,10 +267,36 @@ export function HistoryView({ find = false }: { find?: boolean }) {
               <p className="digest-about">
                 {digest.data.away ? "Since you left, " : "Since "}
                 {dayLabel(digest.data.since_ms)} {clockOf(digest.data.since_ms)} ({age(digest.data.since_ms, digest.data.until_ms)} ago)
-                {list && list.some((t) => t.kind === "session") ? `: ${shownCounts(list)}.` : "."}
+                {away && digest.data.entries.length > 0
+                  ? `: ${byLane(digest.data.entries)
+                      .map(([, label, l]) => `${l.length} ${label.toLowerCase()}`)
+                      .join(" · ")}.`
+                  : !away && list && list.some((t) => t.kind === "session")
+                    ? `: ${shownCounts(list)}.`
+                    : "."}
+                {away && digest.data.moves && digest.data.moves.length > 0 && (
+                  <>
+                    {" "}
+                    <strong className="digest-moves-n">
+                      {digest.data.moves.length} {digest.data.moves.length === 1 ? "move" : "moves"} on you.
+                    </strong>
+                  </>
+                )}
               </p>
             )}
-            {shown && shown.length === 0 && (
+            {away && digest.data && (
+              <AwayDigest
+                entries={digest.data.entries}
+                moves={digest.data.moves ?? []}
+                past={pastByKey}
+                next={next}
+                sel={sel}
+              />
+            )}
+            {shown &&
+              (away
+                ? digest.data!.entries.length === 0 && (digest.data!.moves?.length ?? 0) === 0
+                : shown.length === 0) && (
               <EmptyState
                 title={tile ? `Nothing ${tile} in that time` : "Nothing happened in that time"}
                 action={
@@ -251,6 +309,7 @@ export function HistoryView({ find = false }: { find?: boolean }) {
               />
             )}
             {shown &&
+              !away &&
               byDay(shown).map(([day, ts]) => (
                 <section key={day}>
                   <h2 className="section-title">
@@ -268,6 +327,81 @@ export function HistoryView({ find = false }: { find?: boolean }) {
         )}
       </main>
     </div>
+  );
+}
+
+/** Since you left (#358): what only you can do, most urgent first, then each
+ * session under in flight, waiting on CI, or finished. Every row opens
+ * something. The supervisor's steps are in the other windows. */
+function AwayDigest({
+  entries,
+  moves,
+  past,
+  next,
+  sel,
+}: {
+  entries: DigestEntry[];
+  moves: Move[];
+  past: Map<string, PastSession>;
+  next: () => number;
+  sel: number;
+}) {
+  const asking = useApp((s) => s.queue);
+  return (
+    <>
+      {moves.length > 0 && (
+        <section>
+          <h2 className="section-title">
+            Your moves <span className="count">{moves.length}</span>
+          </h2>
+          <div className="list">
+            {moves.map((m) => {
+              const i = next();
+              return <MoveRow key={`${m.kind}:${m.text}:${m.from[0]}`} m={m} repo={moveRepo(m, entries)} past={past} picked={sel === i} />;
+            })}
+          </div>
+        </section>
+      )}
+      {byLane(entries).map(([lane, label, list]) => (
+        <section key={lane}>
+          <h2 className="section-title">
+            {label} <span className="count">{list.length}</span>
+          </h2>
+          <div className="list">
+            {list.map((e) => {
+              const i = next();
+              const t: TimelineEntry = {
+                kind: "session",
+                key: `s${e.key}`,
+                at: e.last_ms,
+                e,
+                outcome: shownOutcome(e, (id) => asking.some((q) => q.session === id && q.status.state === "needs_input")),
+                past: e.session === undefined ? past.get(e.key) : undefined,
+              };
+              return <TimelineRow key={t.key} t={t} picked={sel === i} />;
+            })}
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+
+function MoveRow({ m, repo, past, picked }: { m: Move; repo: string; past: Map<string, PastSession>; picked: boolean }) {
+  const sub = [m.what, repo, m.from.length > 1 ? `${m.from.length} sessions` : null, doorWord(m.door)].filter(Boolean).join(" · ");
+  return (
+    <button className={`row digest-row hist-row hist-slot ${picked ? "picked" : ""}`} onClick={() => void openDoor(m.door, past)}>
+      <span className="state-tag outcome-asks">{moveWord(m.kind)}</span>
+      <span className="row-main">
+        <span className="row-name">{m.text}</span>
+        {m.marks?.map((k) => (
+          <span key={k} className="digest-mark">
+            {k}
+          </span>
+        ))}
+        <span className="row-sub">{sub}</span>
+      </span>
+    </button>
   );
 }
 
@@ -304,7 +438,7 @@ function TimelineRow({ t, picked }: { t: TimelineEntry; picked: boolean }) {
       <span className={`state-tag outcome-${t.outcome}`}>{shownLabel(t.outcome)}</span>
       <span className="row-main">
         <span className="row-name">{e.what}</span>
-        <span className="digest-detail">{e.detail}</span>
+        <span className="digest-detail">{entryLine(e)}</span>
         <span className="row-sub">{sub}</span>
         {e.summary && <span className="digest-said">{e.summary}</span>}
         {note && <span className="search-gone">{note}</span>}
@@ -314,7 +448,7 @@ function TimelineRow({ t, picked }: { t: TimelineEntry; picked: boolean }) {
   // A session still running opens; one that ended resumes, if it can.
   if (e.session !== undefined)
     return (
-      <button className={`row digest-row hist-row hist-slot ${picked ? "picked" : ""}`} onClick={() => (location.hash = `#/s/${e.session}`)}>
+      <button className={`row digest-row hist-row hist-slot ${picked ? "picked" : ""}`} onClick={() => openToReply(e.session!)}>
         {body}
       </button>
     );

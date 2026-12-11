@@ -339,6 +339,10 @@ away: boolean, by: DigestGroup,
  */
 entries: Array<DigestEntry>, 
 /**
+ * What only you can do, most urgent first (backlog #358).
+ */
+moves?: Array<Move>, 
+/**
  * The same, as markdown to paste: a standup, a message.
  */
 markdown: string, };
@@ -386,7 +390,16 @@ first_ms: number, last_ms: number,
 /**
  * When it ended, if it did.
  */
-ended_ms?: number | null, };
+ended_ms?: number | null, 
+/**
+ * Where its work is, checked against the facts (backlog #355): its agent's
+ * wrap-up with the marks, or the facts' own line without one.
+ */
+work?: Work | null, 
+/**
+ * Which of the digest's groups it's under (backlog #358).
+ */
+lane: Lane, };
 
 /**
  * How the digest is grouped.
@@ -485,6 +498,15 @@ by: string,
  * Its size in bytes.
  */
 size: number, };
+
+/**
+ * What a line of the digest opens (backlog #358): one tap or Enter acts on it.
+ */
+export type Door = { "to": "session", id: number, }
+  | { "to": "resume", key: string, }
+  | { "to": "pr", url: string, }
+  | { "to": "doc", id: number, }
+  | { "to": "item", id: number, };
 
 /**
  * A path mentioned in chat or a pane that passed the checks: what was written,
@@ -778,6 +800,11 @@ label: string,
 added: boolean, };
 
 /**
+ * The digest's groups under "your moves", in order (doc 14 §4).
+ */
+export type Lane = "in_flight" | "waiting_on_ci" | "finished";
+
+/**
  * A ready item the supervisor offers to start (ADR-0019 §1, §2 `launch`): open,
  * nobody on it, its blockers shipped or dropped (or the model judged it doesn't
  * need the one left), with room under the repository's `max_running`. One per
@@ -847,6 +874,36 @@ mouse_click: boolean, mouse_drag: boolean, mouse_motion: boolean, mouse_sgr: boo
  * 1007: the wheel scrolls by sending arrow keys in the alternate screen.
  */
 alt_scroll: boolean, };
+
+/**
+ * One thing only you can do, from every session that said it (backlog #358).
+ */
+export type Move = { kind: MoveKind, 
+/**
+ * The action, a verb and its object: "merge PR #381".
+ */
+text: string, 
+/**
+ * What the work is about: the first session's `what`.
+ */
+what: string, door: Door, 
+/**
+ * The entries (`key`) it came from, the most recent first.
+ */
+from: Array<string>, 
+/**
+ * Where the facts say otherwise: "⚠ says merge-ready, CI red".
+ */
+marks?: Array<string>, 
+/**
+ * Its most recent session's last activity (ms).
+ */
+last_ms: number, };
+
+/**
+ * What kind of move is on you, declared most urgent first (doc 14 §4).
+ */
+export type MoveKind = "answer" | "approve" | "fix_ci" | "merge" | "ship" | "accept" | "other";
 
 /**
  * A decision as asked for by `valk decide`, the TUI or the web app.
@@ -1063,7 +1120,16 @@ first_ms: number, last_ms: number,
 /**
  * When it ended, if it did.
  */
-ended_ms?: number | null, };
+ended_ms?: number | null, 
+/**
+ * Where its work is, checked against the facts (backlog #355): its agent's
+ * wrap-up with the marks, or the facts' own line without one.
+ */
+work?: Work | null, 
+/**
+ * Which of the digest's groups it's under (backlog #358).
+ */
+lane: Lane, };
 
 /**
  * How often an active policy or habit was overridden since it was accepted,

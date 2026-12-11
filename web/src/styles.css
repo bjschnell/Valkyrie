@@ -4672,6 +4672,17 @@ button.as-text {
   color: var(--fg);
 }
 
+/* A contradiction the daemon found between a wrap-up and the facts (#355, #358). */
+.digest-mark {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--blocked);
+}
+
+.digest-moves-n {
+  color: var(--needs);
+}
+
 .digest-said {
   display: block;
   margin-top: var(--space-1);

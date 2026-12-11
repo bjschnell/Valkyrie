@@ -12,6 +12,7 @@ import { MicButton } from "./Mic";
 import { ScreenView, useDesktop, useWide } from "./Terminal";
 import { usePageKeys } from "../lib/pageKeys";
 import { sessionDock } from "../lib/sessionDock";
+import { takeReply } from "../lib/reply";
 import { DocOpener, FileOpener, type FileLinks } from "./docRefs";
 import type { TermLink } from "../lib/termLinks";
 import { SessionDocs, type Reading } from "./SessionDocs";
@@ -206,6 +207,11 @@ export function SessionView({ id }: { id: number }) {
   // click, never by itself. It does follow you to another session's terminal
   // (Alt-J), where a click on the list has already given it back.
   useEffect(() => setTyping(false), [mode, desktop, live]);
+  // Opened from a line of the away digest (#358): straight to the reply box.
+  useEffect(() => {
+    if (!info || !takeReply(id)) return;
+    requestAnimationFrame(() => (dock.composer ? composer.current?.focus() : live && setTyping(true)));
+  }, [id, info === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (next: Mode) => {
     try {
