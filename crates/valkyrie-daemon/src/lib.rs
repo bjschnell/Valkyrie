@@ -1745,6 +1745,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 registry.adopt_session(session, title, kind, peer).await,
             ),
             ClientMsg::MyItem { req } => (req, registry.my_item(peer)),
+            ClientMsg::MyTurn { req } => (req, registry.my_turn(peer)),
             ClientMsg::ShipMerged { req, dry_run, only } => {
                 (req, registry.ship_merged(dry_run, only, peer).await)
             }

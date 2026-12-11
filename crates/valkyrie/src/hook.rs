@@ -11,6 +11,9 @@
 //! process that reports the stop also decides it: the queue never shows a turn
 //! end the agent didn't take.
 //!
+//! Also on `Stop`, Claude's or Codex's: a turn that did work and ended without a
+//! wrap-up is asked for one, once (backlog #357).
+//!
 //! The other: the merge guard (ADR-0015 §1). On `PreToolUse`, a shell command that
 //! merges a pull request or pushes to the default branch gets Claude's "ask", a
 //! confirm the user answers at their own terminal, or Codex's refusal.
@@ -90,6 +93,7 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     let block = (agent == "claude")
         .then(|| policy_block(&mut payload))
         .flatten();
+    let block = wrap_nudge(agent, &mut payload, block, my_turn);
     let look = (agent == "claude")
         .then(|| second_look(&mut payload, socket, session))
         .flatten();
@@ -361,6 +365,81 @@ fn ship_block(
         state.as_str(),
         branch,
     ))
+}
+
+/// On a main-thread `Stop` of a turn that did work and didn't wrap up, the
+/// wrap-up nudge (backlog #357, doc 14 phase 3): once, never on the stop right
+/// after a block, and not when the turn ended on a question or waits on a
+/// permission. A policy's own block (`block`) keeps the stop and gets a line
+/// asking for the wrap-up too, since the stop after it is never nudged. Codex
+/// blocks the same way (backlog #356). Every such stop is stamped `valk_turn`
+/// with what was seen, so `valk pings` can say how often agents wrap up
+/// unprompted.
+fn wrap_nudge(
+    agent: &str,
+    payload: &mut Value,
+    block: Option<String>,
+    turn: impl FnOnce() -> Option<valkyrie_context::lifecycle::Turn>,
+) -> Option<String> {
+    if payload["hook_event_name"] != "Stop"
+        || !payload["agent_id"].is_null()
+        || !matches!(agent, "claude" | "codex")
+        || !valkyrie_tui::context_enabled()
+    {
+        return block;
+    }
+    match turn() {
+        Some(turn) => nudge_stop(payload, block, turn),
+        None => block,
+    }
+}
+
+/// [`wrap_nudge`] for a main-thread stop whose turn the daemon described.
+fn nudge_stop(
+    payload: &mut Value,
+    block: Option<String>,
+    turn: valkyrie_context::lifecycle::Turn,
+) -> Option<String> {
+    use valkyrie_context::lifecycle;
+    let active = payload["stop_hook_active"] == true;
+    let due = lifecycle::nudge(turn, active, payload["last_assistant_message"].as_str());
+    payload["valk_turn"] = serde_json::json!({"worked": turn.worked, "wrapped": turn.wrapped,
+        "nudged": due, "after_block": active});
+    if !due {
+        return block;
+    }
+    match block {
+        Some(text) => Some(format!("{text}\n\n{}", lifecycle::NUDGE_TOO)),
+        None => {
+            payload["valk_continued"] = serde_json::json!({"template": "wrap"});
+            Some(lifecycle::NUDGE.to_owned())
+        }
+    }
+}
+
+/// What the daemon saw of this session's turn (`ClientMsg::MyTurn`); none when
+/// it can't say in time, and the stop goes through.
+fn my_turn() -> Option<valkyrie_context::lifecycle::Turn> {
+    let socket = std::env::var_os("VALK_SOCKET")?;
+    let frame = valkyrie_proto::codec::encode(&ClientMsg::MyTurn { req: 1 }).ok()?;
+    let body =
+        valkyrie_proto::ipc::exchange(Path::new(&socket), &frame, true, ITEM_TIMEOUT).ok()?;
+    match serde_json::from_slice(&body).ok()? {
+        valkyrie_proto::ServerMsg::Ok {
+            reply:
+                valkyrie_proto::Reply::Turn {
+                    wrapped,
+                    worked,
+                    asking,
+                },
+            ..
+        } => Some(valkyrie_context::lifecycle::Turn {
+            wrapped,
+            worked,
+            asking,
+        }),
+        _ => None,
+    }
 }
 
 /// The backlog item this session is on (`ClientMsg::MyItem`), asked of the daemon
@@ -649,6 +728,23 @@ pub fn setup_tutor_skill(valk: &str, skills: &Path, remove: bool, dry_run: bool)
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_policy_block_on_an_unwrapped_turn_asks_for_the_wrap_up_too() {
+        let turn = valkyrie_context::lifecycle::Turn {
+            wrapped: false,
+            worked: true,
+            asking: false,
+        };
+        let mut p = json!({"hook_event_name": "Stop", "stop_hook_active": false,
+            "valk_continued": {"template": "ship", "policy": 3}});
+        let text = nudge_stop(&mut p, Some("Push it.".into()), turn).unwrap();
+        assert!(text.starts_with("Push it.\n\n"));
+        assert!(text.contains("valk wrap"));
+        // The policy's block stands; it's still the policy's stop.
+        assert_eq!(p["valk_continued"]["template"], "ship");
+        assert_eq!(p["valk_turn"]["nudged"], true);
+    }
 
     #[test]
     fn slim_drops_tool_output_and_caps_strings_but_keeps_the_reply() {

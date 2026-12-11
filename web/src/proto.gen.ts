@@ -144,6 +144,7 @@ listen?: string | null, url?: string | null, }
   | { "t": "take_item", req: number, id: number, branch?: string | null, pr?: string | null, steal?: boolean, }
   | { "t": "adopt_session", req: number, session: number, title?: string | null, kind: ItemKind, }
   | { "t": "my_item", req: number, }
+  | { "t": "my_turn", req: number, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }
   | { "t": "launch_item", req: number, id: number, 
 /**
@@ -1258,6 +1259,7 @@ at: number, }
  * why it was kept).
  */
 note?: string | null, }
+  | { "t": "turn", wrapped: boolean, worked: boolean, asking: boolean, }
   | { "t": "items", items: Array<Item>, 
 /**
  * Ready items the supervisor offers to start (protocol 27).
