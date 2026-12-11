@@ -2672,6 +2672,10 @@ mod watch_tests {
             panic!("not text");
         };
         assert!(text.starts_with("Put to the user"), "{text}");
+        // The user opening it (a wide web app opens the top waiting session
+        // itself) leaves the step in Needs you until it's answered (#396).
+        w.mark_seen(w.info().status.seq);
+        assert!(w.info().status.seen);
         let queue = registry.compute_queue();
         let flag = queue
             .iter()
@@ -2738,6 +2742,10 @@ mod watch_tests {
             .await
             .unwrap();
         assert!(matches!(taken, Reply::StepTaken { .. }), "{taken:?}");
+        assert!(
+            registry.compute_queue().iter().all(|q| q.session != wi),
+            "answered and seen: out of Needs you"
+        );
         assert!(
             registry
                 .take_step(wi, flag.seq, StepAction::Leave, None)
