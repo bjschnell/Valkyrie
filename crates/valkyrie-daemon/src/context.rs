@@ -499,6 +499,14 @@ impl Registry {
             }
             text.push_str(&says);
         }
+        // A definition its new code relies on, changing on another agent's
+        // branch (#351).
+        if let Some(says) = crate::contract::note(&me.foreign().tripwires, |k| me.tell(k)) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&says);
+        }
         // Adopted into the backlog, or its finds accepted, since its last prompt:
         // said once, first.
         let adopted = me
