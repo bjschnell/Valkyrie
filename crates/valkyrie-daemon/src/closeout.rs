@@ -110,7 +110,7 @@ impl Registry {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::Path;
@@ -119,7 +119,6 @@ mod tests {
     /// An item shipped while its session still ran in its worktree keeps the
     /// worktree; closing the session from its close-out takes it away, as `valk
     /// todo ship` would have.
-    #[cfg(unix)]
     #[tokio::test]
     async fn closing_takes_the_shipped_items_clean_worktree_away() {
         let dir = std::env::temp_dir().join(format!("valkyrie-closeout-{}", std::process::id()));
