@@ -412,6 +412,7 @@ mod tests {
             you: you.iter().map(|s| s.to_string()).collect(),
             marks: Vec::new(),
             line: "x".into(),
+            close: None,
         }
     }
 

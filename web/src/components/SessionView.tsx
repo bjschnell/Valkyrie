@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
+import { closeOut as offered } from "../lib/wrap";
 import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
-import { answer, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
+import { answer, closeOut, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -648,7 +649,9 @@ function SessionMenu({
           onClick={() => {
             if (!confirm) return setConfirm(true);
             onClose();
-            void kill(id);
+            // With a close-out, its shipped items' clean worktrees go too (#362).
+            const s = useApp.getState().sessions.find((x) => x.id === id);
+            void (s && offered(s.status.state, s.work) ? closeOut(id, "close") : kill(id));
             location.hash = "#/";
           }}
         >

@@ -58,7 +58,7 @@ pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Sty
 pub use search::{SearchField, SearchHit, SearchResults};
 pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
-pub use wrap::{Stage, Work, WorkSide, Wrap};
+pub use wrap::{CloseAct, CloseOut, Stage, Work, WorkSide, Wrap};
 
 /// Bumped only on a breaking change; clients check it with `Hello`, and the two
 /// sides talk whenever it matches, even across builds.
@@ -732,6 +732,15 @@ pub enum ClientMsg {
     /// hook's wrap-up nudge (backlog #357). Replies `Turn`.
     MyTurn {
         req: ReqId,
+    },
+    /// Acts on a session's close-out (backlog #362): closes it and takes its
+    /// shipped items' clean worktrees away, types the next piece of its chain
+    /// into it, or returns its item to the backlog (the user only). Replies
+    /// `Text`, saying what happened.
+    CloseOut {
+        req: ReqId,
+        session: SessionId,
+        act: CloseAct,
     },
     /// Ships every open item whose branch is merged into the default branch, as
     /// last fetched (the daemon doesn't fetch): the user only. With `dry_run`,

@@ -65,9 +65,9 @@ use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use valkyrie_proto::client::{Client, DaemonInfo, Pushes};
 use valkyrie_proto::{
-    AgentState, AgentStatus, ClientBuild, Color, CursorShape, Decision, Item, ItemChange, KeptItem,
-    Modes, NewItem, Pane, QueueItem, ReviewAction, Row, ScreenUpdate, ScrollAnchor, ServerMsg,
-    SessionId, SessionInfo, ShippedItem, Side, Size, SpawnSpec, Style,
+    AgentState, AgentStatus, ClientBuild, CloseAct, CloseOut, Color, CursorShape, Decision, Item,
+    ItemChange, KeptItem, Modes, NewItem, Pane, QueueItem, ReviewAction, Row, ScreenUpdate,
+    ScrollAnchor, ServerMsg, SessionId, SessionInfo, ShippedItem, Side, Size, SpawnSpec, Style,
 };
 
 /// Ctrl-] — detach from the attached session, whatever the keys page maps.
@@ -4225,6 +4225,27 @@ impl App {
     }
 
     /// The proposal the cursor answers: the oldest, on the Decide row.
+    /// The selected session's close-out, while it offers one (backlog #362).
+    fn close_offer(&self) -> Option<(SessionId, CloseOut)> {
+        let (Some(id), _) = self.selection() else {
+            return None;
+        };
+        let s = self.sessions.iter().find(|s| s.id == id)?;
+        valkyrie_proto::wrap::close_out(s.status.state, s.work.as_ref()).map(|c| (id, c.clone()))
+    }
+
+    /// Acts on the selected session's close-out, and says how it went.
+    async fn close_act(&mut self, act: CloseAct) {
+        let Some((id, _)) = self.close_offer() else {
+            return;
+        };
+        self.status = match self.client.close_out(id, act).await {
+            Ok(said) => said,
+            Err(e) => format!("couldn't: {e:#}"),
+        };
+        self.refresh().await;
+    }
+
     fn proposal(&self) -> Option<&Decision> {
         match self.row()? {
             InboxRow::Decide => self.proposals.first(),
@@ -4491,6 +4512,22 @@ impl App {
                     self.do_move(i).await;
                 }
             }
+            // On a session whose close-out names a next piece: go on to it.
+            HomeKey::Accept
+                if self.proposal().is_none()
+                    && matches!(
+                        self.close_offer(),
+                        Some((_, CloseOut::Left { next: Some(_), .. }))
+                    ) =>
+            {
+                self.close_act(CloseAct::Continue).await
+            }
+            HomeKey::ReturnItem => match self.close_offer() {
+                Some((_, CloseOut::Left { back: Some(_), .. })) => {
+                    self.close_act(CloseAct::Return).await
+                }
+                _ => self.say("B puts back an item whose session has nothing in the way".into()),
+            },
             HomeKey::Accept => self.review(true).await,
             HomeKey::Reject => self.review(false).await,
             HomeKey::Other => {}
@@ -4498,11 +4535,19 @@ impl App {
             HomeKey::PageUp => self.scroll_proposal(-1),
             HomeKey::Kill => {
                 let Some(id) = selected else { return };
-                if self.kill_armed != Some(id) {
+                // All clear (backlog #362): one `x` closes it. Else a second
+                // confirms, as ever.
+                let offer = self.close_offer();
+                let clear = matches!(offer, Some((_, CloseOut::Clear)));
+                if !clear && self.kill_armed != Some(id) {
                     self.kill_armed = Some(id);
                     return;
                 }
                 self.kill_armed = None;
+                if offer.is_some() {
+                    // Its shipped items' clean worktrees go with it.
+                    return self.close_act(CloseAct::Close).await;
+                }
                 if let Err(e) = self.client.kill(id).await {
                     self.status = format!("close failed: {e:#}");
                 }
@@ -6646,11 +6691,27 @@ impl App {
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
                 Some(_) => {
+                    match self.close_offer() {
+                        Some((_, CloseOut::Clear)) => hint("x", "close, all clear", HomeKey::Kill),
+                        Some((_, CloseOut::Left { next, back, .. })) => {
+                            if let Some(n) = next {
+                                hint("a", &format!("continue #{n}"), HomeKey::Accept);
+                            }
+                            if back.is_some() {
+                                hint("B", "return to backlog", HomeKey::ReturnItem);
+                            }
+                        }
+                        None => {}
+                    }
                     hint("↩", "open", HomeKey::Enter);
                     if asks {
                         hint("1-9", "answer", HomeKey::Answer(1));
                     }
-                    hint("x", "close", HomeKey::Kill);
+                    match self.close_offer() {
+                        Some((_, CloseOut::Clear)) => {}
+                        Some(_) => hint("x", "close anyway", HomeKey::Kill),
+                        None => hint("x", "close", HomeKey::Kill),
+                    }
                     hint("r", "rename", HomeKey::Rename);
                     if self.adoptable().is_some() {
                         hint("A", "adopt", HomeKey::Adopt);
@@ -9959,6 +10020,9 @@ enum HomeKey {
     /// `#`: the composer, finding a backlog item to start.
     ComposeItem,
     Kill,
+    /// Puts the selected session's item back in the backlog, from its
+    /// close-out (backlog #362): `B`, as on the backlog page.
+    ReturnItem,
     /// Open the settings panel.
     Settings,
     Rename,
@@ -10074,6 +10138,7 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             b'\t' => Some(HomeKey::NextWaiting),
             d @ b'1'..=b'9' => Some(HomeKey::Answer(d - b'0')),
             b'A' => Some(HomeKey::Adopt),
+            b'B' => Some(HomeKey::ReturnItem),
             b'o' => Some(HomeKey::Other),
             b'f' => Some(HomeKey::Follow),
             b'F' => Some(HomeKey::Watch),
@@ -10820,6 +10885,14 @@ mod tests {
                     ClientMsg::Kill { session, .. } => {
                         listed.retain(|s| s.id != session);
                         Reply::Done
+                    }
+                    ClientMsg::CloseOut { session, act, .. } => {
+                        if act == valkyrie_proto::CloseAct::Close {
+                            listed.retain(|s| s.id != session);
+                        }
+                        Reply::Text {
+                            text: format!("{act:?}"),
+                        }
                     }
                     // Session 1 wrote doc 8; the rest wrote none.
                     ClientMsg::Docs {
@@ -11943,7 +12016,10 @@ mod tests {
             "· #324  required Add UI to web  in progress",
             "· #365  related  Daemon answers an empty request badly  proposed",
             "✓ #325  required Add the api call  shipped",
-            "2 left",
+            // Its parent's other pieces are its chain too (#362).
+            "✓ #341  required Another piece  shipped",
+            // What it filed is listed, but doesn't hold its chain open.
+            "1 left",
         ] {
             assert!(screen.contains(want), "lacks {want:?}:\n{screen}");
         }
@@ -14969,6 +15045,96 @@ mod tests {
         );
         let left: Vec<_> = app.sessions.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(left, ["alpha", "charlie"], "{}", app.status);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #362: a session that reads all clear closes on one `x`; one with
+    /// pieces left offers to go on (`a`), to return its item (`B`), or to close
+    /// anyway (`x` twice).
+    #[tokio::test]
+    async fn an_all_clear_session_closes_on_one_x() {
+        use valkyrie_proto::{ClientMsg, Work};
+        let dir =
+            std::env::temp_dir().join(format!("valkyrie-tui-closeout-{}", std::process::id()));
+        let idle = AgentStatus {
+            state: AgentState::Idle,
+            ..AgentStatus::default()
+        };
+        let work = |close| {
+            Some(Work {
+                line: "x".into(),
+                close: Some(close),
+                ..Work::default()
+            })
+        };
+        let sessions = vec![
+            SessionInfo {
+                name: "alpha".into(),
+                status: idle.clone(),
+                work: work(CloseOut::Clear),
+                ..info(9001)
+            },
+            SessionInfo {
+                name: "bravo".into(),
+                status: idle.clone(),
+                work: work(CloseOut::Left {
+                    left: vec![348, 349],
+                    next: Some(348),
+                    back: Some(7),
+                }),
+                ..info(9002)
+            },
+        ];
+        let (mut app, sent) = answering_app(&dir, sessions).await;
+        let pick = |app: &mut App, id| {
+            app.selected = app
+                .inbox_rows()
+                .iter()
+                .position(|r| *r == InboxRow::Session(id))
+                .unwrap();
+        };
+        let footer = |app: &App| -> String {
+            let (line, _) = app.footer_line(120, false);
+            line.spans.iter().map(|s| s.content.as_ref()).collect()
+        };
+        let closes = |sent: &Sent, id, want| {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter(|m| matches!(m, ClientMsg::CloseOut { session, act, .. } if *session == id && *act == want))
+                .count()
+        };
+
+        pick(&mut app, 9001);
+        assert!(
+            footer(&app).contains("x close, all clear"),
+            "{}",
+            footer(&app)
+        );
+        app.on_input(b"x".to_vec()).await;
+        assert_eq!(closes(&sent, 9001, CloseAct::Close), 1, "{}", app.status);
+        assert!(app.sessions.iter().all(|s| s.id != 9001));
+
+        pick(&mut app, 9002);
+        let hints = footer(&app);
+        for want in ["a continue #348", "B return to backlog", "x close anyway"] {
+            assert!(hints.contains(want), "{hints}");
+        }
+        app.on_input(b"a".to_vec()).await;
+        assert_eq!(closes(&sent, 9002, CloseAct::Continue), 1);
+        // Set by hand above, the cursor doesn't follow its row through a refresh.
+        pick(&mut app, 9002);
+        app.on_input(b"B".to_vec()).await;
+        assert_eq!(closes(&sent, 9002, CloseAct::Return), 1, "{}", app.status);
+        pick(&mut app, 9002);
+        app.on_input(b"x".to_vec()).await;
+        assert_eq!(
+            closes(&sent, 9002, CloseAct::Close),
+            0,
+            "one x only arms it"
+        );
+        app.on_input(b"x".to_vec()).await;
+        assert_eq!(closes(&sent, 9002, CloseAct::Close), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

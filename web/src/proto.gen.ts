@@ -145,6 +145,7 @@ listen?: string | null, url?: string | null, }
   | { "t": "adopt_session", req: number, session: number, title?: string | null, kind: ItemKind, }
   | { "t": "my_item", req: number, }
   | { "t": "my_turn", req: number, }
+  | { "t": "close_out", req: number, session: number, act: CloseAct, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }
   | { "t": "launch_item", req: number, id: number, 
 /**
@@ -212,6 +213,27 @@ env: Array<[string, string | null]>, }
  * As `SpawnSpec::env`.
  */
 env: Array<[string, string | null]>, };
+
+/**
+ * What the user does with a close-out (`ClientMsg::CloseOut`).
+ */
+export type CloseAct = "close" | "continue" | "return";
+
+/**
+ * A session's close-out (backlog #362, doc 15 G3), offered once its git work
+ * is clean, it has no open pull request and nothing is on the user.
+ */
+export type CloseOut = { "kind": "clear" }
+  | { "kind": "left", left: Array<number>, 
+/**
+ * The first of them ready to start, by number: what `continue` takes.
+ */
+next?: number | null, 
+/**
+ * Its own item, by id, when that can go back to the backlog (open, no
+ * pull request): what `return` puts back.
+ */
+back?: number | null, };
 
 export type Color = "default" | { "indexed": number }
   | { "rgb": [number, number, number] };
@@ -1894,7 +1916,12 @@ marks?: Array<string>,
  * The row's text once the turn ended: the wrap-up's line with the marks, or
  * the facts' own ("asked you: pnpm or npm?", "you: merge PR #12").
  */
-line: string, };
+line: string, 
+/**
+ * What closing it would leave behind, once its work is clean and nothing is
+ * on the user (backlog #362). `None`: not offered.
+ */
+close?: CloseOut | null, };
 
 /**
  * A state on top of any stage (doc 14).

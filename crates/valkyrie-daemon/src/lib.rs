@@ -6,6 +6,7 @@ mod backlog;
 mod branches;
 mod chain;
 mod chat;
+mod closeout;
 mod context;
 mod contract;
 mod digest;
@@ -1790,6 +1791,9 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ),
             ClientMsg::MyItem { req } => (req, registry.my_item(peer)),
             ClientMsg::MyTurn { req } => (req, registry.my_turn(peer)),
+            ClientMsg::CloseOut { req, session, act } => {
+                (req, registry.close_out(session, act, peer).await)
+            }
             ClientMsg::ShipMerged { req, dry_run, only } => {
                 (req, registry.ship_merged(dry_run, only, peer).await)
             }
