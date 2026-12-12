@@ -314,6 +314,67 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
     out
 }
 
+/// A running session as the live Inbox reads it (backlog #359).
+#[derive(Debug, Clone, Default)]
+pub struct Running {
+    pub id: u32,
+    /// Its event log's name.
+    pub key: String,
+    /// What it's about: its item's title, else its name.
+    pub what: String,
+    /// Mid-turn or waiting at a prompt: the queue shows it, it has no moves.
+    pub busy: bool,
+    /// Its pull request, as last read.
+    pub pr: Option<String>,
+    pub item: Option<Item>,
+    pub live: Live,
+    /// When its state last changed (ms).
+    pub last_ms: u64,
+}
+
+/// What the running sessions' work leaves on you now, for the Inbox (doc 14 §5):
+/// the digest's moves, from the live sessions only. A mid-turn session is the
+/// agent's move (a prompt it waits at is in the queue already), and a red PR is
+/// a ci-fix flag in the queue, so neither is a move here.
+pub fn live(running: &[Running]) -> Vec<Move> {
+    let entries: Vec<DigestEntry> = running
+        .iter()
+        .map(|r| DigestEntry {
+            key: r.key.clone(),
+            session: Some(r.id),
+            repo: String::new(),
+            cwd: None,
+            agent: String::new(),
+            what: r.what.clone(),
+            item: r.item.as_ref().map(|i| i.number),
+            branch: None,
+            pr: r.pr.clone(),
+            outcome: Outcome::Done,
+            detail: String::new(),
+            summary: None,
+            prompts: 0,
+            first_ms: r.last_ms,
+            last_ms: r.last_ms,
+            ended_ms: None,
+            work: r.live.work.clone(),
+            lane: Lane::Finished,
+        })
+        .collect();
+    let sources: Vec<Source> = entries
+        .iter()
+        .zip(running)
+        .map(|(entry, r)| Source {
+            entry,
+            item: r.item.as_ref(),
+            live: Some(&r.live),
+            busy: r.busy,
+        })
+        .collect();
+    let mut out = moves(&sources);
+    out.retain(|m| m.kind != MoveKind::FixCi);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,5 +629,68 @@ mod tests {
         let merged: HashSet<String> = [PR.to_string()].into();
         let w = work_of(&run, None, &merged).unwrap();
         assert_eq!(w.stage, Some(Stage::Merged));
+    }
+
+    fn running(id: u32, busy: bool, work: Work) -> Running {
+        Running {
+            id,
+            key: format!("k{id}"),
+            what: format!("work {id}"),
+            busy,
+            pr: Some(PR.into()),
+            item: None,
+            live: Live {
+                work: Some(work),
+                fix_ci: false,
+            },
+            last_ms: u64::from(id),
+        }
+    }
+
+    #[test]
+    fn the_inbox_lists_what_finished_sessions_leave_on_you_and_nothing_mid_turn() {
+        let merge = work(Some(Stage::YourReview), &["merge PR #12"]);
+        let got = live(&[running(1, false, merge.clone()), running(2, true, merge)]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].kind, &got[0].door, &got[0].from),
+            (
+                MoveKind::Merge,
+                &Door::Pr { url: PR.into() },
+                &vec!["k1".to_string()]
+            )
+        );
+        // Waiting on CI, or all clear: nothing on you.
+        let ci = work(Some(Stage::InPr), &[]);
+        assert!(live(&[running(3, false, ci)]).is_empty());
+    }
+
+    #[test]
+    fn the_inbox_asks_to_accept_an_item_an_agent_filed_and_to_ship_a_merged_one() {
+        let mut a = running(1, false, work(Some(Stage::Building), &[]));
+        a.item = Some(item(ItemStatus::Proposed));
+        let mut b = running(2, false, work(Some(Stage::Merged), &[]));
+        b.item = Some({
+            let mut i = item(ItemStatus::Open);
+            (i.id, i.number) = (41, 359);
+            i
+        });
+        let got = live(&[a, b]);
+        let said: Vec<_> = got.iter().map(|m| (m.kind, m.text.as_str())).collect();
+        assert_eq!(
+            said,
+            vec![
+                (MoveKind::Ship, "ship #359"),
+                (MoveKind::Accept, "accept #358")
+            ]
+        );
+        assert_eq!(got[0].door, Door::Item { id: 41 });
+    }
+
+    #[test]
+    fn red_ci_is_the_queue_s_flag_not_a_move() {
+        let mut r = running(1, false, work(Some(Stage::InPr), &["merge PR #12"]));
+        r.live.fix_ci = true;
+        assert!(live(&[r]).is_empty());
     }
 }

@@ -93,6 +93,8 @@ pub struct Watch {
     handled: HashMap<SessionId, u64>,
     pending: HashMap<SessionId, Pending>,
     queue_len: usize,
+    /// Moves in the Inbox (backlog #359).
+    moves_len: usize,
     /// The rest of what waits on you, as the app's attention queue counts it
     /// (#251): decisions to review, and the backlog's records (see `records`).
     proposals_len: usize,
@@ -198,6 +200,12 @@ impl Watch {
         self.started = true;
     }
 
+    /// How many moves the Inbox lists: counted on the badge, never pushed, since
+    /// becoming your move is no news on its own (doc 14, backlog #359).
+    pub fn moves(&mut self, n: usize) {
+        self.moves_len = n;
+    }
+
     /// The decisions waiting on review (ADR-0007): new ones are pending, as
     /// sessions are, so you hear about them once you're away.
     pub fn proposals(&mut self, items: &[Decision], visible: bool, now_ms: u64) {
@@ -264,7 +272,7 @@ impl Watch {
 
     /// The app icon's badge: the attention queue's length, as the open app shows it.
     fn badge(&self) -> usize {
-        self.queue_len + self.proposals_len + self.records_len
+        self.queue_len + self.moves_len + self.proposals_len + self.records_len
     }
 
     pub fn has_pending(&self) -> bool {
@@ -491,7 +499,11 @@ async fn watch_daemon(
     loop {
         tokio::select! {
             msg = pushes.recv() => match msg {
-                Some(ServerMsg::Queue { items }) => watch.queue(&items, app.visible(), now_ms()),
+                Some(ServerMsg::Queue { items, moves }) => {
+                    watch.queue(&items, app.visible(), now_ms());
+                    // A move counts on the badge, never as a push (#359).
+                    watch.moves(moves.len());
+                }
                 Some(ServerMsg::Proposals { items }) => {
                     watch.proposals(&items, app.visible(), now_ms())
                 }

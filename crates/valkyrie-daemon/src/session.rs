@@ -2064,6 +2064,17 @@ impl Session {
         self.state.locked().facts.pr = Some(pr);
     }
 
+    /// Its pull request's URL, as last read (backlog #359).
+    pub fn pr_url(&self) -> Option<String> {
+        use valkyrie_context::lifecycle::PrSeen;
+        match self.state.locked().facts.pr.as_ref()? {
+            PrSeen::Open { url, .. } | PrSeen::Merged { url } | PrSeen::Closed { url } => {
+                Some(url.clone())
+            }
+            PrSeen::None => None,
+        }
+    }
+
     /// Classifies its work again (backlog #355) against `item` and `plans`, and
     /// says whether what the row shows changed. A wrap-up checked once its turn
     /// ended and its git read came in logs what the check found, each finding once.

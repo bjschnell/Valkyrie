@@ -79,7 +79,7 @@ impl Tray {
     /// What a push from the daemon changes. `front`: the window is in front.
     pub fn on(&mut self, msg: &ServerMsg, front: bool, now_ms: u64) -> Vec<Event> {
         match msg {
-            ServerMsg::Queue { items } => {
+            ServerMsg::Queue { items, .. } => {
                 self.watch.queue(items, front, now_ms);
                 if self.count == Some(items.len()) {
                     return Vec::new();
@@ -414,7 +414,10 @@ mod tests {
     }
 
     fn queue(items: Vec<QueueItem>) -> ServerMsg {
-        ServerMsg::Queue { items }
+        ServerMsg::Queue {
+            items,
+            moves: Vec::new(),
+        }
     }
 
     const MINUTE: u64 = 60_000;

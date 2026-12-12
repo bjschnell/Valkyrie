@@ -4,25 +4,27 @@
 // (#338) that opens into the card that answers it; sessions keep their round dot
 // and their own card.
 import { useMemo, useState } from "react";
-import { attention, bytes, filedLine, recordLine, type Attn, type RecordAttn } from "../lib/attention";
+import { attention, bytes, filedLine, moveDo, moveOpens, recordLine, type Attn, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
-import { HASH } from "../lib/routes";
+import { docHash, HASH } from "../lib/routes";
+import { openToReply } from "../lib/reply";
 import { age } from "../lib/time";
-import { answerLaunch, freeDisk, useApp } from "../store";
-import type { LaunchOffer } from "../proto";
+import { answerLaunch, approvePlan, freeDisk, setStatus, useApp } from "../store";
+import type { LaunchOffer, Move } from "../proto";
 import { ProposalCard } from "./Decisions";
 import { Chevron } from "./icons";
 
 /** Everything waiting on you, in the order it's drawn: one list, one count. */
 export function useAttention(): Attn[] {
   const queue = useApp((s) => s.queue);
+  const moves = useApp((s) => s.moves);
   const proposals = useApp((s) => s.proposals);
   const launches = useApp((s) => s.launches);
   const items = useApp((s) => s.items);
   const disk = useApp((s) => s.disk);
   return useMemo(
-    () => attention({ queue, proposals, launches, items, disk }),
-    [queue, proposals, launches, items, disk],
+    () => attention({ queue, moves, proposals, launches, items, disk }),
+    [queue, moves, proposals, launches, items, disk],
   );
 }
 
@@ -30,6 +32,77 @@ export type RecordItem = RecordAttn;
 
 export const isRecord = (a: Attn): a is RecordItem =>
   a.kind === "decide" || a.kind === "filed" || a.kind === "disk";
+
+export const isMove = (a: Attn): a is MoveAttn => a.kind === "move";
+
+/** Opens what a move is about (#359): the session with its reply box focused,
+ * the PR to merge, the plan doc, the item. */
+export function openMove(m: Move): void {
+  const d = m.door;
+  switch (d.to) {
+    case "session":
+      return openToReply(d.id);
+    case "pr":
+      window.open(d.url, "_blank", "noopener");
+      return;
+    case "doc":
+      location.hash = docHash(String(d.id));
+      return;
+    case "item":
+      location.hash = `#/backlog/${d.id}`;
+      return;
+    case "resume":
+      location.hash = HASH.history;
+      return;
+  }
+}
+
+/** Does a move's one tap, where the Inbox can: approves a plan, ships or accepts an item. */
+export function doMove(m: Move): boolean {
+  const act = moveDo(m);
+  if (!act) return false;
+  if (act.to === "approve") void approvePlan(act.doc);
+  else setStatus(act.item, act.to === "ship" ? "shipped" : "open");
+  return true;
+}
+
+/**
+ * One move in Needs you (#359): the verb and its object, what the work is, any
+ * ⚠ the facts raised. The row opens what it's about; Approve, Ship or Accept
+ * beside it does the move in one tap.
+ */
+export function MoveRow({ a, picked }: { a: MoveAttn; picked: boolean }) {
+  const now = useApp((s) => s.now);
+  const m = a.move;
+  const act = moveDo(m);
+  const sub = [m.what, m.from.length > 1 ? `${m.from.length} sessions` : null].filter(Boolean).join(" · ");
+  return (
+    <div className={`attn-slot move-slot ${picked ? "picked" : ""}`} data-pick>
+      <button className={`row attn-row ${picked ? "picked" : ""}`} onClick={() => openMove(m)} title={moveOpens(m)}>
+        <span className="attn-mark attn-move" aria-hidden />
+        <span className="row-main">
+          <span className="row-name">{m.text}</span>
+          <span className="row-sub">
+            {sub}
+            {(m.marks ?? []).map((k) => (
+              <span key={k} className="move-mark">
+                {" "}
+                {k}
+              </span>
+            ))}
+          </span>
+        </span>
+        <span className="row-age">{age(m.last_ms, now)}</span>
+        {!act && <span className="attn-go">{moveOpens(m)}</span>}
+      </button>
+      {act && (
+        <button className="move-do" onClick={() => doMove(m)}>
+          {act.label}
+        </button>
+      )}
+    </div>
+  );
+}
 
 const triage = () => {
   location.hash = HASH.backlog;
