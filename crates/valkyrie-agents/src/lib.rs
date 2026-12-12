@@ -162,17 +162,17 @@ pub fn by_name(name: &str) -> &'static dyn Adapter {
 }
 
 /// Whether a status belongs in the queue (DESIGN §14.4). Waiting on an answer stays
-/// queued until answered; everything else leaves once seen.
+/// queued until answered; a block or a stopped turn leaves once seen. A turn that
+/// just ended isn't queued for itself (backlog #359): what it leaves on you is a
+/// move (`valkyrie_context::moves::live`), and with none, nothing waits on you.
 pub fn queued(s: &AgentStatus) -> bool {
     match s.state {
         AgentState::NeedsInput => !(s.seen && s.ask == Some(AskKind::Bell)),
-        AgentState::Blocked
-        | AgentState::ReviewReady
-        | AgentState::Interrupted
-        | AgentState::Stale => !s.seen,
+        AgentState::Blocked | AgentState::Interrupted | AgentState::Stale => !s.seen,
         // Waiting out a rate limit: the agent carries on by itself, so it shows on
         // its row, not as something that needs you.
-        AgentState::Paused
+        AgentState::ReviewReady
+        | AgentState::Paused
         | AgentState::Working
         | AgentState::Idle
         | AgentState::Exited
@@ -250,6 +250,16 @@ mod tests {
         assert!(queued(&s));
         s.state = AgentState::Working;
         assert!(!queued(&s));
+    }
+
+    #[test]
+    fn a_finished_turn_is_never_queued_for_itself() {
+        let mut s = AgentStatus::new("claude", 0);
+        s.state = AgentState::ReviewReady;
+        for seen in [false, true] {
+            s.seen = seen;
+            assert!(!queued(&s));
+        }
     }
 
     #[test]

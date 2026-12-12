@@ -22,7 +22,7 @@ import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
 import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
-import { isRecord, RecordRow, useAttention } from "./Attention";
+import { isMove, isRecord, MoveRow, openMove, RecordRow, useAttention } from "./Attention";
 import { sessionKind, sessionRows } from "../lib/attention";
 import { NotifyHint } from "./Notify";
 import { QuotaMeter } from "./Quota";
@@ -58,14 +58,16 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
   const [opened, setOpened] = useState<string | null>(null);
   // The one row swiped open to show its Close button.
   const [swiped, setSwiped] = useState<SessionId | null>(null);
-  // Everything waiting on you, sessions (Ask, Stuck, Done) then records (Decide,
-  // Filed): a waiting session as its card. Sessions lists every session in tab
+  // Everything waiting on you, sessions (Ask, Stuck), then the moves a finished
+  // session's work leaves (#359), then records (Decide, Filed): a waiting
+  // session as its card. Sessions lists every session in tab
   // order whatever its state, the waiting ones too, so its rows never move and
   // its count never drops when one asks (#387). A row keeps its number, which
   // Alt+digit goes to.
   const needs = useAttention();
   const records = needs.filter(isRecord);
-  const waiting = needs.flatMap((a) => (isRecord(a) ? [] : [a.item]));
+  const moves = needs.filter(isMove);
+  const waiting = needs.flatMap((a) => (isRecord(a) || isMove(a) ? [] : [a.item]));
   const rows = sessionRows(sessions);
   // What j/k move through, in the order they're drawn: `new` for New session,
   // keys (`s<id>` for a waiting session's card), `r<id>` for a row under Sessions.
@@ -85,6 +87,8 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
     if (selected === "new") return void (location.hash = "#/new");
     const id = sessionOf(selected);
     if (id !== null) return go(id);
+    const move = moves.find((m) => m.key === selected);
+    if (move) return openMove(move.move);
     const rec = records.find((r) => r.key === selected);
     if (rec?.kind === "filed") location.hash = HASH.backlog;
     else if (rec) setOpened(rec.key);
@@ -221,6 +225,13 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
                       picked={selected === `s${item.session}`}
                       current={beside === item.session}
                     />
+                  ))}
+                </div>
+              )}
+              {moves.length > 0 && (
+                <div className="list attn-records">
+                  {moves.map((a) => (
+                    <MoveRow key={a.key} a={a} picked={selected === a.key} />
                   ))}
                 </div>
               )}

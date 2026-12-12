@@ -249,6 +249,9 @@ struct App {
     daemon: Option<DaemonInfo>,
     /// The ranked attention queue, as last pushed by the daemon.
     queue: Vec<QueueItem>,
+    /// What the running sessions' work leaves on you, most urgent first, as
+    /// pushed with the queue (backlog #359).
+    moves: Vec<valkyrie_proto::Move>,
     sessions: Vec<SessionInfo>,
     /// Every project's decisions waiting on a human, oldest first, as last pushed.
     proposals: Vec<Decision>,
@@ -504,6 +507,7 @@ impl App {
             socket,
             daemon: None,
             queue: Vec::new(),
+            moves: Vec::new(),
             sessions: Vec::new(),
             proposals: Vec::new(),
             items: Vec::new(),
@@ -3101,6 +3105,7 @@ impl App {
             rows.push(InboxRow::Disk);
         }
         rows.extend((0..self.queue.len()).map(InboxRow::Queue));
+        rows.extend((0..self.moves.len()).map(InboxRow::Move));
         if !self.proposals.is_empty() {
             rows.push(InboxRow::Decide);
         }
@@ -3991,6 +3996,7 @@ impl App {
     /// counting its items. The header, the ⌂ and the status line all show it.
     fn need_you(&self) -> usize {
         self.queue.len()
+            + self.moves.len()
             + self.proposals.len()
             + self.launches.len()
             + self.filed().len()
@@ -4081,6 +4087,63 @@ impl App {
                 markdown::Target::Url(url) => Some(url.clone()),
                 markdown::Target::Doc(_) => None,
             })
+    }
+
+    /// Enter on a move (backlog #359): what it's about, opened. A merge is the
+    /// pull request, a plan its doc, an item its card, anything else the session.
+    async fn open_move(&mut self, i: usize) {
+        use valkyrie_proto::Door;
+        let Some(m) = self.moves.get(i) else { return };
+        match m.door.clone() {
+            Door::Session { id } => self.attach(id).await,
+            Door::Pr { url } => self.open_url(&url),
+            Door::Doc { id } => {
+                self.open_docs().await;
+                self.docs_on = DocsOn::Home;
+                Box::pin(self.docs_do(docs::Do::Open(id.to_string()))).await;
+            }
+            Door::Item { id } => self.open_backlog_at(id).await,
+            Door::Resume { .. } => self.say("that session has ended".into()),
+        }
+    }
+
+    /// `a` on a move (backlog #359): does it, where the Inbox can. A plan gets an
+    /// approving comment its agent hears, an item is shipped or accepted.
+    async fn do_move(&mut self, i: usize) {
+        use valkyrie_proto::{Door, ItemStatus, MoveKind};
+        let Some(m) = self.moves.get(i).cloned() else {
+            return;
+        };
+        let said = match (m.kind, &m.door) {
+            (MoveKind::Approve, Door::Doc { id }) => {
+                match self
+                    .client
+                    .comment_doc(id.to_string(), None, APPROVE_COMMENT.into())
+                    .await
+                {
+                    Ok((_, Some(to))) => format!("approved doc {id}; {to} hears it next"),
+                    Ok((_, None)) => format!("approved doc {id}"),
+                    Err(e) => format!("can't approve doc {id}: {e:#}"),
+                }
+            }
+            (MoveKind::Ship | MoveKind::Accept, Door::Item { id }) => {
+                let (status, did) = if m.kind == MoveKind::Ship {
+                    (ItemStatus::Shipped, "shipped")
+                } else {
+                    (ItemStatus::Open, "accepted")
+                };
+                match self
+                    .client
+                    .change_item(*id, ItemChange::Status { status })
+                    .await
+                {
+                    Ok((item, _)) => format!("{did} #{} {}", item.number, item.title),
+                    Err(e) => format!("can't: {e:#}"),
+                }
+            }
+            _ => return self.open_move(i).await,
+        };
+        self.say(said);
     }
 
     /// Opens `url` from the home screen, and says so.
@@ -4195,6 +4258,7 @@ impl App {
     fn anchor(&self) -> Anchor {
         match self.row() {
             Some(InboxRow::Queue(i)) => Anchor::Session(Some(self.queue[i].session)),
+            Some(InboxRow::Move(i)) => Anchor::Move(self.moves[i].kind, self.moves[i].text.clone()),
             Some(InboxRow::Session(id)) => Anchor::Listed(id),
             Some(row) => Anchor::Record(row),
             None => Anchor::Session(None),
@@ -4213,6 +4277,10 @@ impl App {
         let found = match anchor {
             Anchor::Record(row) => rows.iter().position(|r| *r == row),
             Anchor::Listed(id) => rows.iter().position(|r| *r == InboxRow::Session(id)),
+            Anchor::Move(kind, text) => rows.iter().position(|r| match *r {
+                InboxRow::Move(i) => self.moves[i].kind == kind && self.moves[i].text == text,
+                _ => false,
+            }),
             Anchor::Session(id) => rows.iter().position(|r| match *r {
                 InboxRow::Queue(i) => Some(self.queue[i].session) == id,
                 InboxRow::Session(s) => Some(s) == id,
@@ -4421,6 +4489,7 @@ impl App {
                         self.home_detail = true;
                     }
                     _ if selected.is_some() => self.attach(selected.unwrap()).await,
+                    Some(InboxRow::Move(i)) => self.open_move(i).await,
                     // The proposals one at a time, a/d on each; the ready items
                     // on the supervisor's page, where it offers them.
                     Some(InboxRow::Decide) => self.reviewing = Some(0),
@@ -4437,6 +4506,11 @@ impl App {
             }
             HomeKey::Accept | HomeKey::Reject | HomeKey::Other if self.offered().is_some() => {
                 self.take_step(key).await
+            }
+            HomeKey::Accept if matches!(self.row(), Some(InboxRow::Move(_))) => {
+                if let Some(InboxRow::Move(i)) = self.row() {
+                    self.do_move(i).await;
+                }
             }
             // On a session whose close-out names a next piece: go on to it.
             HomeKey::Accept
@@ -5936,11 +6010,12 @@ impl App {
             self.show_ping(Ping::notice(&text, sound));
             return Ok(true);
         }
-        if let ServerMsg::Queue { items } = msg {
+        if let ServerMsg::Queue { items, moves } = msg {
             let viewing = self.pane_ids();
             self.pinger.on_queue(&items, &viewing, Instant::now());
             let anchor = self.anchor();
             self.queue = items;
+            self.moves = moves;
             self.restore(anchor);
             return Ok(true);
         }
@@ -6604,6 +6679,13 @@ impl App {
                         );
                     }
                 }
+                Some(InboxRow::Move(i)) => {
+                    let m = &self.moves[i];
+                    hint("↩", move_door_word(m), HomeKey::Enter);
+                    if let Some(verb) = move_verb(m) {
+                        hint("a", verb, HomeKey::Accept);
+                    }
+                }
                 Some(InboxRow::Decide) => hint("↩", "open", HomeKey::Enter),
                 Some(InboxRow::Ready) => hint("↩", "supervisor", HomeKey::Enter),
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
@@ -6905,6 +6987,7 @@ impl App {
                     let tab = self.tab_of(self.queue[q].session);
                     inbox_queue_row(&self.queue[q], tab, now, spin, width, t)
                 }
+                InboxRow::Move(m) => move_row(&self.moves[m], now, width, t),
                 InboxRow::Decide => self.decide_row(now, width),
                 InboxRow::Ready => self.ready_row(now, width),
                 InboxRow::Filed => self.filed_row(now, width),
@@ -7168,6 +7251,30 @@ impl App {
                 ),
             };
             let block = frame_block(Line::from(format!(" {title} ").fg(t.fg).bold()), t);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+            return;
+        }
+        if let Some(InboxRow::Move(i)) = self.row() {
+            let m = &self.moves[i];
+            let mut lines = vec![
+                Line::from(m.text.clone().fg(t.fg).bold()),
+                Line::from(m.what.clone().fg(t.secondary())),
+            ];
+            if m.from.len() > 1 {
+                lines.push(Line::from(
+                    format!("said by {} sessions", m.from.len()).fg(t.muted),
+                ));
+            }
+            lines.extend(m.marks.iter().map(|k| Line::from(k.clone().fg(t.needs))));
+            lines.push(Line::default());
+            let mut keys = format!("↩ {}", move_door_word(m));
+            if let Some(verb) = move_verb(m) {
+                keys.push_str(&format!(" · a {verb}"));
+            }
+            lines.push(Line::from(keys.fg(t.muted)));
+            let block = frame_block(Line::from(" your move ".fg(t.fg).bold()), t);
             let inner = block.inner(area);
             frame.render_widget(block, area);
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
@@ -9002,6 +9109,52 @@ fn pad(text: &str, cells: usize) -> String {
 
 /// A record's row in Needs you (a batched decisions or filed row): its square
 /// marker, a count for a name, no repo, what's in it, and how long it's waited.
+/// What `a` posts on a plan to approve it: a comment the lifecycle counts as an
+/// approval (`lifecycle::approves`) and its agent hears at its next prompt.
+const APPROVE_COMMENT: &str = "lgtm";
+
+/// A move's row (backlog #359): the verb and its object as the name, then what
+/// the work is and any ⚠ the facts raised.
+fn move_row(m: &valkyrie_proto::Move, now: u64, width: usize, t: &Theme) -> Line<'static> {
+    let mut text = vec![m.what.clone().fg(t.secondary())];
+    if m.from.len() > 1 {
+        text.push(format!(" · {} sessions", m.from.len()).fg(t.muted));
+    }
+    for mark in &m.marks {
+        text.push(format!(" {mark}").fg(t.needs));
+    }
+    record_row(
+        "●".fg(t.needs),
+        &m.text,
+        text,
+        age(m.last_ms, now),
+        width,
+        t,
+    )
+}
+
+/// What Enter on a move opens, for its hint.
+fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
+    use valkyrie_proto::Door;
+    match m.door {
+        Door::Pr { .. } => "open PR",
+        Door::Doc { .. } => "read plan",
+        Door::Item { .. } => "show item",
+        Door::Session { .. } | Door::Resume { .. } => "open",
+    }
+}
+
+/// What `a` does on a move, when the Inbox can do it itself.
+fn move_verb(m: &valkyrie_proto::Move) -> Option<&'static str> {
+    use valkyrie_proto::{Door, MoveKind};
+    match (m.kind, &m.door) {
+        (MoveKind::Approve, Door::Doc { .. }) => Some("approve"),
+        (MoveKind::Ship, Door::Item { .. }) => Some("ship"),
+        (MoveKind::Accept, Door::Item { .. }) => Some("accept"),
+        _ => None,
+    }
+}
+
 fn record_row(
     mark: Span<'static>,
     name: &str,
@@ -9737,6 +9890,8 @@ enum Anchor {
     Session(Option<SessionId>),
     /// A session's row under Sessions.
     Listed(SessionId),
+    /// A move, by its kind and text (backlog #359).
+    Move(valkyrie_proto::MoveKind, String),
 }
 
 /// A row of the Inbox (spec: Inbox).
@@ -9748,6 +9903,9 @@ enum InboxRow {
     Disk,
     /// A session waiting on you, by its place in the queue.
     Queue(usize),
+    /// Something only you can do that a session's work leaves (backlog #359), by
+    /// its place in the moves.
+    Move(usize),
     /// Decisions agents proposed, as one row.
     Decide,
     /// Backlog items the supervisor offers to start, as one row.
@@ -11906,10 +12064,15 @@ mod tests {
         app.selected = 2;
         app.on_push(ServerMsg::Queue {
             items: vec![queued(1)],
+            moves: vec![],
         })
         .unwrap();
         assert_eq!(app.selected, 1, "the TUI opens on what waits");
-        app.on_push(ServerMsg::Queue { items: vec![] }).unwrap();
+        app.on_push(ServerMsg::Queue {
+            items: vec![],
+            moves: vec![],
+        })
+        .unwrap();
         assert_eq!(
             app.row(),
             Some(InboxRow::Compose),
@@ -11920,6 +12083,7 @@ mod tests {
         app.selected = 3; // session 3
         app.on_push(ServerMsg::Queue {
             items: vec![queued(1)],
+            moves: vec![],
         })
         .unwrap();
         // Session 1's ask came in above; Sessions still lists all three, so the
@@ -11928,6 +12092,7 @@ mod tests {
         app.selected = 1; // queue row for session 1
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
+            moves: vec![],
         })
         .unwrap();
         assert_eq!(app.selection(), (Some(1), app.queue.get(1)));
@@ -11937,6 +12102,7 @@ mod tests {
         assert_eq!(app.selection(), (Some(3), None));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(3), queued(2), queued(1)],
+            moves: vec![],
         })
         .unwrap();
         assert_eq!((app.selected, app.selection()), (6, (Some(3), None)));
@@ -11946,6 +12112,7 @@ mod tests {
         assert_eq!(app.selection().0, Some(3));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
+            moves: vec![],
         })
         .unwrap();
         assert_eq!((app.selected, app.selection()), (5, (Some(3), None)));
@@ -12582,6 +12749,112 @@ mod tests {
         app.on_keys(b"\x1bn".to_vec()).await;
         assert_eq!(notice(&app).as_deref(), Some("nothing else needs you"));
         assert_eq!(app.view.as_ref().map(|v| v.id), Some(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The Inbox lists the moves the daemon pushes with the queue (backlog #359):
+    /// each its own Needs-you row, counted, with its verb on `a`; `a` on a ship
+    /// ships the item, and a refusal is said.
+    #[tokio::test]
+    async fn moves_are_inbox_rows_and_a_does_them() {
+        use std::sync::{Arc, Mutex};
+        use valkyrie_proto::codec::{read_frame, write_frame};
+        use valkyrie_proto::{ClientMsg, Door, ItemStatus, Move, MoveKind};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-moves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let socket = dir.join("s.sock");
+        valkyrie_proto::ensure_private_dir(&dir).unwrap();
+        #[cfg_attr(unix, allow(unused_mut))]
+        let mut listener = valkyrie_proto::ipc::Listener::bind(&socket).unwrap();
+        // A daemon that refuses every change and keeps what it was sent.
+        let seen: Arc<Mutex<Vec<ClientMsg>>> = Arc::default();
+        let kept = seen.clone();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut rd, mut wr) = tokio::io::split(stream);
+            while let Ok(Some(msg)) = read_frame::<_, ClientMsg>(&mut rd).await {
+                kept.lock().unwrap().push(msg.clone());
+                let answer = match msg {
+                    ClientMsg::ChangeItem { req, .. } | ClientMsg::CommentDoc { req, .. } => {
+                        ServerMsg::Err {
+                            req,
+                            message: "no changes here".into(),
+                        }
+                    }
+                    _ => continue,
+                };
+                if write_frame(&mut wr, &answer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let (client, _) = Client::connect(&socket).await.unwrap();
+        let mut app = App::new(client, PathBuf::new());
+        app.settings = Settings::default();
+        let mv = |kind, text: &str, door| Move {
+            kind,
+            text: text.into(),
+            what: "lifecycle 5/6".into(),
+            door,
+            from: vec!["k1".into()],
+            marks: Vec::new(),
+            last_ms: 0,
+        };
+        app.on_push(ServerMsg::Queue {
+            items: vec![],
+            moves: vec![
+                mv(
+                    MoveKind::Merge,
+                    "merge PR #12",
+                    Door::Pr {
+                        url: "https://github.com/o/r/pull/12".into(),
+                    },
+                ),
+                mv(MoveKind::Ship, "ship #359", Door::Item { id: 41 }),
+            ],
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), 2);
+        let rows = app.inbox_rows();
+        assert_eq!(&rows[1..3], &[InboxRow::Move(0), InboxRow::Move(1)]);
+        // It rests on the first: a merge opens its PR, nothing to do with `a`.
+        assert_eq!(app.row(), Some(InboxRow::Move(0)));
+        let footer = |app: &App| {
+            let (line, _) = app.footer_line(120, false);
+            line.spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        assert!(footer(&app).contains("open PR"), "{}", footer(&app));
+        assert!(!footer(&app).contains("ship"), "{}", footer(&app));
+        app.cursor_moved = true;
+        app.selected = 2;
+        assert_eq!(app.row(), Some(InboxRow::Move(1)));
+        assert!(footer(&app).contains("ship"), "{}", footer(&app));
+        app.on_home_key(HomeKey::Accept).await;
+        let sent = seen.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                ClientMsg::ChangeItem {
+                    id: 41,
+                    change: ItemChange::Status {
+                        status: ItemStatus::Shipped
+                    },
+                    ..
+                }
+            )),
+            "{sent:?}"
+        );
+        assert_eq!(app.status, "can't: no changes here");
+        // Done elsewhere: the daemon's next push takes it away.
+        app.on_push(ServerMsg::Queue {
+            items: vec![],
+            moves: vec![],
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
