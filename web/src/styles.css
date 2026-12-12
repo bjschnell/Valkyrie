@@ -1074,6 +1074,38 @@ html.with-tabs .offline-banner {
   color: var(--accent);
 }
 
+/* A move (#359): something a session's work leaves on you. It waits on you,
+   so it wears the needs color; its one tap sits beside the row, not as a
+   primary button (one per view). */
+.attn-mark.attn-move {
+  border-radius: 50%;
+  background: var(--needs);
+}
+
+.move-slot {
+  display: flex;
+  align-items: center;
+}
+
+.move-slot > .row {
+  flex: 1;
+  min-width: 0;
+}
+
+.move-do {
+  flex: none;
+  margin-right: var(--space-35);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font: var(--type-label);
+  color: var(--accent);
+}
+
+.move-mark {
+  color: var(--needs);
+}
+
 .attn-slot > :is(.card-slot, .supervisor-card) {
   margin: 0 var(--space-3) var(--space-3);
 }

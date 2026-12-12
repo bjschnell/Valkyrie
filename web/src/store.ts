@@ -8,6 +8,7 @@ import { termColors } from "./lib/theme";
 import { glide, moved } from "./lib/glide";
 import type {
   Decision,
+  Move,
   ServedTo,
   Note,
   Digest,
@@ -101,6 +102,8 @@ interface State {
   mismatch: Mismatch | null;
   sessions: SessionInfo[];
   queue: QueueItem[];
+  /** What the running sessions' work leaves on you, most urgent first (#359). */
+  moves: Move[];
   /** Decisions agents proposed, waiting on the human (ADR-0007). */
   proposals: Decision[];
   /** Counts the daemon's proposal pushes: one lands after an accept takes effect. */
@@ -157,6 +160,7 @@ export const useApp = create<State>(() => ({
   mismatch: null,
   sessions: [],
   queue: [],
+  moves: [],
   proposals: [],
   proposalPushes: 0,
   unreadDocs: 0,
@@ -420,6 +424,7 @@ function onPush(msg: ServerMsg): void {
   switch (msg.t) {
     case "queue":
       raw = { ...raw, queue: msg.items };
+      set({ moves: msg.moves ?? [] });
       glide(show, moved(get().queue.map((q) => q.session), msg.items.map((q) => q.session)));
       void refreshPrompts(msg.items);
       void refresh();
@@ -1176,6 +1181,20 @@ export async function docComments(key: string): Promise<DocComment[]> {
   const reply = await conn.request({ t: "doc_comments", key });
   if (reply.t !== "doc_comments") throw new Error("unexpected reply");
   return reply.comments;
+}
+
+/** What the Inbox's Approve posts on a plan (#359): a comment the daemon counts
+ * as approving it, which its agent hears at its next prompt. */
+export const APPROVE_COMMENT = "lgtm";
+
+/** Approves plan doc `id` from the Inbox with an approving comment, and says who hears it. */
+export async function approvePlan(id: number): Promise<void> {
+  try {
+    const { to } = await commentDoc(String(id), null, APPROVE_COMMENT);
+    toast(to ? `Approved doc ${id} · ${to} hears it next` : `Approved doc ${id}`);
+  } catch (e) {
+    toast((e as Error).message);
+  }
 }
 
 /** Comments on a doc, or on the block `quote` reads. Returns them all, and the

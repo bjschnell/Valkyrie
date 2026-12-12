@@ -1562,7 +1562,12 @@ export type ServerMsg = { "t": "ok", req: number, reply: Reply, }
   | { "t": "screen", session: number, update: ScreenUpdate, }
   | { "t": "exited", session: number, code: number | null, }
   | { "t": "notice", text: string, sound: NoticeSound | null, }
-  | { "t": "queue", items: Array<QueueItem>, }
+  | { "t": "queue", items: Array<QueueItem>, 
+/**
+ * What the running sessions' work leaves on the user, deduplicated, most
+ * urgent first (backlog #359): the Inbox's moves.
+ */
+moves?: Array<Move>, }
   | { "t": "proposals", items: Array<Decision>, }
   | { "t": "items", items: Array<Item>, 
 /**

@@ -1068,6 +1068,10 @@ pub enum ServerMsg {
     /// The whole ranked queue, pushed whenever it changes.
     Queue {
         items: Vec<QueueItem>,
+        /// What the running sessions' work leaves on the user, deduplicated, most
+        /// urgent first (backlog #359): the Inbox's moves.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        moves: Vec<Move>,
     },
     /// Every project's decisions waiting on review, oldest first; pushed to queue
     /// watchers after the first `Queue` and whenever they change (ADR-0007).

@@ -1,15 +1,16 @@
 // One attention queue (#251): everything that waits on the user is an item in the
 // Inbox's Needs you group, and the badge, tab title and app badge count them all.
-// Sessions are round dots (Ask, Stuck, Done); records are squares (Disk,
-// Decide, Filed).
+// Sessions are round dots (Ask, Stuck); moves (#359) are what a finished
+// session's work leaves on you, a verb and its object; records are squares
+// (Disk, Decide, Filed). A turn that ended with nothing on you isn't listed.
 import { agentFiled, base } from "./backlog";
-import type { Decision, Item, LaunchOffer, LowDisk, QueueItem, SessionInfo } from "../proto";
+import type { Decision, Door, Item, LaunchOffer, LowDisk, Move, QueueItem, SessionInfo } from "../proto";
 
-export type AttnKind = "disk" | "ask" | "stuck" | "done" | "decide" | "filed";
+export type AttnKind = "disk" | "ask" | "stuck" | "done" | "move" | "decide" | "filed";
 
 /** The order kinds are drawn in; oldest first within each. A disk running low
  * goes first: with it full, nothing else gets done (#300). */
-export const ATTN_ORDER: AttnKind[] = ["disk", "ask", "stuck", "done", "decide", "filed"];
+export const ATTN_ORDER: AttnKind[] = ["disk", "ask", "stuck", "done", "move", "decide", "filed"];
 
 /** What a Decide row answers: a decision proposal, or a ready item the
  * supervisor offers to start. */
@@ -19,6 +20,8 @@ export type Decide =
 
 export type Attn =
   | { kind: "ask" | "stuck" | "done"; key: string; since: number; item: QueueItem }
+  /** Something only you can do that a session's work leaves (#359), most urgent first. */
+  | { kind: "move"; key: string; since: number; move: Move }
   | ({ kind: "decide"; key: string; since: number } & Decide)
   /** Agent-filed backlog items in one repository, as one row. */
   | { kind: "filed"; key: string; since: number; project: string | null; items: Item[] }
@@ -44,6 +47,8 @@ export interface Waiting {
   proposals: Decision[];
   launches: LaunchOffer[];
   items: Item[];
+  /** What the running sessions' work leaves on you, as the daemon ranked it (#359). */
+  moves?: Move[];
   /** The disks running low, and since when (ms), as this app first saw it. */
   disk?: { low: LowDisk[]; since: number };
 }
@@ -56,6 +61,8 @@ export function attention(w: Waiting): Attn[] {
     since: item.status.since_ms,
     item,
   }));
+  for (const move of w.moves ?? [])
+    out.push({ kind: "move", key: moveKey(move), since: move.last_ms, move });
   for (const decision of w.proposals)
     out.push({ kind: "decide", key: `d${decision.project}#${decision.id}`, since: decision.created * 1000, what: "decision", decision });
   for (const offer of w.launches)
@@ -76,16 +83,50 @@ export function attention(w: Waiting): Attn[] {
   if (w.disk && w.disk.low.length > 0)
     out.push({ kind: "disk", key: "disk", since: w.disk.since, low: w.disk.low });
   const rank = (a: Attn) => ATTN_ORDER.indexOf(a.kind);
-  // Stable: equal times keep the order the daemon sent them in.
-  return out.sort((a, b) => rank(a) - rank(b) || a.since - b.since);
+  // Stable: equal times keep the order the daemon sent them in, and moves keep
+  // the daemon's urgency order.
+  return out.sort((a, b) => rank(a) - rank(b) || (a.kind === "move" ? 0 : a.since - b.since));
 }
 
 /** The waiting sessions' ids, in the queue's order. */
 export const waitingSessions = (list: Attn[]) =>
-  list.flatMap((a) => (a.kind === "decide" || a.kind === "filed" || a.kind === "disk" ? [] : [a.item.session]));
+  list.flatMap((a) => (a.kind === "ask" || a.kind === "stuck" || a.kind === "done" ? [a.item.session] : []));
 
 /** A record in Needs you: a decision, a ready item, filed items or a low disk. */
-export type RecordAttn = Exclude<Attn, { kind: "ask" | "stuck" | "done" }>;
+export type RecordAttn = Exclude<Attn, { kind: "ask" | "stuck" | "done" | "move" }>;
+
+/** A move in Needs you. */
+export type MoveAttn = Extract<Attn, { kind: "move" }>;
+
+/** What tells one move from another across pushes: its kind and its text. */
+export const moveKey = (m: Move) => `m${m.kind}:${m.text}`;
+
+/** What a move's one tap does (#359), where the Inbox can do it itself: approve
+ * a plan with a comment its agent hears, ship or accept an item. Else `null`:
+ * the row opens what it's about (the PR to merge, the session to answer). */
+export type MoveDo = { label: string; to: "approve"; doc: number } | { label: string; to: "ship" | "accept"; item: number };
+
+export function moveDo(m: Move): MoveDo | null {
+  const d: Door = m.door;
+  if (m.kind === "approve" && d.to === "doc") return { label: "Approve", to: "approve", doc: d.id };
+  if (m.kind === "ship" && d.to === "item") return { label: "Ship", to: "ship", item: d.id };
+  if (m.kind === "accept" && d.to === "item") return { label: "Accept", to: "accept", item: d.id };
+  return null;
+}
+
+/** What tapping a move's row opens, as its button says it. */
+export function moveOpens(m: Move): string {
+  switch (m.door.to) {
+    case "pr":
+      return "Open PR";
+    case "doc":
+      return "Read plan";
+    case "item":
+      return "Show item";
+    default:
+      return "Open";
+  }
+}
 
 /**
  * A record's row: its kind in a word, its name, where it's from, what it asks.

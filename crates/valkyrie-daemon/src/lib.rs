@@ -177,7 +177,8 @@ struct UpgradeRequest {
     done: oneshot::Sender<Result<()>>,
 }
 
-type Queue = Arc<Vec<QueueItem>>;
+/// The queue and the moves it pushes together (backlog #359).
+type Queue = Arc<(Vec<QueueItem>, Vec<valkyrie_proto::Move>)>;
 type Proposals = Arc<Vec<Decision>>;
 
 struct Registry {
@@ -452,6 +453,39 @@ impl Registry {
             .collect();
         valkyrie_agents::sort_queue(&mut items);
         items
+    }
+
+    /// What the running sessions' work leaves on the user (backlog #359).
+    fn compute_moves(&self) -> Vec<valkyrie_proto::Move> {
+        use valkyrie_context::moves::{Live, Running};
+        use valkyrie_proto::{AgentState as S, StepAction};
+        let running: Vec<Running> = self
+            .listed()
+            .iter()
+            .filter(|s| !s.exited())
+            .map(|s| {
+                let info = s.info();
+                let item = self.item_of(info.id);
+                let fix_ci = self
+                    .flag_of(s, info.id)
+                    .and_then(|f| f.step)
+                    .is_some_and(|st| st.action == StepAction::CiFix);
+                Running {
+                    id: info.id,
+                    key: s.key(),
+                    what: item.as_ref().map_or(info.name, |i| i.title.clone()),
+                    busy: !matches!(info.status.state, S::ReviewReady | S::Idle),
+                    pr: s.pr_url(),
+                    item,
+                    live: Live {
+                        work: info.work,
+                        fix_ci,
+                    },
+                    last_ms: info.status.since_ms,
+                }
+            })
+            .collect();
+        valkyrie_context::moves::live(&running)
     }
 
     fn get(&self, id: SessionId) -> Result<Arc<Session>> {
@@ -1085,11 +1119,11 @@ async fn upgrade(registry: &Registry, exe: PathBuf) -> Result<Reply> {
 async fn publish_queue(registry: Arc<Registry>) {
     loop {
         registry.host.changed.notified().await;
-        let items = registry.compute_queue();
+        let both = (registry.compute_queue(), registry.compute_moves());
         registry.queue.send_if_modified(|queue| {
-            let changed = **queue != items;
+            let changed = **queue != both;
             if changed {
-                *queue = Arc::new(items);
+                *queue = Arc::new(both);
             }
             changed
         });
@@ -2154,8 +2188,11 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
         }
         items
     };
-    let items = (**rx.borrow_and_update()).clone();
-    if !send(ServerMsg::Queue { items }).await {
+    let queued = |rx: &mut watch::Receiver<Queue>| {
+        let (items, moves) = (**rx.borrow_and_update()).clone();
+        ServerMsg::Queue { items, moves }
+    };
+    if !send(queued(&mut rx)).await {
         return;
     }
     let items = held((**proposals.borrow_and_update()).clone());
@@ -2187,7 +2224,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     loop {
         let msg = tokio::select! {
             changed = rx.changed() => match changed {
-                Ok(()) => ServerMsg::Queue { items: (**rx.borrow_and_update()).clone() },
+                Ok(()) => queued(&mut rx),
                 Err(_) => return,
             },
             changed = proposals.changed() => match changed {

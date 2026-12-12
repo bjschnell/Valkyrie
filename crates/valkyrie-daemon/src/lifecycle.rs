@@ -109,12 +109,17 @@ impl Registry {
 }
 
 /// Classifies every session again whenever the backlog changes: an item shipped,
-/// a PR recorded or merged.
+/// a PR recorded or merged. The moves are read again too, since an item accepted
+/// or shipped takes its move away whether or not a session's work changed (#359).
 pub(crate) async fn on_backlog(registry: Arc<Registry>) {
     let mut items = registry.items.subscribe();
     while items.changed().await.is_ok() {
         let registry = registry.clone();
-        let _ = tokio::task::spawn_blocking(move || registry.reclassify_all()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            registry.reclassify_all();
+            registry.host.changed.notify_one();
+        })
+        .await;
     }
 }
 
