@@ -39,8 +39,10 @@ say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
 
 A session's detail shows what's left of its work: the item it's on and the
-parent that item is a piece of, then each required item (its pieces and what it comes
-after) and each related one (what the session filed along the way), with where
-each stands and a tally, `2 left` or `all clear`. In the TUI it sits above the
+parent that item is a piece of, then each required item (its pieces, what it comes
+after, and its parent's other pieces) and each related one (what the session
+filed along the way), with where each stands and a tally of the required ones,
+`2 left` or `all clear`. When the session's work is clean, its row offers to
+close it ([close-out](usage.md)). In the TUI it sits above the
 screen in the detail beside the list (or on its own screen when narrow); in the
 web app it's the line under a session's name, which opens to the list.

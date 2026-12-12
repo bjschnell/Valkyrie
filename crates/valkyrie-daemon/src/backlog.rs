@@ -536,7 +536,7 @@ impl Registry {
         self.item_of_in(&items, id)
     }
 
-    fn item_of_in(&self, items: &[Item], id: SessionId) -> Option<Item> {
+    pub(crate) fn item_of_in(&self, items: &[Item], id: SessionId) -> Option<Item> {
         items
             .iter()
             .filter(|i| i.boot == self.boot && i.sessions.contains(&id))
@@ -932,7 +932,11 @@ impl Registry {
     /// branch if that's merged. Says whether the worktree is gone, and what happened.
     /// A worktree on another branch stays; so, with `unmerged`, does one holding
     /// commits not in the default branch (backlog #238).
-    async fn take_checkout(&self, item: &Item, unmerged: bool) -> Result<(bool, String)> {
+    pub(crate) async fn take_checkout(
+        &self,
+        item: &Item,
+        unmerged: bool,
+    ) -> Result<(bool, String)> {
         let (Some(project), Some(checkout)) = (item.project.clone(), item.checkout.clone()) else {
             return Ok((true, String::new()));
         };

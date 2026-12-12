@@ -527,7 +527,23 @@ describe("a session's work (#346)", () => {
       ["related", 65],
       ["required", 24],
     ]);
-    expect([workLeft(w), workTally(w)]).toEqual([4, "4 left"]);
+    // What it filed is listed, but doesn't hold its chain open (#362).
+    expect([workLeft(w), workTally(w)]).toEqual([3, "3 left"]);
+  });
+
+  it("counts its parent's other pieces as its chain", () => {
+    const items = [
+      item({ id: 1 }),
+      item({ id: 2, status: "shipped", sessions: [5], parent: 1 }),
+      item({ id: 3, parent: 1 }),
+      item({ id: 4, parent: 1, blocked_by: [3] }),
+    ];
+    const w = sessionWork(items, 7, 5);
+    expect(ids(w)).toEqual([
+      ["required", 3],
+      ["required", 4],
+    ]);
+    expect(workTally(w)).toBe("2 left");
   });
 
   it("is on the item it joined last, and names that one's parent", () => {

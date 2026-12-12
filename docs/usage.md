@@ -180,6 +180,25 @@ plan only shows when it asked you something. Pull requests are read every five
 minutes, whether `valk supervise` is on or off. Off, they're only read, never
 flagged.
 
+Once a session on a backlog item has clean work (nothing uncommitted or
+unpushed), no open pull request and nothing on you, its row offers a close-out:
+
+```
+api-fix    finished   all clear · close? · phase 2 done
+ui-tweak   finished   2 left: #348 #349 · phase 1 done
+```
+
+`all clear` means every item of its chain is shipped or dropped. The chain is
+its item, that item's pieces, what it comes after, and the other pieces of its
+parent. What it filed along the way doesn't count. One `x` in the TUI, or the
+Close button under the session's name in the web app, closes it. Each item of
+the session's that shipped loses its worktree too, if it's clean, the same
+check `valk todo ship` makes. With items left, `a` (Continue) tells the session
+to take the next ready one, `B` (Return to backlog) puts its own item back as
+`valk todo return` does, when it's open with no pull request, and `x` twice
+(Close anyway) closes it. Work that isn't clean gets no close-out: the row says
+what's in the way.
+
 When a turn that did work (edited files, committed, pushed, or opened or
 changed a pull request) ends without a wrap-up, Valkyrie asks the agent for one
 through its Stop hook, once, before the turn reaches you. It never asks twice in

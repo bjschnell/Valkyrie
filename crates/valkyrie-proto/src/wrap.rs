@@ -152,6 +152,56 @@ pub struct Work {
     /// The row's text once the turn ended: the wrap-up's line with the marks, or
     /// the facts' own ("asked you: pnpm or npm?", "you: merge PR #12").
     pub line: String,
+    /// What closing it would leave behind, once its work is clean and nothing is
+    /// on the user (backlog #362). `None`: not offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<CloseOut>,
+}
+
+/// A session's close-out (backlog #362, doc 15 G3), offered once its git work
+/// is clean, it has no open pull request and nothing is on the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CloseOut {
+    /// Every item of its chain shipped or dropped: one key closes it and takes
+    /// its clean worktree away.
+    Clear,
+    /// Items of its chain still open, by number: `2 left: #348 #349`.
+    Left {
+        left: Vec<u32>,
+        /// The first of them ready to start, by number: what `continue` takes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<u32>,
+        /// Its own item, by id, when that can go back to the backlog (open, no
+        /// pull request): what `return` puts back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back: Option<u32>,
+    },
+}
+
+/// What the user does with a close-out (`ClientMsg::CloseOut`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CloseAct {
+    /// Closes the session and takes away the clean worktree of each item of its
+    /// that shipped, as `valk todo ship` would.
+    Close,
+    /// Types the next ready piece of its chain into it.
+    Continue,
+    /// Puts its own item back in the backlog (`valk todo return`), which stops it.
+    Return,
+}
+
+/// The close-out a row offers now: only once its turn ended and no turn began
+/// since. The web app mirrors it (`closeOut` in web/src/lib/wrap.ts).
+pub fn close_out(state: crate::AgentState, work: Option<&Work>) -> Option<&CloseOut> {
+    use crate::AgentState as S;
+    if !matches!(state, S::ReviewReady | S::Idle) {
+        return None;
+    }
+    work.and_then(|w| w.close.as_ref())
 }
 
 /// What a session's row says in place of its summary, once its turn ended
@@ -222,6 +272,36 @@ mod tests {
             Some("all clear · x · ⚠ uncommitted changes")
         );
         assert_eq!(shown(S::Working, Some(&w), Some(&work)), None);
+    }
+
+    #[test]
+    fn a_close_out_is_offered_only_between_turns() {
+        use crate::AgentState as S;
+        let work = Work {
+            line: "all clear · close?".into(),
+            close: Some(CloseOut::Clear),
+            ..Work::default()
+        };
+        assert_eq!(close_out(S::Idle, Some(&work)), Some(&CloseOut::Clear));
+        assert_eq!(
+            close_out(S::ReviewReady, Some(&work)),
+            Some(&CloseOut::Clear)
+        );
+        assert_eq!(close_out(S::Working, Some(&work)), None);
+        assert_eq!(close_out(S::Idle, None), None);
+        let left = CloseOut::Left {
+            left: vec![348, 349],
+            next: Some(348),
+            back: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&left).unwrap(),
+            serde_json::json!({"kind": "left", "left": [348, 349], "next": 348})
+        );
+        assert_eq!(
+            serde_json::to_value(CloseOut::Clear).unwrap(),
+            serde_json::json!({"kind": "clear"})
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { wrapShown } from "../lib/wrap";
+import { closeOut as offered, wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
@@ -13,7 +13,7 @@ import { isNegative, plainYes, weakSummary, type Choice } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
-import { answer, answerAll, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
+import { answer, answerAll, closeOut, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
 import { Chevron, Gear, Plus } from "./icons";
@@ -567,7 +567,8 @@ function SessionRow({
         className="row-close"
         tabIndex={swiped ? 0 : -1}
         aria-hidden={!swiped}
-        onClick={() => void kill(s.id)}
+        // With a close-out, its shipped items' clean worktrees go too (#362).
+        onClick={() => void (offered(s.status.state, s.work) ? closeOut(s.id, "close") : kill(s.id))}
       >
         {state === "exited" ? "Remove" : "Close"}
       </button>

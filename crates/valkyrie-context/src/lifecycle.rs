@@ -10,7 +10,7 @@
 //! plan doc with no approving comment is the user's to approve. Pure: the daemon
 //! gathers the facts, this decides.
 
-use valkyrie_proto::{Item, ItemStatus, Stage, Work, WorkSide, Wrap};
+use valkyrie_proto::{CloseOut, Item, ItemStatus, SessionWork, Stage, Work, WorkSide, Wrap, order};
 
 /// A pull request as last read: at a turn end, or by the PR poll.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,6 +311,7 @@ pub fn classify(
             you: r.you,
             marks: Vec::new(),
             line,
+            close: None,
         });
         return Verdict {
             work,
@@ -353,8 +354,123 @@ pub fn classify(
             you,
             marks: marks.iter().map(|m| m.text().to_owned()).collect(),
             line,
+            close: None,
         }),
         marks,
+    }
+}
+
+/// Most item numbers a close-out line names before "+N".
+const LEFT_NAMED: usize = 3;
+
+/// Adds the close-out (backlog #362, doc 15 G3) to a session's classified
+/// `work`: its chain (`chain`, from `valkyrie_proto::session_work` over `items`
+/// on daemon `boot`) set against the facts. Offered only to a session on an
+/// item, whose last read found its work clean, with no open pull request and
+/// nothing on the user. Then it's `all clear · close?` once every item of the
+/// chain is shipped or dropped (its own item merged counts), else `2 left: #348
+/// #349`. With the chain shipped and something in the way, the line says what,
+/// since "#N shipped" alone would hide it.
+pub fn close_out(
+    facts: &Facts,
+    chain: &SessionWork,
+    items: &[Item],
+    boot: u64,
+    work: Option<Work>,
+) -> Option<Work> {
+    let Some(own) = chain.item else {
+        return work;
+    };
+    let own_done = own.closed() || own.pr_merged || matches!(facts.pr, Some(PrSeen::Merged { .. }));
+    let mut left = chain.left_items();
+    if !own_done {
+        left.insert(0, own);
+    }
+    let mut why: Vec<String> = Vec::new();
+    match facts.work.as_deref() {
+        Some("uncommitted") => why.push("uncommitted changes".into()),
+        Some("unpushed") => why.push("commits not pushed".into()),
+        Some("no-pr") => why.push("pushed, no PR".into()),
+        Some(_) => {}
+        // Not read yet, or outside git: nothing to judge it clean by.
+        None => return work,
+    }
+    if let Some(PrSeen::Open { url, .. }) = &facts.pr {
+        why.push(format!("{} open", pr_label(url)));
+    }
+    let on_you = facts.question.is_some() || work.as_ref().is_some_and(|w| !w.you.is_empty());
+    if !why.is_empty() || on_you {
+        if !left.is_empty() || why.is_empty() {
+            return work;
+        }
+        let mut w = work.unwrap_or_else(|| Work {
+            stage: Some(Stage::Shipped),
+            line: format!("#{} shipped", own.number),
+            ..Work::default()
+        });
+        let missing: Vec<String> = why.into_iter().filter(|y| !w.line.contains(y)).collect();
+        if !missing.is_empty() {
+            w.line
+                .push_str(&format!(" · in the way: {}", missing.join(", ")));
+        }
+        return Some(w);
+    }
+    let mut w = work.unwrap_or_default();
+    // The wrap-up's own tally gives way to the chain's.
+    let rest = strip_tally(&w.line);
+    if left.is_empty() {
+        w.close = Some(CloseOut::Clear);
+        w.line = join("all clear · close?", rest);
+        return Some(w);
+    }
+    let ready = |i: &&Item| {
+        i.id != own.id
+            && i.status == ItemStatus::Open
+            && i.waiting_on(items).is_empty()
+            && (i.boot != boot || i.sessions.is_empty())
+            && (i.pr.is_none() || i.pr_closed)
+    };
+    let mut free: Vec<&Item> = left.iter().copied().filter(ready).collect();
+    free.sort_by(|a, b| order(items)(a, b));
+    let mut named: Vec<String> = left
+        .iter()
+        .take(LEFT_NAMED)
+        .map(|i| format!("#{}", i.number))
+        .collect();
+    if left.len() > LEFT_NAMED {
+        named.push(format!("+{}", left.len() - LEFT_NAMED));
+    }
+    let head = format!("{} left: {}", left.len(), named.join(" "));
+    w.close = Some(CloseOut::Left {
+        left: left.iter().map(|i| i.number).collect(),
+        next: free.first().map(|i| i.number),
+        back: (!own_done && own.status == ItemStatus::Open && own.pr.is_none()).then_some(own.id),
+    });
+    w.line = join(&head, rest);
+    Some(w)
+}
+
+/// A line without the "all clear" or "2 left" a wrap-up's own line starts with.
+fn strip_tally(line: &str) -> &str {
+    let mut rest = line;
+    if let Some(r) = rest.strip_prefix("all clear") {
+        rest = r;
+    } else if let Some((n, r)) = rest.split_once(" left")
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        rest = r;
+    }
+    rest.trim_start_matches(" · ")
+        .trim_start_matches('·')
+        .trim()
+}
+
+fn join(head: &str, rest: &str) -> String {
+    if rest.is_empty() {
+        head.to_owned()
+    } else {
+        format!("{head} · {rest}")
     }
 }
 
@@ -540,6 +656,181 @@ mod tests {
 
     fn line(v: &Verdict) -> &str {
         v.work.as_ref().map_or("", |w| w.line.as_str())
+    }
+
+    /// Item `id` (number `300 + id`) on daemon 1, with session 5 on it when `mine`.
+    fn piece(id: u32, status: ItemStatus, parent: Option<u32>, mine: bool) -> Item {
+        let mut i = item(status);
+        (i.id, i.number, i.parent, i.boot) = (id, 300 + id, parent, 1);
+        if mine {
+            i.sessions = vec![5];
+        }
+        i
+    }
+
+    fn clean() -> Facts {
+        Facts {
+            work: Some("clean".into()),
+            ..Facts::default()
+        }
+    }
+
+    fn closing(facts: &Facts, items: &[Item], work: Option<Work>) -> Option<Work> {
+        let chain = valkyrie_proto::session_work(items, 1, 5);
+        close_out(facts, &chain, items, 1, work)
+    }
+
+    #[test]
+    fn a_shipped_chain_with_clean_work_is_all_clear() {
+        use ItemStatus::*;
+        let items = vec![
+            piece(1, Open, None, false),
+            piece(2, Shipped, Some(1), true),
+            piece(3, Dropped, Some(1), false),
+        ];
+        let work = Work {
+            stage: Some(Stage::Shipped),
+            line: "all clear · phase 1 done".into(),
+            ..Work::default()
+        };
+        let w = closing(&clean(), &items, Some(work)).unwrap();
+        assert_eq!(w.close, Some(CloseOut::Clear));
+        assert_eq!(w.line, "all clear · close? · phase 1 done");
+        // Without a classified line it reads the same.
+        let w = closing(&clean(), &items, None).unwrap();
+        assert_eq!(
+            (w.close, w.line.as_str()),
+            (Some(CloseOut::Clear), "all clear · close?")
+        );
+        // Its own item merged, not shipped yet: done all the same.
+        let mut merged = piece(2, Open, None, true);
+        merged.pr_merged = true;
+        let w = closing(&clean(), &[merged], None).unwrap();
+        assert_eq!(w.close, Some(CloseOut::Clear));
+    }
+
+    #[test]
+    fn what_it_filed_along_the_way_doesnt_hold_it_open() {
+        use ItemStatus::*;
+        let mut filed = piece(9, Open, None, false);
+        filed.filed_by = Some((1, 5));
+        let items = vec![piece(2, Shipped, None, true), filed];
+        assert_eq!(
+            closing(&clean(), &items, None).unwrap().close,
+            Some(CloseOut::Clear)
+        );
+    }
+
+    #[test]
+    fn open_pieces_are_named_with_the_next_ready_one() {
+        use ItemStatus::*;
+        let mut waits = piece(4, Open, Some(1), false);
+        waits.blocked_by = vec![3];
+        let items = vec![
+            piece(1, Open, None, false),
+            piece(2, Shipped, Some(1), true),
+            piece(3, Open, Some(1), false),
+            waits,
+        ];
+        let work = Work {
+            line: "1 left · phase 1 done".into(),
+            ..Work::default()
+        };
+        let w = closing(&clean(), &items, Some(work)).unwrap();
+        assert_eq!(w.line, "2 left: #303 #304 · phase 1 done");
+        assert_eq!(
+            w.close,
+            Some(CloseOut::Left {
+                left: vec![303, 304],
+                next: Some(303),
+                back: None,
+            })
+        );
+        // A piece another session is on isn't free to continue with.
+        let mut items = items;
+        items[2].sessions = vec![8];
+        let w = closing(&clean(), &items, None).unwrap();
+        assert!(matches!(w.close, Some(CloseOut::Left { next: None, .. })));
+    }
+
+    #[test]
+    fn its_own_open_item_is_left_and_can_go_back() {
+        use ItemStatus::*;
+        let items = vec![piece(2, Open, None, true)];
+        let w = closing(&clean(), &items, None).unwrap();
+        assert_eq!(w.line, "1 left: #302");
+        assert_eq!(
+            w.close,
+            Some(CloseOut::Left {
+                left: vec![302],
+                next: None,
+                back: Some(2),
+            })
+        );
+        // With a PR it can't be returned.
+        let mut with_pr = piece(2, Open, None, true);
+        with_pr.pr = Some(URL.into());
+        let w = closing(&clean(), &[with_pr], None).unwrap();
+        assert!(matches!(w.close, Some(CloseOut::Left { back: None, .. })));
+    }
+
+    #[test]
+    fn nothing_is_offered_while_something_is_in_the_way() {
+        use ItemStatus::*;
+        let shipped = vec![piece(2, Shipped, None, true)];
+        // Shipped, but work left uncommitted: the line says so.
+        let dirty = Facts {
+            work: Some("uncommitted".into()),
+            ..Facts::default()
+        };
+        let w = closing(&dirty, &shipped, None).unwrap();
+        assert_eq!(w.close, None);
+        assert_eq!(w.line, "#302 shipped · in the way: uncommitted changes");
+        // Not said twice when the marks already say it.
+        let marked = Work {
+            line: "all clear · x · ⚠ uncommitted changes".into(),
+            ..Work::default()
+        };
+        let w = closing(&dirty, &shipped, Some(marked.clone())).unwrap();
+        assert_eq!(w.line, marked.line);
+        // An open PR.
+        let pr = Facts {
+            pr: open(false, false, true),
+            ..clean()
+        };
+        let w = closing(&pr, &shipped, None).unwrap();
+        assert_eq!(w.line, "#302 shipped · in the way: PR #12 open");
+        // Something on the user.
+        let you = Work {
+            you: vec!["merge PR #12".into()],
+            line: "you: merge PR #12".into(),
+            ..Work::default()
+        };
+        assert_eq!(closing(&clean(), &shipped, Some(you.clone())), Some(you));
+        // Never read: nothing to go on.
+        assert_eq!(closing(&Facts::default(), &shipped, None), None);
+        // Unshipped work that isn't clean: the classifier's line stands.
+        let open_item = vec![piece(2, Open, None, true)];
+        assert_eq!(closing(&dirty, &open_item, None), None);
+    }
+
+    #[test]
+    fn an_ad_hoc_session_gets_no_close_out() {
+        let mut filed = piece(9, ItemStatus::Shipped, None, false);
+        filed.filed_by = Some((1, 5));
+        assert_eq!(closing(&clean(), &[filed], None), None);
+    }
+
+    #[test]
+    fn long_chains_name_three() {
+        use ItemStatus::*;
+        let mut items = vec![
+            piece(1, Open, None, false),
+            piece(2, Shipped, Some(1), true),
+        ];
+        items.extend((3..8).map(|n| piece(n, Open, Some(1), false)));
+        let w = closing(&clean(), &items, None).unwrap();
+        assert_eq!(w.line, "5 left: #303 #304 #305 +2");
     }
 
     #[test]

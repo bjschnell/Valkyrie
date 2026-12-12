@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { wrapLine, wrapShown } from "./wrap";
+import { closeOut, wrapLine, wrapShown } from "./wrap";
 import type { Wrap } from "../proto";
 
 const w = (more: Partial<Wrap> = {}): Wrap => ({ done: "phase 1: hunk detection", at_ms: 1, ...more });
@@ -30,5 +30,16 @@ describe("wrapShown", () => {
     expect(wrapShown("review_ready", w(), work)).toBe("all clear · x · ⚠ uncommitted changes");
     expect(wrapShown("idle", null, work)).toBe("all clear · x · ⚠ uncommitted changes");
     expect(wrapShown("working", w(), work)).toBeNull();
+  });
+});
+
+describe("closeOut", () => {
+  it("is offered only between turns", () => {
+    const work = { line: "all clear · close?", close: { kind: "clear" as const } };
+    expect(closeOut("idle", work)).toEqual({ kind: "clear" });
+    expect(closeOut("review_ready", work)).toEqual({ kind: "clear" });
+    expect(closeOut("working", work)).toBeNull();
+    expect(closeOut("idle", { line: "x" })).toBeNull();
+    expect(closeOut("idle", null)).toBeNull();
   });
 });

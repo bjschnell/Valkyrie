@@ -1,6 +1,6 @@
 // An agent's wrap-up (`valk wrap`, backlog #354): the row's text, your move first.
 // Mirrors `Wrap::line` and `wrap::shown` in crates/valkyrie-proto/src/wrap.rs.
-import type { AgentState, Work, Wrap } from "../proto";
+import type { AgentState, CloseOut, Work, Wrap } from "../proto";
 
 /** "you: merge PR #381 · 2 left · phase 1 done", or "all clear · rewrote phone.md". */
 export function wrapLine(w: Wrap): string {
@@ -27,4 +27,11 @@ export function wrapShown(
   if (work?.line) return work.line;
   if (!w || w.was) return null;
   return wrapLine(w);
+}
+
+/** The close-out a row offers now (backlog #362): only once its turn ended and
+ *  no turn began since. Mirrors `wrap::close_out`. */
+export function closeOut(state: AgentState, work: Work | null | undefined): CloseOut | null {
+  if (state !== "review_ready" && state !== "idle") return null;
+  return work?.close ?? null;
 }

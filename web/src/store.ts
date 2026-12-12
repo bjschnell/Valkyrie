@@ -7,6 +7,7 @@ import type { Mismatch } from "./lib/protocol";
 import { termColors } from "./lib/theme";
 import { glide, moved } from "./lib/glide";
 import type {
+  CloseAct,
   Decision,
   ServedTo,
   Note,
@@ -868,6 +869,22 @@ export async function setWatch(id: SessionId, on: boolean): Promise<void> {
     toast((e as Error).message);
   }
   await refresh();
+}
+
+/** Acts on a session's close-out (backlog #362): close it (its shipped items'
+ *  clean worktrees go too), go on to the next piece, or return its item. Says
+ *  what happened; false when it didn't. */
+export async function closeOut(id: SessionId, act: CloseAct): Promise<boolean> {
+  try {
+    const reply = await conn?.request({ t: "close_out", session: id, act });
+    if (reply?.t === "text" && reply.text) toast(reply.text.charAt(0).toUpperCase() + reply.text.slice(1));
+    return true;
+  } catch (e) {
+    toast(String((e as Error).message));
+    return false;
+  } finally {
+    void refresh();
+  }
 }
 
 export async function kill(id: SessionId): Promise<void> {

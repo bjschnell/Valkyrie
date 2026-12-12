@@ -349,6 +349,17 @@ impl Client {
             .map(drop)
     }
 
+    /// Acts on `session`'s close-out (backlog #362); says what happened.
+    pub async fn close_out(&self, session: SessionId, act: crate::CloseAct) -> Result<String> {
+        match self
+            .request(|req| ClientMsg::CloseOut { req, session, act })
+            .await?
+        {
+            Reply::Text { text } => Ok(text),
+            other => Err(anyhow!("unexpected reply: {other:?}")),
+        }
+    }
+
     pub async fn attach(&self, session: SessionId, size: Size) -> Result<()> {
         let size = Some(size);
         self.request(|req| ClientMsg::Attach { req, session, size })

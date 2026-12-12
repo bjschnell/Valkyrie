@@ -313,9 +313,20 @@ impl SessionWork<'_> {
         self.item.is_none() && self.rows.is_empty()
     }
 
-    /// Rows not shipped or dropped yet.
+    /// Rows not shipped or dropped yet: the required ones of a session on an
+    /// item (what it filed along the way doesn't hold its chain open, #362), or
+    /// everything an ad-hoc session filed.
     pub fn left(&self) -> usize {
-        self.rows.iter().filter(|(_, i)| !i.closed()).count()
+        self.left_items().len()
+    }
+
+    /// Those rows, in order.
+    pub fn left_items(&self) -> Vec<&Item> {
+        self.rows
+            .iter()
+            .filter(|(role, i)| !i.closed() && (self.item.is_none() || *role == WorkRole::Required))
+            .map(|(_, i)| *i)
+            .collect()
     }
 
     /// The line under the list: `2 left`, `only #346 left`, or `all clear`.
@@ -329,8 +340,8 @@ impl SessionWork<'_> {
 }
 
 /// The work of `session` on the daemon `boot`: the item it joined last, then its
-/// pieces and what it comes after (required), then what the session filed
-/// (related). Shipped and dropped rows stay, after the rest, so a finished
+/// pieces, what it comes after and the other pieces of its parent (required: its
+/// chain, #362), then what the session filed (related). Shipped and dropped rows stay, after the rest, so a finished
 /// chain reads as finished rather than empty.
 pub fn session_work(items: &[Item], boot: u64, session: SessionId) -> SessionWork<'_> {
     let item = items
@@ -353,6 +364,14 @@ pub fn session_work(items: &[Item], boot: u64, session: SessionId) -> SessionWor
                 .filter_map(|id| items.iter().find(|i| i.id == *id))
                 .map(|b| (WorkRole::Required, b)),
         );
+        if let Some(parent) = parent {
+            found.extend(
+                parent
+                    .children(items)
+                    .into_iter()
+                    .map(|c| (WorkRole::Required, c)),
+            );
+        }
     }
     found.extend(
         items
@@ -720,7 +739,24 @@ mod tests {
                 ("required", 24)
             ]
         );
-        assert_eq!((w.left(), w.tally().as_str()), (4, "4 left"));
+        // What it filed is listed, but doesn't hold its chain open (#362).
+        assert_eq!((w.left(), w.tally().as_str()), (3, "3 left"));
+    }
+
+    #[test]
+    fn the_other_pieces_of_its_parent_are_its_chain_too() {
+        use ItemStatus::*;
+        let mut mine = on(2, Shipped, &[5]);
+        mine.parent = Some(1);
+        let mut next = on(3, Open, &[]);
+        next.parent = Some(1);
+        let mut later = on(4, Open, &[]);
+        (later.parent, later.blocked_by) = (Some(1), vec![3]);
+        let items = vec![on(1, Open, &[]), mine, next, later];
+        let w = session_work(&items, 7, 5);
+        assert_eq!(work_ids(&w), [("required", 3), ("required", 4)]);
+        let left: Vec<u32> = w.left_items().iter().map(|i| i.number).collect();
+        assert_eq!((left, w.tally()), (vec![303, 304], "2 left".into()));
     }
 
     #[test]

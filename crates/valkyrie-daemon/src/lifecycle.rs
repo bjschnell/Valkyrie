@@ -6,12 +6,12 @@
 
 use crate::Registry;
 use crate::lock::Locked;
-use crate::session::Session;
+use crate::session::{Chain, Session};
 use crate::work::Pr;
 use std::sync::Arc;
 use valkyrie_context::docs::Writer;
 use valkyrie_context::lifecycle::{Plan, PrSeen, approves};
-use valkyrie_proto::DocKind;
+use valkyrie_proto::{DocKind, Item, session_work};
 
 /// A PR poll read as the classifier takes it; `None` when `gh` couldn't say.
 pub(crate) fn seen(pr: &Pr) -> Option<PrSeen> {
@@ -79,18 +79,31 @@ impl Registry {
 
     /// Classifies one session's work again.
     pub(crate) fn reclassify(&self, session: &Session) {
-        let item = self.item_of(session.info().id);
+        let items = self.backlog.locked().load();
+        self.reclassify_in(session, &items);
+    }
+
+    /// Classifies one session's work again, its backlog items read as `items`.
+    fn reclassify_in(&self, session: &Session, items: &[Item]) {
+        let id = session.info().id;
+        let item = self.item_of_in(items, id);
         let plans = self.plans_of(session);
-        if session.reclassify(item.as_ref(), &plans) {
+        let chain = Chain {
+            work: session_work(items, self.boot, id),
+            items,
+            boot: self.boot,
+        };
+        if session.reclassify(item.as_ref(), &plans, &chain) {
             self.host.changed.notify_one();
         }
     }
 
     /// Classifies every live agent session's work again.
     pub(crate) fn reclassify_all(&self) {
+        let items = self.backlog.locked().load();
         for s in self.listed() {
             if !s.exited() && s.agent_behind().is_some() {
-                self.reclassify(&s);
+                self.reclassify_in(&s, &items);
             }
         }
     }

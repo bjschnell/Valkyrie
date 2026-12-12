@@ -329,6 +329,9 @@ struct State {
     /// The wrap-up last checked (its `at_ms`) and what the check found, so each
     /// finding is logged once.
     checked: Option<(u64, Vec<valkyrie_context::lifecycle::Mark>)>,
+    /// Since when (ms) its row has said `all clear · close?` (backlog #362): how
+    /// soon after it a close-out came, for the auto-close policy to learn from.
+    clear_since: Option<u64>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
@@ -344,6 +347,15 @@ struct State {
 
 /// How many recent prompts a session keeps quoted for a step's outcome.
 const SAID_KEPT: usize = 16;
+
+/// A session's chain for its close-out (backlog #362): its work as
+/// `valkyrie_proto::session_work` reads it from `items`, on daemon `boot`.
+#[derive(Default)]
+pub struct Chain<'a> {
+    pub work: valkyrie_proto::SessionWork<'a>,
+    pub items: &'a [valkyrie_proto::Item],
+    pub boot: u64,
+}
 
 /// What a hook told the daemon to do next.
 pub struct Heard {
@@ -520,6 +532,7 @@ impl Session {
             read_ms: 0,
             work: None,
             checked: None,
+            clear_since: None,
             prompts: 0,
             said: Default::default(),
             chain_named: None,
@@ -653,6 +666,7 @@ impl Session {
             read_ms: 0,
             work: None,
             checked: None,
+            clear_since: None,
             prompts: 0,
             said: Default::default(),
             chain_named: None,
@@ -1745,6 +1759,12 @@ impl Session {
         self.state.locked().chain_named = Some(named);
     }
 
+    /// The next piece its merged wrap-up named, taken: the user went on to it
+    /// from its close-out (backlog #362).
+    pub fn take_named(&self) -> Option<crate::chain::Named> {
+        self.state.locked().chain_named.take()
+    }
+
     /// See `Activity::merged`.
     pub fn merged_news(&self, line: String) {
         self.state.locked().activity.merged(line)
@@ -2059,6 +2079,25 @@ impl Session {
         }
     }
 
+    /// Its close-out as last classified (backlog #362), and since when (ms) it's
+    /// been all clear.
+    pub fn close_out(&self) -> (Option<valkyrie_proto::CloseOut>, Option<u64>) {
+        let state = self.state.locked();
+        let close = state.work.as_ref().and_then(|w| w.close.clone());
+        (close, state.clear_since)
+    }
+
+    /// Writes into the event log what the user did with its close-out (backlog
+    /// #362): what, and how long after it read all clear, if it did.
+    pub fn log_close_out(&self, act: valkyrie_proto::CloseAct, clear_since: Option<u64>) {
+        let now = now_ms();
+        self.state.locked().log(
+            now,
+            "closeout",
+            json!({"act": act, "after_clear_ms": clear_since.map(|t| now.saturating_sub(t))}),
+        );
+    }
+
     /// The pull request the PR poll read for its branch or item (backlog #355).
     pub fn saw_pr(&self, pr: valkyrie_context::lifecycle::PrSeen) {
         self.state.locked().facts.pr = Some(pr);
@@ -2071,13 +2110,30 @@ impl Session {
         &self,
         item: Option<&valkyrie_proto::Item>,
         plans: &[valkyrie_context::lifecycle::Plan],
+        chain: &Chain<'_>,
     ) -> bool {
         use valkyrie_proto::AgentState as S;
         let mut state = self.state.locked();
         let ended = matches!(state.tracker.status().state, S::ReviewReady | S::Idle);
         let wrap = state.wrap.clone().filter(|w| !w.was);
-        let verdict =
+        let mut verdict =
             valkyrie_context::lifecycle::classify(&state.facts, item, plans, wrap.as_ref());
+        verdict.work = valkyrie_context::lifecycle::close_out(
+            &state.facts,
+            &chain.work,
+            chain.items,
+            chain.boot,
+            verdict.work,
+        );
+        let clear = verdict
+            .work
+            .as_ref()
+            .is_some_and(|w| w.close == Some(valkyrie_proto::CloseOut::Clear));
+        state.clear_since = match (clear, state.clear_since) {
+            (true, Some(since)) => Some(since),
+            (true, None) => Some(now_ms()),
+            (false, _) => None,
+        };
         if let Some(w) = &wrap
             && ended
             && state.read_ms >= w.at_ms
@@ -2750,11 +2806,11 @@ mod tests {
         );
         let (n, _) = heard.read.expect("a turn end reads the work");
         session.log_work(n, Some(json!({"state": "uncommitted", "branch": "fix/x"})));
-        assert!(session.reclassify(None, &[]));
+        assert!(session.reclassify(None, &[], &super::Chain::default()));
         let work = session.info().work.expect("checked");
         assert_eq!(work.line, "all clear · fixed it · ⚠ uncommitted changes");
         // Nothing new: nothing changes, nothing more is logged.
-        assert!(!session.reclassify(None, &[]));
+        assert!(!session.reclassify(None, &[], &super::Chain::default()));
         let log = std::fs::read_to_string(&session.events).unwrap();
         let checks: Vec<&str> = log
             .lines()
