@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 use std::path::PathBuf;
 use std::sync::Arc;
 use valkyrie_context::backlog;
+use valkyrie_context::lifecycle::accepted_via;
 use valkyrie_proto::{
     Item, ItemChange, ItemLaunch, ItemStatus, KeptItem, NewItem, Reply, SessionId, SessionInfo,
     ShippedItem, Size, SpawnSpec,
@@ -69,18 +70,28 @@ impl Registry {
     ) -> Result<Reply> {
         let caller = self.caller(peer);
         let by = caller.agent.unwrap_or_else(|| "human".into());
+        // A piece of a plan the user approved comes in accepted (backlog #364):
+        // only from the session that wrote the plan, under the plan's item.
+        let session = caller.session.as_ref().filter(|_| by != "human");
+        let plans = match (session, new.parent) {
+            (Some(s), Some(_)) => self.plans_of(s),
+            _ => Vec::new(),
+        };
+        let backlog = self.backlog.locked();
+        let via_plan = match (session, new.parent) {
+            (Some(s), Some(parent)) if !plans.is_empty() => {
+                let items = backlog.load();
+                let on = self.item_of_in(&items, s.info().id).map(|i| i.id);
+                accepted_via(&plans, parent, on, &items)
+            }
+            _ => None,
+        };
         let item = match take {
             // An agent in a session records which, so it may take its own find
             // once the user says to go ahead (ADR-0018).
             None => {
-                let filed_by = caller
-                    .session
-                    .as_ref()
-                    .filter(|_| by != "human")
-                    .map(|s| (self.boot, s.info().id));
-                self.backlog
-                    .locked()
-                    .add_filed(new, &by, filed_by, now_secs())?
+                let filed_by = session.map(|s| (self.boot, s.info().id));
+                backlog.add_via(new, &by, filed_by, via_plan, now_secs())?
             }
             Some((branch, pr)) => {
                 let Some(session) = caller.session else {
@@ -95,12 +106,15 @@ impl Registry {
                 }
                 let project = valkyrie_context::project::in_git(&info.cwd)
                     .then(|| valkyrie_context::project::root(&info.cwd));
-                let backlog = self.backlog.locked();
                 let now = now_secs();
-                let filed = backlog.add_filed(new, &by, Some((self.boot, info.id)), now)?;
+                let filed = backlog.add_via(new, &by, Some((self.boot, info.id)), via_plan, now)?;
                 backlog.taken(filed.id, info.id, self.boot, &[], branch, pr, project, now)?
             }
         };
+        drop(backlog);
+        if let Some(doc) = via_plan {
+            tracing::info!(id = item.id, doc, "backlog item accepted via plan");
+        }
         tracing::info!(
             id = item.id,
             by,

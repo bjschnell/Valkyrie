@@ -33,6 +33,8 @@ DESIGN §6 (the project context layer) left storage open (§12: repo-local vs da
 ## Update: the backlog (2026-10-30)
 In the backlog (DESIGN §8.12), [ADR-0012](0012-agents-track-their-own-work.md) narrows what §4 holds back: agents may file, take and track their own work, and the one gate is that an agent's item isn't launched, its text a prompt, until the user accepts it. Shipping stays the user's, and shipping an agent-filed item accepts it.
 
+A plan the user approves accepts its pieces (backlog #364): the pieces its session files under the plan's item, after the approval and up to 8, come in accepted. The approval is still the user's, given once on the plan rather than on each piece.
+
 ## Consequences
 - Sessions spawned before this build keep their old `--settings`, so they get no block until they are restarted (a reboot's restore re-prepares them).
 - Codex has no per-session settings, so `valk setup codex` adds the context hook to `~/.codex/hooks.json` beside the observer, on `SessionStart` and `UserPromptSubmit` (Codex 0.159 reads `hookSpecificOutput.additionalContext` from both, as Claude Code does). Its hooks are global, so it prints nothing outside a Valkyrie session. Rerunning `valk setup codex` means trusting the new entry once with `/hooks`.
