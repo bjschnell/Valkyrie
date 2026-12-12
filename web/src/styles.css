@@ -7114,6 +7114,10 @@ html.with-tabs .composer-phone {
   border-bottom: 1px solid var(--line);
 }
 
+.review-run-pr p {
+  margin: 0;
+}
+
 .review-run-name {
   font: var(--type-row);
   font-weight: var(--weight-bold);
