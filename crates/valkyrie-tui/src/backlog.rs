@@ -1618,6 +1618,10 @@ fn detail_lines(
         out.push(Line::from(
             format!(" agent-filed by {}, not accepted yet: a", item.by).fg(t.accent),
         ));
+    } else if let Some(d) = item.via_plan {
+        out.push(Line::from(
+            format!(" by {}, accepted via plan (doc {d})", item.by).fg(t.muted),
+        ));
     }
     if !item.blocked_by.is_empty() {
         out.push(Line::from(
@@ -1684,6 +1688,25 @@ mod tests {
     use super::*;
     use valkyrie_proto::AgentStatus;
 
+    /// A piece accepted through a plan says which (backlog #364).
+    #[test]
+    fn a_piece_accepted_via_a_plan_names_it() {
+        let piece = Item {
+            by: "claude".into(),
+            via_plan: Some(21),
+            ..item(4, 0)
+        };
+        let t = crate::theme::DRACULA;
+        let text: Vec<String> = detail_lines(&piece, Lane::Backlog, None, None, &[], 0, &t)
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(
+            text[2], " by claude, accepted via plan (doc 21)",
+            "{text:?}"
+        );
+    }
+
     fn item(id: u32, updated: u64) -> Item {
         Item {
             parent: None,
@@ -1708,6 +1731,7 @@ mod tests {
             pr: None,
             filed_by: None,
             unaccepted: false,
+            via_plan: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -2086,6 +2110,7 @@ mod tests {
         let proposed = Item {
             filed_by: None,
             unaccepted: false,
+            via_plan: None,
             pr_closed: false,
             joined: Default::default(),
             ..filed.clone()

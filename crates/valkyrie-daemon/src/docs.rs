@@ -505,6 +505,118 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Backlog #364: once the user approves a plan, the pieces its session files
+    /// under the plan's item come in accepted, up to the cap; the rest of what
+    /// agents file stays a proposal.
+    #[test]
+    fn pieces_filed_under_an_approved_plan_come_in_accepted() {
+        use valkyrie_context::lifecycle::PLAN_PIECES;
+        use valkyrie_proto::{ItemStatus, NewItem};
+        let dir = std::env::temp_dir().join(format!("valkyrie-plan-accept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spawn = |conversation: &str| {
+            let spec = SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                cwd: Some(dir.clone()),
+                name: None,
+                size: Size { cols: 40, rows: 10 },
+                env: Vec::new(),
+                worktree: None,
+                hidden: false,
+            };
+            let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+                panic!("no session");
+            };
+            let session = registry.get(info.id).unwrap();
+            session.driven_by("claude");
+            session.set_conversation(Some(conversation.into()));
+            session
+        };
+        let (author, other) = (spawn("conv-a"), spawn("conv-b"));
+        let add = |title: &str, parent: Option<u32>| {
+            let new = NewItem {
+                title: title.into(),
+                parent,
+                ..Default::default()
+            };
+            match registry.add_item(&new, None, None).unwrap() {
+                Reply::Item { item, .. } => *item,
+                other => panic!("{other:?}"),
+            }
+        };
+
+        // The user's item, which the author takes and plans.
+        as_caller(None, None);
+        let umbrella = add("umbrella", None).id;
+        let elsewhere = add("elsewhere", None).id;
+        as_caller(Some("claude"), Some(author.clone()));
+        registry
+            .take_item(umbrella, None, None, false, None)
+            .unwrap();
+        let new = NewDoc {
+            cwd: dir.clone(),
+            title: "Umbrella plan".into(),
+            kind: DocKind::Plan,
+            global: true,
+            body: "# Plan\n\nThree pieces.\n".into(),
+        };
+        let Reply::Doc { doc } = registry.write_doc(new, None).unwrap() else {
+            panic!("no doc");
+        };
+        assert_eq!(doc.item, Some(umbrella));
+
+        // Before the user approves it, a piece is a proposal.
+        let early = add("early", Some(umbrella));
+        assert_eq!((early.status, early.via_plan), (ItemStatus::Proposed, None));
+        as_caller(None, None);
+        registry
+            .comment_doc(&doc.id.to_string(), None, "lgtm", None)
+            .unwrap();
+
+        as_caller(Some("claude"), Some(author.clone()));
+        let piece = add("piece", Some(umbrella));
+        assert_eq!(
+            (piece.status, piece.via_plan),
+            (ItemStatus::Open, Some(doc.id))
+        );
+        // A side find, or a piece of another item, stays a proposal.
+        assert_eq!(add("side find", None).status, ItemStatus::Proposed);
+        assert_eq!(
+            add("other piece", Some(elsewhere)).status,
+            ItemStatus::Proposed
+        );
+        // So does another session's piece of the same item.
+        as_caller(Some("claude"), Some(other.clone()));
+        assert_eq!(add("not mine", Some(umbrella)).status, ItemStatus::Proposed);
+
+        // Past the cap, pieces fall back to proposals.
+        as_caller(Some("claude"), Some(author.clone()));
+        for n in 1..PLAN_PIECES {
+            assert_eq!(
+                add(&format!("piece {n}"), Some(umbrella)).status,
+                ItemStatus::Open
+            );
+        }
+        let over = add("one too many", Some(umbrella));
+        assert_eq!((over.status, over.via_plan), (ItemStatus::Proposed, None));
+
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        author.kill();
+        other.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_comment_the_user_closed_before_the_prompt_isnt_told() {
         let dir = std::env::temp_dir().join(format!("valkyrie-doc-closed-{}", std::process::id()));

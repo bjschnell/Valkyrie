@@ -60,6 +60,35 @@ pub struct Plan {
     pub at_ms: u64,
     /// A comment on it approves it ("lgtm", "go", "sounds good").
     pub approved: bool,
+    /// The item its session was on when it wrote it.
+    pub item: Option<u32>,
+}
+
+/// Most pieces one approved plan accepts on its own (backlog #364): past it they
+/// come in as proposals, so a runaway breakdown can't fill the board.
+pub const PLAN_PIECES: usize = 8;
+
+/// The approved plan that accepts a piece its session files under `parent`
+/// (backlog #364, doc 15 G1), if one does. `plans` are the ones the filing
+/// session wrote; `on` is the item that session is on now, which stands for the
+/// plan's item when the plan was written before there was one. The user
+/// approves once, on the plan, so ADR-0007 holds: the parent must be one they
+/// accepted, and a plan accepts at most `PLAN_PIECES`. Side finds (no parent,
+/// another parent) stay proposals.
+pub fn accepted_via(plans: &[Plan], parent: u32, on: Option<u32>, items: &[Item]) -> Option<u32> {
+    let p = items.iter().find(|i| i.id == parent)?;
+    if p.status != ItemStatus::Open {
+        return None;
+    }
+    let mut approved: Vec<_> = plans.iter().filter(|p| p.approved).collect();
+    approved.sort_by_key(|p| std::cmp::Reverse(p.at_ms));
+    approved
+        .into_iter()
+        .find(|plan| {
+            plan.item.or(on) == Some(parent)
+                && items.iter().filter(|i| i.via_plan == Some(plan.id)).count() < PLAN_PIECES
+        })
+        .map(|plan| plan.id)
 }
 
 /// One kind of contradiction between a wrap-up and the facts, as logged.
@@ -1031,6 +1060,80 @@ mod tests {
         assert_eq!(v.work.unwrap().stage, None);
     }
 
+    /// Plan doc 21 its session wrote, about item `item`.
+    fn plan_on(item: Option<u32>, approved: bool) -> Plan {
+        Plan {
+            id: 21,
+            at_ms: 1,
+            approved,
+            item,
+        }
+    }
+
+    #[test]
+    fn an_approved_plan_accepts_pieces_of_its_own_item() {
+        let parent = piece(1, ItemStatus::Open, None, true);
+        let items = vec![parent.clone(), piece(2, ItemStatus::Open, None, false)];
+        let approved = [plan_on(Some(1), true)];
+        assert_eq!(accepted_via(&approved, 1, None, &items), Some(21));
+        // Not approved yet, or a side find under another item: a proposal.
+        assert_eq!(
+            accepted_via(&[plan_on(Some(1), false)], 1, None, &items),
+            None
+        );
+        assert_eq!(accepted_via(&approved, 2, None, &items), None);
+        // A session with no plans (another session's plan) accepts nothing.
+        assert_eq!(accepted_via(&[], 1, Some(1), &items), None);
+    }
+
+    #[test]
+    fn a_plan_written_before_its_item_stands_for_the_item_the_session_is_on() {
+        let items = vec![piece(1, ItemStatus::Open, None, true)];
+        let approved = [plan_on(None, true)];
+        assert_eq!(accepted_via(&approved, 1, Some(1), &items), Some(21));
+        assert_eq!(accepted_via(&approved, 1, None, &items), None);
+        // The doc's own item wins over the one the session moved on to.
+        assert_eq!(
+            accepted_via(&[plan_on(Some(9), true)], 1, Some(1), &items),
+            None
+        );
+    }
+
+    #[test]
+    fn a_plan_never_accepts_pieces_of_an_item_the_user_has_not() {
+        let items = vec![piece(1, ItemStatus::Proposed, None, true)];
+        assert_eq!(
+            accepted_via(&[plan_on(Some(1), true)], 1, Some(1), &items),
+            None
+        );
+        let shipped = vec![piece(1, ItemStatus::Shipped, None, true)];
+        assert_eq!(
+            accepted_via(&[plan_on(Some(1), true)], 1, Some(1), &shipped),
+            None
+        );
+    }
+
+    #[test]
+    fn past_the_cap_pieces_come_in_as_proposals() {
+        let mut items = vec![piece(1, ItemStatus::Open, None, true)];
+        for n in 0..PLAN_PIECES as u32 {
+            let mut p = piece(10 + n, ItemStatus::Open, Some(1), false);
+            p.via_plan = Some(21);
+            items.push(p);
+        }
+        // Dropped ones count: dropping one doesn't make room for another.
+        items[1].status = ItemStatus::Dropped;
+        assert_eq!(
+            accepted_via(&[plan_on(Some(1), true)], 1, None, &items),
+            None
+        );
+        items.pop();
+        assert_eq!(
+            accepted_via(&[plan_on(Some(1), true)], 1, None, &items),
+            Some(21)
+        );
+    }
+
     #[test]
     fn a_plan_waits_on_approval_until_a_comment_or_a_prompt() {
         let it = item(ItemStatus::Open);
@@ -1039,6 +1142,7 @@ mod tests {
             ..Facts::default()
         };
         let plan = |at_ms, approved| Plan {
+            item: None,
             id: 18,
             at_ms,
             approved,
