@@ -6756,6 +6756,40 @@ html.with-tabs .composer-phone {
   flex-direction: column;
 }
 
+/* A session's re-entry card (#360): three lines of text over the top of its
+   screen until you type. No border or panel: it's text on the page's ground. */
+.reentry {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  padding: var(--space-1) var(--space-3);
+  background: color-mix(in srgb, var(--page) 94%, transparent);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
+.reentry p {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+
+.reentry-label {
+  flex: 0 0 4.5em;
+  color: var(--muted);
+}
+
+.reentry-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
 .docs-btn {
   display: flex;
   gap: 4px;

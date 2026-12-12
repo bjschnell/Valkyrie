@@ -19,6 +19,7 @@ import type { TermLink } from "../lib/termLinks";
 import { SessionDocs, type Reading } from "./SessionDocs";
 import { SessionDiff } from "./SessionDiff";
 import { SessionWork } from "./SessionWork";
+import { ReentryCard } from "./ReentryCard";
 import { Slot } from "../lib/slot";
 
 const VIEW_KEY = "valk.view";
@@ -391,6 +392,9 @@ export function SessionView({ id }: { id: number }) {
             />
           )}
           {changes && !pane && <SessionDiff session={id} turn={turn} onClose={() => setChanges(false)} onDocs={docsInstead} />}
+          {/* Over the top of the screen, never pushing it down: a session
+              sized to its pane would be resized just to show it. */}
+          <ReentryCard id={id} />
         </div>
       </FileOpener.Provider>
       </DocOpener.Provider>

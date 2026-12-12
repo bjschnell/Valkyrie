@@ -2001,6 +2001,7 @@ mod tests {
             ghost: None,
             wrap: None,
             work: None,
+            goal: None,
             supervisor: false,
             board: None,
         }

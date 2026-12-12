@@ -1730,6 +1730,11 @@ wrap?: Wrap | null,
  */
 work?: Work | null, 
 /**
+ * The first prompt the user typed into it, quoted (backlog #360): what its
+ * re-entry card calls the goal when it isn't on a backlog item.
+ */
+goal?: string | null, 
+/**
  * The supervisor session (ADR-0019 §10, protocol 45): there's at most one
  * running, and clients mark its tab.
  */

@@ -180,6 +180,23 @@ plan only shows when it asked you something. Pull requests are read every five
 minutes, whether `valk supervise` is on or off. Off, they're only read, never
 flagged.
 
+Open a session whose turn ended since you last looked, and three lines sit over
+the top of its screen until you type, so you don't have to scroll back to
+remember what it was doing:
+
+```
+Goal   #360 Re-entry card
+Got to in-pr · phase 1 done
+Needs  you: merge PR #381 · #348 · 2 left
+```
+
+The goal is its backlog item, or the first prompt you typed. "Got to" is the
+checked stage, what the wrap-up says it got done, and any ⚠ marks; with no
+wrap-up it's the session's last summary line. "Needs" is what's on you, what
+the wrap-up says is left, and how much of its chain is left. In the TUI the
+lines move to the bottom of the pane when the program's cursor is in the top
+rows.
+
 Once a session on a backlog item has clean work (nothing uncommitted or
 unpushed), no open pull request and nothing on you, its row offers a close-out:
 
