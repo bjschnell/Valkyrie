@@ -33,6 +33,7 @@ mod pty;
 mod quota;
 mod repos;
 mod restore;
+mod review_run;
 mod session;
 mod supervise;
 pub use supervise::on_context_change;
@@ -252,6 +253,8 @@ struct Registry {
     items: watch::Sender<backlog::Items>,
     /// What the PR poll read on its last pass (backlog #181).
     watching: Mutex<watching::Watching>,
+    /// Asks the PR poll for a pass now: a review run's merge (backlog #365).
+    poll_now: tokio::sync::Notify,
     /// Live agents' conflicts and who owns each, kept between overlap polls
     /// (backlog #349).
     untangling: Mutex<overlap::Untangling>,
@@ -709,6 +712,7 @@ fn new_registry(
         )),
         items: watch::Sender::new(Arc::default()),
         watching: Mutex::default(),
+        poll_now: tokio::sync::Notify::new(),
         untangling: Mutex::default(),
         launches: watch::Sender::new(Arc::default()),
         notices: broadcast::channel(16).0,
@@ -1185,7 +1189,11 @@ async fn watch_prs(registry: Arc<Registry>) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut me: Option<String> = None;
     loop {
-        interval.tick().await;
+        // On time, or at once after the user merged one from a review run.
+        tokio::select! {
+            _ = interval.tick() => {}
+            () = registry.poll_now.notified() => {}
+        }
         // A merge that leaves another PR conflicting reads them all again at once,
         // so its agent hears now rather than a pass later (backlog #215).
         for _ in 0..2 {
@@ -1793,6 +1801,11 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::MyTurn { req } => (req, registry.my_turn(peer)),
             ClientMsg::CloseOut { req, session, act } => {
                 (req, registry.close_out(session, act, peer).await)
+            }
+            ClientMsg::ReviewPr { req, url } => (req, registry.review_pr(url).await),
+            ClientMsg::MergePr { req, url } => (req, registry.merge_pr(url, peer).await),
+            ClientMsg::CommentPr { req, url, text } => {
+                (req, registry.comment_pr(url, text, peer).await)
             }
             ClientMsg::ShipMerged { req, dry_run, only } => {
                 (req, registry.ship_merged(dry_run, only, peer).await)

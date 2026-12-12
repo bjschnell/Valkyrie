@@ -360,6 +360,34 @@ impl Client {
         }
     }
 
+    /// A watched pull request, for a review run (backlog #365).
+    pub async fn review_pr(&self, url: String) -> Result<crate::PrReview> {
+        match self.request(|req| ClientMsg::ReviewPr { req, url }).await? {
+            Reply::PrReview { review } => Ok(*review),
+            other => Err(anyhow!("unexpected reply: {other:?}")),
+        }
+    }
+
+    /// Merges a watched pull request as the user (backlog #365); says what happened.
+    pub async fn merge_pr(&self, url: String) -> Result<String> {
+        match self.request(|req| ClientMsg::MergePr { req, url }).await? {
+            Reply::Text { text } => Ok(text),
+            other => Err(anyhow!("unexpected reply: {other:?}")),
+        }
+    }
+
+    /// The user's comment on a pull request, to its session (backlog #365); says
+    /// where it went.
+    pub async fn comment_pr(&self, url: String, text: String) -> Result<String> {
+        match self
+            .request(|req| ClientMsg::CommentPr { req, url, text })
+            .await?
+        {
+            Reply::Text { text } => Ok(text),
+            other => Err(anyhow!("unexpected reply: {other:?}")),
+        }
+    }
+
     pub async fn attach(&self, session: SessionId, size: Size) -> Result<()> {
         let size = Some(size);
         self.request(|req| ClientMsg::Attach { req, session, size })

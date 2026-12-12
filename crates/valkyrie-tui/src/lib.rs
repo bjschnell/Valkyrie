@@ -29,6 +29,7 @@ mod prs;
 mod quiet;
 mod quota;
 mod rain;
+mod review_run;
 mod search;
 mod settings;
 mod supervisor;
@@ -235,6 +236,14 @@ impl std::fmt::Display for Restart {
 impl std::error::Error for Restart {}
 
 /// What the backlog's `S` task found (`asking`) or shipped.
+/// A review run's request came back (backlog #365).
+#[derive(Debug)]
+enum RunDone {
+    Loaded(String, Result<Box<valkyrie_proto::PrReview>, String>),
+    Merged(String, Result<String, String>),
+    Commented(Result<String, String>),
+}
+
 struct Shipping {
     asking: bool,
     unfetched: usize,
@@ -305,6 +314,10 @@ struct App {
     newer_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// Where the backlog's `S` reports back from its task, while `run` reads it.
     shipping: Option<mpsc::UnboundedSender<Shipping>>,
+    /// The review run over the merge-ready PRs, while it's open (backlog #365).
+    run: Option<review_run::Run>,
+    /// Where the run's slow requests (a read, a merge, a comment) answer.
+    run_done: Option<mpsc::UnboundedSender<RunDone>>,
     /// That task is under way: another `S` waits for it.
     ship_busy: bool,
     /// The settings panel is open, its cursor on this field.
@@ -532,6 +545,8 @@ impl App {
             newer: None,
             newer_rx: None,
             shipping: None,
+            run: None,
+            run_done: None,
             ship_busy: false,
             launches: Vec::new(),
             said: None,
@@ -618,6 +633,8 @@ impl App {
         self.shipping = Some(shipping_tx);
         let (said_tx, mut said) = mpsc::unbounded_channel();
         self.said = Some(said_tx);
+        let (run_tx, mut run_done) = mpsc::unbounded_channel();
+        self.run_done = Some(run_tx);
         // Keys and the mouse on the home screen, menus and pages count as being at
         // the keyboard, not only what's typed into a session (backlog #361).
         let mut here_at: Option<Instant> = None;
@@ -698,6 +715,7 @@ impl App {
                     }
                 }
                 Some(done) = shipping.recv() => self.on_shipping(done),
+                Some(done) = run_done.recv() => self.on_run_done(done),
                 Some(line) = said.recv() => self.say(line),
                 _ = anim.tick(), if self.animating() => {}
                 _ = sleep_until(self.pinger.next_due()), if self.pinger.next_due().is_some() => {
@@ -1105,6 +1123,9 @@ impl App {
         // The decisions opened from the Inbox take the keys until Esc.
         if self.reviewing.is_some() {
             return self.review_keys(&bytes).await;
+        }
+        if self.run.is_some() {
+            return self.run_keys(&bytes);
         }
         if self.batch.is_some() && self.view.is_none() {
             return self.batch_keys(&bytes).await;
@@ -3140,6 +3161,7 @@ impl App {
             && self.settings_cursor.is_none()
             && self.renaming.is_none()
             && self.reviewing.is_none()
+            && self.run.is_none()
             && !self.composing()
             && self.batch.is_none()
             && self.supervisor.is_none()
@@ -4146,6 +4168,127 @@ impl App {
         self.say(said);
     }
 
+    /// `↩` on a `merge PR` row (backlog #365): a review run over every merge
+    /// move's PR, in the merge order the PR poll worked out, unknown ones last.
+    async fn start_run(&mut self) {
+        use valkyrie_proto::{Door, MoveKind};
+        let mut urls: Vec<String> = self
+            .moves
+            .iter()
+            .filter(|m| m.kind == MoveKind::Merge)
+            .filter_map(|m| match &m.door {
+                Door::Pr { url } => Some(url.clone()),
+                _ => None,
+            })
+            .collect();
+        urls.dedup();
+        let order: std::collections::HashMap<String, u32> =
+            match tokio::time::timeout(PREVIEW_WAIT, self.client.supervisor_watch()).await {
+                Ok(Ok(w)) => w
+                    .prs
+                    .into_iter()
+                    .filter_map(|p| Some((p.url, p.order?)))
+                    .collect(),
+                _ => std::collections::HashMap::new(),
+            };
+        urls.sort_by_key(|u| order.get(u).copied().unwrap_or(u32::MAX));
+        self.run = review_run::Run::new(urls);
+        self.run_load();
+    }
+
+    /// Reads the run's PR on show, off the key loop: `gh` takes a while.
+    fn run_load(&mut self) {
+        let (Some(url), Some(tx)) = (
+            self.run.as_ref().and_then(|r| r.url()).map(str::to_owned),
+            self.run_done.clone(),
+        ) else {
+            return;
+        };
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let got = client.review_pr(url.clone()).await;
+            let _ = tx.send(RunDone::Loaded(
+                url,
+                got.map(Box::new).map_err(|e| format!("{e:#}")),
+            ));
+        });
+    }
+
+    /// Keys while the review run is open.
+    fn run_keys(&mut self, bytes: &[u8]) {
+        let Some(run) = self.run.as_mut() else { return };
+        let Some(d) = run.keys(bytes) else { return };
+        self.run_do(d);
+    }
+
+    fn run_do(&mut self, d: review_run::Do) {
+        use review_run::Do;
+        match d {
+            Do::Leave => {
+                if let Some(run) = self.run.take() {
+                    self.say(run.summary());
+                }
+            }
+            Do::Load(_) => self.run_load(),
+            Do::Open(url) => self.open_url(&url),
+            Do::Merge(url) => {
+                let Some(tx) = self.run_done.clone() else {
+                    return;
+                };
+                if let Some(run) = self.run.as_mut() {
+                    run.set_busy(Some(format!("merging {}…", prs::number(&url))));
+                }
+                let client = self.client.clone();
+                tokio::spawn(async move {
+                    let got = client.merge_pr(url.clone()).await;
+                    let _ = tx.send(RunDone::Merged(url, got.map_err(|e| format!("{e:#}"))));
+                });
+            }
+            Do::Comment(url, text) => {
+                let Some(tx) = self.run_done.clone() else {
+                    return;
+                };
+                let client = self.client.clone();
+                tokio::spawn(async move {
+                    let got = client.comment_pr(url, text).await;
+                    let _ = tx.send(RunDone::Commented(got.map_err(|e| format!("{e:#}"))));
+                });
+            }
+        }
+    }
+
+    /// A review run's request came back. A merge goes on to the next PR, read
+    /// again now that the merge may have changed what it collides with.
+    fn on_run_done(&mut self, done: RunDone) {
+        match done {
+            RunDone::Loaded(url, got) => {
+                if let Some(run) = self.run.as_mut() {
+                    run.loaded(&url, got.map(|r| *r));
+                }
+            }
+            RunDone::Merged(url, Ok(said)) => {
+                self.say(said);
+                let next = self.run.as_mut().and_then(|r| r.merged(&url));
+                match next {
+                    Some(d) => self.run_do(d),
+                    None => {
+                        if let Some(run) = self.run.take() {
+                            self.say(run.summary());
+                        }
+                    }
+                }
+            }
+            RunDone::Merged(_, Err(e)) => {
+                if let Some(run) = self.run.as_mut() {
+                    run.set_busy(None);
+                }
+                self.say(e);
+            }
+            RunDone::Commented(Ok(said)) => self.say(format!("comment {said}")),
+            RunDone::Commented(Err(e)) => self.say(format!("can't send it: {e}")),
+        }
+    }
+
     /// Opens `url` from the home screen, and says so.
     fn open_url(&mut self, url: &str) {
         let said = match links::open(url) {
@@ -4489,6 +4632,12 @@ impl App {
                         self.home_detail = true;
                     }
                     _ if selected.is_some() => self.attach(selected.unwrap()).await,
+                    Some(InboxRow::Move(i))
+                        if self.moves[i].kind == valkyrie_proto::MoveKind::Merge
+                            && matches!(self.moves[i].door, valkyrie_proto::Door::Pr { .. }) =>
+                    {
+                        self.start_run().await
+                    }
                     Some(InboxRow::Move(i)) => self.open_move(i).await,
                     // The proposals one at a time, a/d on each; the ready items
                     // on the supervisor's page, where it offers them.
@@ -6469,8 +6618,9 @@ impl App {
         self.home_cols.set(main.width);
         let inbox_area = lists;
         let in_proposals = self.proposal().is_some();
-        if self.narrow_detail() {
-            // Narrow: the selected session's detail is the screen; Esc goes back.
+        if self.narrow_detail() || (self.run.is_some() && preview.is_none()) {
+            // Narrow: the selected session's detail, or the review run, is the
+            // screen; Esc goes back.
             self.draw_preview(frame, inbox_area);
         } else {
             // No padding: the rows draw their own margin, the ▌ in it.
@@ -6583,6 +6733,16 @@ impl App {
         on_proposal: bool,
     ) -> (Line<'static>, Vec<(u16, u16, HomeKey)>) {
         let t = self.settings.theme;
+        // The review run's keys, while it has them (backlog #365).
+        if let Some(run) = &self.run {
+            let mut spans: Vec<Span> = Vec::new();
+            for (key, what) in run.hints() {
+                spans.push(" ".into());
+                spans.push(format!(" {key} ").fg(t.accent).bold());
+                spans.push(format!("{what} ").fg(t.dim()));
+            }
+            return (Line::from(spans), Vec::new());
+        }
         // A dialog's footer is its own (rule 8).
         if let Some(b) = &self.batch {
             let mut spans: Vec<Span> = Vec::new();
@@ -7154,6 +7314,9 @@ impl App {
     /// The selected session: its full summary, then the bottom of its screen.
     fn draw_preview(&self, frame: &mut ratatui::Frame, area: Rect) {
         let t = self.settings.theme;
+        if let Some(run) = &self.run {
+            return run.draw(frame, area, t);
+        }
         if self.row() == Some(InboxRow::Compose) {
             let block = frame_block(
                 Line::from(vec![
@@ -8860,7 +9023,7 @@ fn fit(text: &str, max: usize) -> String {
 /// A quiet frame around a home pane: rounded, in the border color, its title on
 /// the top edge. Not a dialog: nothing behind it dims and the footer stays
 /// (decision #86, amending rule 8).
-fn frame_block(title: Line<'static>, t: &Theme) -> Block<'static> {
+pub(crate) fn frame_block(title: Line<'static>, t: &Theme) -> Block<'static> {
     // `╭─ Inbox ─…`: a step of rule before the title, off the corner.
     let mut spans = vec!["─".fg(t.border)];
     spans.extend(title.spans);
@@ -9135,8 +9298,9 @@ fn move_row(m: &valkyrie_proto::Move, now: u64, width: usize, t: &Theme) -> Line
 
 /// What Enter on a move opens, for its hint.
 fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
-    use valkyrie_proto::Door;
+    use valkyrie_proto::{Door, MoveKind};
     match m.door {
+        Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
         Door::Pr { .. } => "open PR",
         Door::Doc { .. } => "read plan",
         Door::Item { .. } => "show item",
@@ -12817,7 +12981,7 @@ mod tests {
         assert_eq!(app.need_you(), 2);
         let rows = app.inbox_rows();
         assert_eq!(&rows[1..3], &[InboxRow::Move(0), InboxRow::Move(1)]);
-        // It rests on the first: a merge opens its PR, nothing to do with `a`.
+        // It rests on the first: a merge opens the review run (#365), nothing to do with `a`.
         assert_eq!(app.row(), Some(InboxRow::Move(0)));
         let footer = |app: &App| {
             let (line, _) = app.footer_line(120, false);
@@ -12826,7 +12990,7 @@ mod tests {
                 .map(|s| s.content.to_string())
                 .collect::<String>()
         };
-        assert!(footer(&app).contains("open PR"), "{}", footer(&app));
+        assert!(footer(&app).contains("review run"), "{}", footer(&app));
         assert!(!footer(&app).contains("ship"), "{}", footer(&app));
         app.cursor_moved = true;
         app.selected = 2;

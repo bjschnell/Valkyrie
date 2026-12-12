@@ -118,7 +118,7 @@ export function moveDo(m: Move): MoveDo | null {
 export function moveOpens(m: Move): string {
   switch (m.door.to) {
     case "pr":
-      return "Open PR";
+      return m.kind === "merge" ? "Review run" : "Open PR";
     case "doc":
       return "Read plan";
     case "item":

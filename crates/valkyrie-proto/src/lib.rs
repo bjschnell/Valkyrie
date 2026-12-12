@@ -9,6 +9,7 @@ pub mod backlog;
 pub mod client;
 pub mod codec;
 pub mod context;
+pub mod diff;
 pub mod digest;
 pub mod disk;
 pub mod docs;
@@ -56,7 +57,7 @@ pub use quota::{Quota, QuotaLimit};
 pub use repos::{KnownRepo, RepoEdit, RepoList, ScanFolder};
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
 pub use search::{SearchField, SearchHit, SearchResults};
-pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
+pub use supervisor::{PrReview, PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
 pub use wrap::{CloseAct, CloseOut, Stage, Work, WorkSide, Wrap};
 
@@ -742,6 +743,29 @@ pub enum ClientMsg {
         session: SessionId,
         act: CloseAct,
     },
+    /// A merge-ready pull request the PR poll watches, for a review run (backlog
+    /// #365): its diff, its session's wrap-up, CI state and collisions. Replies
+    /// `PrReview`.
+    ReviewPr {
+        req: ReqId,
+        url: String,
+    },
+    /// Merges a pull request the PR poll watches with `gh pr merge --merge`, as
+    /// the user (backlog #365): the user only, never an agent (ADR-0015). Its
+    /// repository's PRs are read again before the reply, so the next one's
+    /// collisions are fresh. Replies `Text`.
+    MergePr {
+        req: ReqId,
+        url: String,
+    },
+    /// The user's comment on a pull request in a review run, to its session as
+    /// its next prompt; an ended session is resumed with it (backlog #365).
+    /// Not a GitHub comment. Replies `Text`.
+    CommentPr {
+        req: ReqId,
+        url: String,
+        text: String,
+    },
     /// Ships every open item whose branch is merged into the default branch, as
     /// last fetched (the daemon doesn't fetch): the user only. With `dry_run`,
     /// anyone may ask what would ship; `only` ships just those items, each checked
@@ -1172,6 +1196,10 @@ pub enum Reply {
     },
     Text {
         text: String,
+    },
+    /// `ReviewPr`'s answer (backlog #365).
+    PrReview {
+        review: Box<supervisor::PrReview>,
     },
     /// How many connections a `Notify` reached (protocol 29); none means nobody is
     /// watching, so the sender should deliver it itself.

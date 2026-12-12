@@ -47,6 +47,8 @@ export type AutoMode = "off" | "claude" | "all";
 
 export type Axis = "columns" | "rows";
 
+export type Change = "modified" | "added" | "deleted" | "renamed" | "untracked";
+
 /**
  * A client that stays connected, as its `Hello` names it.
  */
@@ -146,6 +148,9 @@ listen?: string | null, url?: string | null, }
   | { "t": "my_item", req: number, }
   | { "t": "my_turn", req: number, }
   | { "t": "close_out", req: number, session: number, act: CloseAct, }
+  | { "t": "review_pr", req: number, url: string, }
+  | { "t": "merge_pr", req: number, url: string, }
+  | { "t": "comment_pr", req: number, url: string, text: string, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }
   | { "t": "launch_item", req: number, id: number, 
 /**
@@ -529,6 +534,16 @@ export type Door = { "to": "session", id: number, }
   | { "to": "pr", url: string, }
   | { "to": "doc", id: number, }
   | { "to": "item", id: number, };
+
+export type FileDiff = { path: string, from?: string | null, status: Change, added: number, removed: number, binary: boolean, 
+/**
+ * The hunks, from the first `@@`.
+ */
+patch: string, 
+/**
+ * The patch was cut.
+ */
+cut: boolean, };
 
 /**
  * A path mentioned in chat or a pane that passed the checks: what was written,
@@ -1185,6 +1200,42 @@ older: number,
 unsaid: number, };
 
 /**
+ * One merge-ready pull request in a review run (backlog #365, doc 15 G4): what
+ * the user reads before pressing merge, comment or skip.
+ */
+export type PrReview = { url: string, 
+/**
+ * Its title on GitHub; empty when `gh` didn't say.
+ */
+title: string, 
+/**
+ * What the PR poll last read of it: CI state, its place in the merge order
+ * and the PRs it collides with.
+ */
+watched: WatchedPr, 
+/**
+ * Its session's wrap-up: what it did, what it says is left.
+ */
+handoff?: Wrap | null, 
+/**
+ * Its running session, which hears a comment; `None`: it has ended, and a
+ * comment resumes it.
+ */
+session?: number | null, 
+/**
+ * Its diff against its base, as GitHub has it.
+ */
+files: Array<FileDiff>, 
+/**
+ * Files whose patch was left out to keep the reply small.
+ */
+omitted: number, 
+/**
+ * Why there's no diff (`gh` failed).
+ */
+diff_error?: string | null, };
+
+/**
  * An open pull request, as the poll read it.
  */
 export type PrState = "green" | "pending" | "red" | "conflicting" | "unknown";
@@ -1313,6 +1364,7 @@ binary?: [number, number] | null, }
  */
 layouts: Array<Pane>, }
   | { "t": "text", text: string, }
+  | { "t": "pr_review", review: PrReview, }
   | { "t": "notified", watchers: number, }
   | { "t": "decision", decision: Decision, }
   | { "t": "decisions", decisions: Array<Decision>, }

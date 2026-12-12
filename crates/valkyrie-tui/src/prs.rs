@@ -283,7 +283,7 @@ impl Page {
 
 /// A pull request's state in the state colors: red and conflicting are stuck,
 /// green is finished, pending is working.
-fn color(state: PrState, t: &Theme) -> Color {
+pub(crate) fn color(state: PrState, t: &Theme) -> Color {
     match state {
         PrState::Red | PrState::Conflicting => t.blocked,
         PrState::Green => t.done,
@@ -293,14 +293,14 @@ fn color(state: PrState, t: &Theme) -> Color {
 }
 
 /// `PR #41` from its URL, else the URL.
-fn number(url: &str) -> String {
+pub(crate) fn number(url: &str) -> String {
     match url.rsplit('/').next().and_then(|n| n.parse::<u32>().ok()) {
         Some(n) => format!("PR #{n}"),
         None => url.to_string(),
     }
 }
 
-fn ordinal(n: u32) -> String {
+pub(crate) fn ordinal(n: u32) -> String {
     match n {
         1 => "first".into(),
         2 => "second".into(),

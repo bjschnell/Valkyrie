@@ -34,6 +34,7 @@ export type PageKey =
   | "item"
   | "session"
   | "review"
+  | "run"
   | "watch";
 
 /** Whether a key press toggles the sheet: a bare `?`, never while you're typing. */
@@ -107,6 +108,16 @@ export const PAGE_KEYS = {
     C: "Its changes since the last commit, beside it, read again as they land: j and k pick a file, Enter opens or closes it, Esc closes; D swaps to its docs",
     q: "Back to the inbox",
   },
+  run: {
+    m: "Merge it, as you",
+    c: "Comment: its session hears it as its next prompt",
+    ArrowRight: "Skip it, for this run",
+    o: "Open it on GitHub",
+    j: "Next, previous file",
+    k: "Next, previous file",
+    Enter: "Open or close the file",
+    Escape: "Back to the Inbox",
+  },
   review: {
     j: "Next, previous file",
     k: "Next, previous file",
@@ -167,6 +178,7 @@ const TITLE: Record<PageKey, string> = {
   item: "Item",
   session: "Session",
   review: "Review",
+  run: "Review run",
   watch: "Watch",
 };
 

@@ -18,6 +18,8 @@ export const HASH = {
   settings: "#/settings",
   /** Watch (#378, #381): the sessions you watch, side by side; a tab of the Inbox. */
   watch: "#/watch",
+  /** The review run (#365): the merge-ready PRs one at a time, from the Inbox. */
+  run: "#/run",
   /** Start agents (#282): several tasks, a session each. */
   start: "#/start",
 } as const;

@@ -17,6 +17,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `s` | on the composer: start the top ready item |
 | | `x` · `r` | close (twice; once when the row reads `all clear · close?`) · rename |
 | | `a` · `B` | on a row that reads `2 left: …`: continue with the next ready piece · return its item to the backlog |
+| | `↩` on `merge PR #N` | the review run: the ready PRs one at a time in merge order, `m` merge · `c` comment · `→` skip · `o` browser · `esc` leave ([review run](usage.md#merging-the-ready-prs-in-one-pass)) |
 | | `f` · `F` | watch the selected session, or stop · Watch: up to four sessions side by side, live, the same as the web app's Watch tab ([Watch](usage.md#watch-several-sessions-side-by-side)) |
 | | `w` · `h` | away summary · past sessions, `↩` resumes one |
 | | `s` | elsewhere, the supervisor: what waits on you and what it did ([supervisor](supervisor.md)) |
