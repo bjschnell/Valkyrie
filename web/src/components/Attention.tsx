@@ -43,7 +43,9 @@ export function openMove(m: Move): void {
     case "session":
       return openToReply(d.id);
     case "pr":
-      window.open(d.url, "_blank", "noopener");
+      // A merge steps through every merge-ready PR in the merge order (#365).
+      if (m.kind === "merge") location.hash = HASH.run;
+      else window.open(d.url, "_blank", "noopener");
       return;
     case "doc":
       location.hash = docHash(String(d.id));

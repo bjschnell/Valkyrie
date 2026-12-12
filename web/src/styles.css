@@ -7075,3 +7075,93 @@ html.with-tabs .composer-phone {
   border-radius: var(--radius-xs);
   white-space: pre;
 }
+
+/* The review run (#365): one merge-ready PR at a time, beside the Inbox. */
+.review-run {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  background: var(--page);
+}
+
+.review-run-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+}
+
+.review-run-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: var(--weight-semibold);
+}
+
+.review-run-body {
+  padding: var(--space-3) var(--space-4);
+}
+
+.review-run-pr {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.review-run-pr p {
+  margin: 0;
+}
+
+.review-run-name {
+  font: var(--type-row);
+  font-weight: var(--weight-bold);
+  color: var(--text);
+}
+
+.review-run-pr-title {
+  font-weight: 400;
+}
+
+.review-run-state .supervisor-state {
+  display: inline;
+  min-width: 0;
+}
+
+.review-run-warn {
+  color: var(--needs);
+}
+
+.review-run-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.review-run-comment {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.review-run-comment textarea {
+  width: 100%;
+}
+
+.review-run-diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+}
+
+.review-run-diff .session-diff-sum {
+  margin-left: 0;
+}

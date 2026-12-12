@@ -14,6 +14,7 @@ import { HomePane } from "./components/Composer";
 import { Outdated } from "./components/Outdated";
 import { Pair } from "./components/Pair";
 import { ReviewView } from "./components/Review";
+import { ReviewRun } from "./components/ReviewRun";
 import { SessionView } from "./components/SessionView";
 import { MAC, useDesktop, useWide } from "./components/Terminal";
 import { chord, chordTarget } from "./lib/chords";
@@ -51,6 +52,7 @@ type Route =
   | { page: "item"; id: number | null }
   | { page: "session"; id: number }
   | { page: "review"; id: number }
+  | { page: "run" }
   | { page: "watch" };
 
 /**
@@ -72,6 +74,7 @@ function route(): Route {
   if (m) return { page: m[2] ? "review" : "session", id: Number(m[1]) };
   if (hash === "#/new") return { page: "new" };
   if (hash === HASH.start) return { page: "start" };
+  if (hash === HASH.run) return { page: "run" };
   if (hash === HASH.settings) return { page: "settings" };
   if (hash === HASH.watch) return { page: "watch" };
   if (hash === HASH.backlog) return { page: "backlog" };
@@ -96,6 +99,7 @@ function navKey(r: Route): NavKey | null {
     case "inbox":
     case "session":
     case "review":
+    case "run":
     case "watch":
       return "inbox";
     case "backlog":
@@ -387,14 +391,15 @@ export function App() {
   // Beside the list with nothing picked: the home composer (#275), at `#/new`, or on
   // the bare Inbox when nothing waits.
   const home = wide && (at.page === "new" || at.page === "start" || (at.page === "inbox" && !waiting && !topRecord));
-  if (wide && (at.page === "inbox" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review")) {
+  if (wide && (at.page === "inbox" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review" || at.page === "run")) {
     return (
       <>
         <div className="split">
-          <Inbox beside={openId} home={home} pane={at.page === "inbox" && !waiting ? topRecord?.key : null} />
+          <Inbox beside={openId} run={at.page === "run"} home={home} pane={at.page === "inbox" && !waiting ? topRecord?.key : null} />
           <div className="split-pane">
             {at.page === "session" && <SessionView id={at.id} />}
             {at.page === "review" && <ReviewView key={at.id} id={at.id} />}
+            {at.page === "run" && <ReviewRun />}
             {at.page === "inbox" && !waiting && topRecord && (
               <div className="split-record">
                 <RecordCard key={topRecord.key} a={topRecord} />
@@ -438,6 +443,7 @@ export function App() {
       {at.page === "item" && <ItemEditor key={at.id ?? "new"} id={at.id} />}
       {at.page === "session" && <SessionView id={at.id} />}
       {at.page === "review" && <ReviewView id={at.id} />}
+      {at.page === "run" && <ReviewRun />}
       {at.page === "watch" && <Watch />}
       {chrome}
     </>

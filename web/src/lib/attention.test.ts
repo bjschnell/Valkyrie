@@ -82,7 +82,9 @@ describe("moves (#359)", () => {
     expect(moveDo(mv("accept", "accept #360", { to: "item", id: 42 }))).toEqual({ label: "Accept", to: "accept", item: 42 });
     const merge = mv("merge", "merge PR #12", { to: "pr", url: "u" });
     expect(moveDo(merge)).toBeNull();
-    expect(moveOpens(merge)).toBe("Open PR");
+    // A merge opens the review run (#365); another PR move, the PR.
+    expect(moveOpens(merge)).toBe("Review run");
+    expect(moveOpens(mv("other", "look at PR #12", { to: "pr", url: "u" }))).toBe("Open PR");
     expect(moveDo(mv("answer", "answer: pnpm?", { to: "session", id: 3 }))).toBeNull();
   });
 });

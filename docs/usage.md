@@ -294,6 +294,31 @@ focused. A session that has ended resumes with `R`. The other windows (today,
 3 days and longer) keep the by-day timeline with the supervisor's steps, and
 `y` or Copy copies the markdown.
 
+## Merging the ready PRs in one pass
+
+When several pull requests are ready, the Inbox lists a `merge PR #N` row for
+each. `↩` on one of those rows (in the web app, a tap) starts a **review run**,
+which shows the PRs one at a time in the order they're best merged in, the same
+order the backlog's Pull requests tab shows. For each PR you get its CI state,
+the open PRs it would conflict with, what its agent said it did and what's left,
+and its diff.
+
+| TUI | Web | Does |
+|---|---|---|
+| `m` | Merge | runs `gh pr merge --merge` as you, for this PR only, and keeps the branch |
+| `c` | Comment | sends your text to the PR's session as its next prompt (a session that has ended is resumed first) |
+| `→` | Skip | goes to the next PR, for this run only |
+| `o` | the PR's name | opens it on GitHub |
+| `esc` | Back | ends the run |
+
+After a merge, Valkyrie reads the remaining PRs again before it shows the next
+one, so a conflict that merge just caused shows up first. Every merge takes its
+own key press, so nothing merges as a batch. Agents can't merge this way: the
+daemon refuses the request when it comes from an agent, and the merge guard on
+their own `gh pr merge` hasn't changed. If GitHub refuses the merge (the branch
+is behind its base, or a required check hasn't passed), the run shows `gh`'s
+reason and stays on that PR.
+
 ## Is it helping?
 
 `valk stats` reads what Valkyrie already records on this machine and shows the

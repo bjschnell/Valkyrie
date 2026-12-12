@@ -37,7 +37,12 @@ const go = (id: number) => {
 
 /** Home: who needs you, with the answers right on the card, then every session.
  * `home`: the pane beside it shows the home composer (#275). */
-export function Inbox({ beside, pane, home = false }: { beside?: number | null; pane?: string | null; home?: boolean } = {}) {
+export function Inbox({
+  beside,
+  pane,
+  home = false,
+  run = false,
+}: { beside?: number | null; pane?: string | null; home?: boolean; run?: boolean } = {}) {
   const sessions = useApp((s) => s.sessions);
   const status = useApp((s) => s.status);
   useEffect(() => {
@@ -136,7 +141,8 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
       },
       F: to(HASH.watch),
     },
-    { off: beside != null },
+    // The review run beside the list has the keys too (#365).
+    { off: beside != null || run },
   );
 
   const row = ({ s, n }: { s: SessionInfo; n: number }) => (

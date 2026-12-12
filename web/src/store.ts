@@ -16,6 +16,7 @@ import type {
   DigestGroup,
   SupervisorEntry,
   WatchedPr,
+  PrReview,
   WebServerState,
   PastSession,
   RepoEdit,
@@ -1085,6 +1086,32 @@ export async function supervisorWatch(): Promise<{ prs: WatchedPr[]; polled_at?:
   const reply = await conn.request({ t: "supervisor_watch" });
   if (reply.t !== "supervisor_watch") throw new Error("unexpected reply");
   return { prs: reply.prs, polled_at: reply.polled_at ?? undefined, next_at: reply.next_at ?? undefined, on: reply.on };
+}
+
+/** A watched PR for the review run (backlog #365): its diff, its session's
+ * wrap-up, CI state and collisions. Throws with the daemon's reason. */
+export async function reviewPr(url: string): Promise<PrReview> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "review_pr", url });
+  if (reply.t !== "pr_review") throw new Error("unexpected reply");
+  return reply.review;
+}
+
+/** Merges a watched PR as you (backlog #365); what the daemon said. Throws with
+ * gh's reason when it can't. */
+export async function mergePr(url: string): Promise<string> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "merge_pr", url });
+  if (reply.t !== "text") throw new Error("unexpected reply");
+  return reply.text;
+}
+
+/** Your comment on a PR, to its session as its next prompt (backlog #365). */
+export async function commentPr(url: string, text: string): Promise<string> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "comment_pr", url, text });
+  if (reply.t !== "text") throw new Error("unexpected reply");
+  return reply.text;
 }
 
 /** Opens the supervisor session, starting it if none runs (ADR-0019 §10), in
