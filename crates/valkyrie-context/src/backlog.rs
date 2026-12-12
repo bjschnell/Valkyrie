@@ -111,6 +111,20 @@ impl Backlog {
         filed_by: Option<(u64, SessionId)>,
         now: u64,
     ) -> Result<Item> {
+        self.add_via(new, by, filed_by, None, now)
+    }
+
+    /// Adds an item as `add_filed` does. With `via_plan`, an agent's comes in
+    /// open, accepted through that plan doc, which the user approved (backlog
+    /// #364): the daemon has checked it's a piece the plan covers.
+    pub fn add_via(
+        &self,
+        new: &NewItem,
+        by: &str,
+        filed_by: Option<(u64, SessionId)>,
+        via_plan: Option<u32>,
+        now: u64,
+    ) -> Result<Item> {
         let (title, body) = clean(&new.title, &new.body)?;
         if new.attachments.len() > MAX_ATTACHMENTS {
             bail!("at most {MAX_ATTACHMENTS} attachments");
@@ -156,7 +170,7 @@ impl Backlog {
             blocked_by,
             parent,
             pr_merged: false,
-            status: if by == "human" {
+            status: if by == "human" || via_plan.is_some() {
                 ItemStatus::Open
             } else {
                 ItemStatus::Proposed
@@ -173,6 +187,7 @@ impl Backlog {
             pr: None,
             filed_by,
             unaccepted: false,
+            via_plan,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -1866,6 +1881,7 @@ mod tests {
             pr: None,
             filed_by: None,
             unaccepted: false,
+            via_plan: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),

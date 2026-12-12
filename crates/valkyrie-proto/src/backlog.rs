@@ -199,6 +199,10 @@ pub struct Item {
     /// reopening it makes it proposed again rather than open.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unaccepted: bool,
+    /// Accepted through the plan doc with this id (backlog #364): a piece the
+    /// plan's session filed under the plan's item after the user approved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_plan: Option<u32>,
     /// Handoffs left on it, oldest first: what an agent did and what's left, or
     /// the user's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

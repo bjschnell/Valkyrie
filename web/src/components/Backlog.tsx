@@ -9,6 +9,7 @@ import { Back, Chevron, Clip, KindIcon } from "./icons";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { usePageKeys } from "../lib/pageKeys";
+import { HASH } from "../lib/routes";
 
 type Agent = "claude" | "codex";
 const AGENT_KEY = "valk.backlog.agent";
@@ -561,6 +562,11 @@ function ItemCard({
           </ul>
         )}
         {agentFiled(item) && <div className="item-live">Filed and taken by {item.by}, not accepted yet</div>}
+        {item.via_plan != null && (
+          <div className="item-live">
+            Accepted via plan (<a href={`${HASH.docs}/${item.via_plan}`}>doc {item.via_plan}</a>)
+          </div>
+        )}
         {live && (
           <div className="item-live">
             {lane === "needs" && <strong className="item-needs">Needs you</strong>}

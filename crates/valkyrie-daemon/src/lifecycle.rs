@@ -54,7 +54,7 @@ impl Registry {
     }
 
     /// The plan docs `session` wrote, each with whether a comment approves it.
-    fn plans_of(&self, session: &Session) -> Vec<Plan> {
+    pub(crate) fn plans_of(&self, session: &Session) -> Vec<Plan> {
         let info = session.info();
         let writer = Writer {
             name: info.name,
@@ -73,6 +73,7 @@ impl Registry {
                 id: d.id,
                 at_ms: valkyrie_context::docs::parse_rfc3339(&d.created).unwrap_or(0) * 1000,
                 approved: comments.list(d.id).iter().any(|c| approves(&c.text)),
+                item: d.item,
             })
             .collect()
     }

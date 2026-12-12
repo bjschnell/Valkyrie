@@ -694,6 +694,11 @@ filed_by?: [number, number] | null,
  */
 unaccepted?: boolean, 
 /**
+ * Accepted through the plan doc with this id (backlog #364): a piece the
+ * plan's session filed under the plan's item after the user approved it.
+ */
+via_plan?: number | null, 
+/**
  * Handoffs left on it, oldest first: what an agent did and what's left, or
  * the user's own.
  */
