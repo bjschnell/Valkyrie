@@ -174,8 +174,10 @@ uncommitted or unpushed changes. A PR that merged after the wrap-up moves the
 work to merged. With no wrap-up, the row says what the facts show: `asked you:
 <the question>` when the last reply ended on one, `you: merge PR #12`, `CI red
 on PR #12`, `waiting on CI`, `stalled: commits not pushed`, or `you: approve
-plan (doc 18)` for a plan doc no comment has approved yet. Any approving
-comment counts ("lgtm", "go", "sounds good"). A session with no item, branch or
+plan (doc 18)` for a plan doc no comment has approved yet. A comment approves
+only when it says nothing else ("lgtm", "go", "sounds good, thanks"): "great,
+but split step 3", "ok, one change first" or a question leaves the plan
+waiting on you. A session with no item, branch or
 plan only shows when it asked you something. Pull requests are read every five
 minutes, whether `valk supervise` is on or off. Off, they're only read, never
 flagged.

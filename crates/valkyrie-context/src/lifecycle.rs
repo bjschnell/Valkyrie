@@ -539,14 +539,17 @@ pub fn question_line(reply: &str) -> Option<String> {
     Some(crate::digest::clip(&q, QUESTION_MAX))
 }
 
-/// Words that approve a plan, alone or leading a comment ("lgtm", "go ahead,
-/// but…"). The user's answer in doc 14: any approving comment counts.
+/// Words that approve a plan. A comment approves it only when it says nothing
+/// else (backlog #407): "great, but split step 3" is feedback, and an approval
+/// lets the plan's pieces come in accepted (#364).
 const APPROVES: &[&str] = &[
     "lgtm",
     "looks good",
     "look good",
+    "looks great",
     "sounds good",
     "sound good",
+    "sounds great",
     "go ahead",
     "go for it",
     "approved",
@@ -570,23 +573,41 @@ const APPROVES: &[&str] = &[
     "✅",
 ];
 
-/// Words that turn an approving start around ("go … no wait", "not yet").
-const HOLDS: &[&str] = &[
-    "don't", "dont", "do not", "not yet", "hold", "wait", "stop", "no,",
+/// Words an approval can carry without adding anything to it ("yes please",
+/// "looks good to me, thanks").
+const FILLER: &[&str] = &[
+    "please", "to", "me", "thanks", "thank", "you", "ty", "thx", "then", "now", "all", "very",
+    "really", "totally", "it", "this", "that", "plan", "from",
 ];
 
-/// Whether a comment approves the plan it's on: it starts with an approving word
-/// and doesn't hold it back.
+/// Whether a comment approves the plan it's on: it opens with an approving word,
+/// every other word approves too or is filler, and it asks nothing. A change
+/// ("but", "one change", "rename …") or a question holds it.
 pub fn approves(comment: &str) -> bool {
-    let lower = comment.trim().to_lowercase();
-    if HOLDS.iter().any(|h| lower.contains(h)) {
+    let lower = comment.trim().to_lowercase().replace('’', "'");
+    if lower.contains('?') {
         return false;
     }
-    let lead = lower.trim_start_matches(|c: char| !c.is_alphanumeric() && !"👍✅".contains(c));
-    APPROVES.iter().any(|a| {
-        lead.strip_prefix(a)
-            .is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
-    })
+    let spaced = lower.replace('👍', " 👍 ").replace('✅', " ✅ ");
+    let words: Vec<&str> = spaced
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || "👍✅".contains(c)))
+        .map(|w| w.trim_matches('\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let phrases: Vec<Vec<&str>> = APPROVES.iter().map(|a| a.split(' ').collect()).collect();
+    let mut rest = &words[..];
+    let mut approved = false;
+    while let Some(first) = rest.first() {
+        if let Some(p) = phrases.iter().find(|p| rest.starts_with(p)) {
+            rest = &rest[p.len()..];
+            approved = true;
+        } else if approved && FILLER.contains(first) {
+            rest = &rest[1..];
+        } else {
+            return false;
+        }
+    }
+    approved
 }
 
 /// What the daemon saw of a turn so far, for the Stop hook's nudge (backlog #357):
@@ -1169,7 +1190,6 @@ mod tests {
             "LGTM!",
             "go",
             "Go ahead",
-            "sounds good, but keep it small",
             "looks good to me",
             "👍",
             "yes please",
@@ -1184,8 +1204,41 @@ mod tests {
             "not yet",
             "golang?",
             "hold on, what about codex",
+            "sounds good, but keep it small",
         ] {
             assert!(!approves(c), "{c}");
+        }
+    }
+
+    /// Backlog #407: an approving start with a change or a question after it is
+    /// feedback, not an approval, now that an approval lets the plan's pieces
+    /// come in accepted (#364).
+    #[test]
+    fn approval_with_a_change_or_question_holds() {
+        for c in [
+            "great, but split step 3",
+            "ok, one change first",
+            "sure, except step 2",
+            "looks good, though rename the flag",
+            "lgtm, just rename step 2",
+            "yes, and add a test for the cap",
+            "ok?",
+            "sounds good, why the cap of 8?",
+            "makes sense. can we drop step 4",
+            "go ahead after #415 merges",
+        ] {
+            assert!(!approves(c), "{c}");
+        }
+        for c in [
+            "great, thanks!",
+            "Yes, ship it",
+            "sure, makes sense",
+            "ok 👍",
+            "lgtm, go ahead",
+            "Looks good to me, go for it.",
+            "let’s do it",
+        ] {
+            assert!(approves(c), "{c}");
         }
     }
 
