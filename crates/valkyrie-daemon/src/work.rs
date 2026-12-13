@@ -970,4 +970,67 @@ mod tests {
         let (_, branch, ..) = state_for(&app, Some(&gone), &lookup).unwrap();
         assert_eq!(branch.as_deref(), Some("fix/38"));
     }
+
+    /// Backlog #366/#410: a session whose PR waits on review builds the next piece
+    /// in a second worktree, its launch's staying on the PR's branch. Once it took
+    /// that piece with its branch, the stop reads the piece's worktree, wherever
+    /// the shell is, so the row's stalled marks fire for it.
+    #[test]
+    fn a_piece_built_while_a_pr_waits_on_review_is_read_in_its_worktree() {
+        let repo = Repo::new("review");
+        let app = repo.app();
+        // The launch: on the PR's branch, pushed, its PR open and green.
+        git(&app, &["checkout", "--quiet", "-b", "fix/38"]);
+        std::fs::write(app.join("a.txt"), "38").unwrap();
+        commit(&app, "38");
+        git(&app, &["push", "--quiet", "-u", "origin", "fix/38"]);
+        let url38 = "https://example.com/pr/98";
+        let lookup = |_: &Path, which: &str| match which {
+            w if w == "fix/38" || w == url38 => Pr::Open {
+                url: url38.into(),
+                failed: Vec::new(),
+                conflicts: None,
+                head: String::new(),
+                settled: true,
+                author: String::new(),
+            },
+            _ => Pr::None,
+        };
+        // The next piece, as `review_how` tells it: a new worktree off the base.
+        let piece = repo.0.join("app-65");
+        let path = piece.to_str().unwrap();
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "fix/65",
+                path,
+                "origin/main",
+            ],
+        );
+        let item = taken(&app, "fix/65", "");
+        let item = Item { pr: None, ..item };
+        let read = |cwd: &Path| {
+            let dir = judged(cwd, Some(&item), Some(&app)).expect("the session's work");
+            assert_eq!(dir.canonicalize().unwrap(), piece.canonicalize().unwrap());
+            let (state, branch, ..) = state_for(cwd, Some(&item), &lookup).unwrap();
+            (state, branch.unwrap_or_default())
+        };
+        // Nothing of its own yet: the launch's PR is green, the piece clean.
+        assert_eq!(read(&app), (State::Clean, "fix/65".into()));
+        // Uncommitted, committed, pushed with no PR: each seen from the launch's
+        // cwd and from the piece's own.
+        std::fs::write(piece.join("a.txt"), "65").unwrap();
+        assert_eq!(read(&app), (State::Uncommitted, "fix/65".into()));
+        assert_eq!(read(&piece), (State::Uncommitted, "fix/65".into()));
+        commit(&piece, "65");
+        assert_eq!(read(&app), (State::Unpushed, "fix/65".into()));
+        assert_eq!(read(&piece), (State::Unpushed, "fix/65".into()));
+        git(&piece, &["push", "--quiet", "-u", "origin", "fix/65"]);
+        assert_eq!(read(&app), (State::NoPr, "fix/65".into()));
+        assert_eq!(read(&piece), (State::NoPr, "fix/65".into()));
+    }
 }
