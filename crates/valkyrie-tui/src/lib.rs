@@ -4858,6 +4858,9 @@ impl App {
             .filter(|i| page.is_none_or(|p| p.holds(i)))
             .cloned()
             .collect();
+        if let Some(p) = page.filter(|p| p.filter == backlog::Filter::Features) {
+            return backlog::feature_rows(&self.items, |i| p.holds(i), &self.sessions, self.boot());
+        }
         let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot());
         if let Some(p) = page {
             rows.retain(|(lane, item)| p.filter.shows(*lane, item));

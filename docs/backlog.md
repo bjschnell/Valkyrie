@@ -38,6 +38,14 @@ lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
 
+A feature of several items reads best on Backlog's Features tab (web:
+Board · Features; TUI: `]` to Features). Each item hangs under the item it's a piece
+of (`--parent`), or else the first one it comes after (`--after`), so a chain of
+phases is one tree: a line over it says how many are done and which to start
+next, and each row says where it stands, who's on it and whose pull request
+should merge before its own. Finished features fold away until asked for. An
+item's card, and the TUI's detail, show the tree it's in.
+
 Once you approve a plan doc (a comment like "lgtm", "go" or "sounds good"), the
 pieces its session then files under the plan's item (`--parent`) come in already
 accepted, marked `accepted via plan (doc M)`. Only that session's pieces of that
