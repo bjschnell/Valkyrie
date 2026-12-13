@@ -846,15 +846,18 @@ impl Store {
         Ok(Some(blocks + 1))
     }
 
-    /// Records a `ship` block on `branch`, pushed with no pull request, at `head`
-    /// (#88) and says whether it's the first for that head. The block asks once
-    /// per pushed head: an agent that heard it and still stops (waiting on CI,
-    /// not finished, its pull request refused) is let through until it pushes
-    /// again. Branches not blocked for [`FAILURE_DAYS`] are forgotten.
+    /// Records a `ship` block on `branch` at `head`, its work in `state` (`no-pr`
+    /// or `unpushed`), and says whether it's the first for that head and state.
+    /// The block asks once per head (#88, #406): an agent that heard it and still
+    /// stops (waiting on CI, not finished, its push or pull request refused) is
+    /// let through until it commits or pushes again. A record from before `state`
+    /// was kept counts as `no-pr`. Branches not blocked for [`FAILURE_DAYS`] are
+    /// forgotten.
     pub fn record_ship_block(
         &self,
         root: &Path,
         branch: &str,
+        state: &str,
         head: &str,
         now: u64,
     ) -> Result<bool> {
@@ -870,12 +873,14 @@ impl Store {
         map.retain(|_, v| {
             now.saturating_sub(v["at"].as_u64().unwrap_or(0)) <= FAILURE_DAYS * 86_400
         });
-        if map.get(branch).and_then(|v| v["head"].as_str()) == Some(head) {
+        if map.get(branch).is_some_and(|v| {
+            v["head"].as_str() == Some(head) && v["state"].as_str().unwrap_or("no-pr") == state
+        }) {
             return Ok(false);
         }
         map.insert(
             branch.to_owned(),
-            serde_json::json!({"head": head, "at": now}),
+            serde_json::json!({"head": head, "state": state, "at": now}),
         );
         self.mark_project(root)?;
         write_atomic(&path, &format!("{all}\n"))?;
@@ -2673,7 +2678,7 @@ mod tests {
         let f = Fixture::new("ship-block");
         let record = |branch, head, at| {
             f.store
-                .record_ship_block(&f.repo, branch, head, at)
+                .record_ship_block(&f.repo, branch, "no-pr", head, at)
                 .unwrap()
         };
         assert!(record("fix/a", "aaa", 1));
@@ -2683,6 +2688,16 @@ mod tests {
         assert!(!record("fix/a", "bbb", 5));
         let later = 4 + FAILURE_DAYS * 86_400 + 1;
         assert!(record("fix/a", "bbb", later), "forgotten after a while");
+        // Unpushed at a head, then pushed at the same head: asked about each.
+        let state = |state, head, at| {
+            f.store
+                .record_ship_block(&f.repo, "fix/c", state, head, at)
+                .unwrap()
+        };
+        assert!(state("unpushed", "ccc", 1));
+        assert!(!state("unpushed", "ccc", 2));
+        assert!(state("no-pr", "ccc", 3), "pushed: a new question");
+        assert!(!state("no-pr", "ccc", 4));
     }
 
     #[test]
