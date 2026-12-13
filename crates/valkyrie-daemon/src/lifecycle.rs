@@ -85,16 +85,17 @@ impl Registry {
     }
 
     /// Classifies one session's work again, its backlog items read as `items`.
+    /// The item is the one it joined last whatever its status, not just an open
+    /// one, so a shipped item still reads `#N shipped` (backlog #405).
     fn reclassify_in(&self, session: &Session, items: &[Item]) {
         let id = session.info().id;
-        let item = self.item_of_in(items, id);
         let plans = self.plans_of(session);
         let chain = Chain {
             work: session_work(items, self.boot, id),
             items,
             boot: self.boot,
         };
-        if session.reclassify(item.as_ref(), &plans, &chain) {
+        if session.reclassify(chain.work.item, &plans, &chain) {
             self.host.changed.notify_one();
         }
     }
@@ -170,5 +171,65 @@ mod tests {
         ));
         assert_eq!(seen(&Pr::None), Some(PrSeen::None));
         assert_eq!(seen(&Pr::Unknown), None);
+    }
+
+    /// Backlog #405: a session's item shipped with no PR still reads
+    /// `#N shipped`, so the classifier gets the item whatever its status.
+    #[test]
+    fn a_shipped_item_reads_shipped_on_its_sessions_row() {
+        use valkyrie_proto::{ItemChange, ItemStatus, NewItem};
+        let dir = std::env::temp_dir().join(format!("valkyrie-405-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            cwd: Some(std::env::temp_dir()),
+            name: None,
+            size: valkyrie_proto::Size { cols: 40, rows: 10 },
+            env: Vec::new(),
+            worktree: None,
+            hidden: false,
+        };
+        let session = Session::spawn(5, spec, &registry.host).unwrap();
+        let item = {
+            let backlog = registry.backlog.locked();
+            let new = NewItem {
+                title: "Fix it".into(),
+                ..Default::default()
+            };
+            let id = backlog.add(&new, "human", 1).unwrap().id;
+            backlog
+                .taken(id, 5, registry.boot, &[], Some("fix/a"), None, None, 10)
+                .unwrap();
+            backlog
+                .change(
+                    id,
+                    &ItemChange::Status {
+                        status: ItemStatus::Shipped,
+                    },
+                    20,
+                )
+                .unwrap()
+        };
+        registry.reclassify(&session);
+        let work = session.info().work.expect("classified");
+        assert_eq!(work.stage, Some(valkyrie_proto::Stage::Shipped), "{work:?}");
+        assert!(
+            work.line.contains(&format!("#{} shipped", item.number)),
+            "{}",
+            work.line
+        );
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
