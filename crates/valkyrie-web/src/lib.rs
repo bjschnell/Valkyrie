@@ -65,14 +65,26 @@ const MANAGED_EVERY: Duration = Duration::from_secs(2);
 /// upgrade to hand the socket over, short enough not to hold the port for long.
 const MANAGED_ORPHANED: u32 = 5;
 
-/// Ends once a daemon-started server should stop: the setting is off, or its
-/// daemon hasn't answered for a while (it exited, and the next one starts its own).
+/// Ends once a daemon-started server should stop: the setting is off, the daemon
+/// that started it died (it was reparented: killed, crashed), or its daemon
+/// hasn't answered for a while (it exited, and the next one starts its own).
+///
+/// The parent counts first (backlog #400): a daemon killed and started again on
+/// the same socket answers here, so the old server, on the old binary, would keep
+/// the port from the new daemon's own. An upgrade handoff execs in place, as does
+/// this server when it follows one, so neither changes the parent.
 async fn managed_until_stopped(socket: PathBuf) -> &'static str {
+    #[cfg(unix)]
+    let daemon = std::os::unix::process::parent_id();
     let mut missed = 0;
     loop {
         tokio::time::sleep(MANAGED_EVERY).await;
         if !valkyrie_proto::setting_on("VALK_WEB_SERVER", "web_server") {
             return "the web server was turned off";
+        }
+        #[cfg(unix)]
+        if std::os::unix::process::parent_id() != daemon {
+            return "the daemon that started it died";
         }
         match valkyrie_proto::ipc::connect(&socket).await {
             Ok(_) => missed = 0,
