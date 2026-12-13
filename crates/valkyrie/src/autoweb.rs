@@ -140,6 +140,8 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
     web::server(child.as_ref().and_then(|(c, _)| c.pid()));
     let mut default_url: Option<(SocketAddr, String, Instant)> = None;
     let mut retired = false;
+    // What the last look found, so a taken port is logged once, not every look.
+    let mut last: Option<WebRun> = None;
     loop {
         // First, so the daemon is listening before its server connects to it.
         tokio::time::sleep(EVERY).await;
@@ -181,6 +183,14 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
         } else if std::net::TcpListener::bind(place.listen).is_err() {
             // Something else has it: another program, or an old `valk web` in a
             // terminal from before ADR-0023.
+            if last != Some(WebRun::Taken) {
+                tracing::warn!(
+                    "can't start valk web: something else listens on {}, so browsers \
+                     there get its app, not this daemon's; `ss -ltnp | grep :{}` names it",
+                    place.listen,
+                    place.listen.port()
+                );
+            }
             WebRun::Taken
         } else {
             match start(&exe, &socket, &place, &mode) {
@@ -209,6 +219,7 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
                 default_url = Some((listen, url, Instant::now()));
             }
         }
+        last = Some(run);
         web::report(Report {
             run,
             listen: place.listen,

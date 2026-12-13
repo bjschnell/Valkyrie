@@ -61,6 +61,11 @@ pub struct Sender {
 impl Sender {
     pub fn new(secret: &[u8; 32]) -> Result<Self> {
         // reqwest is built without a default TLS provider; this picks ring.
+        // rustls 0.23.48 deprecates ring for lacking post-quantum key
+        // exchange. Its replacement, aws-lc-rs, needs cmake and a C toolchain
+        // on every platform we build for, and push posts carry nothing that
+        // needs forward secrecy against a future quantum adversary.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let secret = SecretKey::from_slice(secret).context("VAPID key")?;
         let public = URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false));
