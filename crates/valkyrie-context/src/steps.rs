@@ -96,6 +96,7 @@ impl Record {
                 StepAction::Rerun,
                 StepAction::Leave,
                 StepAction::Launch,
+                StepAction::Continue,
             ]
             .into_iter()
             .find(|a| a.as_str() == s)
@@ -166,6 +167,14 @@ pub fn said(r: &Record) -> String {
         StepAction::Rerun => format!("rerun failed jobs on {on}"),
         StepAction::Launch => format!("start {on}"),
         StepAction::Leave => format!("leave {on}"),
+        // A live conflict's answers aren't steps on a PR (backlog #350); never
+        // recorded as one.
+        StepAction::Reassign => format!("reassign {on}"),
+        StepAction::Combine => format!("combine {on}"),
+        StepAction::Continue if r.trigger == Trigger::Review => {
+            format!("start the next piece while {on} waits on review")
+        }
+        StepAction::Continue => format!("carry on to the next piece after {on}"),
     };
     match (r.policy, r.taken) {
         (Some(id), taken) => format!("policy #{id}: {}", what(taken)),
@@ -252,7 +261,9 @@ pub struct Offer {
 /// when it was offered first) starts the count over. Answers count from when a
 /// policy for the step was last reviewed, so one just retired isn't offered back
 /// at once; none is offered while one is active or waits on the user, or for
-/// [`REJECTED_DAYS`] after one was rejected.
+/// [`REJECTED_DAYS`] after one was rejected. A `continue` on `review` (backlog
+/// #366) is offered only once the `continue` on `shipped` policy is active and has
+/// taken [`crate::chain::RAN`] pieces itself.
 pub fn offers(records: &[Record], project: &[Decision], now: u64) -> Vec<Offer> {
     let mut out = Vec::new();
     for &(action, on) in LEARNABLE {
@@ -267,7 +278,7 @@ pub fn offers(records: &[Record], project: &[Decision], now: u64) -> Vec<Offer> 
             DecisionStatus::Rejected => now.saturating_sub(d.updated) < REJECTED_DAYS * 86_400,
             _ => false,
         });
-        if blocked {
+        if blocked || (on == Trigger::Review && !continue_ran(records, project)) {
             continue;
         }
         let since = mine.iter().map(|d| d.updated).max().unwrap_or(0);
@@ -296,6 +307,20 @@ pub fn offers(records: &[Record], project: &[Decision], now: u64) -> Vec<Offer> 
     out
 }
 
+/// Whether chain-continue has run for a while (backlog #366): its `shipped`
+/// policy is active and has taken [`crate::chain::RAN`] pieces itself.
+fn continue_ran(records: &[Record], project: &[Decision]) -> bool {
+    let Some(id) = policy::step_policy(project, StepAction::Continue, Trigger::Shipped) else {
+        return false;
+    };
+    records
+        .iter()
+        .filter(|r| r.trigger == Trigger::Shipped && r.taken == StepAction::Continue)
+        .filter(|r| r.policy == Some(id))
+        .count()
+        >= crate::chain::RAN
+}
+
 /// The proposal's title and body: the settings, then the answers quoted as
 /// evidence, on `>` lines a policy's settings skip.
 pub fn proposal(offer: &Offer) -> (String, String) {
@@ -303,6 +328,14 @@ pub fn proposal(offer: &Offer) -> (String, String) {
         StepAction::MergeBase => "Merge the base into a PR that conflicts with it, without asking",
         StepAction::CiFix => "Send the agent to fix a PR whose CI went red, without asking",
         StepAction::Launch => "Start the next ready backlog item when there's room, without asking",
+        StepAction::Continue if offer.step.on == Trigger::Review => {
+            "While a session's PR waits on your review, start the next piece of its chain \
+             that doesn't wait on it, without asking"
+        }
+        StepAction::Continue => {
+            "When a session's item ships, carry on to the next ready piece of its chain, \
+             without asking"
+        }
         _ => "Rerun failed jobs the supervisor calls a flake, without asking",
     };
     let mut body = format!(
@@ -311,8 +344,19 @@ pub fn proposal(offer: &Offer) -> (String, String) {
         offer.step.on.as_str()
     );
     let launch = offer.step.action == StepAction::Launch;
+    let carry = offer.step.action == StepAction::Continue;
+    let review = carry && offer.step.on == Trigger::Review;
     body.push_str(&if launch {
         "> Learned from the supervisor's offers you took (launch on a ready item):\n".to_owned()
+    } else if review {
+        "> Learned, once chain-continue had run for a while, from your replies to a \
+         session whose PR waited on review while a piece of its chain didn't wait on it \
+         (\"next\", \"keep going\"):\n"
+            .to_owned()
+    } else if carry {
+        "> Learned from your replies to a wrap-up that named the next piece of a chain \
+         (\"next\", \"keep going\"):\n"
+            .to_owned()
     } else {
         format!(
             "> Learned from the supervisor's offers you took ({} on a {} PR):\n",
@@ -327,9 +371,21 @@ pub fn proposal(offer: &Offer) -> (String, String) {
             body.push_str(&format!("> {} ({})\n", r.pr, r.session));
         }
     }
-    body.push_str(if launch {
+    body.push_str(if review {
+        "> Accepted, while a session's PR waits on your review, the session starts the next \
+         piece of its chain that has no after-link on it (a sibling under the same parent), \
+         on a new branch in a new worktree, while the week's quota is under quota_hold. A \
+         session holds one PR in review at a time, and stops at three items. Retiring it \
+         stops it.\n"
+    } else if launch {
         "> Accepted, it starts the next ready item while fewer than max_running agent \
          sessions run in the repository; retiring it stops it.\n"
+    } else if carry {
+        "> Accepted, a session whose item ships takes the next ready piece of its chain \
+         (a sibling under the same parent, or an item that waited on it) in the same \
+         session, while the week's quota is under quota_hold. Every third item goes to a \
+         fresh session with its brief and the last wrap. The chain stops at a piece \
+         waiting on anything outside it; retiring it stops it.\n"
     } else {
         "> Accepted, it runs without asking on an idle session; retiring it stops it.\n"
     });
@@ -379,7 +435,7 @@ mod tests {
         }
     }
 
-    use StepAction::{CiFix, Launch, Leave, MergeBase, Rerun};
+    use StepAction::{CiFix, Continue, Launch, Leave, MergeBase, Rerun};
     const NOW: u64 = 100 * 86_400;
 
     fn learned(records: &[Record], decisions: &[Decision]) -> Vec<(StepAction, Trigger)> {
@@ -429,6 +485,105 @@ mod tests {
         for r in &records {
             assert_eq!(Record::from_json(&r.to_json()).as_ref(), Some(r));
         }
+    }
+
+    /// "next" after two ships, by the item that shipped: a `continue` policy.
+    #[test]
+    fn going_on_after_two_ships_becomes_a_continue_policy() {
+        let after = |at: u64, shipped: u32| {
+            let mut r = rec(at, &format!("after #{shipped}"), Continue, Continue);
+            r.trigger = Trigger::Shipped;
+            r
+        };
+        let one = [after(NOW - 10, 4)];
+        assert!(learned(&one, &[]).is_empty());
+        let records = [after(NOW - 10, 4), after(NOW - 5, 5)];
+        assert_eq!(learned(&records, &[]), vec![(Continue, Trigger::Shipped)]);
+        let (title, body) = proposal(&offers(&records, &[], NOW).remove(0));
+        assert!(
+            title.starts_with("When a session's item ships, carry on"),
+            "{title}"
+        );
+        assert!(
+            body.starts_with("template: continue\non: shipped\n"),
+            "{body}"
+        );
+        assert!(body.contains("(after #5)"), "{body}");
+        assert!(
+            body.contains("Every third item goes to a fresh session"),
+            "{body}"
+        );
+        assert!(policy::check(&body, false).is_ok(), "{body}");
+        // A habit is the user's everywhere; a continue is learned in a repository.
+        assert!(policy::check(&body, true).is_err(), "{body}");
+        for r in &records {
+            assert_eq!(Record::from_json(&r.to_json()).as_ref(), Some(r));
+        }
+        assert_eq!(
+            said(&records[1]),
+            format!("you took: carry on to the next piece after PR #{}", NOW - 5)
+        );
+    }
+
+    /// "next" to two sessions whose PR waited on review: a `continue` on
+    /// `review`, but only once chain-continue's own policy took three pieces.
+    #[test]
+    fn going_on_while_in_review_is_offered_once_chain_continue_ran() {
+        let shipped = policy(
+            7,
+            DecisionStatus::Active,
+            1,
+            "template: continue\non: shipped",
+        );
+        let ran = |n: u64| -> Vec<Record> {
+            (0..n)
+                .map(|i| {
+                    let mut r = rec(NOW - 100 + i, &format!("after #{i}"), Continue, Continue);
+                    r.trigger = Trigger::Shipped;
+                    r.policy = Some(7);
+                    r
+                })
+                .collect()
+        };
+        let waits = |at: u64, n: u32| {
+            let mut r = rec(at, &format!("while #{n} waits"), Continue, Continue);
+            r.trigger = Trigger::Review;
+            r
+        };
+        let replies = [waits(NOW - 10, 4), waits(NOW - 5, 5)];
+        let with = |ran: Vec<Record>| [ran, replies.to_vec()].concat();
+        let review = |records: &[Record], decisions: &[Decision]| {
+            learned(records, decisions).contains(&(Continue, Trigger::Review))
+        };
+        // No chain-continue policy, or one that hasn't run three times: nothing.
+        assert!(!review(&with(ran(3)), &[]));
+        assert!(!review(&with(ran(2)), std::slice::from_ref(&shipped)));
+        let records = with(ran(3));
+        assert!(review(&records, std::slice::from_ref(&shipped)));
+        // One reply isn't a habit.
+        assert!(!review(
+            &[ran(3), vec![waits(NOW - 5, 5)]].concat(),
+            std::slice::from_ref(&shipped)
+        ));
+
+        let offer = offers(&records, &[shipped], NOW)
+            .into_iter()
+            .find(|o| o.step.on == Trigger::Review)
+            .unwrap();
+        let (title, body) = proposal(&offer);
+        assert!(title.starts_with("While a session's PR waits"), "{title}");
+        assert!(
+            body.starts_with("template: continue\non: review\n"),
+            "{body}"
+        );
+        assert!(policy::check(&body, false).is_ok(), "{body}");
+        assert_eq!(
+            said(&records[4]),
+            format!(
+                "you took: start the next piece while PR #{} waits on review",
+                NOW - 5
+            )
+        );
     }
 
     #[test]

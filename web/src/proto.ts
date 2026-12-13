@@ -49,6 +49,9 @@ export const STEP_LABEL: Record<StepAction, string> = {
   rerun: "Rerun failed jobs",
   leave: "Leave it",
   launch: "Start an agent on it",
+  reassign: "Make it the owner",
+  combine: "Fold its work into the owner's",
+  continue: "Carry on to the next piece of its chain",
 };
 
 export const DECISION_KINDS: DecisionKind[] = [
@@ -91,4 +94,11 @@ export const STATE_LABEL: Record<AgentState, string> = {
   interrupted: "interrupted?",
   stale: "stale",
   exited: "exited",
+  unknown: "unknown",
 };
+
+/** A state's label. The app gets the daemon's frames as they are, so a newer
+ *  daemon's state this build doesn't know reads as "unknown". */
+export function stateLabel(state: AgentState): string {
+  return STATE_LABEL[state] ?? STATE_LABEL.unknown;
+}

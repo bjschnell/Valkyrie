@@ -131,9 +131,10 @@ pub(crate) struct Taken {
 }
 
 impl Taken {
-    /// The number of the first prompt after the step's own: the user's.
-    fn first_theirs(&self) -> u64 {
-        self.prompts + u64::from(self.typed) + 1
+    /// The number of the step's own prompt, or of the last before it when it
+    /// typed none: one the user typed after it overrides the step.
+    fn own(&self) -> u64 {
+        self.prompts + u64::from(self.typed)
     }
 }
 
@@ -155,19 +156,28 @@ pub(crate) enum Judged {
 /// Judges a step a policy took from the session's prompts and state and the PR
 /// as the poll read it. Handled: the next settled read is clean (or the PR merged
 /// or closed). Overridden: the user prompted the session before that.
-pub(crate) fn judge(taken: &Taken, exited: bool, prompts: u64, resting: bool, pr: &Pr) -> Judged {
-    let theirs = taken.prompts + u64::from(taken.typed);
+/// `typed`: whether the user typed a prompt after the step's own. One they
+/// didn't (a task notification) is just another turn for the agent (#367).
+pub(crate) fn judge(
+    taken: &Taken,
+    exited: bool,
+    prompts: u64,
+    typed: bool,
+    resting: bool,
+    pr: &Pr,
+) -> Judged {
+    let own = taken.own();
     if exited || taken.at.elapsed() > JUDGE_WITHIN {
         return Judged::Drop;
     }
-    if prompts > theirs {
+    if typed {
         return Judged::Outcome {
             overridden: true,
             how: "prompt",
         };
     }
     // The step's own prompt not heard yet, or the agent still on it.
-    if prompts < theirs || !resting {
+    if prompts < own || !resting {
         return Judged::Wait;
     }
     match pr {
@@ -182,8 +192,8 @@ pub(crate) fn judge(taken: &Taken, exited: bool, prompts: u64, resting: bool, pr
             let clean = match taken.trigger {
                 Trigger::Conflicting => conflicts.is_none(),
                 Trigger::Red => failed.is_empty(),
-                // A launch isn't judged by a pull request.
-                Trigger::Ready => true,
+                // A launch or a continue isn't judged by a pull request.
+                Trigger::Ready | Trigger::Shipped | Trigger::Review => true,
             };
             if clean {
                 Judged::Outcome {
@@ -550,6 +560,9 @@ impl Registry {
 
     /// The flag `session` shows, with its offer, for its queue row.
     pub(crate) fn flag_of(&self, session: &crate::session::Session, id: SessionId) -> Option<Flag> {
+        if let Some(flag) = self.conflict_flag(session, id) {
+            return Some(flag);
+        }
         let (seq, reason) = session.flag()?;
         let sup = self.supervisor.locked();
         let offer = sup.offers.get(&id).filter(|o| o.seq == seq);
@@ -559,6 +572,7 @@ impl Registry {
             seq,
             step: offer.and_then(|o| o.step.clone()),
             working: offer.is_some_and(|o| o.step.is_none()),
+            conflict: None,
         })
     }
 
@@ -602,6 +616,10 @@ impl Registry {
         peer: Option<Peer>,
     ) -> Result<Reply> {
         self.caller(peer).vouch("taking a supervisor step")?;
+        // A conflict between live agents that went to the user (backlog #350).
+        if let Some(said) = self.untangle_step(id, seq, action)? {
+            return Ok(Reply::StepTaken { said });
+        }
         let session = self.get(id)?;
         let shown = session.flag().map(|(s, _)| s);
         let offer = {
@@ -677,6 +695,13 @@ impl Registry {
         let said = match action {
             StepAction::Leave => format!("left session {id}'s flag for you"),
             StepAction::Launch => bail!("launch is offered on a ready item, not a flagged session"),
+            StepAction::Continue => bail!("continue is learned from a shipped item, not offered"),
+            StepAction::Reassign | StepAction::Combine => {
+                bail!(
+                    "{} is offered on a conflict between agents",
+                    action.as_str()
+                )
+            }
             StepAction::MergeBase => {
                 let base = offer.base.as_deref().unwrap_or("its base branch");
                 let checks = self.checks_of(&offer.project);
@@ -858,17 +883,19 @@ impl Registry {
         for (id, t) in taken {
             let (judged, said, name) = match self.get(id) {
                 Ok(s) => {
-                    let judged = judge(&t, s.exited(), s.prompts(), s.resting(), pr);
                     // The user's own prompt that came first overrode the step.
-                    let said = matches!(
-                        judged,
-                        Judged::Outcome {
-                            overridden: true,
-                            ..
-                        }
-                    )
-                    .then(|| s.said(t.first_theirs()))
-                    .flatten();
+                    let said = s.typed_after(t.own());
+                    let judged =
+                        judge(&t, s.exited(), s.prompts(), said.is_some(), s.resting(), pr);
+                    let said = said.filter(|_| {
+                        matches!(
+                            judged,
+                            Judged::Outcome {
+                                overridden: true,
+                                ..
+                            }
+                        )
+                    });
                     (judged, said, Some(s.info().name))
                 }
                 Err(_) => (Judged::Drop, None, None),
@@ -1296,62 +1323,68 @@ mod tests {
         let merge = taken(Trigger::Conflicting, true);
         // Its own prompt not heard yet, or the agent still at work: wait.
         assert_eq!(
-            judge(&merge, false, 4, true, &open(false, false, true)),
+            judge(&merge, false, 4, false, true, &open(false, false, true)),
             Judged::Wait
         );
         assert_eq!(
-            judge(&merge, false, 5, false, &open(false, false, true)),
+            judge(&merge, false, 5, false, false, &open(false, false, true)),
             Judged::Wait
         );
         // Back at rest: GitHub still working out mergeability, then clean.
         assert_eq!(
-            judge(&merge, false, 5, true, &open(false, false, false)),
+            judge(&merge, false, 5, false, true, &open(false, false, false)),
             Judged::Wait
         );
         assert_eq!(
-            judge(&merge, false, 5, true, &open(false, true, true)),
+            judge(&merge, false, 5, false, true, &open(false, true, true)),
             handled
         );
         // Still conflicting: not handled, nothing to record.
         assert_eq!(
-            judge(&merge, false, 5, true, &open(true, false, true)),
+            judge(&merge, false, 5, false, true, &open(true, false, true)),
             Judged::Drop
+        );
+        // A task notification after the step isn't the user (#367): the agent
+        // takes the turn and the step is judged by the pull request as ever.
+        assert_eq!(
+            judge(&merge, false, 6, false, true, &open(false, true, true)),
+            handled
         );
         // The user prompted it first.
         assert_eq!(
-            judge(&merge, false, 6, false, &open(false, false, true)),
+            judge(&merge, false, 6, true, false, &open(false, false, true)),
             Judged::Outcome {
                 overridden: true,
                 how: "prompt"
             }
         );
         assert_eq!(
-            judge(&merge, true, 5, true, &open(false, false, true)),
+            judge(&merge, true, 5, false, true, &open(false, false, true)),
             Judged::Drop
         );
         // A rerun types nothing: any prompt is the user's; red is judged once CI ran.
         let rerun = taken(Trigger::Red, false);
         assert_eq!(
-            judge(&rerun, false, 4, true, &open(false, false, false)),
+            judge(&rerun, false, 4, false, true, &open(false, false, false)),
             Judged::Wait
         );
         assert_eq!(
-            judge(&rerun, false, 4, true, &open(true, false, true)),
+            judge(&rerun, false, 4, false, true, &open(true, false, true)),
             handled
         );
         assert_eq!(
-            judge(&rerun, false, 4, true, &open(false, true, true)),
+            judge(&rerun, false, 4, false, true, &open(false, true, true)),
             Judged::Drop
         );
         assert!(matches!(
-            judge(&rerun, false, 5, true, &open(false, false, true)),
+            judge(&rerun, false, 5, true, true, &open(false, false, true)),
             Judged::Outcome {
                 overridden: true,
                 ..
             }
         ));
         assert!(matches!(
-            judge(&rerun, false, 4, true, &Pr::merged("u")),
+            judge(&rerun, false, 4, false, true, &Pr::merged("u")),
             Judged::Outcome {
                 overridden: false,
                 ..

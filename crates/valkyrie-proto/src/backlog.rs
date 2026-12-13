@@ -199,6 +199,10 @@ pub struct Item {
     /// reopening it makes it proposed again rather than open.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unaccepted: bool,
+    /// Accepted through the plan doc with this id (backlog #364): a piece the
+    /// plan's session filed under the plan's item after the user approved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_plan: Option<u32>,
     /// Handoffs left on it, oldest first: what an agent did and what's left, or
     /// the user's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -313,9 +317,20 @@ impl SessionWork<'_> {
         self.item.is_none() && self.rows.is_empty()
     }
 
-    /// Rows not shipped or dropped yet.
+    /// Rows not shipped or dropped yet: the required ones of a session on an
+    /// item (what it filed along the way doesn't hold its chain open, #362), or
+    /// everything an ad-hoc session filed.
     pub fn left(&self) -> usize {
-        self.rows.iter().filter(|(_, i)| !i.closed()).count()
+        self.left_items().len()
+    }
+
+    /// Those rows, in order.
+    pub fn left_items(&self) -> Vec<&Item> {
+        self.rows
+            .iter()
+            .filter(|(role, i)| !i.closed() && (self.item.is_none() || *role == WorkRole::Required))
+            .map(|(_, i)| *i)
+            .collect()
     }
 
     /// The line under the list: `2 left`, `only #346 left`, or `all clear`.
@@ -329,8 +344,8 @@ impl SessionWork<'_> {
 }
 
 /// The work of `session` on the daemon `boot`: the item it joined last, then its
-/// pieces and what it comes after (required), then what the session filed
-/// (related). Shipped and dropped rows stay, after the rest, so a finished
+/// pieces, what it comes after and the other pieces of its parent (required: its
+/// chain, #362), then what the session filed (related). Shipped and dropped rows stay, after the rest, so a finished
 /// chain reads as finished rather than empty.
 pub fn session_work(items: &[Item], boot: u64, session: SessionId) -> SessionWork<'_> {
     let item = items
@@ -353,6 +368,14 @@ pub fn session_work(items: &[Item], boot: u64, session: SessionId) -> SessionWor
                 .filter_map(|id| items.iter().find(|i| i.id == *id))
                 .map(|b| (WorkRole::Required, b)),
         );
+        if let Some(parent) = parent {
+            found.extend(
+                parent
+                    .children(items)
+                    .into_iter()
+                    .map(|c| (WorkRole::Required, c)),
+            );
+        }
     }
     found.extend(
         items
@@ -372,6 +395,174 @@ pub fn session_work(items: &[Item], boot: u64, session: SessionId) -> SessionWor
     // Stable: what's left first, then what's done; required before related in each.
     rows.sort_by_key(|(role, i)| (i.closed(), *role == WorkRole::Related));
     SessionWork { item, parent, rows }
+}
+
+/// The item `item` hangs under in a feature tree (backlog #408): the item it's a
+/// piece of, else the first item it waits on, in its own repository. One place
+/// only, so an item waiting on two features' pieces doesn't glue them into one;
+/// its other waits stay its `after` tags.
+pub fn tree_parent<'a>(item: &Item, items: &'a [Item]) -> Option<&'a Item> {
+    let find = |id: u32| {
+        items
+            .iter()
+            .find(|i| i.id == id && i.id != item.id && i.project == item.project)
+    };
+    match item.parent {
+        Some(p) => find(p),
+        None => item.blocked_by.iter().find_map(|&b| find(b)),
+    }
+}
+
+/// A feature of several items (backlog #408): a root and every item that hangs
+/// under it (`tree_parent`), as a tree.
+#[derive(Debug, PartialEq)]
+pub struct Feature<'a> {
+    pub root: &'a Item,
+    /// Every item in it, the root first, in tree order: each straight after the
+    /// item it hangs under, the oldest sibling first. With its depth, the root 0.
+    pub nodes: Vec<(usize, &'a Item)>,
+}
+
+impl<'a> Feature<'a> {
+    /// How many of its items are shipped or dropped, of how many it has.
+    pub fn progress(&self) -> (usize, usize) {
+        let done = self.nodes.iter().filter(|(_, i)| i.closed()).count();
+        (done, self.nodes.len())
+    }
+
+    /// Every item in it shipped or dropped.
+    pub fn finished(&self) -> bool {
+        self.nodes.iter().all(|(_, i)| i.closed())
+    }
+
+    pub fn contains(&self, id: u32) -> bool {
+        self.nodes.iter().any(|(_, i)| i.id == id)
+    }
+
+    /// The item to start next: open, never started, waiting on nothing
+    /// unfinished, the first in the order to work them (`order`), as `valk todo
+    /// next` would pick within the feature.
+    pub fn next(&self, items: &[Item]) -> Option<&'a Item> {
+        let order = order(items);
+        self.nodes
+            .iter()
+            .map(|(_, i)| *i)
+            .filter(|i| {
+                i.status == ItemStatus::Open
+                    && i.sessions.is_empty()
+                    && i.pr.is_none()
+                    && i.waiting_on(items).is_empty()
+            })
+            .min_by(|a, b| order(a, b))
+    }
+
+    /// When it last changed: its newest item's `updated`.
+    pub fn updated(&self) -> u64 {
+        self.nodes.iter().map(|(_, i)| i.updated).max().unwrap_or(0)
+    }
+}
+
+/// Every feature in `items` (backlog #408): each tree of two items or more, the
+/// unfinished first in the order to work their roots, then the finished, the
+/// most recently changed first.
+pub fn features(items: &[Item]) -> Vec<Feature<'_>> {
+    let by_id: std::collections::HashMap<u32, &Item> = items.iter().map(|i| (i.id, i)).collect();
+    // `tree_parent` for each, by a map rather than a search.
+    let up: Vec<Option<u32>> = items
+        .iter()
+        .map(|item| {
+            let find = |id: u32| {
+                by_id
+                    .get(&id)
+                    .filter(|i| i.id != item.id && i.project == item.project)
+                    .map(|i| i.id)
+            };
+            match item.parent {
+                Some(p) => find(p),
+                None => item.blocked_by.iter().find_map(|&b| find(b)),
+            }
+        })
+        .collect();
+    // Each item's children, the oldest first.
+    let mut kids: std::collections::HashMap<u32, Vec<&Item>> = Default::default();
+    for (i, u) in items.iter().zip(&up) {
+        if let Some(u) = u {
+            kids.entry(*u).or_default().push(i);
+        }
+    }
+    for k in kids.values_mut() {
+        k.sort_by_key(|i| i.id);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    // Roots by id, then whatever a loop of waits left unreached, from its oldest.
+    let mut starts: Vec<&Item> = items
+        .iter()
+        .zip(&up)
+        .filter(|(_, u)| u.is_none())
+        .map(|(i, _)| i)
+        .collect();
+    starts.sort_by_key(|i| i.id);
+    let mut rest: Vec<&Item> = items.iter().collect();
+    rest.sort_by_key(|i| i.id);
+    for root in starts.into_iter().chain(rest) {
+        if seen.contains(&root.id) {
+            continue;
+        }
+        let nodes = grow(root, &kids, &mut seen);
+        if nodes.len() > 1 {
+            out.push(Feature { root, nodes });
+        }
+    }
+    let order = order(items);
+    out.sort_by(|a, b| {
+        a.finished().cmp(&b.finished()).then_with(|| {
+            if a.finished() {
+                b.updated().cmp(&a.updated())
+            } else {
+                order(a.root, b.root)
+            }
+        })
+    });
+    out
+}
+
+/// The tree under `root`, depth first, children oldest first, each item once.
+fn grow<'a>(
+    root: &'a Item,
+    kids: &std::collections::HashMap<u32, Vec<&'a Item>>,
+    seen: &mut std::collections::HashSet<u32>,
+) -> Vec<(usize, &'a Item)> {
+    let mut nodes = Vec::new();
+    let mut stack = vec![(0, root)];
+    while let Some((depth, at)) = stack.pop() {
+        if !seen.insert(at.id) {
+            continue;
+        }
+        nodes.push((depth, at));
+        // Reversed onto the stack, so the oldest comes off first.
+        let under = kids.get(&at.id).map_or(&[][..], |k| &k[..]);
+        stack.extend(under.iter().rev().map(|k| (depth + 1, *k)));
+    }
+    nodes
+}
+
+/// The feature item `id` is in, if it's in one.
+pub fn feature_of(items: &[Item], id: u32) -> Option<Feature<'_>> {
+    features(items).into_iter().find(|f| f.contains(id))
+}
+
+/// Of what `item` waits on, those whose pull request is still open (backlog
+/// #408): with its own PR open too, theirs should merge first.
+pub fn merge_after<'a>(item: &Item, items: &'a [Item]) -> Vec<&'a Item> {
+    if item.pr.is_none() || item.closed() {
+        return Vec::new();
+    }
+    item.blocked_by
+        .iter()
+        .filter_map(|&b| items.iter().find(|i| i.id == b))
+        .filter(|b| b.pr.is_some() && !b.closed() && !b.pr_closed && !b.pr_merged)
+        .collect()
 }
 
 /// What an item was last launched with.
@@ -720,7 +911,24 @@ mod tests {
                 ("required", 24)
             ]
         );
-        assert_eq!((w.left(), w.tally().as_str()), (4, "4 left"));
+        // What it filed is listed, but doesn't hold its chain open (#362).
+        assert_eq!((w.left(), w.tally().as_str()), (3, "3 left"));
+    }
+
+    #[test]
+    fn the_other_pieces_of_its_parent_are_its_chain_too() {
+        use ItemStatus::*;
+        let mut mine = on(2, Shipped, &[5]);
+        mine.parent = Some(1);
+        let mut next = on(3, Open, &[]);
+        next.parent = Some(1);
+        let mut later = on(4, Open, &[]);
+        (later.parent, later.blocked_by) = (Some(1), vec![3]);
+        let items = vec![on(1, Open, &[]), mine, next, later];
+        let w = session_work(&items, 7, 5);
+        assert_eq!(work_ids(&w), [("required", 3), ("required", 4)]);
+        let left: Vec<u32> = w.left_items().iter().map(|i| i.number).collect();
+        assert_eq!((left, w.tally()), (vec![303, 304], "2 left".into()));
     }
 
     #[test]
@@ -802,5 +1010,111 @@ mod tests {
         assert_eq!(back, reply);
         assert_eq!((item.joined_at(2), item.joined_at(3)), (Some(30), Some(20)));
         assert_eq!(item.joined_at(4), None);
+    }
+
+    /// Item `id`, `number` = id + 400, in repository `repo`.
+    fn piece(id: u32, repo: &str, after: Vec<u32>, status: ItemStatus) -> Item {
+        let mut i = item(id, Priority::P2, after, status);
+        (i.number, i.project) = (id + 400, Some(repo.into()));
+        i
+    }
+
+    fn shape(f: &Feature) -> Vec<(usize, u32)> {
+        f.nodes.iter().map(|(d, i)| (*d, i.id)).collect()
+    }
+
+    #[test]
+    fn a_feature_is_a_tree_of_pieces_and_what_waits_on_them() {
+        use ItemStatus::*;
+        let mut grouped = piece(20, "a", vec![], Open);
+        grouped.parent = Some(1);
+        let items = vec![
+            piece(1, "a", vec![], Shipped),
+            piece(2, "a", vec![1], Shipped),
+            piece(3, "a", vec![2], Open),
+            piece(4, "a", vec![1], Open),
+            // Waits on two features' items: it hangs under the first only.
+            piece(5, "a", vec![3, 7], Open),
+            piece(6, "a", vec![], Open),
+            piece(7, "a", vec![6], Open),
+            // Alone, or waiting on another repository's item: no feature.
+            piece(8, "a", vec![], Open),
+            piece(9, "b", vec![1], Open),
+            grouped,
+        ];
+        let all = features(&items);
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            shape(&all[0]),
+            [(0, 1), (1, 2), (2, 3), (3, 5), (1, 4), (1, 20)]
+        );
+        assert_eq!(shape(&all[1]), [(0, 6), (1, 7)]);
+        assert_eq!(all[0].progress(), (2, 6));
+        assert_eq!(feature_of(&items, 7).map(|f| f.root.id), Some(6));
+        assert!(feature_of(&items, 8).is_none());
+        assert!(feature_of(&items, 9).is_none());
+    }
+
+    #[test]
+    fn a_feature_names_its_next_item_and_finished_ones_go_last() {
+        use ItemStatus::*;
+        let mut started = piece(3, "a", vec![1], Open);
+        started.sessions = vec![4];
+        let mut urgent = piece(5, "a", vec![1], Open);
+        urgent.priority = Priority::P0;
+        let items = vec![
+            piece(1, "a", vec![], Shipped),
+            piece(2, "a", vec![1], Open),
+            started,
+            piece(4, "a", vec![3], Open), // waits on #3, still open
+            urgent,
+            piece(10, "a", vec![], Shipped),
+            piece(11, "a", vec![10], Dropped),
+        ];
+        let all = features(&items);
+        assert_eq!(all.iter().map(|f| f.root.id).collect::<Vec<_>>(), [1, 10]);
+        assert_eq!(all[0].next(&items).map(|i| i.id), Some(5));
+        assert!(all[1].finished());
+        assert_eq!(all[1].next(&items), None);
+    }
+
+    #[test]
+    fn a_loop_of_waits_is_still_one_feature_each_item_once() {
+        use ItemStatus::*;
+        let items = vec![
+            piece(1, "a", vec![2], Open),
+            piece(2, "a", vec![1], Open),
+            piece(3, "a", vec![3], Open), // waits on itself: alone
+        ];
+        let all = features(&items);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].progress(), (0, 2));
+    }
+
+    #[test]
+    fn a_pr_merges_after_the_open_prs_of_what_it_waits_on() {
+        use ItemStatus::*;
+        let pr = |mut i: Item| {
+            i.pr = Some(format!("https://github.com/o/r/pull/{}", i.id));
+            i
+        };
+        let mut merged = pr(piece(3, "a", vec![], Open));
+        merged.pr_merged = true;
+        let items = vec![
+            pr(piece(1, "a", vec![], Open)),
+            pr(piece(2, "a", vec![], Shipped)),
+            merged,
+            piece(4, "a", vec![], Open), // no PR
+            pr(piece(5, "a", vec![1, 2, 3, 4], Open)),
+            piece(6, "a", vec![1], Open), // no PR of its own
+        ];
+        let ids = |i: &Item| {
+            merge_after(i, &items)
+                .iter()
+                .map(|b| b.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&items[4]), [1]);
+        assert!(ids(&items[5]).is_empty());
     }
 }

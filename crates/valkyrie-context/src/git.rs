@@ -4,7 +4,7 @@
 //! daemon runs outside any sandbox the agent is in. Left alone, a read as plain
 //! as `git status` runs what that config names: a `core.fsmonitor`, the clean or
 //! process filter of a driver `.gitattributes` picks, a hook from
-//! `core.hooksPath`. Every daemon read of a session's checkout goes through
+//! `core.hooksPath`, and a merge, as `git merge-tree`, runs a merge driver. Every daemon read of a session's checkout goes through
 //! [`Git`], which turns those off and gives each command a time limit.
 
 use anyhow::{Context, Result, bail};
@@ -25,6 +25,7 @@ pub struct Git {
     dir: PathBuf,
     hardening: Vec<String>,
     timeout: Duration,
+    env: Vec<(String, String)>,
 }
 
 impl Git {
@@ -35,6 +36,7 @@ impl Git {
             dir: dir.to_path_buf(),
             hardening: hardening(dir),
             timeout,
+            env: Vec::new(),
         }
     }
 
@@ -50,6 +52,13 @@ impl Git {
         }
     }
 
+    /// The same, with `key` set to `value` in each command's environment: for
+    /// `GIT_INDEX_FILE` and the like.
+    pub fn with_env(mut self, key: &str, value: &str) -> Git {
+        self.env.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
     /// `git <args>` in the directory with the hardening and its environment, input
     /// from nowhere and errors dropped: for a caller that wires its output itself.
     /// It has no time limit; [`Git::run`] does.
@@ -63,6 +72,7 @@ impl Git {
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_CONFIG_PARAMETERS")
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stderr(Stdio::null());
         cmd
@@ -71,6 +81,17 @@ impl Git {
     /// Runs one command: its standard output, or an error when it failed, didn't
     /// start or took too long.
     pub fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
+        let (code, out) = self.output(args)?;
+        if code != Some(0) {
+            bail!("git {} failed", args.join(" "));
+        }
+        Ok(out)
+    }
+
+    /// Runs one command: its exit code and standard output, whatever the code,
+    /// for a command whose code says something (`merge-tree`'s 1 is a conflict).
+    /// An error when it didn't start or took too long.
+    pub fn output(&self, args: &[&str]) -> Result<(Option<i32>, Vec<u8>)> {
         let mut child = self
             .command(args)
             .stdout(Stdio::piped())
@@ -96,16 +117,15 @@ impl Git {
             std::thread::sleep(Duration::from_millis(5));
         };
         let out = reader.join().unwrap_or_default();
-        if !status.success() {
-            bail!("git {} failed", args.join(" "));
-        }
-        Ok(out)
+        Ok((status.code(), out))
     }
 }
 
 /// `-c` settings that turn off what a repository's config could make git run
 /// while reading: its fsmonitor, hooks, every clean, smudge and process filter it
-/// names, and the external diff. Reading the config itself runs nothing.
+/// names, every merge driver, and the external diff. Reading the config itself
+/// runs nothing. A merge driver turned off this way fails, so the merge reports
+/// its file as conflicting rather than running anything.
 ///
 /// A diff driver's `textconv` and `command` can't be turned off this way (an empty
 /// one is an error), so a diff that prints changes passes `--no-textconv` and
@@ -128,7 +148,7 @@ fn hardening(dir: &Path) -> Vec<String> {
             "config",
             "--name-only",
             "--get-regexp",
-            r"^filter\.",
+            r"^(filter|merge)\.",
         ])
         .current_dir(dir)
         .env_remove("GIT_DIR")
@@ -139,17 +159,30 @@ fn hardening(dir: &Path) -> Vec<String> {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
-    let mut drivers: Vec<&str> = names
-        .lines()
-        .filter_map(|l| l.strip_prefix("filter.")?.rsplit_once('.').map(|(d, _)| d))
-        .collect();
-    drivers.sort_unstable();
-    drivers.dedup();
-    for d in drivers {
+    // Three-part names only: `merge.ff` and the like name no driver.
+    let drivers = |kind: &str| {
+        let mut found: Vec<&str> = names
+            .lines()
+            .filter_map(|l| {
+                l.strip_prefix(kind)?
+                    .strip_prefix('.')?
+                    .rsplit_once('.')
+                    .map(|(d, _)| d)
+            })
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    for d in drivers("filter") {
         for key in ["clean", "smudge", "process"] {
             out.push("-c".into());
             out.push(format!("filter.{d}.{key}="));
         }
+    }
+    for d in drivers("merge") {
+        out.push("-c".into());
+        out.push(format!("merge.{d}.driver="));
     }
     out
 }

@@ -437,9 +437,13 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                 (true, ItemStatus::Proposed) => ", taken; proposed until the user accepts it",
                 (true, _) => ", taken",
             };
+            let via = item
+                .via_plan
+                .map(|d| format!(", accepted via plan (doc {d})"))
+                .unwrap_or_default();
             let items = Items::load(client).await?;
             println!(
-                "{} {} ({}){taken}",
+                "{} {} ({}){taken}{via}",
                 items.tag(&item),
                 item.title,
                 folder(&item)
@@ -581,6 +585,9 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                     w.title,
                     w.status.as_str()
                 );
+            }
+            if let Some(d) = i.via_plan {
+                println!("accepted via plan (doc {d})");
             }
             if let Some(b) = &i.branch {
                 let at = i.checkout.as_ref().map(|c| format!(" in {}", c.display()));

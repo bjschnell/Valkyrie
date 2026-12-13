@@ -49,7 +49,7 @@ export const WINDOWS: [SearchWindow, string][] = [
   ["1d", "a day"],
   ["3d", "3 days"],
   ["1w", "a week"],
-  ["all", "a month"],
+  ["all", "everything"],
 ];
 
 /** Where a window starts; `null`: as far back as the daemon keeps looking. */

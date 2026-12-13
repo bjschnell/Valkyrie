@@ -271,24 +271,38 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn keeps_a_target_a_program_runs_from() {
+        use std::os::unix::process::CommandExt;
         let dir = tree("running");
         let target = dir.join("wt/target");
         let exe = target.join("debug/deps/sleeper");
         std::fs::copy("/bin/sleep", &exe).unwrap();
+        // Called `sleep` whatever its file is named: where /bin/sleep is a
+        // multi-call coreutils (uutils on Ubuntu 26.04), the name picks the tool,
+        // and as `sleeper` it exits at once, racing the scan below (#388).
+        let spawn = || {
+            std::process::Command::new(&exe)
+                .arg0("sleep")
+                .arg("30")
+                .spawn()
+        };
         // Another test forking while the copy was open for writing makes the
         // exec fail with "text file busy" for a moment.
         let mut child = (0..50)
-            .find_map(
-                |_| match std::process::Command::new(&exe).arg("30").spawn() {
-                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        None
-                    }
-                    spawned => Some(spawned.unwrap()),
-                },
-            )
+            .find_map(|_| match spawn() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    None
+                }
+                spawned => Some(spawned.unwrap()),
+            })
             .expect("text file busy");
-        let err = trim(&target, &live_binaries()).unwrap_err();
+        let trimmed = trim(&target, &live_binaries());
+        let exited = child.try_wait().unwrap();
+        assert!(
+            exited.is_none(),
+            "the copy of /bin/sleep exited ({exited:?}) before trim looked, so nothing ran from it"
+        );
+        let err = trimmed.unwrap_err();
         assert!(err.contains("runs from it"), "{err}");
         child.kill().unwrap();
         child.wait().unwrap();

@@ -1,5 +1,7 @@
 // `valk web`'s own HTTP API (not the daemon's): the device token as a bearer token.
 
+import type { FileDiff } from "../proto";
+
 export async function api(token: string, path: string, body?: unknown): Promise<Response> {
   const res = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
@@ -48,18 +50,9 @@ export interface Listing {
   dirs: Place[];
 }
 
-export type Change = "modified" | "added" | "deleted" | "renamed" | "untracked";
-
-export interface FileDiff {
-  path: string;
-  from?: string;
-  status: Change;
-  added: number;
-  removed: number;
-  binary: boolean;
-  patch: string;
-  cut: boolean;
-}
+// One file of a diff: the wire's own type, since a review run's PR (#365) comes
+// over the daemon connection too.
+export type { Change, FileDiff } from "../proto";
 
 export interface Review {
   root: string;

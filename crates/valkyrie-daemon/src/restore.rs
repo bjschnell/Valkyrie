@@ -202,6 +202,7 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
                     if entry.supervisor {
                         session.make_supervisor();
                     }
+                    session.set_board(entry.board);
                 }
                 ids.insert(place as SessionId, info.id);
                 restored += 1;

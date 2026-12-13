@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip } from "./backlog";
+import { GROUPS, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, type Feature } from "./backlog";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -527,7 +527,23 @@ describe("a session's work (#346)", () => {
       ["related", 65],
       ["required", 24],
     ]);
-    expect([workLeft(w), workTally(w)]).toEqual([4, "4 left"]);
+    // What it filed is listed, but doesn't hold its chain open (#362).
+    expect([workLeft(w), workTally(w)]).toEqual([3, "3 left"]);
+  });
+
+  it("counts its parent's other pieces as its chain", () => {
+    const items = [
+      item({ id: 1 }),
+      item({ id: 2, status: "shipped", sessions: [5], parent: 1 }),
+      item({ id: 3, parent: 1 }),
+      item({ id: 4, parent: 1, blocked_by: [3] }),
+    ];
+    const w = sessionWork(items, 7, 5);
+    expect(ids(w)).toEqual([
+      ["required", 3],
+      ["required", 4],
+    ]);
+    expect(workTally(w)).toBe("2 left");
   });
 
   it("is on the item it joined last, and names that one's parent", () => {
@@ -558,5 +574,65 @@ describe("a session's work (#346)", () => {
     expect(workState(item({ status: "shipped" }), sessions, 7)).toEqual({ state: "exited", word: "shipped" });
     expect(workState(item({}), sessions, 7).word).toBe("open");
     expect(workState(item({ status: "proposed", filed_by: [7, 1] }), sessions, 7).word).toBe("proposed");
+  });
+});
+
+describe("features", () => {
+  // As valkyrie_proto's tests have them: the two must agree.
+  const p = (id: number, after: number[] = [], status: Item["status"] = "open", over: Partial<Item> = {}) =>
+    item({ id, number: id + 400, project: "a", blocked_by: after, status, ...over });
+  const shape = (f: Feature) => f.nodes.map((n) => [n.depth, n.item.id]);
+
+  it("is a tree of pieces and what waits on them, one place each", () => {
+    const items = [
+      p(1, [], "shipped"),
+      p(2, [1], "shipped"),
+      p(3, [2]),
+      p(4, [1]),
+      p(5, [3, 7]),
+      p(6),
+      p(7, [6]),
+      p(8),
+      p(9, [1], "open", { project: "b" }),
+      p(20, [], "open", { parent: 1 }),
+    ];
+    const all = features(items);
+    expect(all.map(shape)).toEqual([
+      [[0, 1], [1, 2], [2, 3], [3, 5], [1, 4], [1, 20]],
+      [[0, 6], [1, 7]],
+    ]);
+    expect(featureProgress(all[0])).toEqual([2, 6]);
+    expect(featureOf(items, 7)?.root.id).toBe(6);
+    expect(featureOf(items, 8)).toBeNull();
+    expect(featureOf(items, 9)).toBeNull();
+  });
+
+  it("names its next item, and finished ones go last", () => {
+    const items = [
+      p(1, [], "shipped"),
+      p(2, [1]),
+      p(3, [1], "open", { sessions: [4] }),
+      p(4, [3]),
+      p(5, [1], "open", { priority: "p0" }),
+      p(10, [], "shipped"),
+      p(11, [10], "dropped"),
+    ];
+    const all = features(items);
+    expect(all.map((f) => f.root.id)).toEqual([1, 10]);
+    expect(featureNext(all[0], items)?.id).toBe(5);
+    expect(featureFinished(all[1])).toBe(true);
+    expect(featureNext(all[1], items)).toBeNull();
+  });
+
+  it("keeps a loop of waits as one feature, each item once", () => {
+    const all = features([p(1, [2]), p(2, [1]), p(3, [3])]);
+    expect(all.map((f) => featureProgress(f))).toEqual([[0, 2]]);
+  });
+
+  it("merges a PR after the open PRs of what it waits on", () => {
+    const pr = (i: Item) => ({ ...i, pr: `https://github.com/o/r/pull/${i.id}` });
+    const items = [pr(p(1)), pr(p(2, [], "shipped")), pr(p(3, [], "open", { pr_merged: true })), p(4), pr(p(5, [1, 2, 3, 4])), p(6, [1])];
+    expect(mergeAfter(items[4], items).map((i) => i.id)).toEqual([1]);
+    expect(mergeAfter(items[5], items)).toEqual([]);
   });
 });

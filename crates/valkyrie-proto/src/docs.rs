@@ -113,6 +113,10 @@ pub struct SessionFile {
 pub struct FileMention {
     pub given: String,
     pub path: String,
+    /// The key of the doc it is, for a path in the docs folder (backlog #385):
+    /// it opens as that doc, and `path` is only what was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
 }
 
 /// The Docs list as the daemon gave it.

@@ -62,6 +62,45 @@ fn stop_on(
     bin: Option<&Path>,
     item: Option<valkyrie_proto::Item>,
 ) -> (String, serde_json::Value) {
+    stop_served(dir, repo, active, bin, item, None)
+}
+
+/// `stop_on` in a session Valkyrie launched in `launch`, when given.
+fn stop_on_launched(
+    dir: &Path,
+    repo: &Path,
+    active: bool,
+    bin: Option<&Path>,
+    item: Option<valkyrie_proto::Item>,
+    launch: Option<&Path>,
+) -> (String, serde_json::Value) {
+    stop_served_launched(dir, repo, active, bin, item, None, launch)
+}
+
+/// `stop_on`, with what the stand-in says of the turn when the hook asks
+/// (`ClientMsg::MyTurn`, backlog #357); none, and it answers as an older daemon
+/// does, with an error.
+fn stop_served(
+    dir: &Path,
+    repo: &Path,
+    active: bool,
+    bin: Option<&Path>,
+    item: Option<valkyrie_proto::Item>,
+    turn: Option<(bool, bool, bool)>,
+) -> (String, serde_json::Value) {
+    stop_served_launched(dir, repo, active, bin, item, turn, None)
+}
+
+/// `stop_served` in a session Valkyrie launched in `launch`, when given.
+fn stop_served_launched(
+    dir: &Path,
+    repo: &Path,
+    active: bool,
+    bin: Option<&Path>,
+    item: Option<valkyrie_proto::Item>,
+    turn: Option<(bool, bool, bool)>,
+    launch: Option<&Path>,
+) -> (String, serde_json::Value) {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use valkyrie_proto::{Reply, ServerMsg, codec};
@@ -97,12 +136,30 @@ fn stop_on(
                     };
                     conn.write_all(&codec::encode(&reply).unwrap()).unwrap();
                 }
+                Some("my_turn") => {
+                    let req = msg["req"].as_u64().unwrap();
+                    let reply = match turn {
+                        Some((wrapped, worked, asking)) => ServerMsg::Ok {
+                            req,
+                            reply: Reply::Turn {
+                                wrapped,
+                                worked,
+                                asking,
+                            },
+                        },
+                        None => ServerMsg::Err {
+                            req,
+                            message: "unknown request".into(),
+                        },
+                    };
+                    conn.write_all(&codec::encode(&reply).unwrap()).unwrap();
+                }
                 Some("hook") => return msg["payload"].clone(),
                 _ => panic!("unexpected {msg}"),
             }
         }
     });
-    let out = run_hook(dir, repo, active, bin, &socket);
+    let out = run_hook_launched(dir, repo, active, bin, &socket, launch);
     (out, daemon.join().unwrap())
 }
 
@@ -712,4 +769,234 @@ fn a_stop_in_another_sessions_checkout_is_not_this_sessions_work() {
         &["worktree", "remove", "--force", mine.to_str().unwrap()],
     );
     assert_eq!(stop(Some(&mine)), "");
+}
+
+/// #406: a session launched for something else (machine upkeep from
+/// ~/Downloads, which happens to be a git repository) that makes a one-line
+/// change in an unrelated personal repository isn't project work. The user's
+/// habit holds in the repository the session was started in; elsewhere only that
+/// repository's own `until` does, even once the session took an item there.
+#[test]
+fn the_users_habit_holds_where_the_session_started_not_in_an_unrelated_repository() {
+    let dir = Dir(std::env::temp_dir().join(format!("valkyrie-adhoc-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = |name: &str| {
+        let repo = dir.0.join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "--quiet", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "--quiet", "-m", "init"]);
+        repo
+    };
+    let (downloads, dotfiles) = (repo("Downloads"), repo("dotfiles"));
+    git(&dotfiles, &["checkout", "--quiet", "-b", "tweak"]);
+    std::fs::write(dotfiles.join("a.txt"), "one line").unwrap();
+
+    let store = valkyrie_context::Store::new(dir.0.join("context"));
+    let human = Provenance {
+        by: "human".into(),
+        ..Default::default()
+    };
+    let policy = |cwd: PathBuf, body: &str| NewDecision {
+        cwd,
+        title: "Ship".into(),
+        body: body.into(),
+        kind: DecisionKind::Policy,
+        propose: false,
+        supersedes: None,
+        review_every: None,
+        session: None,
+        scope: None,
+    };
+    store
+        .decide(
+            &policy(
+                valkyrie_context::project::user(),
+                "template: ship\nuntil: pr",
+            ),
+            human.clone(),
+            1,
+        )
+        .unwrap();
+    // The item the session filed and took there, as the prompt told it to.
+    let item: valkyrie_proto::Item = serde_json::from_value(serde_json::json!({
+        "id": 9, "title": "tweak", "created": 0, "updated": 0, "sessions": [1], "taken": [1],
+        "project": dotfiles, "branch": "tweak", "branch_taken": true,
+    }))
+    .unwrap();
+    let stop = |cwd: &Path, launch: &Path| {
+        stop_on_launched(&dir.0, cwd, false, None, Some(item.clone()), Some(launch)).0
+    };
+
+    // Started in ~/Downloads: the tweak in the dotfiles isn't held to the habit,
+    // whether the shell is there or still in ~/Downloads.
+    assert_eq!(stop(&dotfiles, &downloads), "");
+    assert_eq!(stop(&downloads, &downloads), "");
+    // Started outside git (the home directory): the same.
+    let home = dir.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    assert_eq!(stop(&dotfiles, &home), "");
+    // Started in the dotfiles themselves: the habit holds.
+    assert!(stop(&dotfiles, &dotfiles).contains("aren't committed"));
+    // A repository's own `until` holds whoever started the session.
+    store
+        .decide(
+            &policy(dotfiles.clone(), "template: ship\nuntil: commit"),
+            human,
+            2,
+        )
+        .unwrap();
+    assert!(stop(&dotfiles, &downloads).contains("aren't committed"));
+}
+
+/// #406: a change the user wants kept local is marked so on its branch, and the
+/// `ship` policy leaves that branch alone. The block says how.
+#[test]
+fn a_branch_marked_local_is_not_held_to_ship() {
+    let dir = Dir(std::env::temp_dir().join(format!("valkyrie-local-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = dir.0.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    git(&repo, &["checkout", "--quiet", "-b", "fix/a"]);
+    std::fs::write(repo.join("a.txt"), "tweak").unwrap();
+    let store = valkyrie_context::Store::new(dir.0.join("context"));
+    store
+        .decide(
+            &NewDecision {
+                cwd: repo.clone(),
+                title: "Ship".into(),
+                body: "template: ship\nuntil: push".into(),
+                kind: DecisionKind::Policy,
+                propose: false,
+                supersedes: None,
+                review_every: None,
+                session: None,
+                scope: None,
+            },
+            Provenance {
+                by: "human".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+    let out = stop(&dir.0, &repo, false);
+    assert!(
+        out.contains("git config branch.fix/a.valk-ship local"),
+        "the block names the opt-out: {out}"
+    );
+    git(&repo, &["config", "branch.fix/a.valk-ship", "local"]);
+    assert_eq!(stop(&dir.0, &repo, false), "");
+    // Another branch in the same repository is still held to it.
+    git(&repo, &["checkout", "--quiet", "-b", "fix/b"]);
+    assert!(stop(&dir.0, &repo, false).contains("aren't committed"));
+    // The whole repository, set by the user: nothing in it is.
+    git(&repo, &["config", "valk.ship", "local"]);
+    assert_eq!(stop(&dir.0, &repo, false), "");
+}
+
+/// #406: committed work whose push the agent couldn't make (the client refused
+/// it) is asked about once per commit, not every turn after.
+#[test]
+fn unpushed_work_is_asked_about_once_per_commit() {
+    let dir = Dir(std::env::temp_dir().join(format!("valkyrie-unpushed-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = dir.0.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(
+        &dir.0,
+        &["init", "--quiet", "--bare", "-b", "main", "origin.git"],
+    );
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    git(&repo, &["remote", "add", "origin", "../origin.git"]);
+    git(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+    git(&repo, &["checkout", "--quiet", "-b", "fix"]);
+    std::fs::write(repo.join("a.txt"), "fixed").unwrap();
+    git(&repo, &["commit", "--quiet", "-am", "fix"]);
+    let store = valkyrie_context::Store::new(dir.0.join("context"));
+    store
+        .decide(
+            &NewDecision {
+                cwd: repo.clone(),
+                title: "Ship".into(),
+                body: "template: ship\nuntil: push".into(),
+                kind: DecisionKind::Policy,
+                propose: false,
+                supersedes: None,
+                review_every: None,
+                session: None,
+                scope: None,
+            },
+            Provenance {
+                by: "human".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+    let out = stop(&dir.0, &repo, false);
+    assert!(out.contains("aren't pushed"), "{out}");
+    assert!(
+        out.contains("push was refused"),
+        "the block says it won't repeat: {out}"
+    );
+    // The next turn, nothing new committed: the agent was told and said why.
+    assert_eq!(stop(&dir.0, &repo, false), "");
+    // A new commit asks again.
+    std::fs::write(repo.join("a.txt"), "more").unwrap();
+    git(&repo, &["commit", "--quiet", "-am", "more"]);
+    assert!(stop(&dir.0, &repo, false).contains("aren't pushed"));
+    // Uncommitted changes still ask every turn.
+    std::fs::write(repo.join("a.txt"), "dirty").unwrap();
+    assert!(stop(&dir.0, &repo, false).contains("aren't committed"));
+    assert!(stop(&dir.0, &repo, false).contains("aren't committed"));
+}
+
+/// Backlog #357: a turn that did work and stopped without a wrap-up is asked for
+/// one, once; not when it wrapped up, did no work, or is the stop after a block.
+#[test]
+fn a_turn_that_did_work_without_a_wrap_up_is_asked_for_one_once() {
+    let dir = Dir(std::env::temp_dir().join(format!("valkyrie-nudge-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = dir.0.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+
+    let (out, sent) = stop_served(&dir.0, &repo, false, None, None, Some((false, true, false)));
+    let block: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(block["decision"], "block");
+    assert!(block["reason"].as_str().unwrap().contains("valk wrap"));
+    assert_eq!(sent["valk_continued"]["template"], "wrap");
+    assert_eq!(sent["valk_turn"]["nudged"], true);
+
+    // The stop after it goes through, and says whether the agent then wrapped up.
+    let (out, sent) = stop_served(&dir.0, &repo, true, None, None, Some((true, true, false)));
+    assert_eq!(out, "");
+    assert!(sent["valk_continued"].is_null());
+    assert_eq!(sent["valk_turn"]["after_block"], true);
+    assert_eq!(sent["valk_turn"]["wrapped"], true);
+
+    for turn in [
+        (true, true, false),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let (out, sent) = stop_served(&dir.0, &repo, false, None, None, Some(turn));
+        assert_eq!(out, "", "{turn:?}");
+        assert!(sent["valk_continued"].is_null());
+        assert_eq!(sent["valk_turn"]["nudged"], false);
+    }
+
+    // A daemon that can't say: the stop goes through, unmarked.
+    let (out, sent) = stop_on(&dir.0, &repo, false, None, None);
+    assert_eq!(out, "");
+    assert!(sent["valk_turn"].is_null());
 }

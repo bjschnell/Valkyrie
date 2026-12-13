@@ -59,6 +59,9 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
             summary: describe_tool(p),
         },
         "PostToolUse" => E::ToolFinished,
+        // Valkyrie's hook blocked this stop (the wrap-up nudge, backlog #357):
+        // Codex goes on in the same turn.
+        "Stop" if !p["valk_continued"].is_null() => return None,
         "Stop" => E::TurnEnded {
             summary: p["last_assistant_message"]
                 .as_str()
@@ -206,6 +209,10 @@ mod tests {
         );
         assert_eq!(
             n(json!({"hook_event_name": "SubagentStop", "agent_id": "x"})),
+            None
+        );
+        assert_eq!(
+            n(json!({"hook_event_name": "Stop", "valk_continued": {"template": "wrap"}})),
             None
         );
     }

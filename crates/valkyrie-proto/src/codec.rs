@@ -32,6 +32,61 @@ where
     R: AsyncRead + Unpin,
     T: DeserializeOwned,
 {
+    let Some(body) = read_body(r).await? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        serde_json::from_slice(&body).context("malformed frame")?,
+    ))
+}
+
+/// A frame read by `read_message`: one this build knows, or one from a newer
+/// build that it doesn't (a request, push or value added since).
+#[derive(Debug)]
+pub enum Frame<T> {
+    Known(T),
+    /// Valid JSON that isn't a `T` this build knows.
+    Unknown {
+        /// Its `req`, when it has one: the request it asks, or answers.
+        req: Option<crate::ReqId>,
+        /// Its `t`, when it has one, e.g. `free_disk`.
+        t: Option<String>,
+        /// Why it didn't decode.
+        error: String,
+    },
+}
+
+/// Like `read_frame`, but a frame from a newer build doesn't end the stream: it
+/// comes back as `Frame::Unknown` for the reader to answer or skip, so the two
+/// builds keep talking (`PROTOCOL` moves only on breaking changes). Only bytes
+/// that aren't JSON at all are an error. A frame this build knows is decoded
+/// once, as `read_frame` does.
+pub async fn read_message<R, T>(r: &mut R) -> Result<Option<Frame<T>>>
+where
+    R: AsyncRead + Unpin,
+    T: DeserializeOwned,
+{
+    let Some(body) = read_body(r).await? else {
+        return Ok(None);
+    };
+    decode(&body).map(Some)
+}
+
+/// One frame's body as `Frame`.
+pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<Frame<T>> {
+    let error = match serde_json::from_slice(body) {
+        Ok(msg) => return Ok(Frame::Known(msg)),
+        Err(e) => e,
+    };
+    let value: serde_json::Value = serde_json::from_slice(body).context("malformed frame")?;
+    Ok(Frame::Unknown {
+        req: value.get("req").and_then(serde_json::Value::as_u64),
+        t: value.get("t").and_then(|t| t.as_str()).map(String::from),
+        error: error.to_string(),
+    })
+}
+
+async fn read_body<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Vec<u8>>> {
     let mut len = [0u8; 4];
     match r.read_exact(&mut len).await {
         Ok(_) => {}
@@ -44,9 +99,7 @@ where
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).await.context("truncated frame")?;
-    Ok(Some(
-        serde_json::from_slice(&body).context("malformed frame")?,
-    ))
+    Ok(Some(body))
 }
 
 #[cfg(test)]
@@ -104,5 +157,28 @@ mod tests {
         frame.truncate(frame.len() - 1);
         let mut rd = frame.as_slice();
         assert!(read_frame::<_, ClientMsg>(&mut rd).await.is_err());
+    }
+
+    #[test]
+    fn decode_tells_a_newer_frame_from_garbage() {
+        let known = encode(&ClientMsg::List { req: 3 }).unwrap();
+        assert!(matches!(
+            decode::<ClientMsg>(&known[4..]).unwrap(),
+            Frame::Known(ClientMsg::List { req: 3 })
+        ));
+        let newer = br#"{"t":"from_the_future","req":5}"#;
+        match decode::<ClientMsg>(newer).unwrap() {
+            Frame::Unknown { req, t, .. } => {
+                assert_eq!(req, Some(5));
+                assert_eq!(t.as_deref(), Some("from_the_future"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // A known message with a field it doesn't know still reads.
+        assert!(matches!(
+            decode::<ClientMsg>(br#"{"t":"list","req":4,"later":true}"#).unwrap(),
+            Frame::Known(ClientMsg::List { req: 4 })
+        ));
+        assert!(decode::<ClientMsg>(b"not json").is_err());
     }
 }

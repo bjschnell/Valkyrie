@@ -51,6 +51,24 @@ a turn. The queue doesn't show *finished* for a
 turn a policy kept going, and `valk pings` counts those stops apart. Retire the
 policy, or turn Context off, to stop it.
 
+A branch whose work is committed but not pushed, or pushed with no pull
+request, is asked about once per commit: an agent whose push was refused, or
+that pushed only to run CI, isn't asked again every turn until it commits or
+pushes something new. Uncommitted work is asked about every turn.
+
+## Work that isn't project work
+
+Your habit holds in the repository a session was started in. A session started
+somewhere else (your home directory, or `~/Downloads` for some machine upkeep)
+that makes a quick change in an unrelated repository, say your dotfiles, isn't
+held to it there, even after taking a backlog item for it. A repository's own
+`until` still holds whoever started the session.
+
+To keep a change local in a repository where the policy does hold, mark its
+branch: `git config branch.<branch>.valk-ship local`. The block tells the agent
+to do that when you've said the change stays local. `git config valk.ship local`
+marks a whole repository (or, with `--global`, every one).
+
 ## ci-fix: staying on a red pull request
 
 With `ci: gh` set for a repository, a Claude agent about to stop with a pull

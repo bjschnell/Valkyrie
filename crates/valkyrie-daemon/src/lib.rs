@@ -4,8 +4,11 @@
 mod activity;
 mod backlog;
 mod branches;
+mod chain;
 mod chat;
+mod closeout;
 mod context;
+mod contract;
 mod digest;
 mod disk;
 mod dispatch;
@@ -14,9 +17,11 @@ mod extract;
 mod facts;
 mod files;
 mod foreground;
+mod ghost;
 mod guard;
 mod habit;
 mod history;
+mod lifecycle;
 mod lock;
 mod merge_order;
 mod merged;
@@ -28,6 +33,7 @@ mod pty;
 mod quota;
 mod repos;
 mod restore;
+mod review_run;
 mod session;
 mod supervise;
 pub use supervise::on_context_change;
@@ -65,7 +71,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use valkyrie_proto::codec::{read_frame, write_frame};
+use valkyrie_proto::codec::{Frame, read_message, write_frame};
 use valkyrie_proto::ipc::{Listener, Stream};
 use valkyrie_proto::{
     ClientBuild, ClientMsg, ConnectedClient, Decision, Pane, QueueItem, Reply, ReqId, ServerMsg,
@@ -173,7 +179,8 @@ struct UpgradeRequest {
     done: oneshot::Sender<Result<()>>,
 }
 
-type Queue = Arc<Vec<QueueItem>>;
+/// The queue and the moves it pushes together (backlog #359).
+type Queue = Arc<(Vec<QueueItem>, Vec<valkyrie_proto::Move>)>;
 type Proposals = Arc<Vec<Decision>>;
 
 struct Registry {
@@ -246,6 +253,11 @@ struct Registry {
     items: watch::Sender<backlog::Items>,
     /// What the PR poll read on its last pass (backlog #181).
     watching: Mutex<watching::Watching>,
+    /// Asks the PR poll for a pass now: a review run's merge (backlog #365).
+    poll_now: tokio::sync::Notify,
+    /// Live agents' conflicts and who owns each, kept between overlap polls
+    /// (backlog #349).
+    untangling: Mutex<overlap::Untangling>,
     /// Ready items the supervisor offers to start (ADR-0019 §2 `launch`), pushed
     /// with the items.
     launches: watch::Sender<dispatch::Launches>,
@@ -257,6 +269,14 @@ struct Registry {
     /// Items a launch is starting a session on, not yet recorded on the item: a
     /// second launch or a take meanwhile would put two sessions on one.
     launching: Mutex<HashSet<u32>>,
+    /// Items chain-continue handed to a session that hasn't taken them yet
+    /// (backlog #363), kept off the ready watcher meanwhile.
+    continuing: Mutex<HashMap<u32, std::time::Instant>>,
+    /// Pieces chain-continue hands to a fresh session, for the dispatch watcher.
+    chain_fresh: Mutex<Vec<chain::Fresh>>,
+    /// Pull requests whose wait on review chain-continue has looked at (backlog
+    /// #366), so a green PR's sessions are told of a piece once, not every poll.
+    in_review: Mutex<HashSet<String>>,
     /// The connected clients that said who they are in their `Hello`, by
     /// connection, for `valk upgrade` to name the ones left on an old build.
     clients: Mutex<HashMap<u64, ClientBuild>>,
@@ -416,19 +436,64 @@ impl Registry {
             .listed()
             .iter()
             .map(|s| (s.info(), s))
-            .filter(|(info, _)| valkyrie_agents::queued(&info.status))
-            .map(|(info, s)| QueueItem {
-                flag: self.flag_of(s, info.id),
+            .filter_map(|(info, s)| {
+                let flag = self.flag_of(s, info.id);
+                // A supervisor step waits on the user's answer, not their look:
+                // opening the session (as a wide web app does with the top
+                // waiting one, #248) leaves it in Needs you until a step is taken
+                // or left, or the agent moves on (backlog #396).
+                let offered = info.status.state == valkyrie_proto::AgentState::Blocked
+                    && flag.as_ref().is_some_and(|f| f.step.is_some());
+                (valkyrie_agents::queued(&info.status) || offered).then_some((info, s, flag))
+            })
+            .map(|(info, _, flag)| QueueItem {
+                flag,
                 session: info.id,
                 name: info.name,
                 auto_name: info.auto_name,
                 cwd: info.cwd,
                 status: info.status,
                 report: info.report,
+                wrap: info.wrap,
+                work: info.work,
             })
             .collect();
         valkyrie_agents::sort_queue(&mut items);
         items
+    }
+
+    /// What the running sessions' work leaves on the user (backlog #359).
+    fn compute_moves(&self) -> Vec<valkyrie_proto::Move> {
+        use valkyrie_context::moves::{Live, Running};
+        use valkyrie_proto::{AgentState as S, StepAction};
+        let running: Vec<Running> = self
+            .listed()
+            .iter()
+            .filter(|s| !s.exited())
+            .map(|s| {
+                let info = s.info();
+                let item = self.item_of(info.id);
+                let fix_ci = self
+                    .flag_of(s, info.id)
+                    .and_then(|f| f.step)
+                    .is_some_and(|st| st.action == StepAction::CiFix);
+                Running {
+                    id: info.id,
+                    key: s.key(),
+                    what: item.as_ref().map_or(info.name, |i| i.title.clone()),
+                    busy: !matches!(info.status.state, S::ReviewReady | S::Idle),
+                    pr: s.pr_url(),
+                    item,
+                    live: Live {
+                        work: info.work,
+                        fix_ci,
+                        waiting: s.waiting_prs(),
+                    },
+                    last_ms: info.status.since_ms,
+                }
+            })
+            .collect();
+        valkyrie_context::moves::live(&running)
     }
 
     fn get(&self, id: SessionId) -> Result<Arc<Session>> {
@@ -437,6 +502,32 @@ impl Registry {
             .get(&id)
             .cloned()
             .with_context(|| format!("no session {id}"))
+    }
+
+    /// Puts session `id` on the board, or takes it off (backlog #378). The board
+    /// holds `BOARD_MAX`: one more is refused, rather than another quietly
+    /// dropping off it.
+    fn set_board(&self, id: SessionId, on: bool) -> Result<Reply> {
+        let sessions = self.sessions.locked();
+        let session = sessions
+            .get(&id)
+            .with_context(|| format!("no session {id}"))?;
+        if !on {
+            session.set_board(None);
+            return Ok(Reply::Done);
+        }
+        if session.board().is_some() {
+            return Ok(Reply::Done);
+        }
+        let on_board = sessions.values().filter(|s| s.board().is_some()).count();
+        if on_board >= valkyrie_proto::BOARD_MAX {
+            anyhow::bail!(
+                "Watch holds {} sessions: stop watching one first",
+                valkyrie_proto::BOARD_MAX
+            );
+        }
+        session.set_board(Some(session::now_ms()));
+        Ok(Reply::Done)
     }
 }
 
@@ -625,6 +716,8 @@ fn new_registry(
         )),
         items: watch::Sender::new(Arc::default()),
         watching: Mutex::default(),
+        poll_now: tokio::sync::Notify::new(),
+        untangling: Mutex::default(),
         launches: watch::Sender::new(Arc::default()),
         notices: broadcast::channel(16).0,
         notice_viewers: AtomicU32::new(0),
@@ -646,6 +739,9 @@ fn new_registry(
             "reruns",
         ))),
         launching: Mutex::default(),
+        continuing: Mutex::default(),
+        chain_fresh: Mutex::default(),
+        in_review: Mutex::default(),
         clients: Mutex::default(),
         next_conn: AtomicU64::new(0),
     });
@@ -681,6 +777,8 @@ async fn serve_forever(
     }
     tokio::spawn(watch_stale(registry.clone()));
     tokio::spawn(watch_prs(registry.clone()));
+    tokio::spawn(lifecycle::on_backlog(registry.clone()));
+    tokio::spawn(watch_overlaps(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
@@ -1031,11 +1129,11 @@ async fn upgrade(registry: &Registry, exe: PathBuf) -> Result<Reply> {
 async fn publish_queue(registry: Arc<Registry>) {
     loop {
         registry.host.changed.notified().await;
-        let items = registry.compute_queue();
+        let both = (registry.compute_queue(), registry.compute_moves());
         registry.queue.send_if_modified(|queue| {
-            let changed = **queue != items;
+            let changed = **queue != both;
             if changed {
-                *queue = Arc::new(items);
+                *queue = Arc::new(both);
             }
             changed
         });
@@ -1063,6 +1161,27 @@ const PRS_EVERY: Duration = Duration::from_secs(300);
 /// nothing. Then the supervisor's watch on the branches of sessions no item covers
 /// (`branches`), once `gh` says who the user is, and the order to merge the open
 /// ones in (`merge_order`).
+/// How often live agents' worktrees are compared (`overlap`): local git only,
+/// and often, since an agent is warned before an edit from the last one
+/// (backlog #348).
+const OVERLAPS_EVERY: Duration = Duration::from_secs(60);
+
+/// Compares live agents' worktrees for conflicting work every `OVERLAPS_EVERY`
+/// (in a debug build, `$VALK_OVERLAPS_EVERY_MS`).
+async fn watch_overlaps(registry: Arc<Registry>) {
+    let every = std::env::var("VALK_OVERLAPS_EVERY_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map_or(OVERLAPS_EVERY, Duration::from_millis);
+    let mut interval = tokio::time::interval(every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        registry.watch_overlaps().await;
+    }
+}
+
 async fn watch_prs(registry: Arc<Registry>) {
     let lookup: work::PrLookup = Arc::new(|dir, url| work::gh_pr(dir, url, work::GH_TIMEOUT));
     // In a debug build, `$VALK_PRS_EVERY_MS` for trying the watchers out.
@@ -1075,9 +1194,11 @@ async fn watch_prs(registry: Arc<Registry>) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut me: Option<String> = None;
     loop {
-        interval.tick().await;
-        // Local git only, so it comes before the calls to `gh` that can be slow.
-        registry.watch_overlaps().await;
+        // On time, or at once after the user merged one from a review run.
+        tokio::select! {
+            _ = interval.tick() => {}
+            () = registry.poll_now.notified() => {}
+        }
         // A merge that leaves another PR conflicting reads them all again at once,
         // so its agent hears now rather than a pass later (backlog #215).
         for _ in 0..2 {
@@ -1110,6 +1231,9 @@ async fn read_prs(
     let now = session::now_ms() / 1000;
     registry.watching.locked().end(now, every);
     registry.plan_merges().await;
+    // What the pass read, set against each session's wrap-up (backlog #355).
+    let again = registry.clone();
+    let _ = tokio::task::spawn_blocking(move || again.reclassify_all()).await;
 }
 
 async fn tick(registry: Arc<Registry>) {
@@ -1223,8 +1347,23 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
     // Cleanup below must run however the connection ends: a client that dies with
     // unread frames shows up as a read error (ECONNRESET), not EOF.
     let ended = loop {
-        let msg = match read_frame::<_, ClientMsg>(&mut rd).await {
-            Ok(Some(msg)) => msg,
+        let msg = match read_message::<_, ClientMsg>(&mut rd).await {
+            Ok(Some(Frame::Known(msg))) => msg,
+            // A newer client's request: refuse it and keep the connection, so
+            // the rest of what it does still works (`PROTOCOL` moves only on
+            // breaking changes).
+            Ok(Some(Frame::Unknown { req, t, error })) => {
+                tracing::warn!(?t, %error, "a request this daemon can't read");
+                if let Some(req) = req {
+                    let what = t.as_deref().unwrap_or("that request");
+                    let why = anyhow::anyhow!(
+                        "the daemon couldn't read `{what}` ({error}); if this valk is newer \
+                         than the daemon, run `valk upgrade` (keeps every session)"
+                    );
+                    reply(&out, req, Err(why)).await;
+                }
+                continue;
+            }
             Ok(None) => break Ok(()),
             Err(e) => break Err(e),
         };
@@ -1253,6 +1392,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         boot: registry.boot,
                         dev: registry.dev,
                         exe: Some(registry.host.hook_exe.clone()),
+                        binary: valkyrie_proto::binary_id(),
                     }),
                 )
             }
@@ -1368,6 +1508,20 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         if let Some((cwd, seen)) = heard.seen {
                             let _ = registry.seen.send((session, cwd, seen));
                         }
+                        match heard.ghost {
+                            Some(ghost::Heard::Stuck(moment)) => registry.start_ghost(&s, moment),
+                            Some(ghost::Heard::Outcome(record)) => {
+                                let registry = registry.clone();
+                                let s = s.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    registry.ghost_outcome(&s, record)
+                                });
+                            }
+                            None => {}
+                        }
+                        if let Some(named) = heard.chain {
+                            registry.user_continued(&s, named);
+                        }
                         habit::record_outcomes(&registry, &s);
                         // Git and `gh` take a while; the record can wait, the hook can't.
                         // Numbered by the hook, so a reply typed meanwhile waits for it.
@@ -1381,6 +1535,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                                     work::at(&cwd, item.as_ref(), Some(s.started_in())),
                                 );
                                 habit::record_outcomes(&registry, &s);
+                                registry.reclassify(&s);
                                 if let Some(answered) = answered {
                                     let _ = answers.send((session, answered));
                                 }
@@ -1574,6 +1729,15 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                     Reply::Done
                 }),
             ),
+            ClientMsg::Wrap { req, session, wrap } => (
+                req,
+                registry.get(session).map(|s| {
+                    s.set_wrap(wrap);
+                    registry.reclassify(&s);
+                    Reply::Done
+                }),
+            ),
+            ClientMsg::Board { req, session, on } => (req, registry.set_board(session, on)),
             ClientMsg::Rename { req, session, name } => (
                 req,
                 registry.get(session).map(|s| {
@@ -1639,6 +1803,15 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 registry.adopt_session(session, title, kind, peer).await,
             ),
             ClientMsg::MyItem { req } => (req, registry.my_item(peer)),
+            ClientMsg::MyTurn { req } => (req, registry.my_turn(peer)),
+            ClientMsg::CloseOut { req, session, act } => {
+                (req, registry.close_out(session, act, peer).await)
+            }
+            ClientMsg::ReviewPr { req, url } => (req, registry.review_pr(url).await),
+            ClientMsg::MergePr { req, url } => (req, registry.merge_pr(url, peer).await),
+            ClientMsg::CommentPr { req, url, text } => {
+                (req, registry.comment_pr(url, text, peer).await)
+            }
             ClientMsg::ShipMerged { req, dry_run, only } => {
                 (req, registry.ship_merged(dry_run, only, peer).await)
             }
@@ -1668,6 +1841,13 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 (req, result)
             }
             ClientMsg::Siblings { req, session } => (req, registry.siblings(session)),
+            ClientMsg::Untangle { req, session, why } => (req, registry.untangle(session, &why)),
+            ClientMsg::EditCheck {
+                req,
+                session,
+                file,
+                lines,
+            } => (req, registry.edit_check(session, &file, lines)),
             ClientMsg::Auto { req, mode } => (req, registry.auto(mode, peer)),
             ClientMsg::Supervise { req, on } => (req, registry.supervise(on, peer)),
             ClientMsg::WebServer { req, on } => (req, registry.web_server(on, peer)),
@@ -2030,8 +2210,11 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
         }
         items
     };
-    let items = (**rx.borrow_and_update()).clone();
-    if !send(ServerMsg::Queue { items }).await {
+    let queued = |rx: &mut watch::Receiver<Queue>| {
+        let (items, moves) = (**rx.borrow_and_update()).clone();
+        ServerMsg::Queue { items, moves }
+    };
+    if !send(queued(&mut rx)).await {
         return;
     }
     let items = held((**proposals.borrow_and_update()).clone());
@@ -2063,7 +2246,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     loop {
         let msg = tokio::select! {
             changed = rx.changed() => match changed {
-                Ok(()) => ServerMsg::Queue { items: (**rx.borrow_and_update()).clone() },
+                Ok(()) => queued(&mut rx),
                 Err(_) => return,
             },
             changed = proposals.changed() => match changed {

@@ -5,6 +5,8 @@
 export const HASH = {
   inbox: "#/",
   backlog: "#/backlog",
+  /** The backlog's Features tab (#408): each multi-item feature as a tree. */
+  features: "#/backlog/features",
   memory: "#/memory",
   skills: "#/memory/skills",
   policies: "#/memory/policies",
@@ -16,6 +18,10 @@ export const HASH = {
   search: "#/history/search",
   supervisor: "#/history/supervisor",
   settings: "#/settings",
+  /** Watch (#378, #381): the sessions you watch, side by side; a tab of the Inbox. */
+  watch: "#/watch",
+  /** The review run (#365): the merge-ready PRs one at a time, from the Inbox. */
+  run: "#/run",
   /** Start agents (#282): several tasks, a session each. */
   start: "#/start",
 } as const;
@@ -50,6 +56,7 @@ const MOVED: Record<string, string> = {
   "#/history/summary": HASH.history,
   "#/search": HASH.search,
   "#/supervisor": HASH.supervisor,
+  "#/board": HASH.watch,
 };
 
 /** Where an old page's hash lives now, or null for one that hasn't moved. */

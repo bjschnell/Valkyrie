@@ -4,7 +4,7 @@
 
 use crate::{MAX_TITLE, file, project, shown, write_atomic};
 use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use valkyrie_proto::{
     Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, SessionId,
 };
@@ -111,6 +111,20 @@ impl Backlog {
         filed_by: Option<(u64, SessionId)>,
         now: u64,
     ) -> Result<Item> {
+        self.add_via(new, by, filed_by, None, now)
+    }
+
+    /// Adds an item as `add_filed` does. With `via_plan`, an agent's comes in
+    /// open, accepted through that plan doc, which the user approved (backlog
+    /// #364): the daemon has checked it's a piece the plan covers.
+    pub fn add_via(
+        &self,
+        new: &NewItem,
+        by: &str,
+        filed_by: Option<(u64, SessionId)>,
+        via_plan: Option<u32>,
+        now: u64,
+    ) -> Result<Item> {
         let (title, body) = clean(&new.title, &new.body)?;
         if new.attachments.len() > MAX_ATTACHMENTS {
             bail!("at most {MAX_ATTACHMENTS} attachments");
@@ -156,7 +170,7 @@ impl Backlog {
             blocked_by,
             parent,
             pr_merged: false,
-            status: if by == "human" {
+            status: if by == "human" || via_plan.is_some() {
                 ItemStatus::Open
             } else {
                 ItemStatus::Proposed
@@ -173,6 +187,7 @@ impl Backlog {
             pr: None,
             filed_by,
             unaccepted: false,
+            via_plan,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -922,10 +937,39 @@ fn footer(id: u32) -> String {
     )
 }
 
+/// What a merged wrap-up says comes after it in the session's chain (backlog
+/// #363, doc 15 G2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum After<'a> {
+    /// Nothing more in its chain: stop.
+    Stop,
+    /// The next piece is ready. With no `continue` policy, the session stops, and
+    /// takes it if the user says to go on.
+    Named(&'a Item),
+    /// The chain stops at this piece, which waits on these items outside it.
+    Waits(&'a Item, Vec<&'a Item>),
+    /// A `continue` policy would carry on, but this holds it back.
+    Held(&'a Item, String),
+    /// A fresh session is starting on it, to keep this one's context small.
+    Fresh(&'a Item),
+    /// The session is on this piece already, started while the merged PR waited
+    /// on review (backlog #366): it carries on with that.
+    Holding(&'a Item),
+    /// A `continue` policy (`policy`) carries the session on to the piece. `brief`
+    /// is its brief; `base` is the branch to start from.
+    Take {
+        item: &'a Item,
+        brief: String,
+        policy: u32,
+        base: String,
+    },
+}
+
 /// What's typed into an idle session when its own pull request merges (backlog
 /// #121): the user's merge ended the work, so the agent wraps up instead of
 /// waiting to be told. `item`, when the PR was its card's, shipped with it.
-pub fn merged_own(url: &str, item: Option<&Item>) -> String {
+/// `after` says what comes next in its chain (#363).
+pub fn merged_own(url: &str, item: Option<&Item>, after: &After) -> String {
     let (shipped, note) = match item {
         Some(item) => (
             format!(
@@ -940,10 +984,127 @@ pub fn merged_own(url: &str, item: Option<&Item>) -> String {
         ),
         None => (String::new(), String::new()),
     };
+    let piece = |i: &Item| format!("#{} “{}”", i.number, one_line(&i.title));
+    const OTHER: &str = "Don't start other work unless the user asks.";
+    if let After::Take {
+        item: next,
+        brief,
+        policy,
+        base,
+    } = after
+    {
+        let n = next.number;
+        return format!(
+            "Valkyrie: the user merged your PR {url}{shipped}. If anything is left over, \
+             leave it in a short handoff{note}, and say in a line what you filed while on \
+             it. Then carry on to the next piece of this chain, {}, as policy #{policy} \
+             says: take it with `valk todo take {n} --branch <branch>` on a new branch off \
+             the up-to-date base in this worktree (`git fetch` and `git switch -c <branch> \
+             origin/{base}`). This session's VALK_ITEM still names the item that shipped, \
+             so pass `-i {n}` to `valk todo note` and `{n}` to `valk todo take --pr`. \
+             Anything outside this chain still waits for the user.\n\n{brief}",
+            piece(next)
+        );
+    }
+    let then = match after {
+        After::Stop | After::Take { .. } => OTHER.to_owned(),
+        After::Named(next) => format!(
+            "The next piece of this chain, {}, is ready: if the user says to go on, take \
+             it with `valk todo take {n} --branch <branch>` on a new branch off the \
+             up-to-date base in this worktree, and pass `-i {n}` to `valk todo note`. {OTHER}",
+            piece(next),
+            n = next.number
+        ),
+        After::Waits(next, on) => format!(
+            "This chain stops here: its next piece, {}, waits on {}, outside it. {OTHER}",
+            piece(next),
+            on.iter()
+                .map(|i| format!("#{}", i.number))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        After::Held(next, why) => format!(
+            "Carrying on to the next piece of this chain, {}, is held: {why}. End with \
+             `valk wrap --done \"<what got done>\" --left \"#{n}\" --next \"continue held: \
+             {why}\"` so the tab says so, and leave #{n} for the user. {OTHER}",
+            piece(next),
+            n = next.number
+        ),
+        After::Fresh(next) => format!(
+            "A fresh session is starting on the next piece of this chain, {}, with its \
+             brief and your last wrap, to keep context small: leave it to that session. \
+             {OTHER}",
+            piece(next)
+        ),
+        After::Holding(next) => format!(
+            "You're on {} already, in its own worktree: carry on with it, and pass `-i {n}` \
+             to `valk todo note`. {OTHER}",
+            piece(next),
+            n = next.number
+        ),
+    };
     format!(
         "Valkyrie: the user merged your PR {url}{shipped}. There's nothing more to build on it. \
          If anything is left over, leave it in a short handoff{note}; say what you filed while \
-         on it, then stop. Don't start other work unless the user asks."
+         on it, then stop. {then}"
+    )
+}
+
+/// How an agent starts the piece it takes while its PR waits on review (backlog
+/// #366): in a new worktree off `base`, so the PR's stays on its branch for
+/// review fixes. `here` is the PR's worktree.
+fn review_how(n: u32, base: &str, here: &Path) -> String {
+    let dir = here
+        .file_name()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repo".into());
+    format!(
+        "Build it in a new worktree off the up-to-date base, so this one ({}) stays on \
+         the PR's branch: `git fetch`, then `git worktree add ../{dir}-{n} -b <branch> \
+         origin/{base}`, and work there. Take it with `valk todo take {n} --branch \
+         <branch>`. This session's VALK_ITEM still names the item in review, so pass `-i \
+         {n}` to `valk todo note` and `{n}` to `valk todo take --pr`. If review comments or \
+         CI on the PR come back, fix them here, on its branch.",
+        here.display()
+    )
+}
+
+/// What's typed into a resting session when a `continue` policy on `review`
+/// (`policy`) starts the next independent piece of its chain, `next`, while
+/// `waiting`'s PR `url` sits in the user's review (backlog #366).
+pub fn review_take(
+    url: &str,
+    waiting: &Item,
+    next: &Item,
+    brief: &str,
+    policy: u32,
+    base: &str,
+    here: &Path,
+) -> String {
+    format!(
+        "Valkyrie: your PR {url} for #{} is green and waits on the user's review. While it \
+         waits, start the next piece of this chain that doesn't wait on it, #{} “{}”, as \
+         policy #{policy} says. {} Anything outside this chain still waits for the user.\n\n\
+         {brief}",
+        waiting.number,
+        next.number,
+        one_line(&next.title),
+        review_how(next.number, base, here)
+    )
+}
+
+/// What a session whose PR waits on review is told on the user's next prompt,
+/// with no `continue` policy on `review` (backlog #366): the piece it could
+/// start, if the user says to go on.
+pub fn review_named(url: &str, waiting: &Item, next: &Item, base: &str, here: &Path) -> String {
+    format!(
+        "Your PR {url} for #{} waits on the user's review. The next piece of this chain, \
+         #{} “{}”, doesn't wait on it. Only if the user says to go on (\"next\", \"keep \
+         going\"), start it: {} Otherwise, don't.",
+        waiting.number,
+        next.number,
+        one_line(&next.title),
+        review_how(next.number, base, here)
     )
 }
 
@@ -1024,6 +1185,124 @@ mod tests {
             kind,
             ..Default::default()
         }
+    }
+
+    /// The merged wrap-up says what comes next in the session's chain (#363):
+    /// stop, the piece the user can say "next" to, why the chain stops, a held
+    /// continue, a fresh session's, or the policy's take with the piece's brief.
+    #[test]
+    fn the_merged_wrap_up_says_what_comes_next_in_the_chain() {
+        let item = |n: u32, title: &str| {
+            let mut i: Item = serde_json::from_value(serde_json::json!({
+                "id": n, "number": n, "title": title, "created": n, "updated": n,
+            }))
+            .unwrap();
+            i.kind = ItemKind::Feature;
+            i
+        };
+        let (shipped, next, other) = (item(2, "phase 1"), item(3, "phase 2"), item(9, "theirs"));
+        let url = "https://github.com/o/r/pull/7";
+        let stop = merged_own(url, Some(&shipped), &After::Stop);
+        assert!(
+            stop.starts_with("Valkyrie: the user merged your PR"),
+            "{stop}"
+        );
+        assert!(
+            stop.ends_with("Don't start other work unless the user asks."),
+            "{stop}"
+        );
+
+        let named = merged_own(url, Some(&shipped), &After::Named(&next));
+        assert!(named.contains("then stop"), "{named}");
+        assert!(
+            named.contains("#3 “phase 2”, is ready: if the user says to go on"),
+            "{named}"
+        );
+        assert!(
+            named.contains("`valk todo take 3 --branch <branch>`"),
+            "{named}"
+        );
+
+        let waits = merged_own(url, Some(&shipped), &After::Waits(&next, vec![&other]));
+        assert!(
+            waits.contains("This chain stops here: its next piece, #3"),
+            "{waits}"
+        );
+        assert!(waits.contains("waits on #9, outside it"), "{waits}");
+
+        let why = "the week's quota is at 96% (hold at 95%)";
+        let held = merged_own(url, Some(&shipped), &After::Held(&next, why.into()));
+        assert!(held.contains(&format!("is held: {why}")), "{held}");
+        assert!(
+            held.contains("--left \"#3\" --next \"continue held:"),
+            "{held}"
+        );
+        assert!(held.contains("then stop"), "{held}");
+
+        let fresh = merged_own(url, Some(&shipped), &After::Fresh(&next));
+        assert!(
+            fresh.contains("A fresh session is starting on the next piece"),
+            "{fresh}"
+        );
+        assert!(fresh.contains("leave it to that session"), "{fresh}");
+
+        let take = merged_own(
+            url,
+            Some(&shipped),
+            &After::Take {
+                item: &next,
+                brief: brief(&next, &[]),
+                policy: 12,
+                base: "main".into(),
+            },
+        );
+        assert!(!take.contains("then stop"), "{take}");
+        assert!(take.contains("as policy #12 says"), "{take}");
+        assert!(
+            take.contains("`git switch -c <branch> origin/main`"),
+            "{take}"
+        );
+        assert!(take.contains("pass `-i 3` to `valk todo note`"), "{take}");
+        assert!(take.ends_with(&brief(&next, &[])), "{take}");
+        // Valkyrie's own words, never counted as the user's.
+        for text in [&stop, &named, &waits, &held, &fresh, &take] {
+            assert!(crate::extract::injected(text), "{text}");
+        }
+
+        // Merged while the session's already on the next piece (#366).
+        let holding = merged_own(url, Some(&shipped), &After::Holding(&next));
+        assert!(
+            holding.contains("You're on #3 “phase 2” already"),
+            "{holding}"
+        );
+    }
+
+    /// While a PR waits on review (#366): the piece is built in a new worktree,
+    /// and the PR's stays for review fixes.
+    #[test]
+    fn a_piece_taken_in_review_goes_in_a_new_worktree() {
+        let url = "https://github.com/o/r/pull/9";
+        let item = |n: u32, title: &str| -> Item {
+            serde_json::from_value(serde_json::json!({
+                "id": n, "number": n, "title": title, "created": n, "updated": n,
+            }))
+            .unwrap()
+        };
+        let (waiting, next) = (item(2, "phase 1"), item(3, "phase 2"));
+        let here = std::path::Path::new("/src/repo-feat-2");
+        let take = review_take(url, &waiting, &next, "BRIEF", 12, "main", here);
+        assert!(take.starts_with("Valkyrie: your PR"), "{take}");
+        assert!(crate::extract::injected(&take), "{take}");
+        assert!(take.contains("as policy #12 says"), "{take}");
+        assert!(
+            take.contains("`git worktree add ../repo-feat-2-3 -b <branch> origin/main`"),
+            "{take}"
+        );
+        assert!(take.contains("fix them here"), "{take}");
+        assert!(take.ends_with("BRIEF"), "{take}");
+        let named = review_named(url, &waiting, &next, "main", here);
+        assert!(named.contains("Only if the user says to go on"), "{named}");
+        assert!(!named.contains("policy"), "{named}");
     }
 
     #[test]
@@ -1704,6 +1983,7 @@ mod tests {
             pr: None,
             filed_by: None,
             unaccepted: false,
+            via_plan: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),

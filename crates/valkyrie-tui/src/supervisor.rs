@@ -306,7 +306,7 @@ impl Page {
     }
 }
 
-/// The "Watching" section: each open PR the poll read, in the order to merge
+/// The "Pull requests" section: each open PR the poll read, in the order to merge
 /// them, its state and why, whom it collides with, and when the poll reads them
 /// next.
 fn watch_lines(
@@ -319,9 +319,9 @@ fn watch_lines(
     let ago = |at: u64| crate::age(at * 1000, now * 1000);
     let mut lines = Vec::new();
     let (head, note) = match watch {
-        Some(Ok(w)) if !w.on => (" Watching ", "· off: nothing is read".to_owned()),
+        Some(Ok(w)) if !w.on => (" Pull requests ", "· off: nothing is read".to_owned()),
         Some(Ok(w)) => (
-            " Watching ",
+            " Pull requests ",
             match (w.polled_at, w.next_at) {
                 (Some(at), Some(next)) if next > now => format!(
                     "· {} PRs, read {} ago, next in {}",
@@ -333,7 +333,7 @@ fn watch_lines(
                 (None, _) => "· the poll hasn't run yet".to_owned(),
             },
         ),
-        _ => (" Watching ", String::new()),
+        _ => (" Pull requests ", String::new()),
     };
     lines.push(Line::from(vec![head.fg(t.dim()).bold(), note.fg(t.muted)]));
     match watch {

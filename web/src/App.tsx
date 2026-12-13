@@ -5,6 +5,7 @@ import { DecisionList } from "./components/DecisionList";
 import { HistoryView } from "./components/History";
 import { WikiView } from "./components/Wiki";
 import { SupervisorView } from "./components/Supervisor";
+import { Watch } from "./components/Watch";
 import { DocView, DocsList } from "./components/Docs";
 import { Inbox } from "./components/Inbox";
 import { Launcher } from "./components/Launcher";
@@ -13,6 +14,7 @@ import { HomePane } from "./components/Composer";
 import { Outdated } from "./components/Outdated";
 import { Pair } from "./components/Pair";
 import { ReviewView } from "./components/Review";
+import { ReviewRun } from "./components/ReviewRun";
 import { SessionView } from "./components/SessionView";
 import { MAC, useDesktop, useWide } from "./components/Terminal";
 import { chord, chordTarget } from "./lib/chords";
@@ -40,7 +42,7 @@ type Route =
   | { page: "new" }
   | { page: "start" }
   | { page: "settings" }
-  | { page: "backlog" }
+  | { page: "backlog"; features?: boolean }
   | { page: "decisions"; shelf: MemoryShelf | null }
   | { page: "docs" }
   | { page: "past"; find: boolean }
@@ -49,13 +51,15 @@ type Route =
   | { page: "doc"; key: string }
   | { page: "item"; id: number | null }
   | { page: "session"; id: number }
-  | { page: "review"; id: number };
+  | { page: "review"; id: number }
+  | { page: "run" }
+  | { page: "watch" };
 
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
  * beside the Inbox when there's room (the launcher when there isn't), `#/start` Start agents over the Inbox,
- * `#/settings` settings, `#/backlog` the backlog, `#/backlog/new` and `#/backlog/3`
- * writing an item down and changing item 3.
+ * `#/settings` settings, `#/backlog` the backlog, `#/backlog/features` its Features tab,
+ * `#/backlog/new` and `#/backlog/3` writing an item down and changing item 3.
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `/notes`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
  * (`#/history`: past sessions to resume) has `#/history/summary`, `#/history/search` and
@@ -70,8 +74,11 @@ function route(): Route {
   if (m) return { page: m[2] ? "review" : "session", id: Number(m[1]) };
   if (hash === "#/new") return { page: "new" };
   if (hash === HASH.start) return { page: "start" };
+  if (hash === HASH.run) return { page: "run" };
   if (hash === HASH.settings) return { page: "settings" };
+  if (hash === HASH.watch) return { page: "watch" };
   if (hash === HASH.backlog) return { page: "backlog" };
+  if (hash === HASH.features) return { page: "backlog", features: true };
   const shelf = memoryShelf(hash);
   if (shelf !== undefined) return { page: "decisions", shelf };
   if (hash === HASH.docs) return { page: "docs" };
@@ -93,6 +100,8 @@ function navKey(r: Route): NavKey | null {
     case "inbox":
     case "session":
     case "review":
+    case "run":
+    case "watch":
       return "inbox";
     case "backlog":
     case "item":
@@ -115,7 +124,7 @@ function navKey(r: Route): NavKey | null {
 
 /** Pages reached from the nav, where a phone shows its tab bar. Deeper pages
  * (a session, a doc, an item) keep their back arrow and the whole screen. */
-const TOP = new Set<Route["page"]>(["inbox", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "settings"]);
+const TOP = new Set<Route["page"]>(["inbox", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "settings"]);
 
 /** How deep a page is, so a transition knows forward from back. */
 const depth = (r: Route) => (TOP.has(r.page) ? 0 : r.page === "review" ? 2 : 1);
@@ -383,14 +392,15 @@ export function App() {
   // Beside the list with nothing picked: the home composer (#275), at `#/new`, or on
   // the bare Inbox when nothing waits.
   const home = wide && (at.page === "new" || at.page === "start" || (at.page === "inbox" && !waiting && !topRecord));
-  if (wide && (at.page === "inbox" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review")) {
+  if (wide && (at.page === "inbox" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review" || at.page === "run")) {
     return (
       <>
         <div className="split">
-          <Inbox beside={openId} home={home} pane={at.page === "inbox" && !waiting ? topRecord?.key : null} />
+          <Inbox beside={openId} run={at.page === "run"} home={home} pane={at.page === "inbox" && !waiting ? topRecord?.key : null} />
           <div className="split-pane">
             {at.page === "session" && <SessionView id={at.id} />}
             {at.page === "review" && <ReviewView key={at.id} id={at.id} />}
+            {at.page === "run" && <ReviewRun />}
             {at.page === "inbox" && !waiting && topRecord && (
               <div className="split-record">
                 <RecordCard key={topRecord.key} a={topRecord} />
@@ -424,7 +434,7 @@ export function App() {
       {at.page === "start" && <StartAgents />}
       {at.page === "new" && <Launcher />}
       {at.page === "settings" && <Settings />}
-      {at.page === "backlog" && <Backlog />}
+      {at.page === "backlog" && <Backlog features={at.features} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}
       {at.page === "docs" && <DocsList />}
       {at.page === "past" && <HistoryView find={at.find} />}
@@ -434,6 +444,8 @@ export function App() {
       {at.page === "item" && <ItemEditor key={at.id ?? "new"} id={at.id} />}
       {at.page === "session" && <SessionView id={at.id} />}
       {at.page === "review" && <ReviewView id={at.id} />}
+      {at.page === "run" && <ReviewRun />}
+      {at.page === "watch" && <Watch />}
       {chrome}
     </>
   );

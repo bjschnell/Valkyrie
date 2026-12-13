@@ -12,6 +12,7 @@ import {
   type ToolItem,
 } from "../lib/chat";
 import { useApp } from "../store";
+import type { Chat } from "../lib/chat";
 import { Markdown } from "./Markdown";
 import { Chevron } from "./icons";
 import { DocRefs } from "./docRefs";
@@ -29,12 +30,16 @@ export function ChatView({
   info,
   scroller,
   onTerminal,
+  chat: given,
 }: {
   info: SessionInfo | undefined;
   scroller: RefObject<HTMLDivElement | null>;
   onTerminal: () => void;
+  /** Another conversation than the open session's: a tile's on Watch. */
+  chat?: Chat | null;
 }) {
-  const chat = useApp((s) => s.chat);
+  const open = useApp((s) => s.chat);
+  const chat = given === undefined ? open : given;
   const now = useApp((s) => s.now);
   const stick = useRef(true);
   const list = useMemo(() => blocks(chat?.items ?? []), [chat]);
@@ -59,8 +64,9 @@ export function ChatView({
           Chat reads Claude Code's and Codex's own transcripts. This session hasn't named one, so start a
           prompt, or use the terminal.
         </p>
-        <button className="primary" onClick={onTerminal}>
-          Show the terminal
+        {/* On Watch, one of several: not the view's primary button (rule 2). */}
+        <button className={given === undefined ? "primary" : "ghost"} onClick={onTerminal}>
+          {given === undefined ? "Show the terminal" : "Open it"}
         </button>
       </div>
     );

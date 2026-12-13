@@ -70,6 +70,46 @@ being woken. For a PR with no backlog item, only one you opened, and that
 Valkyrie saw open before it merged, counts. With the supervisor or Context off,
 nothing is typed and the wrap-up waits for the next prompt.
 
+### Carrying on to the next piece of the chain
+
+If the item that shipped has a next piece, the wrap-up names it. A next piece
+is an accepted sibling under the same parent, or an item whose `after` link
+this ship cleared, with nobody on it and nothing unfinished in its way. Answer
+"next", "keep going" or "do #N next" and the same agent takes it, with the
+context it already has. Do that after two ships and a `template: continue` /
+`on: shipped` policy is proposed. Once you accept it, the agent carries on by
+itself:
+
+- It takes the next piece on a new branch off the base in its own worktree,
+  with the piece's brief. While it gets there, the piece isn't offered to anyone
+  else.
+- Past `quota_hold` (95% of the week unless `settings.toml` says otherwise), it
+  stops instead, and its tab says the continue is held and why.
+- Every third item goes to a fresh session instead, with the piece's brief and
+  a note of the last wrap, so one session's context doesn't keep growing. That
+  needs room under `max_running`, the old session counted until it stops.
+- The chain stops at a piece that waits on something outside it, and the
+  wrap-up says which piece and what it waits on. Anything outside the chain
+  still waits for you.
+
+### Starting an independent piece while a PR waits on review
+
+Once the `on: shipped` policy is active here, a session whose PR goes green
+gets one more option. If a sibling of its item, under the same parent, is
+ready and has no `after` link on the PR's item, the agent hears about it on
+your next prompt there. Say "next" or "keep going" and it starts that piece in
+a new worktree off the base. The PR's own worktree stays on its branch, so
+review comments and CI fixes go there. After the `shipped` policy has taken
+three pieces itself, two such answers in two sessions propose a
+`template: continue` / `on: review` policy. Once you accept it, a resting
+session starts the piece by itself:
+
+- A session has one PR waiting on review at a time, and stops at three items.
+- Past `quota_hold`, it waits, and tries again on the next green read.
+- The PR left in review stays a "merge PR #N" in your Inbox and review run
+  while the agent works on the next piece. When it merges, the agent is told,
+  and it carries on with the piece it's on.
+
 ## Keeping the backlog moving
 
 When an accepted item nobody's on has every
@@ -80,6 +120,40 @@ and `X` leaves it in the TUI, or Start and Leave on the web board. When nothing
 is ready, a model is asked once whether the first waiting item really needs its
 unfinished blocker. Start two items this way and a `template: launch` / `on:
 ready` policy is proposed, and once accepted it starts them on its own.
+
+## A second look at a stuck agent
+
+When a live Claude agent keeps hitting the same wall, a cheap model takes one
+look and suggests one thing. Stuck means either:
+
+- the same failure (the same tool, and the same error once numbers, paths and
+  ids are taken out) three times, with no call of that tool working in between;
+- or `ghost_calls` tool calls (40 by default) without a file changing, with at
+  least two of them failing. An agent that's only reading code isn't stuck.
+
+The model (Haiku unless `ghost_model` says otherwise) runs with no tools, hooks,
+MCP servers or settings: it can't edit, run anything or talk to you. It reads
+the failing call and its output, the branch's diff against its base, and up to
+five hits from agent notes and past sessions for that error, all redacted. The
+hits are logged in `served.jsonl` like a search's. It answers with one
+suggestion, or with nothing.
+
+The agent gets the suggestion once, framed as an unreviewed observation and not
+an instruction. It comes with the result of its next tool call, or with your
+next prompt, whichever is first. While the model reads, the session line says
+`second look…`, then `second look: <the suggestion>` until the agent's next call
+of that tool shows whether it helped.
+
+Guards:
+
+- at most one a session an hour;
+- not with the supervisor or Context off, or `ghost = off` in `settings.toml`;
+- not once the week's quota is at `quota_hold` percent (95 by default).
+
+Every suggestion is recorded in `supervisor.jsonl`, along with how the next
+attempt went (worked, failed the same way, failed another way, or never came).
+`valk supervise` shows the tally for the repository, so you can turn it off if
+it doesn't help. Only Claude runs it for now (`ghost_agent = claude`).
 
 ## The supervisor page
 
@@ -96,7 +170,7 @@ requests it watches and opens its session.
   rejects). They still show
   where they always did, on the session and the board, too. On the web a flag is
   on its session's card, and the rest are Decide rows in the Inbox.
-- **Watching:** each open pull request of yours the poll read on its last
+- **Pull requests:** each open pull request of yours the poll read on its last
   pass, each repository's in the order to merge them (numbered when there are
   two or more), with why, whom each collides with, and when it reads them next. One
   that merges, closes, or stops being read (its item shipped, its session

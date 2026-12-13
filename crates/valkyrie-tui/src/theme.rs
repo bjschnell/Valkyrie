@@ -779,7 +779,8 @@ impl Theme {
             AgentState::Interrupted | AgentState::Stale => self.blocked,
             // Mid-task and carries on by itself once its window resets.
             AgentState::Working | AgentState::Paused => self.working,
-            AgentState::Idle | AgentState::Exited => self.muted,
+            // A newer daemon's state: shown as quiet, never as waiting on you.
+            AgentState::Idle | AgentState::Exited | AgentState::Unknown => self.muted,
         }
     }
 
@@ -1002,6 +1003,7 @@ pub fn state_word(state: AgentState) -> &'static str {
         AgentState::Working => "working",
         AgentState::Paused => "paused",
         AgentState::Idle | AgentState::Exited => "quiet",
+        AgentState::Unknown => "unknown",
     }
 }
 
@@ -1069,7 +1071,7 @@ pub fn state_icon(state: AgentState, frame: usize) -> &'static str {
         | AgentState::Stale => "●",
         AgentState::Working => SPIN[frame % SPIN.len()],
         AgentState::Paused => "‖",
-        AgentState::Idle | AgentState::Exited => "○",
+        AgentState::Idle | AgentState::Exited | AgentState::Unknown => "○",
     }
 }
 

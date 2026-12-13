@@ -2,7 +2,7 @@
 // After changing a wire type, run `UPDATE_PROTO_TS=1 cargo test -p valkyrie-proto proto_ts`.
 // web/src/proto.ts re-exports these and adds what only the web app sends or reads.
 
-export type AgentState = "working" | "needs_input" | "blocked" | "paused" | "review_ready" | "idle" | "interrupted" | "stale" | "exited";
+export type AgentState = "working" | "needs_input" | "blocked" | "paused" | "review_ready" | "idle" | "interrupted" | "stale" | "exited" | "unknown";
 
 export type AgentStatus = { 
 /**
@@ -38,7 +38,7 @@ resets_at?: number | null, };
 /**
  * What a `NeedsInput` session is waiting for.
  */
-export type AskKind = "permission" | "question" | "input" | "screen" | "bell";
+export type AskKind = "permission" | "question" | "input" | "screen" | "bell" | "unknown";
 
 /**
  * Which sessions' corrections are read for decisions (DESIGN §6.3).
@@ -46,6 +46,8 @@ export type AskKind = "permission" | "question" | "input" | "screen" | "bell";
 export type AutoMode = "off" | "claude" | "all";
 
 export type Axis = "columns" | "rows";
+
+export type Change = "modified" | "added" | "deleted" | "renamed" | "untracked";
 
 /**
  * A client that stays connected, as its `Hello` names it.
@@ -99,6 +101,8 @@ sent_us: number, payload: JsonValue, }
   | { "t": "mark_seen", req: number, session: number, seq: number, }
   | { "t": "move", req: number, session: number, to: number, }
   | { "t": "report", req: number, session: number, text: string | null, ttl_secs: number, }
+  | { "t": "wrap", req: number, session: number, wrap: Wrap | null, }
+  | { "t": "board", req: number, session: number, on: boolean, }
   | { "t": "rename", req: number, session: number, name: string | null, }
   | { "t": "upgrade", req: number, exe: string, }
   | { "t": "decide", req: number, decision: NewDecision, }
@@ -111,6 +115,7 @@ seen: number | null, }
   | { "t": "decisions", req: number, cwd: string | null, }
   | { "t": "auto", req: number, mode: AutoMode | null, }
   | { "t": "siblings", req: number, session: number, }
+  | { "t": "edit_check", req: number, session: number, file: string, lines?: Array<[number, number]> | null, }
   | { "t": "vouch", req: number, what: string, }
   | { "t": "add_item", req: number, item: NewItem, 
 /**
@@ -137,9 +142,15 @@ take?: boolean, branch?: string | null, pr?: string | null, }
 listen?: string | null, url?: string | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
+  | { "t": "untangle", req: number, session: number, why: string, }
   | { "t": "take_item", req: number, id: number, branch?: string | null, pr?: string | null, steal?: boolean, }
   | { "t": "adopt_session", req: number, session: number, title?: string | null, kind: ItemKind, }
   | { "t": "my_item", req: number, }
+  | { "t": "my_turn", req: number, }
+  | { "t": "close_out", req: number, session: number, act: CloseAct, }
+  | { "t": "review_pr", req: number, url: string, }
+  | { "t": "merge_pr", req: number, url: string, }
+  | { "t": "comment_pr", req: number, url: string, text: string, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }
   | { "t": "launch_item", req: number, id: number, 
 /**
@@ -208,6 +219,27 @@ env: Array<[string, string | null]>, }
  */
 env: Array<[string, string | null]>, };
 
+/**
+ * What the user does with a close-out (`ClientMsg::CloseOut`).
+ */
+export type CloseAct = "close" | "continue" | "return";
+
+/**
+ * A session's close-out (backlog #362, doc 15 G3), offered once its git work
+ * is clean, it has no open pull request and nothing is on the user.
+ */
+export type CloseOut = { "kind": "clear" }
+  | { "kind": "left", left: Array<number>, 
+/**
+ * The first of them ready to start, by number: what `continue` takes.
+ */
+next?: number | null, 
+/**
+ * Its own item, by id, when that can go back to the backlog (open, no
+ * pull request): what `return` puts back.
+ */
+back?: number | null, };
+
 export type Color = "default" | { "indexed": number }
   | { "rgb": [number, number, number] };
 
@@ -215,6 +247,38 @@ export type Color = "default" | { "indexed": number }
  * Where a comment on a doc stands (ADR-0021 §6).
  */
 export type CommentState = "open" | "sent" | "answered" | "resolved";
+
+/**
+ * Two live agents' work conflicting on one file, as the user decides it
+ * (backlog #350).
+ */
+export type Conflict = { 
+/**
+ * From the top of the checkout.
+ */
+file: string, 
+/**
+ * The session that owns the lines now.
+ */
+owner: number, 
+/**
+ * The owner's side first, then the flagged session's.
+ */
+sides: Array<ConflictSide>, };
+
+/**
+ * One session's side of a conflict.
+ */
+export type ConflictSide = { session: number, name: string, branch: string, 
+/**
+ * "lines 40–72" in its own copy; empty when unknown.
+ */
+lines: string, 
+/**
+ * Its version of them, cut to size; empty for lines it deleted or when
+ * the last poll didn't keep it.
+ */
+text: string, };
 
 export type ConnectedClient = { client: ClientBuild, 
 /**
@@ -302,6 +366,10 @@ away: boolean, by: DigestGroup,
  */
 entries: Array<DigestEntry>, 
 /**
+ * What only you can do, most urgent first (backlog #358).
+ */
+moves?: Array<Move>, 
+/**
  * The same, as markdown to paste: a standup, a message.
  */
 markdown: string, };
@@ -349,7 +417,16 @@ first_ms: number, last_ms: number,
 /**
  * When it ended, if it did.
  */
-ended_ms?: number | null, };
+ended_ms?: number | null, 
+/**
+ * Where its work is, checked against the facts (backlog #355): its agent's
+ * wrap-up with the marks, or the facts' own line without one.
+ */
+work?: Work | null, 
+/**
+ * Which of the digest's groups it's under (backlog #358).
+ */
+lane: Lane, };
 
 /**
  * How the digest is grouped.
@@ -450,10 +527,34 @@ by: string,
 size: number, };
 
 /**
+ * What a line of the digest opens (backlog #358): one tap or Enter acts on it.
+ */
+export type Door = { "to": "session", id: number, }
+  | { "to": "resume", key: string, }
+  | { "to": "pr", url: string, }
+  | { "to": "doc", id: number, }
+  | { "to": "item", id: number, };
+
+export type FileDiff = { path: string, from?: string | null, status: Change, added: number, removed: number, binary: boolean, 
+/**
+ * The hunks, from the first `@@`.
+ */
+patch: string, 
+/**
+ * The patch was cut.
+ */
+cut: boolean, };
+
+/**
  * A path mentioned in chat or a pane that passed the checks: what was written,
  * and the file it names.
  */
-export type FileMention = { given: string, path: string, };
+export type FileMention = { given: string, path: string, 
+/**
+ * The key of the doc it is, for a path in the docs folder (backlog #385):
+ * it opens as that doc, and `path` is only what was written.
+ */
+doc?: string | null, };
 
 /**
  * A watcher's flag on an idle session (ADR-0019 §1): the reason the queue shows,
@@ -482,7 +583,13 @@ step?: Step | null,
  * The supervisor is still working out its step (the flake call can take a
  * while).
  */
-working?: boolean, };
+working?: boolean, 
+/**
+ * For a conflict between live agents that won't settle (backlog #350): the
+ * file and each side's version of the lines, to show side by side. Its step
+ * is `reassign`, its alternative `combine`, and `leave` lets both run.
+ */
+conflict?: Conflict | null, };
 
 /**
  * Whether a decision may be out of date (DESIGN §6.4).
@@ -601,6 +708,11 @@ filed_by?: [number, number] | null,
  * reopening it makes it proposed again rather than open.
  */
 unaccepted?: boolean, 
+/**
+ * Accepted through the plan doc with this id (backlog #364): a piece the
+ * plan's session filed under the plan's item after the user approved it.
+ */
+via_plan?: number | null, 
 /**
  * Handoffs left on it, oldest first: what an agent did and what's left, or
  * the user's own.
@@ -730,6 +842,11 @@ label: string,
 added: boolean, };
 
 /**
+ * The digest's groups under "your moves", in order (doc 14 §4).
+ */
+export type Lane = "in_flight" | "waiting_on_ci" | "finished";
+
+/**
  * A ready item the supervisor offers to start (ADR-0019 §1, §2 `launch`): open,
  * nobody on it, its blockers shipped or dropped (or the model judged it doesn't
  * need the one left), with room under the repository's `max_running`. One per
@@ -799,6 +916,36 @@ mouse_click: boolean, mouse_drag: boolean, mouse_motion: boolean, mouse_sgr: boo
  * 1007: the wheel scrolls by sending arrow keys in the alternate screen.
  */
 alt_scroll: boolean, };
+
+/**
+ * One thing only you can do, from every session that said it (backlog #358).
+ */
+export type Move = { kind: MoveKind, 
+/**
+ * The action, a verb and its object: "merge PR #381".
+ */
+text: string, 
+/**
+ * What the work is about: the first session's `what`.
+ */
+what: string, door: Door, 
+/**
+ * The entries (`key`) it came from, the most recent first.
+ */
+from: Array<string>, 
+/**
+ * Where the facts say otherwise: "⚠ says merge-ready, CI red".
+ */
+marks?: Array<string>, 
+/**
+ * Its most recent session's last activity (ms).
+ */
+last_ms: number, };
+
+/**
+ * What kind of move is on you, declared most urgent first (doc 14 §4).
+ */
+export type MoveKind = "answer" | "approve" | "fix_ci" | "merge" | "ship" | "accept" | "other";
 
 /**
  * A decision as asked for by `valk decide`, the TUI or the web app.
@@ -1015,7 +1162,16 @@ first_ms: number, last_ms: number,
 /**
  * When it ended, if it did.
  */
-ended_ms?: number | null, };
+ended_ms?: number | null, 
+/**
+ * Where its work is, checked against the facts (backlog #355): its agent's
+ * wrap-up with the marks, or the facts' own line without one.
+ */
+work?: Work | null, 
+/**
+ * Which of the digest's groups it's under (backlog #358).
+ */
+lane: Lane, };
 
 /**
  * How often an active policy or habit was overridden since it was accepted,
@@ -1047,6 +1203,42 @@ older: number,
  * Overrides whose words weren't recorded (before #308, or not known).
  */
 unsaid: number, };
+
+/**
+ * One merge-ready pull request in a review run (backlog #365, doc 15 G4): what
+ * the user reads before pressing merge, comment or skip.
+ */
+export type PrReview = { url: string, 
+/**
+ * Its title on GitHub; empty when `gh` didn't say.
+ */
+title: string, 
+/**
+ * What the PR poll last read of it: CI state, its place in the merge order
+ * and the PRs it collides with.
+ */
+watched: WatchedPr, 
+/**
+ * Its session's wrap-up: what it did, what it says is left.
+ */
+handoff?: Wrap | null, 
+/**
+ * Its running session, which hears a comment; `None`: it has ended, and a
+ * comment resumes it.
+ */
+session?: number | null, 
+/**
+ * Its diff against its base, as GitHub has it.
+ */
+files: Array<FileDiff>, 
+/**
+ * Files whose patch was left out to keep the reply small.
+ */
+omitted: number, 
+/**
+ * Why there's no diff (`gh` failed).
+ */
+diff_error?: string | null, };
 
 /**
  * An open pull request, as the poll read it.
@@ -1098,7 +1290,15 @@ flag?: Flag | null,
 /**
  * The session's published status (`SessionInfo::report`).
  */
-report?: string | null, };
+report?: string | null, 
+/**
+ * Its agent's last wrap-up (`SessionInfo::wrap`).
+ */
+wrap?: Wrap | null, 
+/**
+ * Where its work is, checked (`SessionInfo::work`).
+ */
+work?: Work | null, };
 
 /**
  * The latest reading, from whichever Claude session last drew its status line.
@@ -1152,7 +1352,14 @@ dev: boolean,
  * this one, so it ends up on the daemon's build whichever valk it started
  * from. `None` from a daemon before it.
  */
-exe?: string | null, }
+exe?: string | null, 
+/**
+ * The daemon's binary as `binary_id` gives it: a client with the same one
+ * is its build. With `PROTOCOL` moving only on breaking changes, a match
+ * there no longer means the same build. `None` from a daemon before it, or
+ * where that's unknown (Windows).
+ */
+binary?: [number, number] | null, }
   | { "t": "clients", clients: Array<ConnectedClient>, }
   | { "t": "presence", last_ms: number, }
   | { "t": "session", info: SessionInfo, }
@@ -1162,6 +1369,7 @@ exe?: string | null, }
  */
 layouts: Array<Pane>, }
   | { "t": "text", text: string, }
+  | { "t": "pr_review", review: PrReview, }
   | { "t": "notified", watchers: number, }
   | { "t": "decision", decision: Decision, }
   | { "t": "decisions", decisions: Array<Decision>, }
@@ -1201,6 +1409,7 @@ at: number, }
  * why it was kept).
  */
 note?: string | null, }
+  | { "t": "turn", wrapped: boolean, worked: boolean, asking: boolean, }
   | { "t": "items", items: Array<Item>, 
 /**
  * Ready items the supervisor offers to start (protocol 27).
@@ -1377,7 +1586,12 @@ last_ms: number, ended_ms?: number | null,
  * `cwd` (`claude --resume <id>`). `None` while it runs, or when its agent
  * can't resume.
  */
-resume?: Array<string> | null, };
+resume?: Array<string> | null, 
+/**
+ * Its agent deleted the conversation (Claude Code keeps them about 30
+ * days), so it can't be resumed (#382).
+ */
+forgotten?: boolean, };
 
 export type SearchResults = { query: string, 
 /**
@@ -1427,7 +1641,12 @@ export type ServerMsg = { "t": "ok", req: number, reply: Reply, }
   | { "t": "screen", session: number, update: ScreenUpdate, }
   | { "t": "exited", session: number, code: number | null, }
   | { "t": "notice", text: string, sound: NoticeSound | null, }
-  | { "t": "queue", items: Array<QueueItem>, }
+  | { "t": "queue", items: Array<QueueItem>, 
+/**
+ * What the running sessions' work leaves on the user, deduplicated, most
+ * urgent first (backlog #359): the Inbox's moves.
+ */
+moves?: Array<Move>, }
   | { "t": "proposals", items: Array<Decision>, }
   | { "t": "items", items: Array<Item>, 
 /**
@@ -1479,9 +1698,12 @@ last_input_ms: number,
  */
 chat?: string | null, 
 /**
- * One line when another live agent in the same repository has changed the
- * same files, e.g. "overlaps session api on src/foo.rs" (ADR-0019 §1, protocol
- * 31). Shown beside the state, which it never changes.
+ * One line when another live agent's work in the same repository would
+ * conflict with this one's, e.g. "⇄ untangling src/foo.rs lines 40–72 with
+ * #3 api (#3 owns it)" until the two merge cleanly (backlog #347, #349), or
+ * "overlaps session api on src/foo.rs" when only the files are known
+ * (ADR-0019 §1, protocol 31). Shown beside the state, which it never
+ * changes; clients mark a line not starting with ⇄ as a warning.
  */
 overlap?: string | null, 
 /**
@@ -1490,10 +1712,39 @@ overlap?: string | null,
  */
 report?: string | null, 
 /**
+ * A second look (backlog #352): while a cheap model reads this stuck
+ * agent's moment, "second look…"; then "second look: <its suggestion>",
+ * until the next attempt shows whether it helped. Beside the state, which
+ * it never changes.
+ */
+ghost?: string | null, 
+/**
+ * Where its agent said its work got to at the end of its last turn (`valk
+ * wrap`, backlog #354, protocol 62). Kept until the next one; `was` once a
+ * turn began after it.
+ */
+wrap?: Wrap | null, 
+/**
+ * Where its work is, checked against the wrap-up (backlog #355): what the
+ * row shows once its turn ended. Additive: older clients ignore it.
+ */
+work?: Work | null, 
+/**
+ * The first prompt the user typed into it, quoted (backlog #360): what its
+ * re-entry card calls the goal when it isn't on a backlog item.
+ */
+goal?: string | null, 
+/**
  * The supervisor session (ADR-0019 §10, protocol 45): there's at most one
  * running, and clients mark its tab.
  */
-supervisor?: boolean, };
+supervisor?: boolean, 
+/**
+ * Watched: on the board, which clients show as Watch, several sessions'
+ * work side by side (backlog #378, #381). Since when, in ms since the epoch,
+ * which orders it. Every client watches the same sessions.
+ */
+board?: number | null, };
 
 /**
  * An item `ShipMerged` shipped.
@@ -1549,6 +1800,11 @@ worktree?: string | null,
 hidden?: boolean, };
 
 /**
+ * Where a piece of work is in its life (doc 14).
+ */
+export type Stage = "shaping" | "planning" | "building" | "verifying" | "in_pr" | "your_review" | "merged" | "shipped";
+
+/**
  * The step offered for a flag (ADR-0019 §2): one action from a fixed list, why
  * it was picked, and the other one that would fit, if any. `leave` is always
  * there besides.
@@ -1563,7 +1819,7 @@ why: string, alt?: StepAction | null, };
  * What the supervisor can do for a flagged session. Each is a fixed template;
  * no free text reaches an agent.
  */
-export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch";
+export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch" | "reassign" | "combine" | "continue";
 
 export type Style = { fg?: Color, bg?: Color, flags?: number, };
 
@@ -1704,6 +1960,37 @@ updated: number,
 stale: string | null, body: string, };
 
 /**
+ * Where a session's work is, as the daemon reads it from git, the pull request,
+ * the backlog and its plan docs, set against its wrap-up (backlog #355). The
+ * facts set the stage; where the wrap-up says otherwise, `marks` say so
+ * ("⚠ no PR found") and the wrap-up's own words stay.
+ */
+export type Work = { stage?: Stage | null, side?: WorkSide | null, 
+/**
+ * What only the user can do now: the wrap-up's, or the facts' without one.
+ */
+you?: Array<string>, 
+/**
+ * Where the facts contradict the wrap-up: "⚠ no PR found".
+ */
+marks?: Array<string>, 
+/**
+ * The row's text once the turn ended: the wrap-up's line with the marks, or
+ * the facts' own ("asked you: pnpm or npm?", "you: merge PR #12").
+ */
+line: string, 
+/**
+ * What closing it would leave behind, once its work is clean and nothing is
+ * on the user (backlog #362). `None`: not offered.
+ */
+close?: CloseOut | null, };
+
+/**
+ * A state on top of any stage (doc 14).
+ */
+export type WorkSide = "asked_you" | "stalled" | "parked";
+
+/**
  * A linked worktree as `PruneWorktrees` judged it.
  */
 export type Worktree = { path: string, 
@@ -1724,3 +2011,32 @@ why: string,
  * deletes too.
  */
 ignored: Array<string>, };
+
+/**
+ * What an agent said at the end of a turn.
+ */
+export type Wrap = { stage?: Stage | null, 
+/**
+ * What this turn or session got done, one line.
+ */
+done?: string, 
+/**
+ * What's left: item numbers or short phrases.
+ */
+left?: Array<string>, 
+/**
+ * What only the user can do now, each a verb and its object: "merge PR #381".
+ */
+you?: Array<string>, 
+/**
+ * What the agent does next when told to go.
+ */
+next?: string, 
+/**
+ * When the daemon took it (ms since the epoch).
+ */
+at_ms: number, 
+/**
+ * A turn began after it, so it says where things were, not where they are.
+ */
+was?: boolean, };
