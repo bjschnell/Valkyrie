@@ -164,9 +164,7 @@ impl App {
         let layout = self.layouts.iter().find(|p| p.contains(id)).cloned();
         let ids = layout.as_ref().map_or_else(|| vec![id], |p| p.sessions());
         // A TUI running inside a session would feed its own output back to itself.
-        if let Ok(own) = std::env::var("VALK_SESSION")
-            && let Some(own) = ids.iter().find(|i| i.to_string() == own)
-        {
+        if let Some(own) = self.own_session.filter(|own| ids.contains(own)) {
             let text = format!("session {own} is this TUI");
             match &mut self.view {
                 Some(view) => view.notice(text),

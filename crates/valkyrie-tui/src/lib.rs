@@ -161,6 +161,9 @@ pub async fn run(
         ratatui_hook(info);
     }));
     let mut app = App::new(client, socket.clone());
+    app.own_session = std::env::var("VALK_SESSION")
+        .ok()
+        .and_then(|s| s.parse().ok());
     let result = app.run(&mut terminal, pushes, attach_to).await;
     let _ = reset_terminal_modes();
     ratatui::restore();
@@ -253,6 +256,10 @@ struct Shipping {
 struct App {
     client: Client,
     socket: PathBuf,
+    /// The session this TUI runs inside (`$VALK_SESSION`, read once at startup):
+    /// attaching it would feed the TUI's output back to itself. `None` in tests,
+    /// so a test run inside a valk session sees the same TUI as CI.
+    own_session: Option<SessionId>,
     /// What the daemon said when this TUI connected: an upgrade keeps its `boot`
     /// and raises its `generation`, a restart changes its `boot`.
     daemon: Option<DaemonInfo>,
@@ -522,6 +529,7 @@ impl App {
         Self {
             client,
             socket,
+            own_session: None,
             daemon: None,
             queue: Vec::new(),
             moves: Vec::new(),
@@ -11191,6 +11199,21 @@ mod tests {
         }
     }
 
+    /// A TUI never attaches the session it runs inside, and that session is the
+    /// one set on the App, not whatever `$VALK_SESSION` the test runs under
+    /// (backlog #412).
+    #[tokio::test]
+    async fn attach_refuses_only_the_tuis_own_session() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-own-{}", std::process::id()));
+        let (mut app, _sent) = answering_app(&dir, vec![info(1), info(2)]).await;
+        app.own_session = Some(2);
+        app.attach(2).await;
+        assert!(app.view.is_none());
+        assert_eq!(app.status, "session 2 is this TUI");
+        app.attach(1).await;
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(1));
+    }
+
     /// Attaching to a session whose turn ended since anyone looked shows its
     /// re-entry card over the top of its screen (backlog #360): plain text,
     /// no box, gone at the first key. One already seen shows none.
@@ -15246,7 +15269,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-open-{}", std::process::id()));
         let sessions = ["alpha", "bravo", "charlie"]
             .into_iter()
-            // Not 1, 2, 3: attach refuses the session running this test (VALK_SESSION).
             .zip(9001..)
             .map(|(name, id)| SessionInfo {
                 name: name.into(),
