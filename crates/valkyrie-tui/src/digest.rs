@@ -5,6 +5,11 @@
 //! `↩` opens a session still running, `R` resumes one that ended, `y` copies the
 //! summary as a standup. The selected row's detail shows beside the list on a
 //! wide screen.
+//!
+//! Since you left is the away digest rebuilt from the agents' wrap-ups (backlog
+//! #358): your moves on top, most urgent first, then a line per session in
+//! flight, waiting on CI, and finished. `↩` on a line opens what it's about: the
+//! session, the PR, the plan doc or the item.
 
 use crate::next_key;
 use crate::theme::Theme;
@@ -14,7 +19,9 @@ use ratatui::style::{self, Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use valkyrie_context::digest as core;
-use valkyrie_proto::{Digest, DigestEntry, Outcome, PastSession, SessionId, SupervisorEntry};
+use valkyrie_proto::{
+    Digest, DigestEntry, Door, Lane, Move, Outcome, PastSession, SessionId, SupervisorEntry,
+};
 
 /// How far back History looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,16 +80,24 @@ pub(crate) enum Do {
     Resume(String),
     /// Put the summary's markdown on the clipboard.
     Copy(String),
+    /// Open a pull request in the browser.
+    Url(String),
+    /// Read a doc, by its `valk-id`.
+    Doc(u32),
+    /// The backlog, on this item (by id).
+    Item(u32),
     /// Tell the user, in the bar.
     Say(String),
 }
 
-/// A line of the timeline: a day, a session, or a supervisor step.
+/// A line of the timeline: a heading (a day, or a group of Since you left), a
+/// session, a supervisor step, or one of your moves with its session's repository.
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
     Day(String, usize),
     Entry(Box<DigestEntry>),
     Step(Box<SupervisorEntry>),
+    Move(Box<Move>, String),
 }
 
 /// What a row is, by identity, so a reload can find it again.
@@ -91,6 +106,7 @@ fn row_id(row: &Row) -> Option<String> {
         Row::Day(..) => None,
         Row::Entry(e) => Some(format!("e{}", e.key)),
         Row::Step(st) => Some(format!("s{} {}", st.at, st.said)),
+        Row::Move(m, _) => Some(format!("m{:?} {}", m.kind, m.text)),
     }
 }
 
@@ -100,6 +116,7 @@ impl Row {
             Row::Day(..) => 0,
             Row::Entry(e) => e.ended_ms.unwrap_or(e.last_ms),
             Row::Step(s) => s.at * 1000,
+            Row::Move(m, _) => m.last_ms,
         }
     }
 
@@ -110,11 +127,21 @@ impl Row {
                 "{} {} {} {} {}",
                 e.what,
                 e.repo,
-                e.detail,
+                e.line(),
                 e.branch.as_deref().unwrap_or_default(),
                 e.summary.as_deref().unwrap_or_default()
             ),
             Row::Step(s) => format!("{} {} supervisor", s.said, repo_of(&s.project)),
+            Row::Move(m, repo) => format!("{} {} {repo} {}", m.text, m.what, m.marks.join(" ")),
+        }
+    }
+
+    /// What `↩` opens on it, if anything.
+    fn door(&self) -> Option<Door> {
+        match self {
+            Row::Entry(e) => Some(e.door()),
+            Row::Move(m, _) => Some(m.door.clone()),
+            Row::Day(..) | Row::Step(_) => None,
         }
     }
 }
@@ -229,6 +256,10 @@ impl Page {
     /// day, newest first.
     fn build(&mut self, tz: &TimeZone) {
         self.rows.clear();
+        if self.win == Window::Away {
+            self.build_away();
+            return;
+        }
         let mut items: Vec<Row> = if self.win == Window::Ended {
             self.past
                 .iter()
@@ -275,6 +306,59 @@ impl Page {
             }
             self.rows.push(item);
         }
+    }
+
+    /// Since you left (backlog #358): your moves, most urgent first, then each
+    /// session under its group, newest first. The supervisor's steps are in the
+    /// other windows.
+    fn build_away(&mut self) {
+        let Some(d) = &self.digest else { return };
+        let words: Vec<String> = self
+            .query
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let keep = |r: &Row| {
+            let text = r.text().to_lowercase();
+            words.iter().all(|w| text.contains(w))
+        };
+        let repo_of = |m: &Move| {
+            m.from
+                .first()
+                .and_then(|k| d.entries.iter().find(|e| e.key == *k))
+                .map(|e| e.repo.clone())
+                .unwrap_or_default()
+        };
+        let mut rows = Vec::new();
+        let moves: Vec<Row> = d
+            .moves
+            .iter()
+            .map(|m| Row::Move(Box::new(m.clone()), repo_of(m)))
+            .filter(keep)
+            .collect();
+        if !moves.is_empty() {
+            rows.push(Row::Day("Your moves".into(), moves.len()));
+            rows.extend(moves);
+        }
+        for lane in Lane::ALL {
+            let mut list: Vec<Row> = d
+                .entries
+                .iter()
+                .filter(|e| e.lane == lane)
+                .map(|e| Row::Entry(Box::new(e.clone())))
+                .filter(keep)
+                .collect();
+            if list.is_empty() {
+                continue;
+            }
+            list.sort_by_key(|r| std::cmp::Reverse(r.at_ms()));
+            let mut label = lane.label().to_owned();
+            label[..1].make_ascii_uppercase();
+            rows.push(Row::Day(label, list.len()));
+            rows.extend(list);
+        }
+        self.rows = rows;
     }
 
     fn items(&self) -> impl Iterator<Item = &Row> {
@@ -365,30 +449,40 @@ impl Page {
                 }
                 b"g" | b"\x1b[H" | b"\x1b[1~" => self.cursor = 0,
                 b"G" | b"\x1b[F" | b"\x1b[4~" => self.cursor = n.saturating_sub(1),
-                b"\r" | b"\n" => match self.selected() {
-                    Some(Row::Entry(e)) => match e.session {
-                        Some(id) => out.push(Do::Open(id)),
-                        None if self.resumable(&e.key).is_some() => {
-                            out.push(Do::Say("that session has ended: R resumes it".into()))
+                b"\r" | b"\n" => match self.selected().map(|r| (r, r.door())) {
+                    Some((_, Some(door))) => out.push(match door {
+                        Door::Session { id } => Do::Open(id),
+                        Door::Pr { url } => Do::Url(url),
+                        Door::Doc { id } => Do::Doc(id),
+                        Door::Item { id } => Do::Item(id),
+                        Door::Resume { key } if self.resumable(&key).is_some() => {
+                            Do::Say("that session has ended: R resumes it".into())
                         }
-                        None => out.push(Do::Say("that session has ended".into())),
-                    },
-                    Some(Row::Step(_)) => {
+                        Door::Resume { .. } => Do::Say("that session has ended".into()),
+                    }),
+                    Some((Row::Step(_), None)) => {
                         out.push(Do::Say("a supervisor step: nothing to open".into()))
                     }
                     _ => {}
                 },
                 b"R" => {
-                    let picked = match self.selected() {
-                        Some(Row::Entry(e)) if e.session.is_some() => {
-                            Err("still running: ↩ opens it".to_string())
-                        }
-                        Some(Row::Entry(e)) => match self.resumable(&e.key) {
-                            Some(Ok(())) => Ok(e.key.clone()),
+                    // A move resumes the newest session it came from.
+                    let session = match self.selected() {
+                        Some(Row::Entry(e)) => Some((e.session, e.key.clone())),
+                        Some(Row::Move(m, _)) => m.from.first().and_then(|k| {
+                            let e = self.digest.as_ref()?.entries.iter().find(|e| e.key == *k)?;
+                            Some((e.session, e.key.clone()))
+                        }),
+                        _ => None,
+                    };
+                    let picked = match session {
+                        Some((Some(_), _)) => Err("still running: ↩ opens it".to_string()),
+                        Some((None, key)) => match self.resumable(&key) {
+                            Some(Ok(())) => Ok(key),
                             Some(Err(why)) => Err(format!("can't resume it: {why}")),
                             None => Err("not one that can be resumed".into()),
                         },
-                        _ => continue,
+                        None => continue,
                     };
                     match picked {
                         Ok(key) => {
@@ -436,14 +530,44 @@ impl Page {
         };
         spans.push(lead.fg(t.fg));
         let mut first = true;
-        for o in Outcome::ALL {
-            let n = d.entries.iter().filter(|e| e.outcome == o).count();
+        // Since you left counts its groups (backlog #358); the timeline, outcomes.
+        let counts: Vec<(usize, &str, Color)> = if self.win == Window::Away {
+            Lane::ALL
+                .iter()
+                .map(|&l| {
+                    let n = d.entries.iter().filter(|e| e.lane == l).count();
+                    let c = match l {
+                        Lane::InFlight => t.working,
+                        Lane::WaitingOnCi => t.dim(),
+                        Lane::Finished => t.done,
+                    };
+                    (n, l.label(), c)
+                })
+                .collect()
+        } else {
+            Outcome::ALL
+                .iter()
+                .map(|&o| {
+                    let n = d.entries.iter().filter(|e| e.outcome == o).count();
+                    (n, word(o), color(o, t))
+                })
+                .collect()
+        };
+        for (n, label, c) in counts {
             if n == 0 {
                 continue;
             }
             spans.push(if first { " ".into() } else { ", ".fg(t.muted) });
             first = false;
-            spans.push(format!("{n} {}", word(o)).fg(color(o, t)).bold());
+            spans.push(format!("{n} {label}").fg(c).bold());
+        }
+        if !d.moves.is_empty() {
+            let n = d.moves.len();
+            spans.push(
+                format!(" · {n} move{} on you", if n == 1 { "" } else { "s" })
+                    .fg(t.needs)
+                    .bold(),
+            );
         }
         let steps = self.items().filter(|r| matches!(r, Row::Step(_))).count();
         if steps > 0 {
@@ -461,8 +585,10 @@ impl Page {
         Line::from(spans)
     }
 
-    /// A row as listed: time, marker, name, repository, what happened.
-    fn line(row: &Row, width: usize, tz: &TimeZone, t: &Theme) -> Line<'static> {
+    /// A row as listed: time, marker, name, repository, what happened. Under
+    /// Since you left's groups (`grouped`) the group says the outcome, and the
+    /// row gives its room to the agent's own words.
+    fn line(row: &Row, width: usize, grouped: bool, tz: &TimeZone, t: &Theme) -> Line<'static> {
         let fit = crate::fit;
         let clock = clock(row.at_ms(), tz);
         let (mark, name, repo, happened) = match row {
@@ -472,15 +598,51 @@ impl Page {
                     Outcome::Abandoned => "○".fg(t.muted),
                     o => "●".fg(color(o, t)),
                 };
-                let happened = if e.detail.is_empty() {
+                let said = e.line();
+                let happened = if said.is_empty() {
                     vec![word(e.outcome).fg(color(e.outcome, t))]
+                } else if grouped {
+                    vec![said.to_owned().fg(t.secondary())]
                 } else {
                     vec![
                         word(e.outcome).fg(color(e.outcome, t)),
-                        format!(" · {}", e.detail).fg(t.secondary()),
+                        format!(" · {said}").fg(t.secondary()),
                     ]
                 };
                 (mark, e.what.clone(), e.repo.clone(), happened)
+            }
+            // The action leads: it's what the row is for. Then the marks, then
+            // what it's about.
+            Row::Move(m, repo) => {
+                let mut spans = vec![
+                    " ".into(),
+                    format!("{clock} ").fg(t.muted),
+                    "●".fg(t.needs),
+                    " ".into(),
+                    m.text.clone().fg(t.fg).bold(),
+                ];
+                for mark in &m.marks {
+                    spans.push(format!(" {mark}").fg(t.blocked));
+                }
+                let mut about = format!(" · {}", m.what);
+                if !repo.is_empty() {
+                    about.push_str(&format!(" · {repo}"));
+                }
+                if m.from.len() > 1 {
+                    about.push_str(&format!(" · {} sessions", m.from.len()));
+                }
+                spans.push(about.fg(t.muted));
+                let mut out = Vec::new();
+                let mut left = width;
+                for span in spans {
+                    if left == 0 {
+                        break;
+                    }
+                    let cut = fit(&span.content, left);
+                    left -= unicode_width::UnicodeWidthStr::width(cut.as_str());
+                    out.push(Span::styled(cut, span.style));
+                }
+                return Line::from(out);
             }
             Row::Step(s) => (
                 "▸".fg(t.muted),
@@ -527,10 +689,10 @@ impl Page {
                 lines.push(Line::from(place.join(" · ").fg(t.muted)));
                 lines.push(Line::from(vec![
                     word(e.outcome).fg(color(e.outcome, t)).bold(),
-                    if e.detail.is_empty() {
+                    if e.line().is_empty() {
                         "".into()
                     } else {
-                        format!(" · {}", e.detail).fg(t.secondary())
+                        format!(" · {}", e.line()).fg(t.secondary())
                     },
                 ]));
                 if let Some(said) = &e.summary {
@@ -572,6 +734,36 @@ impl Page {
                     lines.push(how);
                 }
             }
+            Row::Move(m, repo) => {
+                lines.push(Line::from(m.text.clone().fg(t.fg).bold()));
+                lines.push(Line::from(format!("{} · {repo}", m.what).fg(t.muted)));
+                for mark in &m.marks {
+                    lines.push(Line::from(mark.clone().fg(t.blocked)));
+                }
+                if m.from.len() > 1 {
+                    lines.push(Line::from(
+                        format!("said by {} sessions", m.from.len()).fg(t.muted),
+                    ));
+                }
+                lines.push(Line::default());
+                let opens = match &m.door {
+                    Door::Session { .. } => " open its session".to_string(),
+                    Door::Pr { url } => {
+                        format!(" open {}", valkyrie_context::digest::pr_label(url))
+                    }
+                    Door::Doc { id } => format!(" read doc {id}"),
+                    Door::Item { .. } => " show the item in the backlog".to_string(),
+                    Door::Resume { .. } => String::new(),
+                };
+                if opens.is_empty() {
+                    lines.push(Line::from(vec![
+                        "R".fg(t.accent).bold(),
+                        " resume its session".fg(t.dim()),
+                    ]));
+                } else {
+                    lines.push(Line::from(vec!["↩".fg(t.accent).bold(), opens.fg(t.dim())]));
+                }
+            }
             Row::Step(s) => {
                 lines.push(Line::from(s.said.clone().fg(t.fg).bold()));
                 let who = match s.policy {
@@ -598,12 +790,12 @@ impl Page {
         self.hits.clear();
 
         let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let first = match self.selected() {
-            Some(Row::Entry(e)) if e.session.is_some() => hint(" ↩ ", "open ").to_vec(),
-            Some(Row::Entry(e)) if matches!(self.resumable(&e.key), Some(Ok(()))) => {
+        let first = match self.selected().and_then(Row::door) {
+            Some(Door::Resume { key }) if matches!(self.resumable(&key), Some(Ok(()))) => {
                 hint(" R ", "resume ").to_vec()
             }
-            _ => Vec::new(),
+            Some(Door::Resume { .. }) | None => Vec::new(),
+            Some(_) => hint(" ↩ ", "open ").to_vec(),
         };
         let (hints, around) = if self.typing {
             ([hint(" ↩ ", "done "), hint(" esc ", "clear ")].concat(), "")
@@ -709,7 +901,7 @@ impl Page {
                     ]));
                 }
                 _ => {
-                    let mut line = Self::line(row, width, &tz, t);
+                    let mut line = Self::line(row, width, self.win == Window::Away, &tz, t);
                     if i == self.cursor {
                         at = lines.len();
                         line.spans[0] = "▌".fg(t.accent);
@@ -875,6 +1067,7 @@ mod tests {
         );
     }
 
+    /// The timeline windows (not Since you left, which is the digest by group).
     fn page(now: u64) -> Page {
         let tz = TimeZone::UTC;
         let digest: Digest = serde_json::from_value(serde_json::json!({
@@ -905,7 +1098,10 @@ mod tests {
             }))
             .unwrap(),
         ];
-        let mut p = Page::default();
+        let mut p = Page {
+            win: Window::Today,
+            ..Page::default()
+        };
         p.loaded(Ok(digest), Ok(steps), Ok(past), &tz);
         p
     }
@@ -950,8 +1146,8 @@ mod tests {
 
         // `[ ]` move the window and ask again.
         assert_eq!(p.keys(b"]", &tz), [Do::Load]);
-        assert_eq!(p.win, Window::Today);
-        p.keys(b"[[", &tz);
+        assert_eq!(p.win, Window::Days3);
+        p.keys(b"[[[", &tz);
         assert_eq!(p.win, Window::Ended);
         // Ended stands without the digest, and y copies what it shows.
         let tz = TimeZone::UTC;
@@ -981,7 +1177,7 @@ mod tests {
                 .collect();
             for want in [
                 "Since you left · Today · 3 days · Ended",
-                "3 h away:",
+                "Today:",
                 "1 stuck",
                 "1 finished",
                 "1 supervisor step",
@@ -992,6 +1188,92 @@ mod tests {
             }
             assert!(!screen.contains("old step"));
             assert_eq!(screen.contains("2 prompts"), width >= 140, "{width}");
+        }
+    }
+
+    /// Since you left (backlog #358): your moves on top, then the sessions by
+    /// group; ↩ on a move opens what it's about.
+    #[test]
+    fn since_you_left_puts_your_moves_on_top_and_each_line_opens_something() {
+        let now = 1_795_000_000_000;
+        let tz = TimeZone::UTC;
+        let pr = "https://github.com/o/r/pull/12";
+        let mut ci = entry("k1", "fix login", "waiting", now - 600_000, Some(1));
+        ci.lane = Lane::WaitingOnCi;
+        let mut building = entry("k2", "bump vite", "stuck", now - 60_000, Some(2));
+        building.lane = Lane::InFlight;
+        let mut done = entry("k3", "docs", "done", now - 120_000, None);
+        done.work = Some(valkyrie_proto::Work {
+            line: "all clear · rewrote phone.md".into(),
+            ..Default::default()
+        });
+        let digest: Digest = serde_json::from_value(serde_json::json!({
+            "since_ms": now - 3 * 3_600_000, "until_ms": now, "away": true, "by": "day",
+            "entries": [ci, building, done],
+            "moves": [
+                {"kind": "answer", "text": "answer: pnpm or npm?", "what": "bump vite",
+                 "door": {"to": "session", "id": 2}, "from": ["k2"], "last_ms": now - 60_000},
+                {"kind": "merge", "text": "merge PR #12", "what": "fix login",
+                 "door": {"to": "pr", "url": pr}, "from": ["k1"], "last_ms": now - 600_000,
+                 "marks": ["⚠ says merge-ready, CI red"]},
+                {"kind": "approve", "text": "approve plan (doc 15)", "what": "fix login",
+                 "door": {"to": "doc", "id": 15}, "from": ["k1"], "last_ms": now - 600_000},
+            ],
+            "markdown": "",
+        }))
+        .unwrap();
+        let mut p = Page::default();
+        p.loaded(Ok(digest), Ok(vec![]), Ok(vec![]), &tz);
+        let heads: Vec<&str> = p
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Day(h, _) => Some(h.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            heads,
+            ["Your moves", "In flight", "Waiting on CI", "Finished"]
+        );
+        assert_eq!(p.keys(b"\r", &tz), [Do::Open(2)]);
+        assert_eq!(p.keys(b"j\r", &tz), [Do::Url(pr.into())]);
+        assert_eq!(p.keys(b"j\r", &tz), [Do::Doc(15)]);
+        // Then the sessions: in flight first.
+        assert_eq!(p.keys(b"j\r", &tz), [Do::Open(2)]);
+        // A search narrows the moves too.
+        p.keys(b"/pnpm\r", &tz);
+        assert_eq!(p.items().count(), 1);
+        p.keys(b"\x1b", &tz);
+
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 24)).unwrap();
+        term.draw(|f| p.draw(f, &crate::theme::DRACULA)).unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        for want in [
+            "1 in flight, 1 waiting on CI, 1 finished · 3 moves on you",
+            "Your moves",
+            "answer: pnpm or npm?",
+            // Cut to the list's width; the detail has it whole.
+            "⚠ says",
+            "all clear · rewr",
+        ] {
+            assert!(
+                screen.contains(want),
+                "lacks {want:?}: {}",
+                screen
+                    .chars()
+                    .collect::<Vec<_>>()
+                    .chunks(140)
+                    .map(|c| c.iter().collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
         }
     }
 }

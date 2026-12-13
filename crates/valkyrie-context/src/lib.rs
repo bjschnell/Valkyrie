@@ -4,6 +4,7 @@
 
 pub mod backlog;
 pub mod blocker;
+pub mod chain;
 pub mod comments;
 pub mod digest;
 pub mod docs;
@@ -18,8 +19,10 @@ pub mod ghost;
 pub mod git;
 pub mod handoff;
 pub mod inject;
+pub mod lifecycle;
 pub mod mine;
 pub mod model;
+pub mod moves;
 pub mod notes;
 pub mod outcome;
 pub mod policy;

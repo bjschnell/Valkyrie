@@ -436,7 +436,7 @@ impl App {
         }
         // Its agent's wrap-up once a turn ended, else what it's doing; then any
         // status it published.
-        let said = valkyrie_proto::wrap::shown(s.status.state, s.wrap.as_ref())
+        let said = valkyrie_proto::wrap::shown(s.status.state, s.wrap.as_ref(), s.work.as_ref())
             .or_else(|| s.status.summary.clone())
             .unwrap_or_default();
         let mut doing: Vec<Span> = vec![" ".into()];

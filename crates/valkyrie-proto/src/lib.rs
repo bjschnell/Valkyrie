@@ -9,6 +9,7 @@ pub mod backlog;
 pub mod client;
 pub mod codec;
 pub mod context;
+pub mod diff;
 pub mod digest;
 pub mod disk;
 pub mod docs;
@@ -31,7 +32,9 @@ pub mod wrap;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub use agent::{AgentState, AgentStatus, AskKind, Flag, QueueItem, Step, StepAction};
+pub use agent::{
+    AgentState, AgentStatus, AskKind, Conflict, ConflictSide, Flag, QueueItem, Step, StepAction,
+};
 pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,
     NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,
@@ -40,7 +43,9 @@ pub use context::{
     AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Override,
     PolicyOverrides, Provenance, ReviewAction, ServedTo,
 };
-pub use digest::{Digest, DigestEntry, DigestGroup, Outcome, PastSession};
+pub use digest::{
+    Digest, DigestEntry, DigestGroup, Door, Lane, Move, MoveKind, Outcome, PastSession,
+};
 pub use disk::LowDisk;
 pub use docs::{
     CommentState, DeletedDoc, Doc, DocComment, DocKind, DocVersion, DocsListing, FileMention,
@@ -52,9 +57,9 @@ pub use quota::{Quota, QuotaLimit};
 pub use repos::{KnownRepo, RepoEdit, RepoList, ScanFolder};
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
 pub use search::{SearchField, SearchHit, SearchResults};
-pub use supervisor::{PrState, SupervisorEntry, WatchedPr};
+pub use supervisor::{PrReview, PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
-pub use wrap::{Stage, Wrap};
+pub use wrap::{CloseAct, CloseOut, Reentry, Stage, Work, WorkSide, Wrap};
 
 /// Bumped only on a breaking change; clients check it with `Hello`, and the two
 /// sides talk whenever it matches, even across builds.
@@ -286,6 +291,14 @@ pub struct SessionInfo {
     /// turn began after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrap: Option<Wrap>,
+    /// Where its work is, checked against the wrap-up (backlog #355): what the
+    /// row shows once its turn ended. Additive: older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
+    /// The first prompt the user typed into it, quoted (backlog #360): what its
+    /// re-entry card calls the goal when it isn't on a backlog item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     /// The supervisor session (ADR-0019 §10, protocol 45): there's at most one
     /// running, and clients mark its tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -677,6 +690,14 @@ pub enum ClientMsg {
         seq: u64,
         action: StepAction,
     },
+    /// From an agent's session: it can't work around lines another live agent
+    /// owns (backlog #350), with one line on why. Its conflicts go to the user's
+    /// queue once it stops. Replies `Text`, what it was told.
+    Untangle {
+        req: ReqId,
+        session: SessionId,
+        why: String,
+    },
     /// Claims an accepted item for the caller's session, as a launch would link it,
     /// so its lane follows that session; and records its branch and pull request,
     /// when given. From inside a valk session only, agent or user. Refused while
@@ -711,6 +732,43 @@ pub enum ClientMsg {
     /// newest, when several (protocol 19). Replies `Item`.
     MyItem {
         req: ReqId,
+    },
+    /// What the daemon saw of the caller's session's current turn, for the Stop
+    /// hook's wrap-up nudge (backlog #357). Replies `Turn`.
+    MyTurn {
+        req: ReqId,
+    },
+    /// Acts on a session's close-out (backlog #362): closes it and takes its
+    /// shipped items' clean worktrees away, types the next piece of its chain
+    /// into it, or returns its item to the backlog (the user only). Replies
+    /// `Text`, saying what happened.
+    CloseOut {
+        req: ReqId,
+        session: SessionId,
+        act: CloseAct,
+    },
+    /// A merge-ready pull request the PR poll watches, for a review run (backlog
+    /// #365): its diff, its session's wrap-up, CI state and collisions. Replies
+    /// `PrReview`.
+    ReviewPr {
+        req: ReqId,
+        url: String,
+    },
+    /// Merges a pull request the PR poll watches with `gh pr merge --merge`, as
+    /// the user (backlog #365): the user only, never an agent (ADR-0015). Its
+    /// repository's PRs are read again before the reply, so the next one's
+    /// collisions are fresh. Replies `Text`.
+    MergePr {
+        req: ReqId,
+        url: String,
+    },
+    /// The user's comment on a pull request in a review run, to its session as
+    /// its next prompt; an ended session is resumed with it (backlog #365).
+    /// Not a GitHub comment. Replies `Text`.
+    CommentPr {
+        req: ReqId,
+        url: String,
+        text: String,
     },
     /// Ships every open item whose branch is merged into the default branch, as
     /// last fetched (the daemon doesn't fetch): the user only. With `dry_run`,
@@ -1047,6 +1105,10 @@ pub enum ServerMsg {
     /// The whole ranked queue, pushed whenever it changes.
     Queue {
         items: Vec<QueueItem>,
+        /// What the running sessions' work leaves on the user, deduplicated, most
+        /// urgent first (backlog #359): the Inbox's moves.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        moves: Vec<Move>,
     },
     /// Every project's decisions waiting on review, oldest first; pushed to queue
     /// watchers after the first `Queue` and whenever they change (ADR-0007).
@@ -1139,6 +1201,10 @@ pub enum Reply {
     Text {
         text: String,
     },
+    /// `ReviewPr`'s answer (backlog #365).
+    PrReview {
+        review: Box<supervisor::PrReview>,
+    },
     /// How many connections a `Notify` reached (protocol 29); none means nobody is
     /// watching, so the sender should deliver it itself.
     Notified {
@@ -1206,6 +1272,15 @@ pub enum Reply {
         /// why it was kept).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+    },
+    /// What `MyTurn` asked for: whether the agent wrapped up since the turn's
+    /// prompt, whether the turn did work worth a wrap-up (changed files,
+    /// committed, pushed, worked a pull request), and whether it waits on a
+    /// permission.
+    Turn {
+        wrapped: bool,
+        worked: bool,
+        asking: bool,
     },
     Items {
         items: Vec<Item>,

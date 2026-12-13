@@ -453,7 +453,7 @@ async fn wait_queue(pushes: &mut Pushes, pred: impl Fn(&[QueueItem]) -> bool) ->
     let mut last = Vec::new();
     for _ in 0..50 {
         match tokio::time::timeout(Duration::from_secs(3), pushes.recv()).await {
-            Ok(Some(ServerMsg::Queue { items })) => {
+            Ok(Some(ServerMsg::Queue { items, .. })) => {
                 if pred(&items) {
                     return items;
                 }
@@ -520,20 +520,32 @@ async fn hooks_drive_state_and_the_queue() {
         4,
         json!({"hook_event_name": "Stop", "last_assistant_message": "Ran it.\nAll tests pass."}),
     );
-    let q = wait_queue(&mut pushes, |q| !q.is_empty()).await;
-    assert_eq!(q[0].status.state, AgentState::ReviewReady);
+    // A finished turn isn't queued for itself (backlog #359): it shows on its row,
+    // and only a move its work leaves would put it in front of you.
+    let status = finished(&client).await;
     assert!(
-        q[0].status
+        status
             .summary
             .as_deref()
             .unwrap()
             .starts_with("All tests pass."),
         "{:?}",
-        q[0].status.summary
+        status.summary
     );
-    client.mark_seen(id, q[0].status.seq).await.unwrap();
-    wait_queue(&mut pushes, |q| q.is_empty()).await;
+    assert!(!valkyrie_agents::queued(&status));
     client.kill(id).await.unwrap();
+}
+
+/// The first session's status once its turn has ended.
+async fn finished(client: &Client) -> valkyrie_proto::AgentStatus {
+    for _ in 0..300 {
+        let status = client.list().await.unwrap()[0].status.clone();
+        if status.state == AgentState::ReviewReady {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the turn never ended");
 }
 
 #[tokio::test]
@@ -545,9 +557,9 @@ async fn attaching_marks_a_finished_turn_seen_but_not_an_open_question() {
     watch.watch_queue().await.unwrap();
 
     hook_at(&client, id, 1, json!({"hook_event_name": "Stop"}));
-    wait_queue(&mut queue, |q| q.len() == 1).await;
+    assert!(!finished(&client).await.seen);
     client.attach(id, SIZE).await.unwrap();
-    wait_queue(&mut queue, |q| q.is_empty()).await;
+    assert!(client.list().await.unwrap()[0].status.seen);
     client.detach().await.unwrap();
 
     hook_at(

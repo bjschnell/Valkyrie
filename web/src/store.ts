@@ -7,13 +7,16 @@ import type { Mismatch } from "./lib/protocol";
 import { termColors } from "./lib/theme";
 import { glide, moved } from "./lib/glide";
 import type {
+  CloseAct,
   Decision,
+  Move,
   ServedTo,
   Note,
   Digest,
   DigestGroup,
   SupervisorEntry,
   WatchedPr,
+  PrReview,
   WebServerState,
   PastSession,
   RepoEdit,
@@ -101,6 +104,8 @@ interface State {
   mismatch: Mismatch | null;
   sessions: SessionInfo[];
   queue: QueueItem[];
+  /** What the running sessions' work leaves on you, most urgent first (#359). */
+  moves: Move[];
   /** Decisions agents proposed, waiting on the human (ADR-0007). */
   proposals: Decision[];
   /** Counts the daemon's proposal pushes: one lands after an accept takes effect. */
@@ -157,6 +162,7 @@ export const useApp = create<State>(() => ({
   mismatch: null,
   sessions: [],
   queue: [],
+  moves: [],
   proposals: [],
   proposalPushes: 0,
   unreadDocs: 0,
@@ -420,6 +426,7 @@ function onPush(msg: ServerMsg): void {
   switch (msg.t) {
     case "queue":
       raw = { ...raw, queue: msg.items };
+      set({ moves: msg.moves ?? [] });
       glide(show, moved(get().queue.map((q) => q.session), msg.items.map((q) => q.session)));
       void refreshPrompts(msg.items);
       void refresh();
@@ -870,6 +877,22 @@ export async function setWatch(id: SessionId, on: boolean): Promise<void> {
   await refresh();
 }
 
+/** Acts on a session's close-out (backlog #362): close it (its shipped items'
+ *  clean worktrees go too), go on to the next piece, or return its item. Says
+ *  what happened; false when it didn't. */
+export async function closeOut(id: SessionId, act: CloseAct): Promise<boolean> {
+  try {
+    const reply = await conn?.request({ t: "close_out", session: id, act });
+    if (reply?.t === "text" && reply.text) toast(reply.text.charAt(0).toUpperCase() + reply.text.slice(1));
+    return true;
+  } catch (e) {
+    toast(String((e as Error).message));
+    return false;
+  } finally {
+    void refresh();
+  }
+}
+
 export async function kill(id: SessionId): Promise<void> {
   await conn
     ?.request({ t: "kill", session: id })
@@ -1065,6 +1088,32 @@ export async function supervisorWatch(): Promise<{ prs: WatchedPr[]; polled_at?:
   return { prs: reply.prs, polled_at: reply.polled_at ?? undefined, next_at: reply.next_at ?? undefined, on: reply.on };
 }
 
+/** A watched PR for the review run (backlog #365): its diff, its session's
+ * wrap-up, CI state and collisions. Throws with the daemon's reason. */
+export async function reviewPr(url: string): Promise<PrReview> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "review_pr", url });
+  if (reply.t !== "pr_review") throw new Error("unexpected reply");
+  return reply.review;
+}
+
+/** Merges a watched PR as you (backlog #365); what the daemon said. Throws with
+ * gh's reason when it can't. */
+export async function mergePr(url: string): Promise<string> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "merge_pr", url });
+  if (reply.t !== "text") throw new Error("unexpected reply");
+  return reply.text;
+}
+
+/** Your comment on a PR, to its session as its next prompt (backlog #365). */
+export async function commentPr(url: string, text: string): Promise<string> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "comment_pr", url, text });
+  if (reply.t !== "text") throw new Error("unexpected reply");
+  return reply.text;
+}
+
 /** Opens the supervisor session, starting it if none runs (ADR-0019 §10), in
  * the daemon's default directory. Throws with the daemon's reason. */
 export async function supervisorSession(): Promise<SessionId> {
@@ -1176,6 +1225,20 @@ export async function docComments(key: string): Promise<DocComment[]> {
   const reply = await conn.request({ t: "doc_comments", key });
   if (reply.t !== "doc_comments") throw new Error("unexpected reply");
   return reply.comments;
+}
+
+/** What the Inbox's Approve posts on a plan (#359): a comment the daemon counts
+ * as approving it, which its agent hears at its next prompt. */
+export const APPROVE_COMMENT = "lgtm";
+
+/** Approves plan doc `id` from the Inbox with an approving comment, and says who hears it. */
+export async function approvePlan(id: number): Promise<void> {
+  try {
+    const { to } = await commentDoc(String(id), null, APPROVE_COMMENT);
+    toast(to ? `Approved doc ${id} · ${to} hears it next` : `Approved doc ${id}`);
+  } catch (e) {
+    toast((e as Error).message);
+  }
 }
 
 /** Comments on a doc, or on the block `quote` reads. Returns them all, and the

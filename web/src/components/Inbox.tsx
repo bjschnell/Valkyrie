@@ -1,9 +1,10 @@
-import { wrapShown } from "../lib/wrap";
+import { closeOut as offered, wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   stateLabel,
   program,
+  type Conflict,
   type QueueItem,
   type SessionId,
   type SessionInfo,
@@ -12,7 +13,7 @@ import { isNegative, plainYes, weakSummary, type Choice } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
-import { answer, answerAll, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
+import { answer, answerAll, closeOut, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
 import { Chevron, Gear, Plus } from "./icons";
@@ -21,7 +22,7 @@ import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
 import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
-import { isRecord, RecordRow, useAttention } from "./Attention";
+import { isMove, isRecord, MoveRow, openMove, RecordRow, useAttention } from "./Attention";
 import { sessionKind, sessionRows } from "../lib/attention";
 import { NotifyHint } from "./Notify";
 import { QuotaMeter } from "./Quota";
@@ -36,7 +37,12 @@ const go = (id: number) => {
 
 /** Home: who needs you, with the answers right on the card, then every session.
  * `home`: the pane beside it shows the home composer (#275). */
-export function Inbox({ beside, pane, home = false }: { beside?: number | null; pane?: string | null; home?: boolean } = {}) {
+export function Inbox({
+  beside,
+  pane,
+  home = false,
+  run = false,
+}: { beside?: number | null; pane?: string | null; home?: boolean; run?: boolean } = {}) {
   const sessions = useApp((s) => s.sessions);
   const status = useApp((s) => s.status);
   useEffect(() => {
@@ -57,14 +63,16 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
   const [opened, setOpened] = useState<string | null>(null);
   // The one row swiped open to show its Close button.
   const [swiped, setSwiped] = useState<SessionId | null>(null);
-  // Everything waiting on you, sessions (Ask, Stuck, Done) then records (Decide,
-  // Filed): a waiting session as its card. Sessions lists every session in tab
+  // Everything waiting on you, sessions (Ask, Stuck), then the moves a finished
+  // session's work leaves (#359), then records (Decide, Filed): a waiting
+  // session as its card. Sessions lists every session in tab
   // order whatever its state, the waiting ones too, so its rows never move and
   // its count never drops when one asks (#387). A row keeps its number, which
   // Alt+digit goes to.
   const needs = useAttention();
   const records = needs.filter(isRecord);
-  const waiting = needs.flatMap((a) => (isRecord(a) ? [] : [a.item]));
+  const moves = needs.filter(isMove);
+  const waiting = needs.flatMap((a) => (isRecord(a) || isMove(a) ? [] : [a.item]));
   const rows = sessionRows(sessions);
   // What j/k move through, in the order they're drawn: `new` for New session,
   // keys (`s<id>` for a waiting session's card), `r<id>` for a row under Sessions.
@@ -84,6 +92,8 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
     if (selected === "new") return void (location.hash = "#/new");
     const id = sessionOf(selected);
     if (id !== null) return go(id);
+    const move = moves.find((m) => m.key === selected);
+    if (move) return openMove(move.move);
     const rec = records.find((r) => r.key === selected);
     if (rec?.kind === "filed") location.hash = HASH.backlog;
     else if (rec) setOpened(rec.key);
@@ -131,7 +141,8 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
       },
       F: to(HASH.watch),
     },
-    { off: beside != null },
+    // The review run beside the list has the keys too (#365).
+    { off: beside != null || run },
   );
 
   const row = ({ s, n }: { s: SessionInfo; n: number }) => (
@@ -220,6 +231,13 @@ export function Inbox({ beside, pane, home = false }: { beside?: number | null; 
                       picked={selected === `s${item.session}`}
                       current={beside === item.session}
                     />
+                  ))}
+                </div>
+              )}
+              {moves.length > 0 && (
+                <div className="list attn-records">
+                  {moves.map((a) => (
+                    <MoveRow key={a.key} a={a} picked={selected === a.key} />
                   ))}
                 </div>
               )}
@@ -399,8 +417,8 @@ function QueueCard({
           {stateLabel(s.state)}
           {item.report ? <span className="report"> · {item.report}</span> : null}
         </div>
-        {wrapShown(s.state, item.wrap) ? (
-          <p className="card-summary">{wrapShown(s.state, item.wrap)}</p>
+        {wrapShown(s.state, item.wrap, item.work) ? (
+          <p className="card-summary">{wrapShown(s.state, item.wrap, item.work)}</p>
         ) : weakSummary(s.summary) && prompt?.context ? (
           <p className="card-summary">{prompt.context}</p>
         ) : (
@@ -457,6 +475,7 @@ function StepOffer({ item }: { item: QueueItem }) {
       <p className="step-why">
         <span className="step-label">Supervisor:</span> {flag.step!.why}
       </p>
+      {flag.conflict ? <ConflictSides conflict={flag.conflict} /> : null}
       <div className="step-actions">
         {choices.map((c) => (
           <button
@@ -471,6 +490,32 @@ function StepOffer({ item }: { item: QueueItem }) {
           >
             {c.label}
           </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Two agents' versions of the lines they conflict on, side by side (backlog
+ * #350): the owner's first.
+ */
+function ConflictSides({ conflict }: { conflict: Conflict }) {
+  return (
+    <div className="conflict">
+      <p className="conflict-file">
+        Conflict in <code>{conflict.file}</code>
+      </p>
+      <div className="conflict-sides">
+        {conflict.sides.map((s) => (
+          <div key={s.session} className="conflict-side">
+            <p className="conflict-who">
+              #{s.session} {s.name}
+              {s.session === conflict.owner ? " · owner" : ""}
+              {s.lines ? ` · ${s.lines}` : ""}
+            </p>
+            <pre>{s.text || "(removed, or not kept)"}</pre>
+          </div>
         ))}
       </div>
     </div>
@@ -539,7 +584,8 @@ function SessionRow({
         className="row-close"
         tabIndex={swiped ? 0 : -1}
         aria-hidden={!swiped}
-        onClick={() => void kill(s.id)}
+        // With a close-out, its shipped items' clean worktrees go too (#362).
+        onClick={() => void (offered(s.status.state, s.work) ? closeOut(s.id, "close") : kill(s.id))}
       >
         {state === "exited" ? "Remove" : "Close"}
       </button>
@@ -591,7 +637,7 @@ function SessionRow({
               ? `exited ${s.exited ?? ""}`
               : stateLabel(state)}
             {(() => {
-              const said = wrapShown(s.status.state, s.wrap) ?? s.status.summary;
+              const said = wrapShown(s.status.state, s.wrap, s.work) ?? s.status.summary;
               return said ? ` · ${said}` : "";
             })()}
             {resets && state === "paused" ? ` · resets ${resets}` : ""}

@@ -51,7 +51,7 @@ say "installed $("$bin" --version 2>/dev/null || echo valk) at $bin"
 
 if out="$("$bin" upgrade --local 2>&1)"; then
     say "$out"
-elif printf '%s' "$out" | grep -q "nothing to upgrade"; then
+elif [[ $out == *"nothing to upgrade"* ]]; then
     say "no daemon running yet; the first valk command starts one"
 else
     printf '%s\n' "$out" >&2

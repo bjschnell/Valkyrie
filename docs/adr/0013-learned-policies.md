@@ -90,5 +90,5 @@ The user's line for what an agent may decide: anything code, scripts or infrastr
 - **A misread reply costs a rejected proposal, not an action.** Nothing acts until the user accepts, and the hook acts on state, never on what the agent's text says.
 - **Claude Code's `Stop` block is verified** (2.1.316, 2026-11-01). A `Stop` hook printing `{"decision": "block", "reason": …}` kept a `claude -p` session going: the agent followed the reason, and the next `Stop` arrived with `stop_hook_active: true`, so a single nudge can't loop.
 - **To verify before phase 2:**
-  - Codex's `Stop` hook (0.164.0 here): whether it can block.
+  - Codex's `Stop` hook (0.164.0 here): whether it can block. *Answered 2026-12-10 (backlog #356): it can, on 0.177.0. The same `{"decision": "block", "reason": …}` keeps the turn going with the reason as a new prompt, and the next `Stop` carries `stop_hook_active: true`. The wrap-up nudge (#357) uses it; the policies don't yet.*
   - Whether a session started outside Valkyrie, which has no hooks (DESIGN §7's blind spot), should get a hint to start with `valk new`.

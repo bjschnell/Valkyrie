@@ -12,6 +12,7 @@ const e = (key: string, last_ms: number, more: Partial<DigestEntry> = {}): Diges
   prompts: 1,
   first_ms: last_ms - 1000,
   last_ms,
+  lane: "finished",
   ...more,
 });
 const past = (key: string): PastSession => ({ ...e(key, 0), started_ms: 0 });

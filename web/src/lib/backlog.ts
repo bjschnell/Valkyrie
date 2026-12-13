@@ -403,7 +403,8 @@ export interface SessionWork {
 const closed = (i: Item) => i.status === "shipped" || i.status === "dropped";
 
 /** The work of `session` on the daemon `boot`: the item it joined last, then its
- * pieces and what it comes after (required), then what it filed (related). Done
+ * pieces, what it comes after and its parent's other pieces (required: its
+ * chain, #362), then what it filed (related). Done
  * rows stay, after the rest, so a finished chain reads as finished, not empty. */
 export function sessionWork(items: Item[], boot: number, session: number): SessionWork {
   const joinedAt = (i: Item) => i.joined?.find(([s]) => s === session)?.[1] ?? 0;
@@ -420,6 +421,8 @@ export function sessionWork(items: Item[], boot: number, session: number): Sessi
       const b = items.find((i) => i.id === id);
       if (b) found.push({ role: "required", item: b });
     }
+    // The other pieces of its parent are its chain too (#362).
+    if (parent) for (const c of pieces(parent, items)) found.push({ role: "required", item: c });
   }
   for (const f of items) {
     if (f.filed_by?.[0] === boot && f.filed_by[1] === session) found.push({ role: "related", item: f });
@@ -435,8 +438,11 @@ export function sessionWork(items: Item[], boot: number, session: number): Sessi
   return { item, parent, rows };
 }
 
-/** Rows not shipped or dropped yet. */
-export const workLeft = (w: SessionWork) => w.rows.filter((r) => !closed(r.item)).length;
+/** Rows not shipped or dropped yet: the required ones of a session on an item
+ * (what it filed along the way doesn't hold its chain open, #362), or all an
+ * ad-hoc session filed. */
+export const workLeft = (w: SessionWork) =>
+  w.rows.filter((r) => !closed(r.item) && (!w.item || r.role === "required")).length;
 
 /** The line under a session's work: `2 left`, `only #346 left`, or `all clear`. */
 export function workTally(w: SessionWork): string {

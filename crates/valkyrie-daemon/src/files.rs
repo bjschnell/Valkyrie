@@ -4,6 +4,7 @@
 
 use crate::Registry;
 use crate::context::Peer;
+use crate::lock::Locked;
 use anyhow::{Result, bail};
 use std::path::PathBuf;
 use valkyrie_context::files::{self, Checked};
@@ -38,7 +39,8 @@ impl Registry {
         peer: Option<Peer>,
     ) -> Result<Reply> {
         let cwd = self.files_cwd(id, peer)?;
-        tokio::task::spawn_blocking(move || {
+        let asked = check.clone();
+        let reply = tokio::task::spawn_blocking(move || -> Result<Reply> {
             // Not in a repository, or a top level too wide: nothing to list.
             let repo = match files::Repo::open(&cwd) {
                 Ok(repo) => repo,
@@ -54,7 +56,11 @@ impl Registry {
             if !check.is_empty() {
                 let passing = files::passing(&repo, &check)
                     .into_iter()
-                    .map(|(given, path)| FileMention { given, path })
+                    .map(|(given, path)| FileMention {
+                        given,
+                        path,
+                        doc: None,
+                    })
                     .collect();
                 return Ok(Reply::SessionFiles {
                     files: Vec::new(),
@@ -68,7 +74,32 @@ impl Registry {
                 passing: Vec::new(),
             })
         })
-        .await?
+        .await??;
+        Ok(self.with_docs(reply, &asked))
+    }
+
+    /// `reply` with each path in `asked` that is a doc in the docs folder, and
+    /// not already a file of the session's, as that doc (backlog #385): agents
+    /// name a doc by the path `valk doc write` printed. Read without writing.
+    fn with_docs(&self, reply: Reply, asked: &[String]) -> Reply {
+        let Reply::SessionFiles { files, mut passing } = reply else {
+            return reply;
+        };
+        let mut docs = None;
+        for given in asked {
+            if passing.iter().any(|m| m.given == *given) {
+                continue;
+            }
+            let docs = docs.get_or_insert_with(|| self.docs.locked());
+            if let Some(key) = docs.key_at(std::path::Path::new(given)) {
+                passing.push(FileMention {
+                    given: given.clone(),
+                    path: given.clone(),
+                    doc: Some(key),
+                });
+            }
+        }
+        Reply::SessionFiles { files, passing }
     }
 
     pub(crate) async fn read_session_file(
@@ -108,6 +139,80 @@ mod tests {
                 desktop: false,
             }))
         });
+    }
+
+    /// A doc named by its path in the docs folder opens as that doc (#385).
+    #[tokio::test]
+    async fn a_mention_of_a_docs_path_names_the_doc() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-files-doc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q", "-b", "main"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spec = SpawnSpec {
+            command: vec!["sleep".into(), "30".into()],
+            cwd: Some(repo.clone()),
+            name: None,
+            size: Size { cols: 40, rows: 10 },
+            env: Vec::new(),
+            worktree: None,
+            hidden: false,
+        };
+        let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+            panic!("no session");
+        };
+        as_caller(None, None);
+        let new = valkyrie_proto::NewDoc {
+            cwd: repo.clone(),
+            title: "Retro".into(),
+            kind: valkyrie_proto::DocKind::Report,
+            global: false,
+            body: "# Retro\n".into(),
+        };
+        let Reply::Doc { doc } = registry.write_doc(new, None).unwrap() else {
+            panic!("no doc");
+        };
+        let root = valkyrie_proto::canonical(&registry.docs.locked().root()).unwrap();
+        let at = root.join(&doc.path).display().to_string();
+        let outside = dir.join("x.md");
+        std::fs::write(&outside, "# x\n").unwrap();
+        let Reply::SessionFiles { passing, .. } = registry
+            .session_files(
+                info.id,
+                vec![at.clone(), outside.display().to_string()],
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("no files");
+        };
+        assert_eq!(
+            passing,
+            [FileMention {
+                given: at.clone(),
+                path: at,
+                doc: Some(doc.id.to_string()),
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

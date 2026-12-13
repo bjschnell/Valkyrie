@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { docRefs } from "../lib/docs";
 import { fileRefs, mentions } from "../lib/files";
+import type { TermLink } from "../lib/termLinks";
 
 /**
  * Opens a doc by its key beside the session (backlog #311). Only the session
@@ -14,8 +15,9 @@ export const DocOpener = createContext<((key: string) => void) | null>(null);
  * view gives one.
  */
 export interface FileLinks {
-  /** What was written, to the file it names; null when the daemon refused it. */
-  passing: ReadonlyMap<string, string | null>;
+  /** What was written, to what it opens: the file it names, or the doc a
+   * docs-folder path is (#385); null when the daemon refused it. */
+  passing: ReadonlyMap<string, TermLink | null>;
   /** Asks the daemon about paths it hasn't been asked about yet. */
   ask: (paths: string[]) => void;
   open: (path: string) => void;
@@ -44,9 +46,15 @@ export function DocRefs({ text }: { text: string }): ReactNode {
       </button>
     ) : (
       fileRefs(r.v).map((f, j) => {
-        const path = f.t === "file" ? files?.passing.get(f.v) : null;
-        return path ? (
-          <button key={`${i}.${j}`} type="button" className="link doc-ref" title="Read it beside the session" onClick={() => files?.open(path)}>
+        const link = f.t === "file" ? files?.passing.get(f.v) : null;
+        return link ? (
+          <button
+            key={`${i}.${j}`}
+            type="button"
+            className="link doc-ref"
+            title="Read it beside the session"
+            onClick={() => ("doc" in link ? open?.(link.doc) : files?.open(link.file))}
+          >
             {f.v}
           </button>
         ) : (

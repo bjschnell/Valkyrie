@@ -64,6 +64,8 @@ pub(crate) struct Watching {
     doomed: HashMap<String, Doom>,
     /// A merge doomed a PR: the poll reads them all again at once.
     rerun: bool,
+    /// The last pass that ended.
+    ended: u64,
 }
 
 fn pair(a: &str, b: &str) -> (String, String) {
@@ -87,7 +89,19 @@ impl Watching {
         self.doomed.retain(|url, _| self.prs.contains_key(url));
         self.polled_at = Some(now);
         self.every = every;
+        self.ended = pass;
         self.plan();
+    }
+
+    /// The pass that began last, and the last one that ended: once the second
+    /// passes the first as it was, every PR has been read since.
+    pub(crate) fn passes(&self) -> (u64, u64) {
+        (self.pass, self.ended)
+    }
+
+    /// `url` as last read, while it's watched.
+    pub(crate) fn get(&self, url: &str) -> Option<WatchedPr> {
+        self.prs.get(url).map(|e| e.pr.clone())
     }
 
     /// What a pass read of `url`. A merged or closed PR isn't watched any more; one

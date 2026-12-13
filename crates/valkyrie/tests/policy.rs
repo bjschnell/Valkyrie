@@ -62,7 +62,7 @@ fn stop_on(
     bin: Option<&Path>,
     item: Option<valkyrie_proto::Item>,
 ) -> (String, serde_json::Value) {
-    stop_on_launched(dir, repo, active, bin, item, None)
+    stop_served(dir, repo, active, bin, item, None)
 }
 
 /// `stop_on` in a session Valkyrie launched in `launch`, when given.
@@ -72,6 +72,33 @@ fn stop_on_launched(
     active: bool,
     bin: Option<&Path>,
     item: Option<valkyrie_proto::Item>,
+    launch: Option<&Path>,
+) -> (String, serde_json::Value) {
+    stop_served_launched(dir, repo, active, bin, item, None, launch)
+}
+
+/// `stop_on`, with what the stand-in says of the turn when the hook asks
+/// (`ClientMsg::MyTurn`, backlog #357); none, and it answers as an older daemon
+/// does, with an error.
+fn stop_served(
+    dir: &Path,
+    repo: &Path,
+    active: bool,
+    bin: Option<&Path>,
+    item: Option<valkyrie_proto::Item>,
+    turn: Option<(bool, bool, bool)>,
+) -> (String, serde_json::Value) {
+    stop_served_launched(dir, repo, active, bin, item, turn, None)
+}
+
+/// `stop_served` in a session Valkyrie launched in `launch`, when given.
+fn stop_served_launched(
+    dir: &Path,
+    repo: &Path,
+    active: bool,
+    bin: Option<&Path>,
+    item: Option<valkyrie_proto::Item>,
+    turn: Option<(bool, bool, bool)>,
     launch: Option<&Path>,
 ) -> (String, serde_json::Value) {
     use std::io::Read;
@@ -105,6 +132,24 @@ fn stop_on_launched(
                         None => ServerMsg::Err {
                             req,
                             message: "this session isn't on a backlog item; say which".into(),
+                        },
+                    };
+                    conn.write_all(&codec::encode(&reply).unwrap()).unwrap();
+                }
+                Some("my_turn") => {
+                    let req = msg["req"].as_u64().unwrap();
+                    let reply = match turn {
+                        Some((wrapped, worked, asking)) => ServerMsg::Ok {
+                            req,
+                            reply: Reply::Turn {
+                                wrapped,
+                                worked,
+                                asking,
+                            },
+                        },
+                        None => ServerMsg::Err {
+                            req,
+                            message: "unknown request".into(),
                         },
                     };
                     conn.write_all(&codec::encode(&reply).unwrap()).unwrap();
@@ -913,4 +958,45 @@ fn unpushed_work_is_asked_about_once_per_commit() {
     std::fs::write(repo.join("a.txt"), "dirty").unwrap();
     assert!(stop(&dir.0, &repo, false).contains("aren't committed"));
     assert!(stop(&dir.0, &repo, false).contains("aren't committed"));
+}
+
+/// Backlog #357: a turn that did work and stopped without a wrap-up is asked for
+/// one, once; not when it wrapped up, did no work, or is the stop after a block.
+#[test]
+fn a_turn_that_did_work_without_a_wrap_up_is_asked_for_one_once() {
+    let dir = Dir(std::env::temp_dir().join(format!("valkyrie-nudge-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = dir.0.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+
+    let (out, sent) = stop_served(&dir.0, &repo, false, None, None, Some((false, true, false)));
+    let block: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(block["decision"], "block");
+    assert!(block["reason"].as_str().unwrap().contains("valk wrap"));
+    assert_eq!(sent["valk_continued"]["template"], "wrap");
+    assert_eq!(sent["valk_turn"]["nudged"], true);
+
+    // The stop after it goes through, and says whether the agent then wrapped up.
+    let (out, sent) = stop_served(&dir.0, &repo, true, None, None, Some((true, true, false)));
+    assert_eq!(out, "");
+    assert!(sent["valk_continued"].is_null());
+    assert_eq!(sent["valk_turn"]["after_block"], true);
+    assert_eq!(sent["valk_turn"]["wrapped"], true);
+
+    for turn in [
+        (true, true, false),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let (out, sent) = stop_served(&dir.0, &repo, false, None, None, Some(turn));
+        assert_eq!(out, "", "{turn:?}");
+        assert!(sent["valk_continued"].is_null());
+        assert_eq!(sent["valk_turn"]["nudged"], false);
+    }
+
+    // A daemon that can't say: the stop goes through, unmarked.
+    let (out, sent) = stop_on(&dir.0, &repo, false, None, None);
+    assert_eq!(out, "");
+    assert!(sent["valk_turn"].is_null());
 }

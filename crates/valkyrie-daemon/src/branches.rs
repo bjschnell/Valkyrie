@@ -51,9 +51,10 @@ impl Registry {
     /// Someone else's PR (checked out to review it, say) is never flagged: a
     /// step types into the session. Returns how many sessions it flagged.
     pub(crate) async fn watch_branches(&self, lookup: PrLookup, me: &str) -> usize {
-        if !self.supervisor.locked().on() {
-            return 0;
-        }
+        // Read whether the supervisor is on or not: the work classifier checks
+        // wrap-ups against what it reads (backlog #355). Off, nothing is flagged,
+        // offered or announced.
+        let on = self.supervisor.locked().on();
         // The sessions `ship_merged_prs` reads a PR for already.
         let covered: HashSet<SessionId> = self
             .backlog
@@ -120,8 +121,10 @@ impl Registry {
             let pr = tokio::task::spawn_blocking(move || ask(&cwd, &branch))
                 .await
                 .unwrap_or(Pr::Unknown);
+            let sessions: Vec<SessionId> = places.iter().map(|p| p.session).collect();
             let url = match &pr {
                 Pr::None => {
+                    self.saw_pr_for(&sessions, &pr);
                     self.quiet(key, &first.head);
                     continue;
                 }
@@ -135,6 +138,13 @@ impl Registry {
             self.supervisor.locked().quiet.remove(&key);
             // A merge this poll read may have left it conflicting (backlog #215).
             let pr = self.foresee(&url, pr);
+            self.saw_pr_for(&sessions, &pr);
+            if !on {
+                if !matches!(pr, Pr::Open { .. }) {
+                    self.quiet(key, &first.head);
+                }
+                continue;
+            }
             // Watched only while it's the user's own and open, as flags are.
             let mine = matches!(&pr, Pr::Open { author, .. } if author == me);
             if mine || !matches!(pr, Pr::Open { .. }) {
@@ -155,8 +165,7 @@ impl Registry {
                 // colleague's PR checked out to review, is no reason to type.
                 let news = author == me && self.supervisor.locked().open_seen.remove(&url);
                 if news {
-                    let own: Vec<SessionId> = places.iter().map(|p| p.session).collect();
-                    self.announce_merge(&url, base, &own, &key.0, None);
+                    self.announce_merge(&url, base, &sessions, &key.0, None);
                 }
                 self.quiet(key, &first.head);
                 continue;

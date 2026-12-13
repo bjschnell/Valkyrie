@@ -20,20 +20,6 @@ const KINDS: &[&str] = &[
     "turn ended",
 ];
 
-/// Words in a reply's last line that hand the next step back to you.
-const OFFERS: &[&str] = &[
-    "want me to",
-    "should i ",
-    "shall i ",
-    "let me know",
-    "tell me",
-    "say the word",
-    "if you want",
-    "if you'd like",
-    "whenever you say",
-    "your call",
-];
-
 /// Topics, first match wins: `(name, words)`. A word matches at the start of a
 /// word (`commit` in "committed"); a trailing space makes it whole (`pr `).
 const TOPICS: &[(&str, &[&str])] = &[
@@ -122,6 +108,67 @@ pub const SUPERVISED: &str = "supervisor step";
 /// is `wrap` when the agent had wrapped up its last turn, `no wrap` when not. Not
 /// one of [`KINDS`].
 pub const ASKED_STATUS: &str = "asked where it stands";
+
+/// A wrap-up the daemon checked against the facts (backlog #355): `source` is
+/// `contradicted` when any check of it found a contradiction, `held` when none
+/// did; `summary` names what was found (`no-pr,uncommitted`). One per wrap-up.
+/// Not one of [`KINDS`].
+pub const CHECKED: &str = "wrap checked";
+
+/// A turn that did work (changed files, committed, pushed, worked a pull
+/// request), as its Stop hook saw it (backlog #357): `source` is `unprompted`
+/// when the agent wrapped up on its own, `nudged` when the hook asked for one,
+/// `nudged, wrapped` when it then did, and `not asked` when the turn ended on a
+/// question or a permission and wasn't nudged. Not one of [`KINDS`].
+pub const WORKED: &str = "turn did work";
+
+/// A main-thread stop's `valk_turn` (backlog #357): a turn that did work gets a
+/// [`WORKED`] ping; the stop after a nudge says whether the agent then wrapped up.
+fn turn_wrap(
+    out: &mut Vec<Ping>,
+    nudged: &mut Option<usize>,
+    stem: &str,
+    t: u64,
+    since_ms: u64,
+    turn: &Value,
+) {
+    if turn.is_null() {
+        return;
+    }
+    if turn["after_block"] == true {
+        if let Some(i) = nudged.take()
+            && turn["wrapped"] == true
+        {
+            out[i].source = Some("nudged, wrapped");
+        }
+        return;
+    }
+    *nudged = None;
+    if turn["worked"] != true || t < since_ms {
+        return;
+    }
+    let source = if turn["wrapped"] == true {
+        "unprompted"
+    } else if turn["nudged"] == true {
+        "nudged"
+    } else {
+        "not asked"
+    };
+    out.push(Ping {
+        kind: WORKED,
+        session: stem.to_owned(),
+        t,
+        seen: true,
+        summary: String::new(),
+        ask: None,
+        source: Some(source),
+        work: None,
+        cwd: None,
+    });
+    if source == "nudged" {
+        *nudged = Some(out.len() - 1);
+    }
+}
 
 /// Whether `prompt` asks the agent where its work stands, in the words people use
 /// for it ("does this leave us complete?", "what remains of our plan and where it
@@ -236,6 +283,10 @@ fn read_log(
     let mut last_end: Option<usize> = None;
     // The agent wrapped up since your last prompt.
     let mut wrapped = false;
+    // The `WORKED` ping of a turn the hook just nudged, for the stop after it.
+    let mut nudged: Option<usize> = None;
+    // Each wrap-up's check, by its time: later checks add what they found.
+    let mut checks: HashMap<u64, usize> = HashMap::new();
     // A live session's last line may be half written.
     for line in text
         .lines()
@@ -248,7 +299,14 @@ fn read_log(
                 if let Some(dir) = p["cwd"].as_str() {
                     cwd = Some(dir.into());
                 }
-                if p["hook_event_name"] == "Stop" && !p["valk_continued"].is_null() {
+                if p["hook_event_name"] == "Stop" && p["agent_id"].is_null() {
+                    turn_wrap(out, &mut nudged, stem, t, since_ms, &p["valk_turn"]);
+                }
+                if p["hook_event_name"] == "Stop" && p["valk_continued"]["template"] == "wrap" {
+                    // The wrap-up nudge (backlog #357): not a turn end, and no
+                    // policy's doing.
+                    last_end = None;
+                } else if p["hook_event_name"] == "Stop" && !p["valk_continued"].is_null() {
                     // A stop a policy answered for you (ADR-0013): not a turn end,
                     // but what the policy saved you.
                     if line["t"].as_u64().unwrap_or(0) >= since_ms {
@@ -289,6 +347,39 @@ fn read_log(
                 }
             }
             "wrap" => wrapped = !line["wrap"].is_null(),
+            "check" if t >= since_ms => {
+                let marks: Vec<&str> = line["marks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let at = line["wrap_at"].as_u64().unwrap_or(t);
+                let i = *checks.entry(at).or_insert_with(|| {
+                    out.push(Ping {
+                        kind: CHECKED,
+                        session: stem.to_owned(),
+                        t,
+                        seen: true,
+                        summary: String::new(),
+                        ask: None,
+                        source: Some("held"),
+                        work: None,
+                        cwd: cwd.clone(),
+                    });
+                    out.len() - 1
+                });
+                let ping = &mut out[i];
+                for m in marks {
+                    if !ping.summary.split(',').any(|k| k == m) {
+                        if !ping.summary.is_empty() {
+                            ping.summary.push(',');
+                        }
+                        ping.summary.push_str(m);
+                    }
+                    ping.source = Some("contradicted");
+                }
+            }
             // `leave` does nothing, so it's no step taken.
             "supervisor" if t >= since_ms && line["action"] != "leave" => {
                 out.push(Ping {
@@ -424,12 +515,7 @@ fn read_replies(path: &Path) -> Vec<(Option<u64>, String)> {
 
 /// The reply's last line, if it asks you something or offers you the next step.
 fn asking(reply: &str) -> Option<String> {
-    let line = reply
-        .lines()
-        .map(|l| l.trim_matches(|c: char| c.is_whitespace() || "*_#->".contains(c)))
-        .rfind(|l| !l.is_empty() && !l.starts_with("```"))?;
-    let lower = line.to_lowercase();
-    (line.contains('?') || OFFERS.iter().any(|o| lower.contains(o))).then(|| line.replace("**", ""))
+    valkyrie_context::lifecycle::trailing_question(reply)
 }
 
 fn topic(text: &str) -> &'static str {
@@ -534,6 +620,42 @@ pub fn report(pings: &[Ping], days: u64, since_ms: u64, now_ms: u64) -> Result<S
         writeln!(
             s,
             "  kept going by a policy      {kept} (not counted above)"
+        )?;
+    }
+    let checked: Vec<&Ping> = pings.iter().filter(|p| p.kind == CHECKED).collect();
+    if !checked.is_empty() {
+        let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in &checked {
+            for m in p.summary.split(',').filter(|m| !m.is_empty()) {
+                *by.entry(m).or_default() += 1;
+            }
+        }
+        let off = checked
+            .iter()
+            .filter(|p| p.source == Some("contradicted"))
+            .count();
+        let by: Vec<String> = by.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        writeln!(
+            s,
+            "  wrap-ups fact-checked       {} ({off} contradicted{})",
+            checked.len(),
+            if by.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", by.join(", "))
+            }
+        )?;
+    }
+    let worked: Vec<&Ping> = pings.iter().filter(|p| p.kind == WORKED).collect();
+    if !worked.is_empty() {
+        let n = |src: &str| worked.iter().filter(|p| p.source == Some(src)).count();
+        let after = n("nudged, wrapped");
+        writeln!(
+            s,
+            "  turns that did work         {} ({} wrapped up unprompted, {} nudged, {after} then wrapped up)",
+            worked.len(),
+            n("unprompted"),
+            n("nudged") + after,
         )?;
     }
     let steps: Vec<&Ping> = pings.iter().filter(|p| p.kind == SUPERVISED).collect();
@@ -1034,6 +1156,75 @@ mod tests {
         let text = report(&pings, 30, 0, 86_400_000).unwrap();
         assert!(
             text.contains("steps the supervisor took   3 (2 on its own by a policy, 1 you tapped)"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #355: each wrap-up the daemon checked counts once, contradicted
+    /// when any check of it found something.
+    #[test]
+    fn checked_wrap_ups_count_once_each_with_what_was_found() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-pings-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |t: u64, at: u64, marks: &[&str]| json!({"k": "check", "t": t, "wrap_at": at, "marks": marks});
+        write_log(
+            &dir,
+            "4-1",
+            &[
+                check(1000, 900, &[]),
+                // The PR poll later found CI red under the same wrap-up.
+                check(2000, 900, &["ready-but-red"]),
+                check(3000, 2900, &[]),
+                check(4000, 3900, &["no-pr", "uncommitted"]),
+            ],
+        );
+        let pings = collect(&dir, 0, None).unwrap();
+        let checked: Vec<_> = pings.iter().filter(|p| p.kind == CHECKED).collect();
+        assert_eq!(checked.len(), 3);
+        let text = report(&pings, 30, 0, 86_400_000).unwrap();
+        assert!(
+            text.contains(
+                "wrap-ups fact-checked       3 (2 contradicted: no-pr 1, ready-but-red 1, uncommitted 1)"
+            ),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn turns_that_did_work_count_wrap_ups_unprompted_and_nudged() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-pings-nudge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stop = |t: u64, turn: Value, kept: Value| {
+            json!({"k": "hook", "t": t, "payload": {"hook_event_name": "Stop",
+                "valk_turn": turn, "valk_continued": kept}})
+        };
+        let turn = |worked, wrapped, nudged, after| json!({"worked": worked, "wrapped": wrapped, "nudged": nudged, "after_block": after});
+        let wrap = json!({"template": "wrap"});
+        write_log(
+            &dir,
+            "5-1",
+            &[
+                stop(1000, turn(true, true, false, false), Value::Null),
+                // Nudged, then wrapped up.
+                stop(2000, turn(true, false, true, false), wrap.clone()),
+                stop(2100, turn(true, true, false, true), Value::Null),
+                // Nudged, and didn't.
+                stop(3000, turn(true, false, true, false), wrap),
+                stop(3100, turn(true, false, false, true), Value::Null),
+                // No work: not counted.
+                stop(4000, turn(false, false, false, false), Value::Null),
+            ],
+        );
+        let pings = collect(&dir, 0, None).unwrap();
+        // A nudge isn't a policy keeping the turn going.
+        assert!(pings.iter().all(|p| p.kind != KEPT_GOING));
+        let text = report(&pings, 30, 0, 86_400_000).unwrap();
+        assert!(
+            text.contains(
+                "turns that did work         3 (1 wrapped up unprompted, 2 nudged, 1 then wrapped up)"
+            ),
             "{text}"
         );
         std::fs::remove_dir_all(&dir).unwrap();

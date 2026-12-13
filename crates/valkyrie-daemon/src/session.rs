@@ -182,6 +182,9 @@ pub struct SavedSession {
     /// Its agent's last wrap-up, kept across the upgrade like the rest.
     #[serde(default)]
     wrap: Option<valkyrie_proto::Wrap>,
+    /// The first prompt the user typed (backlog #360).
+    #[serde(default)]
+    goal: Option<String>,
     /// On the board since (backlog #378).
     #[serde(default)]
     board: Option<u64>,
@@ -278,6 +281,9 @@ struct State {
     driven_by: Option<String>,
     /// What its agent has been doing, for the agents beside it.
     activity: crate::activity::Activity,
+    /// The current turn changed files, committed, pushed or worked a pull
+    /// request (backlog #357): one that should end on a wrap-up.
+    worked: bool,
     /// The agent's own transcript, for the web app's Chat view (DESIGN §8.7).
     chat: Option<PathBuf>,
     /// When the program exited (ms), if it did while this image ran.
@@ -317,6 +323,18 @@ struct State {
     ghost: crate::ghost::Ghost,
     /// Where its agent said its work got to at the end of a turn (`valk wrap`).
     wrap: Option<valkyrie_proto::Wrap>,
+    /// What the daemon read of its work (backlog #355), and when the last turn
+    /// end's git read came in (ms; 0: none yet).
+    facts: valkyrie_context::lifecycle::Facts,
+    read_ms: u64,
+    /// Where its work is, checked against the wrap-up: what the row shows.
+    work: Option<valkyrie_proto::Work>,
+    /// The wrap-up last checked (its `at_ms`) and what the check found, so each
+    /// finding is logged once.
+    checked: Option<(u64, Vec<valkyrie_context::lifecycle::Mark>)>,
+    /// Since when (ms) its row has said `all clear · close?` (backlog #362): how
+    /// soon after it a close-out came, for the auto-close policy to learn from.
+    clear_since: Option<u64>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
@@ -325,10 +343,25 @@ struct State {
     /// didn't type (a task notification, Valkyrie's own) is counted in
     /// `prompts` but never kept here: it overrides nothing (#367).
     said: std::collections::VecDeque<(u64, String)>,
+    /// The first prompt the user typed, quoted: its re-entry card's goal when
+    /// it's on no backlog item (backlog #360).
+    goal: Option<String>,
+    /// The next piece of its chain its merged wrap-up named (backlog #363), until
+    /// the user's next prompt.
+    chain_named: Option<crate::chain::Named>,
 }
 
 /// How many recent prompts a session keeps quoted for a step's outcome.
 const SAID_KEPT: usize = 16;
+
+/// A session's chain for its close-out (backlog #362): its work as
+/// `valkyrie_proto::session_work` reads it from `items`, on daemon `boot`.
+#[derive(Default)]
+pub struct Chain<'a> {
+    pub work: valkyrie_proto::SessionWork<'a>,
+    pub items: &'a [valkyrie_proto::Item],
+    pub boot: u64,
+}
 
 /// What a hook told the daemon to do next.
 pub struct Heard {
@@ -339,6 +372,8 @@ pub struct Heard {
     pub read: Option<(u64, PathBuf)>,
     /// Stuck, or how the attempt after a second look went (backlog #352).
     pub ghost: Option<crate::ghost::Heard>,
+    /// The user said to go on to the next piece a wrap-up named (backlog #363).
+    pub chain: Option<crate::chain::Named>,
 }
 
 /// A reply to a stop short of shipping, and how far the work got by the next
@@ -486,6 +521,7 @@ impl Session {
             conversation: None,
             driven_by: None,
             activity: Default::default(),
+            worked: false,
             chat: None,
             exited_ms: None,
             graphics: graphics::Log::new(GRAPHICS_LIMIT),
@@ -498,8 +534,15 @@ impl Session {
             report: None,
             ghost: Default::default(),
             wrap: None,
+            goal: None,
+            facts: Default::default(),
+            read_ms: 0,
+            work: None,
+            checked: None,
+            clear_since: None,
             prompts: 0,
             said: Default::default(),
+            chain_named: None,
             topic: None,
             guard: Default::default(),
             watch: Default::default(),
@@ -612,6 +655,7 @@ impl Session {
             conversation: saved.conversation,
             driven_by: saved.driven_by,
             activity: Default::default(),
+            worked: false,
             chat: saved.chat,
             // Exited under the old image: long enough ago to drop from the restore list.
             exited_ms: saved.exited.map(|_| 0),
@@ -625,8 +669,15 @@ impl Session {
             report: None,
             ghost: Default::default(),
             wrap: saved.wrap,
+            goal: saved.goal,
+            facts: Default::default(),
+            read_ms: 0,
+            work: None,
+            checked: None,
+            clear_since: None,
             prompts: 0,
             said: Default::default(),
+            chain_named: None,
             topic: saved.topic,
             // Not carried over: a confirm up across an upgrade is a narrow window.
             guard: Default::default(),
@@ -835,6 +886,7 @@ impl Session {
             supervisor: self.is_supervisor(),
             chat: state.chat.clone(),
             wrap: state.wrap.clone(),
+            goal: state.goal.clone(),
             board: self.board(),
             input: self
                 .input
@@ -1037,6 +1089,10 @@ impl Session {
                 w["pr"].is_string(),
             )
         });
+        if let Some(work) = &work {
+            read_facts(&mut state.facts, work);
+            state.read_ms = now_ms();
+        }
         if let Some(work) = work {
             state.log(now_ms(), "work", work);
         }
@@ -1075,6 +1131,7 @@ impl Session {
         let mut state = self.state.locked();
         let mut read = None;
         let mut ghost = None;
+        let mut chain = None;
         state.log(
             now,
             "hook",
@@ -1088,12 +1145,22 @@ impl Session {
         };
         if ours {
             state.activity.note(&payload, now);
+            if payload["hook_event_name"] == "PostToolUse" && did_work(&payload) {
+                state.worked = true;
+            }
             state.guard.hook(&payload);
             read = state.pairing.hook(agent, &payload, &self.cwd);
             let line = state.ghost.line();
             ghost = state.ghost.note(&payload, now, crate::ghost::calls());
             if state.ghost.line() != line {
                 self.changed.notify_one();
+            }
+            // A turn that ends on a question waits on the user (backlog #355); a
+            // stop a policy kept going didn't end it.
+            if payload["hook_event_name"] == "Stop" && payload["valk_continued"].is_null() {
+                state.facts.question = payload["last_assistant_message"]
+                    .as_str()
+                    .and_then(valkyrie_context::lifecycle::question_line);
             }
         }
         // Only a session start names the conversation, and not mid-turn: Codex hooks
@@ -1127,6 +1194,19 @@ impl Session {
         }
         if ours && events.contains(&AgentEvent::PromptSubmitted) {
             state.prompts += 1;
+            state.worked = false;
+            // Answered or moved on: the question the last turn ended on is done,
+            // and the row's checked line is the last turn's.
+            state.facts.question = None;
+            if state.work.take().is_some() {
+                self.changed.notify_one();
+            }
+            if !payload["prompt"]
+                .as_str()
+                .is_some_and(valkyrie_context::extract::injected)
+            {
+                state.facts.prompt_ms = now;
+            }
             // A new turn: the last wrap-up says where things were, not are.
             if let Some(h) = state.wrap.as_mut().filter(|h| !h.was) {
                 h.was = true;
@@ -1136,19 +1216,35 @@ impl Session {
                 .as_str()
                 .filter(|p| !valkyrie_context::extract::injected(p))
             {
+                // A reply to a wrap-up that named the next piece: "next" counts.
+                if let Some(named) = state.chain_named.take()
+                    && valkyrie_context::chain::says_continue(prompt)
+                {
+                    chain = Some(named);
+                }
                 let n = state.prompts;
+                let quoted = valkyrie_context::reply::quote(prompt);
+                if state.goal.is_none() {
+                    // Shown on its re-entry card: plain, like a wrap-up's line.
+                    let goal = crate::activity::plain(&quoted, WRAP_LINE);
+                    state.goal = (!goal.is_empty()).then_some(goal);
+                    self.changed.notify_one();
+                }
                 if state.said.len() == SAID_KEPT {
                     state.said.pop_front();
                 }
-                state
-                    .said
-                    .push_back((n, valkyrie_context::reply::quote(prompt)));
+                state.said.push_back((n, quoted));
             }
         }
         if ours && state.tracker.hook(&events, sent_us, now, self.watching()) {
             self.after_change(&mut state, now);
         }
-        Heard { seen, read, ghost }
+        Heard {
+            seen,
+            read,
+            ghost,
+            chain,
+        }
     }
 
     /// Periodic: screen heuristics once output is quiet (glances in between), then
@@ -1671,6 +1767,18 @@ impl Session {
         self.state.locked().activity.take_comments()
     }
 
+    /// Keeps the next piece its merged wrap-up named, for the user's reply
+    /// (backlog #363).
+    pub fn name_next(&self, named: crate::chain::Named) {
+        self.state.locked().chain_named = Some(named);
+    }
+
+    /// The next piece its merged wrap-up named, taken: the user went on to it
+    /// from its close-out (backlog #362).
+    pub fn take_named(&self) -> Option<crate::chain::Named> {
+        self.state.locked().chain_named.take()
+    }
+
     /// See `Activity::merged`.
     pub fn merged_news(&self, line: String) {
         self.state.locked().activity.merged(line)
@@ -1911,6 +2019,8 @@ impl Session {
             report: live_report(&state.report, now_ms()),
             ghost: state.ghost.line(),
             wrap: state.wrap.clone(),
+            work: state.work.clone(),
+            goal: state.goal.clone(),
             supervisor: self.is_supervisor(),
             board: self.board(),
         }
@@ -1970,6 +2080,108 @@ impl Session {
         state.wrap = wrap;
         drop(state);
         self.changed.notify_one();
+    }
+
+    /// What its current turn has done so far, for the Stop hook's wrap-up nudge
+    /// (backlog #357): a wrap-up written since the turn's prompt, work done, and
+    /// whether it waits on a permission.
+    pub fn turn(&self) -> valkyrie_context::lifecycle::Turn {
+        let state = self.state.locked();
+        valkyrie_context::lifecycle::Turn {
+            wrapped: state.wrap.as_ref().is_some_and(|w| !w.was),
+            worked: state.worked,
+            asking: state.tracker.status().state == valkyrie_proto::AgentState::NeedsInput,
+        }
+    }
+
+    /// Its close-out as last classified (backlog #362), and since when (ms) it's
+    /// been all clear.
+    pub fn close_out(&self) -> (Option<valkyrie_proto::CloseOut>, Option<u64>) {
+        let state = self.state.locked();
+        let close = state.work.as_ref().and_then(|w| w.close.clone());
+        (close, state.clear_since)
+    }
+
+    /// Writes into the event log what the user did with its close-out (backlog
+    /// #362): what, and how long after it read all clear, if it did.
+    pub fn log_close_out(&self, act: valkyrie_proto::CloseAct, clear_since: Option<u64>) {
+        let now = now_ms();
+        self.state.locked().log(
+            now,
+            "closeout",
+            json!({"act": act, "after_clear_ms": clear_since.map(|t| now.saturating_sub(t))}),
+        );
+    }
+
+    /// The pull request the PR poll read for its branch or item (backlog #355).
+    pub fn saw_pr(&self, pr: valkyrie_context::lifecycle::PrSeen) {
+        self.state.locked().facts.pr = Some(pr);
+    }
+
+    /// Its pull request's URL, as last read (backlog #359).
+    pub fn pr_url(&self) -> Option<String> {
+        use valkyrie_context::lifecycle::PrSeen;
+        match self.state.locked().facts.pr.as_ref()? {
+            PrSeen::Open { url, .. } | PrSeen::Merged { url } | PrSeen::Closed { url } => {
+                Some(url.clone())
+            }
+            PrSeen::None => None,
+        }
+    }
+
+    /// Classifies its work again (backlog #355) against `item` and `plans`, and
+    /// says whether what the row shows changed. A wrap-up checked once its turn
+    /// ended and its git read came in logs what the check found, each finding once.
+    pub fn reclassify(
+        &self,
+        item: Option<&valkyrie_proto::Item>,
+        plans: &[valkyrie_context::lifecycle::Plan],
+        chain: &Chain<'_>,
+    ) -> bool {
+        use valkyrie_proto::AgentState as S;
+        let mut state = self.state.locked();
+        let ended = matches!(state.tracker.status().state, S::ReviewReady | S::Idle);
+        let wrap = state.wrap.clone().filter(|w| !w.was);
+        let mut verdict =
+            valkyrie_context::lifecycle::classify(&state.facts, item, plans, wrap.as_ref());
+        verdict.work = valkyrie_context::lifecycle::close_out(
+            &state.facts,
+            &chain.work,
+            chain.items,
+            chain.boot,
+            verdict.work,
+        );
+        let clear = verdict
+            .work
+            .as_ref()
+            .is_some_and(|w| w.close == Some(valkyrie_proto::CloseOut::Clear));
+        state.clear_since = match (clear, state.clear_since) {
+            (true, Some(since)) => Some(since),
+            (true, None) => Some(now_ms()),
+            (false, _) => None,
+        };
+        if let Some(w) = &wrap
+            && ended
+            && state.read_ms >= w.at_ms
+            && state.checked.as_ref() != Some(&(w.at_ms, verdict.marks.clone()))
+        {
+            let now = now_ms();
+            let marks: Vec<&str> = verdict.marks.iter().map(|m| m.key()).collect();
+            state.log(
+                now,
+                "check",
+                json!({"wrap_at": w.at_ms, "marks": marks,
+                       "stage": verdict.work.as_ref().and_then(|v| v.stage)}),
+            );
+            state.checked = Some((w.at_ms, verdict.marks.clone()));
+        }
+        if state.work == verdict.work {
+            return false;
+        }
+        state.work = verdict.work;
+        drop(state);
+        self.changed.notify_one();
+        true
     }
 
     /// Sets the note on files this agent shares with another's (`overlap`), and
@@ -2051,6 +2263,58 @@ fn clean_wrap(h: valkyrie_proto::Wrap, now: u64) -> valkyrie_proto::Wrap {
         at_ms: now,
         was: false,
     }
+}
+
+/// Whether a tool call is work a wrap-up should report (backlog #357): it
+/// changed files, or ran a commit, a push or a pull request change.
+fn did_work(payload: &Value) -> bool {
+    let tool = payload["tool_name"].as_str().unwrap_or("");
+    let input = &payload["tool_input"];
+    !crate::activity::edited(tool, input).is_empty()
+        || (matches!(tool, "Bash" | "PowerShell" | "shell")
+            && input["command"]
+                .as_str()
+                .is_some_and(valkyrie_context::lifecycle::ships))
+}
+
+/// Takes a turn end's git read (`work::at`) into `facts`. A read on another
+/// branch starts the pull request over; one that couldn't look a PR up
+/// (uncommitted, unpushed) keeps what the poll last read.
+fn read_facts(facts: &mut valkyrie_context::lifecycle::Facts, work: &Value) {
+    use valkyrie_context::lifecycle::PrSeen;
+    let state = work["state"].as_str().map(str::to_owned);
+    let branch = work["branch"].as_str().map(str::to_owned);
+    if branch != facts.branch {
+        facts.pr = None;
+    }
+    let same = |url: &str| matches!(&facts.pr, Some(PrSeen::Open { url: u, .. } | PrSeen::Merged { url: u } | PrSeen::Closed { url: u }) if u == url);
+    match (state.as_deref(), work["pr"].as_str()) {
+        (Some("no-pr"), _) => facts.pr = Some(PrSeen::None),
+        (Some("pr-red"), Some(url)) => {
+            facts.pr = Some(PrSeen::Open {
+                url: url.to_owned(),
+                red: true,
+                conflicts: false,
+                green: false,
+            });
+        }
+        // Clean with a PR: open and not failing, merged or closed. The poll
+        // knows which; until it says, a new one is open.
+        (Some("clean"), Some(url)) => {
+            let red = matches!(&facts.pr, Some(PrSeen::Open { red: true, .. }));
+            if !same(url) || red {
+                facts.pr = Some(PrSeen::Open {
+                    url: url.to_owned(),
+                    red: false,
+                    conflicts: false,
+                    green: false,
+                });
+            }
+        }
+        _ => {}
+    }
+    facts.work = state;
+    facts.branch = branch;
 }
 
 /// The status to show at `now`: none once it expired.
@@ -2519,6 +2783,170 @@ mod tests {
         assert_eq!(session.save().id, 1);
         session.kill();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #355: a turn end's git read is checked against the wrap-up the
+    /// agent wrote that turn, the row shows what the check found, and the finding
+    /// is logged once for `valk stats`.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_ends_read_checks_its_wrap_up_and_logs_it_once() {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("valkyrie-check-{}", std::process::id()));
+        let host = super::Host {
+            transcript_dir: dir.join("sessions"),
+            hook_exe: "valk".into(),
+            socket: dir.join("o.sock"),
+            changed: Arc::default(),
+            stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
+            cell_px: Mutex::default(),
+            colors: Mutex::default(),
+            context_dir: dir.join("context"),
+        };
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            cwd: Some(std::env::temp_dir()),
+            name: None,
+            size: valkyrie_proto::Size { cols: 40, rows: 10 },
+            env: Vec::new(),
+            worktree: None,
+            hidden: false,
+        };
+        let session = super::Session::spawn(1, spec, &host).unwrap();
+        let cwd = std::env::temp_dir().display().to_string();
+        session.hook(
+            "claude",
+            1,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "fix it", "cwd": cwd}),
+        );
+        session.set_wrap(Some(valkyrie_proto::Wrap {
+            done: "fixed it".into(),
+            ..Default::default()
+        }));
+        let heard = session.hook(
+            "claude",
+            2,
+            json!({"hook_event_name": "Stop", "cwd": cwd,
+                   "last_assistant_message": "Fixed it. Want me to open the PR?"}),
+        );
+        let (n, _) = heard.read.expect("a turn end reads the work");
+        session.log_work(n, Some(json!({"state": "uncommitted", "branch": "fix/x"})));
+        assert!(session.reclassify(None, &[], &super::Chain::default()));
+        let work = session.info().work.expect("checked");
+        assert_eq!(work.line, "all clear · fixed it · ⚠ uncommitted changes");
+        // Nothing new: nothing changes, nothing more is logged.
+        assert!(!session.reclassify(None, &[], &super::Chain::default()));
+        let log = std::fs::read_to_string(&session.events).unwrap();
+        let checks: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains(r#""k":"check""#))
+            .collect();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert!(
+            checks[0].contains(r#""marks":["uncommitted"]"#),
+            "{}",
+            checks[0]
+        );
+        // A new prompt takes the checked line down with the wrap-up.
+        session.hook(
+            "claude",
+            3,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "go on", "cwd": cwd}),
+        );
+        assert_eq!(session.info().work, None);
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_says_whether_it_did_work_and_wrapped_up_until_the_next_prompt() {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("valkyrie-turn-{}", std::process::id()));
+        let host = super::Host {
+            transcript_dir: dir.join("sessions"),
+            hook_exe: "valk".into(),
+            socket: dir.join("o.sock"),
+            changed: Arc::default(),
+            stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
+            cell_px: Mutex::default(),
+            colors: Mutex::default(),
+            context_dir: dir.join("context"),
+        };
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            cwd: Some(std::env::temp_dir()),
+            name: None,
+            size: valkyrie_proto::Size { cols: 40, rows: 10 },
+            env: Vec::new(),
+            worktree: None,
+            hidden: false,
+        };
+        let session = super::Session::spawn(1, spec, &host).unwrap();
+        let tool = |name: &str, input: serde_json::Value| json!({"hook_event_name": "PostToolUse", "tool_name": name, "tool_input": input});
+        let prompt = json!({"hook_event_name": "UserPromptSubmit", "prompt": "fix it"});
+        session.hook("claude", 1, prompt.clone());
+        // Reading and testing aren't work to report.
+        session.hook("claude", 2, tool("Read", json!({"file_path": "/r/a.rs"})));
+        session.hook("claude", 3, tool("Bash", json!({"command": "cargo test"})));
+        assert!(!session.turn().worked);
+        session.hook(
+            "claude",
+            4,
+            tool("Bash", json!({"command": "git commit -m x"})),
+        );
+        assert!(session.turn().worked);
+        assert!(!session.turn().wrapped);
+        session.set_wrap(Some(valkyrie_proto::Wrap {
+            done: "fixed it".into(),
+            ..Default::default()
+        }));
+        assert!(session.turn().wrapped);
+        // A new turn: nothing done yet, and the wrap-up is the last turn's.
+        session.hook("claude", 5, prompt);
+        assert_eq!(session.turn(), valkyrie_context::lifecycle::Turn::default());
+        session.hook("claude", 6, tool("Edit", json!({"file_path": "/r/a.rs"})));
+        assert!(session.turn().worked);
+        // Its goal stays the first prompt typed (backlog #360).
+        session.hook(
+            "claude",
+            7,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "now the docs"}),
+        );
+        assert_eq!(session.info().goal.as_deref(), Some("fix it"));
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_turn_ends_read_becomes_the_facts() {
+        use super::read_facts;
+        use serde_json::json;
+        use valkyrie_context::lifecycle::{Facts, PrSeen};
+        let url = "https://github.com/o/r/pull/4";
+        let mut f = Facts::default();
+        read_facts(&mut f, &json!({"state": "no-pr", "branch": "b"}));
+        assert_eq!(f.pr, Some(PrSeen::None));
+        read_facts(
+            &mut f,
+            &json!({"state": "pr-red", "branch": "b", "pr": url}),
+        );
+        assert!(matches!(f.pr, Some(PrSeen::Open { red: true, .. })));
+        // Clean on the same PR: no longer red.
+        read_facts(&mut f, &json!({"state": "clean", "branch": "b", "pr": url}));
+        assert!(matches!(f.pr, Some(PrSeen::Open { red: false, .. })));
+        // The poll said merged; a clean read of the same PR keeps that.
+        f.pr = Some(PrSeen::Merged { url: url.into() });
+        read_facts(&mut f, &json!({"state": "clean", "branch": "b", "pr": url}));
+        assert_eq!(f.pr, Some(PrSeen::Merged { url: url.into() }));
+        // Uncommitted couldn't look: keeps it. Another branch starts over.
+        read_facts(&mut f, &json!({"state": "uncommitted", "branch": "b"}));
+        assert!(f.pr.is_some());
+        read_facts(&mut f, &json!({"state": "uncommitted", "branch": "c"}));
+        assert_eq!(f.pr, None);
+        assert_eq!(f.work.as_deref(), Some("uncommitted"));
     }
 
     #[test]

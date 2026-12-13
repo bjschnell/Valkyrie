@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { useApp } from "../store";
+import { closeOut, useApp } from "../store";
 import { sessionWork, workLeft, workState, workTally } from "../lib/backlog";
-import type { Item } from "../proto";
+import { closeOut as offered } from "../lib/wrap";
+import type { CloseAct, Item, SessionInfo } from "../proto";
 
 const OPEN_KEY = "valk.sessionWork.open";
 
@@ -32,6 +33,7 @@ export function SessionWork({ session }: { session: number }) {
   const sessions = useApp((s) => s.sessions);
   const boot = useApp((s) => s.boot);
   const work = useMemo(() => sessionWork(items, boot, session), [items, boot, session]);
+  const info = sessions.find((s) => s.id === session);
   const [open, setOpen] = useState(keptOpen);
   const list = useRef<HTMLUListElement>(null);
   if (!work.item && work.rows.length === 0) return null;
@@ -75,6 +77,7 @@ export function SessionWork({ session }: { session: number }) {
           {open ? "▾" : "▸"}
         </span>
       </button>
+      {info && <CloseOutBar key={info.id} session={info} />}
       {open && (
         <ul className="work-rows" ref={list} onKeyDown={keys}>
           {work.parent && (
@@ -112,4 +115,63 @@ export function SessionWork({ session }: { session: number }) {
 function pieceCount(parent: Item, items: Item[]): string {
   const all = items.filter((i) => i.parent === parent.id);
   return `${all.filter(done).length} of ${all.length} done`;
+}
+
+/** Close-out (backlog #362): once the session's work is clean and nothing is on
+ * you, what closing it leaves. All clear closes in one tap, and its shipped
+ * items' clean worktrees go too; with pieces left, go on to the next one,
+ * return its item to the backlog, or close anyway (a second tap). */
+function CloseOutBar({ session }: { session: SessionInfo }) {
+  const offer = offered(session.status.state, session.work);
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!offer) return null;
+  const run = (act: CloseAct) => {
+    setBusy(true);
+    void closeOut(session.id, act).then((ok) => {
+      setBusy(false);
+      if (ok && act !== "continue") location.hash = "#/";
+    });
+  };
+  if (offer.kind === "clear") {
+    return (
+      <div className="closeout">
+        <span className="closeout-say state-review_ready">Nothing left</span>
+        <button className="primary" disabled={busy} onClick={() => run("close")}>
+          Close
+        </button>
+      </div>
+    );
+  }
+  const named = offer.left
+    .slice(0, 3)
+    .map((n) => `#${n}`)
+    .join(" ");
+  const more = offer.left.length > 3 ? ` +${offer.left.length - 3}` : "";
+  return (
+    <div className="closeout">
+      <span className="closeout-say">
+        {offer.left.length} left: {named}
+        {more}
+      </span>
+      {offer.next != null && (
+        <button className="primary" disabled={busy} onClick={() => run("continue")}>
+          Continue #{offer.next}
+        </button>
+      )}
+      {offer.back != null && (
+        <button className="ghost" disabled={busy} onClick={() => run("return")}>
+          Return to backlog
+        </button>
+      )}
+      <button
+        className="ghost danger"
+        disabled={busy}
+        onClick={() => (sure ? run("close") : setSure(true))}
+        onBlur={() => setSure(false)}
+      >
+        {sure ? "Tap again to close" : "Close anyway"}
+      </button>
+    </div>
+  );
 }

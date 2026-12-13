@@ -40,6 +40,17 @@
 //! ending); that leaves an `untangled` line in both event logs and a record in
 //! the repository's `supervisor.jsonl`.
 //!
+//! One that won't settle goes to the user (backlog #350): still conflicting
+//! after [`ESCALATE_TURNS`] of the non-owner's turns, or its agent says it
+//! can't work around the owner's lines (`valk untangle`). The non-owner is
+//! flagged once it rests, both versions side by side, and the user picks:
+//! reassign the owner, fold its work into the owner's, or let both run until
+//! their pull requests meet ([`Registry::untangle_step`]).
+//!
+//! The same poll lays contract tripwires (backlog #351, [`crate::contract`]):
+//! new calls on one agent's branch to a definition another is changing, which
+//! merge cleanly and still break the build.
+//!
 //! A poll of `git diff <merge-base>` reads what a merge would collide on, in any
 //! worktree, committed or not. A file watch would need a watcher per worktree,
 //! ignores for build output, and a diff afterwards anyway to learn what differs
@@ -54,7 +65,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use valkyrie_context::git::Git;
 use valkyrie_context::project;
-use valkyrie_proto::SessionId;
+use valkyrie_proto::{SessionId, StepAction};
 
 /// Regions or files named per session in a note; the rest are counted.
 const SHOWN: usize = 2;
@@ -331,6 +342,8 @@ fn conflicts(checkout: &Path, a: &str, b: &str) -> Option<Vec<Clash>> {
     let base = String::from_utf8_lossy(&git.run(&["merge-base", a, b]).ok()?)
         .trim()
         .to_owned();
+    // A file's name is a path, not a pathspec: `:!a` isn't "all but a".
+    let git = git.with_env("GIT_LITERAL_PATHSPECS", "1");
     let side = |to: &str, file: &str| -> Vec<Hunk> {
         git.run(&[
             "diff",
@@ -458,10 +471,16 @@ fn notes(
                         Some(o) => format!(" (#{o} owns it)"),
                         None => String::new(),
                     };
-                    untangling
-                        .entry(session)
-                        .or_default()
-                        .push(format!("{} with #{with} {name}{owns}", listed(regions)));
+                    // The user let both carry on to their pull requests (#350).
+                    let left = clashes
+                        .iter()
+                        .filter_map(|c| tangles.get(&tangle_key(session, with, &c.file)))
+                        .any(|t| t.choice == Some(StepAction::Leave));
+                    let left = if left { ", left for the PRs" } else { "" };
+                    untangling.entry(session).or_default().push(format!(
+                        "{} with #{with} {name}{owns}{left}",
+                        listed(regions)
+                    ));
                 }
             }
         }
@@ -492,6 +511,8 @@ pub(crate) enum Rule {
     First,
     /// The lower session number.
     Lower,
+    /// The user made it the owner (backlog #350).
+    User,
 }
 
 impl Rule {
@@ -500,6 +521,7 @@ impl Rule {
             Rule::Pr => "open-pr",
             Rule::First => "first",
             Rule::Lower => "lower-number",
+            Rule::User => "user",
         }
     }
 
@@ -511,6 +533,7 @@ impl Rule {
             Rule::Lower => {
                 "neither has a pull request or changed it first, and its session number is lower"
             }
+            Rule::User => "the user made it the owner",
         }
     }
 }
@@ -528,9 +551,37 @@ pub(crate) struct Tangle {
     opened: u64,
     /// The other session's prompts then, for the turns it took.
     prompts: u64,
+    /// Why it went to the user, once it did (backlog #350).
+    escalated: Option<Escalation>,
+    /// What the user chose for it last.
+    choice: Option<StepAction>,
 }
 
+/// A conflict that went to the user's queue (backlog #350).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Escalation {
+    /// "turns": still conflicting after [`ESCALATE_TURNS`] of the other
+    /// agent's; "stuck": it said it can't work around the owner's lines.
+    why: &'static str,
+    /// The agent's own line, for "stuck".
+    said: Option<String>,
+    /// The flag it raised on the other session, once that rested.
+    seq: Option<u64>,
+}
+
+/// The other agent's turns a conflict may stay open before it goes to the
+/// user (backlog #350). A setting or a learned policy (ADR-0013) can replace
+/// it once `supervisor.jsonl` shows what works.
+pub(crate) const ESCALATE_TURNS: u64 = 3;
+
 impl Tangle {
+    /// Whether it may still go to the user: not already, and the user didn't
+    /// settle it by combining the work or letting both run.
+    fn escalable(&self) -> bool {
+        self.escalated.is_none()
+            && !matches!(self.choice, Some(StepAction::Combine | StepAction::Leave))
+    }
+
     /// The session that doesn't own it.
     fn other(&self) -> SessionId {
         if self.sides[0].0 == self.owner {
@@ -613,6 +664,8 @@ fn settle(
         }
     }
     let mut held = BTreeSet::new();
+    // Seen conflicting this poll, not just kept open for want of an answer.
+    let mut clashing = BTreeSet::new();
     for (i, j, _, verdict) in pairs {
         let (a, b) = (&places[*i], &places[*j]);
         match verdict {
@@ -625,6 +678,7 @@ fn settle(
                 for c in clashes {
                     let key = tangle_key(a.session, b.session, &c.file);
                     held.insert(key.clone());
+                    clashing.insert(key.clone());
                     if u.tangles.contains_key(&key) {
                         continue;
                     }
@@ -655,6 +709,8 @@ fn settle(
                             sides,
                             opened: now,
                             prompts: prompts.get(&other.session).copied().unwrap_or(0),
+                            escalated: None,
+                            choice: None,
                         },
                     );
                 }
@@ -666,6 +722,19 @@ fn settle(
         let unread = |s: &SessionId| live.contains(s) && !read.contains(s);
         if unread(&key.0) || unread(&key.1) {
             held.insert(key.clone());
+        }
+    }
+    // Still conflicting after the other agent's turns: the user decides.
+    for (key, t) in u.tangles.iter_mut() {
+        let turns = prompts
+            .get(&t.other())
+            .map_or(0, |n| n.saturating_sub(t.prompts));
+        if clashing.contains(key) && t.escalable() && turns >= ESCALATE_TURNS {
+            t.escalated = Some(Escalation {
+                why: "turns",
+                said: None,
+                seq: None,
+            });
         }
     }
     let over: Vec<_> = u
@@ -739,6 +808,15 @@ pub(crate) struct Held {
     lines: Vec<Lines>,
 }
 
+/// "lines 3–5, line 9" for conflicting lines.
+fn lines_text(lines: &[Lines]) -> String {
+    lines
+        .iter()
+        .map(|l| region("", Some(*l)).trim_start().to_owned())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// What a session's agent is told, once per conflict, when it doesn't own one
 /// it's in: who does and why, and to build on their version or keep out of
 /// those lines. The owner hears nothing. `None` when there's nothing new.
@@ -747,7 +825,15 @@ pub(crate) fn instruction(foreign: &Foreign, mut told: impl FnMut(&str) -> bool)
         .held
         .iter()
         .filter(|h| h.owner == h.with)
-        .filter(|h| told(&format!("untangle {} {} {}", h.with, h.file, h.opened)))
+        .filter(|h| {
+            told(&format!(
+                "untangle {} {} {} {}",
+                h.with,
+                h.file,
+                h.opened,
+                h.rule.as_str()
+            ))
+        })
         .map(|h| {
             let at = match h.lines.as_slice() {
                 [] => String::new(),
@@ -776,8 +862,9 @@ pub(crate) fn instruction(foreign: &Foreign, mut told: impl FnMut(&str) -> bool)
         "Your uncommitted or unmerged work conflicts with another live agent's, which owns \
          these lines (Valkyrie, backlog #349):\n{}\n\
          Build on its version of those lines, or keep your change outside them; don't \
-         overwrite its code. If your feature can't work without changing them, say so and \
-         ask the user. Valkyrie checks the two merge cleanly again on its own.",
+         overwrite its code. If your feature can't work without changing them, run `valk \
+         untangle \"<one line on why>\"` and stop: the user decides, with both versions side \
+         by side. Valkyrie checks the two merge cleanly again on its own.",
         parts.join("\n")
     ))
 }
@@ -813,6 +900,9 @@ pub(crate) struct Foreign {
     pub regions: Vec<Changed>,
     /// The open conflicts it's in, and who owns each (backlog #349).
     pub held: Vec<Held>,
+    /// Definitions other live agents are changing that its branch adds uses of
+    /// (backlog #351).
+    pub tripwires: Vec<crate::contract::Tripwire>,
 }
 
 /// Whether half-line spans `a` and `b` meet as git's merge sees changes: with
@@ -1011,10 +1101,63 @@ fn foreigners(
                 mine: me.files.clone(),
                 regions,
                 held: Vec::new(),
+                tripwires: Vec::new(),
             },
         );
     }
     out
+}
+
+/// Each session's tripwires (backlog #351): what its branch, as its snapshot
+/// stands, adds uses of that another live agent's is changing. Read only in a
+/// repository with live agents in two checkouts or more.
+fn contract_wires(
+    places: &[Place],
+    mut snap: impl FnMut(&Place) -> Option<String>,
+) -> BTreeMap<SessionId, Vec<crate::contract::Tripwire>> {
+    let shared: Vec<&Place> = places
+        .iter()
+        .filter(|p| {
+            !p.files.is_empty()
+                && places
+                    .iter()
+                    .any(|o| o.repo == p.repo && o.checkout != p.checkout && !o.files.is_empty())
+        })
+        .collect();
+    let deltas: Vec<(&Place, crate::contract::Delta)> = shared
+        .into_iter()
+        .filter_map(|p| {
+            let to = snap(p)?;
+            let out = Git::at(&p.checkout, GIT_TIMEOUT)
+                .run(&[
+                    "-c",
+                    "core.quotePath=false",
+                    "diff",
+                    "-U0",
+                    "--no-textconv",
+                    "--no-ext-diff",
+                    "--no-renames",
+                    "--no-color",
+                    &p.fork,
+                    &to,
+                ])
+                .ok()?;
+            let out = &out[..out.len().min(crate::contract::MAX_DIFF)];
+            Some((p, crate::contract::delta(&String::from_utf8_lossy(out))))
+        })
+        .collect();
+    let sides: Vec<crate::contract::Side> = deltas
+        .iter()
+        .map(|(p, d)| crate::contract::Side {
+            session: p.session,
+            name: &p.name,
+            branch: &p.branch,
+            repo: &p.repo,
+            checkout: &p.checkout,
+            delta: d,
+        })
+        .collect();
+    crate::contract::tripwires(&sides)
 }
 
 /// Snapshots by checkout, each taken at most once a poll.
@@ -1179,9 +1322,17 @@ impl Registry {
         let foreign = me.foreign();
         let spans: Option<Vec<(u32, u32)>> =
             lines.map(|ls| ls.into_iter().map(|(a, b)| span(a, b)).collect());
-        let text = inside(&foreign.checkout, file)
+        let mut text = inside(&foreign.checkout, file)
             .and_then(|rel| warning(&foreign, &rel, spans.as_deref(), |k| me.tell(k)))
             .unwrap_or_default();
+        // A definition its new code relies on is changing elsewhere (#351):
+        // heard on whichever comes first, an edit or a prompt.
+        if let Some(says) = crate::contract::note(&foreign.tripwires, |k| me.tell(k)) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&says);
+        }
         Ok(valkyrie_proto::Reply::Text { text })
     }
 
@@ -1206,7 +1357,6 @@ impl Registry {
             })
             .collect();
         let open_pr = self.watching.locked().open_branches();
-        let mut untangling = std::mem::take(&mut *self.untangling.locked());
         let now = crate::session::now_ms() / 1000;
         let polled = tokio::task::spawn_blocking(move || {
             let places: Vec<Place> = asked
@@ -1215,29 +1365,51 @@ impl Registry {
                 .collect();
             let mut snaps = Snaps::new(snapshot);
             let pairs = judge(&places, &mut snaps);
+            // When each side of a conflict first committed to its file: the git
+            // `settle` may want, read here rather than under the lock.
+            let mut began = HashMap::new();
+            for (i, j, _, verdict) in &pairs {
+                if let Verdict::Clashes(clashes) = verdict {
+                    for c in clashes {
+                        for p in [&places[*i], &places[*j]] {
+                            began.insert((p.session, c.file.clone()), first_commit(p, &c.file));
+                        }
+                    }
+                }
+            }
+            let mut foreign = foreigners(&places, |p| snaps.of(p));
+            for (id, wires) in contract_wires(&places, |p| snaps.of(p)) {
+                if let Some(f) = foreign.get_mut(&id) {
+                    f.tripwires = wires;
+                }
+            }
+            (places, pairs, began, foreign)
+        })
+        .await;
+        let Ok((places, pairs, began, mut foreign)) = polled else {
+            return 0;
+        };
+        // Under the lock: a user's answer or an agent's `valk untangle` can't
+        // land between reading the conflicts and writing them back.
+        let (notes, closed) = {
+            let mut u = self.untangling.locked();
             let closed = settle(
-                &mut untangling,
+                &mut u,
                 &places,
                 &pairs,
                 &live,
                 &open_pr,
-                first_commit,
+                |p, f| began.get(&(p.session, f.to_owned())).copied().flatten(),
                 &prompts,
                 now,
             );
-            let notes = notes(&places, &pairs, &untangling.tangles);
-            let mut held = held_by(&places, &pairs, &untangling.tangles);
-            let mut foreign = foreigners(&places, |p| snaps.of(p));
+            let notes = notes(&places, &pairs, &u.tangles);
+            let mut held = held_by(&places, &pairs, &u.tangles);
             for (id, f) in foreign.iter_mut() {
                 f.held = held.remove(id).unwrap_or_default();
             }
-            (notes, foreign, untangling, closed)
-        })
-        .await;
-        let Ok((notes, mut foreign, untangling, closed)) = polled else {
-            return 0;
+            (notes, closed)
         };
-        *self.untangling.locked() = untangling;
         let mut changed = false;
         for s in self.listed() {
             let id = s.info().id;
@@ -1247,10 +1419,247 @@ impl Registry {
         for c in &closed {
             self.untangled(c, now);
         }
+        self.raise_tangles();
         if changed {
             self.host.changed.notify_one();
         }
         notes.len()
+    }
+
+    /// Raises each conflict that went to the user on its non-owner, once that
+    /// agent rests (backlog #350): it shows in the queue as blocked on it.
+    fn raise_tangles(&self) {
+        let mut u = self.untangling.locked();
+        for (key, t) in u.tangles.iter_mut() {
+            let other = t.other();
+            let Some(esc) = t.escalated.as_mut().filter(|e| e.seq.is_none()) else {
+                continue;
+            };
+            let Ok(s) = self.get(other) else { continue };
+            let (owner, name) = t
+                .sides
+                .iter()
+                .find(|s| s.0 == t.owner)
+                .map(|s| (s.0, plain(&s.1, MAX_NAME)))
+                .unwrap_or_default();
+            let file = plain(&key.2, MAX_FILE);
+            let reason = match esc.why {
+                "stuck" => format!("can't work around #{owner} {name}'s lines in {file}"),
+                _ => format!("conflict with #{owner} {name} on {file} won't settle"),
+            };
+            if let Some(seq) = s.flag_blocked(&reason) {
+                esc.seq = Some(seq);
+                s.log_step(serde_json::json!({
+                    "untangle": "raised", "file": key.2, "owner": owner, "why": esc.why,
+                }));
+            }
+        }
+    }
+
+    /// Session `id`'s agent says it can't work around lines another live agent
+    /// owns (backlog #350, `valk untangle`): each open conflict it doesn't own
+    /// goes to the user once it stops. Replies `Text`, what the agent is told.
+    pub(crate) fn untangle(
+        &self,
+        id: SessionId,
+        why: &str,
+    ) -> anyhow::Result<valkyrie_proto::Reply> {
+        self.get(id)?;
+        let said = plain(why, 200);
+        let mut found = Vec::new();
+        for (key, t) in self.untangling.locked().tangles.iter_mut() {
+            if t.other() != id || !t.escalable() {
+                continue;
+            }
+            t.escalated = Some(Escalation {
+                why: "stuck",
+                said: Some(said.clone()),
+                seq: None,
+            });
+            found.push(plain(&key.2, MAX_FILE));
+        }
+        let text = if found.is_empty() {
+            "No conflict here is waiting on you: no other live agent owns lines you changed \
+             (or the user already decided it). Carry on."
+                .to_owned()
+        } else {
+            self.raise_tangles();
+            format!(
+                "Put to the user, with both versions of {} side by side. Stop here and wait for \
+                 their call; don't change those lines meanwhile.",
+                found.join(", ")
+            )
+        };
+        Ok(valkyrie_proto::Reply::Text { text })
+    }
+
+    /// The flag a session shows for a conflict that went to the user, with the
+    /// choices and both sides' versions (backlog #350); `None` for any other.
+    pub(crate) fn conflict_flag(
+        &self,
+        session: &crate::session::Session,
+        id: SessionId,
+    ) -> Option<valkyrie_proto::Flag> {
+        let (seq, reason) = session.flag()?;
+        let (key, t) = {
+            let u = self.untangling.locked();
+            let (k, t) = u.tangles.iter().find(|(_, t)| {
+                t.other() == id && t.escalated.as_ref().and_then(|e| e.seq) == Some(seq)
+            })?;
+            (k.clone(), t.clone())
+        };
+        let owner = t.owner;
+        let mine = session.foreign();
+        let theirs = self.get(owner).map(|s| s.foreign()).unwrap_or_default();
+        // A side's version, as the other side's poll kept it, and its lines.
+        let side = |sid: SessionId, own: &Foreign, other: &Foreign| {
+            let (name, branch) = t
+                .sides
+                .iter()
+                .find(|s| s.0 == sid)
+                .map(|s| (s.1.clone(), s.2.clone()))
+                .unwrap_or_default();
+            let with = if sid == owner { id } else { owner };
+            let lines = own
+                .held
+                .iter()
+                .find(|h| h.with == with && h.file == key.2)
+                .map(|h| lines_text(&h.lines))
+                .unwrap_or_default();
+            let text = other
+                .regions
+                .iter()
+                .filter(|c| c.by == sid && c.file == key.2)
+                .map(|c| c.hunk.as_str())
+                .collect::<Vec<_>>()
+                .join("⋯\n");
+            valkyrie_proto::ConflictSide {
+                session: sid,
+                name,
+                branch,
+                lines,
+                text,
+            }
+        };
+        let esc = t.escalated.as_ref()?;
+        let owner_name = plain(&t.sides.iter().find(|s| s.0 == owner)?.1, MAX_NAME);
+        let why = match &esc.said {
+            Some(said) => format!("its agent says it can't work around them: “{said}”"),
+            None => format!("still conflicting after {ESCALATE_TURNS} of its turns"),
+        };
+        Some(valkyrie_proto::Flag {
+            reason,
+            pr: String::new(),
+            seq,
+            step: Some(valkyrie_proto::Step {
+                action: StepAction::Reassign,
+                why: format!(
+                    "#{owner} {owner_name} owns these lines because {}; {why}. Letting both run \
+                     settles it when their pull requests meet",
+                    t.rule.why()
+                ),
+                alt: Some(StepAction::Combine),
+            }),
+            working: false,
+            conflict: Some(valkyrie_proto::Conflict {
+                file: key.2.clone(),
+                owner,
+                sides: vec![side(owner, &theirs, &mine), side(id, &mine, &theirs)],
+            }),
+        })
+    }
+
+    /// The user's answer to a conflict that went to them, on the session it
+    /// flagged at `seq` (backlog #350): `reassign` makes that session the owner,
+    /// `combine` asks its agent to hand its work over to the owner's, `leave`
+    /// lets both carry on until their pull requests meet. Each tells its agent
+    /// with a fixed text; nothing commits, rebases or merges for it (ADR-0015).
+    /// `None` when the flag isn't a conflict's.
+    pub(crate) fn untangle_step(
+        &self,
+        id: SessionId,
+        seq: u64,
+        action: StepAction,
+    ) -> anyhow::Result<Option<String>> {
+        let session = self.get(id)?;
+        let mut u = self.untangling.locked();
+        let Some((key, t)) = u.tangles.iter_mut().find(|(_, t)| {
+            t.other() == id && t.escalated.as_ref().and_then(|e| e.seq) == Some(seq)
+        }) else {
+            return Ok(None);
+        };
+        if session.flag().map(|(s, _)| s) != Some(seq) {
+            anyhow::bail!("session {id} has moved on since: nothing to take");
+        }
+        let owner = t.owner;
+        let (oname, obranch) = t
+            .sides
+            .iter()
+            .find(|s| s.0 == owner)
+            .map(|s| (plain(&s.1, MAX_NAME), plain(&s.2, MAX_NAME)))
+            .unwrap_or_default();
+        let mybranch = t
+            .sides
+            .iter()
+            .find(|s| s.0 == id)
+            .map(|s| plain(&s.2, MAX_NAME))
+            .unwrap_or_default();
+        let file = plain(&key.2, MAX_FILE);
+        let (prompt, said) = match action {
+            StepAction::Reassign => {
+                t.owner = id;
+                t.rule = Rule::User;
+                t.prompts = self.get(owner).map(|s| s.prompts()).unwrap_or(0);
+                (
+                    format!(
+                        "The user made this session the owner of the lines in {file} that \
+                         conflict with session #{owner} {oname}'s work. Carry on with your \
+                         change there; that agent is told to build around it."
+                    ),
+                    format!("made session {id} the owner of {file}"),
+                )
+            }
+            StepAction::Combine => {
+                if let Ok(o) = self.get(owner) {
+                    o.merged_news(format!(
+                        "The user wants session #{id}'s work (branch {mybranch}) folded into \
+                         yours, because the two conflict in {file}. Once that agent has \
+                         committed it, merge branch {mybranch} into your branch, keep what \
+                         both changes need in {file}, and carry on with both (Valkyrie, \
+                         backlog #350)."
+                    ));
+                }
+                (
+                    format!(
+                        "The user wants your work folded into session #{owner} {oname}'s \
+                         (branch {obranch}) instead of kept apart, because the two conflict \
+                         in {file}. Commit what you have on your branch {mybranch}, stop \
+                         changing {file}, and say what's left of your feature: that agent \
+                         merges your branch in and carries it on."
+                    ),
+                    format!("asked session {id} to hand its work to session {owner}"),
+                )
+            }
+            StepAction::Leave => (
+                format!(
+                    "The user decided both of you carry on: keep your change to {file}. The \
+                     conflict with session #{owner} {oname}'s work gets settled when the pull \
+                     requests meet."
+                ),
+                format!("left sessions {id} and {owner} to settle {file} at their pull requests"),
+            ),
+            other => anyhow::bail!("{} isn't offered for a conflict", other.as_str()),
+        };
+        t.choice = Some(action);
+        t.escalated = None;
+        let file_key = key.2.clone();
+        drop(u);
+        session.log_step(serde_json::json!({
+            "untangle": action.as_str(), "file": file_key, "owner": owner,
+        }));
+        session.prompt(&prompt);
+        self.host.changed.notify_one();
+        Ok(Some(said))
     }
 
     /// A conflict is over: a line in both sessions' event logs, and one in the
@@ -1278,6 +1687,8 @@ impl Registry {
             "rule": t.rule.as_str(),
             "turns": c.turns,
             "outcome": c.outcome,
+            "escalated": t.escalated.as_ref().map(|e| e.why),
+            "choice": t.choice.map(StepAction::as_str),
         });
         if let Err(e) = self.context.locked().record_conflict(&t.repo, &record, now) {
             tracing::warn!("couldn't log a conflict to supervisor.jsonl: {e:#}");
@@ -1428,6 +1839,65 @@ mod tests {
     }
 
     #[test]
+    fn a_conflict_goes_to_the_user_after_the_other_agents_turns_unless_they_settled_it() {
+        let mut u = Untangling::default();
+        let key = tangle_key(1, 2, "f");
+        let at = |n: u64| [(1, 0), (2, n)];
+        poll(&mut u, clash("f"), &[1, 2], None, &[], &at(5), 100);
+        assert_eq!(u.tangles[&key].other(), 2);
+        poll(
+            &mut u,
+            clash("f"),
+            &[1, 2],
+            None,
+            &[],
+            &at(5 + ESCALATE_TURNS - 1),
+            160,
+        );
+        assert_eq!(u.tangles[&key].escalated, None, "not yet");
+        // git can't tell: not known to be still conflicting, so not yet.
+        poll(
+            &mut u,
+            Verdict::Unknown,
+            &[1, 2],
+            None,
+            &[],
+            &at(5 + ESCALATE_TURNS),
+            220,
+        );
+        assert_eq!(u.tangles[&key].escalated, None);
+        poll(
+            &mut u,
+            clash("f"),
+            &[1, 2],
+            None,
+            &[],
+            &at(5 + ESCALATE_TURNS),
+            250,
+        );
+        let esc = u.tangles[&key].escalated.clone().unwrap();
+        assert_eq!((esc.why, esc.seq), ("turns", None));
+        // The user let both run: it doesn't go to them again.
+        let t = u.tangles.get_mut(&key).unwrap();
+        (t.escalated, t.choice) = (None, Some(StepAction::Leave));
+        poll(&mut u, clash("f"), &[1, 2], None, &[], &at(50), 280);
+        assert_eq!(u.tangles[&key].escalated, None);
+        // A new owner the user picked can be escalated in turn.
+        let t = u.tangles.get_mut(&key).unwrap();
+        (t.owner, t.prompts, t.choice) = (2, 0, Some(StepAction::Reassign));
+        poll(
+            &mut u,
+            clash("f"),
+            &[1, 2],
+            None,
+            &[],
+            &[(1, ESCALATE_TURNS), (2, 50)],
+            340,
+        );
+        assert!(u.tangles[&key].escalated.is_some());
+    }
+
+    #[test]
     fn only_the_non_owner_is_told_and_once_per_conflict() {
         let held = |owner: SessionId, opened: u64| Held {
             with: 2,
@@ -1501,6 +1971,8 @@ mod tests {
             sides: [a, b].map(|s| (s, format!("s{s}"), format!("feat/s{s}"))),
             opened: 100,
             prompts: 0,
+            escalated: None,
+            choice: None,
         }
     }
 
@@ -1817,7 +2289,7 @@ fn the_poll_runs_nothing_a_checkout_names() {
 mod watch_tests {
     use std::path::Path;
     use std::process::Command;
-    use valkyrie_proto::{Reply, Size, SpawnSpec};
+    use valkyrie_proto::{Reply, Size, SpawnSpec, StepAction};
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
@@ -1944,6 +2416,50 @@ mod watch_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Backlog #394: a conflicting file's name is a path, not a pathspec, so
+    /// one named like git's pathspec magic still gets its own lines.
+    #[test]
+    fn a_file_named_like_pathspec_magic_gets_its_own_lines() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-magic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        let base: String = (1..=9).map(|n| format!("{n}\n")).collect();
+        write(&dir, ":!a", &base);
+        write(&dir, "a", &base);
+        write(&dir, "b", &base);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        let side = |branch: &str, line: &str| {
+            git(&dir, &["checkout", "-q", "-b", branch, "main"]);
+            write(&dir, ":!a", &base.replace("5\n", line));
+            // `:!a` as a pathspec means every file but `a`: `b` too, which both
+            // sides change alike, so it merges cleanly.
+            write(&dir, "b", &base.replace("1\n", "same\n"));
+            git(&dir, &["commit", "-q", "-am", branch]);
+            let out = Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let a = side("x", "x 5\n");
+        let b = side("y", "y 5\n");
+        use super::{Clash, Lines, conflicts};
+        let found = conflicts(&dir, &a, &b).unwrap();
+        let at = Some(vec![Lines { start: 5, end: 5 }]);
+        assert_eq!(
+            found,
+            vec![Clash {
+                file: ":!a".into(),
+                a: at.clone(),
+                b: at
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Backlog #348: an agent about to edit lines another live agent changed
     /// hears whose change it is and their version, in its own line numbers, even
     /// in a file it hasn't touched yet; an edit elsewhere hears nothing, a repeat
@@ -2004,6 +2520,293 @@ mod watch_tests {
         edit(&web, "src/foo.rs", "web 10\n", "web ten\n");
         registry.watch_overlaps().await;
         assert!(ask("src/foo.rs", Some(vec![(12, 12)])).contains("web ten"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #351: an agent whose branch adds calls to a function another live
+    /// agent is changing hears of it once, on its next edit or prompt, though
+    /// the two merge cleanly; the agent changing it hears nothing for its own
+    /// call sites, and one adding unrelated code nothing at all.
+    #[tokio::test]
+    async fn new_calls_to_a_definition_another_agent_is_changing_trip_a_wire() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-wire-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        write(
+            &repo,
+            "src/config.rs",
+            "pub fn parse(cfg: &str) -> u32 {\n    cfg.len() as u32\n}\n",
+        );
+        write(&repo, "src/main.rs", "fn main() {\n    parse(\"a\");\n}\n");
+        write(&repo, "src/cli.rs", "pub fn cli() {}\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let wt = |branch: &str| {
+            let path = dir.join(branch.replace('/', "-"));
+            let at = path.to_str().unwrap();
+            git(&repo, &["worktree", "add", "-q", "-b", branch, at]);
+            path
+        };
+        let (api, web, docs) = (wt("feat/api"), wt("feat/web"), wt("feat/docs"));
+        let edit = |at: &Path, file: &str, from: &str, to: &str| {
+            let now = std::fs::read_to_string(at.join(file)).unwrap();
+            write(at, file, &now.replacen(from, to, 1));
+        };
+        // api changes parse's signature and its own call site, committed.
+        edit(
+            &api,
+            "src/config.rs",
+            "pub fn parse(cfg: &str) -> u32 {",
+            "pub fn parse(cfg: &str, strict: bool) -> u32 {",
+        );
+        edit(&api, "src/main.rs", "parse(\"a\")", "parse(\"a\", true)");
+        git(&api, &["commit", "-q", "-am", "api"]);
+        // web adds two new calls to the old one, uncommitted, in another file:
+        // a clean merge. docs adds unrelated code.
+        edit(
+            &web,
+            "src/cli.rs",
+            "pub fn cli() {}",
+            "pub fn cli() {\n    let a = parse(\"x\");\n    let b = crate::config::parse(\"y\");\n}",
+        );
+        write(&docs, "src/usage.rs", "pub fn usage() -> u32 {\n    7\n}\n");
+
+        let registry = registry(&dir);
+        let a = agent(&registry, &api, "api");
+        let w = agent(&registry, &web, "web");
+        let d = agent(&registry, &docs, "docs");
+        assert_eq!(registry.watch_overlaps().await, 0, "no lines conflict");
+        let ask = |s: &std::sync::Arc<crate::session::Session>, at: &Path| {
+            let Reply::Text { text } = registry
+                .edit_check(s.info().id, &at.join("src/cli.rs"), None)
+                .unwrap()
+            else {
+                panic!("not text");
+            };
+            text
+        };
+        let prompt = |s: &std::sync::Arc<crate::session::Session>| match registry
+            .siblings(s.info().id)
+            .unwrap()
+        {
+            Reply::Text { text } => text,
+            other => panic!("{other:?}"),
+        };
+        let text = ask(&w, &web);
+        assert!(
+            text.contains(&format!(
+                "session #{} api (feat/api) is changing `pub fn parse(cfg: &str) -> u32` to \
+                 `pub fn parse(cfg: &str, strict: bool) -> u32` in src/config.rs; your branch \
+                 adds 2 lines that use `parse`.",
+                a.info().id
+            )),
+            "{text}"
+        );
+        assert!(!ask(&w, &web).contains("#351"), "said once");
+        assert!(!prompt(&w).contains("#351"), "nor again on its prompt");
+        for (s, at) in [(&a, &api), (&d, &docs)] {
+            assert!(!ask(s, at).contains("#351"), "{}", s.info().name);
+            assert!(!prompt(s).contains("#351"));
+        }
+        // api changes it again: news again, this time on web's prompt.
+        edit(
+            &api,
+            "src/config.rs",
+            "strict: bool) -> u32 {",
+            "strict: bool) -> u64 {",
+        );
+        registry.watch_overlaps().await;
+        assert!(prompt(&w).contains("-> u64`"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #350: an agent that says it can't work around the owner's lines
+    /// puts the conflict in the user's queue, both versions side by side. The
+    /// user's answer (reassign, then let both run) is taken there, said to the
+    /// agent, and in the record once the conflict is over.
+    #[tokio::test]
+    async fn a_conflict_an_agent_cant_work_around_goes_to_the_user() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-escalate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        write(&repo, "src/foo.rs", "one\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let wt = |branch: &str| {
+            let path = dir.join(branch.replace('/', "-"));
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    branch,
+                    path.to_str().unwrap(),
+                ],
+            );
+            path
+        };
+        let (api, web) = (wt("feat/api"), wt("feat/web"));
+        write(&api, "src/foo.rs", "api\n");
+        git(
+            &api,
+            &["commit", "-q", "-am", "api", "--date=@1000000000 +0000"],
+        );
+        write(&web, "src/foo.rs", "web\n");
+
+        let registry = registry(&dir);
+        let (a, w) = (agent(&registry, &api, "api"), agent(&registry, &web, "web"));
+        let (ai, wi) = (a.info().id, w.info().id);
+        let Reply::Text { text } = registry.untangle(wi, "nothing to untangle yet").unwrap() else {
+            panic!("not text");
+        };
+        assert!(text.starts_with("No conflict here"), "{text}");
+        registry.watch_overlaps().await;
+        // api owns it; web says it can't work around it, and it's flagged.
+        let Reply::Text { text } = registry.untangle(wi, "the parser must change").unwrap() else {
+            panic!("not text");
+        };
+        assert!(text.starts_with("Put to the user"), "{text}");
+        // The user opening it (a wide web app opens the top waiting session
+        // itself) leaves the step in Needs you until it's answered (#396).
+        w.mark_seen(w.info().status.seq);
+        assert!(w.info().status.seen);
+        let queue = registry.compute_queue();
+        let flag = queue
+            .iter()
+            .find(|q| q.session == wi)
+            .and_then(|q| q.flag.clone())
+            .expect("web is in the queue");
+        assert_eq!(
+            flag.reason,
+            format!("can't work around #{ai} api's lines in src/foo.rs")
+        );
+        let step = flag.step.clone().unwrap();
+        assert_eq!(
+            (step.action, step.alt),
+            (StepAction::Reassign, Some(StepAction::Combine))
+        );
+        assert!(
+            step.why.contains("“the parser must change”"),
+            "{}",
+            step.why
+        );
+        let c = flag.conflict.clone().unwrap();
+        assert_eq!((c.file.as_str(), c.owner), ("src/foo.rs", ai));
+        let sides: Vec<_> = c
+            .sides
+            .iter()
+            .map(|s| {
+                (
+                    s.session,
+                    s.branch.as_str(),
+                    s.lines.as_str(),
+                    s.text.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                (ai, "feat/api", "line 1", "api\n"),
+                (wi, "feat/web", "line 1", "web\n")
+            ]
+        );
+        assert!(
+            queue.iter().all(|q| q.session != ai),
+            "the owner isn't flagged"
+        );
+
+        // An agent can't answer it; the user makes web the owner.
+        assert!(
+            registry
+                .take_step(wi, flag.seq, StepAction::Reassign, None)
+                .await
+                .is_err_and(|e| e.to_string().contains("is for the user")),
+        );
+        crate::context::AS_CALLER.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(|| crate::context::Caller {
+                agent: None,
+                session: None,
+                bridge: false,
+                desktop: false,
+            }))
+        });
+        let taken = registry
+            .take_step(wi, flag.seq, StepAction::Reassign, None)
+            .await
+            .unwrap();
+        assert!(matches!(taken, Reply::StepTaken { .. }), "{taken:?}");
+        assert!(
+            registry.compute_queue().iter().all(|q| q.session != wi),
+            "answered and seen: out of Needs you"
+        );
+        assert!(
+            registry
+                .take_step(wi, flag.seq, StepAction::Leave, None)
+                .await
+                .is_err(),
+            "answered once"
+        );
+        registry.watch_overlaps().await;
+        assert_eq!(
+            a.info().overlap,
+            Some(format!(
+                "⇄ untangling src/foo.rs line 1 with #{wi} web (#{wi} owns it)"
+            ))
+        );
+        let Reply::Text { text } = registry.siblings(ai).unwrap() else {
+            panic!("not text");
+        };
+        assert!(
+            text.contains("because the user made it the owner"),
+            "{text}"
+        );
+
+        // Now api says it can't: the user lets both run.
+        registry.untangle(ai, "both need it").unwrap();
+        let flag = registry
+            .compute_queue()
+            .into_iter()
+            .find(|q| q.session == ai)
+            .and_then(|q| q.flag)
+            .expect("api is in the queue");
+        registry
+            .take_step(ai, flag.seq, StepAction::Leave, None)
+            .await
+            .unwrap();
+        registry.watch_overlaps().await;
+        assert_eq!(
+            a.info().overlap,
+            Some(format!(
+                "⇄ untangling src/foo.rs line 1 with #{wi} web (#{wi} owns it), left for the PRs"
+            ))
+        );
+        assert!(registry.untangle(ai, "again").is_ok_and(|r| matches!(
+            r, Reply::Text { text } if text.starts_with("No conflict here")
+        )));
+
+        git(&web, &["checkout", "-q", "--", "src/foo.rs"]);
+        registry.watch_overlaps().await;
+        use crate::lock::Locked;
+        let root = valkyrie_context::project::root(&api);
+        let logged = registry.context.locked().conflicts(&root);
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        let c = &logged[0];
+        assert_eq!(
+            (&c["owner"], &c["rule"], &c["choice"], &c["outcome"]),
+            (
+                &wi.into(),
+                &"user".into(),
+                &"leave".into(),
+                &"resolved".into()
+            )
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

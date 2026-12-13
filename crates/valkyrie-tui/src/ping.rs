@@ -690,6 +690,7 @@ mod tests {
             flag: None,
             report: None,
             wrap: None,
+            work: None,
         }
     }
 

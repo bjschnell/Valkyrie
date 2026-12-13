@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
+import { closeOut as offered } from "../lib/wrap";
 import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
-import { answer, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
+import { answer, closeOut, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -12,10 +13,13 @@ import { MicButton } from "./Mic";
 import { ScreenView, useDesktop, useWide } from "./Terminal";
 import { usePageKeys } from "../lib/pageKeys";
 import { sessionDock } from "../lib/sessionDock";
+import { takeReply } from "../lib/reply";
 import { DocOpener, FileOpener, type FileLinks } from "./docRefs";
+import type { TermLink } from "../lib/termLinks";
 import { SessionDocs, type Reading } from "./SessionDocs";
 import { SessionDiff } from "./SessionDiff";
 import { SessionWork } from "./SessionWork";
+import { ReentryCard } from "./ReentryCard";
 import { Slot } from "../lib/slot";
 
 const VIEW_KEY = "valk.view";
@@ -90,7 +94,7 @@ export function SessionView({ id }: { id: number }) {
   // Its markdown and text files (ADR-0021 item 9), and what the daemon said of
   // each path mentioned in its chat: the file it names, or null when refused.
   const [files, setFiles] = useState<SessionFile[] | null>(null);
-  const [passing, setPassing] = useState<ReadonlyMap<string, string | null>>(new Map());
+  const [passing, setPassing] = useState<ReadonlyMap<string, TermLink | null>>(new Map());
   // Mentions are asked about in a batch, each path once per session.
   const asked = useRef(new Set<string>());
   const waiting = useRef<string[]>([]);
@@ -162,7 +166,7 @@ export function SessionView({ id }: { id: number }) {
                 if (forId !== idRef.current) return old;
                 const next = new Map(old);
                 check.forEach((p) => next.set(p, null));
-                got.passing.forEach((m) => next.set(m.given, m.path));
+                got.passing.forEach((m) => next.set(m.given, m.doc ? { doc: m.doc } : { file: m.path }));
                 return next;
               }),
             // Asked again next time it's mentioned.
@@ -205,6 +209,11 @@ export function SessionView({ id }: { id: number }) {
   // click, never by itself. It does follow you to another session's terminal
   // (Alt-J), where a click on the list has already given it back.
   useEffect(() => setTyping(false), [mode, desktop, live]);
+  // Opened from a line of the away digest (#358): straight to the reply box.
+  useEffect(() => {
+    if (!info || !takeReply(id)) return;
+    requestAnimationFrame(() => (dock.composer ? composer.current?.focus() : live && setTyping(true)));
+  }, [id, info === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (next: Mode) => {
     try {
@@ -383,6 +392,9 @@ export function SessionView({ id }: { id: number }) {
             />
           )}
           {changes && !pane && <SessionDiff session={id} turn={turn} onClose={() => setChanges(false)} onDocs={docsInstead} />}
+          {/* Over the top of the screen, never pushing it down: a session
+              sized to its pane would be resized just to show it. */}
+          <ReentryCard id={id} />
         </div>
       </FileOpener.Provider>
       </DocOpener.Provider>
@@ -641,7 +653,9 @@ function SessionMenu({
           onClick={() => {
             if (!confirm) return setConfirm(true);
             onClose();
-            void kill(id);
+            // With a close-out, its shipped items' clean worktrees go too (#362).
+            const s = useApp.getState().sessions.find((x) => x.id === id);
+            void (s && offered(s.status.state, s.work) ? closeOut(id, "close") : kill(id));
             location.hash = "#/";
           }}
         >

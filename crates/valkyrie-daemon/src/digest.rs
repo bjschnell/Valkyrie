@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use valkyrie_context::digest::{self, Known, Presence};
+use valkyrie_context::moves::Live;
 use valkyrie_context::project;
 use valkyrie_context::search;
-use valkyrie_proto::{Digest, DigestGroup, Item, Reply, SearchResults, ServedTo};
+use valkyrie_proto::{Digest, DigestGroup, Item, Reply, SearchResults, ServedTo, StepAction};
 
 pub(crate) fn file(state_dir: &Path) -> PathBuf {
     state_dir.join("presence.json")
@@ -65,12 +66,14 @@ impl Registry {
         let mut digest = tokio::task::spawn_blocking(move || {
             let runs = read_runs(&dir, since, now, digest::read_run);
             let known = around.known();
+            let (entries, moves) = digest::build(&runs, &known, now);
             Digest {
                 since_ms: since,
                 until_ms: now,
                 away,
                 by,
-                entries: digest::entries(&runs, &known, now),
+                entries,
+                moves,
                 markdown: String::new(),
             }
         })
@@ -91,6 +94,8 @@ pub(crate) struct Around {
     /// aren't running.
     pub(crate) live: BTreeMap<String, u32>,
     pub(crate) roots: Vec<PathBuf>,
+    /// Live sessions' checked work and ci-fix flags, by log key (backlog #358).
+    pub(crate) works: BTreeMap<String, Live>,
 }
 
 impl Around {
@@ -99,6 +104,7 @@ impl Around {
             items: &self.items,
             live: &self.live,
             roots: &self.roots,
+            works: &self.works,
         }
     }
 }
@@ -130,11 +136,30 @@ impl Registry {
             .collect();
         roots.sort();
         roots.dedup();
+        let works = sessions
+            .iter()
+            .filter(|s| !s.exited())
+            .map(|s| {
+                let info = s.info();
+                let fix_ci = self
+                    .flag_of(s, info.id)
+                    .and_then(|f| f.step)
+                    .is_some_and(|st| st.action == StepAction::CiFix);
+                (
+                    s.key(),
+                    Live {
+                        work: info.work,
+                        fix_ci,
+                    },
+                )
+            })
+            .collect();
         Around {
             items,
             talking,
             live,
             roots,
+            works,
         }
     }
 
@@ -415,8 +440,11 @@ mod tests {
             (Outcome::Waiting, "PR #3 open")
         );
         assert_eq!(e.what, "tidy the readme");
+        // The line is the checked read of its work (#358), under its group.
+        assert_eq!(e.line(), "waiting on CI · PR #3");
+        assert_eq!(e.lane, valkyrie_proto::Lane::WaitingOnCi);
         assert!(
-            digest.markdown.contains("PR #3 open"),
+            digest.markdown.contains("waiting on CI · PR #3"),
             "{}",
             digest.markdown
         );

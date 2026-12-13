@@ -115,7 +115,7 @@ function Tile({ s, picked, onPick }: { s: SessionInfo; picked: boolean; onPick: 
   const sent = useApp((st) => answeringLabel(st.answering[s.id], prompt?.choices ?? [], s.status.seq));
   const scroller = useRef<HTMLDivElement>(null);
   const state = s.exited !== null ? "exited" : s.status.state;
-  const said = wrapShown(s.status.state, s.wrap) ?? s.status.summary;
+  const said = wrapShown(s.status.state, s.wrap, s.work) ?? s.status.summary;
   // The choices on its screen, while it waits on you.
   const choices = queued ? (prompt?.choices ?? []) : [];
   return (

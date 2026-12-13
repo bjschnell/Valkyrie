@@ -12,6 +12,9 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
     Some(match msg {
         ClientMsg::Spawn { .. } => "spawn",
         ClientMsg::Kill { .. } => "kill",
+        ClientMsg::CloseOut { .. } => "close_out",
+        ClientMsg::MergePr { .. } => "merge_pr",
+        ClientMsg::CommentPr { .. } => "comment_pr",
         ClientMsg::Split { .. } => "split",
         ClientMsg::Move { .. } => "move",
         ClientMsg::Rename { .. } => "rename",

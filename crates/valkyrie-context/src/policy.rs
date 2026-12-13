@@ -133,7 +133,7 @@ pub fn parse(body: &str) -> Result<Settings, String> {
         Some("ship") => Ok(out),
         Some(other) => Err(format!(
             "unknown template {other:?}; a policy's template is ship, or a supervisor \
-             step: merge-base, ci-fix or rerun"
+             step: merge-base, ci-fix, rerun, launch or continue"
         )),
         None => Err(format!("no `template`; {FORMAT}")),
     }
@@ -177,6 +177,9 @@ pub enum Trigger {
     Red,
     /// An open item nobody's on is free to start (ADR-0019 §1, phase 4).
     Ready,
+    /// A session's item shipped, and the next piece of its chain is ready
+    /// (backlog #363).
+    Shipped,
 }
 
 impl Trigger {
@@ -185,6 +188,7 @@ impl Trigger {
             "conflicting" => Some(Trigger::Conflicting),
             "red" => Some(Trigger::Red),
             "ready" => Some(Trigger::Ready),
+            "shipped" => Some(Trigger::Shipped),
             _ => None,
         }
     }
@@ -194,6 +198,7 @@ impl Trigger {
             Trigger::Conflicting => "conflicting",
             Trigger::Red => "red",
             Trigger::Ready => "ready",
+            Trigger::Shipped => "shipped",
         }
     }
 }
@@ -213,11 +218,12 @@ pub const LEARNABLE: &[(StepAction, Trigger)] = &[
     (StepAction::CiFix, Trigger::Red),
     (StepAction::Rerun, Trigger::Red),
     (StepAction::Launch, Trigger::Ready),
+    (StepAction::Continue, Trigger::Shipped),
 ];
 
 const STEP_FORMAT: &str = "a supervisor step's body is `template: merge-base` with \
-     `on: conflicting`, `template: ci-fix|rerun` with `on: red`, or `template: launch` \
-     with `on: ready`, one a line";
+     `on: conflicting`, `template: ci-fix|rerun` with `on: red`, `template: launch` \
+     with `on: ready`, or `template: continue` with `on: shipped`, one a line";
 
 /// Reads a supervisor step's body; `None` when its template isn't one (a `ship`
 /// policy, say). Lines starting `>` are evidence, as in [`parse`].
@@ -235,6 +241,7 @@ pub fn step(body: &str) -> Option<Result<StepPolicy, String>> {
         StepAction::CiFix,
         StepAction::Rerun,
         StepAction::Launch,
+        StepAction::Continue,
     ]
     .into_iter()
     .find(|a| a.as_str() == template)?;
@@ -253,7 +260,9 @@ pub fn step(body: &str) -> Option<Result<StepPolicy, String>> {
                 "template" => {}
                 "on" => {
                     on = Some(Trigger::parse(value).ok_or_else(|| {
-                        format!("on is {value:?}, not conflicting, red or ready; {STEP_FORMAT}")
+                        format!(
+                            "on is {value:?}, not conflicting, red, ready or shipped; {STEP_FORMAT}"
+                        )
                     })?)
                 }
                 other => return Err(format!("unknown setting {other:?}; {STEP_FORMAT}")),

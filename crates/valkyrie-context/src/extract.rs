@@ -573,7 +573,7 @@ mod tests {
         for prompt in [
             crate::policy::ci_fix_step(None, pr, "fix/7-x", &failed, 3),
             crate::flake::merge_base(pr, "main", None),
-            crate::backlog::merged_own(pr, None),
+            crate::backlog::merged_own(pr, None, &crate::backlog::After::Stop),
         ] {
             for text in [paste(&prompt), prompt.clone()] {
                 assert!(messages(&lines(&[user(text)])).is_empty(), "{prompt}");

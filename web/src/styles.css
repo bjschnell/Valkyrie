@@ -1074,6 +1074,38 @@ html.with-tabs .offline-banner {
   color: var(--accent);
 }
 
+/* A move (#359): something a session's work leaves on you. It waits on you,
+   so it wears the needs color; its one tap sits beside the row, not as a
+   primary button (one per view). */
+.attn-mark.attn-move {
+  border-radius: 50%;
+  background: var(--needs);
+}
+
+.move-slot {
+  display: flex;
+  align-items: center;
+}
+
+.move-slot > .row {
+  flex: 1;
+  min-width: 0;
+}
+
+.move-do {
+  flex: none;
+  margin-right: var(--space-35);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font: var(--type-label);
+  color: var(--accent);
+}
+
+.move-mark {
+  color: var(--needs);
+}
+
 .attn-slot > :is(.card-slot, .supervisor-card) {
   margin: 0 var(--space-3) var(--space-3);
 }
@@ -1819,6 +1851,29 @@ html.with-tabs .offline-banner {
 .work-caret {
   flex: none;
   color: var(--muted);
+}
+
+/* Close-out (#362): what closing the session leaves, and its one-tap answers.
+   Tinted like an item's answer: the view's own primary is its composer. */
+.closeout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0 var(--space-2);
+}
+
+.closeout-say {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: var(--type-mono);
+  color: var(--state, var(--soft));
+}
+
+.closeout .primary {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 /* Chat ------------------------------------------------------------------ */
@@ -4672,6 +4727,17 @@ button.as-text {
   color: var(--fg);
 }
 
+/* A contradiction the daemon found between a wrap-up and the facts (#355, #358). */
+.digest-mark {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--blocked);
+}
+
+.digest-moves-n {
+  color: var(--needs);
+}
+
 .digest-said {
   display: block;
   margin-top: var(--space-1);
@@ -6690,6 +6756,40 @@ html.with-tabs .composer-phone {
   flex-direction: column;
 }
 
+/* A session's re-entry card (#360): three lines of text over the top of its
+   screen until you type. No border or panel: it's text on the page's ground. */
+.reentry {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  padding: var(--space-1) var(--space-3);
+  background: color-mix(in srgb, var(--page) 94%, transparent);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
+.reentry p {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+
+.reentry-label {
+  flex: 0 0 4.5em;
+  color: var(--muted);
+}
+
+.reentry-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
 .docs-btn {
   display: flex;
   gap: 4px;
@@ -6771,6 +6871,18 @@ html.with-tabs .composer-phone {
 
 .doc-ref {
   font: inherit;
+}
+
+/* A doc or file a terminal row mentions (#384): underlined, in the row's own colour. */
+.screen .term-link {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .screen .term-link:hover {
+    text-decoration-style: solid;
+  }
 }
 
 /* On a desktop it's a column beside the chat or terminal. */
@@ -6962,4 +7074,128 @@ html.with-tabs .composer-phone {
   .watch-3 > .tile:last-child {
     grid-column: 1 / -1;
   }
+}
+
+/* Two agents' versions of the lines they conflict on (backlog #350). */
+.conflict {
+  margin: 0 0 var(--space-2);
+}
+
+.conflict-file {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--soft);
+}
+
+.conflict-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-15);
+}
+
+.conflict-who {
+  margin: 0 0 var(--space-05);
+  font-size: var(--text-sm);
+  color: var(--soft);
+}
+
+.conflict-side pre {
+  margin: 0;
+  padding: var(--space-1) var(--space-15);
+  max-height: 12em;
+  overflow: auto;
+  font-size: var(--text-sm);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  border-radius: var(--radius-xs);
+  white-space: pre;
+}
+
+/* The review run (#365): one merge-ready PR at a time, beside the Inbox. */
+.review-run {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  background: var(--page);
+}
+
+.review-run-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--line);
+  background: var(--page);
+}
+
+.review-run-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: var(--weight-semibold);
+}
+
+.review-run-body {
+  padding: var(--space-3) var(--space-4);
+}
+
+.review-run-pr {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.review-run-pr p {
+  margin: 0;
+}
+
+.review-run-name {
+  font: var(--type-row);
+  font-weight: var(--weight-bold);
+  color: var(--text);
+}
+
+.review-run-pr-title {
+  font-weight: 400;
+}
+
+.review-run-state .supervisor-state {
+  display: inline;
+  min-width: 0;
+}
+
+.review-run-warn {
+  color: var(--needs);
+}
+
+.review-run-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.review-run-comment {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+.review-run-comment textarea {
+  width: 100%;
+}
+
+.review-run-diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+}
+
+.review-run-diff .session-diff-sum {
+  margin-left: 0;
 }
