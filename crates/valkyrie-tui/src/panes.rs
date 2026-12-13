@@ -206,7 +206,12 @@ impl App {
             .filter(|&&o| o != id)
             .map(|&o| take(o, self))
             .collect();
-        let view = take(id, self);
+        let mut view = take(id, self);
+        // Its turn ended since anyone looked: say where it got to. Read before
+        // attaching, which marks it seen.
+        if let Some(card) = self.reentry_card(id) {
+            view.reentry = Some(card);
+        }
         self.others = others;
         self.view = Some(view);
         self.mouse_owner = None;
@@ -673,6 +678,13 @@ impl App {
             }
         }
         if let Some(view) = &self.view
+            && let Some(card) = view.reentry.as_ref().filter(|_| self.reentry_live(view.id))
+            && let Some((_, r)) = panes.iter().find(|p| p.0 == view.id)
+        {
+            let cursor_row = view.cursor.filter(|_| view.scroll.is_none()).map(|c| c.1);
+            crate::draw_reentry(frame.buffer_mut(), *r, card, cursor_row, self.page_bg(), t);
+        }
+        if let Some(view) = &self.view
             && let Some((x, y)) = view.cursor.filter(|_| view.scroll.is_none())
             && let Some((_, r)) = panes.iter().find(|p| p.0 == view.id)
             && x < r.width
@@ -681,5 +693,25 @@ impl App {
         {
             frame.set_cursor_position(Position::new(r.x + x, r.y + y));
         }
+    }
+
+    /// The re-entry card for `id` (backlog #360), if its turn ended since anyone
+    /// looked: its item (else first prompt), where it got to, and what's left.
+    pub(crate) fn reentry_card(&self, id: SessionId) -> Option<valkyrie_proto::Reentry> {
+        let info = self.sessions.iter().find(|s| s.id == id)?;
+        let work = valkyrie_proto::session_work(&self.items, self.boot(), id);
+        let item = work.item.map(|i| (i.number, i.title.as_str()));
+        let tally = (!work.is_empty()).then(|| work.tally());
+        valkyrie_proto::wrap::reentry(info, item, tally.as_deref())
+    }
+
+    /// A card still says where things are: no new turn began since.
+    fn reentry_live(&self, id: SessionId) -> bool {
+        use valkyrie_proto::AgentState as S;
+        self.sessions.iter().find(|s| s.id == id).is_some_and(|s| {
+            s.exited.is_none()
+                && matches!(s.status.state, S::ReviewReady | S::Idle)
+                && !s.wrap.as_ref().is_some_and(|w| w.was)
+        })
     }
 }

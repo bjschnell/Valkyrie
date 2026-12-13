@@ -454,6 +454,9 @@ struct Attached {
     notice: Option<(String, Instant)>,
     /// The size last asked of the daemon for this pane.
     size: Size,
+    /// Its re-entry card (backlog #360): set as you attach to it for the first
+    /// time since its turn ended, gone at your first keystroke.
+    reentry: Option<valkyrie_proto::Reentry>,
 }
 
 /// A page of scrollback (`Reply::Scrollback`).
@@ -493,6 +496,7 @@ impl Attached {
             selecting: false,
             notice: None,
             size: Size { cols: 0, rows: 0 },
+            reentry: None,
         }
     }
 
@@ -1335,6 +1339,8 @@ impl App {
         self.option_hint(&bytes);
         let Some(view) = &mut self.view else { return };
         view.selection = None;
+        // The re-entry card is read once: typing anything takes it down.
+        view.reentry = None;
         let page = view.rows.len().max(2) as i64 - 1;
         let mut rest: &[u8] = &bytes;
         if view.scroll.is_none() && !view.modes.alt_screen && rest.starts_with(SHIFT_PAGE_UP) {
@@ -9002,6 +9008,41 @@ fn program(s: &SessionInfo) -> String {
     }
 }
 
+/// A session's re-entry card (backlog #360) over the top rows of its pane `r`:
+/// plain text on the page's background, a muted label then the line, no box
+/// (TUI rule 8). Over the bottom rows instead when the program's cursor sits
+/// in the top ones, so the card never hides where you'd type.
+fn draw_reentry(
+    buf: &mut ratatui::buffer::Buffer,
+    r: Rect,
+    card: &valkyrie_proto::Reentry,
+    cursor_row: Option<u16>,
+    bg: style::Color,
+    t: &Theme,
+) {
+    let lines = card.lines();
+    let n = lines.len() as u16;
+    if n == 0 || r.height <= n || r.width < 12 {
+        return;
+    }
+    let top = if cursor_row.is_some_and(|y| y < n) {
+        r.bottom() - n
+    } else {
+        r.y
+    };
+    const LABEL: usize = 8;
+    for (i, (label, text)) in lines.into_iter().enumerate() {
+        let row = Rect::new(r.x, top + i as u16, r.width, 1);
+        buf.set_style(row, style::Style::new().bg(bg));
+        let room = (r.width as usize).saturating_sub(LABEL + 1);
+        let line = Line::from(vec![
+            format!(" {label:<width$}", width = LABEL - 1).fg(t.muted),
+            fit(text, room).fg(t.fg),
+        ]);
+        buf.set_line(row.x, row.y, &line, row.width);
+    }
+}
+
 /// `text` cut to `max` columns, with `…` when cut.
 fn fit(text: &str, max: usize) -> String {
     if text.width() <= max {
@@ -10769,6 +10810,7 @@ mod tests {
             ghost: None,
             wrap: None,
             work: None,
+            goal: None,
             supervisor: false,
             board: None,
         }
@@ -11144,6 +11186,68 @@ mod tests {
             text: text
                 .then(|| "---\nvalk-id: 8\n---\n# Rollout\n\nShip the canary first.\n".into()),
         }
+    }
+
+    /// Attaching to a session whose turn ended since anyone looked shows its
+    /// re-entry card over the top of its screen (backlog #360): plain text,
+    /// no box, gone at the first key. One already seen shows none.
+    #[tokio::test]
+    async fn a_reentry_card_shows_until_you_type() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-reentry-{}", std::process::id()));
+        let mut ended = info(1);
+        ended.status.state = AgentState::ReviewReady;
+        ended.status.seen = false;
+        ended.goal = Some("add a re-entry card".into());
+        ended.wrap = Some(valkyrie_proto::Wrap {
+            stage: Some(valkyrie_proto::Stage::InPr),
+            done: "phase 1 done".into(),
+            you: vec!["merge PR #381".into()],
+            ..Default::default()
+        });
+        let mut seen = ended.clone();
+        seen.id = 2;
+        seen.status.seen = true;
+        let (mut app, _sent) = answering_app(&dir, vec![ended, seen]).await;
+        app.attach(1).await;
+        let card = app.view.as_ref().and_then(|v| v.reentry.clone());
+        assert!(card.is_some(), "a card for a turn ended unseen");
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 29)).unwrap();
+        let draw = |app: &App, terminal: &mut Terminal<TestBackend>| {
+            terminal
+                .draw(|frame| app.draw_panes(frame, Rect::new(0, 0, 120, 29), true))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..3)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let screen = draw(&app, &mut terminal);
+        assert!(screen.contains(" Goal   add a re-entry card"), "{screen}");
+        assert!(screen.contains(" Got to in-pr · phase 1 done"), "{screen}");
+        assert!(screen.contains(" Needs  you: merge PR #381"), "{screen}");
+        assert!(
+            !screen.contains('│') && !screen.contains('─'),
+            "no box: {screen}"
+        );
+
+        // The first key takes it down.
+        app.on_keys(b"x".to_vec()).await;
+        assert_eq!(app.view.as_ref().and_then(|v| v.reentry.clone()), None);
+        assert!(!draw(&app, &mut terminal).contains("Goal"));
+
+        // Already looked at: no card.
+        app.attach(2).await;
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(2));
+        assert_eq!(app.view.as_ref().and_then(|v| v.reentry.clone()), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The docs a session wrote open beside its panes (backlog #311): `D` in tab

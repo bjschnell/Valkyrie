@@ -182,6 +182,9 @@ pub struct SavedSession {
     /// Its agent's last wrap-up, kept across the upgrade like the rest.
     #[serde(default)]
     wrap: Option<valkyrie_proto::Wrap>,
+    /// The first prompt the user typed (backlog #360).
+    #[serde(default)]
+    goal: Option<String>,
     /// On the board since (backlog #378).
     #[serde(default)]
     board: Option<u64>,
@@ -340,6 +343,9 @@ struct State {
     /// didn't type (a task notification, Valkyrie's own) is counted in
     /// `prompts` but never kept here: it overrides nothing (#367).
     said: std::collections::VecDeque<(u64, String)>,
+    /// The first prompt the user typed, quoted: its re-entry card's goal when
+    /// it's on no backlog item (backlog #360).
+    goal: Option<String>,
     /// The next piece of its chain its merged wrap-up named (backlog #363), until
     /// the user's next prompt.
     chain_named: Option<crate::chain::Named>,
@@ -528,6 +534,7 @@ impl Session {
             report: None,
             ghost: Default::default(),
             wrap: None,
+            goal: None,
             facts: Default::default(),
             read_ms: 0,
             work: None,
@@ -662,6 +669,7 @@ impl Session {
             report: None,
             ghost: Default::default(),
             wrap: saved.wrap,
+            goal: saved.goal,
             facts: Default::default(),
             read_ms: 0,
             work: None,
@@ -878,6 +886,7 @@ impl Session {
             supervisor: self.is_supervisor(),
             chat: state.chat.clone(),
             wrap: state.wrap.clone(),
+            goal: state.goal.clone(),
             board: self.board(),
             input: self
                 .input
@@ -1214,12 +1223,17 @@ impl Session {
                     chain = Some(named);
                 }
                 let n = state.prompts;
+                let quoted = valkyrie_context::reply::quote(prompt);
+                if state.goal.is_none() {
+                    // Shown on its re-entry card: plain, like a wrap-up's line.
+                    let goal = crate::activity::plain(&quoted, WRAP_LINE);
+                    state.goal = (!goal.is_empty()).then_some(goal);
+                    self.changed.notify_one();
+                }
                 if state.said.len() == SAID_KEPT {
                     state.said.pop_front();
                 }
-                state
-                    .said
-                    .push_back((n, valkyrie_context::reply::quote(prompt)));
+                state.said.push_back((n, quoted));
             }
         }
         if ours && state.tracker.hook(&events, sent_us, now, self.watching()) {
@@ -2006,6 +2020,7 @@ impl Session {
             ghost: state.ghost.line(),
             wrap: state.wrap.clone(),
             work: state.work.clone(),
+            goal: state.goal.clone(),
             supervisor: self.is_supervisor(),
             board: self.board(),
         }
@@ -2894,6 +2909,13 @@ mod tests {
         assert_eq!(session.turn(), valkyrie_context::lifecycle::Turn::default());
         session.hook("claude", 6, tool("Edit", json!({"file_path": "/r/a.rs"})));
         assert!(session.turn().worked);
+        // Its goal stays the first prompt typed (backlog #360).
+        session.hook(
+            "claude",
+            7,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "now the docs"}),
+        );
+        assert_eq!(session.info().goal.as_deref(), Some("fix it"));
         session.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }

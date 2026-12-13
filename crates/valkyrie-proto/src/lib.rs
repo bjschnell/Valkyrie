@@ -59,7 +59,7 @@ pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Sty
 pub use search::{SearchField, SearchHit, SearchResults};
 pub use supervisor::{PrReview, PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
-pub use wrap::{CloseAct, CloseOut, Stage, Work, WorkSide, Wrap};
+pub use wrap::{CloseAct, CloseOut, Reentry, Stage, Work, WorkSide, Wrap};
 
 /// Bumped only on a breaking change; clients check it with `Hello`, and the two
 /// sides talk whenever it matches, even across builds.
@@ -295,6 +295,10 @@ pub struct SessionInfo {
     /// row shows once its turn ended. Additive: older clients ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
+    /// The first prompt the user typed into it, quoted (backlog #360): what its
+    /// re-entry card calls the goal when it isn't on a backlog item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     /// The supervisor session (ADR-0019 §10, protocol 45): there's at most one
     /// running, and clients mark its tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
