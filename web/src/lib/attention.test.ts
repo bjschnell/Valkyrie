@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, moveDo, moveOpens, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import { attention, bytes, diskLine, filedLine, moveDo, moveOpens, needsBlocks, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
 import type { AgentState, Decision, Door, Item, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
 
 const q = (session: number, state: AgentState, since: number, flag = false): QueueItem =>
@@ -96,6 +96,12 @@ describe("a low disk", () => {
     expect(got.map((a) => a.key)).toEqual(["disk", "s1"]);
     expect(waitingSessions(got)).toEqual([1]);
     expect(list({ disk: { low: [], since: 0 } })).toEqual([]);
+  });
+  it("is drawn above the session cards, where j/k reach it first (#402)", () => {
+    const got = list({ queue: [q(1, "needs_input", 0)], disk: { low, since: 5 } });
+    const drawn = needsBlocks(got).flatMap((b) => b.list.map((a) => a.key));
+    expect(drawn).toEqual(got.map((a) => a.key));
+    expect(needsBlocks(got).map((b) => b.kind)).toEqual(["records", "cards"]);
   });
   it("says what's free", () => {
     expect(diskLine(low)).toBe("8.2 GB free · /srv");
