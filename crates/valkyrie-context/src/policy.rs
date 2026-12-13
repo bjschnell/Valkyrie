@@ -435,13 +435,23 @@ pub fn reason(ship: &Ship, state: &str, branch: &str) -> String {
              something), say so in a line and stop; you won't be asked again until you \
              push."
         }
+        // A push the user or the client refused can't be retried into (#406).
+        "unpushed" => {
+            " If the push was refused, or the work isn't finished, say so in a line and \
+             stop; you won't be asked again until you commit."
+        }
         _ => "",
     };
+    // The user's way out for a change that isn't project work (#406).
+    let local = format!(
+        " If the user said this change stays local and isn't to be shipped, run `git \
+         config branch.{branch}.valk-ship local` and stop."
+    );
     format!(
         "Valkyrie policy {names}, accepted by the user: work isn't done until it's \
          shipped to `{until}`. Branch `{branch}` {left}. {checks} If they pass, {steps}. \
-         If they fail and you can't fix them, stop and say why.{wait} Never merge, and \
-         never push to the default branch.",
+         If they fail and you can't fix them, stop and say why.{wait}{local} Never \
+         merge, and never push to the default branch.",
         names = names(&ship.sources()),
         until = ship.until.0.as_str(),
         steps = ship.until.0.steps(),

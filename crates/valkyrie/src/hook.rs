@@ -237,7 +237,16 @@ fn policy_block(payload: &mut Value) -> Option<String> {
         store.load(&root),
         store.load(&valkyrie_context::project::user()),
     );
-    let ship = policy::ship(&project, &user).filter(|_| !active);
+    // The user's habit holds in the repository the session was started in, not
+    // in one it reached on an aside (#406): a session started for machine upkeep
+    // that makes a one-line change in a personal repository isn't project work,
+    // even once it took an item there. That repository's own `until` still holds.
+    let started_elsewhere = launch
+        .as_deref()
+        .is_some_and(|l| l.exists() && valkyrie_context::project::root(l) != root);
+    let ship = policy::ship(&project, &user)
+        .filter(|_| !active)
+        .filter(|s| !(started_elsewhere && matches!(s.until.1, policy::Source::User(_))));
     let ci = policy::ci(&project).filter(|(ci, _)| *ci != policy::Ci::None);
     if ship.is_none() && ci.is_none() {
         return None;
@@ -265,6 +274,7 @@ fn policy_block(payload: &mut Value) -> Option<String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     if let Some(ship) = ship
         && policy::short(&ship, state.as_str())
+        && !work::ships_local(&dir, &branch)
     {
         let head = work::head_commit(&dir);
         let text = ship_block(&store, &root, &ship, state, &branch, head.as_deref(), now)?;
@@ -341,10 +351,11 @@ fn policy_block(payload: &mut Value) -> Option<String> {
 }
 
 /// The `ship` block for a stop in `state`, short of what `ship` asks for, on
-/// `branch` at `head`. Pushed with no pull request, it asks once per head (#88):
-/// the branch may be pushed only to run CI, and an agent told once that still
-/// stops has a reason. Uncommitted or unpushed work can't be waiting on CI, so it
-/// asks every time, as it does when the store can't count.
+/// `branch` at `head`. Committed work asks once per head and state: pushed with
+/// no pull request, the branch may be up only to run CI (#88); not pushed, the
+/// push may have been refused (#406). An agent told once that still stops has a
+/// reason. Uncommitted work asks every time, as any does when the store can't
+/// count.
 fn ship_block(
     store: &valkyrie_context::Store,
     root: &Path,
@@ -354,9 +365,10 @@ fn ship_block(
     head: Option<&str>,
     now: u64,
 ) -> Option<String> {
-    if state == valkyrie_daemon::work::State::NoPr
+    use valkyrie_daemon::work::State;
+    if matches!(state, State::NoPr | State::Unpushed)
         && let Some(head) = head
-        && let Ok(false) = store.record_ship_block(root, branch, head, now)
+        && let Ok(false) = store.record_ship_block(root, branch, state.as_str(), head, now)
     {
         return None;
     }
@@ -799,9 +811,15 @@ mod tests {
         );
         assert!(!stop(State::NoPr, "aaa", 3), "and the one after");
         assert!(stop(State::NoPr, "bbb", 4), "a new push asks again");
-        // Work not yet pushed is still kept going every time: it can't be waiting on CI.
+        // #406: committed, not pushed (the push may have been refused): once per
+        // head too, and pushing that head is a new question.
         assert!(stop(State::Unpushed, "ccc", 5));
-        assert!(stop(State::Unpushed, "ccc", 6));
+        assert!(!stop(State::Unpushed, "ccc", 6));
+        assert!(
+            stop(State::NoPr, "ccc", 6),
+            "pushed: asked about the pull request"
+        );
+        // Uncommitted work is kept going every time.
         assert!(stop(State::Uncommitted, "ccc", 7));
         assert!(stop(State::Uncommitted, "ccc", 8));
     }
