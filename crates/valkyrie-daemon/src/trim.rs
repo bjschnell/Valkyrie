@@ -271,18 +271,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn keeps_a_target_a_program_runs_from() {
-        use std::os::unix::process::CommandExt;
         let dir = tree("running");
         let target = dir.join("wt/target");
         let exe = target.join("debug/deps/sleeper");
-        std::fs::copy("/bin/sleep", &exe).unwrap();
-        // Called `sleep` whatever its file is named: where /bin/sleep is a
-        // multi-call coreutils (uutils on Ubuntu 26.04), the name picks the tool,
-        // and as `sleeper` it exits at once, racing the scan below (#388).
+        // Not /bin/sleep: where that's a multi-call coreutils (uutils on
+        // Ubuntu 26.04), it picks its tool from its own path, whatever argv[0]
+        // says, so a copy named `sleeper` exits 1 at once (#388, #401). A copy
+        // of the shell blocks on its built-in `read` until stdin closes, so
+        // the process left running is the copy, with no child of its own.
+        std::fs::copy("/bin/sh", &exe).unwrap();
         let spawn = || {
             std::process::Command::new(&exe)
-                .arg0("sleep")
-                .arg("30")
+                .args(["-c", "read -r _"])
+                .stdin(std::process::Stdio::piped())
                 .spawn()
         };
         // Another test forking while the copy was open for writing makes the
@@ -296,12 +297,15 @@ mod tests {
                 spawned => Some(spawned.unwrap()),
             })
             .expect("text file busy");
-        let trimmed = trim(&target, &live_binaries());
+        // Give it time to exec and settle: a copy that can't keep running
+        // fails here every time, not only when trim's scan loses a race.
+        std::thread::sleep(std::time::Duration::from_millis(300));
         let exited = child.try_wait().unwrap();
         assert!(
             exited.is_none(),
-            "the copy of /bin/sleep exited ({exited:?}) before trim looked, so nothing ran from it"
+            "the copy of /bin/sh exited ({exited:?}) before trim looked, so nothing ran from it"
         );
+        let trimmed = trim(&target, &live_binaries());
         let err = trimmed.unwrap_err();
         assert!(err.contains("runs from it"), "{err}");
         child.kill().unwrap();
