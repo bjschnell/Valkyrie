@@ -579,6 +579,14 @@ mod tests {
         // Before the user approves it, a piece is a proposal.
         let early = add("early", Some(umbrella));
         assert_eq!((early.status, early.via_plan), (ItemStatus::Proposed, None));
+        // Nor does feedback that opens like an approval approve it (#407).
+        as_caller(None, None);
+        registry
+            .comment_doc(&doc.id.to_string(), None, "great, but split step 3", None)
+            .unwrap();
+        as_caller(Some("claude"), Some(author.clone()));
+        let held = add("held", Some(umbrella));
+        assert_eq!((held.status, held.via_plan), (ItemStatus::Proposed, None));
         as_caller(None, None);
         registry
             .comment_doc(&doc.id.to_string(), None, "lgtm", None)
