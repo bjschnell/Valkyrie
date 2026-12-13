@@ -5,6 +5,8 @@
 export const HASH = {
   inbox: "#/",
   backlog: "#/backlog",
+  /** The backlog's Features tab (#408): each multi-item feature as a tree. */
+  features: "#/backlog/features",
   memory: "#/memory",
   skills: "#/memory/skills",
   policies: "#/memory/policies",

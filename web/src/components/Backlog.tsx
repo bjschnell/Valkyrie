@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { editPatch } from "../lib/optimistic";
-import { GROUPS, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, pieces, prLink, priority, progress, repoChoices, startAgent, startModel, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { GROUPS, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, lane as laneOf, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, allFeatures, featureFinished, featureNext, featureOf, featureProgress, mergeAfter, treeParent, waitingOn, startAgent, startModel, type Group, type Feature, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { age } from "../lib/time";
 import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority } from "../proto";
 import { addItem, setStatuses, changeItem, checkMerged, editItem, itemFacts, takeFailedEdit, launchItem, noteItem, removeItem, sendFile, setStatus, shipMerged, toast, useApp } from "../store";
@@ -62,7 +62,7 @@ const EDGE: Record<Lane, string> = {
  * Each one starts an agent on itself in a worktree of its own, and its lane
  * follows that session, so nothing here is moved by hand.
  */
-export function Backlog({ beside = false }: { beside?: boolean } = {}) {
+export function Backlog({ beside = false, features: featView = false }: { beside?: boolean; features?: boolean } = {}) {
   const all = useApp((s) => s.items);
   const sessions = useApp((s) => s.sessions);
   const boot = useApp((s) => s.boot);
@@ -133,11 +133,21 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     const rows = tree(groups[group]);
     return group === "done" ? rows.slice(0, showDone ? DONE_MOST : DONE_FEW) : rows;
   });
+  // The Features tab (#408): each feature of this repository as a tree, the
+  // unfinished first; the finished ones on asking. Every kind: a tree cut by kind
+  // reads wrong.
+  const [showFinished, setShowFinished] = useState(false);
+  const feats = useMemo(() => allFeatures(all).filter((f) => inRepo(f.root, repo)), [all, repo]);
+  const unfinished = feats.filter((f) => !featureFinished(f));
+  const finished = feats.filter(featureFinished);
+  const featShown = showFinished ? feats : unfinished;
+  const featRows = featShown.flatMap((f) => f.nodes.map((n) => ({ ...n, lane: laneOf(n.item, sessions, boot) })));
+  const nav = featView ? [featRows] : laneRows;
   // j/k move down and up a lane, h/l between lanes, Enter opens or closes a
   // card, Esc closes it. Lanes follow sessions: nothing moves by hand (#15).
   const [cur, setCur] = useState<[number, number] | null>(null);
   const [opened, setOpened] = useState<number | null>(null);
-  const selected = cur ? (laneRows[cur[0]]?.[cur[1]]?.item.id ?? null) : null;
+  const selected = cur ? (nav[cur[0]]?.[cur[1]]?.item.id ?? null) : null;
   // A phone shows one lane: the one picked, else In progress or the first with cards.
   const [shown, setShown] = useState<Group | null>(null);
   const laneAt = GROUPS.findIndex(({ group }) => group === (shown ?? firstLane(groups)));
@@ -148,14 +158,15 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
   };
   const move = (key: "j" | "k" | "h" | "l") => {
     // On a phone the cursor stays in the lane on show.
-    const sizes = laneRows.map((rows, i) => (side || i === laneAt ? rows.length : 0));
+    const sizes = featView ? [featRows.length] : laneRows.map((rows, i) => (side || i === laneAt ? rows.length : 0));
     const next = boardStep(sizes, cur, key);
     setCur(next);
     if (!next) return;
-    const id = laneRows[next[0]][next[1]].item.id;
+    const id = nav[next[0]][next[1]].item.id;
     document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
   const toggle = (id: number) => setOpened((was) => (was === id ? null : id));
+  useEffect(() => setCur(null), [featView]);
   const newItem = () => (location.hash = "#/backlog/new");
   usePageKeys("backlog", {
     n: newItem,
@@ -218,18 +229,39 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                 ))}
               </div>
             )}
-            <select aria-label="Kind" value={kind ?? ALL} onChange={(e) => pickKind(e.target.value === ALL ? null : (e.target.value as ItemKind))}>
+            <div className="seg" role="tablist" aria-label="View">
+              <button role="tab" aria-selected={!featView} className={`seg-item ${!featView ? "on" : ""}`} onClick={() => (location.hash = HASH.backlog)}>
+                Board
+              </button>
+              <button role="tab" aria-selected={featView} className={`seg-item ${featView ? "on" : ""}`} onClick={() => (location.hash = HASH.features)}>
+                Features
+                {unfinished.length > 0 && <span className="count">{unfinished.length}</span>}
+              </button>
+            </div>
+            {!featView && <select aria-label="Kind" value={kind ?? ALL} onChange={(e) => pickKind(e.target.value === ALL ? null : (e.target.value as ItemKind))}>
               <option value={ALL}>Every kind</option>
               {ITEM_KINDS.map((k) => (
                 <option key={k} value={k}>
                   {k} ({counts[k]})
                 </option>
               ))}
-            </select>
+            </select>}
           </div>
         )}
-        {filed.length > 0 && <FiledTray items={filed} />}
-        {open === 0 && kind !== null && (
+        {featView && (
+          <FeatureTrees
+            shown={featShown}
+            rows={featRows}
+            finished={finished.length}
+            showFinished={showFinished}
+            onShowFinished={() => setShowFinished(!showFinished)}
+            cur={cur ? cur[1] : null}
+            opened={opened}
+            onToggle={toggle}
+          />
+        )}
+        {!featView && filed.length > 0 && <FiledTray items={filed} />}
+        {!featView && open === 0 && kind !== null && (
           <div className="calm backlog-calm">
             <div className="calm-title">
               No open {kind} items{repo !== null ? " here" : ""}
@@ -239,7 +271,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             </button>
           </div>
         )}
-        {open === 0 && kind === null && repo !== null && (
+        {!featView && open === 0 && kind === null && repo !== null && (
           <div className="calm backlog-calm">
             <div className="calm-title">Nothing open here</div>
             <button className="ghost" onClick={() => pick(null)}>
@@ -247,7 +279,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             </button>
           </div>
         )}
-        {open === 0 && kind === null && repo === null && (
+        {!featView && open === 0 && kind === null && repo === null && (
           <div className="calm backlog-calm">
             <div className="calm-title">Nothing written down</div>
             <div className="calm-sub">
@@ -256,7 +288,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             </div>
           </div>
         )}
-        {items.length > 0 && !side && (
+        {!featView && items.length > 0 && !side && (
           <div className="seg lane-switch" role="tablist" aria-label="Lane">
             {GROUPS.map(({ group, short }, i) => (
               <button
@@ -272,7 +304,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             ))}
           </div>
         )}
-        {items.length > 0 && (
+        {!featView && items.length > 0 && (
           <div
             className="lanes"
             onTouchStart={(e) => (swipe.current = { x: e.touches[0].clientX, y: e.touches[0].clientY })}
@@ -320,21 +352,27 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             })}
           </div>
         )}
-        {items.length > 0 && side && (
+        {(featView ? featRows.length > 0 : items.length > 0) && side && (
           <p className="lane-keys">
             <span>
               <kbd>j</kbd> <kbd>k</kbd> move in a lane
             </span>
-            <span>
-              <kbd>h</kbd> <kbd>l</kbd> next lane
-            </span>
+            {!featView && (
+              <span>
+                <kbd>h</kbd> <kbd>l</kbd> next lane
+              </span>
+            )}
             <span>
               <kbd>Enter</kbd> open
             </span>
             <span>
               <kbd>Esc</kbd> close
             </span>
-            <span className="lane-keys-why">Lanes follow each item's session. Nothing is dragged.</span>
+            <span className="lane-keys-why">
+              {featView
+                ? "A feature is an item and what waits on it (--after) or is a piece of it (--parent)."
+                : "Lanes follow each item's session. Nothing is dragged."}
+            </span>
           </p>
         )}
       </main>
@@ -420,9 +458,109 @@ function FiledTray({ items }: { items: Item[] }) {
 }
 
 /**
+ * The Features tab (#408): each feature, an item and what hangs under it, as a
+ * tree of the board's rows with a line over it on how far it is and what's next.
+ * Every item is drawn once: the line names the next one, it doesn't draw it.
+ */
+function FeatureTrees({
+  shown,
+  rows,
+  finished,
+  showFinished,
+  onShowFinished,
+  cur,
+  opened,
+  onToggle,
+}: {
+  shown: Feature[];
+  rows: { item: Item; lane: Lane; depth: number }[];
+  finished: number;
+  showFinished: boolean;
+  onShowFinished: () => void;
+  cur: number | null;
+  opened: number | null;
+  onToggle: (id: number) => void;
+}) {
+  const items = useApp((s) => s.items);
+  let at = 0;
+  return (
+    <>
+      {shown.length === 0 && (
+        <div className="calm backlog-calm">
+          <div className="calm-title">{finished ? "Every feature is finished" : "No features yet"}</div>
+          <div className="calm-sub">
+            A feature is an item and what comes after it or is a piece of it. File the next part with{" "}
+            <code>--after N</code> or <code>--parent N</code>, or set “After” in the item's editor.
+          </div>
+        </div>
+      )}
+      {shown.map((f) => {
+        const [done, of] = featureProgress(f);
+        const next = featureNext(f, items);
+        const fin = featureFinished(f);
+        return (
+          <section key={f.root.id} className={`feature ${fin ? "feature-done" : ""}`} aria-label={`Feature: ${f.root.title}`}>
+            <div className="feature-head">
+              <span className="feature-bar" aria-hidden>
+                <span style={{ width: `${(100 * done) / of}%` }} />
+              </span>
+              <span>
+                {done}/{of} done
+              </span>
+              {next && <span>next #{next.number}</span>}
+              {!fin && !next && <span>nothing ready to start</span>}
+            </div>
+            <div className="list feature-list">
+              {f.nodes.map(({ item, depth }) => {
+                const r = rows[at];
+                const i = at++;
+                return (
+                  <ItemCard
+                    key={item.id}
+                    item={item}
+                    lane={r?.lane ?? "backlog"}
+                    depth={depth}
+                    tree
+                    next={next?.id === item.id}
+                    picked={cur === i}
+                    open={opened === item.id}
+                    onToggle={() => onToggle(item.id)}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        );
+      })}
+      {finished > 0 && (
+        <button className="ghost lane-more" onClick={onShowFinished}>
+          {showFinished ? "Hide finished" : `Show ${finished} finished`}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** What a row in a feature tree says of how the work flows (#408): next up, who's
+ * on it, what should merge first, and what else it waits on. Its PR is in its
+ * state word already. */
+function flowBits(item: Item, items: Item[], next: boolean, who: string | null): string[] {
+  const out: string[] = [];
+  if (next) out.push("next up");
+  if (who) out.push(who);
+  const first = mergeAfter(item, items);
+  if (first.length) out.push(`merge after ${first.map((b) => `#${b.number}`).join(" ")}`);
+  const up = treeParent(item, items)?.id;
+  const also = waitingOn(item, items).filter((id) => id !== up);
+  if (also.length) out.push(`after ${also.map((id) => `#${itemNo(items, id)}`).join(" ")}`);
+  return out;
+}
+
+/**
  * An item in the list (#252): a row with its `api#2`, title, where it stands as a
  * dot and a word, and its tags; a piece sits one step in under its item. Opened,
- * the row's card has the rest and the answers.
+ * the row's card has the rest and the answers. In a feature tree (`tree`, #408)
+ * its tags say how the work flows instead.
  */
 function ItemCard({
   item,
@@ -431,7 +569,11 @@ function ItemCard({
   picked,
   open,
   onToggle,
+  tree: inTree = false,
+  next = false,
 }: {
+  tree?: boolean;
+  next?: boolean;
   item: Item;
   lane: Lane;
   depth: number;
@@ -441,11 +583,11 @@ function ItemCard({
 }) {
   const now = useApp((s) => s.now);
   const items = useApp((s) => s.items);
-  // Its group: the item it's a piece of, or how far its own pieces are.
-  const mine = pieces(item, items);
-  const [done, of] = progress(item, items);
-  const up = item.parent === undefined ? undefined : items.find((i) => i.id === item.parent);
-  const group = up ? `piece of #${up.number} ${up.title}` : of > 0 ? `${done}/${of} pieces done` : null;
+  // Its feature (#408): how far it is, on its root; the root, on the rest.
+  const feature = featureOf(items, item.id);
+  const [done, of] = feature ? featureProgress(feature) : [0, 0];
+  const up = item.parent == null ? undefined : items.find((i) => i.id === item.parent);
+  const group = !feature ? null : feature.root.id === item.id ? `feature ${done}/${of} done` : `part of #${feature.root.number}`;
   const sessions = useApp((s) => s.sessions);
   const boot = useApp((s) => s.boot);
   const expanded = open;
@@ -544,7 +686,14 @@ function ItemCard({
                   <span className={priority(item) === "p1" ? "item-p1" : undefined}>{priority(item)}</span>
                 </>
               )}
-              {group && !(depth > 0 && up) && <> · {group}</>}
+              {!inTree && group && !(depth > 0 && up) && <> · {group}</>}
+              {inTree &&
+                flowBits(item, items, next, live?.name ?? null).map((b) => (
+                  <span key={b} className={b === "next up" ? "item-next" : undefined}>
+                    {" · "}
+                    {b}
+                  </span>
+                ))}
             </span>
           </span>
         </span>
@@ -552,14 +701,28 @@ function ItemCard({
       </button>
       {expanded && (
       <article ref={cardRef} className={`card item-card ${EDGE[lane]} ${lane === "done" ? "item-done" : ""}`}>
-        {mine.length > 0 && (
-          <ul className="item-pieces">
-            {mine.map((p) => (
-              <li key={p.id} className={p.status === "shipped" || p.status === "dropped" ? "item-piece-done" : undefined}>
-                #{p.number} {p.title} <span className="card-age">{p.status}</span>
-              </li>
-            ))}
-          </ul>
+        {feature && !inTree && (
+          <div className="item-feature">
+            <div className="item-feature-head">
+              Feature {done}/{of} done
+              {(() => {
+                const n = featureNext(feature, items);
+                return n ? ` · next #${n.number}` : "";
+              })()}{" "}
+              · <a href={HASH.features}>see it in Features</a>
+            </div>
+            <ul className="item-pieces">
+              {feature.nodes.map(({ item: p, depth: d }) => (
+                <li
+                  key={p.id}
+                  style={{ paddingLeft: `${d}em` }}
+                  className={`${p.status === "shipped" || p.status === "dropped" ? "item-piece-done" : ""} ${p.id === item.id ? "item-piece-here" : ""}`}
+                >
+                  #{p.number} {p.title} <span className="card-age">{p.id === item.id ? "this one" : p.status}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {agentFiled(item) && <div className="item-live">Filed and taken by {item.by}, not accepted yet</div>}
         {item.via_plan != null && (

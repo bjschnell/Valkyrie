@@ -42,7 +42,7 @@ type Route =
   | { page: "new" }
   | { page: "start" }
   | { page: "settings" }
-  | { page: "backlog" }
+  | { page: "backlog"; features?: boolean }
   | { page: "decisions"; shelf: MemoryShelf | null }
   | { page: "docs" }
   | { page: "past"; find: boolean }
@@ -58,8 +58,8 @@ type Route =
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
  * beside the Inbox when there's room (the launcher when there isn't), `#/start` Start agents over the Inbox,
- * `#/settings` settings, `#/backlog` the backlog, `#/backlog/new` and `#/backlog/3`
- * writing an item down and changing item 3.
+ * `#/settings` settings, `#/backlog` the backlog, `#/backlog/features` its Features tab,
+ * `#/backlog/new` and `#/backlog/3` writing an item down and changing item 3.
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `/notes`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
  * (`#/history`: past sessions to resume) has `#/history/summary`, `#/history/search` and
@@ -78,6 +78,7 @@ function route(): Route {
   if (hash === HASH.settings) return { page: "settings" };
   if (hash === HASH.watch) return { page: "watch" };
   if (hash === HASH.backlog) return { page: "backlog" };
+  if (hash === HASH.features) return { page: "backlog", features: true };
   const shelf = memoryShelf(hash);
   if (shelf !== undefined) return { page: "decisions", shelf };
   if (hash === HASH.docs) return { page: "docs" };
@@ -433,7 +434,7 @@ export function App() {
       {at.page === "start" && <StartAgents />}
       {at.page === "new" && <Launcher />}
       {at.page === "settings" && <Settings />}
-      {at.page === "backlog" && <Backlog />}
+      {at.page === "backlog" && <Backlog features={at.features} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}
       {at.page === "docs" && <DocsList />}
       {at.page === "past" && <HistoryView find={at.find} />}

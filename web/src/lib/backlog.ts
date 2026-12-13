@@ -473,3 +473,102 @@ export function workState(
       return { state: "idle", word: item.status === "proposed" ? "proposed" : "open" };
   }
 }
+
+/** The item `item` hangs under in a feature tree (#408), as
+ * `valkyrie_proto::tree_parent`: the item it's a piece of, else the first it waits
+ * on, in its own repository. One place only, so an item waiting on two features'
+ * pieces doesn't glue them into one. */
+export function treeParent(item: Item, items: Item[]): Item | null {
+  const find = (id: number) => items.find((i) => i.id === id && i.id !== item.id && (i.project ?? null) === (item.project ?? null)) ?? null;
+  if (item.parent != null) return find(item.parent);
+  for (const b of item.blocked_by ?? []) {
+    const f = find(b);
+    if (f) return f;
+  }
+  return null;
+}
+
+/** A feature of several items (#408): a root and every item hanging under it, the
+ * root first, each straight after the item it hangs under, oldest sibling first. */
+export interface Feature {
+  root: Item;
+  nodes: { depth: number; item: Item }[];
+}
+
+export const featureProgress = (f: Feature): [number, number] => [f.nodes.filter((n) => closed(n.item)).length, f.nodes.length];
+export const featureFinished = (f: Feature) => f.nodes.every((n) => closed(n.item));
+const featureUpdated = (f: Feature) => Math.max(...f.nodes.map((n) => n.item.updated));
+
+/** The item to start next in `f`: open, never started, waiting on nothing
+ * unfinished, the first in the order to work them. */
+export function featureNext(f: Feature, items: Item[]): Item | null {
+  const ready = f.nodes
+    .map((n) => n.item)
+    .filter((i) => i.status === "open" && !(i.sessions?.length) && !i.pr && waitingOn(i, items).length === 0);
+  return ready.sort(order(items))[0] ?? null;
+}
+
+/** Every feature in `items` (#408), as `valkyrie_proto::features`: each tree of two
+ * items or more, the unfinished first in the order to work their roots, then the
+ * finished, the most recently changed first. */
+export function features(items: Item[]): Feature[] {
+  const up = new Map(items.map((i) => [i.id, treeParent(i, items)?.id ?? null]));
+  const kids = new Map<number, Item[]>();
+  for (const i of items) {
+    const p = up.get(i.id);
+    if (p != null) kids.set(p, [...(kids.get(p) ?? []), i]);
+  }
+  const byId = [...items].sort((a, b) => a.id - b.id);
+  const seen = new Set<number>();
+  const out: Feature[] = [];
+  const grow = (root: Item) => {
+    const nodes: Feature["nodes"] = [];
+    const stack: { depth: number; item: Item }[] = [{ depth: 0, item: root }];
+    while (stack.length) {
+      const at = stack.pop()!;
+      if (seen.has(at.item.id)) continue;
+      seen.add(at.item.id);
+      nodes.push(at);
+      const under = [...(kids.get(at.item.id) ?? [])].sort((a, b) => b.id - a.id);
+      for (const k of under) stack.push({ depth: at.depth + 1, item: k });
+    }
+    return nodes;
+  };
+  // Roots, then whatever a loop of waits left unreached, from its oldest.
+  for (const root of [...byId.filter((i) => up.get(i.id) == null), ...byId]) {
+    if (seen.has(root.id)) continue;
+    const nodes = grow(root);
+    if (nodes.length > 1) out.push({ root, nodes });
+  }
+  const work = order(items);
+  return out.sort((a, b) => {
+    const fa = featureFinished(a);
+    const fb = featureFinished(b);
+    if (fa !== fb) return fa ? 1 : -1;
+    return fa ? featureUpdated(b) - featureUpdated(a) : work(a.root, b.root);
+  });
+}
+
+// Worked out once per list of items: every card asks.
+const featureCache = new WeakMap<Item[], Feature[]>();
+const featuresOf = (items: Item[]) => {
+  let got = featureCache.get(items);
+  if (!got) featureCache.set(items, (got = features(items)));
+  return got;
+};
+
+/** Every feature in `items`, worked out once per list (the store's is replaced, never changed). */
+export const allFeatures = featuresOf;
+
+/** The feature item `id` is in, if any. */
+export const featureOf = (items: Item[], id: number): Feature | null =>
+  featuresOf(items).find((f) => f.nodes.some((n) => n.item.id === id)) ?? null;
+
+/** Of what `item` waits on, those whose pull request is still open (#408): with its
+ * own PR open too, theirs should merge first. */
+export function mergeAfter(item: Item, items: Item[]): Item[] {
+  if (!item.pr || closed(item)) return [];
+  return (item.blocked_by ?? [])
+    .map((b) => items.find((i) => i.id === b))
+    .filter((b): b is Item => !!b && !!b.pr && !closed(b) && !b.pr_closed && !b.pr_merged);
+}
