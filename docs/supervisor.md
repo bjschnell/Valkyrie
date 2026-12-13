@@ -92,6 +92,24 @@ itself:
   wrap-up says which piece and what it waits on. Anything outside the chain
   still waits for you.
 
+### Starting an independent piece while a PR waits on review
+
+Once the `on: shipped` policy is active here, a session whose PR goes green
+gets one more option. If a sibling of its item, under the same parent, is
+ready and has no `after` link on the PR's item, the agent hears about it on
+your next prompt there. Say "next" or "keep going" and it starts that piece in
+a new worktree off the base. The PR's own worktree stays on its branch, so
+review comments and CI fixes go there. After the `shipped` policy has taken
+three pieces itself, two such answers in two sessions propose a
+`template: continue` / `on: review` policy. Once you accept it, a resting
+session starts the piece by itself:
+
+- A session has one PR waiting on review at a time, and stops at three items.
+- Past `quota_hold`, it waits, and tries again on the next green read.
+- The PR left in review stays a "merge PR #N" in your Inbox and review run
+  while the agent works on the next piece. When it merges, the agent is told,
+  and it carries on with the piece it's on.
+
 ## Keeping the backlog moving
 
 When an accepted item nobody's on has every

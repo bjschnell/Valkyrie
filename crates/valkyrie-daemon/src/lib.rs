@@ -274,6 +274,9 @@ struct Registry {
     continuing: Mutex<HashMap<u32, std::time::Instant>>,
     /// Pieces chain-continue hands to a fresh session, for the dispatch watcher.
     chain_fresh: Mutex<Vec<chain::Fresh>>,
+    /// Pull requests whose wait on review chain-continue has looked at (backlog
+    /// #366), so a green PR's sessions are told of a piece once, not every poll.
+    in_review: Mutex<HashSet<String>>,
     /// The connected clients that said who they are in their `Hello`, by
     /// connection, for `valk upgrade` to name the ones left on an old build.
     clients: Mutex<HashMap<u64, ClientBuild>>,
@@ -484,6 +487,7 @@ impl Registry {
                     live: Live {
                         work: info.work,
                         fix_ci,
+                        waiting: s.waiting_prs(),
                     },
                     last_ms: info.status.since_ms,
                 }
@@ -737,6 +741,7 @@ fn new_registry(
         launching: Mutex::default(),
         continuing: Mutex::default(),
         chain_fresh: Mutex::default(),
+        in_review: Mutex::default(),
         clients: Mutex::default(),
         next_conn: AtomicU64::new(0),
     });

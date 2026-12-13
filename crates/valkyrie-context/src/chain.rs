@@ -3,9 +3,17 @@
 //! item whose `after` link this ship cleared. The pure part: which piece is
 //! next, whether a reply says to go on to it, and how many items a session can
 //! carry before a fresh one takes over. The daemon decides the rest.
+//!
+//! Phase 2 (backlog #366): while a session's pull request waits on the user's
+//! review, the next piece of its chain that doesn't wait on that PR
+//! ([`independent`]).
 
 use std::collections::HashSet;
 use valkyrie_proto::{Item, ItemStatus, order};
+
+/// The `continue` policy's own takes (on `shipped`) before the `review` one can
+/// be proposed: chain-continue has to have run for a while first (backlog #366).
+pub const RAN: usize = 3;
 
 /// Items one session works before the next piece goes to a fresh session with
 /// its brief and the last wrap, to keep context small.
@@ -29,16 +37,12 @@ pub enum Next<'a> {
 /// next` order that waits on nothing unfinished, or else the first piece, which
 /// waits.
 pub fn next<'a>(shipped: &Item, items: &'a [Item], busy: &HashSet<u32>) -> Next<'a> {
-    let mut pieces: Vec<&Item> = items
-        .iter()
-        .filter(|i| i.id != shipped.id && i.status == ItemStatus::Open)
-        .filter(|i| i.project == shipped.project)
+    let mut pieces: Vec<&Item> = free(shipped, items, busy)
+        .into_iter()
         .filter(|i| {
             (shipped.parent.is_some() && i.parent == shipped.parent)
                 || i.blocked_by.contains(&shipped.id)
         })
-        .filter(|i| !busy.contains(&i.id))
-        .filter(|i| i.pr.is_none() || i.pr_closed)
         .collect();
     pieces.sort_by(|a, b| order(items)(a, b));
     if let Some(ready) = pieces.iter().find(|i| i.waiting_on(items).is_empty()) {
@@ -55,6 +59,34 @@ pub fn next<'a>(shipped: &Item, items: &'a [Item], busy: &HashSet<u32>) -> Next<
         }
         None => Next::End,
     }
+}
+
+/// The open pieces in `of`'s repository nobody's on (`busy`) that have no pull
+/// request waiting on review.
+fn free<'a>(of: &Item, items: &'a [Item], busy: &HashSet<u32>) -> Vec<&'a Item> {
+    items
+        .iter()
+        .filter(|i| i.id != of.id && i.status == ItemStatus::Open)
+        .filter(|i| i.project == of.project)
+        .filter(|i| !busy.contains(&i.id))
+        .filter(|i| i.pr.is_none() || i.pr_closed)
+        .collect()
+}
+
+/// The piece of `waiting`'s chain a session can start while `waiting`'s pull
+/// request sits in review (backlog #366): a sibling under the same parent that's
+/// free to start and has no after-link on `waiting`, direct or through other
+/// unfinished items. `waiting_on` already counts `waiting` as unfinished, so a
+/// piece after it isn't ready. The first in `valk todo next` order.
+pub fn independent<'a>(waiting: &Item, items: &'a [Item], busy: &HashSet<u32>) -> Option<&'a Item> {
+    waiting.parent?;
+    let mut pieces: Vec<&Item> = free(waiting, items, busy)
+        .into_iter()
+        .filter(|i| i.parent == waiting.parent)
+        .filter(|i| i.waiting_on(items).is_empty())
+        .collect();
+    pieces.sort_by(|a, b| order(items)(a, b));
+    pieces.first().copied()
 }
 
 /// Whether a reply to a wrap-up that named the next piece says to go on to it:
@@ -171,6 +203,33 @@ mod tests {
             item(9, Open, None, &[]),
         ];
         assert_eq!(ready(next(&items[0], &items, &none)), Some(4));
+    }
+
+    #[test]
+    fn an_independent_piece_is_a_ready_sibling_not_after_the_waiting_one() {
+        use ItemStatus::Open;
+        let none = HashSet::new();
+        // #2 waits on review under #1. #3 is after it, #4 is after #3, #5 is free.
+        let mut items = vec![
+            item(1, Open, None, &[]),
+            item(2, Open, Some(1), &[]),
+            item(3, Open, Some(1), &[2]),
+            item(4, Open, Some(1), &[3]),
+            item(5, Open, Some(1), &[]),
+        ];
+        items[1].pr = Some("https://github.com/o/r/pull/2".into());
+        let found =
+            |items: &[Item], busy: &HashSet<u32>| independent(&items[1], items, busy).map(|i| i.id);
+        assert_eq!(found(&items, &none), Some(5));
+        // Someone's on #5: nothing else is free of #2.
+        assert_eq!(found(&items, &HashSet::from([5])), None);
+        // A sibling with a pull request of its own waits on review too.
+        let mut reviewed = items.clone();
+        reviewed[4].pr = Some("https://github.com/o/r/pull/5".into());
+        assert_eq!(found(&reviewed, &none), None);
+        // An item merely after it, with no parent in common, isn't independent.
+        let loose = vec![item(2, Open, None, &[]), item(3, Open, None, &[])];
+        assert_eq!(independent(&loose[0], &loose, &none), None);
     }
 
     #[test]

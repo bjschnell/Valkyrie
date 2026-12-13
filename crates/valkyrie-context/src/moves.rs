@@ -21,6 +21,9 @@ pub struct Live {
     /// The supervisor's flag on it holds a ci-fix step for you: CI is red and
     /// ci-fix won't take it on its own.
     pub fix_ci: bool,
+    /// Green pull requests of its other open items, waiting on your review while
+    /// it works on the next piece of its chain (backlog #366).
+    pub waiting: Vec<String>,
 }
 
 /// The run's agent is mid-turn or waiting at a prompt: what its wrap-up said is
@@ -183,6 +186,7 @@ fn read_you(you: &str, e: &DigestEntry, item: Option<&Item>) -> Said {
 fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: bool) -> Vec<Said> {
     let mut out = Vec::new();
     if busy {
+        out.extend(waiting(live));
         // Mid-turn: the agent's move. A prompt waiting on you is yours.
         if e.outcome == Outcome::Stuck
             && let Some(what) = e.detail.strip_prefix("needs you: ")
@@ -213,6 +217,7 @@ fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: boo
     }
     if shipped {
         out.retain(|s| !matches!(s.kind, MoveKind::Ship | MoveKind::Accept));
+        out.extend(waiting(live));
         return out;
     }
     if live.is_some_and(|l| l.fix_ci) {
@@ -250,7 +255,22 @@ fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: boo
             });
         }
     }
+    out.extend(waiting(live));
     out
+}
+
+/// A PR the session left in your review while it took the next piece of its
+/// chain (backlog #366): yours to merge, mid-turn or not.
+fn waiting(live: Option<&Live>) -> Vec<Said> {
+    live.map_or(&[][..], |l| &l.waiting[..])
+        .iter()
+        .map(|url| Said {
+            kind: MoveKind::Merge,
+            text: format!("merge {}", pr_label(url)),
+            door: Door::Pr { url: url.clone() },
+            same: pr_label(url),
+        })
+        .collect()
 }
 
 /// One entry's part in the moves: the entry, its item, what the daemon adds
@@ -510,6 +530,7 @@ mod tests {
         let live = Live {
             work: None,
             fix_ci: true,
+            ..Live::default()
         };
         let s = Source {
             entry: &e,
@@ -643,6 +664,7 @@ mod tests {
             live: Live {
                 work: Some(work),
                 fix_ci: false,
+                waiting: Vec::new(),
             },
             last_ms: u64::from(id),
         }
@@ -693,5 +715,26 @@ mod tests {
         let mut r = running(1, false, work(Some(Stage::InPr), &["merge PR #12"]));
         r.live.fix_ci = true;
         assert!(live(&[r]).is_empty());
+    }
+
+    /// A session that took the next piece while its PR waits on review (#366):
+    /// the PR stays yours to merge while it works, and once it rests.
+    #[test]
+    fn a_pr_left_in_review_stays_a_merge_while_the_session_works_on() {
+        let other = "https://github.com/o/r/pull/30";
+        let mut r = running(1, true, work(Some(Stage::Building), &[]));
+        r.pr = None;
+        r.live.waiting = vec![other.into()];
+        let got = live(&[r.clone()]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].kind, MoveKind::Merge);
+        assert_eq!(got[0].text, "merge PR #30");
+        assert_eq!(got[0].door, Door::Pr { url: other.into() });
+        // Resting, with its own PR green too: both, once each.
+        r.busy = false;
+        r.pr = Some(PR.into());
+        r.live.work = Some(work(Some(Stage::YourReview), &["merge PR #12"]));
+        let got: Vec<String> = live(&[r]).into_iter().map(|m| m.text).collect();
+        assert_eq!(got, ["merge PR #12", "merge PR #30"]);
     }
 }

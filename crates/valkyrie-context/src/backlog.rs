@@ -4,7 +4,7 @@
 
 use crate::{MAX_TITLE, file, project, shown, write_atomic};
 use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use valkyrie_proto::{
     Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, SessionId,
 };
@@ -952,6 +952,9 @@ pub enum After<'a> {
     Held(&'a Item, String),
     /// A fresh session is starting on it, to keep this one's context small.
     Fresh(&'a Item),
+    /// The session is on this piece already, started while the merged PR waited
+    /// on review (backlog #366): it carries on with that.
+    Holding(&'a Item),
     /// A `continue` policy (`policy`) carries the session on to the piece. `brief`
     /// is its brief; `base` is the branch to start from.
     Take {
@@ -1033,11 +1036,75 @@ pub fn merged_own(url: &str, item: Option<&Item>, after: &After) -> String {
              {OTHER}",
             piece(next)
         ),
+        After::Holding(next) => format!(
+            "You're on {} already, in its own worktree: carry on with it, and pass `-i {n}` \
+             to `valk todo note`. {OTHER}",
+            piece(next),
+            n = next.number
+        ),
     };
     format!(
         "Valkyrie: the user merged your PR {url}{shipped}. There's nothing more to build on it. \
          If anything is left over, leave it in a short handoff{note}; say what you filed while \
          on it, then stop. {then}"
+    )
+}
+
+/// How an agent starts the piece it takes while its PR waits on review (backlog
+/// #366): in a new worktree off `base`, so the PR's stays on its branch for
+/// review fixes. `here` is the PR's worktree.
+fn review_how(n: u32, base: &str, here: &Path) -> String {
+    let dir = here
+        .file_name()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repo".into());
+    format!(
+        "Build it in a new worktree off the up-to-date base, so this one ({}) stays on \
+         the PR's branch: `git fetch`, then `git worktree add ../{dir}-{n} -b <branch> \
+         origin/{base}`, and work there. Take it with `valk todo take {n} --branch \
+         <branch>`. This session's VALK_ITEM still names the item in review, so pass `-i \
+         {n}` to `valk todo note` and `{n}` to `valk todo take --pr`. If review comments or \
+         CI on the PR come back, fix them here, on its branch.",
+        here.display()
+    )
+}
+
+/// What's typed into a resting session when a `continue` policy on `review`
+/// (`policy`) starts the next independent piece of its chain, `next`, while
+/// `waiting`'s PR `url` sits in the user's review (backlog #366).
+pub fn review_take(
+    url: &str,
+    waiting: &Item,
+    next: &Item,
+    brief: &str,
+    policy: u32,
+    base: &str,
+    here: &Path,
+) -> String {
+    format!(
+        "Valkyrie: your PR {url} for #{} is green and waits on the user's review. While it \
+         waits, start the next piece of this chain that doesn't wait on it, #{} “{}”, as \
+         policy #{policy} says. {} Anything outside this chain still waits for the user.\n\n\
+         {brief}",
+        waiting.number,
+        next.number,
+        one_line(&next.title),
+        review_how(next.number, base, here)
+    )
+}
+
+/// What a session whose PR waits on review is told on the user's next prompt,
+/// with no `continue` policy on `review` (backlog #366): the piece it could
+/// start, if the user says to go on.
+pub fn review_named(url: &str, waiting: &Item, next: &Item, base: &str, here: &Path) -> String {
+    format!(
+        "Your PR {url} for #{} waits on the user's review. The next piece of this chain, \
+         #{} “{}”, doesn't wait on it. Only if the user says to go on (\"next\", \"keep \
+         going\"), start it: {} Otherwise, don't.",
+        waiting.number,
+        next.number,
+        one_line(&next.title),
+        review_how(next.number, base, here)
     )
 }
 
@@ -1201,6 +1268,41 @@ mod tests {
         for text in [&stop, &named, &waits, &held, &fresh, &take] {
             assert!(crate::extract::injected(text), "{text}");
         }
+
+        // Merged while the session's already on the next piece (#366).
+        let holding = merged_own(url, Some(&shipped), &After::Holding(&next));
+        assert!(
+            holding.contains("You're on #3 “phase 2” already"),
+            "{holding}"
+        );
+    }
+
+    /// While a PR waits on review (#366): the piece is built in a new worktree,
+    /// and the PR's stays for review fixes.
+    #[test]
+    fn a_piece_taken_in_review_goes_in_a_new_worktree() {
+        let url = "https://github.com/o/r/pull/9";
+        let item = |n: u32, title: &str| -> Item {
+            serde_json::from_value(serde_json::json!({
+                "id": n, "number": n, "title": title, "created": n, "updated": n,
+            }))
+            .unwrap()
+        };
+        let (waiting, next) = (item(2, "phase 1"), item(3, "phase 2"));
+        let here = std::path::Path::new("/src/repo-feat-2");
+        let take = review_take(url, &waiting, &next, "BRIEF", 12, "main", here);
+        assert!(take.starts_with("Valkyrie: your PR"), "{take}");
+        assert!(crate::extract::injected(&take), "{take}");
+        assert!(take.contains("as policy #12 says"), "{take}");
+        assert!(
+            take.contains("`git worktree add ../repo-feat-2-3 -b <branch> origin/main`"),
+            "{take}"
+        );
+        assert!(take.contains("fix them here"), "{take}");
+        assert!(take.ends_with("BRIEF"), "{take}");
+        let named = review_named(url, &waiting, &next, "main", here);
+        assert!(named.contains("Only if the user says to go on"), "{named}");
+        assert!(!named.contains("policy"), "{named}");
     }
 
     #[test]

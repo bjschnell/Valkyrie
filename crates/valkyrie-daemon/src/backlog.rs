@@ -760,7 +760,13 @@ impl Registry {
             // A merge this poll read may have left it conflicting (backlog #215).
             let pr = self.foresee(&url, pr);
             // What its sessions' rows check their wrap-ups against (backlog #355).
-            self.saw_pr_for(&item.sessions, &pr);
+            self.saw_item_pr(&item, &pr);
+            // Green, waiting on the user: its session may take the next piece (#366).
+            if let Some(valkyrie_context::lifecycle::PrSeen::Open { green: true, .. }) =
+                crate::lifecycle::seen(&pr)
+            {
+                self.in_review(&item, &url);
+            }
             let id = item.id;
             self.watching.locked().saw(
                 &url,
