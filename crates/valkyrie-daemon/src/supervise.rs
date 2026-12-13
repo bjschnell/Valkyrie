@@ -193,7 +193,7 @@ pub(crate) fn judge(
                 Trigger::Conflicting => conflicts.is_none(),
                 Trigger::Red => failed.is_empty(),
                 // A launch or a continue isn't judged by a pull request.
-                Trigger::Ready | Trigger::Shipped => true,
+                Trigger::Ready | Trigger::Shipped | Trigger::Review => true,
             };
             if clean {
                 Judged::Outcome {

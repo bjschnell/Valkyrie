@@ -109,6 +109,28 @@ impl Registry {
         }
     }
 
+    /// The PR poll read `pr` for `item`. A session on it takes it as its own PR;
+    /// one that has gone on to another piece while it waits on review (backlog
+    /// #366) keeps it apart, so its row follows the piece it's on and the PR stays
+    /// a merge in the user's moves.
+    pub(crate) fn saw_item_pr(&self, item: &valkyrie_proto::Item, pr: &Pr) {
+        let Some(seen) = seen(pr) else {
+            return;
+        };
+        let items = self.backlog.locked().load();
+        for id in &item.sessions {
+            let Ok(s) = self.get(*id) else {
+                continue;
+            };
+            let on = self.item_of_in(&items, *id).map(|i| i.id);
+            if on.is_some_and(|on| on != item.id) {
+                s.saw_waiting_pr(seen.clone());
+            } else {
+                s.saw_pr(seen.clone());
+            }
+        }
+    }
+
     /// The PR poll read `pr` for these sessions' work.
     pub(crate) fn saw_pr_for(&self, sessions: &[valkyrie_proto::SessionId], pr: &Pr) {
         let Some(seen) = seen(pr) else {

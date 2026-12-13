@@ -349,6 +349,10 @@ struct State {
     /// The next piece of its chain its merged wrap-up named (backlog #363), until
     /// the user's next prompt.
     chain_named: Option<crate::chain::Named>,
+    /// Open pull requests of its other items, by URL, and whether each is green:
+    /// left in the user's review while it works on the next piece of its chain
+    /// (backlog #366).
+    waiting: std::collections::BTreeMap<String, bool>,
 }
 
 /// How many recent prompts a session keeps quoted for a step's outcome.
@@ -543,6 +547,7 @@ impl Session {
             prompts: 0,
             said: Default::default(),
             chain_named: None,
+            waiting: Default::default(),
             topic: None,
             guard: Default::default(),
             watch: Default::default(),
@@ -678,6 +683,7 @@ impl Session {
             prompts: 0,
             said: Default::default(),
             chain_named: None,
+            waiting: Default::default(),
             topic: saved.topic,
             // Not carried over: a confirm up across an upgrade is a narrow window.
             guard: Default::default(),
@@ -2116,6 +2122,41 @@ impl Session {
     /// The pull request the PR poll read for its branch or item (backlog #355).
     pub fn saw_pr(&self, pr: valkyrie_context::lifecycle::PrSeen) {
         self.state.locked().facts.pr = Some(pr);
+    }
+
+    /// The pull request of another of its open items, as the PR poll read it: one
+    /// it left in review to take the next piece (backlog #366). Open, it's kept,
+    /// and the row's own PR is cleared if it was this one; otherwise it goes.
+    pub fn saw_waiting_pr(&self, pr: valkyrie_context::lifecycle::PrSeen) {
+        use valkyrie_context::lifecycle::PrSeen;
+        let mut state = self.state.locked();
+        match pr {
+            PrSeen::Open { url, green, .. } => {
+                if matches!(&state.facts.pr, Some(PrSeen::Open { url: u, .. }) if *u == url) {
+                    state.facts.pr = None;
+                }
+                if state.waiting.insert(url, green) != Some(green) {
+                    self.changed.notify_one();
+                }
+            }
+            PrSeen::Merged { url } | PrSeen::Closed { url } => {
+                if state.waiting.remove(&url).is_some() {
+                    self.changed.notify_one();
+                }
+            }
+            PrSeen::None => {}
+        }
+    }
+
+    /// The green pull requests it left in the user's review (backlog #366).
+    pub fn waiting_prs(&self) -> Vec<String> {
+        let state = self.state.locked();
+        state
+            .waiting
+            .iter()
+            .filter(|(_, green)| **green)
+            .map(|(url, _)| url.clone())
+            .collect()
     }
 
     /// Its pull request's URL, as last read (backlog #359).

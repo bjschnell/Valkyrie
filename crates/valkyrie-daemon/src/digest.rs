@@ -150,6 +150,7 @@ impl Registry {
                     Live {
                         work: info.work,
                         fix_ci,
+                        waiting: s.waiting_prs(),
                     },
                 )
             })

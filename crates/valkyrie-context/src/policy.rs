@@ -180,6 +180,9 @@ pub enum Trigger {
     /// A session's item shipped, and the next piece of its chain is ready
     /// (backlog #363).
     Shipped,
+    /// A session's pull request is green and waits on the user's review, and a
+    /// piece of its chain that doesn't wait on it is ready (backlog #366).
+    Review,
 }
 
 impl Trigger {
@@ -189,6 +192,7 @@ impl Trigger {
             "red" => Some(Trigger::Red),
             "ready" => Some(Trigger::Ready),
             "shipped" => Some(Trigger::Shipped),
+            "review" => Some(Trigger::Review),
             _ => None,
         }
     }
@@ -199,6 +203,7 @@ impl Trigger {
             Trigger::Red => "red",
             Trigger::Ready => "ready",
             Trigger::Shipped => "shipped",
+            Trigger::Review => "review",
         }
     }
 }
@@ -219,11 +224,12 @@ pub const LEARNABLE: &[(StepAction, Trigger)] = &[
     (StepAction::Rerun, Trigger::Red),
     (StepAction::Launch, Trigger::Ready),
     (StepAction::Continue, Trigger::Shipped),
+    (StepAction::Continue, Trigger::Review),
 ];
 
 const STEP_FORMAT: &str = "a supervisor step's body is `template: merge-base` with \
      `on: conflicting`, `template: ci-fix|rerun` with `on: red`, `template: launch` \
-     with `on: ready`, or `template: continue` with `on: shipped`, one a line";
+     with `on: ready`, or `template: continue` with `on: shipped` or `on: review`, one a line";
 
 /// Reads a supervisor step's body; `None` when its template isn't one (a `ship`
 /// policy, say). Lines starting `>` are evidence, as in [`parse`].
@@ -261,7 +267,7 @@ pub fn step(body: &str) -> Option<Result<StepPolicy, String>> {
                 "on" => {
                     on = Some(Trigger::parse(value).ok_or_else(|| {
                         format!(
-                            "on is {value:?}, not conflicting, red, ready or shipped; {STEP_FORMAT}"
+                            "on is {value:?}, not conflicting, red, ready, shipped or review; {STEP_FORMAT}"
                         )
                     })?)
                 }
