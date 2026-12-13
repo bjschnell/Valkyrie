@@ -114,6 +114,14 @@ pub fn current_branch(dir: &Path) -> Option<String> {
     git_out(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }
 
+/// Whether the user marked `branch`'s work in `dir` local, not to be shipped
+/// (#406): `git config branch.<branch>.valk-ship local` for one branch, or
+/// `git config valk.ship local` for a whole repository (or, globally, every one).
+pub fn ships_local(dir: &Path, branch: &str) -> bool {
+    let local = |key: &str| git_out(dir, &["config", "--get", key]).is_ok_and(|v| v == "local");
+    (!branch.is_empty() && local(&format!("branch.{branch}.valk-ship"))) || local("valk.ship")
+}
+
 /// Where Valkyrie tells a session it started which directory it was launched in,
 /// for its hooks to know its own checkout from one its shell moved into.
 pub const LAUNCH_ENV: &str = "VALK_LAUNCH_DIR";

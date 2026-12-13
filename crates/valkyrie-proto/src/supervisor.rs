@@ -89,3 +89,33 @@ pub struct Watch {
     pub next_at: Option<u64>,
     pub on: bool,
 }
+
+/// One merge-ready pull request in a review run (backlog #365, doc 15 G4): what
+/// the user reads before pressing merge, comment or skip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PrReview {
+    pub url: String,
+    /// Its title on GitHub; empty when `gh` didn't say.
+    #[serde(default)]
+    pub title: String,
+    /// What the PR poll last read of it: CI state, its place in the merge order
+    /// and the PRs it collides with.
+    pub watched: WatchedPr,
+    /// Its session's wrap-up: what it did, what it says is left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<crate::wrap::Wrap>,
+    /// Its running session, which hears a comment; `None`: it has ended, and a
+    /// comment resumes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::SessionId>,
+    /// Its diff against its base, as GitHub has it.
+    #[serde(default)]
+    pub files: Vec<crate::diff::FileDiff>,
+    /// Files whose patch was left out to keep the reply small.
+    #[serde(default)]
+    pub omitted: usize,
+    /// Why there's no diff (`gh` failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_error: Option<String>,
+}

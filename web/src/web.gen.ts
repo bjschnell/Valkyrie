@@ -44,10 +44,11 @@ export type WebHello = { web: string, app_protocol: number, };
 /**
  * What `valk web` sends the app of its own, beside the daemon's frames.
  */
-export type WebMsg = { "t": "chat" } & ChatUpdate;
+export type WebMsg = { "t": "chat" } & ChatUpdate | { "t": "board_chat" } & ChatUpdate;
 
 /**
  * The app's own messages to `valk web`, which never reach the daemon.
  */
 export type WebNotice = { "t": "visible", visible: boolean, }
-  | { "t": "chat", session: number | null, };
+  | { "t": "chat", session: number | null, }
+  | { "t": "follow_board", sessions: Array<number>, };

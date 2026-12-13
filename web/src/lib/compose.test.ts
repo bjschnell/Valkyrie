@@ -166,8 +166,9 @@ describe("readyItems", () => {
 describe("supervisorLine", () => {
   const age = (ms: number, now: number) => `${Math.round((now - ms) / 60000)}m`;
   it("says how many it watches and the last nudge", () => {
-    expect(supervisorLine(3, true, 60, 60_000 + 180_000, age)).toBe("supervisor watching 3 · last nudge 3m");
-    expect(supervisorLine(0, true, null, 0, age)).toBe("supervisor watching 0");
+    expect(supervisorLine(3, true, 60, 60_000 + 180_000, age)).toBe("supervisor on 3 PRs · last nudge 3m");
+    expect(supervisorLine(0, true, null, 0, age)).toBe("supervisor on 0 PRs");
+    expect(supervisorLine(1, true, null, 0, age)).toBe("supervisor on 1 PR");
     expect(supervisorLine(2, false, 60, 0, age)).toBe("supervisor off");
   });
 });

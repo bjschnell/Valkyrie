@@ -12,8 +12,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use std::path::PathBuf;
 use valkyrie_proto::{
-    AgentState, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer, Priority,
-    SessionId, SessionInfo, ShippedItem,
+    AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
+    Priority, SessionId, SessionInfo, ShippedItem,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +190,107 @@ pub(crate) fn rows_of(
     out
 }
 
+/// The Features filter's rows (backlog #408): each unfinished feature's items in
+/// tree order, then the newest few finished ones by their root alone, which the
+/// detail draws whole. A feature stays when any of its items is `kept` (`/`).
+/// Each row's `blocked_by` is cut as `rows_of` cuts it.
+pub(crate) fn feature_rows(
+    all: &[Item],
+    kept: impl Fn(&Item) -> bool,
+    sessions: &[SessionInfo],
+    boot: u64,
+) -> Vec<(Lane, Item)> {
+    let mut out = Vec::new();
+    let mut finished = 0;
+    for f in valkyrie_proto::features(all) {
+        if !f.nodes.iter().any(|(_, i)| kept(i)) {
+            continue;
+        }
+        let nodes = if f.finished() {
+            finished += 1;
+            if finished > FINISHED_SHOWN {
+                continue;
+            }
+            vec![f.root]
+        } else {
+            f.nodes.iter().map(|(_, i)| *i).collect()
+        };
+        for i in nodes {
+            let lane = lane(i, sessions, boot);
+            let mut item = i.clone();
+            item.blocked_by = match lane {
+                Lane::Done => Vec::new(),
+                _ => i.waiting_on(all),
+            };
+            out.push((lane, item));
+        }
+    }
+    out
+}
+
+/// Finished features the Features filter lists, the newest first.
+const FINISHED_SHOWN: usize = 10;
+
+/// Where each row of the Features filter sits (backlog #408): its feature's
+/// root, its depth, and whether that feature is finished.
+fn feature_places(feats: &[Feature]) -> std::collections::HashMap<u32, (u32, usize, bool)> {
+    let mut out = std::collections::HashMap::new();
+    for f in feats {
+        let done = f.finished();
+        for (depth, i) in &f.nodes {
+            out.insert(i.id, (f.root.id, *depth, done));
+        }
+    }
+    out
+}
+
+/// The heading over a feature in the Features filter: how far it is and what's
+/// next. Not its title: its root's row, right under it, says that.
+fn feature_heading(root: u32, feats: &[Feature], all: &[Item]) -> String {
+    let Some(f) = feats.iter().find(|f| f.root.id == root) else {
+        return String::new();
+    };
+    let (done, of) = f.progress();
+    match f.next(all) {
+        Some(n) => format!(" {done}/{of} done · next #{}", n.number),
+        None => format!(" {done}/{of} done · nothing ready to start"),
+    }
+}
+
+/// What a row in a feature tree says of how its work flows (backlog #408): next
+/// up, who's on it, its PR and what should merge before it.
+fn flow_tag(item: &Item, all: &[Item], next: bool, who: Option<&str>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    if next {
+        out.push("next up".into());
+    }
+    out.extend(who.map(str::to_owned));
+    if let Some(pr) = item
+        .pr
+        .as_deref()
+        .filter(|_| !item.pr_closed && !item.closed())
+    {
+        out.push(format!("PR {}", pr_number(pr)));
+    }
+    let first = valkyrie_proto::merge_after(item, all);
+    if !first.is_empty() {
+        let first: Vec<String> = first.iter().map(|b| format!("#{}", b.number)).collect();
+        out.push(format!("merge after {}", first.join(" ")));
+    }
+    match out.is_empty() {
+        true => String::new(),
+        false => format!(" {}", out.join(" · ")),
+    }
+}
+
+/// `#412` for a GitHub pull request URL, else `PR`.
+fn pr_number(pr: &str) -> String {
+    pr.rsplit_once("/pull/")
+        .map(|(_, n)| n.trim_end_matches('/'))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or_else(|| "PR".into(), |n| format!("#{n}"))
+}
+
 /// Done items shown at the bottom of the page.
 /// The longest escape sequence held over to the next read while typing.
 const HELD_MAX: usize = 32;
@@ -206,11 +307,18 @@ pub(crate) enum Filter {
     Ready,
     Running,
     Review,
+    /// Each feature as a tree (backlog #408): an item and what hangs under it.
+    Features,
 }
 
 impl Filter {
-    pub(crate) const ALL: [Filter; 4] =
-        [Filter::All, Filter::Ready, Filter::Running, Filter::Review];
+    pub(crate) const ALL: [Filter; 5] = [
+        Filter::All,
+        Filter::Ready,
+        Filter::Running,
+        Filter::Review,
+        Filter::Features,
+    ];
 
     /// The stop after (`forward`) or before `at` on the row, where `None` is
     /// Pull requests, the last stop, and round again.
@@ -234,6 +342,7 @@ impl Filter {
             Filter::Ready => "Ready",
             Filter::Running => "Running",
             Filter::Review => "Review",
+            Filter::Features => "Features",
         }
     }
 
@@ -246,6 +355,8 @@ impl Filter {
             Filter::Ready => lane == Lane::Backlog && item.blocked_by.is_empty(),
             Filter::Running => matches!(lane, Lane::Running | Lane::Needs),
             Filter::Review => lane == Lane::Review,
+            // Its rows are `feature_rows`, not a cut of the lanes.
+            Filter::Features => true,
         }
     }
 
@@ -256,6 +367,9 @@ impl Filter {
             Filter::Ready => "nothing ready: every open item waits on another, or is under way",
             Filter::Running => "no agent is on an item",
             Filter::Review => "nothing in review",
+            Filter::Features => {
+                "no features: one is an item and what comes after it (--after) or is a piece of it (--parent)"
+            }
         }
     }
 }
@@ -1153,8 +1267,36 @@ impl Page {
         let mut cursor_line = 0;
         let mut last = None;
         let mut clickable = Vec::new();
+        let trees = self.filter == Filter::Features;
+        // Worked out once a draw: every row asks.
+        let feats = valkyrie_proto::features(all);
+        let places = if trees {
+            feature_places(&feats)
+        } else {
+            Default::default()
+        };
+        let mut last_root = None;
         for (i, (lane, item)) in rows.iter().enumerate() {
-            if last != Some(*lane) {
+            let place = places.get(&item.id).copied();
+            if let Some((root, _, finished)) = place.filter(|_| trees) {
+                // A heading over each feature; the finished ones share one.
+                let key = if finished { 0 } else { root };
+                if last_root != Some(key) {
+                    if last_root.is_some() {
+                        lines.push(Line::default());
+                    }
+                    lines.push(if finished {
+                        Line::from(" finished".fg(t.dim()).bold())
+                    } else {
+                        Line::from(
+                            fit(&feature_heading(root, &feats, all), list.width as usize)
+                                .fg(t.dim())
+                                .bold(),
+                        )
+                    });
+                    last_root = Some(key);
+                }
+            } else if last != Some(*lane) {
                 if last.is_some() {
                     lines.push(Line::default());
                 }
@@ -1168,12 +1310,41 @@ impl Page {
             if i == self.cursor {
                 cursor_line = lines.len();
             }
-            let group = group_tag(item, all);
-            let after = tags(item, &item.blocked_by, all);
+            let (group, after, indent) = match place.filter(|_| trees) {
+                Some((root, depth, finished)) => {
+                    let feature = feats.iter().find(|f| f.root.id == root);
+                    let next = feature.and_then(|f| f.next(all)).map(|n| n.id);
+                    let who = live(item, sessions, boot).map(|s| s.name.as_str());
+                    let group = if finished {
+                        group_tag(item, &feats)
+                    } else {
+                        flow_tag(item, all, next == Some(item.id), who)
+                    };
+                    // What else it waits on: the item it hangs under is above it.
+                    let up = valkyrie_proto::tree_parent(item, all).map(|p| p.id);
+                    let others: Vec<u32> = item
+                        .blocked_by
+                        .iter()
+                        .copied()
+                        .filter(|b| Some(*b) != up)
+                        .collect();
+                    let indent = match depth {
+                        0 => String::new(),
+                        d => format!("{}└ ", "  ".repeat(d - 1)),
+                    };
+                    (group, tags(item, &others, all), indent)
+                }
+                None => (
+                    group_tag(item, &feats),
+                    tags(item, &item.blocked_by, all),
+                    String::new(),
+                ),
+            };
             clickable.push((lines.len(), i as isize - self.cursor as isize));
             lines.push(item_line(
                 item,
                 *lane,
+                &indent,
                 &group,
                 &after,
                 i == self.cursor,
@@ -1223,8 +1394,14 @@ impl Page {
                 now,
                 t,
             );
-            // Its group, under the title and state lines.
-            let group = group_lines(item, all, t);
+            // Its feature, under the title and state lines: drawn whole unless
+            // the Features list already shows it (an item is drawn once).
+            let shown = trees && places.get(&item.id).is_some_and(|(_, _, done)| !done);
+            let group = if shown {
+                Vec::new()
+            } else {
+                feature_lines(item, &feats, all, sessions, boot, t)
+            };
             let at = text.len().min(2);
             text.splice(at..at, group);
             // A column's width from the rule `list_and_detail` drew.
@@ -1415,46 +1592,50 @@ pub(crate) fn shipped_summary(
     parts.join("; ")
 }
 
-/// ` ↳#3` for a piece of #3, ` 2/5` for a group's parent with two of its five
-/// pieces shipped or dropped, else nothing.
-fn group_tag(item: &Item, all: &[Item]) -> String {
-    if let Some(p) = item.parent {
-        let number = all.iter().find(|i| i.id == p).map_or(p, |i| i.number);
-        return format!(" ↳#{number}");
+/// ` ↳#3` for an item of the feature #3 heads, ` 2/5` on that feature's root
+/// with two of its five items shipped or dropped (backlog #235, #408), else
+/// nothing.
+fn group_tag(item: &Item, feats: &[Feature]) -> String {
+    let Some(f) = feats.iter().find(|f| f.contains(item.id)) else {
+        return String::new();
+    };
+    if f.root.id != item.id {
+        return format!(" ↳#{}", f.root.number);
     }
-    match item.progress(all) {
-        (_, 0) => String::new(),
-        (done, of) => format!(" {done}/{of}"),
-    }
+    let (done, of) = f.progress();
+    format!(" {done}/{of}")
 }
 
-/// The detail pane's say on `item`'s group: the item it's a piece of, or its
-/// own pieces with their states.
-fn group_lines(item: &Item, all: &[Item], t: &Theme) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
-    if let Some(p) = item.parent.and_then(|p| all.iter().find(|i| i.id == p)) {
-        out.push(Line::from(
-            format!(
-                " piece of #{} {} ({})",
-                p.number,
-                p.title,
-                p.status.as_str()
-            )
-            .fg(t.accent),
-        ));
+/// The detail pane's say on `item`'s feature (backlog #408): how far it is and
+/// what's next, then its whole tree, each item with where it stands, `item`
+/// marked.
+fn feature_lines(
+    item: &Item,
+    feats: &[Feature],
+    all: &[Item],
+    sessions: &[SessionInfo],
+    boot: u64,
+    t: &Theme,
+) -> Vec<Line<'static>> {
+    let Some(f) = feats.iter().find(|f| f.contains(item.id)) else {
+        return Vec::new();
+    };
+    let (done, of) = f.progress();
+    let next = f.next(all);
+    let mut head = format!(" feature {done}/{of} done");
+    if let Some(n) = next {
+        head.push_str(&format!(" · next #{}", n.number));
     }
-    let pieces = item.children(all);
-    if !pieces.is_empty() {
-        let (done, of) = item.progress(all);
-        out.push(Line::from(
-            format!(" pieces {done}/{of} done").fg(t.accent).bold(),
-        ));
-        for c in pieces {
-            let fg = if c.closed() { t.muted } else { t.fg };
-            out.push(Line::from(
-                format!("   #{} {} ({})", c.number, c.title, c.status.as_str()).fg(fg),
-            ));
-        }
+    let mut out = vec![Line::from(head.fg(t.accent).bold())];
+    for (depth, i) in &f.nodes {
+        let (word, color) = work_state(i, sessions, boot, t);
+        let mark = if i.id == item.id { "›" } else { " " };
+        let fg = if i.closed() { t.muted } else { t.fg };
+        out.push(Line::from(vec![
+            format!(" {mark} {}#{} ", "  ".repeat(*depth), i.number).fg(t.muted),
+            i.title.clone().fg(fg),
+            format!(" {word}").fg(color),
+        ]));
     }
     out
 }
@@ -1479,9 +1660,11 @@ fn tags(item: &Item, ids: &[u32], all: &[Item]) -> Vec<String> {
 }
 
 /// `after`: what it still waits on, as `tags` names them.
+#[allow(clippy::too_many_arguments)]
 fn item_line(
     item: &Item,
     lane: Lane,
+    indent: &str,
     group: &str,
     after: &[String],
     selected: bool,
@@ -1515,12 +1698,16 @@ fn item_line(
             + folder.chars().count()
             + 1,
     );
+    // A tree's indent comes out of the title's room, and goes first when narrow.
+    let indent: String = indent.chars().take(room).collect();
+    let room = room - indent.chars().count();
     let title_fg = if lane == Lane::Done { t.muted } else { t.fg };
     let mut line = Line::from(vec![
         head.fg(t.muted),
         prio.fg(t.muted),
         kind.fg(t.muted),
         state.fg(lane.color(t)),
+        indent.fg(t.dim()),
         // Padded, so the folders line up at the right.
         format!("{:<room$}", fit(&item.title, room)).fg(title_fg),
         group.to_owned().fg(t.accent),
@@ -1618,6 +1805,10 @@ fn detail_lines(
         out.push(Line::from(
             format!(" agent-filed by {}, not accepted yet: a", item.by).fg(t.accent),
         ));
+    } else if let Some(d) = item.via_plan {
+        out.push(Line::from(
+            format!(" by {}, accepted via plan (doc {d})", item.by).fg(t.muted),
+        ));
     }
     if !item.blocked_by.is_empty() {
         out.push(Line::from(
@@ -1684,6 +1875,25 @@ mod tests {
     use super::*;
     use valkyrie_proto::AgentStatus;
 
+    /// A piece accepted through a plan says which (backlog #364).
+    #[test]
+    fn a_piece_accepted_via_a_plan_names_it() {
+        let piece = Item {
+            by: "claude".into(),
+            via_plan: Some(21),
+            ..item(4, 0)
+        };
+        let t = crate::theme::DRACULA;
+        let text: Vec<String> = detail_lines(&piece, Lane::Backlog, None, None, &[], 0, &t)
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(
+            text[2], " by claude, accepted via plan (doc 21)",
+            "{text:?}"
+        );
+    }
+
     fn item(id: u32, updated: u64) -> Item {
         Item {
             parent: None,
@@ -1708,6 +1918,7 @@ mod tests {
             pr: None,
             filed_by: None,
             unaccepted: false,
+            via_plan: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -1974,7 +2185,12 @@ mod tests {
             chat: None,
             overlap: None,
             report: None,
+            ghost: None,
+            wrap: None,
+            work: None,
+            goal: None,
             supervisor: false,
+            board: None,
         }
     }
 
@@ -2082,6 +2298,7 @@ mod tests {
         let proposed = Item {
             filed_by: None,
             unaccepted: false,
+            via_plan: None,
             pr_closed: false,
             joined: Default::default(),
             ..filed.clone()
@@ -2613,12 +2830,13 @@ mod tests {
                 Some(Filter::Ready),
                 Some(Filter::Running),
                 Some(Filter::Review),
+                Some(Filter::Features),
                 None,
-                Some(Filter::All)
             ]
         );
+        assert_eq!(Filter::step(None, true), Some(Filter::All), "and round");
         assert_eq!(Filter::step(Some(Filter::All), false), None, "[ from All");
-        assert_eq!(Filter::step(None, false), Some(Filter::Review));
+        assert_eq!(Filter::step(None, false), Some(Filter::Features));
     }
 
     #[test]
@@ -2668,26 +2886,75 @@ mod tests {
         two.status = ItemStatus::Shipped;
         parent.title = "the plan".into();
         let all = vec![parent.clone(), one.clone(), two.clone()];
-        assert_eq!(group_tag(&parent, &all), " 1/2");
+        // The feature counts its root too (backlog #408).
+        let feats = valkyrie_proto::features(&all);
+        assert_eq!(group_tag(&parent, &feats), " 1/3");
         assert_eq!(
-            group_tag(&one, &all),
+            group_tag(&one, &feats),
             " ↳#1",
             "the parent's number, not its id"
         );
-        assert_eq!(group_tag(&numbered(13, 4), &all), "");
+        assert_eq!(group_tag(&numbered(13, 4), &feats), "");
         let text = |i: &Item| -> Vec<String> {
-            group_lines(i, &all, &t)
+            feature_lines(i, &feats, &all, &[], 7, &t)
                 .iter()
                 .map(|l| l.to_string())
                 .collect()
         };
-        assert_eq!(text(&one), [" piece of #1 the plan (open)"]);
-        let lines = text(&parent);
-        assert_eq!(lines[0], " pieces 1/2 done");
+        let lines = text(&one);
+        assert_eq!(lines[0], " feature 1/3 done · next #1");
+        assert!(lines[1].contains("#1 the plan"), "{lines:?}");
         assert!(
-            lines[2].contains("#3") && lines[2].contains("shipped"),
+            lines[2].starts_with(" ›   #2"),
+            "marked, one step in: {lines:?}"
+        );
+        assert!(
+            lines[3].contains("#3") && lines[3].contains("shipped"),
             "{lines:?}"
         );
+        assert!(text(&numbered(13, 4)).is_empty());
+    }
+
+    /// Backlog #408: the Features filter lists each unfinished feature as its
+    /// tree, the finished ones by their root, and `/` keeps whole features.
+    #[test]
+    fn the_features_filter_lists_trees_and_folds_the_finished() {
+        let after = |id, on: Vec<u32>, status| Item {
+            blocked_by: on,
+            status,
+            ..item(id, id as u64)
+        };
+        use ItemStatus::*;
+        let mut pr = after(4, vec![2], Open);
+        pr.pr = Some("https://github.com/o/r/pull/77".into());
+        let mut first = after(2, vec![1], Open);
+        first.pr = Some("https://github.com/o/r/pull/76".into());
+        let all = vec![
+            after(1, vec![], Shipped),
+            first,
+            after(3, vec![1], Open),
+            pr,
+            after(5, vec![], Open), // alone: not a feature
+            after(6, vec![], Shipped),
+            after(7, vec![6], Shipped),
+        ];
+        let ids = |rows: Vec<(Lane, Item)>| rows.iter().map(|(_, i)| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(feature_rows(&all, |_| true, &[], 7)), [1, 2, 4, 3, 6]);
+        let kept = feature_rows(&all, |i| i.id == 3, &[], 7);
+        assert_eq!(
+            ids(kept),
+            [1, 2, 4, 3],
+            "the whole feature, not the one row"
+        );
+        // #3 is next; #4's PR should merge after #2's.
+        let feats = valkyrie_proto::features(&all);
+        assert_eq!(feature_heading(1, &feats, &all), " 1/4 done · next #3");
+        assert_eq!(flow_tag(&all[2], &all, true, None), " next up");
+        assert_eq!(
+            flow_tag(&all[3], &all, false, Some("s4")),
+            " s4 · PR #77 · merge after #2"
+        );
+        assert_eq!(pr_number("https://github.com/o/r/issues/3"), "PR");
     }
 
     #[test]
@@ -2695,7 +2962,7 @@ mod tests {
         let t = crate::theme::DRACULA;
         for lane in Lane::ORDER {
             for width in [40u16, 80] {
-                let line = item_line(&item(1, 1), lane, " ↳#2", &[], true, width, &t);
+                let line = item_line(&item(1, 1), lane, "  └ ", " ↳#2", &[], true, width, &t);
                 let text = line.to_string();
                 assert!(text.contains(lane.title()), "{lane:?} at {width}: {text:?}");
                 assert_eq!(
@@ -2760,7 +3027,7 @@ mod tests {
         assert_eq!(rows[2].1.blocked_by, [3]);
         let t = crate::theme::DRACULA;
         let after = tags(&rows[2].1, &rows[2].1.blocked_by, &all);
-        let line: String = item_line(&rows[2].1, Lane::Backlog, "", &after, false, 90, &t)
+        let line: String = item_line(&rows[2].1, Lane::Backlog, "", "", &after, false, 90, &t)
             .spans
             .iter()
             .map(|s| s.content.as_ref())

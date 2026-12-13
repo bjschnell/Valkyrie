@@ -16,9 +16,10 @@
 //! `watching`'s: a PR predicted to collide with the one that merged is flagged at
 //! once, without waiting on GitHub to work its mergeability out again.
 
+use crate::worktree::GIT_TIMEOUT;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use valkyrie_proto::{NoWindow, PrState};
+use valkyrie_context::git::Git;
+use valkyrie_proto::PrState;
 
 /// Files named in a note; the rest are counted.
 const SHOWN: usize = 2;
@@ -28,35 +29,28 @@ const SHOWN: usize = 2;
 /// Empty when they merge cleanly; `None` when git can't tell (a commit isn't
 /// here, the two share no history, git is older than 2.38).
 pub(crate) fn clash(repo: &Path, a: &str, b: &str) -> Option<Vec<String>> {
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .no_window()
-            .args(args)
-            .current_dir(repo)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-    };
+    // Through the hardened runner: a merge runs whatever merge driver the
+    // checkout's config names, and an agent can write that config (#380).
+    let git = Git::at(repo, GIT_TIMEOUT);
     for head in [a, b] {
-        let there = git(&["cat-file", "-e", &format!("{head}^{{commit}}")])?;
-        if !there.status.success() {
-            return None;
-        }
+        git.run(&["cat-file", "-e", &format!("{head}^{{commit}}")])
+            .ok()?;
     }
-    let out = git(&[
-        "merge-tree",
-        "--write-tree",
-        "--name-only",
-        "--no-messages",
-        a,
-        b,
-    ])?;
-    match out.status.code() {
+    let (code, stdout) = git
+        .output(&[
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            a,
+            b,
+        ])
+        .ok()?;
+    match code {
         Some(0) => Some(Vec::new()),
         // The tree, then each conflicted file (once per stage).
         Some(1) => {
-            let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            let mut files: Vec<String> = String::from_utf8_lossy(&stdout)
                 .lines()
                 .skip(1)
                 .filter(|l| !l.is_empty())
@@ -247,7 +241,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| {
-            let out = Command::new("git")
+            let out = std::process::Command::new("git")
                 .args([
                     "-c",
                     "user.name=t",
@@ -284,6 +278,17 @@ mod tests {
         assert_eq!(clash(&dir, &a, &b), Some(vec!["a.txt".to_owned()]));
         assert_eq!(clash(&dir, &a, &c), Some(vec![]));
         assert_eq!(clash(&dir, &a, &"0".repeat(40)), None);
+        // A merge driver the checkout names never runs (#380): turned off, it
+        // fails, and the file reads as conflicting.
+        let ran = dir.join("ran");
+        git(&[
+            "config",
+            "merge.x.driver",
+            &format!("touch '{}'", ran.display()),
+        ]);
+        std::fs::write(dir.join(".git/info/attributes"), "* merge=x\n").unwrap();
+        assert_eq!(clash(&dir, &a, &b), Some(vec!["a.txt".to_owned()]));
+        assert!(!ran.exists(), "clash ran the checkout's merge driver");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

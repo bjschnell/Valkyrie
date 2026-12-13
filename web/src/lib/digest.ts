@@ -1,7 +1,7 @@
 // The away digest (backlog #105): grouping and labels for the web view. The
 // daemon sorts the entries and writes the markdown to copy.
 
-import type { DigestEntry, DigestGroup, Outcome } from "../proto";
+import type { DigestEntry, DigestGroup, Door, Lane, Move, MoveKind, Outcome } from "../proto";
 
 export const OUTCOMES: Outcome[] = ["stuck", "abandoned", "waiting", "working", "shipped", "done"];
 
@@ -72,4 +72,69 @@ export function windowStart(w: Window, now: number): number | null {
     case "3d":
       return now - 3 * 86_400_000;
   }
+}
+
+// Since you left, rebuilt from the agents' wrap-ups (backlog #358): your moves on
+// top, then a line per session by where its work is. The daemon decides both.
+
+/** The groups under your moves, in order. */
+export const LANES: [Lane, string][] = [
+  ["in_flight", "In flight"],
+  ["waiting_on_ci", "Waiting on CI"],
+  ["finished", "Finished"],
+];
+
+/** A session's line: its agent's checked wrap-up, else why its outcome. */
+export function entryLine(e: DigestEntry): string {
+  return e.work?.line || e.detail;
+}
+
+/** Entries by group, in `LANES` order, newest first in each; empty groups left
+ * out. A daemon from before #358 sends no lane: finished. */
+export function byLane(entries: DigestEntry[]): [Lane, string, DigestEntry[]][] {
+  return LANES.map(([lane, label]) => {
+    const list = entries.filter((e) => (e.lane ?? "finished") === lane).sort((a, b) => b.last_ms - a.last_ms);
+    return [lane, label, list] as [Lane, string, DigestEntry[]];
+  }).filter(([, , list]) => list.length > 0);
+}
+
+/** A move's kind as a word: kinds are words, the color is the state. */
+export function moveWord(k: MoveKind): string {
+  switch (k) {
+    case "answer":
+      return "answer";
+    case "approve":
+      return "approve";
+    case "fix_ci":
+      return "fix CI";
+    case "merge":
+      return "merge";
+    case "ship":
+      return "ship";
+    case "accept":
+      return "accept";
+    case "other":
+      return "to do";
+  }
+}
+
+/** What opening a line does, said short: "opens PR #12". */
+export function doorWord(d: Door): string {
+  switch (d.to) {
+    case "session":
+      return "opens its session";
+    case "resume":
+      return "resumes its session";
+    case "pr":
+      return `opens PR #${d.url.replace(/\/+$/, "").split("/").pop()}`;
+    case "doc":
+      return `opens doc ${d.id}`;
+    case "item":
+      return "opens the item";
+  }
+}
+
+/** The repository of a move's newest session. */
+export function moveRepo(m: Move, entries: DigestEntry[]): string {
+  return entries.find((e) => e.key === m.from[0])?.repo ?? "";
 }

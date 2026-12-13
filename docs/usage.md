@@ -136,12 +136,166 @@ valk pane resize 4 30 · valk pane close 4
 
 Agents learn of it from their session-start context.
 
+## Where each agent got to
+
+At the end of a turn that did work, an agent wraps up: what it got done, what's
+left, and what only you can do now. Its row in the Inbox, in the terminal and on
+the web, shows that in place of a guessed summary, your move first:
+
+```
+api-fix    finished   you: merge PR #381 · 2 left · phase 1: hunk detection
+docs-pass  finished   all clear · rewrote phone.md
+```
+
+It stays until the agent's next wrap-up; once you prompt it again, the row goes
+back to what it's doing. Agents learn to do it from their session-start context;
+you or a script can too:
+
+```sh
+valk wrap --done "phase 1: hunk detection" --left "#348" --left "#349" \
+  --you "merge PR #381" --next "#348" --stage your-review
+valk wrap --clear
+```
+
+A wrap-up is the agent's word, so Valkyrie checks it. It compares it with the
+branch in git, the pull request, the backlog item and the plan docs the agent
+wrote. When they disagree, the row says so next to the agent's words, which are
+left as written:
+
+```
+api-fix    finished   you: merge PR #381 · phase 1 · ⚠ says merge-ready, CI red
+docs-pass  finished   all clear · rewrote phone.md · ⚠ uncommitted changes
+ui-tweak   finished   PR #377 merged · was: you: merge PR #377 · tab colors
+```
+
+The checks are: a merge-ready claim against red CI or a conflict, a claim of
+being in review with no PR on the branch, and "done, nothing left" with
+uncommitted or unpushed changes. A PR that merged after the wrap-up moves the
+work to merged. With no wrap-up, the row says what the facts show: `asked you:
+<the question>` when the last reply ended on one, `you: merge PR #12`, `CI red
+on PR #12`, `waiting on CI`, `stalled: commits not pushed`, or `you: approve
+plan (doc 18)` for a plan doc no comment has approved yet. A comment approves
+only when it says nothing else ("lgtm", "go", "sounds good, thanks"): "great,
+but split step 3", "ok, one change first" or a question leaves the plan
+waiting on you. A session with no item, branch or
+plan only shows when it asked you something. Pull requests are read every five
+minutes, whether `valk supervise` is on or off. Off, they're only read, never
+flagged.
+
+Open a session whose turn ended since you last looked, and three lines sit over
+the top of its screen until you type, so you don't have to scroll back to
+remember what it was doing:
+
+```
+Goal   #360 Re-entry card
+Got to in-pr · phase 1 done
+Needs  you: merge PR #381 · #348 · 2 left
+```
+
+The goal is its backlog item, or the first prompt you typed. "Got to" is the
+checked stage, what the wrap-up says it got done, and any ⚠ marks; with no
+wrap-up it's the session's last summary line. "Needs" is what's on you, what
+the wrap-up says is left, and how much of its chain is left. In the TUI the
+lines move to the bottom of the pane when the program's cursor is in the top
+rows.
+
+Once a session on a backlog item has clean work (nothing uncommitted or
+unpushed), no open pull request and nothing on you, its row offers a close-out:
+
+```
+api-fix    finished   all clear · close? · phase 2 done
+ui-tweak   finished   2 left: #348 #349 · phase 1 done
+```
+
+`all clear` means every item of its chain is shipped or dropped. The chain is
+its item, that item's pieces, what it comes after, and the other pieces of its
+parent. What it filed along the way doesn't count. One `x` in the TUI, or the
+Close button under the session's name in the web app, closes it. Each item of
+the session's that shipped loses its worktree too, if it's clean, the same
+check `valk todo ship` makes. With items left, `a` (Continue) tells the session
+to take the next ready one, `B` (Return to backlog) puts its own item back as
+`valk todo return` does, when it's open with no pull request, and `x` twice
+(Close anyway) closes it. Work that isn't clean gets no close-out: the row says
+what's in the way.
+
+When a turn that did work (edited files, committed, pushed, or opened or
+changed a pull request) ends without a wrap-up, Valkyrie asks the agent for one
+through its Stop hook, once, before the turn reaches you. It never asks twice in
+a row. It doesn't ask when the turn ended on a question or waits on a
+permission, since those already say what your move is. It doesn't ask when the
+turn only read, built or tested. When a `ship` or `ci-fix` policy blocks the stop
+too, the request for a wrap-up rides along with the policy's own. This works for
+Claude and Codex.
+
+`valk stats` counts how often you still asked an agent where things stand, how
+often it had wrapped up when you did, and how often the facts contradicted a
+wrap-up. It also counts how many turns that did work were wrapped up without
+being asked, and how often the hook had to ask. `valk pings` breaks that down by
+check.
+
+## When two agents' work collides
+
+Two agents in separate worktrees of one repository that change the same lines
+each show `⇄ untangling src/foo.rs lines 40–72 with #3 api (#3 owns it)`.
+Valkyrie picks one owner by rule (an open pull request, else whoever changed the
+file first, else the lower session number), and tells the other agent to build
+around the owner's version. It clears once a later check finds their work merges
+cleanly.
+
+It comes to you in Needs you when it won't settle: still conflicting after three
+of the other agent's turns, or that agent says it can't work around the owner's
+lines (`valk untangle "<why>"`, which agents learn from the instruction). The
+session's detail shows both versions side by side, and you pick one:
+
+- `a` **make it the owner**: the owner's agent is told to build around it now.
+- `o` **fold its work into the owner's**: its agent commits and hands over; the
+  owner's agent merges that branch in.
+- `d` **let both run**: they settle it when their pull requests meet.
+
+Nothing commits, rebases or merges for an agent: each choice is a fixed message
+to the agents. Every conflict ends up as a line in the repository's
+`supervisor.jsonl`: owner, the rule that picked it, turns, what you chose, and
+how it ended.
+
+Work that merges cleanly can still fail to build: one agent changes what
+`parse` takes while another adds new calls to the old one. The agent adding the
+calls is told, once, on its next edit or prompt: "session #3 api is changing
+`fn parse(cfg)` to `fn parse(cfg, opts)` in src/config.rs; your branch adds 4
+lines that use `parse`". It goes by the definition's first line, so a change
+further down a signature spread over several lines isn't seen.
+
+## Watch: several sessions side by side
+
+The Inbox tells you who needs you. When you'd rather watch a few agents
+actually work, watch them: `f` on a session in the Inbox (on the web, too, or
+**Watch** in a session's menu), then `F` to open Watch. On the web it's the
+Inbox's second tab, next to Sessions.
+
+Watch holds four. Each tile is one session, kept live: its state and what it
+says it's doing, then its screen in the terminal, or its conversation on the
+web. `j` and `k` move between tiles, `↩` opens the one you're on, `1`–`9`
+answer it when it asks, `/` writes a line to it without opening it, and `f`
+stops watching it. On the web a tile's name opens it, its answers are buttons,
+and each tile has a line to write in; on a phone the tiles are a row you swipe
+through.
+
+Valkyrie keeps one list for all your clients, so the terminal and the web app
+watch the same sessions. It's a view, not a layout: your tabs and splits stay
+as they are.
+
 ## What happened while you were gone
 
-`valk summary` gives a line for each agent session since you were last away, grouped
-by repository: shipped, stuck, abandoned, waiting on PR/CI, still working or
-done, with why ("PR #12 merged", "CI red on PR #9", "ended with uncommitted
-changes") and the agent's own last line. It counts you as gone after 30
+`valk summary` starts with **your moves**: everything only you can do, across
+every session, most urgent first. That means a question an agent asked, then a
+plan waiting for your approval, red CI that ci-fix gave up on, a PR ready to
+merge, and an item to ship or accept. The list comes from what each agent said
+in its wrap-up (`valk wrap`), checked against git, the PR and the backlog.
+When the two disagree, you see a ⚠ ("says merge-ready, CI red"), and a PR that
+merged since the wrap-up shows as "ship #N", not "merge". Two sessions asking
+for the same thing show up as one move.
+
+After that comes a line for each agent session since you were last away, with
+what its agent said it got done and what's left. It counts you as gone after 30
 minutes without typing into any session. It's markdown, so you can paste it as
 a standup.
 
@@ -151,10 +305,38 @@ valk summary --since yesterday --by day
 valk summary --since 12h --json
 ```
 
-The TUI has it too: `w` on the home screen. `w` steps through since you left,
-12 hours, today and 3 days, `t` switches between repository and day, `↩` opens a
-session that's still running and `y` copies the markdown. The web app has the
-same view behind the clock on the home screen, with a Copy button.
+History (`h` in the TUI, History in the web app) shows the same thing under
+**Since you left**: your moves on top, then the sessions in flight, waiting on
+CI, and finished. Every line opens something. `↩` or a tap on a move opens the
+PR, the plan doc or the item it's about, or its session with the reply box
+focused. A session that has ended resumes with `R`. The other windows (today,
+3 days and longer) keep the by-day timeline with the supervisor's steps, and
+`y` or Copy copies the markdown.
+
+## Merging the ready PRs in one pass
+
+When several pull requests are ready, the Inbox lists a `merge PR #N` row for
+each. `↩` on one of those rows (in the web app, a tap) starts a **review run**,
+which shows the PRs one at a time in the order they're best merged in, the same
+order the backlog's Pull requests tab shows. For each PR you get its CI state,
+the open PRs it would conflict with, what its agent said it did and what's left,
+and its diff.
+
+| TUI | Web | Does |
+|---|---|---|
+| `m` | Merge | runs `gh pr merge --merge` as you, for this PR only, and keeps the branch |
+| `c` | Comment | sends your text to the PR's session as its next prompt (a session that has ended is resumed first) |
+| `→` | Skip | goes to the next PR, for this run only |
+| `o` | the PR's name | opens it on GitHub |
+| `esc` | Back | ends the run |
+
+After a merge, Valkyrie reads the remaining PRs again before it shows the next
+one, so a conflict that merge just caused shows up first. Every merge takes its
+own key press, so nothing merges as a batch. Agents can't merge this way: the
+daemon refuses the request when it comes from an agent, and the merge guard on
+their own `gh pr merge` hasn't changed. If GitHub refuses the merge (the branch
+is behind its base, or a required check hasn't passed), the run shows `gh`'s
+reason and stays on that PR.
 
 ## Is it helping?
 
@@ -219,11 +401,13 @@ branch and pull request). `"Quote"` a phrase to keep it whole. You get one hit
 per session, newest first, with the time and the line that matched. Each hit
 also says how to get back to that session: `valk attach N` while it's running,
 or for a closed one a `valk new … -- claude --resume <id>` that picks its
-conversation up again in a new session where it worked. It looks back up to 31
-days, the same logs the summary reads.
+conversation up again in a new session where it worked. It reads the same logs
+the summary does, all of them: Valkyrie keeps them after the agents delete their
+own transcripts (Claude Code's go after about 30 days), so an old session is
+still found, though resuming it may not work.
 
 ```sh
-valk search zoom pane                 # every session, the last 31 days
+valk search zoom pane                 # every session Valkyrie kept
 valk search '"merge guard"' --since 3d
 valk search layout.rs --repo .        # only this repository
 valk search flaky test --json

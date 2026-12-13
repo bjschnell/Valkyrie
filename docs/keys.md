@@ -15,15 +15,21 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `/` | type a task in the composer, the Inbox's top row (`+ New session`): `↩` starts the agent on it in a worktree of its own and attaches, `^f` files it to the backlog, `alt-↩` adds a line (with several, `↩` opens Start agents: a row per line, `tab` · `shift-tab` change the row's repository · agent, `d` drops it, `↩` starts them all), `tab` · `shift-tab` change the repository · agent, `Esc` keeps the draft |
 | | `#` | find a backlog item by number or title: `↩` starts a ready one, opens the session of one already running |
 | | `s` | on the composer: start the top ready item |
-| | `x` · `r` | kill · rename |
+| | `x` · `r` | close (twice; once when the row reads `all clear · close?`) · rename |
+| | `a` · `B` | on a row that reads `2 left: …`: continue with the next ready piece · return its item to the backlog |
+| | `↩` on `merge PR #N` | the review run: the ready PRs one at a time in merge order, `m` merge · `c` comment · `→` skip · `o` browser · `esc` leave ([review run](usage.md#merging-the-ready-prs-in-one-pass)) |
+| | `f` · `F` | watch the selected session, or stop · Watch: up to four sessions side by side, live, the same as the web app's Watch tab ([Watch](usage.md#watch-several-sessions-side-by-side)) |
 | | `w` · `h` | away summary · past sessions, `↩` resumes one |
 | | `s` | elsewhere, the supervisor: what waits on you and what it did ([supervisor](supervisor.md)) |
 | | `W` | the selected session's repository wiki: read pages, `s` maps the repository, `S` rewrites stale pages ([wiki](wiki.md)) |
 | | `,` · `.` | settings · keys |
 | | `?` | the tutor: an agent that teaches Valkyrie, one lesson at a time |
+| Watch | `j` / `k` · `↩` | the next / previous tile · attach it (`Alt-h` comes back to Watch) |
+| | `/` · `1`–`9` | write a line to the tile (`↩` sends it, `Esc` drops it) · answer the tile that asks |
+| | `f` · `Esc` | stop watching it · back to the Inbox |
 | Pages | `a` · `d` · `e` | accept · reject (or drop) · edit, wherever there's one to answer or change |
 | | `x` · `z` · `/` | delete, then `x` again to confirm · undo the last answer (Memory) or delete (Docs) · search the list (`↩` keeps it, `Esc` clears it) |
-| | `[` / `]` | the section's tabs: the backlog's filter row (All · Ready · Running · Review · Pull requests), Memory's tabs, History's window. Lists stay up to date on their own, so there's no reload key. |
+| | `[` / `]` | the section's tabs: the backlog's filter row (All · Ready · Running · Review · Features · Pull requests), Memory's tabs, History's window. Lists stay up to date on their own, so there's no reload key. |
 | Anywhere | `Alt-1`–`Alt-9` · `Alt-h` | jump to a tab · home |
 | | `Alt-j` / `Alt-k` · `Alt-p` | next / previous tab · the tab you were last on |
 | | `Alt-n` | each session that needs you, then back where you started |
@@ -37,7 +43,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `r` · `,` | rename the tab · settings |
 | | `m` | minimal tabs: one row each; at the side, a rail of icons that opens under the mouse |
 | | `d` | decisions to review, over the session (`a`/`d` accept/reject) |
-| | `D` | the docs this session wrote, and the markdown and text files its branch changed (read-only), in a column beside its panes: `↩` reads one, `esc` goes back, then closes it, `D` again closes it. A click on a doc the session mentions (`doc 8 written`, `valk doc read 8`, `doc #8`), or on a `.md`, `.markdown` or `.txt` path in its repository that git doesn't ignore, reads it there too |
+| | `D` | the docs this session wrote, and the markdown and text files its branch changed (read-only), in a column beside its panes: `↩` reads one, `esc` goes back, then closes it, `D` again closes it. A click on a doc the session mentions (`doc 8`, `doc #8`, `docs 14 and 15`, `valk doc read 8`, or its path in the docs folder), or on a `.md`, `.markdown` or `.txt` path in its repository that git doesn't ignore, reads it there too |
 | | `C` | its changes since the last commit, untracked files included, in the same column (it takes the place of the docs): `↩` reads a file's hunks, `esc` goes back, then closes it, `C` again closes it. It's read again as the agent works |
 
 **Remapping.** Press `.` on the home screen (or in the settings panel), then `↩`

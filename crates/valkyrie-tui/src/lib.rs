@@ -29,11 +29,13 @@ mod prs;
 mod quiet;
 mod quota;
 mod rain;
+mod review_run;
 mod search;
 mod settings;
 mod supervisor;
 mod term;
 mod theme;
+mod watch;
 mod webserver;
 mod wiki;
 
@@ -64,9 +66,9 @@ use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use valkyrie_proto::client::{Client, DaemonInfo, Pushes};
 use valkyrie_proto::{
-    AgentState, AgentStatus, ClientBuild, Color, CursorShape, Decision, Item, ItemChange, KeptItem,
-    Modes, NewItem, Pane, QueueItem, ReviewAction, Row, ScreenUpdate, ScrollAnchor, ServerMsg,
-    SessionId, SessionInfo, ShippedItem, Side, Size, SpawnSpec, Style,
+    AgentState, AgentStatus, ClientBuild, CloseAct, CloseOut, Color, CursorShape, Decision, Item,
+    ItemChange, KeptItem, Modes, NewItem, Pane, QueueItem, ReviewAction, Row, ScreenUpdate,
+    ScrollAnchor, ServerMsg, SessionId, SessionInfo, ShippedItem, Side, Size, SpawnSpec, Style,
 };
 
 /// Ctrl-] — detach from the attached session, whatever the keys page maps.
@@ -234,6 +236,14 @@ impl std::fmt::Display for Restart {
 impl std::error::Error for Restart {}
 
 /// What the backlog's `S` task found (`asking`) or shipped.
+/// A review run's request came back (backlog #365).
+#[derive(Debug)]
+enum RunDone {
+    Loaded(String, Result<Box<valkyrie_proto::PrReview>, String>),
+    Merged(String, Result<String, String>),
+    Commented(Result<String, String>),
+}
+
 struct Shipping {
     asking: bool,
     unfetched: usize,
@@ -248,6 +258,9 @@ struct App {
     daemon: Option<DaemonInfo>,
     /// The ranked attention queue, as last pushed by the daemon.
     queue: Vec<QueueItem>,
+    /// What the running sessions' work leaves on you, most urgent first, as
+    /// pushed with the queue (backlog #359).
+    moves: Vec<valkyrie_proto::Move>,
     sessions: Vec<SessionInfo>,
     /// Every project's decisions waiting on a human, oldest first, as last pushed.
     proposals: Vec<Decision>,
@@ -301,6 +314,10 @@ struct App {
     newer_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// Where the backlog's `S` reports back from its task, while `run` reads it.
     shipping: Option<mpsc::UnboundedSender<Shipping>>,
+    /// The review run over the merge-ready PRs, while it's open (backlog #365).
+    run: Option<review_run::Run>,
+    /// Where the run's slow requests (a read, a merge, a comment) answer.
+    run_done: Option<mpsc::UnboundedSender<RunDone>>,
     /// That task is under way: another `S` waits for it.
     ship_busy: bool,
     /// The settings panel is open, its cursor on this field.
@@ -315,6 +332,8 @@ struct App {
     digest: Option<digest::Page>,
     /// The supervisor page is open (`s` on the home screen).
     supervisor: Option<supervisor::Page>,
+    /// Watch is open (`F` on the home screen, backlog #378, #381).
+    watch: Option<watch::Page>,
     /// The Docs page is open (`D` on the home screen).
     docs: Option<docs::Page>,
     /// The docs a session wrote, read beside its panes (`D` in tab mode, or a
@@ -435,6 +454,9 @@ struct Attached {
     notice: Option<(String, Instant)>,
     /// The size last asked of the daemon for this pane.
     size: Size,
+    /// Its re-entry card (backlog #360): set as you attach to it for the first
+    /// time since its turn ended, gone at your first keystroke.
+    reentry: Option<valkyrie_proto::Reentry>,
 }
 
 /// A page of scrollback (`Reply::Scrollback`).
@@ -474,6 +496,7 @@ impl Attached {
             selecting: false,
             notice: None,
             size: Size { cols: 0, rows: 0 },
+            reentry: None,
         }
     }
 
@@ -501,6 +524,7 @@ impl App {
             socket,
             daemon: None,
             queue: Vec::new(),
+            moves: Vec::new(),
             sessions: Vec::new(),
             proposals: Vec::new(),
             items: Vec::new(),
@@ -525,6 +549,8 @@ impl App {
             newer: None,
             newer_rx: None,
             shipping: None,
+            run: None,
+            run_done: None,
             ship_busy: false,
             launches: Vec::new(),
             said: None,
@@ -533,6 +559,7 @@ impl App {
             web_page: None,
             digest: None,
             supervisor: None,
+            watch: None,
             docs: None,
             beside: None,
             docs_on: DocsOn::Home,
@@ -610,6 +637,8 @@ impl App {
         self.shipping = Some(shipping_tx);
         let (said_tx, mut said) = mpsc::unbounded_channel();
         self.said = Some(said_tx);
+        let (run_tx, mut run_done) = mpsc::unbounded_channel();
+        self.run_done = Some(run_tx);
         // Keys and the mouse on the home screen, menus and pages count as being at
         // the keyboard, not only what's typed into a session (backlog #361).
         let mut here_at: Option<Instant> = None;
@@ -683,12 +712,14 @@ impl App {
                     // An editor that ended while you were elsewhere.
                     self.finish_edit().await;
                     self.update_preview().await;
+                    self.load_watch().await;
                     if let Some(newer) = self.newer_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
                         self.newer = newer;
                         self.newer_rx = None;
                     }
                 }
                 Some(done) = shipping.recv() => self.on_shipping(done),
+                Some(done) = run_done.recv() => self.on_run_done(done),
                 Some(line) = said.recv() => self.say(line),
                 _ = anim.tick(), if self.animating() => {}
                 _ = sleep_until(self.pinger.next_due()), if self.pinger.next_due().is_some() => {
@@ -928,6 +959,9 @@ impl App {
         if self.supervisor.is_some() {
             return self.supervisor_keys(&bytes).await;
         }
+        if self.watch.is_some() {
+            return self.watch_keys(&bytes).await;
+        }
         if self.wiki.is_some() {
             return self.wiki_keys(&bytes).await;
         }
@@ -1069,6 +1103,9 @@ impl App {
         if self.supervisor.is_some() {
             return self.supervisor_keys(&bytes).await;
         }
+        if self.watch.is_some() {
+            return self.watch_keys(&bytes).await;
+        }
         if self.wiki.is_some() {
             return self.wiki_keys(&bytes).await;
         }
@@ -1090,6 +1127,9 @@ impl App {
         // The decisions opened from the Inbox take the keys until Esc.
         if self.reviewing.is_some() {
             return self.review_keys(&bytes).await;
+        }
+        if self.run.is_some() {
+            return self.run_keys(&bytes);
         }
         if self.batch.is_some() && self.view.is_none() {
             return self.batch_keys(&bytes).await;
@@ -1129,6 +1169,12 @@ impl App {
         }
         if self.docs.is_some() {
             return self.on_docs_mouse(m).await;
+        }
+        if self.watch.is_some() {
+            if m.kind == MouseKind::Press {
+                self.watch_mouse(m.x, m.y).await;
+            }
+            return;
         }
         // A section page's list: a click or the wheel is the j/k and ↩ it takes.
         if let Some(keys) = self.page_mouse_keys(&m) {
@@ -1293,6 +1339,8 @@ impl App {
         self.option_hint(&bytes);
         let Some(view) = &mut self.view else { return };
         view.selection = None;
+        // The re-entry card is read once: typing anything takes it down.
+        view.reentry = None;
         let page = view.rows.len().max(2) as i64 - 1;
         let mut rest: &[u8] = &bytes;
         if view.scroll.is_none() && !view.modes.alt_screen && rest.starts_with(SHIFT_PAGE_UP) {
@@ -1751,6 +1799,7 @@ impl App {
             || self.wiki.is_some()
             || self.prs.is_some()
             || self.supervisor.is_some()
+            || self.watch.is_some()
     }
 
     /// A page's `/` search is being typed.
@@ -2950,10 +2999,7 @@ impl App {
                         // A file of its own it mentions, once the daemon passes it.
                         let passed = self.client.session_files(id, vec![path]).await;
                         match passed.map(|(_, p)| p.into_iter().next()) {
-                            Ok(Some(m)) => {
-                                self.open_beside(Some(format!("{}{}", docs::FILE, m.path)))
-                                    .await
-                            }
+                            Ok(Some(m)) => self.open_beside(Some(beside_key(&m))).await,
                             Ok(None) => {
                                 self.say("that file isn't one this session's pane shows".into())
                             }
@@ -3077,8 +3123,8 @@ impl App {
 
     /// The Inbox's rows in the order they're drawn: the sessions waiting on you,
     /// one row for the decisions agents proposed, one for the ready items the
-    /// supervisor offers to start, one for the items agents filed, then the rest
-    /// of the sessions in tab order (spec: Inbox).
+    /// supervisor offers to start, one for the items agents filed, then every
+    /// session in tab order, the waiting ones too (spec: Inbox, backlog #387).
     fn inbox_rows(&self) -> Vec<InboxRow> {
         let mut rows = vec![InboxRow::Compose];
         // First: with the disk full, nothing else gets done.
@@ -3086,6 +3132,7 @@ impl App {
             rows.push(InboxRow::Disk);
         }
         rows.extend((0..self.queue.len()).map(InboxRow::Queue));
+        rows.extend((0..self.moves.len()).map(InboxRow::Move));
         if !self.proposals.is_empty() {
             rows.push(InboxRow::Decide);
         }
@@ -3095,7 +3142,7 @@ impl App {
         if !self.filed().is_empty() {
             rows.push(InboxRow::Filed);
         }
-        rows.extend(self.others().iter().map(|s| InboxRow::Session(s.id)));
+        rows.extend(self.listed().iter().map(|s| InboxRow::Session(s.id)));
         rows
     }
 
@@ -3120,9 +3167,11 @@ impl App {
             && self.settings_cursor.is_none()
             && self.renaming.is_none()
             && self.reviewing.is_none()
+            && self.run.is_none()
             && !self.composing()
             && self.batch.is_none()
             && self.supervisor.is_none()
+            && self.watch.is_none()
             && self.backlog.as_ref().is_none_or(backlog::Page::at_list)
             && self.docs.as_ref().is_none_or(docs::Page::at_list)
             && self.wiki.as_ref().is_none_or(wiki::Page::at_list)
@@ -3197,6 +3246,10 @@ impl App {
             ("a · d", "accept or allow · reject or deny"),
             ("x", "close, after a second x"),
             ("r", "rename"),
+            (
+                "f · F",
+                "watch a session or stop · Watch: them side by side",
+            ),
             ("n · s", "new session, typed · start the top ready item"),
             ("# · ^f", "a backlog item to start · file what you typed"),
             ("/ · [ ]", "search · cycle a section's tabs or filter"),
@@ -3310,6 +3363,7 @@ impl App {
         self.wiki = None;
         self.memory = None;
         self.digest = None;
+        self.watch = None;
         match section {
             Section::Inbox => {}
             Section::Backlog => self.open_backlog().await,
@@ -3768,6 +3822,8 @@ impl App {
         }
         let page = if let Some(p) = self.backlog.take() {
             Some(Parked::Backlog(Box::new(p)))
+        } else if let Some(p) = self.watch.take() {
+            Some(Parked::Watch(Box::new(p)))
         } else if let Some(p) = self.wiki.take() {
             Some(Parked::Wiki(Box::new(p)))
         } else {
@@ -3788,10 +3844,14 @@ impl App {
 
     /// Back home: the page you attached from, as you left it, unless one is open.
     fn unpark(&mut self) {
-        let open = self.backlog.is_some() || self.wiki.is_some() || self.digest.is_some();
+        let open = self.backlog.is_some()
+            || self.wiki.is_some()
+            || self.digest.is_some()
+            || self.watch.is_some();
         match self.parked.take() {
             _ if open => {}
             Some(Parked::Backlog(p)) => self.backlog = Some(*p),
+            Some(Parked::Watch(p)) => self.watch = Some(*p),
             Some(Parked::Wiki(p)) => self.wiki = Some(*p),
             Some(Parked::Digest(p)) => self.digest = Some(*p),
             None => {}
@@ -3903,7 +3963,7 @@ impl App {
     fn inbox_title(&self) -> Line<'static> {
         let t = self.settings.theme;
         let need = self.need_you();
-        Line::from(vec![
+        let mut title = vec![
             " Inbox".fg(t.fg).bold(),
             " · ".fg(t.dim()),
             if need == 0 {
@@ -3911,7 +3971,15 @@ impl App {
             } else {
                 format!("{need} need{} you ", if need == 1 { "s" } else { "" }).fg(t.needs)
             },
-        ])
+        ];
+        // Watch, when you watch anything: F shows it.
+        let watched = self.watch_ids().len();
+        if watched > 0 {
+            title.push("· ".fg(t.dim()));
+            title.push(format!("{watched} watched ").fg(t.muted));
+            title.push("F ".fg(t.accent).bold());
+        }
+        Line::from(title)
     }
 
     /// The strip's right end, longest first: the host, how many are running and
@@ -3956,6 +4024,7 @@ impl App {
     /// counting its items. The header, the ⌂ and the status line all show it.
     fn need_you(&self) -> usize {
         self.queue.len()
+            + self.moves.len()
             + self.proposals.len()
             + self.launches.len()
             + self.filed().len()
@@ -3978,16 +4047,15 @@ impl App {
             })
     }
 
-    /// The sessions the Inbox lists under Sessions: each one not already in Needs
-    /// you, so every session is drawn once. Tab order whatever their state, so a
-    /// row only moves when it starts or stops waiting on you; the panes of a split
-    /// tab sit together.
-    fn others(&self) -> Vec<&SessionInfo> {
+    /// The sessions the Inbox lists under Sessions: every one, the ones in Needs
+    /// you too, so its count is how many you have going and never drops when one
+    /// asks (backlog #387). Tab order whatever their state, so a row never moves;
+    /// the panes of a split tab sit together.
+    fn listed(&self) -> Vec<&SessionInfo> {
         self.tabs()
             .into_iter()
             .flatten()
             .map(|i| &self.sessions[i])
-            .filter(|s| !self.queue.iter().any(|q| q.session == s.id))
             .collect()
     }
 
@@ -4047,6 +4115,184 @@ impl App {
                 markdown::Target::Url(url) => Some(url.clone()),
                 markdown::Target::Doc(_) => None,
             })
+    }
+
+    /// Enter on a move (backlog #359): what it's about, opened. A merge is the
+    /// pull request, a plan its doc, an item its card, anything else the session.
+    async fn open_move(&mut self, i: usize) {
+        use valkyrie_proto::Door;
+        let Some(m) = self.moves.get(i) else { return };
+        match m.door.clone() {
+            Door::Session { id } => self.attach(id).await,
+            Door::Pr { url } => self.open_url(&url),
+            Door::Doc { id } => {
+                self.open_docs().await;
+                self.docs_on = DocsOn::Home;
+                Box::pin(self.docs_do(docs::Do::Open(id.to_string()))).await;
+            }
+            Door::Item { id } => self.open_backlog_at(id).await,
+            Door::Resume { .. } => self.say("that session has ended".into()),
+        }
+    }
+
+    /// `a` on a move (backlog #359): does it, where the Inbox can. A plan gets an
+    /// approving comment its agent hears, an item is shipped or accepted.
+    async fn do_move(&mut self, i: usize) {
+        use valkyrie_proto::{Door, ItemStatus, MoveKind};
+        let Some(m) = self.moves.get(i).cloned() else {
+            return;
+        };
+        let said = match (m.kind, &m.door) {
+            (MoveKind::Approve, Door::Doc { id }) => {
+                match self
+                    .client
+                    .comment_doc(id.to_string(), None, APPROVE_COMMENT.into())
+                    .await
+                {
+                    Ok((_, Some(to))) => format!("approved doc {id}; {to} hears it next"),
+                    Ok((_, None)) => format!("approved doc {id}"),
+                    Err(e) => format!("can't approve doc {id}: {e:#}"),
+                }
+            }
+            (MoveKind::Ship | MoveKind::Accept, Door::Item { id }) => {
+                let (status, did) = if m.kind == MoveKind::Ship {
+                    (ItemStatus::Shipped, "shipped")
+                } else {
+                    (ItemStatus::Open, "accepted")
+                };
+                match self
+                    .client
+                    .change_item(*id, ItemChange::Status { status })
+                    .await
+                {
+                    Ok((item, _)) => format!("{did} #{} {}", item.number, item.title),
+                    Err(e) => format!("can't: {e:#}"),
+                }
+            }
+            _ => return self.open_move(i).await,
+        };
+        self.say(said);
+    }
+
+    /// `↩` on a `merge PR` row (backlog #365): a review run over every merge
+    /// move's PR, in the merge order the PR poll worked out, unknown ones last.
+    async fn start_run(&mut self) {
+        use valkyrie_proto::{Door, MoveKind};
+        let mut urls: Vec<String> = self
+            .moves
+            .iter()
+            .filter(|m| m.kind == MoveKind::Merge)
+            .filter_map(|m| match &m.door {
+                Door::Pr { url } => Some(url.clone()),
+                _ => None,
+            })
+            .collect();
+        urls.dedup();
+        let order: std::collections::HashMap<String, u32> =
+            match tokio::time::timeout(PREVIEW_WAIT, self.client.supervisor_watch()).await {
+                Ok(Ok(w)) => w
+                    .prs
+                    .into_iter()
+                    .filter_map(|p| Some((p.url, p.order?)))
+                    .collect(),
+                _ => std::collections::HashMap::new(),
+            };
+        urls.sort_by_key(|u| order.get(u).copied().unwrap_or(u32::MAX));
+        self.run = review_run::Run::new(urls);
+        self.run_load();
+    }
+
+    /// Reads the run's PR on show, off the key loop: `gh` takes a while.
+    fn run_load(&mut self) {
+        let (Some(url), Some(tx)) = (
+            self.run.as_ref().and_then(|r| r.url()).map(str::to_owned),
+            self.run_done.clone(),
+        ) else {
+            return;
+        };
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let got = client.review_pr(url.clone()).await;
+            let _ = tx.send(RunDone::Loaded(
+                url,
+                got.map(Box::new).map_err(|e| format!("{e:#}")),
+            ));
+        });
+    }
+
+    /// Keys while the review run is open.
+    fn run_keys(&mut self, bytes: &[u8]) {
+        let Some(run) = self.run.as_mut() else { return };
+        let Some(d) = run.keys(bytes) else { return };
+        self.run_do(d);
+    }
+
+    fn run_do(&mut self, d: review_run::Do) {
+        use review_run::Do;
+        match d {
+            Do::Leave => {
+                if let Some(run) = self.run.take() {
+                    self.say(run.summary());
+                }
+            }
+            Do::Load(_) => self.run_load(),
+            Do::Open(url) => self.open_url(&url),
+            Do::Merge(url) => {
+                let Some(tx) = self.run_done.clone() else {
+                    return;
+                };
+                if let Some(run) = self.run.as_mut() {
+                    run.set_busy(Some(format!("merging {}…", prs::number(&url))));
+                }
+                let client = self.client.clone();
+                tokio::spawn(async move {
+                    let got = client.merge_pr(url.clone()).await;
+                    let _ = tx.send(RunDone::Merged(url, got.map_err(|e| format!("{e:#}"))));
+                });
+            }
+            Do::Comment(url, text) => {
+                let Some(tx) = self.run_done.clone() else {
+                    return;
+                };
+                let client = self.client.clone();
+                tokio::spawn(async move {
+                    let got = client.comment_pr(url, text).await;
+                    let _ = tx.send(RunDone::Commented(got.map_err(|e| format!("{e:#}"))));
+                });
+            }
+        }
+    }
+
+    /// A review run's request came back. A merge goes on to the next PR, read
+    /// again now that the merge may have changed what it collides with.
+    fn on_run_done(&mut self, done: RunDone) {
+        match done {
+            RunDone::Loaded(url, got) => {
+                if let Some(run) = self.run.as_mut() {
+                    run.loaded(&url, got.map(|r| *r));
+                }
+            }
+            RunDone::Merged(url, Ok(said)) => {
+                self.say(said);
+                let next = self.run.as_mut().and_then(|r| r.merged(&url));
+                match next {
+                    Some(d) => self.run_do(d),
+                    None => {
+                        if let Some(run) = self.run.take() {
+                            self.say(run.summary());
+                        }
+                    }
+                }
+            }
+            RunDone::Merged(_, Err(e)) => {
+                if let Some(run) = self.run.as_mut() {
+                    run.set_busy(None);
+                }
+                self.say(e);
+            }
+            RunDone::Commented(Ok(said)) => self.say(format!("comment {said}")),
+            RunDone::Commented(Err(e)) => self.say(format!("can't send it: {e}")),
+        }
     }
 
     /// Opens `url` from the home screen, and says so.
@@ -4128,6 +4374,27 @@ impl App {
     }
 
     /// The proposal the cursor answers: the oldest, on the Decide row.
+    /// The selected session's close-out, while it offers one (backlog #362).
+    fn close_offer(&self) -> Option<(SessionId, CloseOut)> {
+        let (Some(id), _) = self.selection() else {
+            return None;
+        };
+        let s = self.sessions.iter().find(|s| s.id == id)?;
+        valkyrie_proto::wrap::close_out(s.status.state, s.work.as_ref()).map(|c| (id, c.clone()))
+    }
+
+    /// Acts on the selected session's close-out, and says how it went.
+    async fn close_act(&mut self, act: CloseAct) {
+        let Some((id, _)) = self.close_offer() else {
+            return;
+        };
+        self.status = match self.client.close_out(id, act).await {
+            Ok(said) => said,
+            Err(e) => format!("couldn't: {e:#}"),
+        };
+        self.refresh().await;
+    }
+
     fn proposal(&self) -> Option<&Decision> {
         match self.row()? {
             InboxRow::Decide => self.proposals.first(),
@@ -4140,7 +4407,8 @@ impl App {
     fn anchor(&self) -> Anchor {
         match self.row() {
             Some(InboxRow::Queue(i)) => Anchor::Session(Some(self.queue[i].session)),
-            Some(InboxRow::Session(id)) => Anchor::Session(Some(id)),
+            Some(InboxRow::Move(i)) => Anchor::Move(self.moves[i].kind, self.moves[i].text.clone()),
+            Some(InboxRow::Session(id)) => Anchor::Listed(id),
             Some(row) => Anchor::Record(row),
             None => Anchor::Session(None),
         }
@@ -4152,10 +4420,16 @@ impl App {
             return;
         }
         let rows = self.inbox_rows();
-        // A session can move between Needs you and the rows below it (it asks,
-        // or it's seen): the cursor goes with it, wherever it is now.
+        // A session's ask comes and goes in Needs you: on it, the cursor follows
+        // the session to its row under Sessions once it's answered. On a row under
+        // Sessions, it stays there, since those never move (backlog #387).
         let found = match anchor {
             Anchor::Record(row) => rows.iter().position(|r| *r == row),
+            Anchor::Listed(id) => rows.iter().position(|r| *r == InboxRow::Session(id)),
+            Anchor::Move(kind, text) => rows.iter().position(|r| match *r {
+                InboxRow::Move(i) => self.moves[i].kind == kind && self.moves[i].text == text,
+                _ => false,
+            }),
             Anchor::Session(id) => rows.iter().position(|r| match *r {
                 InboxRow::Queue(i) => Some(self.queue[i].session) == id,
                 InboxRow::Session(s) => Some(s) == id,
@@ -4364,6 +4638,13 @@ impl App {
                         self.home_detail = true;
                     }
                     _ if selected.is_some() => self.attach(selected.unwrap()).await,
+                    Some(InboxRow::Move(i))
+                        if self.moves[i].kind == valkyrie_proto::MoveKind::Merge
+                            && matches!(self.moves[i].door, valkyrie_proto::Door::Pr { .. }) =>
+                    {
+                        self.start_run().await
+                    }
+                    Some(InboxRow::Move(i)) => self.open_move(i).await,
                     // The proposals one at a time, a/d on each; the ready items
                     // on the supervisor's page, where it offers them.
                     Some(InboxRow::Decide) => self.reviewing = Some(0),
@@ -4381,6 +4662,27 @@ impl App {
             HomeKey::Accept | HomeKey::Reject | HomeKey::Other if self.offered().is_some() => {
                 self.take_step(key).await
             }
+            HomeKey::Accept if matches!(self.row(), Some(InboxRow::Move(_))) => {
+                if let Some(InboxRow::Move(i)) = self.row() {
+                    self.do_move(i).await;
+                }
+            }
+            // On a session whose close-out names a next piece: go on to it.
+            HomeKey::Accept
+                if self.proposal().is_none()
+                    && matches!(
+                        self.close_offer(),
+                        Some((_, CloseOut::Left { next: Some(_), .. }))
+                    ) =>
+            {
+                self.close_act(CloseAct::Continue).await
+            }
+            HomeKey::ReturnItem => match self.close_offer() {
+                Some((_, CloseOut::Left { back: Some(_), .. })) => {
+                    self.close_act(CloseAct::Return).await
+                }
+                _ => self.say("B puts back an item whose session has nothing in the way".into()),
+            },
             HomeKey::Accept => self.review(true).await,
             HomeKey::Reject => self.review(false).await,
             HomeKey::Other => {}
@@ -4388,11 +4690,19 @@ impl App {
             HomeKey::PageUp => self.scroll_proposal(-1),
             HomeKey::Kill => {
                 let Some(id) = selected else { return };
-                if self.kill_armed != Some(id) {
+                // All clear (backlog #362): one `x` closes it. Else a second
+                // confirms, as ever.
+                let offer = self.close_offer();
+                let clear = matches!(offer, Some((_, CloseOut::Clear)));
+                if !clear && self.kill_armed != Some(id) {
                     self.kill_armed = Some(id);
                     return;
                 }
                 self.kill_armed = None;
+                if offer.is_some() {
+                    // Its shipped items' clean worktrees go with it.
+                    return self.close_act(CloseAct::Close).await;
+                }
                 if let Err(e) = self.client.kill(id).await {
                     self.status = format!("close failed: {e:#}");
                 }
@@ -4443,6 +4753,11 @@ impl App {
                 }
             }
             HomeKey::Digest => self.open_digest().await,
+            HomeKey::Follow => match selected {
+                Some(id) => self.toggle_watch(id).await,
+                None => self.say("f watches the selected session".into()),
+            },
+            HomeKey::Watch => self.open_watch().await,
             // On the composer, `s` starts the top ready item (spec: n · s).
             HomeKey::Supervisor if self.row() == Some(InboxRow::Compose) => {
                 self.start_ready().await
@@ -4462,6 +4777,12 @@ impl App {
         let q = self.queue.get(self.queue_index()?)?;
         let flag = q.flag.as_ref()?;
         Some((q.session, flag.seq, flag.step.clone()?))
+    }
+
+    /// The conflict between agents the selected flagged session waits on.
+    fn offered_conflict(&self) -> Option<&valkyrie_proto::Conflict> {
+        let q = self.queue.get(self.queue_index()?)?;
+        q.flag.as_ref()?.conflict.as_ref()
     }
 
     /// `a` takes the step offered on the selected flagged session, `o` the other
@@ -4537,6 +4858,9 @@ impl App {
             .filter(|i| page.is_none_or(|p| p.holds(i)))
             .cloned()
             .collect();
+        if let Some(p) = page.filter(|p| p.filter == backlog::Filter::Features) {
+            return backlog::feature_rows(&self.items, |i| p.holds(i), &self.sessions, self.boot());
+        }
         let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot());
         if let Some(p) = page {
             rows.retain(|(lane, item)| p.filter.shows(*lane, item));
@@ -4610,6 +4934,21 @@ impl App {
                     Err(e) => self.say(format!("couldn't copy: {e}")),
                 },
                 digest::Do::Say(text) => self.say(text),
+                digest::Do::Url(url) => self.open_url(&url),
+                // A plan doc or an item a move is about (backlog #358): its page
+                // in place of History, as a section key would.
+                digest::Do::Doc(id) => {
+                    self.digest = None;
+                    self.open_docs().await;
+                    self.docs_on = DocsOn::Home;
+                    Box::pin(self.docs_do(docs::Do::Open(id.to_string()))).await;
+                    return;
+                }
+                digest::Do::Item(id) => {
+                    self.digest = None;
+                    self.open_backlog_at(id).await;
+                    return;
+                }
                 digest::Do::Resume(key) => {
                     let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
                     match self.client.resume(&key, size).await {
@@ -5829,11 +6168,12 @@ impl App {
             self.show_ping(Ping::notice(&text, sound));
             return Ok(true);
         }
-        if let ServerMsg::Queue { items } = msg {
+        if let ServerMsg::Queue { items, moves } = msg {
             let viewing = self.pane_ids();
             self.pinger.on_queue(&items, &viewing, Instant::now());
             let anchor = self.anchor();
             self.queue = items;
+            self.moves = moves;
             self.restore(anchor);
             return Ok(true);
         }
@@ -5990,6 +6330,9 @@ impl App {
             }
             if let Some(page) = &self.supervisor {
                 page.draw(frame, &self.waiting(), now_ms(), self.settings.theme);
+            }
+            if let Some(page) = self.watch.as_ref().filter(|_| self.view.is_none()) {
+                self.draw_watch(frame, page);
             }
             if let Some(page) = &self.wiki {
                 page.draw(frame, self.settings.theme);
@@ -6284,8 +6627,9 @@ impl App {
         self.home_cols.set(main.width);
         let inbox_area = lists;
         let in_proposals = self.proposal().is_some();
-        if self.narrow_detail() {
-            // Narrow: the selected session's detail is the screen; Esc goes back.
+        if self.narrow_detail() || (self.run.is_some() && preview.is_none()) {
+            // Narrow: the selected session's detail, or the review run, is the
+            // screen; Esc goes back.
             self.draw_preview(frame, inbox_area);
         } else {
             // No padding: the rows draw their own margin, the ▌ in it.
@@ -6398,6 +6742,16 @@ impl App {
         on_proposal: bool,
     ) -> (Line<'static>, Vec<(u16, u16, HomeKey)>) {
         let t = self.settings.theme;
+        // The review run's keys, while it has them (backlog #365).
+        if let Some(run) = &self.run {
+            let mut spans: Vec<Span> = Vec::new();
+            for (key, what) in run.hints() {
+                spans.push(" ".into());
+                spans.push(format!(" {key} ").fg(t.accent).bold());
+                spans.push(format!("{what} ").fg(t.dim()));
+            }
+            return (Line::from(spans), Vec::new());
+        }
         // A dialog's footer is its own (rule 8).
         if let Some(b) = &self.batch {
             let mut spans: Vec<Span> = Vec::new();
@@ -6459,7 +6813,12 @@ impl App {
             if let Some(alt) = step.alt {
                 hint("o", alt.label(), HomeKey::Other);
             }
-            hint("d", "leave it", HomeKey::Reject);
+            // For a conflict between agents, leaving it lets both run (#350).
+            let leave = match self.offered_conflict() {
+                Some(_) => "let both run",
+                None => "leave it",
+            };
+            hint("d", leave, HomeKey::Reject);
             hint("↩", "open", HomeKey::Enter);
         } else if on_proposal {
             let d = self.proposal();
@@ -6489,16 +6848,39 @@ impl App {
                         );
                     }
                 }
+                Some(InboxRow::Move(i)) => {
+                    let m = &self.moves[i];
+                    hint("↩", move_door_word(m), HomeKey::Enter);
+                    if let Some(verb) = move_verb(m) {
+                        hint("a", verb, HomeKey::Accept);
+                    }
+                }
                 Some(InboxRow::Decide) => hint("↩", "open", HomeKey::Enter),
                 Some(InboxRow::Ready) => hint("↩", "supervisor", HomeKey::Enter),
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
                 Some(_) => {
+                    match self.close_offer() {
+                        Some((_, CloseOut::Clear)) => hint("x", "close, all clear", HomeKey::Kill),
+                        Some((_, CloseOut::Left { next, back, .. })) => {
+                            if let Some(n) = next {
+                                hint("a", &format!("continue #{n}"), HomeKey::Accept);
+                            }
+                            if back.is_some() {
+                                hint("B", "return to backlog", HomeKey::ReturnItem);
+                            }
+                        }
+                        None => {}
+                    }
                     hint("↩", "open", HomeKey::Enter);
                     if asks {
                         hint("1-9", "answer", HomeKey::Answer(1));
                     }
-                    hint("x", "close", HomeKey::Kill);
+                    match self.close_offer() {
+                        Some((_, CloseOut::Clear)) => {}
+                        Some(_) => hint("x", "close anyway", HomeKey::Kill),
+                        None => hint("x", "close", HomeKey::Kill),
+                    }
                     hint("r", "rename", HomeKey::Rename);
                     if self.adoptable().is_some() {
                         hint("A", "adopt", HomeKey::Adopt);
@@ -6655,7 +7037,11 @@ impl App {
             let line = if !g.on {
                 "◦ supervisor off".to_owned()
             } else {
-                let mut said = format!("◦ supervisor watching {}", g.watching);
+                let mut said = format!(
+                    "◦ supervisor on {} PR{}",
+                    g.watching,
+                    if g.watching == 1 { "" } else { "s" }
+                );
                 if let Some(last) = &g.last {
                     said.push_str(&format!(" · {} {}", last.said, age(last.at * 1000, now)));
                 }
@@ -6668,16 +7054,16 @@ impl App {
         }
     }
 
-    /// The Inbox: Needs you, then Sessions in tab order, each session once (spec:
-    /// Inbox, backlog #342). A group shows only while it has rows; its name and
+    /// The Inbox: Needs you, then Sessions: every session in tab order (spec:
+    /// Inbox, backlog #342, #387). A group shows only while it has rows; its name and
     /// count head it (Needs you's in its state's mark and color), then a hairline
     /// to the frame (backlog #286). `area` is inside the frame.
     fn draw_inbox(&self, frame: &mut ratatui::Frame, area: Rect, now: u64, spin: usize) {
         let t = self.settings.theme;
-        let others = self.others();
+        let listed = self.listed();
         let inner = area;
 
-        if self.need_you() == 0 && others.is_empty() {
+        if self.need_you() == 0 && listed.is_empty() {
             let calm = if t.rain.is_some() {
                 Line::from(vec![
                     "> ".fg(t.accent).bold(),
@@ -6770,15 +7156,16 @@ impl App {
                     let tab = self.tab_of(self.queue[q].session);
                     inbox_queue_row(&self.queue[q], tab, now, spin, width, t)
                 }
+                InboxRow::Move(m) => move_row(&self.moves[m], now, width, t),
                 InboxRow::Decide => self.decide_row(now, width),
                 InboxRow::Ready => self.ready_row(now, width),
                 InboxRow::Filed => self.filed_row(now, width),
                 InboxRow::Disk => self.disk_row(width),
                 InboxRow::Session(id) => {
-                    let s = others.iter().find(|s| s.id == id).expect("listed");
+                    let s = listed.iter().find(|s| s.id == id).expect("listed");
                     // The group's label before its first row.
                     if i == 0 || !matches!(rows[i - 1], InboxRow::Session(_)) {
-                        label(&mut lines, "Sessions", others.len());
+                        label(&mut lines, "Sessions", listed.len());
                     }
                     inbox_session_row(s, self.tab_of(id), now, spin, width, t)
                 }
@@ -6936,6 +7323,9 @@ impl App {
     /// The selected session: its full summary, then the bottom of its screen.
     fn draw_preview(&self, frame: &mut ratatui::Frame, area: Rect) {
         let t = self.settings.theme;
+        if let Some(run) = &self.run {
+            return run.draw(frame, area, t);
+        }
         if self.row() == Some(InboxRow::Compose) {
             let block = frame_block(
                 Line::from(vec![
@@ -7038,12 +7428,91 @@ impl App {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
             return;
         }
+        if let Some(InboxRow::Move(i)) = self.row() {
+            let m = &self.moves[i];
+            let mut lines = vec![
+                Line::from(m.text.clone().fg(t.fg).bold()),
+                Line::from(m.what.clone().fg(t.secondary())),
+            ];
+            if m.from.len() > 1 {
+                lines.push(Line::from(
+                    format!("said by {} sessions", m.from.len()).fg(t.muted),
+                ));
+            }
+            lines.extend(m.marks.iter().map(|k| Line::from(k.clone().fg(t.needs))));
+            lines.push(Line::default());
+            let mut keys = format!("↩ {}", move_door_word(m));
+            if let Some(verb) = move_verb(m) {
+                keys.push_str(&format!(" · a {verb}"));
+            }
+            lines.push(Line::from(keys.fg(t.muted)));
+            let block = frame_block(Line::from(" your move ".fg(t.fg).bold()), t);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+            return;
+        }
         let (selected, _) = self.selection();
         let session = selected.and_then(|id| self.sessions.iter().find(|s| s.id == id));
         let Some(session) = session else {
             return;
         };
         self.draw_session_preview(frame, area, session, false);
+    }
+
+    /// The most rows of each side's version a conflict shows in a detail.
+    const CONFLICT_ROWS: usize = 8;
+
+    /// Two agents' versions of the lines they conflict on, side by side (backlog
+    /// #350): the owner's on the left. Text only, no box: a rule between them.
+    fn conflict_lines(c: &valkyrie_proto::Conflict, width: usize, t: &Theme) -> Vec<Line<'static>> {
+        let col = width.saturating_sub(3) / 2;
+        let mut lines = vec![Line::from(vec![
+            "conflict in ".fg(t.muted),
+            fit(&c.file, width.saturating_sub(12)).fg(t.fg).bold(),
+        ])];
+        let [Some(a), Some(b)] = [c.sides.first(), c.sides.get(1)] else {
+            return lines;
+        };
+        let head = |s: &valkyrie_proto::ConflictSide| {
+            let owns = if s.session == c.owner {
+                " · owner"
+            } else {
+                ""
+            };
+            let at = if s.lines.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", s.lines)
+            };
+            format!("#{} {}{owns}{at}", s.session, s.name)
+        };
+        let row = |l: String, r: String, style: fn(String, &Theme) -> Span<'static>| {
+            Line::from(vec![
+                style(pad(&fit(&l, col), col), t),
+                " │ ".fg(t.border),
+                style(fit(&r, col), t),
+            ])
+        };
+        lines.push(row(head(a), head(b), |s, t| s.fg(t.muted)));
+        let text = |s: &valkyrie_proto::ConflictSide| -> Vec<String> {
+            if s.text.is_empty() {
+                return vec!["(removed, or not kept)".into()];
+            }
+            s.text.lines().map(|l| l.replace('\t', "    ")).collect()
+        };
+        let (left, right) = (text(a), text(b));
+        let n = left.len().max(right.len());
+        for i in 0..n.min(Self::CONFLICT_ROWS) {
+            let at = |v: &[String]| v.get(i).cloned().unwrap_or_default();
+            lines.push(row(at(&left), at(&right), |s, t| s.fg(t.fg)));
+        }
+        if n > Self::CONFLICT_ROWS {
+            lines.push(Line::from(
+                format!("  +{} more lines", n - Self::CONFLICT_ROWS).fg(t.muted),
+            ));
+        }
+        lines
     }
 
     /// The most rows of a session's work its detail lists before `+N more`.
@@ -7168,6 +7637,16 @@ impl App {
             head.push(Line::from(summary.clone().fg(t.fg)));
         }
         let summary_room = u16::from(status.summary.is_some()); // room to wrap
+        // A conflict with another agent it waits on you for: both versions.
+        let conflict = self
+            .queue
+            .iter()
+            .find(|q| q.session == session.id)
+            .and_then(|q| q.flag.as_ref()?.conflict.as_ref());
+        if let Some(c) = conflict {
+            head.push(Line::default());
+            head.extend(Self::conflict_lines(c, inner.width as usize, t));
+        }
         // What's left of its work (backlog #346), under a gap, when it has any.
         let work = self.work_lines(session.id, inner.width as usize);
         if !work.is_empty() {
@@ -8532,6 +9011,41 @@ fn program(s: &SessionInfo) -> String {
     }
 }
 
+/// A session's re-entry card (backlog #360) over the top rows of its pane `r`:
+/// plain text on the page's background, a muted label then the line, no box
+/// (TUI rule 8). Over the bottom rows instead when the program's cursor sits
+/// in the top ones, so the card never hides where you'd type.
+fn draw_reentry(
+    buf: &mut ratatui::buffer::Buffer,
+    r: Rect,
+    card: &valkyrie_proto::Reentry,
+    cursor_row: Option<u16>,
+    bg: style::Color,
+    t: &Theme,
+) {
+    let lines = card.lines();
+    let n = lines.len() as u16;
+    if n == 0 || r.height <= n || r.width < 12 {
+        return;
+    }
+    let top = if cursor_row.is_some_and(|y| y < n) {
+        r.bottom() - n
+    } else {
+        r.y
+    };
+    const LABEL: usize = 8;
+    for (i, (label, text)) in lines.into_iter().enumerate() {
+        let row = Rect::new(r.x, top + i as u16, r.width, 1);
+        buf.set_style(row, style::Style::new().bg(bg));
+        let room = (r.width as usize).saturating_sub(LABEL + 1);
+        let line = Line::from(vec![
+            format!(" {label:<width$}", width = LABEL - 1).fg(t.muted),
+            fit(text, room).fg(t.fg),
+        ]);
+        buf.set_line(row.x, row.y, &line, row.width);
+    }
+}
+
 /// `text` cut to `max` columns, with `…` when cut.
 fn fit(text: &str, max: usize) -> String {
     if text.width() <= max {
@@ -8553,7 +9067,7 @@ fn fit(text: &str, max: usize) -> String {
 /// A quiet frame around a home pane: rounded, in the border color, its title on
 /// the top edge. Not a dialog: nothing behind it dims and the footer stays
 /// (decision #86, amending rule 8).
-fn frame_block(title: Line<'static>, t: &Theme) -> Block<'static> {
+pub(crate) fn frame_block(title: Line<'static>, t: &Theme) -> Block<'static> {
     // `╭─ Inbox ─…`: a step of rule before the title, off the corner.
     let mut spans = vec!["─".fg(t.border)];
     spans.extend(title.spans);
@@ -8802,6 +9316,53 @@ fn pad(text: &str, cells: usize) -> String {
 
 /// A record's row in Needs you (a batched decisions or filed row): its square
 /// marker, a count for a name, no repo, what's in it, and how long it's waited.
+/// What `a` posts on a plan to approve it: a comment the lifecycle counts as an
+/// approval (`lifecycle::approves`) and its agent hears at its next prompt.
+const APPROVE_COMMENT: &str = "lgtm";
+
+/// A move's row (backlog #359): the verb and its object as the name, then what
+/// the work is and any ⚠ the facts raised.
+fn move_row(m: &valkyrie_proto::Move, now: u64, width: usize, t: &Theme) -> Line<'static> {
+    let mut text = vec![m.what.clone().fg(t.secondary())];
+    if m.from.len() > 1 {
+        text.push(format!(" · {} sessions", m.from.len()).fg(t.muted));
+    }
+    for mark in &m.marks {
+        text.push(format!(" {mark}").fg(t.needs));
+    }
+    record_row(
+        "●".fg(t.needs),
+        &m.text,
+        text,
+        age(m.last_ms, now),
+        width,
+        t,
+    )
+}
+
+/// What Enter on a move opens, for its hint.
+fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
+    use valkyrie_proto::{Door, MoveKind};
+    match m.door {
+        Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
+        Door::Pr { .. } => "open PR",
+        Door::Doc { .. } => "read plan",
+        Door::Item { .. } => "show item",
+        Door::Session { .. } | Door::Resume { .. } => "open",
+    }
+}
+
+/// What `a` does on a move, when the Inbox can do it itself.
+fn move_verb(m: &valkyrie_proto::Move) -> Option<&'static str> {
+    use valkyrie_proto::{Door, MoveKind};
+    match (m.kind, &m.door) {
+        (MoveKind::Approve, Door::Doc { .. }) => Some("approve"),
+        (MoveKind::Ship, Door::Item { .. }) => Some("ship"),
+        (MoveKind::Accept, Door::Item { .. }) => Some("accept"),
+        _ => None,
+    }
+}
+
 fn record_row(
     mark: Span<'static>,
     name: &str,
@@ -8893,7 +9454,11 @@ fn inbox_queue_row(
     t: &Theme,
 ) -> Line<'static> {
     let s = &q.status;
-    let mut text = vec![s.summary.clone().unwrap_or_default().fg(t.secondary())];
+    // Its agent's wrap-up, once its turn ended, says more than the guessed summary.
+    let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref(), q.work.as_ref())
+        .or_else(|| s.summary.clone())
+        .unwrap_or_default();
+    let mut text = vec![said.fg(t.secondary())];
     // The supervisor's offer on a flag (ADR-0019 §2): `a` takes it.
     if let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref()) {
         text.push("  → ".fg(t.muted));
@@ -8941,7 +9506,9 @@ fn inbox_session_row(
             &jiff::tz::TimeZone::system(),
         ))
     } else {
-        s.status.summary.clone()
+        // Its agent's wrap-up, once its turn ended, says more than the guessed one.
+        valkyrie_proto::wrap::shown(s.status.state, s.wrap.as_ref(), s.work.as_ref())
+            .or_else(|| s.status.summary.clone())
     };
     if let Some(summary) = summary {
         if !text.is_empty() && s.exited.is_some() {
@@ -8957,10 +9524,22 @@ fn inbox_session_row(
     if s.status.agent != "generic" && !s.status.hooked {
         text.push("  no hooks yet".fg(t.secondary()).italic());
     }
-    // Another live agent changed the same files (ADR-0019 §1).
+    // A cheap model's second look at it while it's stuck (backlog #352): words,
+    // in the text's own color, since it says nothing of its state.
+    if let Some(ghost) = &s.ghost {
+        text.push("  · ".fg(t.muted));
+        text.push(ghost.clone().fg(t.secondary()));
+    }
+    // Another live agent's work conflicts with this one's (ADR-0019 §1). Being
+    // untangled carries its own ⇄ (backlog #349); a bare overlap gets ⚠.
     if let Some(overlap) = &s.overlap {
         // A warning, not a state: the glyph says so, the stuck color would lie.
-        text.push("  ⚠ ".fg(t.secondary()));
+        let glyph = if overlap.starts_with('⇄') {
+            "  "
+        } else {
+            "  ⚠ "
+        };
+        text.push(glyph.fg(t.secondary()));
         text.push(overlap.clone().fg(t.secondary()));
     }
     inbox_row(
@@ -9515,8 +10094,12 @@ fn stdin_bytes() -> mpsc::Receiver<Vec<u8>> {
 enum Anchor {
     /// The Decide or Filed row.
     Record(InboxRow),
-    /// A session, in Needs you or below it.
+    /// A session, by its ask in Needs you, else its row under Sessions.
     Session(Option<SessionId>),
+    /// A session's row under Sessions.
+    Listed(SessionId),
+    /// A move, by its kind and text (backlog #359).
+    Move(valkyrie_proto::MoveKind, String),
 }
 
 /// A row of the Inbox (spec: Inbox).
@@ -9528,6 +10111,9 @@ enum InboxRow {
     Disk,
     /// A session waiting on you, by its place in the queue.
     Queue(usize),
+    /// Something only you can do that a session's work leaves (backlog #359), by
+    /// its place in the moves.
+    Move(usize),
     /// Decisions agents proposed, as one row.
     Decide,
     /// Backlog items the supervisor offers to start, as one row.
@@ -9625,6 +10211,7 @@ const MEMORY_TABS: [MemoryTab; 5] = [
 /// is boxed: the pages differ a lot in size, more so on some platforms.
 enum Parked {
     Backlog(Box<backlog::Page>),
+    Watch(Box<watch::Page>),
     Wiki(Box<wiki::Page>),
     Digest(Box<digest::Page>),
 }
@@ -9641,6 +10228,9 @@ enum HomeKey {
     /// `#`: the composer, finding a backlog item to start.
     ComposeItem,
     Kill,
+    /// Puts the selected session's item back in the backlog, from its
+    /// close-out (backlog #362): `B`, as on the backlog page.
+    ReturnItem,
     /// Open the settings panel.
     Settings,
     Rename,
@@ -9683,6 +10273,10 @@ enum HomeKey {
     Help,
     /// Esc: back from a session's detail screen.
     Back,
+    /// `f`: watch the selected session, or stop.
+    Follow,
+    /// `F`: Watch, the sessions you watch side by side.
+    Watch,
     Quit,
 }
 
@@ -9752,7 +10346,10 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             b'\t' => Some(HomeKey::NextWaiting),
             d @ b'1'..=b'9' => Some(HomeKey::Answer(d - b'0')),
             b'A' => Some(HomeKey::Adopt),
+            b'B' => Some(HomeKey::ReturnItem),
             b'o' => Some(HomeKey::Other),
+            b'f' => Some(HomeKey::Follow),
+            b'F' => Some(HomeKey::Watch),
             b'q' | 0x03 => Some(HomeKey::Quit),
             // A lone Esc: sequences and Alt keys were taken above.
             0x1b if rest.len() == 1 => Some(HomeKey::Back),
@@ -9894,6 +10491,16 @@ fn added_repo(
         .map(|r| r.path.clone())
 }
 
+/// What the column beside a session opens for a mention the daemon passed: the
+/// doc a docs-folder path is, by its key (backlog #385), or a file of the
+/// session's by its path.
+fn beside_key(m: &valkyrie_proto::FileMention) -> String {
+    match &m.doc {
+        Some(key) => key.clone(),
+        None => format!("{}{}", docs::FILE, m.path),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9917,6 +10524,69 @@ mod tests {
             paused_line(&s, 1_798_762_800 - 6 * 86_400, &tz),
             "paused · weekly limit · resets Fri 00:20"
         );
+    }
+
+    /// A conflict that went to the user shows both versions side by side, the
+    /// owner's on the left, cut to the rows it has (backlog #350).
+    #[test]
+    fn a_conflict_shows_both_versions_side_by_side() {
+        use valkyrie_proto::{Conflict, ConflictSide};
+        let side = |session, name: &str, text: &str| ConflictSide {
+            session,
+            name: name.into(),
+            branch: format!("feat/{name}"),
+            lines: "line 3".into(),
+            text: text.into(),
+        };
+        let more: String = (0..12).map(|n| format!("web {n}\n")).collect();
+        let c = Conflict {
+            file: "src/a.rs".into(),
+            owner: 1,
+            sides: vec![side(1, "api", "api 3\n"), side(2, "web", &more)],
+        };
+        // 25 columns each, a rule between.
+        let text: Vec<String> = App::conflict_lines(&c, 53, &theme::DRACULA)
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert_eq!(text[0], "conflict in src/a.rs");
+        assert_eq!(
+            text[1],
+            format!("{:<25} │ #2 web · line 3", "#1 api · owner · line 3")
+        );
+        assert_eq!(text[2], format!("{:<25} │ web 0", "api 3"));
+        assert_eq!(text[3], format!("{:<25} │ web 1", ""));
+        // Too narrow for a side: it's cut, not wrapped.
+        let narrow = App::conflict_lines(&c, 23, &theme::DRACULA);
+        let row: String = narrow[1].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            row.starts_with("#1 api · …") && row.contains(" │ "),
+            "{row}"
+        );
+        assert_eq!(text.len(), 2 + App::CONFLICT_ROWS + 1);
+        assert_eq!(text.last().unwrap(), "  +4 more lines");
+    }
+
+    /// A session being untangled from another (backlog #349) shows its ⇄ note as
+    /// it comes; a bare overlap is marked as a warning.
+    #[test]
+    fn an_untangling_note_keeps_its_own_glyph() {
+        let shown = |overlap: &str| {
+            let mut s = info(1);
+            s.overlap = Some(overlap.into());
+            let line = inbox_session_row(&s, None, 0, 0, 200, &theme::DRACULA);
+            line.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        let untangling = shown("⇄ untangling src/a.rs line 3 with #2 web (#2 owns it)");
+        assert!(
+            untangling.contains("  ⇄ untangling src/a.rs line 3 with #2 web (#2 owns it)")
+                && !untangling.contains('⚠'),
+            "{untangling}"
+        );
+        assert!(shown("overlaps session web on src/a.rs").contains("⚠ overlaps session web"));
     }
 
     /// `$VISUAL` may quote a path with spaces and carry arguments: it runs
@@ -10140,7 +10810,12 @@ mod tests {
             chat: None,
             overlap: None,
             report: None,
+            ghost: None,
+            wrap: None,
+            work: None,
+            goal: None,
             supervisor: false,
+            board: None,
         }
     }
 
@@ -10153,6 +10828,8 @@ mod tests {
             status: AgentStatus::default(),
             flag: None,
             report: None,
+            wrap: None,
+            work: None,
         }
     }
 
@@ -10418,6 +11095,14 @@ mod tests {
                         listed.retain(|s| s.id != session);
                         Reply::Done
                     }
+                    ClientMsg::CloseOut { session, act, .. } => {
+                        if act == valkyrie_proto::CloseAct::Close {
+                            listed.retain(|s| s.id != session);
+                        }
+                        Reply::Text {
+                            text: format!("{act:?}"),
+                        }
+                    }
                     // Session 1 wrote doc 8; the rest wrote none.
                     ClientMsg::Docs {
                         session: Some(id), ..
@@ -10468,6 +11153,22 @@ mod tests {
         (app, sent)
     }
 
+    /// A passed mention opens a file of the session's by its path, or the doc a
+    /// docs-folder path is by its key (backlog #385).
+    #[test]
+    fn a_passed_mention_opens_its_file_or_its_doc() {
+        let m = |doc: Option<&str>| valkyrie_proto::FileMention {
+            given: "/home/me/docs/repos/x/retro.md".into(),
+            path: "/home/me/docs/repos/x/retro.md".into(),
+            doc: doc.map(Into::into),
+        };
+        assert_eq!(beside_key(&m(Some("16"))), "16");
+        assert_eq!(
+            beside_key(&m(None)),
+            format!("{}/home/me/docs/repos/x/retro.md", docs::FILE)
+        );
+    }
+
     /// Doc 8, as `answering_app` has it: with its text when read.
     fn fake_doc(text: bool) -> valkyrie_proto::Doc {
         valkyrie_proto::Doc {
@@ -10488,6 +11189,68 @@ mod tests {
             text: text
                 .then(|| "---\nvalk-id: 8\n---\n# Rollout\n\nShip the canary first.\n".into()),
         }
+    }
+
+    /// Attaching to a session whose turn ended since anyone looked shows its
+    /// re-entry card over the top of its screen (backlog #360): plain text,
+    /// no box, gone at the first key. One already seen shows none.
+    #[tokio::test]
+    async fn a_reentry_card_shows_until_you_type() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-reentry-{}", std::process::id()));
+        let mut ended = info(1);
+        ended.status.state = AgentState::ReviewReady;
+        ended.status.seen = false;
+        ended.goal = Some("add a re-entry card".into());
+        ended.wrap = Some(valkyrie_proto::Wrap {
+            stage: Some(valkyrie_proto::Stage::InPr),
+            done: "phase 1 done".into(),
+            you: vec!["merge PR #381".into()],
+            ..Default::default()
+        });
+        let mut seen = ended.clone();
+        seen.id = 2;
+        seen.status.seen = true;
+        let (mut app, _sent) = answering_app(&dir, vec![ended, seen]).await;
+        app.attach(1).await;
+        let card = app.view.as_ref().and_then(|v| v.reentry.clone());
+        assert!(card.is_some(), "a card for a turn ended unseen");
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 29)).unwrap();
+        let draw = |app: &App, terminal: &mut Terminal<TestBackend>| {
+            terminal
+                .draw(|frame| app.draw_panes(frame, Rect::new(0, 0, 120, 29), true))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..3)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let screen = draw(&app, &mut terminal);
+        assert!(screen.contains(" Goal   add a re-entry card"), "{screen}");
+        assert!(screen.contains(" Got to in-pr · phase 1 done"), "{screen}");
+        assert!(screen.contains(" Needs  you: merge PR #381"), "{screen}");
+        assert!(
+            !screen.contains('│') && !screen.contains('─'),
+            "no box: {screen}"
+        );
+
+        // The first key takes it down.
+        app.on_keys(b"x".to_vec()).await;
+        assert_eq!(app.view.as_ref().and_then(|v| v.reentry.clone()), None);
+        assert!(!draw(&app, &mut terminal).contains("Goal"));
+
+        // Already looked at: no card.
+        app.attach(2).await;
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(2));
+        assert_eq!(app.view.as_ref().and_then(|v| v.reentry.clone()), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The docs a session wrote open beside its panes (backlog #311): `D` in tab
@@ -10723,7 +11486,7 @@ mod tests {
     }
 
     /// One selection runs over the Inbox: the queue, then one row for every
-    /// proposal, then the sessions not in the queue (each session once). It stays
+    /// proposal, then every session, the queued one too (backlog #387). It stays
     /// on its row as the rows above it come and go.
     #[tokio::test]
     async fn selection_runs_over_queue_decisions_and_sessions() {
@@ -10762,6 +11525,7 @@ mod tests {
                 // a/d answer the oldest proposal, the one the detail shows.
                 (Some("one".into()), None, None),
                 (None, None, Some(1)),
+                (None, None, Some(2)),
             ]
         );
 
@@ -10778,12 +11542,13 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The Inbox is one list, Needs you then Sessions, and draws each session
-    /// once: a waiting one isn't listed again below. Sessions keeps tab order
-    /// whatever each one's state, and each row shows its tab number (Alt+digit).
-    /// Rows carry no path, command or adapter column.
+    /// The Inbox is one list, Needs you then Sessions. Sessions lists every
+    /// session, waiting or not, so its count is how many you have going and never
+    /// drops when one asks (backlog #387). It keeps tab order whatever each one's
+    /// state, and each row shows its tab number (Alt+digit). Rows carry no path,
+    /// command or adapter column.
     #[tokio::test]
-    async fn inbox_draws_each_session_once_in_tab_order() {
+    async fn inbox_sessions_list_every_session_in_tab_order() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-inbox-{}", std::process::id()));
@@ -10819,8 +11584,8 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            [None, Some(2), Some(3), Some(1)],
-            "the composer, then each session once, the rest in tab order"
+            [None, Some(2), Some(3), Some(1), Some(2)],
+            "the composer, the ask, then every session in tab order"
         );
 
         for (width, height) in [(80, 24), (100, 30), (140, 40)] {
@@ -10845,20 +11610,25 @@ mod tests {
             let find = |what: &str| rows.iter().position(|r| r.contains(what));
             let (needs, sessions) = (
                 find("Needs you 1").expect("Needs you"),
-                find("Sessions 2").expect("Sessions"),
+                find("Sessions 3").expect("Sessions"),
             );
             assert!(needs < sessions, "{text}");
             assert!(
                 find(" Running ").is_none() && find(" Quiet ").is_none(),
                 "{text}"
             );
-            // The list (left of any preview) names each session once.
+            // The list (left of any preview) names every session under Sessions,
+            // the waiting one too.
             let list: String = rows
                 .iter()
                 .map(|r| r.chars().take(70).collect::<String>())
                 .collect();
+            let below: String = rows[sessions..]
+                .iter()
+                .map(|r| r.chars().take(70).collect::<String>())
+                .collect();
             for name in ["asker says hi", "builder says hi", "shell says hi"] {
-                assert_eq!(list.matches(name).count(), 1, "{name} at {width}: {text}");
+                assert_eq!(below.matches(name).count(), 1, "{name} at {width}: {text}");
             }
             assert!(
                 (needs..sessions).any(|y| rows[y].contains(" 3 ● asker")),
@@ -10972,6 +11742,7 @@ mod tests {
                 InboxRow::Queue(0),
                 InboxRow::Decide,
                 InboxRow::Filed,
+                InboxRow::Session(1),
                 InboxRow::Session(2)
             ]
         );
@@ -11388,7 +12159,7 @@ mod tests {
         let y = head("Needs you");
         assert!(row(y).contains("● Needs you"), "{}", row(y));
         assert_eq!(buffer[(at(y, "Needs you"), y)].fg, t.needs);
-        let y = head("Sessions 2");
+        let y = head("Sessions 3");
         assert_eq!(buffer[(at(y, "Sessions"), y)].fg, t.muted);
         assert!(!row(y).contains('○') && !row(y).contains('◐'), "{}", row(y));
         for y in [head("Needs you"), y] {
@@ -11516,7 +12287,10 @@ mod tests {
             "· #324  required Add UI to web  in progress",
             "· #365  related  Daemon answers an empty request badly  proposed",
             "✓ #325  required Add the api call  shipped",
-            "2 left",
+            // Its parent's other pieces are its chain too (#362).
+            "✓ #341  required Another piece  shipped",
+            // What it filed is listed, but doesn't hold its chain open.
+            "1 left",
         ] {
             assert!(screen.contains(want), "lacks {want:?}:\n{screen}");
         }
@@ -11561,10 +12335,15 @@ mod tests {
         app.selected = 2;
         app.on_push(ServerMsg::Queue {
             items: vec![queued(1)],
+            moves: vec![],
         })
         .unwrap();
         assert_eq!(app.selected, 1, "the TUI opens on what waits");
-        app.on_push(ServerMsg::Queue { items: vec![] }).unwrap();
+        app.on_push(ServerMsg::Queue {
+            items: vec![],
+            moves: vec![],
+        })
+        .unwrap();
         assert_eq!(
             app.row(),
             Some(InboxRow::Compose),
@@ -11575,31 +12354,39 @@ mod tests {
         app.selected = 3; // session 3
         app.on_push(ServerMsg::Queue {
             items: vec![queued(1)],
+            moves: vec![],
         })
         .unwrap();
-        assert_eq!(app.selection().0, Some(3));
-        // Session 1 moved up into the queue, so it's no longer listed below it.
-        assert_eq!(app.selected, 3);
+        // Session 1's ask came in above; Sessions still lists all three, so the
+        // cursor moves down one with its row (backlog #387).
+        assert_eq!((app.selected, app.selection().0), (4, Some(3)));
         app.selected = 1; // queue row for session 1
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
+            moves: vec![],
         })
         .unwrap();
         assert_eq!(app.selection(), (Some(1), app.queue.get(1)));
-        // A session below that starts asking moves up into the queue; the cursor
-        // goes with it, and back down when it's answered.
-        app.selected = 3; // session 3, under the queue's two rows
+        // On a row under Sessions, the cursor stays on it when that session
+        // starts asking: the row doesn't leave Sessions.
+        app.selected = 5; // session 3, under the queue's two rows and S1, S2
         assert_eq!(app.selection(), (Some(3), None));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(3), queued(2), queued(1)],
+            moves: vec![],
         })
         .unwrap();
-        assert_eq!((app.selected, app.selection().0), (1, Some(3)));
+        assert_eq!((app.selected, app.selection()), (6, (Some(3), None)));
+        // On its ask, the cursor follows the session down to its row under
+        // Sessions once it's answered.
+        app.selected = 1;
+        assert_eq!(app.selection().0, Some(3));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
+            moves: vec![],
         })
         .unwrap();
-        assert_eq!((app.selected, app.selection()), (3, (Some(3), None)));
+        assert_eq!((app.selected, app.selection()), (5, (Some(3), None)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -11677,6 +12464,8 @@ mod tests {
                     status: s.status.clone(),
                     flag: None,
                     report: None,
+                    wrap: None,
+                    work: None,
                 }
             })
             .collect();
@@ -11778,6 +12567,7 @@ mod tests {
                 alt: Some(StepAction::CiFix),
             }),
             working: false,
+            conflict: None,
         });
         app.sessions = vec![s];
         app.queue = vec![row];
@@ -11865,6 +12655,8 @@ mod tests {
                         status: s.status.clone(),
                         flag: None,
                         report: None,
+                        wrap: None,
+                        work: None,
                     }
                 })
                 .collect();
@@ -12231,6 +13023,112 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The Inbox lists the moves the daemon pushes with the queue (backlog #359):
+    /// each its own Needs-you row, counted, with its verb on `a`; `a` on a ship
+    /// ships the item, and a refusal is said.
+    #[tokio::test]
+    async fn moves_are_inbox_rows_and_a_does_them() {
+        use std::sync::{Arc, Mutex};
+        use valkyrie_proto::codec::{read_frame, write_frame};
+        use valkyrie_proto::{ClientMsg, Door, ItemStatus, Move, MoveKind};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-moves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let socket = dir.join("s.sock");
+        valkyrie_proto::ensure_private_dir(&dir).unwrap();
+        #[cfg_attr(unix, allow(unused_mut))]
+        let mut listener = valkyrie_proto::ipc::Listener::bind(&socket).unwrap();
+        // A daemon that refuses every change and keeps what it was sent.
+        let seen: Arc<Mutex<Vec<ClientMsg>>> = Arc::default();
+        let kept = seen.clone();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut rd, mut wr) = tokio::io::split(stream);
+            while let Ok(Some(msg)) = read_frame::<_, ClientMsg>(&mut rd).await {
+                kept.lock().unwrap().push(msg.clone());
+                let answer = match msg {
+                    ClientMsg::ChangeItem { req, .. } | ClientMsg::CommentDoc { req, .. } => {
+                        ServerMsg::Err {
+                            req,
+                            message: "no changes here".into(),
+                        }
+                    }
+                    _ => continue,
+                };
+                if write_frame(&mut wr, &answer).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let (client, _) = Client::connect(&socket).await.unwrap();
+        let mut app = App::new(client, PathBuf::new());
+        app.settings = Settings::default();
+        let mv = |kind, text: &str, door| Move {
+            kind,
+            text: text.into(),
+            what: "lifecycle 5/6".into(),
+            door,
+            from: vec!["k1".into()],
+            marks: Vec::new(),
+            last_ms: 0,
+        };
+        app.on_push(ServerMsg::Queue {
+            items: vec![],
+            moves: vec![
+                mv(
+                    MoveKind::Merge,
+                    "merge PR #12",
+                    Door::Pr {
+                        url: "https://github.com/o/r/pull/12".into(),
+                    },
+                ),
+                mv(MoveKind::Ship, "ship #359", Door::Item { id: 41 }),
+            ],
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), 2);
+        let rows = app.inbox_rows();
+        assert_eq!(&rows[1..3], &[InboxRow::Move(0), InboxRow::Move(1)]);
+        // It rests on the first: a merge opens the review run (#365), nothing to do with `a`.
+        assert_eq!(app.row(), Some(InboxRow::Move(0)));
+        let footer = |app: &App| {
+            let (line, _) = app.footer_line(120, false);
+            line.spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        assert!(footer(&app).contains("review run"), "{}", footer(&app));
+        assert!(!footer(&app).contains("ship"), "{}", footer(&app));
+        app.cursor_moved = true;
+        app.selected = 2;
+        assert_eq!(app.row(), Some(InboxRow::Move(1)));
+        assert!(footer(&app).contains("ship"), "{}", footer(&app));
+        app.on_home_key(HomeKey::Accept).await;
+        let sent = seen.lock().unwrap().clone();
+        assert!(
+            sent.iter().any(|m| matches!(
+                m,
+                ClientMsg::ChangeItem {
+                    id: 41,
+                    change: ItemChange::Status {
+                        status: ItemStatus::Shipped
+                    },
+                    ..
+                }
+            )),
+            "{sent:?}"
+        );
+        assert_eq!(app.status, "can't: no changes here");
+        // Done elsewhere: the daemon's next push takes it away.
+        app.on_push(ServerMsg::Queue {
+            items: vec![],
+            moves: vec![],
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Alt-a opens the backlog page typing a new bug, from a session, tab mode or
     /// home; ↩ adds it and Esc or ^C cancels, and either goes back where it began.
     /// Nothing after the ↩ in the same read runs as a page command, a pasted line
@@ -12294,6 +13192,7 @@ mod tests {
                             pr: None,
                             filed_by: None,
                             unaccepted: false,
+                            via_plan: None,
                             pr_closed: false,
                             joined: Default::default(),
                             notes: Vec::new(),
@@ -12346,6 +13245,7 @@ mod tests {
                 pr: None,
                 filed_by: None,
                 unaccepted: false,
+                via_plan: None,
                 pr_closed: false,
                 joined: Default::default(),
                 notes: Vec::new(),
@@ -12519,6 +13419,7 @@ mod tests {
             pr: None,
             filed_by: None,
             unaccepted: false,
+            via_plan: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -14421,6 +15322,96 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Backlog #362: a session that reads all clear closes on one `x`; one with
+    /// pieces left offers to go on (`a`), to return its item (`B`), or to close
+    /// anyway (`x` twice).
+    #[tokio::test]
+    async fn an_all_clear_session_closes_on_one_x() {
+        use valkyrie_proto::{ClientMsg, Work};
+        let dir =
+            std::env::temp_dir().join(format!("valkyrie-tui-closeout-{}", std::process::id()));
+        let idle = AgentStatus {
+            state: AgentState::Idle,
+            ..AgentStatus::default()
+        };
+        let work = |close| {
+            Some(Work {
+                line: "x".into(),
+                close: Some(close),
+                ..Work::default()
+            })
+        };
+        let sessions = vec![
+            SessionInfo {
+                name: "alpha".into(),
+                status: idle.clone(),
+                work: work(CloseOut::Clear),
+                ..info(9001)
+            },
+            SessionInfo {
+                name: "bravo".into(),
+                status: idle.clone(),
+                work: work(CloseOut::Left {
+                    left: vec![348, 349],
+                    next: Some(348),
+                    back: Some(7),
+                }),
+                ..info(9002)
+            },
+        ];
+        let (mut app, sent) = answering_app(&dir, sessions).await;
+        let pick = |app: &mut App, id| {
+            app.selected = app
+                .inbox_rows()
+                .iter()
+                .position(|r| *r == InboxRow::Session(id))
+                .unwrap();
+        };
+        let footer = |app: &App| -> String {
+            let (line, _) = app.footer_line(120, false);
+            line.spans.iter().map(|s| s.content.as_ref()).collect()
+        };
+        let closes = |sent: &Sent, id, want| {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter(|m| matches!(m, ClientMsg::CloseOut { session, act, .. } if *session == id && *act == want))
+                .count()
+        };
+
+        pick(&mut app, 9001);
+        assert!(
+            footer(&app).contains("x close, all clear"),
+            "{}",
+            footer(&app)
+        );
+        app.on_input(b"x".to_vec()).await;
+        assert_eq!(closes(&sent, 9001, CloseAct::Close), 1, "{}", app.status);
+        assert!(app.sessions.iter().all(|s| s.id != 9001));
+
+        pick(&mut app, 9002);
+        let hints = footer(&app);
+        for want in ["a continue #348", "B return to backlog", "x close anyway"] {
+            assert!(hints.contains(want), "{hints}");
+        }
+        app.on_input(b"a".to_vec()).await;
+        assert_eq!(closes(&sent, 9002, CloseAct::Continue), 1);
+        // Set by hand above, the cursor doesn't follow its row through a refresh.
+        pick(&mut app, 9002);
+        app.on_input(b"B".to_vec()).await;
+        assert_eq!(closes(&sent, 9002, CloseAct::Return), 1, "{}", app.status);
+        pick(&mut app, 9002);
+        app.on_input(b"x".to_vec()).await;
+        assert_eq!(
+            closes(&sent, 9002, CloseAct::Close),
+            0,
+            "one x only arms it"
+        );
+        app.on_input(b"x".to_vec()).await;
+        assert_eq!(closes(&sent, 9002, CloseAct::Close), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// What a key says on a page shows on the page, in the row over its keys,
     /// and goes with the next key (backlog #277).
     #[tokio::test]
@@ -15306,6 +16297,7 @@ mod tests {
             pr: None,
             filed_by: None,
             unaccepted: false,
+            via_plan: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),

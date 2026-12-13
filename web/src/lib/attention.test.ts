@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, recordLine, sessionKind, waitingSessions, type Waiting } from "./attention";
-import type { AgentState, Decision, Item, LaunchOffer, QueueItem } from "../proto";
+import { attention, bytes, diskLine, filedLine, moveDo, moveOpens, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import type { AgentState, Decision, Door, Item, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
 
 const q = (session: number, state: AgentState, since: number, flag = false): QueueItem =>
   ({
@@ -62,6 +62,33 @@ describe("attention", () => {
   });
 });
 
+const mv = (kind: MoveKind, text: string, door: Door, last_ms = 0): Move => ({ kind, text, what: "w", door, from: ["k"], last_ms });
+
+describe("moves (#359)", () => {
+  it("come after the waiting sessions and before records, in the daemon's urgency order", () => {
+    const got = list({
+      queue: [q(1, "needs_input", 3)],
+      // Most urgent first, whatever their age.
+      moves: [mv("approve", "approve plan (doc 20)", { to: "doc", id: 20 }, 9), mv("merge", "merge PR #12", { to: "pr", url: "https://g/o/r/pull/12" }, 1)],
+      proposals: [decision(7, 0)],
+    });
+    expect(got.map((a) => a.key)).toEqual(["s1", "mapprove:approve plan (doc 20)", "mmerge:merge PR #12", "d/r/api#7"]);
+    expect(waitingSessions(got)).toEqual([1]);
+  });
+
+  it("do in one tap what the Inbox can, and open the rest", () => {
+    expect(moveDo(mv("approve", "approve plan (doc 20)", { to: "doc", id: 20 }))).toEqual({ label: "Approve", to: "approve", doc: 20 });
+    expect(moveDo(mv("ship", "ship #359", { to: "item", id: 41 }))).toEqual({ label: "Ship", to: "ship", item: 41 });
+    expect(moveDo(mv("accept", "accept #360", { to: "item", id: 42 }))).toEqual({ label: "Accept", to: "accept", item: 42 });
+    const merge = mv("merge", "merge PR #12", { to: "pr", url: "u" });
+    expect(moveDo(merge)).toBeNull();
+    // A merge opens the review run (#365); another PR move, the PR.
+    expect(moveOpens(merge)).toBe("Review run");
+    expect(moveOpens(mv("other", "look at PR #12", { to: "pr", url: "u" }))).toBe("Open PR");
+    expect(moveDo(mv("answer", "answer: pnpm?", { to: "session", id: 3 }))).toBeNull();
+  });
+});
+
 describe("a low disk", () => {
   const low = [{ path: "/srv", free: 8_240_000_000, total: 1_800_000_000_000 }];
   it("is one row, before every session", () => {
@@ -101,5 +128,18 @@ describe("recordLine", () => {
     const [a] = list({ launches: [{ ...offer(1, 1), title: "Fix login", number: 42, why: "next in the backlog" }] });
     if (a.kind !== "decide") throw new Error(a.kind);
     expect(recordLine(a)).toEqual({ word: "Ready", name: "Fix login", where: "api#42", ask: "start it? · next in the backlog" });
+  });
+});
+
+describe("sessionRows", () => {
+  const session = (id: number) => ({ id }) as unknown as SessionInfo;
+  it("lists every session, the ones waiting on you too, so the count never drops when one asks (#387)", () => {
+    const sessions = [session(3), session(1), session(2)];
+    const rows = sessionRows(sessions);
+    expect(rows.map(({ s, n }) => [s.id, n])).toEqual([
+      [3, 1],
+      [1, 2],
+      [2, 3],
+    ]);
   });
 });

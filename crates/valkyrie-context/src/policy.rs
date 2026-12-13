@@ -133,7 +133,7 @@ pub fn parse(body: &str) -> Result<Settings, String> {
         Some("ship") => Ok(out),
         Some(other) => Err(format!(
             "unknown template {other:?}; a policy's template is ship, or a supervisor \
-             step: merge-base, ci-fix or rerun"
+             step: merge-base, ci-fix, rerun, launch or continue"
         )),
         None => Err(format!("no `template`; {FORMAT}")),
     }
@@ -177,6 +177,12 @@ pub enum Trigger {
     Red,
     /// An open item nobody's on is free to start (ADR-0019 §1, phase 4).
     Ready,
+    /// A session's item shipped, and the next piece of its chain is ready
+    /// (backlog #363).
+    Shipped,
+    /// A session's pull request is green and waits on the user's review, and a
+    /// piece of its chain that doesn't wait on it is ready (backlog #366).
+    Review,
 }
 
 impl Trigger {
@@ -185,6 +191,8 @@ impl Trigger {
             "conflicting" => Some(Trigger::Conflicting),
             "red" => Some(Trigger::Red),
             "ready" => Some(Trigger::Ready),
+            "shipped" => Some(Trigger::Shipped),
+            "review" => Some(Trigger::Review),
             _ => None,
         }
     }
@@ -194,6 +202,8 @@ impl Trigger {
             Trigger::Conflicting => "conflicting",
             Trigger::Red => "red",
             Trigger::Ready => "ready",
+            Trigger::Shipped => "shipped",
+            Trigger::Review => "review",
         }
     }
 }
@@ -213,11 +223,13 @@ pub const LEARNABLE: &[(StepAction, Trigger)] = &[
     (StepAction::CiFix, Trigger::Red),
     (StepAction::Rerun, Trigger::Red),
     (StepAction::Launch, Trigger::Ready),
+    (StepAction::Continue, Trigger::Shipped),
+    (StepAction::Continue, Trigger::Review),
 ];
 
 const STEP_FORMAT: &str = "a supervisor step's body is `template: merge-base` with \
-     `on: conflicting`, `template: ci-fix|rerun` with `on: red`, or `template: launch` \
-     with `on: ready`, one a line";
+     `on: conflicting`, `template: ci-fix|rerun` with `on: red`, `template: launch` \
+     with `on: ready`, or `template: continue` with `on: shipped` or `on: review`, one a line";
 
 /// Reads a supervisor step's body; `None` when its template isn't one (a `ship`
 /// policy, say). Lines starting `>` are evidence, as in [`parse`].
@@ -235,6 +247,7 @@ pub fn step(body: &str) -> Option<Result<StepPolicy, String>> {
         StepAction::CiFix,
         StepAction::Rerun,
         StepAction::Launch,
+        StepAction::Continue,
     ]
     .into_iter()
     .find(|a| a.as_str() == template)?;
@@ -253,7 +266,9 @@ pub fn step(body: &str) -> Option<Result<StepPolicy, String>> {
                 "template" => {}
                 "on" => {
                     on = Some(Trigger::parse(value).ok_or_else(|| {
-                        format!("on is {value:?}, not conflicting, red or ready; {STEP_FORMAT}")
+                        format!(
+                            "on is {value:?}, not conflicting, red, ready, shipped or review; {STEP_FORMAT}"
+                        )
                     })?)
                 }
                 other => return Err(format!("unknown setting {other:?}; {STEP_FORMAT}")),
@@ -426,13 +441,23 @@ pub fn reason(ship: &Ship, state: &str, branch: &str) -> String {
              something), say so in a line and stop; you won't be asked again until you \
              push."
         }
+        // A push the user or the client refused can't be retried into (#406).
+        "unpushed" => {
+            " If the push was refused, or the work isn't finished, say so in a line and \
+             stop; you won't be asked again until you commit."
+        }
         _ => "",
     };
+    // The user's way out for a change that isn't project work (#406).
+    let local = format!(
+        " If the user said this change stays local and isn't to be shipped, run `git \
+         config branch.{branch}.valk-ship local` and stop."
+    );
     format!(
         "Valkyrie policy {names}, accepted by the user: work isn't done until it's \
          shipped to `{until}`. Branch `{branch}` {left}. {checks} If they pass, {steps}. \
-         If they fail and you can't fix them, stop and say why.{wait} Never merge, and \
-         never push to the default branch.",
+         If they fail and you can't fix them, stop and say why.{wait}{local} Never \
+         merge, and never push to the default branch.",
         names = names(&ship.sources()),
         until = ship.until.0.as_str(),
         steps = ship.until.0.steps(),

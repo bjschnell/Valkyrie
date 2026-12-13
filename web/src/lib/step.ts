@@ -19,7 +19,8 @@ export function stepChoices(flag: Flag | undefined): StepChoice[] {
   if (!actions.includes("leave")) actions.push("leave");
   return actions.map((action, i) => ({
     action,
-    label: STEP_LABEL[action],
+    // Leaving a conflict between agents lets both run (backlog #350).
+    label: action === "leave" && flag?.conflict ? "Let both run" : STEP_LABEL[action],
     primary: i === 0 && action !== "leave",
   }));
 }

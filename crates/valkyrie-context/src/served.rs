@@ -35,6 +35,8 @@ pub enum Layer {
     Search,
     /// Read whole on request (`valk decisions show`, MCP `get_decision`).
     Show,
+    /// Given to a ghost reading a stuck moment for the session (backlog #352).
+    Ghost,
 }
 
 impl Layer {
@@ -46,6 +48,7 @@ impl Layer {
             Layer::File => "file",
             Layer::Search => "search",
             Layer::Show => "show",
+            Layer::Ghost => "ghost",
         }
     }
 
@@ -57,6 +60,7 @@ impl Layer {
             "file" => Layer::File,
             "search" => Layer::Search,
             "show" => Layer::Show,
+            "ghost" => Layer::Ghost,
             _ => return None,
         })
     }

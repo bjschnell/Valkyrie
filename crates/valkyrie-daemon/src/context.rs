@@ -479,6 +479,34 @@ impl Registry {
         let mut text = tell(&root, &my_checkout, &me.activity(), &siblings, now)
             .filter(|text| me.tell(text))
             .unwrap_or_default();
+        // Codex's PreToolUse context isn't known to reach it (backlog #67), so it
+        // hears what others changed in the files it changed on its next prompt.
+        if me.agent_behind().as_deref() == Some("codex") {
+            let foreign = me.foreign();
+            for file in &foreign.mine {
+                if let Some(warn) = crate::overlap::warning(&foreign, file, None, |k| me.tell(k)) {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&warn);
+                }
+            }
+        }
+        // A conflict it doesn't own: who does, and to build around it (#349).
+        if let Some(says) = crate::overlap::instruction(&me.foreign(), |k| me.tell(k)) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&says);
+        }
+        // A definition its new code relies on, changing on another agent's
+        // branch (#351).
+        if let Some(says) = crate::contract::note(&me.foreign().tripwires, |k| me.tell(k)) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&says);
+        }
         // Adopted into the backlog, or its finds accepted, since its last prompt:
         // said once, first.
         let adopted = me
@@ -491,6 +519,12 @@ impl Registry {
         said.extend(self.accepted_for(&me));
         said.extend(self.comments_for(&me));
         said.extend(me.take_merged());
+        // A second look its hooks haven't handed over on a tool call (#352).
+        let pending = valkyrie_context::ghost::pending(&self.host.socket, id);
+        if let Some(look) = valkyrie_context::ghost::claim(&pending) {
+            me.ghost_delivered();
+            said.push(look);
+        }
         if !said.is_empty() {
             if !text.is_empty() {
                 said.push(text);

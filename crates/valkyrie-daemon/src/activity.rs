@@ -170,7 +170,7 @@ impl Activity {
 /// The paths a tool call edits: Claude's editing tools' `file_path` or
 /// `notebook_path`, or the files a patch tool names (`*** Update File: …`,
 /// Codex's `apply_patch`). Reads, searches and shell commands edit nothing here.
-fn edited(tool: &str, input: &Value) -> Vec<PathBuf> {
+pub(crate) fn edited(tool: &str, input: &Value) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit") {
         out.extend(

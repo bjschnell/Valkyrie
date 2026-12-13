@@ -33,31 +33,7 @@ pub struct Review {
     pub omitted: usize,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct FileDiff {
-    pub path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
-    pub status: Change,
-    pub added: usize,
-    pub removed: usize,
-    pub binary: bool,
-    /// The hunks, from the first `@@`.
-    pub patch: String,
-    /// The patch was cut.
-    pub cut: bool,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Change {
-    Modified,
-    Added,
-    Deleted,
-    Renamed,
-    /// Not added to git yet.
-    Untracked,
-}
+pub use valkyrie_proto::diff::{Change, FileDiff};
 
 /// The changes in the repo holding `cwd`. It runs git, so call it off an async
 /// runtime's threads.
@@ -91,21 +67,28 @@ pub fn review(cwd: &Path) -> Result<Review> {
     for path in untracked.into_iter().take(MAX_UNTRACKED) {
         files.push(untracked_file(dir, path));
     }
-    let mut total = 0;
-    for file in &mut files {
-        if total + file.patch.len() > MAX_TOTAL {
-            file.patch.clear();
-            file.cut = true;
-            omitted += 1;
-        }
-        total += file.patch.len();
-    }
+    omitted += budget(&mut files);
     Ok(Review {
         root,
         branch,
         files,
         omitted,
     })
+}
+
+/// Empties the patches past `MAX_TOTAL` of patch text in all, marking them cut:
+/// how many it emptied.
+pub fn budget(files: &mut [FileDiff]) -> usize {
+    let (mut total, mut emptied) = (0, 0);
+    for file in files {
+        if total + file.patch.len() > MAX_TOTAL {
+            file.patch.clear();
+            file.cut = true;
+            emptied += 1;
+        }
+        total += file.patch.len();
+    }
+    emptied
 }
 
 /// Splits `git diff` output into files.

@@ -1,8 +1,10 @@
 //! The away digest (backlog #105): what every agent did in a window, one line a
 //! session, read from the sessions' event logs. Read-only: it reports, it never
-//! acts.
+//! acts. Since backlog #358 it's built from the agents' own wrap-ups, checked
+//! against the facts (#355): what's on you first, then a line per piece of work
+//! by where it is, each with what it opens.
 
-use crate::SessionId;
+use crate::{SessionId, Work};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -105,6 +107,118 @@ pub struct DigestEntry {
     /// When it ended, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
+    /// Where its work is, checked against the facts (backlog #355): its agent's
+    /// wrap-up with the marks, or the facts' own line without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
+    /// Which of the digest's groups it's under (backlog #358).
+    #[serde(default)]
+    pub lane: Lane,
+}
+
+impl DigestEntry {
+    /// Its line: the checked wrap-up's, else why its outcome.
+    pub fn line(&self) -> &str {
+        self.work
+            .as_ref()
+            .map(|w| w.line.as_str())
+            .filter(|l| !l.is_empty())
+            .unwrap_or(&self.detail)
+    }
+
+    /// What its line opens: the session while it runs, else a resume of it.
+    pub fn door(&self) -> Door {
+        match self.session {
+            Some(id) => Door::Session { id },
+            None => Door::Resume {
+                key: self.key.clone(),
+            },
+        }
+    }
+}
+
+/// The digest's groups under "your moves", in order (doc 14 §4).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Lane {
+    /// Being worked on, or stopped short of a pull request.
+    InFlight,
+    /// A pull request open, CI running or red.
+    WaitingOnCi,
+    #[default]
+    Finished,
+}
+
+impl Lane {
+    pub const ALL: [Lane; 3] = [Self::InFlight, Self::WaitingOnCi, Self::Finished];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InFlight => "in flight",
+            Self::WaitingOnCi => "waiting on CI",
+            Self::Finished => "finished",
+        }
+    }
+}
+
+/// What a line of the digest opens (backlog #358): one tap or Enter acts on it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "to", rename_all = "snake_case")]
+pub enum Door {
+    /// A running session, with its reply box focused.
+    Session { id: SessionId },
+    /// A session that ended: resuming starts it again on its conversation.
+    Resume { key: String },
+    /// A pull request, in the browser.
+    Pr { url: String },
+    /// A doc, by its `valk-id`.
+    Doc { id: u32 },
+    /// A backlog item, by its id.
+    Item { id: u32 },
+}
+
+/// What kind of move is on you, declared most urgent first (doc 14 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MoveKind {
+    /// A question it asked, or a prompt waiting on you.
+    Answer,
+    /// A plan written, waiting on your approval.
+    Approve,
+    /// Red CI the supervisor's ci-fix gave up on.
+    FixCi,
+    /// A green pull request.
+    Merge,
+    /// Merged, the item not shipped.
+    Ship,
+    /// An item an agent filed and took, not accepted yet.
+    Accept,
+    /// Anything else its agent said only you can do.
+    Other,
+}
+
+/// One thing only you can do, from every session that said it (backlog #358).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Move {
+    pub kind: MoveKind,
+    /// The action, a verb and its object: "merge PR #381".
+    pub text: String,
+    /// What the work is about: the first session's `what`.
+    pub what: String,
+    pub door: Door,
+    /// The entries (`key`) it came from, the most recent first.
+    pub from: Vec<String>,
+    /// Where the facts say otherwise: "⚠ says merge-ready, CI red".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<String>,
+    /// Its most recent session's last activity (ms).
+    pub last_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118,6 +232,9 @@ pub struct Digest {
     pub by: DigestGroup,
     /// Most urgent first, then most recent.
     pub entries: Vec<DigestEntry>,
+    /// What only you can do, most urgent first (backlog #358).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<Move>,
     /// The same, as markdown to paste: a standup, a message.
     pub markdown: String,
 }

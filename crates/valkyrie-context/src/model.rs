@@ -38,6 +38,11 @@ const LOCKED_DOWN: &[&str] = &[
 /// stand-in there. Never in a release build, where an agent that happened to start
 /// the daemon could otherwise route every exchange to a command of its choosing.
 pub fn command(system: &str) -> Vec<String> {
+    command_with("haiku", system)
+}
+
+/// [`command`] with another model than Haiku: `model` is Claude's `--model`.
+pub fn command_with(model: &str, system: &str) -> Vec<String> {
     let stand_in = std::env::var("VALK_EXTRACTOR")
         .ok()
         .filter(|_| cfg!(debug_assertions));
@@ -45,7 +50,10 @@ pub fn command(system: &str) -> Vec<String> {
         Some(cmd) if !cmd.trim().is_empty() => cmd.split_whitespace().map(str::to_owned).collect(),
         _ => LOCKED_DOWN
             .iter()
-            .map(|s| s.to_string())
+            .map(|s| match *s {
+                "haiku" => model.to_owned(),
+                s => s.to_owned(),
+            })
             .chain([system.to_owned()])
             .collect(),
     }

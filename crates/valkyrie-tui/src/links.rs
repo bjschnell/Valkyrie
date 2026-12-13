@@ -55,9 +55,8 @@ pub fn url_at(rows: &[Row], cols: u16, x: u16, y: u16) -> Option<String> {
     url_in(&line, at)
 }
 
-/// The doc mentioned at cell (`x`, `y`) of `rows`, by its valk-id (backlog #311):
-/// what `valk doc write` and `write_doc` print ("doc 8 written: …"), a read or an
-/// edit of one (`valk doc read 8`), and "doc #8", as the web app's chat finds them.
+/// The doc mentioned at cell (`x`, `y`) of `rows`, by its valk-id (backlog #311),
+/// as the web app's chat finds them: see [`doc_spans`].
 pub fn doc_at(rows: &[Row], x: u16, y: u16) -> Option<u32> {
     let row = rows.iter().find(|r| r.y == y);
     // One byte a cell, as `url_at` reads them, so a byte is a column.
@@ -115,49 +114,79 @@ fn file_in(line: &str, at: usize) -> Option<String> {
 
 /// The doc mentioned in `line` over byte `at`.
 fn doc_in(line: &str, at: usize) -> Option<u32> {
+    doc_spans(line)
+        .into_iter()
+        .find(|&(from, to, _)| (from..to).contains(&at))
+        .map(|(_, _, id)| id)
+}
+
+/// Each doc `line` mentions, as (start, end, id): `valk doc read 8`, `valk doc
+/// edit 8`, and how agents name docs in what they say: "doc 8", "doc #8", "docs 14
+/// and 15" (#383). Not "doc 2.5" or "doc 8b". The same grammar as the web app's.
+fn doc_spans(line: &str) -> Vec<(usize, usize, u32)> {
     let lower = line.to_ascii_lowercase();
-    let word_start = |i: usize| i == 0 || !lower.as_bytes()[i - 1].is_ascii_alphanumeric();
-    let digits = |from: usize| {
-        let n = lower[from..].bytes().take_while(u8::is_ascii_digit).count();
-        let after = lower.as_bytes().get(from + n);
-        (n > 0 && n <= 10 && !after.is_some_and(u8::is_ascii_alphanumeric)).then_some(n)
-    };
-    for (start, _) in lower.match_indices("doc ") {
-        // "valk doc read 8" reaches back to "valk"; "doc …" starts here.
-        let (from, rest) = match start.checked_sub(5) {
-            Some(v) if lower[v..].starts_with("valk ") && word_start(v) => (v, start + 4),
-            _ => (start, start + 4),
-        };
-        if !word_start(from) {
-            continue;
-        }
-        let tail = &lower[rest..];
-        let (num, needs) = if from < start {
-            match ["read ", "edit "].iter().find(|v| tail.starts_with(**v)) {
-                Some(v) => (rest + v.len(), None),
-                None => continue,
-            }
-        } else if tail.starts_with('#') {
-            (rest + 1, None)
+    let b = lower.as_bytes();
+    let word_start = |i: usize| i == 0 || !b[i - 1].is_ascii_alphanumeric();
+    // An id at `from`, with an optional `#`: where it ends, and the id, which is
+    // None for one too big to be a doc's.
+    let id_at = |from: usize, hash: bool| -> Option<(usize, Option<u32>)> {
+        let num = if hash && b.get(from) == Some(&b'#') {
+            from + 1
         } else {
-            (rest, Some(" written"))
+            from
         };
-        let Some(n) = digits(num) else { continue };
+        let n = b[num.min(b.len())..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
         let end = num + n;
-        if let Some(needs) = needs
-            && !lower[end..].starts_with(needs)
+        let word = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+        let decimal = b.get(end) == Some(&b'.') && b.get(end + 1).is_some_and(u8::is_ascii_digit);
+        (n > 0 && n <= 10 && !word(b.get(end)) && !decimal)
+            .then(|| (end, lower[num..end].parse().ok()))
+    };
+    let mut out = Vec::new();
+    let mut push = |from: usize, to: usize, id: Option<u32>| {
+        if let Some(id) = id.filter(|&id| id > 0) {
+            out.push((from, to, id));
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        if !word_start(i) {
+            i += 1;
+            continue;
+        }
+        let rest = &lower[i..];
+        if let Some(verb) = ["valk doc read ", "valk doc edit "]
+            .iter()
+            .find(|v| rest.starts_with(**v))
         {
+            if let Some((end, id)) = id_at(i + verb.len(), false) {
+                push(i, end, id);
+                i = end;
+                continue;
+            }
+        } else if let Some(word) = ["docs ", "doc "].iter().find(|w| rest.starts_with(**w))
+            && let Some((mut end, id)) = id_at(i + word.len(), true)
+        {
+            push(i, end, id);
+            // "docs 14 and 15": each id in the list.
+            const SEPS: [&str; 6] = [", and ", ", & ", " and ", " & ", ", ", ","];
+            let sep_at = |end: usize| SEPS.iter().find(|s| lower[end..].starts_with(**s));
+            while *word == "docs "
+                && let Some(sep) = sep_at(end)
+                && let Some((next, id)) = id_at(end + sep.len(), true)
+            {
+                push(end + sep.len(), next, id);
+                end = next;
+            }
+            i = end;
             continue;
         }
-        // Ten digits can overflow: that one isn't a doc, but the next may be.
-        let Ok(id) = lower[num..end].parse::<u32>() else {
-            continue;
-        };
-        if id > 0 && (from..end).contains(&at) {
-            return Some(id);
-        }
+        i += 1;
     }
-    None
+    out
 }
 
 /// The URL in `line` covering byte `at`.
@@ -334,9 +363,26 @@ mod tests {
             Some(4),
             "past a too-big one"
         );
+        // How agents name docs in what they say (#383).
+        let said = "Full write-up is doc 16: `/home/me/docs/x.md`";
+        assert_eq!(doc(said, 17), Some(16));
+        assert_eq!(doc(said, 22), Some(16));
+        assert_eq!(doc(said, 23), None, "the colon after it");
+        assert_eq!(doc("Recording it in Doc 16 so", 16), Some(16));
+        assert_eq!(doc("doc 16 edited: x.md", 1), Some(16));
+        let list = "Beyond docs 14 and 15: yes, docs #3, #4 & 5";
+        assert_eq!(doc(list, 7), Some(14));
+        assert_eq!(doc(list, 13), Some(14));
+        assert_eq!(doc(list, 16), None, "the word between");
+        assert_eq!(doc(list, 19), Some(15));
+        assert_eq!(doc(list, 33), Some(3));
+        assert_eq!(doc(list, 37), Some(4));
+        assert_eq!(doc(list, 42), Some(5));
+        assert_eq!(doc("docs 0 and 4", 11), Some(4));
         for text in [
-            "doc 8",
-            "docs 8 written",
+            "doc 0",
+            "doc 2.5",
+            "the 2nd doc",
             "doc #0",
             "undoc #5",
             "valk doc list 3",

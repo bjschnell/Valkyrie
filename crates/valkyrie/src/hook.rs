@@ -11,9 +11,17 @@
 //! process that reports the stop also decides it: the queue never shows a turn
 //! end the agent didn't take.
 //!
+//! Also on `Stop`, Claude's or Codex's: a turn that did work and ended without a
+//! wrap-up is asked for one, once (backlog #357).
+//!
 //! The other: the merge guard (ADR-0015 §1). On `PreToolUse`, a shell command that
 //! merges a pull request or pushes to the default branch gets Claude's "ask", a
 //! confirm the user answers at their own terminal, or Codex's refusal.
+//!
+//! And a second look (backlog #352): after Claude's tool call, a suggestion the
+//! daemon left for this session is claimed and printed as the call's context,
+//! once, and the payload says so, so the daemon takes the next call of that tool
+//! as the attempt it's measured by.
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -85,7 +93,14 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     let block = (agent == "claude")
         .then(|| policy_block(&mut payload))
         .flatten();
+    let block = wrap_nudge(agent, &mut payload, block, my_turn);
+    let look = (agent == "claude")
+        .then(|| second_look(&mut payload, socket, session))
+        .flatten();
     let sent = send(socket, session, agent, sent_us, payload);
+    if let Some(look) = look {
+        println!("{look}");
+    }
     // Blocked whether or not the daemon heard: the policy is the user's either way.
     if let Some(reason) = block {
         println!(
@@ -139,6 +154,31 @@ fn merge_guard(agent: &str, payload: &mut Value, repo: &dyn crate::guard::Repo) 
             "permissionDecision": decision,
             "permissionDecisionReason": reason,
         }
+    }))
+}
+
+/// After a main-thread tool call, the second look the daemon left for this
+/// session, claimed once, as the call's added context (backlog #352).
+fn second_look(
+    payload: &mut Value,
+    socket: &Path,
+    session: valkyrie_proto::SessionId,
+) -> Option<Value> {
+    let event = payload["hook_event_name"].as_str()?.to_owned();
+    if !matches!(event.as_str(), "PostToolUse" | "PostToolUseFailure")
+        || !payload["agent_id"].is_null()
+    {
+        return None;
+    }
+    let path = valkyrie_context::ghost::pending(socket, session);
+    // Nearly always absent: one stat on the hot path.
+    if !path.exists() {
+        return None;
+    }
+    let text = valkyrie_context::ghost::claim(&path)?;
+    payload["valk_ghost_delivered"] = true.into();
+    Some(serde_json::json!({
+        "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
     }))
 }
 
@@ -197,7 +237,16 @@ fn policy_block(payload: &mut Value) -> Option<String> {
         store.load(&root),
         store.load(&valkyrie_context::project::user()),
     );
-    let ship = policy::ship(&project, &user).filter(|_| !active);
+    // The user's habit holds in the repository the session was started in, not
+    // in one it reached on an aside (#406): a session started for machine upkeep
+    // that makes a one-line change in a personal repository isn't project work,
+    // even once it took an item there. That repository's own `until` still holds.
+    let started_elsewhere = launch
+        .as_deref()
+        .is_some_and(|l| l.exists() && valkyrie_context::project::root(l) != root);
+    let ship = policy::ship(&project, &user)
+        .filter(|_| !active)
+        .filter(|s| !(started_elsewhere && matches!(s.until.1, policy::Source::User(_))));
     let ci = policy::ci(&project).filter(|(ci, _)| *ci != policy::Ci::None);
     if ship.is_none() && ci.is_none() {
         return None;
@@ -225,6 +274,7 @@ fn policy_block(payload: &mut Value) -> Option<String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     if let Some(ship) = ship
         && policy::short(&ship, state.as_str())
+        && !work::ships_local(&dir, &branch)
     {
         let head = work::head_commit(&dir);
         let text = ship_block(&store, &root, &ship, state, &branch, head.as_deref(), now)?;
@@ -301,10 +351,11 @@ fn policy_block(payload: &mut Value) -> Option<String> {
 }
 
 /// The `ship` block for a stop in `state`, short of what `ship` asks for, on
-/// `branch` at `head`. Pushed with no pull request, it asks once per head (#88):
-/// the branch may be pushed only to run CI, and an agent told once that still
-/// stops has a reason. Uncommitted or unpushed work can't be waiting on CI, so it
-/// asks every time, as it does when the store can't count.
+/// `branch` at `head`. Committed work asks once per head and state: pushed with
+/// no pull request, the branch may be up only to run CI (#88); not pushed, the
+/// push may have been refused (#406). An agent told once that still stops has a
+/// reason. Uncommitted work asks every time, as any does when the store can't
+/// count.
 fn ship_block(
     store: &valkyrie_context::Store,
     root: &Path,
@@ -314,9 +365,10 @@ fn ship_block(
     head: Option<&str>,
     now: u64,
 ) -> Option<String> {
-    if state == valkyrie_daemon::work::State::NoPr
+    use valkyrie_daemon::work::State;
+    if matches!(state, State::NoPr | State::Unpushed)
         && let Some(head) = head
-        && let Ok(false) = store.record_ship_block(root, branch, head, now)
+        && let Ok(false) = store.record_ship_block(root, branch, state.as_str(), head, now)
     {
         return None;
     }
@@ -325,6 +377,81 @@ fn ship_block(
         state.as_str(),
         branch,
     ))
+}
+
+/// On a main-thread `Stop` of a turn that did work and didn't wrap up, the
+/// wrap-up nudge (backlog #357, doc 14 phase 3): once, never on the stop right
+/// after a block, and not when the turn ended on a question or waits on a
+/// permission. A policy's own block (`block`) keeps the stop and gets a line
+/// asking for the wrap-up too, since the stop after it is never nudged. Codex
+/// blocks the same way (backlog #356). Every such stop is stamped `valk_turn`
+/// with what was seen, so `valk pings` can say how often agents wrap up
+/// unprompted.
+fn wrap_nudge(
+    agent: &str,
+    payload: &mut Value,
+    block: Option<String>,
+    turn: impl FnOnce() -> Option<valkyrie_context::lifecycle::Turn>,
+) -> Option<String> {
+    if payload["hook_event_name"] != "Stop"
+        || !payload["agent_id"].is_null()
+        || !matches!(agent, "claude" | "codex")
+        || !valkyrie_tui::context_enabled()
+    {
+        return block;
+    }
+    match turn() {
+        Some(turn) => nudge_stop(payload, block, turn),
+        None => block,
+    }
+}
+
+/// [`wrap_nudge`] for a main-thread stop whose turn the daemon described.
+fn nudge_stop(
+    payload: &mut Value,
+    block: Option<String>,
+    turn: valkyrie_context::lifecycle::Turn,
+) -> Option<String> {
+    use valkyrie_context::lifecycle;
+    let active = payload["stop_hook_active"] == true;
+    let due = lifecycle::nudge(turn, active, payload["last_assistant_message"].as_str());
+    payload["valk_turn"] = serde_json::json!({"worked": turn.worked, "wrapped": turn.wrapped,
+        "nudged": due, "after_block": active});
+    if !due {
+        return block;
+    }
+    match block {
+        Some(text) => Some(format!("{text}\n\n{}", lifecycle::NUDGE_TOO)),
+        None => {
+            payload["valk_continued"] = serde_json::json!({"template": "wrap"});
+            Some(lifecycle::NUDGE.to_owned())
+        }
+    }
+}
+
+/// What the daemon saw of this session's turn (`ClientMsg::MyTurn`); none when
+/// it can't say in time, and the stop goes through.
+fn my_turn() -> Option<valkyrie_context::lifecycle::Turn> {
+    let socket = std::env::var_os("VALK_SOCKET")?;
+    let frame = valkyrie_proto::codec::encode(&ClientMsg::MyTurn { req: 1 }).ok()?;
+    let body =
+        valkyrie_proto::ipc::exchange(Path::new(&socket), &frame, true, ITEM_TIMEOUT).ok()?;
+    match serde_json::from_slice(&body).ok()? {
+        valkyrie_proto::ServerMsg::Ok {
+            reply:
+                valkyrie_proto::Reply::Turn {
+                    wrapped,
+                    worked,
+                    asking,
+                },
+            ..
+        } => Some(valkyrie_context::lifecycle::Turn {
+            wrapped,
+            worked,
+            asking,
+        }),
+        _ => None,
+    }
 }
 
 /// The backlog item this session is on (`ClientMsg::MyItem`), asked of the daemon
@@ -615,6 +742,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_policy_block_on_an_unwrapped_turn_asks_for_the_wrap_up_too() {
+        let turn = valkyrie_context::lifecycle::Turn {
+            wrapped: false,
+            worked: true,
+            asking: false,
+        };
+        let mut p = json!({"hook_event_name": "Stop", "stop_hook_active": false,
+            "valk_continued": {"template": "ship", "policy": 3}});
+        let text = nudge_stop(&mut p, Some("Push it.".into()), turn).unwrap();
+        assert!(text.starts_with("Push it.\n\n"));
+        assert!(text.contains("valk wrap"));
+        // The policy's block stands; it's still the policy's stop.
+        assert_eq!(p["valk_continued"]["template"], "ship");
+        assert_eq!(p["valk_turn"]["nudged"], true);
+    }
+
+    #[test]
     fn slim_drops_tool_output_and_caps_strings_but_keeps_the_reply() {
         let long = "é".repeat(MAX_STRING);
         let p = slim(json!({
@@ -667,9 +811,15 @@ mod tests {
         );
         assert!(!stop(State::NoPr, "aaa", 3), "and the one after");
         assert!(stop(State::NoPr, "bbb", 4), "a new push asks again");
-        // Work not yet pushed is still kept going every time: it can't be waiting on CI.
+        // #406: committed, not pushed (the push may have been refused): once per
+        // head too, and pushing that head is a new question.
         assert!(stop(State::Unpushed, "ccc", 5));
-        assert!(stop(State::Unpushed, "ccc", 6));
+        assert!(!stop(State::Unpushed, "ccc", 6));
+        assert!(
+            stop(State::NoPr, "ccc", 6),
+            "pushed: asked about the pull request"
+        );
+        // Uncommitted work is kept going every time.
         assert!(stop(State::Uncommitted, "ccc", 7));
         assert!(stop(State::Uncommitted, "ccc", 8));
     }
@@ -696,6 +846,38 @@ mod tests {
     fn pre_tool(command: &str) -> Value {
         json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/repo",
                "tool_input": {"command": command}})
+    }
+
+    #[test]
+    fn a_second_look_is_handed_over_once_after_a_main_thread_tool_call() {
+        let dir = std::env::temp_dir().join(format!("valk-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("d.sock");
+        let path = valkyrie_context::ghost::pending(&socket, 7);
+        let failed = || json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"});
+        // Nothing left: nothing said, the payload untouched.
+        let mut p = failed();
+        assert_eq!(second_look(&mut p, &socket, 7), None);
+        assert!(p["valk_ghost_delivered"].is_null());
+        valkyrie_context::ghost::leave(&path, "Try X.").unwrap();
+        // Not before a call, and not in a subagent's.
+        let mut pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"});
+        assert_eq!(second_look(&mut pre, &socket, 7), None);
+        let mut sub = failed();
+        sub["agent_id"] = "a1".into();
+        assert_eq!(second_look(&mut sub, &socket, 7), None);
+        // Another session's isn't this one's.
+        assert_eq!(second_look(&mut failed(), &socket, 8), None);
+        let mut p = failed();
+        let out = second_look(&mut p, &socket, 7).unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["hookEventName"],
+            "PostToolUseFailure"
+        );
+        assert_eq!(out["hookSpecificOutput"]["additionalContext"], "Try X.");
+        assert_eq!(p["valk_ghost_delivered"], true);
+        assert_eq!(second_look(&mut failed(), &socket, 7), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

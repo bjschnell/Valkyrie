@@ -4,6 +4,7 @@
 
 pub mod backlog;
 pub mod blocker;
+pub mod chain;
 pub mod comments;
 pub mod digest;
 pub mod docs;
@@ -14,11 +15,14 @@ pub mod files;
 pub mod find;
 pub mod flake;
 pub mod flaketree;
+pub mod ghost;
 pub mod git;
 pub mod handoff;
 pub mod inject;
+pub mod lifecycle;
 pub mod mine;
 pub mod model;
+pub mod moves;
 pub mod notes;
 pub mod outcome;
 pub mod policy;
@@ -845,15 +849,18 @@ impl Store {
         Ok(Some(blocks + 1))
     }
 
-    /// Records a `ship` block on `branch`, pushed with no pull request, at `head`
-    /// (#88) and says whether it's the first for that head. The block asks once
-    /// per pushed head: an agent that heard it and still stops (waiting on CI,
-    /// not finished, its pull request refused) is let through until it pushes
-    /// again. Branches not blocked for [`FAILURE_DAYS`] are forgotten.
+    /// Records a `ship` block on `branch` at `head`, its work in `state` (`no-pr`
+    /// or `unpushed`), and says whether it's the first for that head and state.
+    /// The block asks once per head (#88, #406): an agent that heard it and still
+    /// stops (waiting on CI, not finished, its push or pull request refused) is
+    /// let through until it commits or pushes again. A record from before `state`
+    /// was kept counts as `no-pr`. Branches not blocked for [`FAILURE_DAYS`] are
+    /// forgotten.
     pub fn record_ship_block(
         &self,
         root: &Path,
         branch: &str,
+        state: &str,
         head: &str,
         now: u64,
     ) -> Result<bool> {
@@ -869,12 +876,14 @@ impl Store {
         map.retain(|_, v| {
             now.saturating_sub(v["at"].as_u64().unwrap_or(0)) <= FAILURE_DAYS * 86_400
         });
-        if map.get(branch).and_then(|v| v["head"].as_str()) == Some(head) {
+        if map.get(branch).is_some_and(|v| {
+            v["head"].as_str() == Some(head) && v["state"].as_str().unwrap_or("no-pr") == state
+        }) {
             return Ok(false);
         }
         map.insert(
             branch.to_owned(),
-            serde_json::json!({"head": head, "at": now}),
+            serde_json::json!({"head": head, "state": state, "at": now}),
         );
         self.mark_project(root)?;
         write_atomic(&path, &format!("{all}\n"))?;
@@ -981,24 +990,89 @@ impl Store {
     /// taken by a policy (ADR-0019 §3). Past [`FAILURES_COMPACT`] bytes, what no
     /// longer counts is dropped first.
     pub fn record_step(&self, root: &Path, record: &steps::Record, now: u64) -> Result<()> {
+        self.append_supervisor(root, &record.to_json(), now)
+    }
+
+    /// Records a conflict between two live agents in `root`, once it's over
+    /// (backlog #349): a `"kind": "conflict"` line beside the steps, which
+    /// [`Self::steps`] passes over. `record["at"]` is in seconds.
+    pub fn record_conflict(&self, root: &Path, record: &serde_json::Value, now: u64) -> Result<()> {
+        let mut record = record.clone();
+        record["kind"] = "conflict".into();
+        self.append_supervisor(root, &record, now)
+    }
+
+    /// Appends `line` to `root`'s `supervisor.jsonl`, compacted first
+    /// ([`Store::compact_steps`]).
+    fn append_supervisor(&self, root: &Path, line: &serde_json::Value, now: u64) -> Result<()> {
         use std::io::Write;
         self.mark_project(root)?;
         let path = self.steps_file(root);
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > FAILURES_COMPACT) {
-            let kept: String = self
-                .steps(root, now)
-                .iter()
-                .map(|r| format!("{}\n", r.to_json()))
-                .collect();
-            write_atomic(&path, &kept)?;
-        }
+        self.compact_steps(root, now)?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .with_context(|| format!("open {}", path.display()))?;
-        writeln!(file, "{}", record.to_json())?;
+        writeln!(file, "{line}")?;
         Ok(())
+    }
+
+    /// Past [`FAILURES_COMPACT`] bytes, drops from `supervisor.jsonl` what's
+    /// older than [`steps::STEP_DAYS`] days, keeping every kind of record in
+    /// it: steps, conflicts (backlog #349) and ghosts (#352), in their order.
+    fn compact_steps(&self, root: &Path, now: u64) -> Result<()> {
+        let path = self.steps_file(root);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > FAILURES_COMPACT) {
+            let fresh = |at: u64| now.saturating_sub(at) <= steps::STEP_DAYS * 86_400;
+            let kept: String = std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter_map(|v| {
+                    if v["kind"] == "conflict" {
+                        return v["at"].as_u64().is_some_and(fresh).then_some(v);
+                    }
+                    if let Some(g) = ghost::Record::from_json(&v) {
+                        return fresh(g.at).then(|| g.to_json());
+                    }
+                    steps::Record::from_json(&v)
+                        .filter(|r| fresh(r.at))
+                        .map(|r| r.to_json())
+                })
+                .map(|v| format!("{v}\n"))
+                .collect();
+            write_atomic(&path, &kept)?;
+        }
+        Ok(())
+    }
+
+    /// Records a ghost's suggestion or its outcome in `root`'s `supervisor.jsonl`
+    /// (backlog #352).
+    pub fn record_ghost(&self, root: &Path, record: &ghost::Record, now: u64) -> Result<()> {
+        self.append_supervisor(root, &record.to_json(), now)
+    }
+
+    /// The ghosts recorded in `root` over the last [`steps::STEP_DAYS`] days,
+    /// oldest first.
+    pub fn ghosts(&self, root: &Path, now: u64) -> Vec<ghost::Record> {
+        std::fs::read_to_string(self.steps_file(root))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| ghost::Record::from_json(&v))
+            .filter(|r| now.saturating_sub(r.at) <= steps::STEP_DAYS * 86_400)
+            .collect()
+    }
+
+    /// The conflicts recorded in `root`, oldest first, as written.
+    pub fn conflicts(&self, root: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.steps_file(root))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["kind"] == "conflict")
+            .collect()
     }
 
     /// The supervisor steps recorded in `root` over the last
@@ -1543,6 +1617,70 @@ mod tests {
             by: who.into(),
             ..Provenance::default()
         }
+    }
+
+    #[test]
+    fn conflicts_sit_beside_the_steps_and_outlive_a_compaction_while_fresh() {
+        let f = Fixture::new("conflicts");
+        let day = 86_400;
+        let now = 200 * day;
+        let step = |at: u64| steps::Record {
+            at,
+            session: "web".into(),
+            trigger: policy::Trigger::Conflicting,
+            offered: valkyrie_proto::StepAction::MergeBase,
+            taken: valkyrie_proto::StepAction::MergeBase,
+            pr: "https://x/pull/1".into(),
+            policy: None,
+            features: None,
+            via: steps::Via::Item,
+        };
+        let conflict = |at: u64| serde_json::json!({"at": at, "files": ["a.rs"], "rule": "first"});
+        f.store
+            .record_conflict(&f.repo, &conflict(now - 100 * day), now)
+            .unwrap();
+        f.store.record_step(&f.repo, &step(now - 1), now).unwrap();
+        f.store
+            .record_conflict(&f.repo, &conflict(now), now)
+            .unwrap();
+        // Ghosts (backlog #352) share the file too.
+        let ghost = |at: u64| ghost::Record {
+            at,
+            session: "web".into(),
+            run: 1,
+            why: ghost::Why::Repeat,
+            tool: "Bash".into(),
+            signature: 1,
+            model: "haiku".into(),
+            suggestion: Some("Try X.".into()),
+            outcome: None,
+        };
+        f.store
+            .record_ghost(&f.repo, &ghost(now - 100 * day), now)
+            .unwrap();
+        f.store.record_ghost(&f.repo, &ghost(now), now).unwrap();
+        let lines = std::fs::read_to_string(f.store.steps_file(&f.repo)).unwrap();
+        assert_eq!(lines.matches("\"ghost\":true").count(), 2);
+        // Steps read past the conflicts, and the conflicts are marked as such.
+        assert_eq!(f.store.steps(&f.repo, now), vec![step(now - 1)]);
+        let found = f.store.conflicts(&f.repo);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|c| c["kind"] == "conflict"));
+        // Past the size cap a write compacts: the stale conflict goes, the rest stay.
+        let path = f.store.steps_file(&f.repo);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str(&"x".repeat(FAILURES_COMPACT as usize + 1));
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+        f.store.record_step(&f.repo, &step(now), now).unwrap();
+        assert_eq!(f.store.steps(&f.repo, now), vec![step(now - 1), step(now)]);
+        let found = f.store.conflicts(&f.repo);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["at"], now);
+        assert_eq!(f.store.ghosts(&f.repo, now), vec![ghost(now)]);
+        let lines = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(lines.matches("\"ghost\":true").count(), 1);
+        assert!(std::fs::metadata(&path).unwrap().len() < 4096);
     }
 
     #[test]
@@ -2543,7 +2681,7 @@ mod tests {
         let f = Fixture::new("ship-block");
         let record = |branch, head, at| {
             f.store
-                .record_ship_block(&f.repo, branch, head, at)
+                .record_ship_block(&f.repo, branch, "no-pr", head, at)
                 .unwrap()
         };
         assert!(record("fix/a", "aaa", 1));
@@ -2553,6 +2691,16 @@ mod tests {
         assert!(!record("fix/a", "bbb", 5));
         let later = 4 + FAILURE_DAYS * 86_400 + 1;
         assert!(record("fix/a", "bbb", later), "forgotten after a while");
+        // Unpushed at a head, then pushed at the same head: asked about each.
+        let state = |state, head, at| {
+            f.store
+                .record_ship_block(&f.repo, "fix/c", state, head, at)
+                .unwrap()
+        };
+        assert!(state("unpushed", "ccc", 1));
+        assert!(!state("unpushed", "ccc", 2));
+        assert!(state("no-pr", "ccc", 3), "pushed: a new question");
+        assert!(!state("no-pr", "ccc", 4));
     }
 
     #[test]

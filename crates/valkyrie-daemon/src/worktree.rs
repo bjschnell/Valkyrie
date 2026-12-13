@@ -865,7 +865,7 @@ fn patch_ids(repo: &Path, args: &[&str]) -> Vec<String> {
 }
 
 /// How long one of the daemon's git reads may take.
-const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Runs `git` in `dir`, returning what it printed as it is: for `-z` output. A
 /// read: `dir` may be a checkout an agent controls, so it goes through
@@ -1554,11 +1554,16 @@ pub(crate) mod tests {
             ("filter.x.process", touch.as_str()),
             ("diff.x.textconv", touch.as_str()),
             ("diff.x.command", touch.as_str()),
+            ("merge.x.driver", touch.as_str()),
             ("core.hooksPath", hooks.to_str().unwrap()),
         ] {
             git(checkout, &["config", "--worktree", key, value]).unwrap();
         }
-        std::fs::write(checkout.join(".gitattributes"), "* filter=x diff=x\n").unwrap();
+        std::fs::write(
+            checkout.join(".gitattributes"),
+            "* filter=x diff=x merge=x\n",
+        )
+        .unwrap();
         ran
     }
 

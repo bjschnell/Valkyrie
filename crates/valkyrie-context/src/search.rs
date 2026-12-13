@@ -162,6 +162,7 @@ pub fn hits(runs: &[Run], known: &Known, query: &Query, repo: Option<&str>) -> V
                 last_ms: run.last_ms,
                 ended_ms: run.exited_ms,
                 resume: None,
+                forgotten: false,
             })
         })
         .collect();
@@ -203,22 +204,22 @@ pub fn jump(hit: &SearchHit) -> Option<String> {
 
 /// The results as text for a terminal: a few lines a session.
 pub fn render(results: &SearchResults, tz: &TimeZone) -> String {
+    // From the first log on, no date says more than "session" does.
+    let since = match results.since_ms {
+        0 => String::new(),
+        ms => format!(" since {}", digest::when(ms, tz)),
+    };
     if results.hits.is_empty() {
-        return format!(
-            "No session since {} holds {}.\n",
-            digest::when(results.since_ms, tz),
-            shown_query(&results.query)
-        );
+        return format!("No session{since} holds {}.\n", shown_query(&results.query));
     }
     let mut out = format!(
-        "{} {} since {} {} {}{}:\n",
+        "{} {}{since} {} {}{}:\n",
         results.total,
         if results.total == 1 {
             "session"
         } else {
             "sessions"
         },
-        digest::when(results.since_ms, tz),
         if results.total == 1 { "holds" } else { "hold" },
         shown_query(&results.query),
         if results.hits.len() < results.total as usize {
@@ -243,7 +244,11 @@ pub fn render(results: &SearchResults, tz: &TimeZone) -> String {
             hit.field.label(),
             hit.snippet,
         ));
-        if let Some(jump) = jump(hit) {
+        if hit.forgotten && hit.session.is_none() {
+            out.push_str(
+                "  (can't resume: its agent deleted the conversation; Claude Code keeps them about 30 days)\n",
+            );
+        } else if let Some(jump) = jump(hit) {
             out.push_str(&format!("  → {jump}\n"));
             if let Some(cwd) = hit
                 .cwd
@@ -305,10 +310,12 @@ mod tests {
     }
 
     fn known<'a>(items: &'a [Item], live: &'a BTreeMap<String, u32>) -> Known<'a> {
+        static NONE: BTreeMap<String, crate::moves::Live> = BTreeMap::new();
         Known {
             items,
             live,
             roots: &[],
+            works: &NONE,
         }
     }
 
@@ -487,15 +494,31 @@ mod tests {
             hits: vec![hit],
         };
         let text = render(&results, &TimeZone::UTC);
-        assert!(text.starts_with("2 sessions since"), "{text}");
-        assert!(text.contains("hold “zoom”, the newest 1:"), "{text}");
+        // Every log searched (#370): no date to start from.
+        assert!(
+            text.starts_with("2 sessions hold “zoom”, the newest 1:"),
+            "{text}"
+        );
         assert!(text.contains("you: zoom the pane"), "{text}");
         assert!(text.contains("→ valk attach 3"), "{text}");
+        // #382: a closed one whose conversation its agent deleted says so.
+        let mut forgotten = results.clone();
+        forgotten.hits[0].session = None;
+        forgotten.hits[0].forgotten = true;
+        forgotten.hits[0].resume = None;
+        let text = render(&forgotten, &TimeZone::UTC);
+        assert!(text.contains("can't resume: its agent deleted"), "{text}");
+        assert!(!text.contains('→'), "{text}");
         let none = SearchResults {
             hits: vec![],
             total: 0,
-            ..results
+            ..results.clone()
         };
-        assert!(render(&none, &TimeZone::UTC).starts_with("No session since"));
+        assert!(render(&none, &TimeZone::UTC).starts_with("No session holds “zoom”."));
+        let since = SearchResults {
+            since_ms: 86_400_000,
+            ..none
+        };
+        assert!(render(&since, &TimeZone::UTC).starts_with("No session since Fri 2 Jan"));
     }
 }

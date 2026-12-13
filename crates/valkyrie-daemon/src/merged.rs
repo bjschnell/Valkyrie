@@ -56,9 +56,14 @@ impl Registry {
             if session.exited() || session.agent_behind().is_none() || !told.insert(id) {
                 continue;
             }
-            let wrap_up = backlog::merged_own(url, item);
             // Only between turns: never into a turn, or a question to the user.
             let typed = typing && session.resting();
+            // One session carries the chain on (#363); the item's others stop.
+            let wrap_up = if told.len() == 1 {
+                self.merged_wrap_up(&session, url, base, item, root, typed)
+            } else {
+                backlog::merged_own(url, item, &backlog::After::Stop)
+            };
             if typed {
                 // A step offered for its CI or a conflict is moot now.
                 self.drop_offer(id);
