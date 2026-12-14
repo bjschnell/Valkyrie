@@ -127,6 +127,9 @@ impl Registry {
             return;
         };
         let mut fix = fix.clone();
+        // The moment's lesson, if the retro drew one, heads it (ADR-0025 §7).
+        let labels = self.context.locked().labels(&root);
+        recall::attach(&labels, std::slice::from_mut(&mut fix.hit));
         recall::resolve(&root, std::slice::from_mut(&mut fix.hit));
         let serve = FoundServe {
             session: failed.conversation.clone(),

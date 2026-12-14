@@ -770,6 +770,20 @@ async fn serve_forever(
     if let Some(written) = registry.notes_written_rx.locked().take() {
         tokio::spawn(promote::run(registry.clone(), written));
     }
+    // The retro's notes become labels on their moments, once (ADR-0025, #417).
+    let migrating = registry.clone();
+    tokio::task::spawn_blocking(move || {
+        let store = migrating.context.locked();
+        for root in store.projects() {
+            match store.migrate_notes(&root) {
+                Ok(0) => {}
+                Ok(n) => {
+                    tracing::info!(project = %root.display(), n, "notes moved onto their moments")
+                }
+                Err(e) => tracing::warn!(project = %root.display(), "notes not moved: {e:#}"),
+            }
+        }
+    });
     if let Some(answers) = registry.answers_rx.locked().take() {
         tokio::spawn(habit::run(registry.clone(), answers));
     }
@@ -1618,6 +1632,9 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 )
             }
             ClientMsg::NoteRm { req, cwd, id } => (req, registry.note_rm(&cwd, id, peer)),
+            ClientMsg::ForgetLabel { req, cwd, moment } => {
+                (req, registry.forget_label(&cwd, &moment, peer))
+            }
             ClientMsg::Wiki { req, cwd } => {
                 // Staleness runs `git`: off the connection's thread.
                 let registry = registry.clone();

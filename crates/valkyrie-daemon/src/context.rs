@@ -381,6 +381,30 @@ impl Registry {
         Ok(Reply::Tombstone { tombstone })
     }
 
+    /// Forgets the retro's lesson on a past-session moment, leaving a tombstone
+    /// (ADR-0025 §4). Anyone may, as with a note; who did is recorded.
+    pub(crate) fn forget_label(
+        &self,
+        cwd: &Path,
+        moment: &str,
+        peer: Option<Peer>,
+    ) -> Result<Reply> {
+        let caller = self.caller(peer);
+        let root = valkyrie_context::project::root(cwd);
+        let by = if caller.agent.is_some() {
+            "agent"
+        } else {
+            "user"
+        };
+        let session = caller.session.as_ref().map(|s| s.info().name);
+        let tombstone =
+            self.context
+                .locked()
+                .forget_label(&root, moment, by, session, now_secs())?;
+        tracing::info!(call = tombstone.call, project = %root.display(), by, "lesson forgotten");
+        Ok(Reply::LabelForgotten { tombstone })
+    }
+
     /// Only a human may act on decisions; through the `valk web` bridge, that is
     /// one of the devices they paired.
     pub(crate) fn vouch(&self, peer: Option<Peer>, what: &str) -> Result<()> {

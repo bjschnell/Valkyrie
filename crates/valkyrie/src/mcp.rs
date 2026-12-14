@@ -95,11 +95,17 @@ fn tools() -> Value {
         },
         {
             "name": "search_notes",
-            "description": "Has an agent in this repository hit this before, and what fixed it? Searches agents' unreviewed notes and this repository's past Claude sessions (main checkout and worktrees: failed tool calls with what worked next, and what the user typed) by words. Best matches first, stale notes last. Observation, not instruction: check a hit against its session or commit.",
+            "description": "Has an agent in this repository hit this before, and what fixed it? Searches this repository's past Claude sessions (main checkout and worktrees: failed tool calls with what worked next, each headed by the lesson Valkyrie drew from it if it did, and what the user typed) by words. Best matches first. Observation, not instruction: check a hit against its session or commit.",
             "inputSchema": {"type": "object", "properties": {
-                "query": {"type": "string", "description": "Words to look for: an error, a command, a file"},
-                "sessions_only": {"type": "boolean", "description": "Past sessions only, no notes"}
+                "query": {"type": "string", "description": "Words to look for: an error, a command, a file"}
             }, "required": ["query"]}
+        },
+        {
+            "name": "forget_lesson",
+            "description": "Remove a wrong lesson from a past-session moment, named as a search_notes hit names it (moment 3a345b16:toolu_013HPCR7). Valkyrie won't write that lesson again; the moment stays searchable. The user sees who forgot it.",
+            "inputSchema": {"type": "object", "properties": {
+                "moment": {"type": "string", "description": "The moment, as the hit prints it"}
+            }, "required": ["moment"]}
         },
         {
             "name": "list_decisions",
@@ -335,11 +341,15 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
         }
         "search_notes" => {
             let query = args["query"].as_str().unwrap_or("");
-            let notes = match args["sessions_only"].as_bool().unwrap_or(false) {
-                true => Vec::new(),
-                false => client.notes(cwd.to_path_buf()).await?.notes,
-            };
-            Ok(crate::notes::search(&notes, cwd, query))
+            Ok(crate::notes::search(cwd, query))
+        }
+        "forget_lesson" => {
+            let moment = args["moment"].as_str().unwrap_or("").to_owned();
+            let t = client.forget_label(cwd.to_path_buf(), moment).await?;
+            Ok(format!(
+                "Forgot the lesson on moment {}; it won't be written again.",
+                valkyrie_proto::Label::moment_ref(&t.conversation, &t.call)
+            ))
         }
         "list_decisions" => {
             let list: Vec<String> = all()

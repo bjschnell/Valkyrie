@@ -565,6 +565,21 @@ impl Client {
         }
     }
 
+    /// Forgets the lesson on a past-session moment (ADR-0025 §4).
+    pub async fn forget_label(
+        &self,
+        cwd: PathBuf,
+        moment: String,
+    ) -> Result<crate::LabelTombstone> {
+        match self
+            .request(|req| ClientMsg::ForgetLabel { req, cwd, moment })
+            .await?
+        {
+            Reply::LabelForgotten { tombstone } => Ok(tombstone),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// The repositories pickers offer (backlog #240).
     pub async fn repos(&self) -> Result<crate::RepoList> {
         match self.request(|req| ClientMsg::Repos { req }).await? {

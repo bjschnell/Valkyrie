@@ -1868,8 +1868,8 @@ impl Session {
             return false;
         }
         let found = match found {
-            valkyrie_context::served::Found::Transcript { path, line } => {
-                json!({"transcript": path, "line": line})
+            valkyrie_context::served::Found::Transcript { path, line, call } => {
+                json!({"transcript": path, "line": line, "call": call})
             }
             valkyrie_context::served::Found::Note(id) => json!({"note": id}),
         };

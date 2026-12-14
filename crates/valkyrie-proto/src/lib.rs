@@ -53,7 +53,7 @@ pub use docs::{
     NewDoc, SessionFile,
 };
 pub use layout::{Axis, Pane, Side};
-pub use notes::{NewNote, Note, NoteStatus, NotesListing, Tombstone};
+pub use notes::{Label, LabelTombstone, NewNote, Note, NoteStatus, NotesListing, Tombstone};
 pub use quota::{Quota, QuotaLimit};
 pub use repos::{KnownRepo, RepoEdit, RepoList, ScanFolder};
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
@@ -996,6 +996,16 @@ pub enum ClientMsg {
         cwd: PathBuf,
         id: u32,
     },
+    /// Removes the retro's lesson from a past-session moment and leaves a
+    /// tombstone, so the retro doesn't write it again (ADR-0025 §4). `moment` is
+    /// the ref a search hit prints ([`Label::moment_ref`]), or any prefix of the
+    /// conversation and call id that names one label. Anyone may. Replies
+    /// `LabelForgotten`.
+    ForgetLabel {
+        req: ReqId,
+        cwd: PathBuf,
+        moment: String,
+    },
     /// The wiki of the repository holding `cwd`, each page's staleness worked
     /// out, without bodies (backlog #210, protocol 47). Replies `Wiki`.
     Wiki {
@@ -1348,6 +1358,9 @@ pub enum Reply {
     },
     Tombstone {
         tombstone: Tombstone,
+    },
+    LabelForgotten {
+        tombstone: LabelTombstone,
     },
     Wiki {
         listing: WikiListing,

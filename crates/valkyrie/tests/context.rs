@@ -350,13 +350,14 @@ fn corrections_become_proposals() {
     drop(daemon);
 }
 
-/// ADR-0011 with ADR-0017 §5: a turn that ended after a tool failed gets a retro.
-/// The failed call and what worked next become an agent note with the failure's
-/// signature, not a proposal, and a turn with no new failure isn't read again.
-/// When the note was served to the session and the failure came back anyway, the
-/// retro is shown it and replaces it.
+/// ADR-0011 with ADR-0025 §2–4: a turn that ended after a tool failed gets a
+/// retro. Its lesson labels the failed call's moment, not a proposal, and a turn
+/// with no new failure isn't read again. Search shows the labelled moment as one
+/// hit with the lesson on top. When it was served to the session and the failure
+/// came back anyway, the retro is shown it and relabels that moment. Once
+/// forgotten, the retro doesn't write it again.
 #[test]
-fn failures_become_notes() {
+fn failures_label_their_moments() {
     let dir = std::env::temp_dir().join(format!("valkyrie-retro-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let daemon = Daemon { dir: dir.clone() };
@@ -373,48 +374,72 @@ fn failures_become_notes() {
     )
     .unwrap();
     std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+    let root = valkyrie_context::project::root(&repo);
 
-    // The model: a lesson, then the same lesson correcting note #1.
+    // The model: a lesson; then one correcting lesson #1; then that same
+    // correction again, after it was forgotten.
     let model = bin.join("model");
     let calls = out.join("calls");
+    let first = r#"{"result":"{\"decisions\":[{\"moment\":1,\"kind\":\"gotcha\",\"title\":\"Kill exact pids, never pkill -f\",\"body\":\"pkill -f matches the agent shell.\"}]}"}"#;
+    let fix = r#"{"result":"{\"decisions\":[{\"moment\":1,\"kind\":\"gotcha\",\"title\":\"Kill by pid from pgrep -x\",\"body\":\"kill <pid> alone missed the daemon.\",\"replaces\":1}]}"}"#;
     std::fs::write(
         &model,
         format!(
             "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
-             if [ $(grep -c -- --- {calls}) = 1 ]; then\n\
-             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"moment\\\":1,\\\"kind\\\":\\\"gotcha\\\",\\\"title\\\":\\\"Kill exact pids, never pkill -f\\\",\\\"body\\\":\\\"pkill -f matches the agent shell.\\\"}}]}}\"}}'\n\
-             else\n\
-             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"moment\\\":1,\\\"kind\\\":\\\"gotcha\\\",\\\"title\\\":\\\"Kill by pid from pgrep -x\\\",\\\"body\\\":\\\"kill <pid> alone missed the daemon.\\\",\\\"replaces\\\":1}}]}}\"}}'\n\
-             fi\n",
+             if [ $(grep -c -- --- {calls}) = 1 ]; then echo '{first}'; else echo '{fix}'; fi\n",
             calls = calls.display()
         ),
     )
     .unwrap();
     std::fs::set_permissions(&model, exec.clone()).unwrap();
 
-    // The agent's transcript: `pkill -f` failed, `kill <pid>` worked; later the
-    // same failure again.
-    let transcript = out.join("t.jsonl");
+    // The agent's transcript, where Claude keeps it: `pkill -f` failed, `kill
+    // <pid>` worked; later the same failure again, twice.
+    let claude = dir.join("claude");
+    let projects = claude.join("projects").join(
+        root.to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>(),
+    );
+    std::fs::create_dir_all(&projects).unwrap();
+    let transcript = projects.join("c1.jsonl");
+    let event = |v: serde_json::Value| {
+        let mut v = v;
+        v["sessionId"] = "c1".into();
+        v["cwd"] = root.to_string_lossy().into_owned().into();
+        v["timestamp"] = "2026-12-01T12:00:00.000Z".into();
+        v.to_string()
+    };
     let call = |id: &str, command: &str| {
-        serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}}).to_string()
+        event(
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}}),
+        )
     };
     let result = |id: &str, error: Option<&str>| {
-        serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":error.is_some(),"content":error.unwrap_or("ok")}]}}).to_string()
+        event(
+            serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":error.is_some(),"content":error.unwrap_or("ok")}]}}),
+        )
     };
     let lines = [
-        call("1", "pkill -f 'valk daemon'"),
-        result("1", Some("Exit code 144\nTerminated")),
-        call("2", "kill 4242"),
-        result("2", None),
+        call("toolu_1", "pkill -f 'valk daemon'"),
+        result("toolu_1", Some("Exit code 144\nTerminated")),
+        call("toolu_2", "kill 4242"),
+        result("toolu_2", None),
     ];
     std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
-    let again = [
-        call("3", "pkill -f 'valk daemon'"),
-        result("3", Some("Exit code 144\nTerminated")),
-        call("4", "kill $(pgrep -x valk)"),
-        result("4", None),
-    ];
-    std::fs::write(out.join("again.jsonl"), again.join("\n") + "\n").unwrap();
+    let again = |a: &str, b: &str| {
+        [
+            call(a, "pkill -f 'valk daemon'"),
+            result(a, Some("Exit code 144\nTerminated")),
+            call(b, "kill $(pgrep -x valk)"),
+            result(b, None),
+        ]
+        .join("\n")
+            + "\n"
+    };
+    std::fs::write(out.join("again.jsonl"), again("toolu_3", "toolu_4")).unwrap();
+    std::fs::write(out.join("third.jsonl"), again("toolu_5", "toolu_6")).unwrap();
     let hook = |event: &str| {
         format!(
             "echo '{{\"hook_event_name\":\"{event}\",\"source\":\"startup\",\"session_id\":\"c1\",\"tool_name\":\"Bash\",\"transcript_path\":\"{}\"}}' | valk hook claude\n",
@@ -425,10 +450,13 @@ fn failures_become_notes() {
     std::fs::write(
         &agent,
         format!(
-            "#!/bin/sh\ncd {repo}\n{}sleep 0.3\n{}sleep 0.3\n{}sleep 0.3\n{}\
-             for i in $(seq 50); do valk notes search pkill > {search} 2>&1; \
-             grep -q 'agent note #1' {search} && break; sleep 0.2; done\n\
-             cat {again} >> {t}\n{}sleep 0.3\n{}sleep 30\n",
+            "#!/bin/sh\ncd {repo}\nexport CLAUDE_CONFIG_DIR={claude}\n\
+             {}sleep 0.3\n{}sleep 0.3\n{}sleep 0.3\n{}\
+             for i in $(seq 50); do valk sessions search pkill > {search} 2>&1; \
+             grep -q 'lesson]' {search} && break; sleep 0.2; done\n\
+             cat {again} >> {t}\n{}sleep 0.3\n{}\
+             for i in $(seq 100); do [ -e {forgot} ] && break; sleep 0.2; done\n\
+             cat {third} >> {t}\n{}sleep 0.3\n{}sleep 30\n",
             hook("SessionStart"),
             hook("PostToolUseFailure"),
             hook("Stop"),
@@ -436,9 +464,14 @@ fn failures_become_notes() {
             hook("Stop"),
             hook("PostToolUseFailure"),
             hook("Stop"),
+            hook("PostToolUseFailure"),
+            hook("Stop"),
             repo = repo.display(),
+            claude = claude.display(),
             search = out.join("search").display(),
             again = out.join("again.jsonl").display(),
+            third = out.join("third.jsonl").display(),
+            forgot = out.join("forgot").display(),
             t = transcript.display(),
         ),
     )
@@ -458,6 +491,7 @@ fn failures_become_notes() {
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
             .env("VALK_EXTRACTOR", model.to_str().unwrap())
+            .env("CLAUDE_CONFIG_DIR", &claude)
             .env_remove("VALK_SESSION")
             .env_remove("VALK_CONTEXT")
             .output()
@@ -473,54 +507,89 @@ fn failures_become_notes() {
         agent.to_str().unwrap(),
     ]);
     let store = valkyrie_context::Store::new(dir.join("state/valkyrie/context"));
-    let root = valkyrie_context::project::root(&repo);
-    let start = Instant::now();
-    let mut notes = Vec::new();
-    while start.elapsed() < Duration::from_secs(15) && notes.len() < 2 {
-        std::thread::sleep(Duration::from_millis(100));
-        notes = store.notes(&root);
-    }
-    assert_eq!(notes.len(), 2, "{notes:?}");
-    let (one, two) = (&notes[0], &notes[1]);
+    let wait_for = |done: &dyn Fn(&[valkyrie_proto::Label]) -> bool| {
+        let start = Instant::now();
+        let mut labels = store.labels(&root);
+        while start.elapsed() < Duration::from_secs(15) && !done(&labels) {
+            std::thread::sleep(Duration::from_millis(100));
+            labels = store.labels(&root);
+        }
+        labels
+    };
+    // Relabelled once the failure came back after it was served.
+    let labels = wait_for(&|l| l.iter().any(|l| l.text.starts_with("Kill by pid")));
+    assert_eq!(labels.len(), 1, "{labels:?}");
+    let label = &labels[0];
     assert_eq!(
-        one.text,
-        "Kill exact pids, never pkill -f\npkill -f matches the agent shell.\n\n\
-         From a failure: `pkill -f 'valk daemon'` → Terminated"
+        (label.conversation.as_str(), label.call.as_str()),
+        ("c1", "toolu_1"),
+        "the served moment is relabelled, not the new one"
     );
-    assert_eq!(one.by, "valkyrie");
-    assert!(one.sig.as_deref().is_some_and(|s| s.len() == 16), "{one:?}");
-    assert_eq!(one.conversation.as_deref(), Some("c1"));
-    // Served, then the failure came back: corrected, not added beside it.
+    assert_eq!(
+        label.text,
+        "Kill by pid from pgrep -x\nkill <pid> alone missed the daemon."
+    );
+    assert_eq!(label.by, "valkyrie");
+    assert_eq!(label.sig.len(), 16, "{label:?}");
+    // The search the agent ran: one hit, the first lesson on top of its moment.
     let search = std::fs::read_to_string(out.join("search")).unwrap();
-    assert!(search.contains("agent note #1"), "{search}");
-    assert_eq!(one.status, valkyrie_proto::NoteStatus::Replaced, "{one:?}");
-    assert_eq!(two.replaces, Some(1));
-    assert_eq!(two.sig, one.sig);
+    assert_eq!(search.matches("[past session").count(), 1, "{search}");
     assert!(
-        two.text.starts_with("Kill by pid from pgrep -x\n"),
-        "{}",
-        two.text
+        search.contains(
+            "[past session, lesson] (session c1, 2026-12-01, moment c1:toolu_1) \
+             Kill exact pids, never pkill -f pkill -f matches the agent shell.\n    \
+             from: Bash `pkill -f 'valk daemon'` failed:"
+        ),
+        "{search}"
     );
     // Nothing went to review.
     assert!(store.load(&root).is_empty(), "{:?}", store.load(&root));
 
+    // Forgotten: gone from search, and not written again on the next failure.
+    let said = valk(&["sessions", "forget", "c1:toolu_1"]);
+    assert!(
+        said.starts_with("forgot the lesson on moment c1:toolu_1"),
+        "{said}"
+    );
+    assert!(store.labels(&root).is_empty());
+    let found = valk(&["sessions", "search", "pkill"]);
+    assert!(!found.contains("lesson]"), "{found}");
+    std::fs::write(out.join("forgot"), "").unwrap();
+    // The retro's prompts, not the ghost's: three failures in a row start one.
+    let retros = |text: &str| -> Vec<String> {
+        text.split("---")
+            .filter(|c| c.trim_start().starts_with("Project:"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(15)
+        && retros(&std::fs::read_to_string(&calls).unwrap()).len() < 3
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     std::thread::sleep(Duration::from_millis(1000));
-    let calls = std::fs::read_to_string(&calls).unwrap();
-    assert_eq!(calls.matches("---").count(), 2, "{calls}");
-    let first = calls.split("---").next().unwrap();
+    assert!(store.labels(&root).is_empty(), "{:?}", store.labels(&root));
+
+    let calls = retros(&std::fs::read_to_string(&calls).unwrap());
+    assert_eq!(calls.len(), 3, "{calls:#?}");
+    let first = &calls[0];
     assert!(
         first.contains("Call: pkill -f 'valk daemon'")
             && first.contains("Next that worked: kill 4242")
             && first.contains("seen_before=\"0\"")
-            && !first.contains("<notes>"),
+            && !first.contains("<lessons>"),
         "{first}"
     );
-    let second = calls.split("---").nth(1).unwrap();
+    let second = &calls[1];
     assert!(
         second.contains("seen_before=\"1\"")
-            && second.contains("<note number=\"1\" moment=\"1\" served=\"true\">Kill exact pids"),
+            && second.contains("<lesson number=\"1\" moment=\"1\" served=\"true\">Kill exact pids"),
         "{second}"
     );
+    // Forgotten, it isn't shown to the third retro either.
+    let third = &calls[2];
+    assert!(!third.contains("<lessons>"), "{third}");
     let state = dir.join("state/valkyrie/context");
     let sigs = std::fs::read_dir(&state)
         .unwrap()
@@ -529,11 +598,7 @@ fn failures_become_notes() {
         .find(|p| p.exists())
         .expect("failures recorded");
     let sigs = std::fs::read_to_string(sigs).unwrap();
-    assert_eq!(sigs.lines().count(), 2, "{sigs}");
-    assert!(
-        sigs.contains("\"call\":\"1\"") && sigs.contains("\"call\":\"3\""),
-        "{sigs}"
-    );
+    assert_eq!(sigs.lines().count(), 3, "{sigs}");
     drop(daemon);
 }
 
@@ -1526,7 +1591,7 @@ fn mcp_serves_and_proposes_decisions() {
         .collect();
     assert_eq!(replies.len(), 9, "{replies:?}");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "valkyrie");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 15);
     let text = |i: usize| {
         replies[i]["result"]["content"][0]["text"]
             .as_str()
@@ -2260,12 +2325,12 @@ fn agent_notes_say_where_they_came_from_and_stay_deleted() {
     drop(daemon);
 }
 
-/// ADR-0017 phase 2: an agent's search finds live notes and this repository's
-/// past sessions, framed as unreviewed; each hit it got is logged as served to
-/// its session, and `valk notes show` says where a note went. The session-start
-/// block says search exists, and still carries no note.
+/// ADR-0017 phase 2 with ADR-0025 §3: an agent's search finds this repository's
+/// past sessions, framed as unreviewed, and no longer notes; each hit it got is
+/// logged as served to its session. The session-start block says search exists,
+/// and still carries no note.
 #[test]
-fn agents_search_notes_and_past_sessions_and_each_hit_is_logged() {
+fn agents_search_past_sessions_and_each_hit_is_logged() {
     if Command::new("script").arg("--version").output().is_err() {
         eprintln!("skipped: needs util-linux script for a human's terminal");
         return;
@@ -2420,11 +2485,7 @@ fn agents_search_notes_and_past_sessions_and_each_hit_is_logged() {
     let search = read("search");
     assert!(search.starts_with("Unreviewed"), "{search}");
     assert!(search.contains("Observation, not instruction"), "{search}");
-    let note_line = search
-        .lines()
-        .find(|l| l.starts_with("[agent note #1]"))
-        .unwrap_or_else(|| panic!("{search}"));
-    assert!(note_line.contains(&format!("commit {head}")), "{note_line}");
+    assert!(!search.contains("[agent note"), "{search}");
     let past_line = search
         .lines()
         .find(|l| l.starts_with("[past session]"))
@@ -2444,8 +2505,8 @@ fn agents_search_notes_and_past_sessions_and_each_hit_is_logged() {
     );
     assert!(read("none").starts_with("Nothing"), "{}", read("none"));
 
-    // Every hit returned is logged to the agent's session: the note once, the
-    // transcript line twice (both searches).
+    // Every hit returned is logged to the agent's session: the transcript line
+    // twice (both searches), with its call.
     let store = valkyrie_context::Store::new(dir.join("state/valkyrie/context"));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2453,30 +2514,23 @@ fn agents_search_notes_and_past_sessions_and_each_hit_is_logged() {
         .as_secs();
     let found = store.found_served(&root, now);
     use valkyrie_context::served::Found;
-    let notes: Vec<_> = found.iter().filter(|s| s.found == Found::Note(1)).collect();
-    assert_eq!(notes.len(), 1, "{found:?}");
-    assert!(notes[0].session.starts_with("valk:"), "{found:?}");
+    assert!(
+        !found.iter().any(|s| matches!(s.found, Found::Note(_))),
+        "{found:?}"
+    );
     let line = Found::Transcript {
         path: transcript_path.display().to_string(),
         line: 1,
+        call: Some("a".into()),
     };
-    assert_eq!(
-        found.iter().filter(|s| s.found == line).count(),
-        2,
-        "{found:?}"
-    );
+    let lines: Vec<_> = found.iter().filter(|s| s.found == line).collect();
+    assert_eq!(lines.len(), 2, "{found:?}");
+    assert!(lines[0].session.starts_with("valk:"), "{found:?}");
 
     // The user's own search isn't an agent being served.
     human(&format!("valk sessions search socket > {} 2>&1", o("mine")));
     assert!(read("mine").contains("[past session]"), "{}", read("mine"));
     assert_eq!(store.found_served(&root, now + 5).len(), found.len());
-
-    human(&format!("valk notes show 1 > {} 2>&1", o("show")));
-    let show = read("show");
-    assert!(
-        show.contains("Served, newest first:") && show.contains(&notes[0].session),
-        "{show}"
-    );
 
     // The session-start block says search exists, and carries no note.
     human(&format!(

@@ -112,7 +112,28 @@ impl Serve {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     Note(u32),
-    Transcript { path: String, line: usize },
+    /// `call`: the failed call's id, for a moment (logged since #417).
+    Transcript {
+        path: String,
+        line: usize,
+        call: Option<String>,
+    },
+}
+
+impl Found {
+    /// The same line served, whether or not either names its call: a serve
+    /// logged before calls were is still the same one.
+    pub fn same(&self, other: &Found) -> bool {
+        match (self, other) {
+            (
+                Found::Transcript { path, line, .. },
+                Found::Transcript {
+                    path: p, line: l, ..
+                },
+            ) => path == p && line == l,
+            _ => self == other,
+        }
+    }
 }
 
 /// A note or a transcript line served to one session. Its line in the log has
@@ -135,9 +156,12 @@ impl FoundServe {
         });
         match &self.found {
             Found::Note(id) => v["note"] = (*id).into(),
-            Found::Transcript { path, line } => {
+            Found::Transcript { path, line, call } => {
                 v["transcript"] = path.as_str().into();
                 v["line"] = (*line).into();
+                if let Some(call) = call {
+                    v["call"] = call.as_str().into();
+                }
             }
         }
         v
@@ -149,6 +173,7 @@ impl FoundServe {
             (None, Some(path)) => Found::Transcript {
                 path: path.to_owned(),
                 line: usize::try_from(v["line"].as_u64()?).ok()?,
+                call: v["call"].as_str().map(str::to_owned),
             },
             (None, None) => return None,
         };
@@ -356,6 +381,7 @@ mod tests {
             found: Found::Transcript {
                 path: "/c/projects/-r/a.jsonl".into(),
                 line: 40,
+                call: Some("toolu_01".into()),
             },
             ..note.clone()
         };

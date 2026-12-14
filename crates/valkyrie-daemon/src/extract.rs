@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use valkyrie_context::{extract, retro, skill};
-use valkyrie_proto::{AutoMode, NewDecision, NewNote, Provenance, SessionId};
+use valkyrie_proto::{AutoMode, NewDecision, Provenance, SessionId};
 
 /// How much of a transcript's end is read: a few exchanges.
 const TAIL: u64 = 256 * 1024;
@@ -225,9 +225,9 @@ async fn look(
 
 /// The retro of one session's latest turns: reads its failed calls and what
 /// worked next, records the ones not recorded before, and asks the model about
-/// those, showing it the live notes on the same failures. Each lesson becomes a
-/// note, replacing one this session was served if the model says so; a skill's
-/// rewrite is proposed. Returns whether the model was asked.
+/// those, showing it the lessons on the same failures. Each lesson labels its
+/// moment, or relabels one this session was served if the model says so; a
+/// skill's rewrite is proposed. Returns whether the model was asked.
 async fn reflect(registry: &Registry, id: SessionId, mode: AutoMode, command: &[String]) -> bool {
     let Ok(session) = registry.get(id) else {
         return false;
@@ -286,21 +286,24 @@ async fn reflect(registry: &Registry, id: SessionId, mode: AutoMode, command: &[
             (m, count)
         })
         .collect();
-    // The live notes on these failures, and which this session was served: a
-    // search before its session started was another session's.
+    // The lessons on failures like these, and which of their moments this
+    // session was served: a search before its session started was another
+    // session's. A peer's fix is served to the conversation, not the session.
+    let conversation = session.conversation();
     let (known, priors) = {
         let store = registry.context.locked();
         let reader = format!("valk:{id}");
-        let served: std::collections::BTreeSet<u32> = store
+        let served: std::collections::BTreeSet<String> = store
             .found_served(&root, now)
             .into_iter()
-            .filter(|s| s.session == reader && s.at >= info.created_unix)
+            .filter(|s| s.at >= info.created_unix)
+            .filter(|s| s.session == reader || Some(&s.session) == conversation.as_ref())
             .filter_map(|s| match s.found {
-                valkyrie_context::served::Found::Note(n) => Some(n),
+                valkyrie_context::served::Found::Transcript { call, .. } => call,
                 _ => None,
             })
             .collect();
-        let priors = retro::priors(&store.notes(&root), &moments, &served);
+        let priors = retro::priors(&store.labels(&root), &moments, &served);
         (store.load(&root), priors)
     };
     let name = root
@@ -344,12 +347,13 @@ async fn reflect(registry: &Registry, id: SessionId, mode: AutoMode, command: &[
             retro::quote(error)
         )
     };
-    // Lessons become notes (ADR-0017 §5).
+    // Lessons label the moments they came from (ADR-0025 §2); one correcting a
+    // lesson this session was shown relabels that lesson's moment instead.
     let lessons: Vec<retro::Lesson> = retro::parse_reply(&reply, moments.len(), &priors)
         .into_iter()
         .filter(|l| !extract::already_known(&l.found.title, &known))
         .collect();
-    if !lessons.is_empty() {
+    if let (false, Some(conversation)) = (lessons.is_empty(), conversation.clone()) {
         let cwd = info.cwd.clone();
         let commit = tokio::task::spawn_blocking(move || valkyrie_context::project::head(&cwd))
             .await
@@ -358,39 +362,42 @@ async fn reflect(registry: &Registry, id: SessionId, mode: AutoMode, command: &[
         let mut wrote = false;
         for l in lessons {
             let (m, _) = &moments[l.moment];
-            let new = NewNote {
-                cwd: info.cwd.clone(),
-                text: retro::note_text(&l.found, &source(&moments[l.moment])),
-                replaces: l.replaces,
-                force: false,
+            let replaced = l
+                .replaces
+                .and_then(|n| priors.iter().find(|p| p.id == n))
+                .and_then(|p| {
+                    let labels = registry.context.locked().labels(&root);
+                    labels.into_iter().find(|old| old.call == p.call)
+                });
+            let (conversation, call) = match &replaced {
+                Some(old) => (old.conversation.clone(), old.call.clone()),
+                None => (conversation.clone(), m.id.clone()),
             };
-            let provenance = Provenance {
+            let new = valkyrie_context::labels::NewLabel {
+                conversation,
+                call,
+                text: valkyrie_context::labels::lesson_text(&l.found),
+                sig: retro::sig(m.signature),
                 by: "valkyrie".into(),
                 session: Some(info.name.clone()),
-                conversation: session.conversation(),
                 commit: commit.clone(),
-                cwd: Some(info.cwd.clone()),
+                cwd: info.cwd.clone(),
             };
-            let written = registry.context.locked().note(
-                &new,
-                provenance,
-                Some(retro::sig(m.signature)),
-                now,
-            );
-            match written {
-                Ok(n) => {
+            match registry.context.locked().label(&root, new, now) {
+                Ok(label) => {
                     tracing::info!(
                         session = id,
-                        id = n.id,
-                        replaces = n.replaces,
-                        "noted from a failure"
+                        call = label.call,
+                        relabelled = replaced.is_some(),
+                        "labelled a failure's moment"
                     );
                     wrote = true;
                 }
-                // A tombstone's words, most likely: deleted stays deleted.
-                Err(e) => tracing::info!(session = id, "didn't note a failure: {e:#}"),
+                // A tombstone's words, most likely: forgotten stays forgotten.
+                Err(e) => tracing::info!(session = id, "didn't label a failure: {e:#}"),
             }
         }
+        // Promotion listens here; #418 points it at labels.
         if wrote {
             let _ = registry.notes_written.send(root.clone());
         }
