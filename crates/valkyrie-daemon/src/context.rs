@@ -525,6 +525,11 @@ impl Registry {
             me.ghost_delivered();
             said.push(look);
         }
+        // A peer's fix for its last failure, if no tool call claimed it (#353).
+        let fix = valkyrie_context::peerfix::pending(&self.host.socket, id);
+        if let Some(fix) = valkyrie_context::peerfix::claim(&fix) {
+            said.push(fix);
+        }
         if !said.is_empty() {
             if !text.is_empty() {
                 said.push(text);

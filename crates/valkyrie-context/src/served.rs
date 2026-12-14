@@ -37,6 +37,9 @@ pub enum Layer {
     Show,
     /// Given to a ghost reading a stuck moment for the session (backlog #352).
     Ghost,
+    /// Told to an agent whose tool call failed the way it had for another
+    /// session, which then got past it (backlog #353, ADR-0024).
+    Failure,
 }
 
 impl Layer {
@@ -49,6 +52,7 @@ impl Layer {
             Layer::Search => "search",
             Layer::Show => "show",
             Layer::Ghost => "ghost",
+            Layer::Failure => "failure",
         }
     }
 
@@ -61,6 +65,7 @@ impl Layer {
             "search" => Layer::Search,
             "show" => Layer::Show,
             "ghost" => Layer::Ghost,
+            "failure" => Layer::Failure,
             _ => return None,
         })
     }

@@ -993,6 +993,247 @@ fn agents_hear_about_their_siblings() {
     drop(daemon);
 }
 
+/// Backlog #353 (ADR-0024): session A fails a tool call with signature S, then
+/// gets past it; session B then fails with S and is told A's fix once, before
+/// its next tool call. A second S says nothing, nor does another signature, and
+/// the one serve is in `served.jsonl`.
+#[test]
+fn a_failing_agent_is_told_a_peers_fix_once() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-peerfix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("repo"), dir.join("out"));
+    for d in [
+        &bin,
+        &repo.join(".git"),
+        &out,
+        &dir.join("claude"),
+        &dir.join("config"),
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    std::fs::set_permissions(
+        dir.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+    let repo_s = repo.display().to_string();
+    // `printf`, not `echo`: dash's echo (Ubuntu's sh) turns the `\n` in an
+    // error's JSON into a real newline, and the hook drops the broken payload.
+    let hook =
+        |payload: serde_json::Value| format!("printf '%s\\n' '{payload}' | valk hook claude\n");
+    let event = |conv: &str, name: &str, id: &str, command: &str, error: Option<&str>| {
+        let mut p = serde_json::json!({"hook_event_name": name, "session_id": conv,
+            "cwd": repo_s, "tool_name": "Bash", "tool_use_id": id,
+            "tool_input": {"command": command}});
+        if let Some(e) = error {
+            p["error"] = e.into();
+        }
+        hook(p)
+    };
+    let linker = "Exit code 101\nerror: linker cc not found";
+    let other = "Exit code 1\nfatal: not a git repository";
+    let start = |conv: &str| {
+        hook(
+            serde_json::json!({"hook_event_name":"SessionStart","source":"startup",
+                                "session_id":conv,"cwd":repo_s}),
+        )
+    };
+    // B's next tool call, its hook's answer kept.
+    let before = |name: &str| {
+        format!(
+            "printf '%s\\n' '{}' | valk hook claude > {}\n",
+            serde_json::json!({"hook_event_name":"PreToolUse","session_id":"conv-b",
+                               "cwd":repo_s,"tool_name":"Bash","tool_input":{"command":"ls"}}),
+            out.join(name).display()
+        )
+    };
+    let script = |name: &str, body: String| {
+        let d = bin.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}sleep 30\n")).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        path
+    };
+    let fix_left = dir.join("run").display().to_string();
+    // Waits (up to 5 s) for the daemon to leave B a fix.
+    let wait_fix = format!(
+        "i=0; while ! ls {fix_left}/v.sock.fix-* >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n"
+    );
+    let step = |n: u32| {
+        let go = out.join(format!("go{n}"));
+        format!("while [ ! -e {} ]; do sleep 0.1; done\n", go.display())
+    };
+    let a = script(
+        "a",
+        format!(
+            "{}{}{}",
+            start("conv-a"),
+            event(
+                "conv-a",
+                "PostToolUseFailure",
+                "a1",
+                "cargo build",
+                Some(linker)
+            ),
+            event("conv-a", "PostToolUse", "a2", "CC=clang cargo build", None),
+        ),
+    );
+    let b = script(
+        "b",
+        format!(
+            "{}{}{}{wait_fix}{}{}{}{}{}{}{}echo done > {}\n",
+            start("conv-b"),
+            step(1),
+            event(
+                "conv-b",
+                "PostToolUseFailure",
+                "b1",
+                "cargo build --release",
+                Some(linker)
+            ),
+            before("first"),
+            step(2),
+            event(
+                "conv-b",
+                "PostToolUseFailure",
+                "b2",
+                "cargo build",
+                Some(linker)
+            ),
+            before("again"),
+            step(3),
+            event(
+                "conv-b",
+                "PostToolUseFailure",
+                "b3",
+                "git status",
+                Some(other)
+            ),
+            before("other"),
+            out.join("b-done").display()
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let env = |c: &mut Command| {
+        c.current_dir(&repo)
+            .env("PATH", &path)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
+            .env("VALK_SOCKET", dir.join("run/v.sock"))
+            .env_remove("VALK_SESSION")
+            .env_remove("VALK_PEER_FIXES")
+            .env_remove("VALK_PROJECT_CONTEXT");
+    };
+    let mut ls = Command::new(BIN);
+    ls.arg("ls");
+    env(&mut ls);
+    assert!(ls.output().unwrap().status.success());
+    let human_new = |name: &str, script: &Path| {
+        let (line, _go) = common::after_setsid(&format!(
+            "valk new --name {name} --cwd {repo_s} -- {} > /dev/null",
+            script.display()
+        ));
+        let mut c = Command::new("setsid");
+        c.args(["-f", "script", "-qec", &line, "/dev/null"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        env(&mut c);
+        assert!(c.status().unwrap().success());
+    };
+    let hooks_in = || {
+        std::fs::read_dir(dir.join("state/valkyrie/sessions"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".events.jsonl"))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .map(|log| log.matches(r#""k":"hook""#).count())
+            .sum::<usize>()
+    };
+    let await_hooks = |n: usize| {
+        let since = Instant::now();
+        while hooks_in() < n {
+            assert!(
+                since.elapsed() < Duration::from_secs(30),
+                "the daemon took in {} of {n} hooks",
+                hooks_in()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    human_new("peer-a", &a);
+    await_hooks(3);
+    human_new("peer-b", &b);
+    await_hooks(4);
+    // B fails as A did, and hears A's fix before its next call.
+    std::fs::write(out.join("go1"), "").unwrap();
+    let first: serde_json::Value = serde_json::from_str(&wait_for(&out.join("first"))).unwrap();
+    assert_eq!(first["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    let told = first["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(told.contains("unreviewed peer observation"), "{told}");
+    assert!(told.contains("session conv-a"), "{told}");
+    assert!(
+        told.contains("then this worked: `CC=clang cargo build`"),
+        "{told}"
+    );
+    // The same failure again: told once is enough. Then another failure: no
+    // peer got past it, so nothing. Each step gives the daemon a moment to look.
+    for (n, hooks) in [(2, 7), (3, 9)] {
+        std::fs::write(out.join(format!("go{n}")), "").unwrap();
+        await_hooks(hooks);
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    wait_for(&out.join("b-done"));
+    for name in ["again", "other"] {
+        assert_eq!(
+            std::fs::read_to_string(out.join(name)).unwrap(),
+            "",
+            "{name}"
+        );
+    }
+    assert!(
+        std::fs::read_dir(dir.join("run"))
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains(".fix-")),
+        "no fix left waiting"
+    );
+    // The one serve, logged under B's conversation, naming A's moment.
+    let store = valkyrie_context::Store::new(dir.join("state/valkyrie/context"));
+    let root = valkyrie_context::project::root(&repo);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let served: Vec<_> = store
+        .found_served(&root, now)
+        .into_iter()
+        .filter(|f| f.layer == valkyrie_context::served::Layer::Failure)
+        .collect();
+    assert_eq!(served.len(), 1, "{served:?}");
+    assert_eq!(served[0].session, "conv-b");
+    assert!(
+        matches!(&served[0].found, valkyrie_context::served::Found::Transcript { path, .. }
+            if path.ends_with(".events.jsonl")),
+        "{served:?}"
+    );
+    drop(daemon);
+}
+
 /// DESIGN §6.5: `valk handoff` resumes a session from its transcript, with the
 /// model's summary, and `--to` starts an agent on it.
 #[test]

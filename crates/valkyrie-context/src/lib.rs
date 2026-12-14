@@ -25,6 +25,7 @@ pub mod model;
 pub mod moves;
 pub mod notes;
 pub mod outcome;
+pub mod peerfix;
 pub mod policy;
 pub mod project;
 pub mod promote;
