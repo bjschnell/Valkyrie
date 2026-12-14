@@ -206,17 +206,20 @@ mod tests {
     #[test]
     fn prepare_loads_the_extension_and_skill_before_the_options() {
         let mut cmd = vec!["pi".to_string(), "--model".into(), "sonnet".into()];
-        Pi.prepare(&mut cmd, Path::new("/bin/valk"), Path::new("/s/pi"));
+        let support = Path::new("/s/pi");
+        Pi.prepare(&mut cmd, Path::new("/bin/valk"), support);
+        // Joined as the platform joins paths: `\` on Windows.
+        let at = |p: &str| support.join(p).to_string_lossy().into_owned();
         assert_eq!(
             cmd,
             [
-                "pi",
-                "-e",
-                "/s/pi/valk-pi.js",
-                "--skill",
-                "/s/pi/valkyrie",
-                "--model",
-                "sonnet"
+                "pi".to_owned(),
+                "-e".into(),
+                at("valk-pi.js"),
+                "--skill".into(),
+                at("valkyrie"),
+                "--model".into(),
+                "sonnet".into()
             ]
         );
     }
