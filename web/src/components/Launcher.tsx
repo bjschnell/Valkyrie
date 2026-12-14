@@ -9,11 +9,12 @@ import { useRepos } from "./Repos";
 import { isKnown, isScanned } from "../lib/repos";
 import type { RepoEdit, RepoList } from "../proto";
 
-type Agent = "claude" | "codex" | "shell";
+type Agent = "claude" | "codex" | "pi" | "shell";
 
 const AGENTS: { id: Agent; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
+  { id: "pi", label: "Pi" },
   { id: "shell", label: "Shell" },
 ];
 

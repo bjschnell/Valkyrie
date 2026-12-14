@@ -59,6 +59,75 @@ fn how_to_propose(valk: &str) -> String {
     )
 }
 
+/// The `valkyrie` skill for agents that load skills on demand (pi, backlog
+/// #389): what the session-start block says about working with Valkyrie, read
+/// only when the agent needs it.
+pub fn skill_file(valk: &str) -> String {
+    format!(
+        "---\nname: valkyrie\ndescription: \"How to reach the user's Valkyrie state with \
+         the valk CLI (the project's confirmed decisions and skills, the backlog, docs for \
+         the user, wrap-ups, past agents' notes). Use it before starting or finishing a \
+         task, when you find something broken outside your task, when writing a plan or \
+         report for the user, or when a project decision may bear on what you're doing.\"\n---\n\n# Valkyrie\n\nThis session runs in Valkyrie, the \
+         user's harness over their coding agents. It keeps what the user confirmed \
+         (decisions, procedures), their backlog and their docs.\n\nThe project's decisions: \
+         `{valk} decisions` lists them, `{valk} decisions show <id>` prints one, `{valk} \
+         decisions search <words>` finds the ones that bear on your task. Read the ones that \
+         do before you start. A skill there (kind `skill`) is a procedure the user approved: \
+         follow it when doing what it covers. The user's own habits, which hold in every \
+         project: `{valk} decisions --user`.\n\n{}\n",
+        how_to_propose(valk)
+    )
+}
+
+/// What a lean agent (pi) gets with its first prompt: that Valkyrie is there and
+/// its skill says how to use it, the one boundary, the user's habits, and the
+/// decisions that hold everywhere, in full. The rest stays a `valk` call away.
+pub fn lean(root: &Path, decisions: &[Decision], user: &[Decision], valk: &str) -> String {
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.display().to_string());
+    let mut out = format!(
+        "This session runs in Valkyrie, which keeps the user's decisions, backlog and docs \
+         for {name}. Load the `valkyrie` skill before starting or finishing a task, filing \
+         something broken, or writing a doc for the user; it says how with `{valk}`. Never \
+         ship, accept or merge on your own, and don't push to the default branch: merging \
+         is the user's review (ADR-0015).\n\n"
+    );
+    out.push_str(&habits(user, valk));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut rules: Vec<&Decision> = decisions
+        .iter()
+        .filter(|d| d.status == DecisionStatus::Active && everywhere(d))
+        .collect();
+    rules.sort_by(|a, b| {
+        rank(a.kind)
+            .cmp(&rank(b.kind))
+            .then(b.updated.cmp(&a.updated))
+            .then(b.id.cmp(&a.id))
+    });
+    let mut listed = String::new();
+    for d in &rules {
+        let line = entry(d, now, true);
+        if out.len() + listed.len() + line.len() > BUDGET {
+            break;
+        }
+        listed.push_str(&line);
+    }
+    if !listed.is_empty() {
+        out.push_str(&format!(
+            "Project decisions for {name} that hold everywhere, confirmed by the user. Follow \
+             them; if one looks wrong or out of date, say so:\n"
+        ));
+        out.push_str(&listed);
+    }
+    out
+}
+
 /// Where a bug in Valkyrie itself goes from a project that isn't Valkyrie (`root`):
 /// its public GitHub issues, scrubbed of the user's private context, and only once
 /// the user has read the draft. In Valkyrie's own repo the backlog is the tracker,
@@ -314,6 +383,7 @@ fn serde_json_lite(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use std::path::PathBuf;
     use valkyrie_proto::Provenance;
@@ -337,6 +407,22 @@ mod tests {
             provenance: Provenance::default(),
             fresh: Default::default(),
         }
+    }
+
+    #[test]
+    fn the_lean_block_carries_only_what_holds_everywhere() {
+        use DecisionKind::*;
+        use DecisionStatus::*;
+        let all = [d(1, Constraint, Active, 1), d(2, Gotcha, Active, 2)];
+        let text = lean(Path::new("/r/app"), &all, &[], "valk");
+        assert!(text.contains("`valkyrie` skill"), "{text}");
+        assert!(text.contains("merging is the user's review"), "{text}");
+        assert!(text.contains("- #1 [constraint] Title 1: Body 1"), "{text}");
+        assert!(!text.contains("Title 2"), "{text}");
+        let skill = skill_file("valk");
+        assert!(skill.starts_with("---\nname: valkyrie\n"));
+        assert!(skill.contains("`valk decisions show <id>`"));
+        assert!(skill.contains("todo add -k"));
     }
 
     #[test]

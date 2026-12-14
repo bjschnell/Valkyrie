@@ -71,7 +71,7 @@ Releases are cut by merging release-please's pull request; see
 Use Windows x64 with Windows 10 version 1809 or newer, or Windows 11, and Windows
 Terminal. Install Claude Code or Codex on Windows and work in Windows directories.
 Claude hooks use Git Bash, so install Git for Windows when using Claude Code.
-Standard npm launchers for Claude and Codex are supported. Other `.cmd` or `.bat`
+Standard npm launchers for Claude, Codex and pi are supported. Other `.cmd` or `.bat`
 programs should be started from a shell tab.
 
 ```powershell

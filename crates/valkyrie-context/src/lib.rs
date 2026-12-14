@@ -1478,7 +1478,7 @@ pub fn shown(text: &str, multiline: bool) -> String {
 /// file is made new (`O_EXCL`) under a name nobody can guess, so a symlink
 /// planted where it goes is never followed: in the docs folder, anything that can
 /// write there could otherwise aim the daemon's write at another file (#154).
-pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
+pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1518,7 +1518,15 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
 /// How an agent should run Valkyrie: `valk` when that is this binary on `$PATH`,
 /// else this binary's full path.
 pub fn valk_command() -> String {
-    let Ok(me) = std::env::current_exe().and_then(|me| valkyrie_proto::canonical(&me)) else {
+    match std::env::current_exe() {
+        Ok(me) => valk_command_for(&me),
+        Err(_) => "valk".into(),
+    }
+}
+
+/// [`valk_command`] for the binary at `exe`.
+pub fn valk_command_for(exe: &Path) -> String {
+    let Ok(me) = valkyrie_proto::canonical(exe) else {
         return "valk".into();
     };
     let name = format!("valk{}", std::env::consts::EXE_SUFFIX);
