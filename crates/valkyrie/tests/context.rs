@@ -1021,7 +1021,10 @@ fn a_failing_agent_is_told_a_peers_fix_once() {
     .unwrap();
     std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
     let repo_s = repo.display().to_string();
-    let hook = |payload: serde_json::Value| format!("echo '{payload}' | valk hook claude\n");
+    // `printf`, not `echo`: dash's echo (Ubuntu's sh) turns the `\n` in an
+    // error's JSON into a real newline, and the hook drops the broken payload.
+    let hook =
+        |payload: serde_json::Value| format!("printf '%s\\n' '{payload}' | valk hook claude\n");
     let event = |conv: &str, name: &str, id: &str, command: &str, error: Option<&str>| {
         let mut p = serde_json::json!({"hook_event_name": name, "session_id": conv,
             "cwd": repo_s, "tool_name": "Bash", "tool_use_id": id,
@@ -1042,7 +1045,7 @@ fn a_failing_agent_is_told_a_peers_fix_once() {
     // B's next tool call, its hook's answer kept.
     let before = |name: &str| {
         format!(
-            "echo '{}' | valk hook claude > {}\n",
+            "printf '%s\\n' '{}' | valk hook claude > {}\n",
             serde_json::json!({"hook_event_name":"PreToolUse","session_id":"conv-b",
                                "cwd":repo_s,"tool_name":"Bash","tool_input":{"command":"ls"}}),
             out.join(name).display()
