@@ -18,6 +18,7 @@ pub(crate) const AGENTS: &[(&str, &str)] = &[
     ("claude", "opus"),
     ("claude", "sonnet"),
     ("codex", ""),
+    ("pi", ""),
     ("shell", ""),
 ];
 

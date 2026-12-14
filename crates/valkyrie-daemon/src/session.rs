@@ -100,6 +100,8 @@ pub struct Host {
     /// The decision store (ADR-0007), exported so `valk context hook` reads this
     /// daemon's.
     pub context_dir: PathBuf,
+    /// Files agents load by path, a directory per agent (pi's extension and skill).
+    pub agents_dir: PathBuf,
 }
 
 /// Input waiting for the PTY. The writer takes from the front; when a handoff stops
@@ -450,7 +452,9 @@ impl Session {
         let pair = open_retrying(|| pty_system.openpty(pty_size(size, cell.unwrap_or((0, 0)))))
             .context("openpty")?;
         let mut argv = spec.command.clone();
-        adapter.prepare(&mut argv, &host.hook_exe);
+        let support = host.agents_dir.join(adapter.name());
+        crate::support::write(adapter.name(), &support, &host.hook_exe)?;
+        adapter.prepare(&mut argv, &host.hook_exe, &support);
         // The agent carries Valkyrie's hooks in its own arguments; a copy in the
         // user's settings (`valk context-hook --ambient`) stays quiet then.
         let hooked = argv != spec.command;
@@ -2799,6 +2803,7 @@ mod tests {
             cell_px: Mutex::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
+            agents_dir: dir.join("agents"),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
@@ -2844,6 +2849,7 @@ mod tests {
             cell_px: Mutex::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
+            agents_dir: dir.join("agents"),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
@@ -2915,6 +2921,7 @@ mod tests {
             cell_px: Mutex::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
+            agents_dir: dir.join("agents"),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],

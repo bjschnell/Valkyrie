@@ -5,6 +5,7 @@ valk                       # open the TUI
 valk tutor                 # learn Valkyrie: an agent teaches it, one lesson at a time
 valk new -a -- claude      # start Claude Code in a new session and attach
 valk new -- codex          # start Codex in the background
+valk new -- pi             # start pi (no setup step; see "Pi" below)
 valk new -w --name "fix login" -a -- claude   # in its own git worktree and branch
 valk ls                    # list sessions, with their state
 valk handoff 3 --to codex -a   # start codex on session 3's work, with a resume of it
@@ -35,6 +36,42 @@ lesson in progress instead of starting over. `?` on the TUI's home screen
 and "Start the tutor" in the web app start the same one.
 `valk setup claude` also installs it as a skill, so `/valk-tutor` works in any
 Claude Code session, and `valk tutor --print` shows its brief.
+
+## Pi
+
+[pi](https://github.com/earendil-works/pi-mono) runs next to Claude Code and Codex:
+`valk new -- pi`, `+` in the TUI's composer (shift-tab to pick Pi), or Pi in the web
+app's launcher. Install it with `npm install -g @earendil-works/pi-coding-agent` and
+sign in the way pi does (`/login` or an API key). Valkyrie never handles model
+credentials.
+
+There's no setup step. Each pi session Valkyrie starts loads two files the daemon
+writes under its state folder (`agents/pi/`):
+
+- **An extension** (`-e valk-pi.js`) reports pi's events to `valk hook pi`. The
+  queue reads pi's state from those events, not from the screen: working, done (or
+  a question, when the turn ends on one), stopped on an error, interrupted, and
+  waiting on an extension's dialog. pi asks no permissions, so "needs you" only
+  comes from a question or a dialog. The merge guard refuses `gh pr merge` and
+  pushes to the default branch, as it does for Codex.
+- **The `valkyrie` skill** (`--skill`). pi lists only its name and description in
+  the prompt, and reads it when the task calls for it. It covers how to read
+  decisions, file and take backlog items, write docs and wrap up, all through the
+  `valk` CLI.
+
+Context reaches pi by pull, not push. The first prompt of a session carries a few
+lines: Valkyrie is there, load the skill, never merge or ship on your own, plus the
+user's habits and the project's constraints and pinned decisions. Everything else is
+a `valk decisions`, `valk todo` or `valk doc` call away. Claude and Codex also get
+each prompt's matching decisions and per-file context; pi doesn't.
+
+After a restart, a pi session comes back with `pi --session <id>` and keeps its
+options. `--print`, `--mode json`/`rpc` and pi's package commands are one-shot and
+aren't restored.
+
+Not there yet for pi: backlog launch and `handoff --to`, the tutor, the Stop
+policies and wrap-up nudge, the ghost pair, quota, and the Chat tab and `valk
+sessions` history.
 
 ## One worktree per agent
 

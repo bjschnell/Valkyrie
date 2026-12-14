@@ -3,6 +3,7 @@
 
 mod claude;
 pub mod codex;
+pub mod pi;
 mod restore;
 pub mod summary;
 mod tracker;
@@ -87,8 +88,9 @@ pub enum Screen {
 pub trait Adapter: Send + Sync {
     fn name(&self) -> &'static str;
     /// Rewrites the command line before spawn, e.g. to register hooks. `hook_exe` is
-    /// the valk binary the hooks should run.
-    fn prepare(&self, _command: &mut Vec<String>, _hook_exe: &Path) {}
+    /// the valk binary the hooks should run; `support`, the directory holding the
+    /// files the daemon wrote for this agent (pi's extension and skill).
+    fn prepare(&self, _command: &mut Vec<String>, _hook_exe: &Path, _support: &Path) {}
     fn normalize(&self, payload: &Value) -> Vec<AgentEvent>;
     fn scan(&self, _screen: &str) -> Option<Screen> {
         None
@@ -157,6 +159,7 @@ pub fn by_name(name: &str) -> &'static dyn Adapter {
     match name {
         "claude" => &claude::Claude,
         "codex" => &codex::Codex,
+        "pi" => &pi::Pi,
         _ => &Generic,
     }
 }
@@ -280,6 +283,7 @@ mod tests {
             "claude"
         );
         assert_eq!(adapter_for(&cmd("codex")).name(), "codex");
+        assert_eq!(adapter_for(&cmd("/usr/bin/pi")).name(), "pi");
         assert_eq!(adapter_for(&cmd("bash")).name(), "generic");
         assert_eq!(adapter_for(&[]).name(), "generic");
     }

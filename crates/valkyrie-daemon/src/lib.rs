@@ -36,6 +36,7 @@ mod restore;
 mod review_run;
 mod session;
 mod supervise;
+mod support;
 pub use supervise::on_context_change;
 mod sweep;
 mod trim;
@@ -683,6 +684,7 @@ fn new_registry(
             cell_px: Mutex::default(),
             colors: Mutex::default(),
             context_dir: state_dir.join("context"),
+            agents_dir: state_dir.join("agents"),
         },
         queue: watch::Sender::new(Arc::default()),
         generation,
