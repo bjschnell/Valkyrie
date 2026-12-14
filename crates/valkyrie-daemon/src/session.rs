@@ -321,6 +321,9 @@ struct State {
     report: Option<(String, u64)>,
     /// Its stuck detector and second look (backlog #352).
     ghost: crate::ghost::Ghost,
+    /// The failure signatures its agent was told a peer's fix for (backlog
+    /// #353): each once.
+    told_fixes: std::collections::HashSet<u64>,
     /// Where its agent said its work got to at the end of a turn (`valk wrap`).
     wrap: Option<valkyrie_proto::Wrap>,
     /// What the daemon read of its work (backlog #355), and when the last turn
@@ -374,6 +377,8 @@ pub struct Heard {
     /// A turn end of the session's own agent: the work state to read (the read's
     /// number and where), off the hook path.
     pub read: Option<(u64, PathBuf)>,
+    /// A failed tool call whose fix a peer may have found (backlog #353).
+    pub failed: Option<crate::peerfix::Failed>,
     /// Stuck, or how the attempt after a second look went (backlog #352).
     pub ghost: Option<crate::ghost::Heard>,
     /// The user said to go on to the next piece a wrap-up named (backlog #363).
@@ -537,6 +542,7 @@ impl Session {
             foreign: Default::default(),
             report: None,
             ghost: Default::default(),
+            told_fixes: Default::default(),
             wrap: None,
             goal: None,
             facts: Default::default(),
@@ -673,6 +679,7 @@ impl Session {
             foreign: Default::default(),
             report: None,
             ghost: Default::default(),
+            told_fixes: Default::default(),
             wrap: saved.wrap,
             goal: saved.goal,
             facts: Default::default(),
@@ -1136,6 +1143,7 @@ impl Session {
         let now = now_ms();
         let mut state = self.state.locked();
         let mut read = None;
+        let mut failed = None;
         let mut ghost = None;
         let mut chain = None;
         state.log(
@@ -1156,6 +1164,8 @@ impl Session {
             }
             state.guard.hook(&payload);
             read = state.pairing.hook(agent, &payload, &self.cwd);
+            failed = crate::peerfix::failed(&payload)
+                .filter(|f| !state.told_fixes.contains(&f.signature));
             let line = state.ghost.line();
             ghost = state.ghost.note(&payload, now, crate::ghost::calls());
             if state.ghost.line() != line {
@@ -1248,6 +1258,7 @@ impl Session {
         Heard {
             seen,
             read,
+            failed,
             ghost,
             chain,
         }
@@ -1829,6 +1840,32 @@ impl Session {
             json!({"run": run, "model": model, "suggestion": suggestion}),
         );
         self.changed.notify_one();
+    }
+
+    /// Its agent is to be told a peer's fix for `signature` (backlog #353), and
+    /// not again: false when another lookup already told it.
+    pub fn fix_told(&self, signature: u64, found: &valkyrie_context::served::Found) -> bool {
+        let mut state = self.state.locked();
+        if !state.told_fixes.insert(signature) {
+            return false;
+        }
+        let found = match found {
+            valkyrie_context::served::Found::Transcript { path, line } => {
+                json!({"transcript": path, "line": line})
+            }
+            valkyrie_context::served::Found::Note(id) => json!({"note": id}),
+        };
+        state.log(
+            now_ms(),
+            "peer_fix",
+            json!({"sig": valkyrie_context::retro::sig(signature), "found": found}),
+        );
+        true
+    }
+
+    /// Whether its agent was told a peer's fix for `signature` already.
+    pub fn fix_was_told(&self, signature: u64) -> bool {
+        self.state.locked().told_fixes.contains(&signature)
     }
 
     /// Its agent was handed the second look on a prompt.
