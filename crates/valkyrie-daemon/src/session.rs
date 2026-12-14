@@ -338,6 +338,9 @@ struct State {
     /// Since when (ms) its row has said `all clear · close?` (backlog #362): how
     /// soon after it a close-out came, for the auto-close policy to learn from.
     clear_since: Option<u64>,
+    /// The auto-close policy (backlog #404) that will close it once it has read
+    /// all clear long enough, as the close watcher last set it: its row says so.
+    auto_close: Option<u32>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
@@ -383,6 +386,9 @@ pub struct Heard {
     pub ghost: Option<crate::ghost::Heard>,
     /// The user said to go on to the next piece a wrap-up named (backlog #363).
     pub chain: Option<crate::chain::Named>,
+    /// The user typed into it after it had read all clear for this long (ms), at
+    /// least as long as an auto-close waits: they kept it open (backlog #404).
+    pub kept_open: Option<u64>,
 }
 
 /// A reply to a stop short of shipping, and how far the work got by the next
@@ -550,6 +556,7 @@ impl Session {
             work: None,
             checked: None,
             clear_since: None,
+            auto_close: None,
             prompts: 0,
             said: Default::default(),
             chain_named: None,
@@ -687,6 +694,7 @@ impl Session {
             work: None,
             checked: None,
             clear_since: None,
+            auto_close: None,
             prompts: 0,
             said: Default::default(),
             chain_named: None,
@@ -1146,6 +1154,7 @@ impl Session {
         let mut failed = None;
         let mut ghost = None;
         let mut chain = None;
+        let mut kept_open = None;
         state.log(
             now,
             "hook",
@@ -1232,6 +1241,14 @@ impl Session {
                 .as_str()
                 .filter(|p| !valkyrie_context::extract::injected(p))
             {
+                // A prompt ends all clear; one that comes after an auto-close would
+                // have closed it says the user wanted it open.
+                if let Some(since) = state.clear_since.take() {
+                    let after = now.saturating_sub(since);
+                    if after >= crate::closeout::auto_close_after_ms() {
+                        kept_open = Some(after);
+                    }
+                }
                 // A reply to a wrap-up that named the next piece: "next" counts.
                 if let Some(named) = state.chain_named.take()
                     && valkyrie_context::chain::says_continue(prompt)
@@ -1261,6 +1278,7 @@ impl Session {
             failed,
             ghost,
             chain,
+            kept_open,
         }
     }
 
@@ -2147,13 +2165,48 @@ impl Session {
 
     /// Writes into the event log what the user did with its close-out (backlog
     /// #362): what, and how long after it read all clear, if it did.
-    pub fn log_close_out(&self, act: valkyrie_proto::CloseAct, clear_since: Option<u64>) {
+    /// `policy`: the auto-close policy that closed it (backlog #404), for the away
+    /// digest to say so.
+    pub fn log_close_out(
+        &self,
+        act: valkyrie_proto::CloseAct,
+        clear_since: Option<u64>,
+        policy: Option<u32>,
+    ) {
         let now = now_ms();
-        self.state.locked().log(
-            now,
-            "closeout",
-            json!({"act": act, "after_clear_ms": clear_since.map(|t| now.saturating_sub(t))}),
-        );
+        let mut fields =
+            json!({"act": act, "after_clear_ms": clear_since.map(|t| now.saturating_sub(t))});
+        if let Some(id) = policy {
+            fields["auto"] = true.into();
+            fields["policy"] = id.into();
+        }
+        self.state.locked().log(now, "closeout", fields);
+    }
+
+    /// Test only: its last git read found the work clean.
+    #[cfg(all(test, unix))]
+    pub fn read_clean(&self) {
+        self.state.locked().facts.work = Some("clean".into());
+    }
+
+    /// Test only: it has read all clear since `ms`.
+    #[cfg(all(test, unix))]
+    pub fn clear_since_ms(&self, ms: u64) {
+        let mut state = self.state.locked();
+        if state.clear_since.is_some() {
+            state.clear_since = Some(ms);
+        }
+    }
+
+    /// Sets the auto-close policy that will close it (backlog #404), and says
+    /// whether that changed: its row's line then needs classifying again.
+    pub fn set_auto_close(&self, policy: Option<u32>) -> bool {
+        let mut state = self.state.locked();
+        if state.auto_close == policy {
+            return false;
+        }
+        state.auto_close = policy;
+        true
     }
 
     /// The pull request the PR poll read for its branch or item (backlog #355).
@@ -2238,6 +2291,17 @@ impl Session {
             (true, None) => Some(now_ms()),
             (false, _) => None,
         };
+        // With an auto-close policy on it, the row says it'll close (backlog #404).
+        if clear
+            && state.auto_close.is_some()
+            && let Some(w) = verdict.work.as_mut()
+        {
+            w.line = w.line.replacen(
+                valkyrie_context::lifecycle::CLEAR_LINE,
+                "all clear · closes itself soon",
+                1,
+            );
+        }
         if let Some(w) = &wrap
             && ended
             && state.read_ms >= w.at_ms

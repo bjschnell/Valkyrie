@@ -218,6 +218,18 @@ to take the next ready one, `B` (Return to backlog) puts its own item back as
 (Close anyway) closes it. Work that isn't clean gets no close-out: the row says
 what's in the way.
 
+Close three all-clear sessions within 15 minutes of their rows reading
+`all clear`, in three different sessions, and a `template: close` / `on: clear`
+policy is proposed. Once you accept it, a session that has read all clear for 10
+minutes closes by itself, and its shipped items' clean worktrees go too, the same
+as an `x`. Until then its row reads `all clear · closes itself soon`, and the
+away digest keeps a line for it (`#12 shipped · closed on its own after 10m all
+clear (policy #31)`). Anything that ends all clear starts the 10 minutes over,
+including a prompt you type. A prompt typed after the 10 minutes, into a session
+the policy would already have closed, counts against proposing it. Turning off
+the Context setting or `valk supervise off` stops it, and retiring the policy
+ends it.
+
 When a turn that did work (edited files, committed, pushed, or opened or
 changed a pull request) ends without a wrap-up, Valkyrie asks the agent for one
 through its Stop hook, once, before the turn reaches you. It never asks twice in

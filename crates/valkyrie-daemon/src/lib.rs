@@ -780,6 +780,7 @@ async fn serve_forever(
     tokio::spawn(watch_prs(registry.clone()));
     tokio::spawn(lifecycle::on_backlog(registry.clone()));
     tokio::spawn(watch_overlaps(registry.clone()));
+    tokio::spawn(watch_closes(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
@@ -1183,6 +1184,25 @@ async fn watch_overlaps(registry: Arc<Registry>) {
     }
 }
 
+/// How often all-clear sessions are checked for an auto-close (backlog #404).
+const CLOSES_EVERY: Duration = Duration::from_secs(60);
+
+/// Closes all-clear sessions by an auto-close policy every `CLOSES_EVERY` (in a
+/// debug build, `$VALK_CLOSES_EVERY_MS`).
+async fn watch_closes(registry: Arc<Registry>) {
+    let every = std::env::var("VALK_CLOSES_EVERY_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map_or(CLOSES_EVERY, Duration::from_millis);
+    let mut interval = tokio::time::interval(every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        registry.watch_closes().await;
+    }
+}
+
 async fn watch_prs(registry: Arc<Registry>) {
     let lookup: work::PrLookup = Arc::new(|dir, url| work::gh_pr(dir, url, work::GH_TIMEOUT));
     // In a debug build, `$VALK_PRS_EVERY_MS` for trying the watchers out.
@@ -1525,6 +1545,9 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         }
                         if let Some(named) = heard.chain {
                             registry.user_continued(&s, named);
+                        }
+                        if let Some(after) = heard.kept_open {
+                            registry.kept_open(&s, after);
                         }
                         habit::record_outcomes(&registry, &s);
                         // Git and `gh` take a while; the record can wait, the hook can't.
