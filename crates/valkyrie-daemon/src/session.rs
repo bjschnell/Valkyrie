@@ -2147,13 +2147,13 @@ impl Session {
     }
 
     /// Test only: its last git read found the work clean.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn read_clean(&self) {
         self.state.locked().facts.work = Some("clean".into());
     }
 
     /// Test only: it has read all clear since `ms`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn clear_since_ms(&self, ms: u64) {
         let mut state = self.state.locked();
         if state.clear_since.is_some() {
