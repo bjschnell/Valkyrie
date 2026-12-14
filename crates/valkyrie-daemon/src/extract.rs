@@ -397,9 +397,9 @@ async fn reflect(registry: &Registry, id: SessionId, mode: AutoMode, command: &[
                 Err(e) => tracing::info!(session = id, "didn't label a failure: {e:#}"),
             }
         }
-        // Promotion listens here; #418 points it at labels.
+        // Promotion clusters labelled failures (ADR-0025 §6).
         if wrote {
-            let _ = registry.notes_written.send(root.clone());
+            let _ = registry.labels_written.send(root.clone());
         }
     }
     // One rewrite waiting at a time: the store refuses a second. Skill patches

@@ -239,10 +239,10 @@ struct Registry {
     /// How many of its watchers show notices to someone (`WatchNotices::shows`).
     notice_viewers: AtomicU32,
     turns_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionId>>>,
-    /// Projects a note was just written in, for `promote` to check for
-    /// recurrence (ADR-0017 §7).
-    notes_written: mpsc::UnboundedSender<PathBuf>,
-    notes_written_rx: Mutex<Option<mpsc::UnboundedReceiver<PathBuf>>>,
+    /// Projects the retro just labelled a moment in, for `promote` to check
+    /// for a recurring failure (ADR-0025 §6).
+    labels_written: mpsc::UnboundedSender<PathBuf>,
+    labels_written_rx: Mutex<Option<mpsc::UnboundedReceiver<PathBuf>>>,
     /// Replies to stops short of shipping, for `habit` to learn from.
     answers: mpsc::UnboundedSender<(SessionId, session::Answered)>,
     answers_rx: Mutex<Option<mpsc::UnboundedReceiver<(SessionId, session::Answered)>>>,
@@ -669,7 +669,7 @@ fn new_registry(
 ) -> Result<(Arc<Registry>, mpsc::Receiver<UpgradeRequest>)> {
     let (upgrades, rx) = mpsc::channel(1);
     let (turns, turns_rx) = mpsc::unbounded_channel();
-    let (notes_written, notes_written_rx) = mpsc::unbounded_channel();
+    let (labels_written, labels_written_rx) = mpsc::unbounded_channel();
     let (answers, answers_rx) = mpsc::unbounded_channel();
     let (seen, seen_rx) = mpsc::unbounded_channel();
     let own_socket = socket.clone();
@@ -708,8 +708,8 @@ fn new_registry(
         overseer_start: Mutex::new(()),
         turns,
         turns_rx: Mutex::new(Some(turns_rx)),
-        notes_written,
-        notes_written_rx: Mutex::new(Some(notes_written_rx)),
+        labels_written,
+        labels_written_rx: Mutex::new(Some(labels_written_rx)),
         answers,
         answers_rx: Mutex::new(Some(answers_rx)),
         seen,
@@ -769,7 +769,7 @@ async fn serve_forever(
     if let Some(turns) = registry.turns_rx.locked().take() {
         tokio::spawn(extract::run(registry.clone(), turns));
     }
-    if let Some(written) = registry.notes_written_rx.locked().take() {
+    if let Some(written) = registry.labels_written_rx.locked().take() {
         tokio::spawn(promote::run(registry.clone(), written));
     }
     // The retro's notes become labels on their moments, once (ADR-0025, #417).
@@ -780,7 +780,8 @@ async fn serve_forever(
             match store.migrate_notes(&root) {
                 Ok(0) => {}
                 Ok(n) => {
-                    tracing::info!(project = %root.display(), n, "notes moved onto their moments")
+                    tracing::info!(project = %root.display(), n, "notes moved onto their moments");
+                    let _ = migrating.labels_written.send(root);
                 }
                 Err(e) => tracing::warn!(project = %root.display(), "notes not moved: {e:#}"),
             }
