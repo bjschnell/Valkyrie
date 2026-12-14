@@ -49,7 +49,7 @@ pub fn pick<'a>(
         .into_iter()
         .filter(|r| r.signature == signature && r.conversation != conversation)
         .filter(|r| r.hit.at > 0 && now.saturating_sub(r.hit.at) <= WINDOW_SECS)
-        .filter(|r| !told.contains(&r.hit.found()))
+        .filter(|r| !told.iter().any(|t| t.same(&r.hit.found())))
         .max_by_key(|r| r.hit.at)
 }
 
@@ -103,6 +103,8 @@ mod tests {
                 commit: Some("abc1234".into()),
                 branch: None,
                 text: "Bash `make` failed: error: x; then this worked: `make -j1`".into(),
+                moment: Some((conversation.into(), format!("toolu_{line}"))),
+                lesson: None,
             },
         }
     }

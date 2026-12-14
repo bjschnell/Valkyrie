@@ -1402,6 +1402,11 @@ mod tests {
             cwd: "/r".into(),
             id: 1,
         }));
+        assert!(allowed(&ClientMsg::ForgetLabel {
+            req: 1,
+            cwd: "/r".into(),
+            moment: "c1:toolu_1".into(),
+        }));
     }
 
     #[test]

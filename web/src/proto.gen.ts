@@ -196,6 +196,7 @@ repo?: string | null, limit?: number | null, }
   | { "t": "note", req: number, note: NewNote, }
   | { "t": "notes", req: number, cwd: string | null, }
   | { "t": "note_rm", req: number, cwd: string, id: number, }
+  | { "t": "forget_label", req: number, cwd: string, moment: string, }
   | { "t": "wiki", req: number, cwd: string, }
   | { "t": "wiki_page", req: number, cwd: string, page: string, }
   | { "t": "wiki_explore", req: number, cwd: string, stale: boolean, agent: string, size: Size, 
@@ -842,6 +843,21 @@ label: string,
 added: boolean, };
 
 /**
+ * What forgetting a label leaves in `labels-forgotten.jsonl`, so the retro
+ * doesn't write it again (ADR-0025 §4). The text is gone: only hashes of its
+ * words are kept, enough to recognise it.
+ */
+export type LabelTombstone = { conversation: string, call: string, sig: string, 
+/**
+ * Hashes of the words that carry its meaning, sorted.
+ */
+words: Array<string>, 
+/**
+ * `agent` or `user`.
+ */
+by: string, session: string, at: number, };
+
+/**
  * The digest's groups under "your moves", in order (doc 14 §4).
  */
 export type Lane = "in_flight" | "waiting_on_ci" | "finished";
@@ -1442,6 +1458,7 @@ against: Array<string>, worktrees: Array<Worktree>, }
   | { "t": "note", note: Note, }
   | { "t": "notes", listing: NotesListing, }
   | { "t": "tombstone", tombstone: Tombstone, }
+  | { "t": "label_forgotten", tombstone: LabelTombstone, }
   | { "t": "wiki", listing: WikiListing, }
   | { "t": "repos", list: RepoList, }
   | { "t": "served_to", sessions: Array<ServedTo>, }

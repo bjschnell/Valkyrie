@@ -1319,6 +1319,17 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             });
             match action {
                 notes::SessionsCmd::Search { words } => notes::search_sessions(&words),
+                notes::SessionsCmd::Forget { moment } => {
+                    let client = connect(&socket).await?.0;
+                    let t = client
+                        .forget_label(std::env::current_dir()?, moment)
+                        .await?;
+                    println!(
+                        "forgot the lesson on moment {}; the retro won't write it again",
+                        valkyrie_proto::Label::moment_ref(&t.conversation, &t.call)
+                    );
+                    Ok(())
+                }
                 notes::SessionsCmd::Recent { limit, json } => {
                     let client = connect(&socket).await?.0;
                     let mut sessions = client.history().await?;

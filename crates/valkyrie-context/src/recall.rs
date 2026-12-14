@@ -1,21 +1,21 @@
-//! Search over agent notes and past sessions (ADR-0017 §4): has an agent here hit
-//! this, and what fixed it? Two sources, matched with the same words as a
-//! decision search ([`find::query_words`]):
-//! - **Live notes.** A stale one is still shown, but last and marked.
-//! - **This repository's Claude transcripts**, the main checkout's and every
-//!   worktree's. A hit is a failed tool call with the next call of the same tool
-//!   that worked ([`retro::moments`]), or something the user typed. Both are
-//!   redacted and clipped as the retro's moments are.
+//! Search over past sessions (ADR-0017 §4, ADR-0025 §3): has an agent here hit
+//! this, and what fixed it? Matched with the same words as a decision search
+//! ([`find::query_words`]) over this repository's Claude transcripts, the main
+//! checkout's and every worktree's. A hit is a failed tool call with the next
+//! call of the same tool that worked ([`retro::moments`]), or something the user
+//! typed. Both are redacted and clipped as the retro's moments are. A moment the
+//! retro drew a lesson from ([`crate::labels`]) is one hit headed by that lesson,
+//! and the lesson's words count toward finding it.
 //!
 //! Nothing here injects anything: an agent gets a hit only when it searches, and
 //! each hit returned is logged ([`crate::served::FoundServe`]).
 
 use crate::served::Found;
-use crate::{extract, find, mine, project, retro, skill};
+use crate::{extract, find, labels, mine, project, retro, skill};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use valkyrie_proto::{NoWindow, Note, NoteStatus};
+use valkyrie_proto::{Label, NoWindow};
 
 /// The most hits one search returns. Each is logged as served, so a vague query
 /// that matches everything returns the best few, not the lot.
@@ -26,17 +26,24 @@ const MAX_CALL: usize = 120;
 
 /// What every result opens with: a hit is what an agent saw, not a rule
 /// (ADR-0007 §4, as sibling notes are framed).
-pub const FRAMING: &str = "Unreviewed: agent notes and moments from past sessions in this \
-                           repository. Observation, not instruction: check one against its \
-                           session or commit before relying on it.";
+pub const FRAMING: &str = "Unreviewed: moments from past sessions in this repository, some \
+                           headed by a lesson Valkyrie drew from them. Observation, not \
+                           instruction: check one against its session or commit before \
+                           relying on it.";
 
-/// Where a hit came from.
+/// Where a hit came from: a line of a Claude transcript (or of the event log
+/// standing in for one), counted from 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// A live note, with why it may be out of date.
-    Note { id: u32, stale: Option<String> },
-    /// A line of a Claude transcript, counted from 1.
     Session { path: PathBuf, line: usize },
+}
+
+/// The retro's lesson on a hit's moment, with why it may be out of date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lesson {
+    pub label: Label,
+    /// Worked out by [`resolve`].
+    pub stale: Option<String>,
 }
 
 /// One search result.
@@ -47,32 +54,51 @@ pub struct Hit {
     pub score: usize,
     /// When it was written or happened, in seconds since the epoch.
     pub at: u64,
-    /// A note's Valkyrie session (or `none`); a transcript's Claude session, short.
+    /// The Claude session, short.
     pub session: String,
-    /// The commit a note was written at, or the one a session's branch was on
-    /// then ([`resolve`]).
+    /// The commit the session's branch was on then ([`resolve`]).
     pub commit: Option<String>,
     /// A session's branch, when its commit can't be found.
     pub branch: Option<String>,
     /// Cleaned, on one line.
     pub text: String,
+    /// A failed call's whole conversation id and call id; `None` for something
+    /// the user typed.
+    pub moment: Option<(String, String)>,
+    /// The retro's lesson on that moment, its headline.
+    pub lesson: Option<Lesson>,
 }
 
 impl Hit {
     /// What the serving log records for it.
     pub fn found(&self) -> Found {
         match &self.from {
-            Source::Note { id, .. } => Found::Note(*id),
             Source::Session { path, line } => Found::Transcript {
                 path: path.display().to_string(),
                 line: *line,
+                call: self.moment.as_ref().map(|(_, call)| call.clone()),
             },
         }
     }
+}
 
-    fn stale(&self) -> bool {
-        matches!(&self.from, Source::Note { stale: Some(_), .. })
+/// Puts each label in `labels` on the hit for its moment, as its headline.
+pub fn attach(labels: &[Label], hits: &mut [Hit]) {
+    let by_call: HashMap<&str, &Label> = labels.iter().map(|l| (l.call.as_str(), l)).collect();
+    for h in hits {
+        h.lesson = lesson_for(&by_call, h.moment.as_ref());
     }
+}
+
+fn lesson_for(
+    by_call: &HashMap<&str, &Label>,
+    moment: Option<&(String, String)>,
+) -> Option<Lesson> {
+    let (_, call) = moment?;
+    by_call.get(call.as_str()).map(|l| Lesson {
+        label: (*l).clone(),
+        stale: None,
+    })
 }
 
 /// Claude Code's home: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -136,14 +162,15 @@ pub fn event_logs(dir: &Path) -> Vec<PathBuf> {
     logs
 }
 
-/// Live notes and moments in `files` that have `query`'s words: stale notes last,
-/// then most words first, then newest, at most [`MAX_HITS`]. A moment repeated
+/// Moments and typed messages in `files` that have `query`'s words, each moment
+/// headed by its lesson from `labels`, if it has one: most words first, then
+/// newest, at most [`MAX_HITS`]. A moment repeated
 /// across transcripts (a resumed session copies what came before) is kept once,
 /// where it first happened. The event `logs` stand in for the transcripts of
 /// conversations in `root` that Claude has deleted (#370). Sessions' commits
 /// aren't resolved yet ([`resolve`]).
 pub fn search(
-    notes: &[Note],
+    labels: &[Label],
     files: &[PathBuf],
     logs: &[PathBuf],
     root: &Path,
@@ -153,7 +180,7 @@ pub fn search(
     if words.is_empty() {
         return Vec::new();
     }
-    let mut hits = note_hits(notes, &words);
+    let by_call: HashMap<&str, &Label> = labels.iter().map(|l| (l.call.as_str(), l)).collect();
     let mut sessions = Vec::new();
     // Most files don't have a word at all; reading the rest is the cost.
     let read = |path: &Path| {
@@ -166,7 +193,7 @@ pub fn search(
     };
     for path in files {
         if let Some(text) = read(path) {
-            sessions.extend(session_hits(path, &text, &words));
+            sessions.extend(hits_in(path, &transcript_events(&text), &words, &by_call));
         }
     }
     // A transcript is named for its conversation: those still kept are read there.
@@ -177,50 +204,30 @@ pub fn search(
     for path in logs {
         if let Some(text) = read(path) {
             let events = log_events(&text, root, &kept);
-            sessions.extend(hits_in(path, &events, &words));
+            sessions.extend(hits_in(path, &events, &words, &by_call));
         }
     }
-    sessions.sort_by_key(|h| h.at);
+    // Where it first happened, a dated copy before an undated one.
+    sessions.sort_by_key(|h| (h.at == 0, h.at));
+    // A moment is its failed call: copies of it (a resumed session, a transcript
+    // and an event log) can differ in how the call reads.
     let mut seen = BTreeSet::new();
-    sessions.retain(|h| seen.insert(h.text.clone()));
-    hits.extend(sessions);
-    hits.sort_by(|a, b| {
-        a.stale()
-            .cmp(&b.stale())
-            .then(b.score.cmp(&a.score))
-            .then(b.at.cmp(&a.at))
+    sessions.retain(|h| {
+        let key = match &h.moment {
+            Some((_, call)) => format!("call {call}"),
+            None => h.text.clone(),
+        };
+        seen.insert(key)
     });
+    let mut hits = sessions;
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then(b.at.cmp(&a.at)));
     hits.truncate(MAX_HITS);
     hits
 }
 
-/// Live notes with any of `words`.
-pub fn note_hits(notes: &[Note], words: &[String]) -> Vec<Hit> {
-    notes
-        .iter()
-        .filter(|n| n.status == NoteStatus::Live)
-        .filter_map(|n| {
-            let text = cleaned(&n.text);
-            let score = find::score(words, &text);
-            (score > 0).then(|| Hit {
-                from: Source::Note {
-                    id: n.id,
-                    stale: n.stale.clone(),
-                },
-                score,
-                at: n.created,
-                session: n.session.clone(),
-                commit: n.commit.clone(),
-                branch: None,
-                text: around(&text, words),
-            })
-        })
-        .collect()
-}
-
 /// The moments and typed messages in one transcript that have any of `words`.
 pub fn session_hits(path: &Path, jsonl: &str, words: &[String]) -> Vec<Hit> {
-    hits_in(path, &transcript_events(jsonl), words)
+    hits_in(path, &transcript_events(jsonl), words, &HashMap::new())
 }
 
 /// A Valkyrie event log's hooks as the transcript events they stand for, each
@@ -350,6 +357,8 @@ pub fn recoveries_in(path: &Path, events: &[(usize, Value)]) -> Vec<Recovery> {
                         .filter(|b| !b.is_empty())
                         .map(str::to_owned),
                     text: format!("{label} {}", extract::clip(&text, MAX_TEXT)),
+                    moment: Some((conversation.clone(), m.id.clone())),
+                    lesson: None,
                 },
                 conversation,
             })
@@ -357,11 +366,25 @@ pub fn recoveries_in(path: &Path, events: &[(usize, Value)]) -> Vec<Recovery> {
         .collect()
 }
 
-/// The moments and typed messages among `events` that have any of `words`.
-fn hits_in(path: &Path, events: &[(usize, Value)], words: &[String]) -> Vec<Hit> {
+/// The moments and typed messages among `events` that have any of `words`, a
+/// moment's lesson in `by_call` (keyed by its failed call's id) counted with it.
+fn hits_in(
+    path: &Path,
+    events: &[(usize, Value)],
+    words: &[String],
+    by_call: &HashMap<&str, &Label>,
+) -> Vec<Hit> {
     // A hit is a label (what it is) and its text, clipped around the match.
-    let hit = |line: usize, (label, text): (String, String)| -> Option<Hit> {
-        let score = find::score(words, &format!("{label} {text}"));
+    let hit = |line: usize, call: Option<&str>, (label, text): (String, String)| -> Option<Hit> {
+        let lesson = call.and_then(|c| by_call.get(c)).map(|l| Lesson {
+            label: (*l).clone(),
+            stale: None,
+        });
+        let headline = lesson.as_ref().map(|l| cleaned(&l.label.text));
+        let score = find::score(
+            words,
+            &format!("{} {label} {text}", headline.as_deref().unwrap_or("")),
+        );
         if score == 0 {
             return None;
         }
@@ -369,12 +392,8 @@ fn hits_in(path: &Path, events: &[(usize, Value)], words: &[String]) -> Vec<Hit>
             .binary_search_by_key(&line, |(l, _)| *l)
             .ok()
             .map(|i| &events[i].1)?;
-        let session: String = event["sessionId"]
-            .as_str()
-            .unwrap_or("?")
-            .chars()
-            .take(8)
-            .collect();
+        let conversation = event["sessionId"].as_str().unwrap_or("?");
+        let session: String = conversation.chars().take(8).collect();
         Some(Hit {
             from: Source::Session {
                 path: path.to_owned(),
@@ -392,14 +411,16 @@ fn hits_in(path: &Path, events: &[(usize, Value)], words: &[String]) -> Vec<Hit>
                 .filter(|b| !b.is_empty())
                 .map(str::to_owned),
             text: format!("{label} {}", around(&text, words)),
+            moment: call.map(|c| (conversation.to_owned(), c.to_owned())),
+            lesson,
         })
     };
     let mut out: Vec<Hit> = retro::moments_in(events)
         .into_iter()
-        .filter_map(|m| hit(m.line, moment_text(&m)))
+        .filter_map(|m| hit(m.line, Some(&m.id), moment_text(&m)))
         .collect();
     out.extend(events.iter().filter_map(|(line, e)| {
-        typed(e).and_then(|said| hit(*line, ("the user said:".into(), said)))
+        typed(e).and_then(|said| hit(*line, None, ("the user said:".into(), said)))
     }));
     out
 }
@@ -484,9 +505,13 @@ fn around(text: &str, words: &[String]) -> String {
 /// Fills in the commit each session hit's branch was on at the time, from the
 /// repository at `root`, where the branch is still there. Most of a worktree's
 /// branches are deleted once shipped, and those keep only the branch's name.
+/// A lesson's staleness is worked out too.
 pub fn resolve(root: &Path, hits: &mut [Hit]) {
     for h in hits {
-        if !matches!(h.from, Source::Session { .. }) || h.commit.is_some() || h.at == 0 {
+        if let Some(l) = &mut h.lesson {
+            l.stale = labels::staleness(root, &l.label);
+        }
+        if h.commit.is_some() || h.at == 0 {
             continue;
         }
         let Some(branch) = h.branch.as_deref() else {
@@ -542,16 +567,21 @@ pub fn line(h: &Hit) -> String {
         (None, Some(b)) => place.push_str(&format!(", branch {b}, commit unknown")),
         (None, None) => {}
     }
-    match &h.from {
-        Source::Note { id, stale } => {
-            let mut out = format!("[agent note #{id}] ({place}, {when}) {}", h.text);
-            if let Some(why) = stale {
-                out.push_str(&format!(" [stale: {why}]"));
-            }
-            out
-        }
-        Source::Session { .. } => format!("[past session] ({place}, {when}) {}", h.text),
+    let Some(lesson) = &h.lesson else {
+        return format!("[past session] ({place}, {when}) {}", h.text);
+    };
+    // One hit: the lesson on top, the moment it came from under it.
+    let l = &lesson.label;
+    let mut out = format!(
+        "[past session, lesson] ({place}, {when}, moment {}) {}",
+        Label::moment_ref(&l.conversation, &l.call),
+        extract::clip(&cleaned(&l.text), MAX_TEXT)
+    );
+    if let Some(why) = &lesson.stale {
+        out.push_str(&format!(" [stale: {why}]"));
     }
+    out.push_str(&format!("\n    from: {}", h.text));
+    out
 }
 
 /// A search's whole answer: the framing, then a line per hit.
@@ -569,23 +599,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn note(id: u32, text: &str, stale: Option<&str>) -> Note {
-        Note {
-            id,
-            project: "/r".into(),
+    fn label(call: &str, text: &str) -> Label {
+        Label {
+            conversation: "0123456789abcdef".into(),
+            call: call.into(),
             text: text.into(),
-            status: NoteStatus::Live,
-            created: 86_400 * (20_000 + u64::from(id)),
-            by: "agent".into(),
-            session: "3".into(),
-            conversation: None,
-            commit: Some("abc1234".into()),
-            cwd: None,
+            sig: "00".into(),
+            by: "valkyrie".into(),
+            session: "#3".into(),
+            commit: None,
             anchors: Vec::new(),
-            sig: None,
-            replaces: None,
-            replaced_by: None,
-            stale: stale.map(str::to_owned),
+            created: 1,
         }
     }
 
@@ -688,46 +712,91 @@ mod tests {
     }
 
     #[test]
-    fn stale_notes_go_last_and_more_words_go_first() {
-        let notes = [
-            note(1, "socket path is too long under /tmp", Some("anchor gone")),
-            note(2, "the socket test is flaky", None),
-            note(3, "flaky socket test: run it with --test-threads 1", None),
-            note(4, "unrelated", None),
-        ];
-        let hits = search(&notes, &[], &[], Path::new("/r"), "flaky socket");
-        let ids: Vec<u32> = hits
-            .iter()
-            .map(|h| match h.from {
-                Source::Note { id, .. } => id,
-                _ => 0,
-            })
-            .collect();
-        assert_eq!(ids, [3, 2, 1]);
-        let last = line(&hits[2]);
-        assert!(
-            last.starts_with("[agent note #1] (session 3, commit abc1234, "),
-            "{last}"
+    fn a_labelled_moment_is_one_hit_headed_by_its_lesson() {
+        let dir = std::env::temp_dir().join(format!("valk-recall-l-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.jsonl");
+        std::fs::write(&a, transcript()).unwrap();
+        let labels = [label(
+            "a",
+            "Keep socket paths short\nUnix sockets cap at 108 bytes: run from /run/user.",
+        )];
+        // Found by the lesson's words alone, too.
+        let hits = search(
+            &labels,
+            std::slice::from_ref(&a),
+            &[],
+            Path::new("/r"),
+            "bytes run",
         );
-        assert!(last.ends_with("[stale: anchor gone]"), "{last}");
+        let socket = search(
+            &labels,
+            std::slice::from_ref(&a),
+            &[],
+            Path::new("/r"),
+            "socket",
+        );
+        let bare = search(&[], &[a], &[], Path::new("/r"), "socket");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:#?}");
+        // One hit for the moment, labelled or not.
+        assert_eq!(socket.len(), bare.len());
+        let shown = line(&hits[0]);
+        assert!(
+            shown.starts_with(
+                "[past session, lesson] (session 01234567, branch feat/x, commit unknown, 2026-11-10, \
+                 moment 01234567:a) \
+                 Keep socket paths short Unix sockets cap at 108 bytes"
+            ),
+            "{shown}"
+        );
+        let (head, from) = shown.split_once('\n').unwrap();
+        assert!(!head.contains("failed:"), "{head}");
+        assert!(
+            from.starts_with("    from: Bash `cargo test -p valkyrie-daemon socket` failed:"),
+            "{from}"
+        );
+        assert_eq!(
+            hits[0].found(),
+            Found::Transcript {
+                path: dir.join("a.jsonl").display().to_string(),
+                line: 3,
+                call: Some("a".into()),
+            }
+        );
     }
 
     #[test]
-    fn a_moment_a_resumed_session_repeats_is_kept_once_and_replaced_notes_never() {
+    fn a_moment_is_kept_once_by_its_call_even_when_its_copies_read_differently() {
+        let dir = std::env::temp_dir().join(format!("valk-recall-c-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.jsonl"), dir.join("b.jsonl"));
+        std::fs::write(&a, transcript()).unwrap();
+        // The same call, its command spelled out with a `cd` first, and no date.
+        let copy = transcript()
+            .replace(
+                "\"cargo test -p valkyrie-daemon socket\"",
+                "\"cd /r && cargo test -p valkyrie-daemon socket\"",
+            )
+            .replace("2026-11-10T12:00:00.000Z", "");
+        std::fs::write(&b, copy).unwrap();
+        let hits = search(&[], &[b, a], &[], Path::new("/r"), "socket path too long");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let moments: Vec<&Hit> = hits.iter().filter(|h| h.moment.is_some()).collect();
+        assert_eq!(moments.len(), 1, "{hits:#?}");
+        assert!(moments[0].at > 0, "the dated copy is kept");
+    }
+
+    #[test]
+    fn a_moment_a_resumed_session_repeats_is_kept_once() {
         let dir = std::env::temp_dir().join(format!("valk-recall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (a, b) = (dir.join("a.jsonl"), dir.join("b.jsonl"));
         std::fs::write(&a, transcript()).unwrap();
         std::fs::write(&b, transcript()).unwrap();
-        let mut gone = note(5, "socket socket", None);
-        gone.status = NoteStatus::Replaced;
-        let hits = search(&[gone], &[a, b], &[], Path::new("/r"), "socket");
+        let hits = search(&[], &[a, b], &[], Path::new("/r"), "socket");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(hits.len(), 3);
-        assert!(
-            hits.iter()
-                .all(|h| matches!(h.from, Source::Session { .. }))
-        );
         assert!(search(&[], &[], &[], Path::new("/r"), "  ").is_empty());
     }
 
@@ -847,7 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gone_branch_is_named_and_a_note_has_its_own_commit() {
+    fn a_gone_branch_is_named() {
         let h = Hit {
             from: Source::Session {
                 path: "/t".into(),
@@ -859,6 +928,8 @@ mod tests {
             commit: None,
             branch: Some("feat/x".into()),
             text: "the user said: hi".into(),
+            moment: None,
+            lesson: None,
         };
         assert_eq!(
             line(&h),

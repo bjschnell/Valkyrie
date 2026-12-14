@@ -10,8 +10,8 @@ valk notes show 4         # one in full, where it came from, its correction chai
 valk notes rm 4           # delete it; a tombstone keeps it from coming back
                           # (the web app's Memory page corrects and deletes too)
 valk notes health         # counts, and every note an agent deleted
-valk notes search socket path   # notes and past sessions with those words
-valk sessions search socket     # past sessions only
+valk sessions search socket     # past sessions, lessons on top (valk notes search: the same)
+valk sessions forget 3a345b16:toolu_013HPCR7   # drop a wrong lesson; it won't come back
 ```
 
 How they work ([ADR-0017](adr/0017-agent-notes.md)):
@@ -25,16 +25,11 @@ A note is at most 1,000 characters. It's cleaned of control characters and bidi 
 
 ## Search
 
-An agent reaches a note only by searching. `valk notes search WORDS` (MCP `search_notes`) answers "has an agent here hit this, and what fixed it?" from two sources, best matches first:
+`valk sessions search WORDS` (MCP `search_notes`; `valk notes search` is the same) answers "has an agent here hit this, and what fixed it?" from **this repository's past Claude sessions**, from the main checkout and every worktree, deleted ones too. Notes aren't searched any more ([ADR-0025](adr/0025-retire-agent-notes.md)): the retro's lessons now sit on the moments they came from (below). A hit is a failed tool call with the next call of the same tool that worked, or something you typed. Hook output, system reminders, other sessions' messages and compaction summaries don't count as typed. Both are redacted like the retro's moments: secrets are blanked and long text is clipped around the match. Words match as decision search does: any word, inside other words too, most words matched first. A search returns at most 10 hits.
 
-- **Live notes.** A stale note is still shown, but last, with the reason.
-- **This repository's past Claude sessions**, from the main checkout and every worktree, deleted ones too. A hit is a failed tool call with the next call of the same tool that worked, or something you typed. Hook output, system reminders, other sessions' messages and compaction summaries don't count as typed. Both are redacted like the retro's moments: secrets are blanked and long text is clipped around the match.
+Each hit is one line headed `[past session]`, with its session, the commit its branch was on at that time (or the branch's name when that branch is gone) and its date. A moment the retro drew a lesson from is still one hit, headed `[past session, lesson]`: the lesson on top, its moment ref (`moment 3a345b16:toolu_013HPCR7`), and the failure under it. A lesson's words count toward finding it, and a stale one is marked with the reason. The output opens by saying it's unreviewed observation, not instruction.
 
-`valk sessions search WORDS` (MCP `search_notes` with `sessions_only`) searches past sessions only. Words match as decision search does: any word, inside other words too, most words matched first. A search returns at most 10 hits.
-
-Each hit is one line headed `[agent note #N]` or `[past session]`, with its session, commit and date. A note has the commit it was written at. A past session has the commit its branch was on at that time, or the branch's name when that branch is gone. The output opens by saying it's unreviewed observation, not instruction.
-
-**Every hit an agent gets is logged.** Each one is a line in the project's `served.jsonl`, beside the decisions served, with `layer: search` and either the note's id or the transcript and line. `valk notes show N` lists the sessions a note was served to. A search you run from your own terminal, outside a Valkyrie session, isn't logged, the same as `valk decisions search`.
+**Every hit an agent gets is logged.** Each one is a line in the project's `served.jsonl`, beside the decisions served, with `layer: search`, the transcript and line, and the failed call's id. A search you run from your own terminal, outside a Valkyrie session, isn't logged, the same as `valk decisions search`.
 
 The session-start block says search exists, in one line. It never carries a note.
 
@@ -49,11 +44,15 @@ When a live Claude agent's tool call fails the way another session's did in this
 - **Logged.** Each one is a line in `served.jsonl` with `layer: failure`, the transcript and its line.
 - **Off:** `peer_fixes = off` in `settings.toml`, or Context off.
 
-## The retro writes notes
+## The retro labels the moment
 
-When an agent's turn ends after a tool failed, the retro ([decisions](decisions.md), item 5) writes each lesson it finds as a note, by `valkyrie`, with the failure's signature. Lessons don't go to your review queue directly. They wait as notes until they recur (below). The limit of two per retro, the hourly limits and `valk decisions auto` stay as they are.
+When an agent's turn ends after a tool failed, the retro ([decisions](decisions.md), item 5) writes each lesson it finds as a label on that failure's moment, keyed by the conversation and the failed call's id ([ADR-0025](adr/0025-retire-agent-notes.md)), by `valkyrie`, with the failure's signature and the checkout's commit. Lessons don't go to your review queue. The limit of two per retro, the hourly limits and `valk decisions auto` stay as they are. A lesson is at most 1,000 characters, kept in `<state dir>/context/<project>/labels.json`, and never exported into the repository.
 
-Before it writes, the retro is shown the live notes on the same failure. When this session was served one of them by a search and hit the failure anyway, the retro may replace that note instead of adding a second one. A lesson that matches a deleted note's tombstone isn't written. A skill the session followed is still rewritten as a proposal, since it changes something you accepted.
+Before it writes, the retro is shown the lessons on moments with the same failure signature. When this session was shown one of those moments and hit the failure anyway, the retro may relabel that moment instead of labelling a second one. A skill the session followed is still rewritten as a proposal, since it changes something you accepted.
+
+**Forgetting a lesson sticks.** `valk sessions forget <moment>` (MCP `forget_lesson`) takes the ref a hit prints, or any prefix of it that names one lesson. It removes the label and appends a tombstone to `labels-forgotten.jsonl`, with hashes of the lesson's words, not its text, and who forgot it. The retro then won't write a lesson on that moment again, or one with mostly the same words on any moment. Anyone may forget a lesson. The moment itself stays searchable: it's the agent's transcript.
+
+The retro's notes from before were moved onto their moments once, when the daemon first started with this change.
 
 ## Recurring notes become a proposal
 

@@ -28,9 +28,9 @@ pub enum NotesCmd {
     Rm { id: u32 },
     /// How many notes there are and in what state, and what agents deleted.
     Health,
-    /// Search live notes and this repository's past Claude sessions (main
-    /// checkout and worktrees) for words: has an agent here hit this, and what
-    /// fixed it? Best matches first, stale notes last.
+    /// Search this repository's past Claude sessions (main checkout and
+    /// worktrees) for words: has an agent here hit this, and what fixed it? The
+    /// same as `valk sessions search`.
     Search {
         #[arg(required = true)]
         words: Vec<String>,
@@ -58,18 +58,23 @@ pub enum SessionsCmd {
         attach: bool,
     },
     /// Search this repository's past Claude sessions (main checkout and
-    /// worktrees) for words: failed tool calls with what worked next, and what
-    /// the user typed. `valk notes search` searches notes too.
+    /// worktrees) for words: failed tool calls with what worked next, each
+    /// headed by the lesson Valkyrie drew from it if it did, and what the user
+    /// typed.
     Search {
         #[arg(required = true)]
         words: Vec<String>,
     },
+    /// Remove the lesson on a past-session moment, as a search hit names it
+    /// (`moment 3a345b16:toolu_013HPCR7`). It leaves a tombstone, so the retro
+    /// doesn't write that lesson again; the moment itself stays searchable.
+    Forget { moment: String },
 }
 
 /// `valk sessions search`: reads Claude's transcripts directly, no daemon needed.
 pub fn search_sessions(words: &[String]) -> Result<()> {
     let cwd = std::env::current_dir()?;
-    print!("{}", search(&[], &cwd, &words.join(" ")));
+    print!("{}", search(&cwd, &words.join(" ")));
     Ok(())
 }
 
@@ -272,29 +277,28 @@ pub async fn run(client: &Client, cmd: Option<NotesCmd>) -> Result<()> {
             Ok(())
         }
         NotesCmd::Search { words } => {
-            let listing = client.notes(cwd.clone()).await?;
-            print!("{}", search(&listing.notes, &cwd, &words.join(" ")));
+            print!("{}", search(&cwd, &words.join(" ")));
             Ok(())
         }
     }
 }
 
-/// Searches `notes` and this repository's past sessions for `query` and logs each
-/// hit returned as served to the asking session (ADR-0017 rule 3). Outside a
-/// Valkyrie session it's you reading, not an agent, so nothing is logged, as for
-/// a decision search (ADR-0014 §5). `notes` empty searches sessions only.
-pub(crate) fn search(notes: &[Note], cwd: &Path, query: &str) -> String {
+/// Searches this repository's past sessions for `query`, each moment headed by
+/// its lesson (ADR-0025 §3), and logs each hit returned as served to the asking
+/// session (ADR-0017 rule 3). Outside a Valkyrie session it's you reading, not
+/// an agent, so nothing is logged, as for a decision search (ADR-0014 §5).
+pub(crate) fn search(cwd: &Path, query: &str) -> String {
     let root = valkyrie_context::project::root(cwd);
+    let store = valkyrie_context::Store::new(crate::context::store_base());
     let files = recall::session_files(&recall::claude_home(), &root);
     let logs = recall::event_logs(&valkyrie_proto::state_dir().join("sessions"));
-    let mut hits = recall::search(notes, &files, &logs, &root, query);
+    let mut hits = recall::search(&store.labels(&root), &files, &logs, &root, query);
     if hits.is_empty() {
-        return "Nothing in this repository's notes or past sessions has those words.\n".into();
+        return "Nothing in this repository's past sessions has those words.\n".into();
     }
     recall::resolve(&root, &mut hits);
     if let Some(session) = crate::context::reader() {
         let at = now();
-        let store = valkyrie_context::Store::new(crate::context::store_base());
         let found: Vec<FoundServe> = hits
             .iter()
             .map(|h| FoundServe {
@@ -307,7 +311,13 @@ pub(crate) fn search(notes: &[Note], cwd: &Path, query: &str) -> String {
         // A log that can't be written never costs the agent its answer.
         let _ = store.record_found(&root, &found, at);
     }
-    recall::render(&hits)
+    let mut out = recall::render(&hits);
+    if hits.iter().any(|h| h.lesson.is_some()) {
+        out.push_str(
+            "A lesson is wrong? `valk sessions forget <moment>` (MCP `forget_lesson`) removes it.\n",
+        );
+    }
+    out
 }
 
 fn now() -> u64 {

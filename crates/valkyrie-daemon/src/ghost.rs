@@ -319,11 +319,11 @@ impl Registry {
         let info = s.info();
         let root = valkyrie_context::project::root(&info.cwd);
         let now = crate::context::now_secs();
-        // What notes and past sessions say about it, logged as served to the session.
-        let notes = self.context.locked().notes(&root);
+        // What past sessions say about it, logged as served to the session.
+        let labels = self.context.locked().labels(&root);
         let files = recall::session_files(&recall::claude_home(), &root);
         let logs = recall::event_logs(&self.host.transcript_dir);
-        let mut hits = recall::search(&notes, &files, &logs, &root, &moment.query());
+        let mut hits = recall::search(&labels, &files, &logs, &root, &moment.query());
         hits.truncate(ghost::MAX_HITS);
         recall::resolve(&root, &mut hits);
         let found: Vec<_> = hits

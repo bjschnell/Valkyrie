@@ -19,6 +19,7 @@ pub mod ghost;
 pub mod git;
 pub mod handoff;
 pub mod inject;
+pub mod labels;
 pub mod lifecycle;
 pub mod mine;
 pub mod model;
@@ -2577,6 +2578,7 @@ mod tests {
             found: Found::Transcript {
                 path: "/t.jsonl".into(),
                 line: 7,
+                call: None,
             },
             ..note.clone()
         };
