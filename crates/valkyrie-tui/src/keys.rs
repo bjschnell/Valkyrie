@@ -33,12 +33,15 @@ pub enum Action {
     /// A small shell over whatever is on screen: type a command, press the key
     /// again to put it away. It keeps running while hidden.
     Mini,
+    /// Every session in a list to type in and pick from, for when there are more
+    /// than the tab strip shows (backlog #420).
+    Sessions,
     /// The tab at this place, from 0.
     Tab(u8),
 }
 
 impl Action {
-    pub const ALL: [Action; 21] = [
+    pub const ALL: [Action; 22] = [
         Action::Tabs,
         Action::Home,
         Action::NewTab,
@@ -51,6 +54,7 @@ impl Action {
         Action::Zoom,
         Action::Capture,
         Action::Mini,
+        Action::Sessions,
         Action::Tab(0),
         Action::Tab(1),
         Action::Tab(2),
@@ -81,6 +85,7 @@ impl Action {
             Action::Zoom => "zoom_pane".into(),
             Action::Capture => "capture".into(),
             Action::Mini => "mini_terminal".into(),
+            Action::Sessions => "sessions".into(),
             Action::Tab(i) => format!("tab_{}", i + 1),
         }
     }
@@ -100,6 +105,7 @@ impl Action {
             Action::Zoom => "Zoom pane".into(),
             Action::Capture => "Add to backlog".into(),
             Action::Mini => "Mini terminal".into(),
+            Action::Sessions => "Find a session".into(),
             Action::Tab(i) => format!("Tab {}", i + 1),
         }
     }
@@ -118,6 +124,7 @@ impl Action {
             Action::Zoom => Key::Alt(b'z'),
             Action::Capture => Key::Alt(b'a'),
             Action::Mini => Key::Alt(b'm'),
+            Action::Sessions => Key::Alt(b'/'),
             Action::Tab(i) => Key::Alt(b'1' + i),
         })
     }
@@ -167,6 +174,7 @@ const OPTION_CHARS: &[(char, u8)] = &[
     ('≈', b'x'),
     ('¥', b'y'),
     ('Ω', b'z'),
+    ('÷', b'/'),
 ];
 
 /// The key a whole read stands for, if it is one character a Mac's Option types in
