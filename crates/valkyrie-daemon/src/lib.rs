@@ -28,6 +28,7 @@ mod merged;
 mod overlap;
 mod overseer;
 mod pairing;
+mod peerfix;
 mod promote;
 mod pty;
 mod quota;
@@ -1507,6 +1508,9 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         let heard = s.hook(&agent, sent_us, payload);
                         if let Some((cwd, seen)) = heard.seen {
                             let _ = registry.seen.send((session, cwd, seen));
+                        }
+                        if let Some(failed) = heard.failed {
+                            registry.peer_fix(&s, failed);
                         }
                         match heard.ghost {
                             Some(ghost::Heard::Stuck(moment)) => registry.start_ghost(&s, moment),

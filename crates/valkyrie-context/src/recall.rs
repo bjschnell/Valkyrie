@@ -220,12 +220,7 @@ pub fn note_hits(notes: &[Note], words: &[String]) -> Vec<Hit> {
 
 /// The moments and typed messages in one transcript that have any of `words`.
 pub fn session_hits(path: &Path, jsonl: &str, words: &[String]) -> Vec<Hit> {
-    let events: Vec<(usize, Value)> = jsonl
-        .lines()
-        .enumerate()
-        .filter_map(|(at, line)| Some((at + 1, serde_json::from_str::<Value>(line).ok()?)))
-        .collect();
-    hits_in(path, &events, words)
+    hits_in(path, &transcript_events(jsonl), words)
 }
 
 /// A Valkyrie event log's hooks as the transcript events they stand for, each
@@ -292,6 +287,74 @@ fn log_events(log: &str, root: &Path, kept: &BTreeSet<String>) -> Vec<(usize, Va
         ));
     }
     out
+}
+
+/// A failure a conversation got past: a moment with what worked next, as a hit
+/// to serve (#353, [`crate::peerfix`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    pub signature: u64,
+    /// The whole Claude session id, to tell the failing agent's own apart.
+    pub conversation: String,
+    pub hit: Hit,
+}
+
+/// A transcript's events, each with its line, counted from 1.
+pub fn transcript_events(jsonl: &str) -> Vec<(usize, Value)> {
+    jsonl
+        .lines()
+        .enumerate()
+        .filter_map(|(at, line)| Some((at + 1, serde_json::from_str::<Value>(line).ok()?)))
+        .collect()
+}
+
+/// A Valkyrie event log's events ([`event_logs`]), for conversations in `root`
+/// whose transcripts aren't among `files`, as [`search`] reads them.
+pub fn log_events_for(log: &str, root: &Path, files: &[PathBuf]) -> Vec<(usize, Value)> {
+    let kept: BTreeSet<String> = files
+        .iter()
+        .filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned()))
+        .collect();
+    log_events(log, root, &kept)
+}
+
+/// The failures among `events` (read from `path`) that the same tool worked
+/// past, refusals not counted, redacted and on one line as a search shows them.
+pub fn recoveries_in(path: &Path, events: &[(usize, Value)]) -> Vec<Recovery> {
+    retro::moments_in(events)
+        .into_iter()
+        .filter(|m| m.then.is_some() && !m.refused)
+        .filter_map(|m| {
+            let event = events
+                .binary_search_by_key(&m.line, |(l, _)| *l)
+                .ok()
+                .map(|i| &events[i].1)?;
+            let conversation = event["sessionId"].as_str()?.to_owned();
+            let (label, text) = moment_text(&m);
+            Some(Recovery {
+                signature: m.signature,
+                hit: Hit {
+                    from: Source::Session {
+                        path: path.to_owned(),
+                        line: m.line,
+                    },
+                    score: 1,
+                    at: event["timestamp"]
+                        .as_str()
+                        .and_then(skill::epoch)
+                        .unwrap_or(0),
+                    session: conversation.chars().take(8).collect(),
+                    commit: None,
+                    branch: event["gitBranch"]
+                        .as_str()
+                        .filter(|b| !b.is_empty())
+                        .map(str::to_owned),
+                    text: format!("{label} {}", extract::clip(&text, MAX_TEXT)),
+                },
+                conversation,
+            })
+        })
+        .collect()
 }
 
 /// The moments and typed messages among `events` that have any of `words`.

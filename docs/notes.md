@@ -1,6 +1,6 @@
 # Agent notes
 
-Notes are short findings an agent writes about this repository, like a flaky test, a slow build or an environment trap, so that the next agent can look them up. They sit one tier below [decisions](decisions.md). Nobody reviews them, and nothing ever injects them: no hook, session-start block or MCP listing carries one.
+Notes are short findings an agent writes about this repository, like a flaky test, a slow build or an environment trap, so that the next agent can look them up. They sit one tier below [decisions](decisions.md). Nobody reviews them, and nothing ever injects them: no hook, session-start block or MCP listing carries one. The one thing told without a search is a past session's fix for a failure the agent has just hit ([below](#a-peers-fix-on-the-same-failure)), and that is never a note.
 
 ```sh
 valk note "the retry test in src/net.rs flakes under load; rerun it once"
@@ -39,6 +39,15 @@ Each hit is one line headed `[agent note #N]` or `[past session]`, with its sess
 The session-start block says search exists, in one line. It never carries a note.
 
 Transcripts are files Claude Code keeps in `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR`). Search reads them where they are and never sends them anywhere, and Valkyrie can't delete them.
+
+## A peer's fix on the same failure
+
+When a live Claude agent's tool call fails the way another session's did in this repository in the last 24 hours, and that session's next call of the same tool worked, the agent is told that call ([ADR-0024](adr/0024-tell-a-failing-agent-a-peers-fix.md)). It's one line, as a search would show it: the failed call, its error, what worked next, the session, commit and date. It's framed as an unreviewed peer observation, not instruction.
+
+- **Only on the failure.** Failures match by the retro's signature: the tool, and the line the error starts at with numbers, paths, ids and quoted names taken out. Nothing is told to a session that didn't fail, and notes never ride along.
+- **Once.** Each failure signature is told to a session once, and the same past moment never twice to one conversation. It arrives before the agent's next tool call, or with your next prompt.
+- **Logged.** Each one is a line in `served.jsonl` with `layer: failure`, the transcript and its line.
+- **Off:** `peer_fixes = off` in `settings.toml`, or Context off.
 
 ## The retro writes notes
 
