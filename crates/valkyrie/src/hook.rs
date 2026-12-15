@@ -90,9 +90,7 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     // Before `slim`, which cuts long commands short.
     let guard = merge_guard(agent, &mut payload, &crate::guard::Git);
     let mut payload = slim(payload);
-    let block = (agent == "claude")
-        .then(|| policy_block(&mut payload))
-        .flatten();
+    let block = polices(agent).then(|| policy_block(&mut payload)).flatten();
     let block = wrap_nudge(agent, &mut payload, block, my_turn);
     let look = (agent == "claude")
         .then(|| second_look(&mut payload, socket, session))
@@ -204,14 +202,22 @@ fn send(
     Ok(())
 }
 
+/// Whether `agent`'s `Stop` hook can keep a turn going, so the policies answer
+/// its stops (ADR-0013 §5): Claude's, and Codex's since 0.177.0 (backlog #356),
+/// which takes the same `{"decision": "block", "reason": …}` and marks the next
+/// stop `stop_hook_active`.
+fn polices(agent: &str) -> bool {
+    matches!(agent, "claude" | "codex")
+}
+
 /// On a main-thread `Stop`, the user's accepted policies (ADR-0013): the text to
 /// keep the turn going, with the payload marked so the daemon doesn't count a turn
 /// end. `ship` (the user's habit with the project's settings over it, ADR-0016)
 /// answers work short of where the user ships it; `ci-fix`, on where the
 /// repository's `ci: gh` is accepted, answers a pull request whose checks failed,
 /// at most [`policy::CI_FIX_LIMIT`] times per pull request, and marks the stop
-/// after that `valk_ci_fix_spent`. Once per turn: Claude says `stop_hook_active`
-/// when the stop follows a block.
+/// after that `valk_ci_fix_spent`. Once per turn: Claude and Codex say
+/// `stop_hook_active` when the stop follows a block.
 fn policy_block(payload: &mut Value) -> Option<String> {
     use valkyrie_context::policy;
     use valkyrie_daemon::work;
@@ -395,7 +401,7 @@ fn wrap_nudge(
 ) -> Option<String> {
     if payload["hook_event_name"] != "Stop"
         || !payload["agent_id"].is_null()
-        || !matches!(agent, "claude" | "codex")
+        || !polices(agent)
         || !valkyrie_tui::context_enabled()
     {
         return block;
