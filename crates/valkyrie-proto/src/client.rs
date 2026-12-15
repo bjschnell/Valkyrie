@@ -535,36 +535,6 @@ impl Client {
         }
     }
 
-    pub async fn note(&self, note: crate::NewNote) -> Result<crate::Note> {
-        match self.request(|req| ClientMsg::Note { req, note }).await? {
-            Reply::Note { note } => Ok(*note),
-            other => bail!("unexpected reply: {other:?}"),
-        }
-    }
-
-    pub async fn notes(&self, cwd: PathBuf) -> Result<crate::NotesListing> {
-        match self
-            .request(|req| ClientMsg::Notes {
-                req,
-                cwd: Some(cwd),
-            })
-            .await?
-        {
-            Reply::Notes { listing } => Ok(listing),
-            other => bail!("unexpected reply: {other:?}"),
-        }
-    }
-
-    pub async fn note_rm(&self, cwd: PathBuf, id: u32) -> Result<crate::Tombstone> {
-        match self
-            .request(|req| ClientMsg::NoteRm { req, cwd, id })
-            .await?
-        {
-            Reply::Tombstone { tombstone } => Ok(tombstone),
-            other => bail!("unexpected reply: {other:?}"),
-        }
-    }
-
     /// Forgets the lesson on a past-session moment (ADR-0025 §4).
     pub async fn forget_label(
         &self,

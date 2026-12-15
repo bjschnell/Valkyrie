@@ -1,8 +1,8 @@
-//! Memory's own tabs (TUI redesign T4b, backlog #269): Decisions, Skills and
-//! Notes, beside Docs and Wiki (`g m`, then `[ ]`). Decisions has what's up for
+//! Memory's own tabs (TUI redesign T4b, backlog #269): Decisions and Skills,
+//! beside Docs and Wiki (`g m`, then `[ ]`). Decisions has what's up for
 //! review on top, `a`/`d` answering it (`e` rewrites it in your editor, then
 //! accepts; `z` takes the last answer back), then every accepted one grouped by kind;
-//! Skills the accepted procedures; Notes what agents noted. A selected row's
+//! Skills the accepted procedures. A selected row's
 //! text shows beside the list on a wide screen; `↩` reads it in full. A policy
 //! you keep overriding says so on its row, and its text quotes what you said
 //! instead, beside `e` to reword it (backlog #309).
@@ -15,7 +15,7 @@ use ratatui::style::{self, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::path::{Path, PathBuf};
-use valkyrie_proto::{Decision, DecisionKind, DecisionStatus, Note, NoteStatus, PolicyOverrides};
+use valkyrie_proto::{Decision, DecisionKind, DecisionStatus, PolicyOverrides};
 
 /// The user scope's root: habits that hold in every project.
 const USER_SCOPE: &str = "~user";
@@ -25,7 +25,6 @@ const USER_SCOPE: &str = "~user";
 pub(crate) enum Tab {
     Decisions,
     Skills,
-    Notes,
 }
 
 /// What a key on the page asks the app to do.
@@ -165,7 +164,6 @@ pub(crate) fn is_habit(d: &Decision) -> bool {
 enum Anchor {
     Review(std::path::PathBuf, u32),
     Decision(std::path::PathBuf, u32),
-    Note(std::path::PathBuf, u32),
 }
 
 /// How far reading may scroll; drawing keeps it to the text's length.
@@ -178,14 +176,12 @@ enum Row {
     /// A proposal, by its index among the pushed proposals.
     Review(usize),
     Decision(usize),
-    Note(usize),
 }
 
 #[derive(Debug)]
 pub(crate) struct Page {
     pub(crate) tab: Tab,
     decisions: Option<Vec<Decision>>,
-    notes: Option<Vec<Note>>,
     /// The policies that kept going lately, with their overrides; empty until
     /// the daemon answers (an older daemon never does).
     overrides: Vec<PolicyOverrides>,
@@ -194,8 +190,6 @@ pub(crate) struct Page {
     /// the thing it names is still listed.
     cursor: usize,
     anchor: Option<Anchor>,
-    /// Repositories whose notes couldn't be read.
-    pub(crate) notes_failed: usize,
     /// Reading the selected row in full, scrolled this far.
     reading: Option<usize>,
     /// The last answer given here, which `z` takes back.
@@ -211,12 +205,10 @@ impl Page {
         Page {
             tab,
             decisions: None,
-            notes: None,
             overrides: Vec::new(),
             failed: None,
             cursor: 0,
             anchor: None,
-            notes_failed: 0,
             reading: None,
             undo: None,
             search: Search::default(),
@@ -229,12 +221,11 @@ impl Page {
         self.reading.is_none() && !self.search.typing
     }
 
-    /// What the daemon said: every project's decisions and notes, or why not.
-    pub(crate) fn loaded(&mut self, got: Result<(Vec<Decision>, Vec<Note>), String>) {
+    /// What the daemon said: every project's decisions, or why not.
+    pub(crate) fn loaded(&mut self, got: Result<Vec<Decision>, String>) {
         match got {
-            Ok((decisions, notes)) => {
+            Ok(decisions) => {
                 self.decisions = Some(decisions);
-                self.notes = Some(notes);
                 self.failed = None;
             }
             Err(e) => self.failed = Some(e),
@@ -322,29 +313,20 @@ impl Page {
         }
     }
 
-    /// What `/` matches a row by: its title (a note's text), kind and repository.
+    /// What `/` matches a row by: its title, kind and repository.
     fn said(&self, row: &Row, proposals: &[Decision]) -> String {
         let decision = match *row {
             Row::Review(i) => proposals.get(i),
             Row::Decision(i) => self.decisions.as_ref().and_then(|d| d.get(i)),
             _ => None,
         };
-        if let Some(d) = decision {
-            return format!("{} {} {}", d.title, d.kind.as_str(), repo_name(&d.project));
-        }
-        match (*row).clone() {
-            Row::Note(i) => self
-                .notes
-                .as_ref()
-                .and_then(|n| n.get(i))
-                .map(|n| format!("{} {}", n.text, repo_name(&n.project)))
-                .unwrap_or_default(),
-            _ => String::new(),
-        }
+        decision
+            .map(|d| format!("{} {} {}", d.title, d.kind.as_str(), repo_name(&d.project)))
+            .unwrap_or_default()
     }
 
     /// A tab's rows in the order drawn. Decisions: To review, then the accepted
-    /// by kind, your habits last. Skills and Notes: by repository.
+    /// by kind, your habits last. Skills: by repository.
     fn all_rows(&self, tab: Tab, proposals: &[Decision]) -> Vec<Row> {
         let mut rows = Vec::new();
         match tab {
@@ -391,22 +373,11 @@ impl Page {
                     .collect();
                 by_repo(&mut rows, &skills, Row::Decision);
             }
-            Tab::Notes => {
-                let notes: Vec<(usize, &Path)> = self
-                    .notes
-                    .iter()
-                    .flatten()
-                    .enumerate()
-                    .filter(|(_, n)| n.status == NoteStatus::Live)
-                    .map(|(i, n)| (i, n.project.as_path()))
-                    .collect();
-                by_repo(&mut rows, &notes, Row::Note);
-            }
         }
         rows
     }
 
-    /// Every project's decisions again, after a review: the notes stay.
+    /// Every project's decisions again, after a review.
     pub(crate) fn decisions_loaded(&mut self, got: Result<Vec<Decision>, String>) {
         match got {
             Ok(decisions) => {
@@ -426,10 +397,6 @@ impl Page {
             Row::Decision(i) => {
                 let d = self.decisions.as_ref()?.get(i)?;
                 Anchor::Decision(d.project.clone(), d.id)
-            }
-            Row::Note(i) => {
-                let n = self.notes.as_ref()?.get(i)?;
-                Anchor::Note(n.project.clone(), n.id)
             }
             Row::Head(..) => return None,
         })
@@ -596,19 +563,6 @@ impl Page {
             }
             lines.push(Line::default());
             lines.extend(markdown::render(&d.body, width, t).lines);
-        } else if let Row::Note(i) = *row
-            && let Some(note) = self.notes.as_ref().and_then(|n| n.get(i))
-        {
-            // `none` when it wasn't written in a Valkyrie session.
-            let session = match note.session.as_str() {
-                "none" | "" => String::new(),
-                s => format!(" in {s}"),
-            };
-            lines.push(Line::from(
-                format!("{} · by {}{session}", repo_name(&note.project), note.by).fg(t.muted),
-            ));
-            lines.push(Line::default());
-            lines.extend(markdown::render(&note.text, width, t).lines);
         }
         lines
     }
@@ -693,11 +647,6 @@ impl Page {
                 };
                 flagged = self.overrides_of(d).is_some_and(|o| o.flagged);
                 (" ".into(), d.title.clone(), words)
-            }
-            Row::Note(i) => {
-                let n = &self.notes.as_ref().expect("listed")[i];
-                let first = n.text.lines().next().unwrap_or_default().to_string();
-                (" ".into(), first, repo_name(&n.project))
             }
         };
         const OVERRIDDEN: &str = "overridden · ";
@@ -786,7 +735,6 @@ impl Page {
         let title = match self.tab {
             Tab::Decisions => " Decisions ",
             Tab::Skills => " Skills ",
-            Tab::Notes => " Notes ",
         };
         let block = crate::section_block(t)
             .title(title.fg(t.fg).bold())
@@ -822,15 +770,6 @@ impl Page {
                     .into(),
             ),
             (None, None) => lines.push(" Loading…".fg(t.muted).into()),
-            _ if self.tab == Tab::Notes && self.notes_failed > 0 => lines.push(
-                format!(
-                    " Couldn't read the notes of {} repositor{} · trying again",
-                    self.notes_failed,
-                    if self.notes_failed == 1 { "y" } else { "ies" }
-                )
-                .fg(t.blocked)
-                .into(),
-            ),
             _ if picks.is_empty() && !self.search.query.is_empty() => lines.push(
                 format!(" Nothing matches “{}”: esc clears it", self.search.query)
                     .fg(t.muted)
@@ -840,7 +779,6 @@ impl Page {
                 match self.tab {
                     Tab::Decisions => " Nothing decided yet: agents propose, you review.",
                     Tab::Skills => " No skills yet: agents propose procedures worth repeating.",
-                    Tab::Notes => " No notes yet: agents leave them as they work.",
                 }
                 .fg(t.muted)
                 .into(),
@@ -970,21 +908,18 @@ mod tests {
     #[test]
     fn decisions_put_review_on_top_then_group_accepted_by_kind() {
         let mut page = Page::new(Tab::Decisions);
-        page.loaded(Ok((
-            vec![
-                decision(1, "/r/api", DecisionKind::Gotcha, DecisionStatus::Active),
-                decision(
-                    2,
-                    "/r/api",
-                    DecisionKind::Constraint,
-                    DecisionStatus::Active,
-                ),
-                decision(3, "/r/web", DecisionKind::Skill, DecisionStatus::Active),
-                decision(4, "~user", DecisionKind::Decision, DecisionStatus::Active),
-                decision(5, "/r/api", DecisionKind::Gotcha, DecisionStatus::Rejected),
-            ],
-            Vec::new(),
-        )));
+        page.loaded(Ok(vec![
+            decision(1, "/r/api", DecisionKind::Gotcha, DecisionStatus::Active),
+            decision(
+                2,
+                "/r/api",
+                DecisionKind::Constraint,
+                DecisionStatus::Active,
+            ),
+            decision(3, "/r/web", DecisionKind::Skill, DecisionStatus::Active),
+            decision(4, "~user", DecisionKind::Decision, DecisionStatus::Active),
+            decision(5, "/r/api", DecisionKind::Gotcha, DecisionStatus::Rejected),
+        ]));
         let proposals = vec![decision(
             9,
             "/r/api",
@@ -1058,15 +993,12 @@ mod tests {
     #[test]
     fn e_edits_only_a_proposal_and_z_always_asks_to_undo() {
         let mut page = Page::new(Tab::Decisions);
-        page.loaded(Ok((
-            vec![decision(
-                1,
-                "/r/api",
-                DecisionKind::Gotcha,
-                DecisionStatus::Active,
-            )],
-            Vec::new(),
-        )));
+        page.loaded(Ok(vec![decision(
+            1,
+            "/r/api",
+            DecisionKind::Gotcha,
+            DecisionStatus::Active,
+        )]));
         let proposals = vec![decision(
             9,
             "/r/api",
@@ -1153,7 +1085,7 @@ mod tests {
             DecisionStatus::Active,
         );
         c.title = "No secrets in logs".into();
-        page.loaded(Ok((vec![a, b, c], Vec::new())));
+        page.loaded(Ok(vec![a, b, c]));
         let proposals = vec![decision(
             9,
             "/r/api",
@@ -1184,15 +1116,12 @@ mod tests {
     #[test]
     fn the_page_draws_its_groups_without_boxes_inside() {
         let mut page = Page::new(Tab::Decisions);
-        page.loaded(Ok((
-            vec![decision(
-                1,
-                "/r/api",
-                DecisionKind::Gotcha,
-                DecisionStatus::Active,
-            )],
-            Vec::new(),
-        )));
+        page.loaded(Ok(vec![decision(
+            1,
+            "/r/api",
+            DecisionKind::Gotcha,
+            DecisionStatus::Active,
+        )]));
         let proposals = vec![decision(
             9,
             "/r/api",
@@ -1269,13 +1198,10 @@ mod overrides {
     fn e_rewords_an_accepted_policy_and_nothing_else_accepted() {
         let mut page = Page::new(Tab::Decisions);
         let policy = decision(2, "/r/api", DecisionKind::Policy, DecisionStatus::Active);
-        page.loaded(Ok((
-            vec![
-                decision(1, "/r/api", DecisionKind::Gotcha, DecisionStatus::Active),
-                policy.clone(),
-            ],
-            Vec::new(),
-        )));
+        page.loaded(Ok(vec![
+            decision(1, "/r/api", DecisionKind::Gotcha, DecisionStatus::Active),
+            policy.clone(),
+        ]));
         // Gotchas first: `e` there does nothing.
         assert!(page.keys(b"e", &[]).is_empty());
         // Reading a gotcha, e still does nothing and the reader stays open.
@@ -1297,13 +1223,10 @@ mod overrides {
     #[test]
     fn a_policy_you_keep_overriding_says_so_and_quotes_what_you_said() {
         let mut page = Page::new(Tab::Decisions);
-        page.loaded(Ok((
-            vec![
-                decision(1, "/r/api", DecisionKind::Policy, DecisionStatus::Active),
-                decision(2, "/r/api", DecisionKind::Policy, DecisionStatus::Active),
-            ],
-            Vec::new(),
-        )));
+        page.loaded(Ok(vec![
+            decision(1, "/r/api", DecisionKind::Policy, DecisionStatus::Active),
+            decision(2, "/r/api", DecisionKind::Policy, DecisionStatus::Active),
+        ]));
         page.overrides_loaded(Ok(vec![overridden(1, true), overridden(2, false)]));
         let wide = screen(&page, 160);
         for want in [
@@ -1334,15 +1257,12 @@ mod overrides {
     #[test]
     fn a_policy_that_never_kept_going_offers_only_the_reword() {
         let mut page = Page::new(Tab::Decisions);
-        page.loaded(Ok((
-            vec![decision(
-                1,
-                "/r/api",
-                DecisionKind::Policy,
-                DecisionStatus::Active,
-            )],
-            Vec::new(),
-        )));
+        page.loaded(Ok(vec![decision(
+            1,
+            "/r/api",
+            DecisionKind::Policy,
+            DecisionStatus::Active,
+        )]));
         let wide = screen(&page, 160);
         assert!(wide.contains("e reword it"));
         assert!(!wide.contains("overridden"));

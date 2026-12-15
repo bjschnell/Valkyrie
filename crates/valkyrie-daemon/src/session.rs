@@ -1871,12 +1871,8 @@ impl Session {
         if !state.told_fixes.insert(signature) {
             return false;
         }
-        let found = match found {
-            valkyrie_context::served::Found::Transcript { path, line, call } => {
-                json!({"transcript": path, "line": line, "call": call})
-            }
-            valkyrie_context::served::Found::Note(id) => json!({"note": id}),
-        };
+        let valkyrie_context::served::Found::Transcript { path, line, call } = found;
+        let found = json!({"transcript": path, "line": line, "call": call});
         state.log(
             now_ms(),
             "peer_fix",

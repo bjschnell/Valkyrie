@@ -933,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lesson_replaces_only_a_note_served_on_its_moment() {
+    fn a_lesson_replaces_only_a_lesson_served_on_its_moment() {
         let p = [
             Prior {
                 id: 1,

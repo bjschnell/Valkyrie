@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { MemoryTabs } from "./Nav";
-import type { Decision, Note } from "../proto";
+import type { Decision } from "../proto";
 import { byProject, inFull, layerWords, matches, pinnable, served, shelf as shelfOf } from "../lib/decisions";
-import { live, notesByProject } from "../lib/notes";
 import { HASH, SHELF_HASH, type MemoryShelf } from "../lib/routes";
 import { USER_SCOPE, scopeName } from "../lib/scope";
 import { age } from "../lib/time";
-import { allDecisions, allNotes, correctNote, deleteNote, review, servedTo, useApp } from "../store";
+import { allDecisions, review, servedTo, useApp } from "../store";
 import { DecisionEditor, ToReview } from "./Decisions";
 import { useCached } from "../cache";
 import { Loading } from "./bits";
@@ -16,11 +15,10 @@ import { Markdown } from "./Markdown";
 import { usePageKeys } from "../lib/pageKeys";
 import { useDesktop, useWide } from "./Terminal";
 
-/** Decisions and notes together, either missing when it can't be asked; null
- * when neither can. */
-export async function fetchMemory(): Promise<{ decisions: Decision[] | null; notes: Note[] | null } | null> {
-  const [decisions, notes] = await Promise.all([allDecisions(), allNotes()]);
-  return decisions || notes ? { decisions, notes } : null;
+/** Every project's decisions; null when they can't be asked. */
+export async function fetchMemory(): Promise<{ decisions: Decision[] } | null> {
+  const decisions = await allDecisions();
+  return decisions ? { decisions } : null;
 }
 
 const home = () => {
@@ -33,7 +31,6 @@ const NAME: Record<MemoryShelf, string> = {
   skills: "Skills",
   policies: "Policies",
   habits: "Your habits",
-  notes: "Notes",
 };
 
 /** What an empty shelf says to do next. Agents' proposals show under To review. */
@@ -42,7 +39,6 @@ const EMPTY_HINT: Record<MemoryShelf, string> = {
   skills: "Agents propose procedures worth repeating; the ones you accept land here.",
   policies: "Agents propose policies; the ones you accept land here.",
   habits: "Valkyrie learns these from how you work, and they land here once you accept them.",
-  notes: "Agents leave notes about a repository as they work.",
 };
 
 const ABOUT: Record<MemoryShelf, string> = {
@@ -51,8 +47,6 @@ const ABOUT: Record<MemoryShelf, string> = {
   skills: "Procedures you approved. Agents get each one's title, and read the steps when they do what it covers.",
   policies: "What Valkyrie does for you in this repository on its own, such as how far to ship and the checks to run first.",
   habits: "How you work in every project. They hold everywhere, so they have no scope and aren't pinned.",
-  notes:
-    "What agents noted about a repository, unreviewed. Never given to an agent unless it searches. Correct one to replace it, or delete it so it isn't written again.",
 };
 
 /** Read the memory again once the daemon says a proposal was answered (here or
@@ -72,8 +66,8 @@ function useMemory() {
 
 /**
  * Everything Valkyrie remembers for agents, to review, reword, retire or bring
- * back: decisions, skills, policies, your habits (ADR-0007, ADR-0016) and the
- * agents' notes (ADR-0017), each a tab (#253). Proposals wait on top, under To
+ * back: decisions, skills, policies and your habits (ADR-0007, ADR-0016), each a
+ * tab (#253). Proposals wait on top, under To
  * review. A phone lands on an overview of the shelves instead of on Decisions.
  */
 export function DecisionList({ shelf }: { shelf: MemoryShelf | null }) {
@@ -88,12 +82,10 @@ function MemoryHome() {
   const { data: memory } = useMemory();
   const unread = useApp((s) => s.unreadDocs);
   const decisions = memory?.decisions ?? null;
-  const notes = memory?.notes ?? null;
   // Only a phone lands here, so the list keys have nothing to pick.
   const none = () => {};
   usePageKeys("decisions", { q: home, Escape: home, "/": none, j: none, k: none, Enter: none });
-  const inUse = (t: MemoryShelf) =>
-    t === "notes" ? notes?.filter(live).length : decisions?.filter((d) => d.status === "active" && shelfOf(d) === t).length;
+  const inUse = (t: MemoryShelf) => decisions?.filter((d) => d.status === "active" && shelfOf(d) === t).length;
   const told: MemoryShelf[] = ["decisions", "skills", "policies", "habits"];
   const link = (label: string, hash: string, n?: number, sub?: string) => (
     <a key={hash} className="row mem-link" href={hash}>
@@ -125,20 +117,18 @@ function MemoryHome() {
         <nav className="list" aria-label="Written down">
           {link("Docs", HASH.docs, undefined, unread ? `${unread} unread` : undefined)}
           {link("Wiki", HASH.wiki)}
-          {link(NAME.notes, SHELF_HASH.notes, inUse("notes"), "never told; agents find them by searching")}
         </nav>
       </main>
     </div>
   );
 }
 
-/** A row on a shelf: a decision or a note, keyed as the list picks it. */
-type Row = { key: string; d: Decision; n?: undefined } | { key: string; n: Note; d?: undefined };
+/** A row on a shelf: a decision, keyed as the list picks it. */
+type Row = { key: string; d: Decision };
 
 function ShelfPage({ tab }: { tab: MemoryShelf }) {
   const { data: memory, failed: why, reload: load } = useMemory();
   const decisions = memory?.decisions ?? null;
-  const notes = memory?.notes ?? null;
   const desktop = useDesktop();
   const wide = useWide();
   const [only, setOnly] = useState<string | null>(null);
@@ -146,27 +136,15 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
   const [words, setWords] = useState("");
   const filter = useRef<HTMLInputElement>(null);
 
-  const onShelf = (decisions ?? []).filter((d) => tab !== "notes" && shelfOf(d) === tab);
-  const decisionGroups = byProject(
+  const onShelf = (decisions ?? []).filter((d) => shelfOf(d) === tab);
+  const groups: [string, Row[]][] = byProject(
     onShelf.filter((d) => matches(words, d.title, d.body, d.scope?.join(" "))),
     showEnded,
-  );
-  const noteGroups = notesByProject(
-    (notes ?? []).filter((n) => matches(words, n.text)),
-    showEnded,
-  );
-  const groups: [string, Row[]][] =
-    tab === "notes"
-      ? noteGroups.map(([p, ns]) => [p, ns.map((n) => ({ key: `n${n.project}#${n.id}`, n }))])
-      : decisionGroups.map(([p, ds]) => [p, ds.map((d) => ({ key: `${d.project}#${d.id}`, d }))]);
+  ).map(([p, ds]) => [p, ds.map((d) => ({ key: `${d.project}#${d.id}`, d }))]);
   // The project picker lists every project on this tab, whatever the filter says.
-  const projects = [
-    ...new Set(
-      tab === "notes" ? (notes ?? []).map((n) => n.project) : onShelf.map((d) => d.project),
-    ),
-  ].sort((a, b) => scopeName(a).localeCompare(scopeName(b)));
+  const projects = [...new Set(onShelf.map((d) => d.project))].sort((a, b) => scopeName(a).localeCompare(scopeName(b)));
   const shown = groups.filter(([p]) => only === null || p === only);
-  const loaded = tab === "notes" ? notes !== null : decisions !== null;
+  const loaded = decisions !== null;
 
   // j/k pick a row and Enter opens it: in the column beside the list when
   // there's room, under its row when there isn't. Esc closes it, then goes back.
@@ -209,7 +187,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
       <MemoryTabs />
 
       <main className="inbox">
-        {tab !== "notes" && <ToReview />}
+        <ToReview />
         <p className="decisions-about">{ABOUT[tab]}</p>
         <div className="memory-filters">
           <input
@@ -231,7 +209,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
                 className={`seg-item ${showEnded === e ? "on" : ""}`}
                 onClick={() => setShowEnded(e)}
               >
-                {e ? (tab === "notes" ? "replaced" : "ended") : tab === "notes" ? "live" : "in use"}
+                {e ? "ended" : "in use"}
               </button>
             ))}
           </div>
@@ -251,7 +229,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
             ))}
           </div>
         )}
-        {!loaded && (why !== null ? <ErrorState what={tab === "notes" ? "the notes" : "what Valkyrie remembers"} why={why} onRetry={load} /> : <Loading rows={5} />)}
+        {!loaded && (why !== null ? <ErrorState what="what Valkyrie remembers" why={why} onRetry={load} /> : <Loading rows={5} />)}
         {loaded && shown.length === 0 && (
           <EmptyState
             title={words.trim() ? "Nothing matches those words" : `No ${showEnded ? "ended " : ""}${NAME[tab].toLowerCase()} yet`}
@@ -278,11 +256,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
                 const isOpen = opened === r.key;
                 return (
                   <div key={r.key} className={`mem-slot ${picked ? "picked" : ""}`}>
-                    {r.d ? (
-                      <DecisionRow d={r.d} tab={tab} picked={picked} open={isOpen} current={isOpen && wide} onToggle={() => toggle(r.key)} />
-                    ) : (
-                      <NoteRow n={r.n} picked={picked} open={isOpen} current={isOpen && wide} onToggle={() => toggle(r.key)} />
-                    )}
+                    <DecisionRow d={r.d} tab={tab} picked={picked} open={isOpen} current={isOpen && wide} onToggle={() => toggle(r.key)} />
                     {isOpen && !wide && <Detail row={r} onChange={load} inline />}
                   </div>
                 );
@@ -311,11 +285,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
 
 /** `inline` under its row, which already says its title and kind: the rest only. */
 function Detail({ row, onChange, inline = false }: { row: Row; onChange: () => Promise<void>; inline?: boolean }) {
-  return row.d ? (
-    <DecisionDetail d={row.d} onChange={onChange} inline={inline} />
-  ) : (
-    <NoteDetail n={row.n} onChange={onChange} inline={inline} />
-  );
+  return <DecisionDetail d={row.d} onChange={onChange} inline={inline} />;
 }
 
 /** A decision's row: its number, title, and how it reaches agents. */
@@ -506,142 +476,5 @@ function Reached({ d }: { d: Decision }) {
         </ul>
       )}
     </section>
-  );
-}
-
-const noteBy = (n: Note) => ({ user: "you", valkyrie: "Valkyrie's retro", agent: "an agent" })[n.by] ?? n.by;
-const noteState = (n: Note) => (n.status !== "live" ? n.status : n.stale ? "stale" : "live");
-
-/** A note's row: its text, whether it's live or stale, and who wrote it. */
-function NoteRow({
-  n,
-  picked,
-  open,
-  current,
-  onToggle,
-}: {
-  n: Note;
-  picked: boolean;
-  open: boolean;
-  current: boolean;
-  onToggle: () => void;
-}) {
-  const now = useApp((s) => s.now);
-  const state = noteState(n);
-  return (
-    <button
-      className={`row mem-row ${picked ? "picked" : ""} ${current ? "current" : ""}`}
-      aria-expanded={open}
-      aria-current={current || undefined}
-      onClick={onToggle}
-    >
-      <span className="item-ref">#{n.id}</span>
-      <span className="row-main">
-        <span className="row-name">{n.text}</span>
-        <span className="row-sub">
-          <span className={`state-tag ${state === "stale" ? "state-text-stale" : state === "live" ? "" : "served-ended"}`}>{state}</span>
-          <span className="tag">by {noteBy(n)}</span>
-        </span>
-      </span>
-      <span className="row-age">{age(n.created * 1000, now)}</span>
-    </button>
-  );
-}
-
-/** A note in full, to correct (it's replaced) or delete. */
-function NoteDetail({ n, onChange, inline }: { n: Note; onChange: () => Promise<void>; inline: boolean }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(n.text);
-  const [busy, setBusy] = useState(false);
-  const [sure, setSure] = useState(false);
-  const run = async (f: () => Promise<boolean>) => {
-    setBusy(true);
-    try {
-      if (await f()) {
-        setEditing(false);
-        await onChange();
-      }
-    } finally {
-      setBusy(false);
-      setSure(false);
-    }
-  };
-  return (
-    <article className={`card decision-card note-card mem-detail ${n.stale ? "stale" : ""} ${live(n) ? "" : "ended"}`}>
-      {!inline && (
-        <div className="card-head">
-          <span className="tag">note</span>
-          <span className="card-name">#{n.id}</span>
-          <span className="card-prog">{scopeName(n.project)}</span>
-        </div>
-      )}
-      {editing ? (
-        <div className="decision-edit">
-          <label className="field">
-            <span className="field-label">Corrected note (replaces #{n.id})</span>
-            <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} maxLength={1000} />
-          </label>
-          <div className="card-actions">
-            <button className="ghost" disabled={busy} onClick={() => setEditing(false)}>
-              Cancel
-            </button>
-            <button
-              className="primary"
-              disabled={busy || !text.trim() || text.trim() === n.text.trim()}
-              onClick={() => void run(() => correctNote(n, text.trim()))}
-            >
-              Replace
-            </button>
-          </div>
-        </div>
-      ) : (
-        <>
-          {!inline && <p className="note-text">{n.text}</p>}
-          <dl className="mem-facts">
-            {n.stale && (
-              <>
-                <dt>May be out of date</dt>
-                <dd>{n.stale}</dd>
-              </>
-            )}
-            {n.anchors?.length ? (
-              <>
-                <dt>About</dt>
-                <dd className="mem-mono">{n.anchors.join(", ")}</dd>
-              </>
-            ) : null}
-            <dt>Served</dt>
-            <dd>Never told to agents; one finds it by searching.</dd>
-          </dl>
-          <div className="decision-by">
-            by {noteBy(n)} · {n.session === "none" ? "outside a session" : n.session}
-            {n.commit && <> · {n.commit.slice(0, 7)}</>}
-            {n.replaces != null && <> · replaced #{n.replaces}</>}
-            {n.replaced_by != null && <> · replaced by #{n.replaced_by}</>}
-          </div>
-          {live(n) && (
-            <div className="card-actions">
-              <button
-                className={`ghost no ${sure ? "item-sure" : ""}`}
-                disabled={busy}
-                onClick={() => (sure ? void run(() => deleteNote(n)) : setSure(true))}
-              >
-                {sure ? "Delete for good" : "Delete"}
-              </button>
-              <button
-                className="ghost"
-                disabled={busy}
-                onClick={() => {
-                  setText(n.text);
-                  setEditing(true);
-                }}
-              >
-                Correct
-              </button>
-            </div>
-          )}
-        </>
-      )}
-    </article>
   );
 }

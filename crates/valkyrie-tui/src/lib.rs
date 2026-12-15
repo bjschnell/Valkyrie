@@ -351,7 +351,7 @@ struct App {
     docs_on: DocsOn,
     /// The repository wiki is open (`W` on the home screen).
     wiki: Option<wiki::Page>,
-    /// Memory's Decisions, Skills or Notes tab (`g m`).
+    /// Memory's Decisions or Skills tab (`g m`).
     memory: Option<memory::Page>,
     /// Backlog's Pull requests tab: the PRs the supervisor's poll watches.
     prs: Option<prs::Page>,
@@ -3507,7 +3507,7 @@ impl App {
         }
     }
 
-    /// `]` (forward) or `[` in Memory (Decisions, Skills, Docs, Wiki, Notes) or
+    /// `]` (forward) or `[` in Memory (Decisions, Skills, Docs, Wiki) or
     /// Backlog (its filter row: All, Ready, Running, Review, then Pull
     /// requests): the next or last stop. History's are its window, which its
     /// page keeps.
@@ -3667,45 +3667,17 @@ impl App {
         self.load_memory().await;
     }
 
-    /// Every project's decisions, and the notes of each repository the daemon
-    /// knows or a decision names (notes are asked for one repository at a time).
+    /// Every project's decisions, with the policies' override tallies.
     async fn load_memory(&mut self) {
-        let got = async {
-            let decisions = self.client.decisions(None).await?;
-            let mut repos: Vec<PathBuf> = self
-                .repo_list
-                .repos
-                .iter()
-                .map(|r| r.path.clone())
-                .collect();
-            for d in &decisions {
-                if d.project.as_os_str() != USER_SCOPE && !repos.contains(&d.project) {
-                    repos.push(d.project.clone());
-                }
-            }
-            let mut notes = Vec::new();
-            let mut failed = 0;
-            for repo in repos {
-                // One repository's failure leaves the rest's notes, and says so.
-                match self.client.notes(repo).await {
-                    Ok(listing) => notes.extend(listing.notes),
-                    Err(_) => failed += 1,
-                }
-            }
-            anyhow::Ok((decisions, notes, failed))
-        }
-        .await
-        .map_err(|e| format!("{e:#}"));
+        let got = self
+            .client
+            .decisions(None)
+            .await
+            .map_err(|e| format!("{e:#}"));
         let overrides = self.client.overrides().await.map_err(|e| format!("{e:#}"));
         if let Some(page) = &mut self.memory {
             page.overrides_loaded(overrides);
-            match got {
-                Ok((decisions, notes, failed)) => {
-                    page.notes_failed = failed;
-                    page.loaded(Ok((decisions, notes)));
-                }
-                Err(e) => page.loaded(Err(e)),
-            }
+            page.loaded(got);
         }
     }
 
@@ -4068,7 +4040,6 @@ impl App {
                         MemoryTab::Page(memory::Tab::Skills) => {
                             counted(memory::Tab::Skills, "Skills")
                         }
-                        MemoryTab::Page(memory::Tab::Notes) => counted(memory::Tab::Notes, "Notes"),
                         MemoryTab::Docs => "Docs".into(),
                         MemoryTab::Wiki => "Wiki".into(),
                     };
@@ -10421,7 +10392,7 @@ impl Section {
     }
 }
 
-/// One of Memory's tabs: Decisions, Skills and Notes are the memory page's;
+/// One of Memory's tabs: Decisions and Skills are the memory page's;
 /// Docs and Wiki are pages of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MemoryTab {
@@ -10431,12 +10402,11 @@ enum MemoryTab {
 }
 
 /// Memory's tabs in the order `]` goes through them (spec: Memory).
-const MEMORY_TABS: [MemoryTab; 5] = [
+const MEMORY_TABS: [MemoryTab; 4] = [
     MemoryTab::Page(memory::Tab::Decisions),
     MemoryTab::Page(memory::Tab::Skills),
     MemoryTab::Docs,
     MemoryTab::Wiki,
-    MemoryTab::Page(memory::Tab::Notes),
 ];
 
 /// A section page set aside while you're in a session you opened from it. Each
@@ -12104,7 +12074,7 @@ mod tests {
         assert_eq!(app.section(), Section::Memory);
         let wide = strip(&app, 120);
         assert!(
-            wide.contains("Decisions · Skills · Docs · Wiki · Notes  [ ]"),
+            wide.contains("Decisions · Skills · Docs · Wiki  [ ]"),
             "{wide}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
