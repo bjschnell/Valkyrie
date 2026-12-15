@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { editPatch } from "../lib/optimistic";
-import { GROUPS, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, lane as laneOf, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, allFeatures, featureFinished, featureNext, featureOf, featureProgress, mergeAfter, treeParent, waitingOn, startAgent, startModel, type Group, type Feature, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { GROUPS, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, lane as laneOf, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, allFeatures, featureFinished, featureNext, featureOf, featureProgress, mergeAfter, treeParent, waitingOn, startAgent, startModel, type Group, type Feature, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { age } from "../lib/time";
 import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority } from "../proto";
 import { addItem, setStatuses, changeItem, checkMerged, editItem, itemFacts, takeFailedEdit, launchItem, noteItem, removeItem, sendFile, setStatus, shipMerged, toast, useApp } from "../store";
@@ -381,9 +381,9 @@ export function Backlog({ beside = false, features: featView = false }: { beside
 }
 
 /**
- * What agents filed that nobody has kept or dropped (#252): one tray above the
- * list, every one ticked; Keep or Drop the ticked ones. On a phone it's one line
- * until opened. A proposal's toast opens it.
+ * What agents filed that nobody has accepted or dropped (#252): one tray above the
+ * list, every one ticked; Accept or Drop the ticked ones. On a phone it's one line
+ * until opened. A proposal's toast, or Needs you's Filed row, opens it (#435).
  */
 function FiledTray({ items }: { items: Item[] }) {
   const desktop = useDesktop();
@@ -406,11 +406,11 @@ function FiledTray({ items }: { items: Item[] }) {
     setSkip(new Set());
   };
   return (
-    <section ref={trayRef} className="filed-tray" aria-label="Filed by agents">
+    <section ref={trayRef} className="filed-tray" aria-label="To accept">
       <button className="filed-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="attn-mark attn-filed" aria-hidden />
-        <span className="filed-title">{items.length} filed by agents</span>
-        <span className="filed-sub">keep what's worth doing, drop the rest</span>
+        <span className="filed-title">{items.length} to accept</span>
+        <span className="filed-sub">filed by agents: accept what's worth doing, drop the rest</span>
         <Chevron />
       </button>
       {open && (
@@ -448,7 +448,7 @@ function FiledTray({ items }: { items: Item[] }) {
               Drop {ticked.length}
             </button>
             <button className="ghost" disabled={ticked.length === 0} onClick={() => answer("open")}>
-              Keep {ticked.length}
+              Accept {ticked.length}
             </button>
           </div>
         </>
@@ -677,6 +677,7 @@ function ItemCard({
           <span className="row-name">{item.title}</span>
           <span className="row-sub">
             <span className={`state-tag state-text-${where.state}`}>{where.word}</span>
+            {acceptTag(item, where.word) && <span className="accept-tag">to accept</span>}
             <span className="kind-chip">{item.kind}</span>
             <span className="tag item-meta">
               <span className="item-num">{itemRef(item)}</span>

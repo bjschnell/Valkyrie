@@ -9,8 +9,8 @@ import { base, launchesOn } from "../lib/backlog";
 import { docHash, HASH } from "../lib/routes";
 import { openToReply } from "../lib/reply";
 import { age } from "../lib/time";
-import { answerLaunch, approvePlan, freeDisk, setStatus, useApp } from "../store";
-import type { LaunchOffer, Move } from "../proto";
+import { answerLaunch, approvePlan, freeDisk, openBacklogAt, setStatus, useApp } from "../store";
+import type { Item, LaunchOffer, Move } from "../proto";
 import { ProposalCard } from "./Decisions";
 import { Chevron } from "./icons";
 
@@ -106,9 +106,8 @@ export function MoveRow({ a, picked }: { a: MoveAttn; picked: boolean }) {
   );
 }
 
-const triage = () => {
-  location.hash = HASH.backlog;
-};
+/** The backlog with its To accept tray open on `a`'s items, whatever it filtered (#435). */
+export const triage = (a: { items: Item[] }) => (a.items[0] ? openBacklogAt(a.items[0].id) : void (location.hash = HASH.backlog));
 
 /**
  * One record in Needs you. A Filed row opens the backlog to triage; a Decide row
@@ -137,7 +136,7 @@ export function RecordRow({
         className={`row attn-row ${picked ? "picked" : ""} ${current ? "current" : ""}`}
         aria-current={current || undefined}
         aria-expanded={a.kind !== "filed" ? shown : undefined}
-        onClick={a.kind === "filed" ? triage : onToggle}
+        onClick={a.kind === "filed" ? () => triage(a) : onToggle}
       >
         <span className={`attn-mark attn-${a.kind}`} aria-hidden />
         <span className="row-main">
@@ -151,7 +150,7 @@ export function RecordRow({
           </span>
         </span>
         <span className="row-age">{age(a.since, now)}</span>
-        {a.kind === "filed" ? <span className="attn-go">Triage</span> : <Chevron />}
+        {a.kind === "filed" ? <span className="attn-go">Accept</span> : <Chevron />}
       </button>
       {a.kind !== "filed" && shown && <RecordCard a={a} />}
     </div>
@@ -159,7 +158,7 @@ export function RecordRow({
 }
 
 /** The card that answers a record: Accept · Edit · Reject for a decision, Start or
- * Leave for a ready item, Triage for filed items. */
+ * Leave for a ready item, Accept or drop for filed items. */
 export function RecordCard({ a }: { a: RecordItem }) {
   if (a.kind === "filed") return <FiledCard a={a} />;
   if (a.kind === "disk") return <DiskCard a={a} />;
@@ -256,8 +255,8 @@ function FiledCard({ a }: { a: Extract<RecordItem, { kind: "filed" }> }) {
         ))}
       </ul>
       <div className="order-actions">
-        <button className="primary" onClick={triage}>
-          Triage
+        <button className="primary" onClick={() => triage(a)}>
+          Accept or drop
         </button>
       </div>
     </section>

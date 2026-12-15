@@ -74,6 +74,13 @@ export function takenOnly(item: Item, sessions: SessionInfo[], boot: number): bo
  * follows its session like an open item, and shipping it accepts it. */
 export const agentFiled = (item: Item) => item.status === "proposed" && !!item.filed_by && !!item.taken?.length;
 
+/** What the board calls an item nobody has accepted yet, in whatever lane (#435). */
+export const TO_ACCEPT = "to accept";
+
+/** Whether a row says `to accept` beside its state: a proposed item in a lane whose
+ * word says something else (an agent's own filed work, running or in review). */
+export const acceptTag = (item: Item, word: string) => item.status === "proposed" && word !== TO_ACCEPT;
+
 export type CardAction = "accept" | "open" | "launch" | "folder";
 
 /** What an open card offers, in order, the last one primary: Accept for an agent's own
@@ -201,12 +208,14 @@ export function rowState(
     case "needs":
       return { state: "needs_input", word: "needs you" };
     case "running":
-      return { state: "working", word: agentFiled(item) ? "running · not accepted" : "running" };
+      return { state: "working", word: "running" };
     case "review":
       if (item.pr_closed) return { state: "idle", word: "PR closed" };
       return { state: "review_ready", word: item.pr ? `PR #${item.pr.split("/").pop()} open` : "to review" };
     case "done":
       return { state: "exited", word: item.status };
+    case "proposed":
+      return { state: "idle", word: TO_ACCEPT };
     default: {
       const waits = waitingOn(item, items);
       return { state: "idle", word: waits.length ? `after ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "ready" };
@@ -468,9 +477,9 @@ export function workState(
     case "done":
       return { state: "exited", word: item.status };
     case "proposed":
-      return { state: "idle", word: "proposed" };
+      return { state: "idle", word: TO_ACCEPT };
     default:
-      return { state: "idle", word: item.status === "proposed" ? "proposed" : "open" };
+      return { state: "idle", word: item.status === "proposed" ? TO_ACCEPT : "open" };
   }
 }
 

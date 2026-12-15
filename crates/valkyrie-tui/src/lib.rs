@@ -7424,7 +7424,7 @@ impl App {
         });
     }
 
-    /// The Filed row: `■ 8 filed`, then how many in each repo.
+    /// The Filed row: `■ 8 to accept`, then how many in each repo (#435).
     fn filed_row(&self, now: u64, width: usize) -> Line<'static> {
         let t = self.settings.theme;
         let filed = self.filed();
@@ -7444,7 +7444,7 @@ impl App {
         let since = filed.first().map_or(0, |i| i.created);
         record_row(
             "■".fg(t.accent_dim()),
-            &format!("{} filed", filed.len()),
+            &format!("{} to accept", filed.len()),
             vec![text.fg(t.secondary())],
             age(since * 1000, now),
             width,
@@ -7524,7 +7524,7 @@ impl App {
                         .collect(),
                 ),
                 InboxRow::Filed => (
-                    "filed by agents, not triaged",
+                    "filed by agents, not accepted yet",
                     self.filed()
                         .iter()
                         .map(|i| {
@@ -11994,7 +11994,7 @@ mod tests {
             "Inbox 5",
             "Needs you 5",
             "2 decisions",
-            "2 filed",
+            "2 to accept",
             "api 1 · web 1",
         ] {
             assert!(home.contains(want), "lacks {want:?}: {home}");
@@ -12527,7 +12527,7 @@ mod tests {
             "#346 Show a session's work · ",
             "part of #340 Chains of work · 1 of 2 done",
             "· #324  required Add UI to web  in progress",
-            "· #365  related  Daemon answers an empty request badly  proposed",
+            "· #365  related  Daemon answers an empty request badly  to accept",
             "✓ #325  required Add the api call  shipped",
             // Its parent's other pieces are its chain too (#362).
             "✓ #341  required Another piece  shipped",
@@ -13702,7 +13702,7 @@ mod tests {
             .unwrap();
         let home = text(&terminal);
         assert!(
-            home.contains("Inbox 1") && home.contains("1 filed"),
+            home.contains("Inbox 1") && home.contains("1 to accept"),
             "{home}"
         );
         assert!(!home.contains("Tab rename"), "{home}");
@@ -13728,7 +13728,7 @@ mod tests {
         for want in [
             "Backlog",
             "2 open",
-            "proposed",
+            "to accept",
             "backlog",
             "Tab rename eats a letter",
             "↩ launch",
@@ -16699,7 +16699,7 @@ mod tests {
         })
         .unwrap();
         let rows = home_screen(&app, 110);
-        let y = rows.iter().position(|r| r.contains("1 filed")).unwrap() as u16;
+        let y = rows.iter().position(|r| r.contains("1 to accept")).unwrap() as u16;
         let filed = app.inbox_rows().iter().position(|r| *r == InboxRow::Filed);
         assert_eq!(
             app.home_hit(Position::new(10, y)).zip(filed),
