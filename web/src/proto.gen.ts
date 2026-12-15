@@ -143,7 +143,13 @@ listen?: string | null, url?: string | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
   | { "t": "untangle", req: number, session: number, why: string, }
-  | { "t": "take_item", req: number, id: number, branch?: string | null, pr?: string | null, steal?: boolean, }
+  | { "t": "take_item", req: number, id: number, branch?: string | null, pr?: string | null, steal?: boolean, 
+/**
+ * The linked worktree the work is in, on the item's branch, when the
+ * session made it itself (backlog #411): recorded as the item's
+ * checkout, so shipping takes it away as it does a launch's.
+ */
+checkout?: string | null, }
   | { "t": "adopt_session", req: number, session: number, title?: string | null, kind: ItemKind, }
   | { "t": "my_item", req: number, }
   | { "t": "my_turn", req: number, }

@@ -508,8 +508,8 @@ mod tests {
     /// Backlog #364: once the user approves a plan, the pieces its session files
     /// under the plan's item come in accepted, up to the cap; the rest of what
     /// agents file stays a proposal.
-    #[test]
-    fn pieces_filed_under_an_approved_plan_come_in_accepted() {
+    #[tokio::test]
+    async fn pieces_filed_under_an_approved_plan_come_in_accepted() {
         use valkyrie_context::lifecycle::PLAN_PIECES;
         use valkyrie_proto::{ItemStatus, NewItem};
         let dir = std::env::temp_dir().join(format!("valkyrie-plan-accept-{}", std::process::id()));
@@ -562,7 +562,8 @@ mod tests {
         let elsewhere = add("elsewhere", None).id;
         as_caller(Some("claude"), Some(author.clone()));
         registry
-            .take_item(umbrella, None, None, false, None)
+            .take_item(umbrella, None, None, None, false, None)
+            .await
             .unwrap();
         let new = NewDoc {
             cwd: dir.clone(),

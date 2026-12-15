@@ -936,3 +936,126 @@ fn agents_drop_and_reword_only_their_own_items() {
     assert!(wait_for(&out.join("drop1")).contains("#1 The user’s: dropped"));
     drop(daemon);
 }
+
+/// Backlog #411: a session that makes its own worktree for the item it takes
+/// (a piece started while its PR waits on review) records it with `--checkout`,
+/// and shipping the item takes that worktree away as it does a launch's. Only a
+/// worktree of the item's repository on its branch is taken that way.
+#[test]
+fn shipping_takes_away_the_worktree_a_take_recorded() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: needs util-linux script for a human's terminal");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("valkyrie-take-wt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("repo"), dir.join("out"));
+    for d in [&bin, &repo, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap()
+    };
+    assert!(git(&["init", "-q", "-b", "main"]).status.success());
+    std::fs::write(repo.join("README"), "hi\n").unwrap();
+    git(&["add", "."]);
+    assert!(git(&["commit", "-qm", "one"]).status.success());
+    // Another worktree of the repository, on another branch.
+    let elsewhere = dir.join("repo-elsewhere");
+    let added = git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "fix/else",
+        elsewhere.to_str().unwrap(),
+    ]);
+    assert!(added.status.success() && elsewhere.is_dir());
+
+    let o = |name: &str| out.join(name).display().to_string();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let human = |cmd: &str, name: &str| {
+        let line = format!("{cmd} > {o}.tmp 2>&1; mv {o}.tmp {o}", o = o(name));
+        let (line, _go) = common::after_setsid(&line);
+        let status = Command::new("setsid")
+            .args(["-f", "script", "-qec", &line, "/dev/null"])
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("VALK_SOCKET", dir.join("run/v.sock"))
+            .env_remove("VALK_SESSION")
+            .env_remove("VALK_CONTEXT")
+            .env_remove("VALK_ITEM")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{cmd}");
+    };
+    human("valk todo add 'Next piece'", "add");
+    wait_for(&out.join("add"));
+
+    // A session in the main checkout, as one whose PR waits on review sits in its
+    // own: it makes a worktree beside it and takes the item there.
+    let run =
+        |cmd: &str, name: &str| format!("{cmd} > {o}.tmp 2>&1; mv {o}.tmp {o}; ", o = o(name));
+    let script = [
+        run("valk todo take 1 -b feat/1-next --checkout .", "main"),
+        run(
+            "valk todo take 1 -b feat/1-next --checkout ../repo-elsewhere",
+            "other-branch",
+        ),
+        run(
+            "git worktree add -q -b feat/1-next ../repo-1 && echo ok",
+            "worktree",
+        ),
+        run(
+            "valk todo take 1 -b feat/1-next --checkout ../repo-1",
+            "take",
+        ),
+    ]
+    .concat();
+    human(
+        &format!("valk new --name taker -- sh -c '{script}exec sleep 60'"),
+        "taker",
+    );
+    assert!(wait_for(&out.join("taker")).trim().parse::<u32>().is_ok());
+    let main = wait_for(&out.join("main"));
+    assert!(main.contains("is the main checkout"), "{main}");
+    let other = wait_for(&out.join("other-branch"));
+    assert!(
+        other.contains("is on fix/else, not the item's branch feat/1-next"),
+        "{other}"
+    );
+    assert_eq!(wait_for(&out.join("worktree")), "ok\n");
+    let worktree = std::fs::canonicalize(dir.join("repo-1")).unwrap();
+    assert_eq!(
+        wait_for(&out.join("take")),
+        format!(
+            "#1 Next piece taken (branch feat/1-next, in {})\n",
+            worktree.display()
+        )
+    );
+
+    human("valk todo ship 1", "ship");
+    let shipped = wait_for(&out.join("ship"));
+    assert!(shipped.contains("took away"), "{shipped}");
+    assert!(!worktree.exists(), "the take's worktree went: {shipped}");
+    assert!(elsewhere.is_dir(), "another worktree stays");
+    drop(daemon);
+}
