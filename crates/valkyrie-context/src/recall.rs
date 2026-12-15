@@ -668,6 +668,24 @@ mod tests {
         assert!(search(&[], &[], &[], Path::new("/r"), "  ").is_empty());
     }
 
+    #[test]
+    fn a_call_a_transcript_records_again_as_sent_is_one_hit() {
+        // #413: newer transcripts keep each API request's messages beside the
+        // turn, with the call as sent (its `cd` prefix) and no time or branch.
+        // It's the same call by id: one hit, the turn's, with its date and branch.
+        let blob = json!({"type": "api-request-blob", "sessionId": "0123456789abcdef",
+            "hash": "5081f53e", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "a", "name": "Bash",
+                 "input": {"command": "cd /r && cargo test -p valkyrie-daemon socket"}}]}})
+        .to_string();
+        let t = format!("{}\n{blob}", transcript());
+        let hits = session_hits(Path::new("/t.jsonl"), &t, &words("socket"));
+        let failed: Vec<&Hit> = hits.iter().filter(|h| h.text.contains("failed:")).collect();
+        assert_eq!(failed.len(), 1, "{failed:#?}");
+        assert_eq!(failed[0].branch.as_deref(), Some("feat/x"));
+        assert_ne!(failed[0].at, 0);
+    }
+
     fn hook(t: u64, conversation: &str, cwd: &str, payload: Value) -> String {
         let mut payload = payload;
         payload["session_id"] = json!(conversation);
