@@ -319,6 +319,38 @@ impl Registry {
         Ok(Reply::LabelForgotten { tombstone })
     }
 
+    /// The retro's lessons in the project holding `cwd`, or in every project,
+    /// newest first (#425). Staleness runs `git`: call it off the async threads.
+    pub(crate) fn lessons(&self, cwd: Option<&Path>) -> Reply {
+        let labels: Vec<(PathBuf, valkyrie_proto::Label)> = {
+            let store = self.context.locked();
+            let roots = match cwd {
+                Some(cwd) => vec![valkyrie_context::project::root(cwd)],
+                None => store.projects(),
+            };
+            roots
+                .into_iter()
+                .flat_map(|root| {
+                    store
+                        .labels(&root)
+                        .into_iter()
+                        .map(move |l| (root.clone(), l))
+                })
+                .collect()
+        };
+        // After the lock: one `git diff` per lesson that names a file.
+        let mut lessons: Vec<valkyrie_proto::Lesson> = labels
+            .into_iter()
+            .map(|(project, label)| valkyrie_proto::Lesson {
+                stale: valkyrie_context::labels::staleness(&project, &label),
+                project,
+                label,
+            })
+            .collect();
+        lessons.sort_by_key(|l| std::cmp::Reverse(l.label.created));
+        Reply::Lessons { lessons }
+    }
+
     /// Only a human may act on decisions; through the `valk web` bridge, that is
     /// one of the devices they paired.
     pub(crate) fn vouch(&self, peer: Option<Peer>, what: &str) -> Result<()> {
@@ -801,6 +833,63 @@ mod tests {
             s.kill();
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn lessons_list_every_projects_newest_first_and_forgetting_drops_one() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-lessons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (api, web) = (dir.join("api"), dir.join("web"));
+        for repo in [&api, &web] {
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+        }
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let label = |repo: &Path, call: &str, text: &str, at: u64| {
+            let root = valkyrie_context::project::root(repo);
+            let new = valkyrie_context::labels::NewLabel {
+                conversation: "3a345b16-fa32".into(),
+                call: call.into(),
+                text: text.into(),
+                sig: "d51a2d6a955ae9cc".into(),
+                by: "valkyrie".into(),
+                session: Some("#271".into()),
+                commit: Some("abc1234".into()),
+                cwd: root.clone(),
+            };
+            registry.context.locked().label(&root, new, at).unwrap();
+        };
+        label(&api, "toolu_01A", "Use gh api --jq", 1);
+        label(&web, "toolu_01B", "Talk over the raw socket", 2);
+        let Reply::Lessons { lessons } = registry.lessons(None) else {
+            panic!("not lessons");
+        };
+        let calls: Vec<&str> = lessons.iter().map(|l| l.label.call.as_str()).collect();
+        assert_eq!(calls, ["toolu_01B", "toolu_01A"]);
+        assert_eq!(lessons[1].project, valkyrie_context::project::root(&api));
+        assert_eq!(lessons[0].label.session, "#271");
+        // One project's, as the CLI would ask from inside it.
+        let Reply::Lessons { lessons } = registry.lessons(Some(&api)) else {
+            panic!("not lessons");
+        };
+        assert_eq!(lessons.len(), 1);
+        // Forgotten by the ref a row carries: gone from the list.
+        let moment = valkyrie_proto::Label::moment_ref("3a345b16-fa32", "toolu_01A");
+        registry.forget_label(&api, &moment, None).unwrap();
+        let Reply::Lessons { lessons } = registry.lessons(None) else {
+            panic!("not lessons");
+        };
+        assert_eq!(lessons.len(), 1);
+        assert_eq!(lessons[0].label.call, "toolu_01B");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

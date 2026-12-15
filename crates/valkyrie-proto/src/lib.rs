@@ -52,7 +52,7 @@ pub use docs::{
     CommentState, DeletedDoc, Doc, DocComment, DocKind, DocVersion, DocsListing, FileMention,
     NewDoc, SessionFile,
 };
-pub use labels::{Label, LabelTombstone};
+pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use quota::{Quota, QuotaLimit};
 pub use repos::{KnownRepo, RepoEdit, RepoList, ScanFolder};
@@ -992,6 +992,12 @@ pub enum ClientMsg {
         cwd: PathBuf,
         moment: String,
     },
+    /// The retro's lessons in the project holding `cwd`, or in every project,
+    /// newest first, each one's staleness worked out (#425). Replies `Lessons`.
+    Lessons {
+        req: ReqId,
+        cwd: Option<PathBuf>,
+    },
     /// The wiki of the repository holding `cwd`, each page's staleness worked
     /// out, without bodies (backlog #210, protocol 47). Replies `Wiki`.
     Wiki {
@@ -1338,6 +1344,9 @@ pub enum Reply {
     },
     LabelForgotten {
         tombstone: LabelTombstone,
+    },
+    Lessons {
+        lessons: Vec<Lesson>,
     },
     Wiki {
         listing: WikiListing,

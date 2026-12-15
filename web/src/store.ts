@@ -9,6 +9,7 @@ import { glide, moved } from "./lib/glide";
 import type {
   CloseAct,
   Decision,
+  Lesson,
   Move,
   ServedTo,
   Digest,
@@ -969,6 +970,32 @@ export async function allDecisions(): Promise<Decision[] | null> {
     return reply.t === "decisions" ? reply.decisions : null;
   } catch {
     return null;
+  }
+}
+
+/** The retro's lessons in every project, newest first (#425); null when they
+ * can't be asked. */
+export async function allLessons(): Promise<Lesson[] | null> {
+  try {
+    if (!conn) throw new Error("not connected");
+    const reply = await conn.request({ t: "lessons", cwd: null });
+    return reply.t === "lessons" ? reply.lessons : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Forgets lesson `l`: gone from its moment, and its tombstone keeps the retro
+ * from writing it again (ADR-0025 §4). */
+export async function forgetLesson(l: Lesson): Promise<boolean> {
+  try {
+    if (!conn) throw new Error("not connected");
+    await conn.request({ t: "forget_label", cwd: l.project, moment: `${l.label.conversation}:${l.label.call}` });
+    toast("Forgot the lesson ✓");
+    return true;
+  } catch (e) {
+    toast(`Couldn't: ${(e as Error).message}`);
+    return false;
   }
 }
 

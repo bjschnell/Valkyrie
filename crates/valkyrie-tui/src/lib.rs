@@ -3667,7 +3667,8 @@ impl App {
         self.load_memory().await;
     }
 
-    /// Every project's decisions, with the policies' override tallies.
+    /// Every project's decisions, with the policies' override tallies, and
+    /// the retro's lessons.
     async fn load_memory(&mut self) {
         let got = self
             .client
@@ -3675,9 +3676,27 @@ impl App {
             .await
             .map_err(|e| format!("{e:#}"));
         let overrides = self.client.overrides().await.map_err(|e| format!("{e:#}"));
+        let lessons = self.client.lessons().await.map_err(|e| format!("{e:#}"));
         if let Some(page) = &mut self.memory {
             page.overrides_loaded(overrides);
             page.loaded(got);
+            page.lessons_loaded(lessons);
+        }
+    }
+
+    /// `x` twice on a lesson: forgotten, with a tombstone so the retro doesn't
+    /// write it again (ADR-0025 §4).
+    async fn forget_lesson(&mut self, project: PathBuf, moment: String) {
+        match self.client.forget_label(project, moment).await {
+            Ok(t) => self.say(format!(
+                "forgot the lesson on {}",
+                valkyrie_proto::Label::moment_ref(&t.conversation, &t.call)
+            )),
+            Err(e) => self.say(format!("couldn't forget it: {e:#}")),
+        }
+        let lessons = self.client.lessons().await.map_err(|e| format!("{e:#}"));
+        if let Some(page) = &mut self.memory {
+            page.lessons_loaded(lessons);
         }
     }
 
@@ -3699,6 +3718,8 @@ impl App {
                 memory::Do::Edit { index } => self.edit_proposal(index).await,
                 memory::Do::Reword(d) => self.reword_policy(&d).await,
                 memory::Do::Undo => self.undo_review().await,
+                memory::Do::Forget { project, moment } => self.forget_lesson(project, moment).await,
+                memory::Do::Say(text) => self.say(text),
             }
         }
     }
@@ -4039,6 +4060,9 @@ impl App {
                         }
                         MemoryTab::Page(memory::Tab::Skills) => {
                             counted(memory::Tab::Skills, "Skills")
+                        }
+                        MemoryTab::Page(memory::Tab::Lessons) => {
+                            counted(memory::Tab::Lessons, "Lessons")
                         }
                         MemoryTab::Docs => "Docs".into(),
                         MemoryTab::Wiki => "Wiki".into(),
@@ -10402,11 +10426,12 @@ enum MemoryTab {
 }
 
 /// Memory's tabs in the order `]` goes through them (spec: Memory).
-const MEMORY_TABS: [MemoryTab; 4] = [
+const MEMORY_TABS: [MemoryTab; 5] = [
     MemoryTab::Page(memory::Tab::Decisions),
     MemoryTab::Page(memory::Tab::Skills),
     MemoryTab::Docs,
     MemoryTab::Wiki,
+    MemoryTab::Page(memory::Tab::Lessons),
 ];
 
 /// A section page set aside while you're in a session you opened from it. Each
@@ -12074,7 +12099,7 @@ mod tests {
         assert_eq!(app.section(), Section::Memory);
         let wide = strip(&app, 120);
         assert!(
-            wide.contains("Decisions · Skills · Docs · Wiki  [ ]"),
+            wide.contains("Decisions · Skills · Docs · Wiki · Lessons  [ ]"),
             "{wide}"
         );
         std::fs::remove_dir_all(&dir).unwrap();

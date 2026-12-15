@@ -550,6 +550,17 @@ impl Client {
         }
     }
 
+    /// The retro's lessons in every project, newest first (#425).
+    pub async fn lessons(&self) -> Result<Vec<crate::Lesson>> {
+        match self
+            .request(|req| ClientMsg::Lessons { req, cwd: None })
+            .await?
+        {
+            Reply::Lessons { lessons } => Ok(lessons),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// The repositories pickers offer (backlog #240).
     pub async fn repos(&self) -> Result<crate::RepoList> {
         match self.request(|req| ClientMsg::Repos { req }).await? {

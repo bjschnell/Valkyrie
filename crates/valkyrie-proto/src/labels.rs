@@ -2,6 +2,7 @@
 //! tool call, shown as that search hit's headline. Never injected on its own.
 
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// The retro's lesson on one past-session moment (ADR-0025 §2), stored in
 /// `<state dir>/context/<project>/labels.json`. Keyed by the failed tool call:
@@ -55,4 +56,17 @@ pub struct LabelTombstone {
     pub by: String,
     pub session: String,
     pub at: u64,
+}
+
+/// A lesson as Memory's Lessons tab lists it (#425): the label, the project it's
+/// in, and why it may be out of date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Lesson {
+    /// The project's root, where `valk sessions forget` runs for it.
+    pub project: PathBuf,
+    pub label: Label,
+    /// A file it names was deleted or changed a lot since it was written.
+    #[serde(default)]
+    pub stale: Option<String>,
 }
