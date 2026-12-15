@@ -219,6 +219,66 @@ const SUBCOMMANDS: &[&str] = &[
     "help",
 ];
 
+const PI: Flags = Flags {
+    value: &[
+        "--provider",
+        "--model",
+        "--api-key",
+        "--thinking",
+        "--models",
+        "--session-dir",
+        "--agent-dir",
+        "-n",
+        "--name",
+        "-t",
+        "--tools",
+        "-xt",
+        "--exclude-tools",
+        "-e",
+        "--extension",
+        "--skill",
+        "--prompt-template",
+        "--theme",
+        "--use-theme",
+        "--system-prompt",
+        "--append-system-prompt",
+        "--tui-mode",
+        "--mode",
+    ],
+    drop: &["-c", "--continue", "-r", "--resume", "--no-session"],
+    drop_value: &["--session", "--session-id", "--fork"],
+};
+
+/// `pi --session <id> [options]`, in the session's own directory. Only the
+/// interactive CLI is restored: `--print`, `--mode json|rpc` and the package and
+/// auth subcommands ran once. Messages and `@files` belonged to the first prompt.
+pub fn pi(command: &[String], conversation: Option<&str>) -> Option<Vec<String>> {
+    let id = conversation?;
+    let (program, args) = command.split_first()?;
+    let split = split(args, &PI);
+    let once = |o: &[String]| {
+        o.iter().enumerate().any(|(i, a)| {
+            matches!(a.as_str(), "-p" | "--print")
+                || a.starts_with("--mode=") && a != "--mode=text"
+                || a == "--mode" && o.get(i + 1).is_some_and(|m| m != "text")
+        })
+    };
+    if once(&split.options) {
+        return None;
+    }
+    if let Some(first) = split.positionals.first()
+        && matches!(
+            first.as_str(),
+            "install" | "remove" | "uninstall" | "update" | "list" | "config" | "auth" | "mcp"
+        )
+    {
+        return None;
+    }
+    let mut out = vec![program.clone(), "--session".to_owned(), id.to_owned()];
+    out.extend(split.options);
+    Some(out)
+}
+
 /// An interactive shell comes back as it was started, in the same directory.
 pub fn shell(command: &[String]) -> Option<Vec<String>> {
     let program = crate::program_name(command.first()?)?;
@@ -307,6 +367,34 @@ mod tests {
             Some(v("claude --resume new"))
         );
         assert_eq!(claude(&v("claude"), None), None);
+    }
+
+    #[test]
+    fn pi_resumes_its_session_with_the_options() {
+        assert_eq!(
+            pi(
+                &v("pi --model sonnet:high -t read,bash fix the bug"),
+                Some("abc")
+            ),
+            Some(v("pi --session abc --model sonnet:high -t read,bash"))
+        );
+        assert_eq!(
+            pi(&v("pi -c --name work"), Some("abc")),
+            Some(v("pi --session abc --name work"))
+        );
+        assert_eq!(
+            pi(&v("pi --session old --fork other @notes.md"), Some("new")),
+            Some(v("pi --session new"))
+        );
+        assert_eq!(
+            pi(&v("pi --mode text"), Some("a")),
+            Some(v("pi --session a --mode text"))
+        );
+        assert_eq!(pi(&v("pi -p summarize"), Some("a")), None);
+        assert_eq!(pi(&v("pi --mode rpc"), Some("a")), None);
+        assert_eq!(pi(&v("pi --mode=json hi"), Some("a")), None);
+        assert_eq!(pi(&v("pi install npm:x"), Some("a")), None);
+        assert_eq!(pi(&v("pi"), None), None);
     }
 
     #[test]

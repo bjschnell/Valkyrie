@@ -56,8 +56,8 @@ agent stopped. Valkyrie tracks all of them and tells you which one needs you.
   you approve it.
 - **Picks up your habits.** Say "ship it" twice and it offers to make that the
   default.
-- **No re-exploring.** Agents map your repo into a wiki and leave notes on the
-  traps, so the next one starts ahead.
+- **No re-exploring.** Agents map your repo into a wiki and can search past
+  sessions for the traps, so the next one starts ahead.
 
 ### So you move faster
 

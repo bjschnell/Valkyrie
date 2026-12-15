@@ -100,6 +100,8 @@ pub struct Host {
     /// The decision store (ADR-0007), exported so `valk context hook` reads this
     /// daemon's.
     pub context_dir: PathBuf,
+    /// Files agents load by path, a directory per agent (pi's extension and skill).
+    pub agents_dir: PathBuf,
 }
 
 /// Input waiting for the PTY. The writer takes from the front; when a handoff stops
@@ -321,6 +323,9 @@ struct State {
     report: Option<(String, u64)>,
     /// Its stuck detector and second look (backlog #352).
     ghost: crate::ghost::Ghost,
+    /// The failure signatures its agent was told a peer's fix for (backlog
+    /// #353): each once.
+    told_fixes: std::collections::HashSet<u64>,
     /// Where its agent said its work got to at the end of a turn (`valk wrap`).
     wrap: Option<valkyrie_proto::Wrap>,
     /// What the daemon read of its work (backlog #355), and when the last turn
@@ -335,6 +340,9 @@ struct State {
     /// Since when (ms) its row has said `all clear · close?` (backlog #362): how
     /// soon after it a close-out came, for the auto-close policy to learn from.
     clear_since: Option<u64>,
+    /// The auto-close policy (backlog #404) that will close it once it has read
+    /// all clear long enough, as the close watcher last set it: its row says so.
+    auto_close: Option<u32>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
     /// how a policy's step sees the user prompting first (ADR-0019 §3).
     prompts: u64,
@@ -374,10 +382,15 @@ pub struct Heard {
     /// A turn end of the session's own agent: the work state to read (the read's
     /// number and where), off the hook path.
     pub read: Option<(u64, PathBuf)>,
+    /// A failed tool call whose fix a peer may have found (backlog #353).
+    pub failed: Option<crate::peerfix::Failed>,
     /// Stuck, or how the attempt after a second look went (backlog #352).
     pub ghost: Option<crate::ghost::Heard>,
     /// The user said to go on to the next piece a wrap-up named (backlog #363).
     pub chain: Option<crate::chain::Named>,
+    /// The user typed into it after it had read all clear for this long (ms), at
+    /// least as long as an auto-close waits: they kept it open (backlog #404).
+    pub kept_open: Option<u64>,
 }
 
 /// A reply to a stop short of shipping, and how far the work got by the next
@@ -450,7 +463,9 @@ impl Session {
         let pair = open_retrying(|| pty_system.openpty(pty_size(size, cell.unwrap_or((0, 0)))))
             .context("openpty")?;
         let mut argv = spec.command.clone();
-        adapter.prepare(&mut argv, &host.hook_exe);
+        let support = host.agents_dir.join(adapter.name());
+        crate::support::write(adapter.name(), &support, &host.hook_exe)?;
+        adapter.prepare(&mut argv, &host.hook_exe, &support);
         // The agent carries Valkyrie's hooks in its own arguments; a copy in the
         // user's settings (`valk context-hook --ambient`) stays quiet then.
         let hooked = argv != spec.command;
@@ -537,6 +552,7 @@ impl Session {
             foreign: Default::default(),
             report: None,
             ghost: Default::default(),
+            told_fixes: Default::default(),
             wrap: None,
             goal: None,
             facts: Default::default(),
@@ -544,6 +560,7 @@ impl Session {
             work: None,
             checked: None,
             clear_since: None,
+            auto_close: None,
             prompts: 0,
             said: Default::default(),
             chain_named: None,
@@ -673,6 +690,7 @@ impl Session {
             foreign: Default::default(),
             report: None,
             ghost: Default::default(),
+            told_fixes: Default::default(),
             wrap: saved.wrap,
             goal: saved.goal,
             facts: Default::default(),
@@ -680,6 +698,7 @@ impl Session {
             work: None,
             checked: None,
             clear_since: None,
+            auto_close: None,
             prompts: 0,
             said: Default::default(),
             chain_named: None,
@@ -1136,8 +1155,10 @@ impl Session {
         let now = now_ms();
         let mut state = self.state.locked();
         let mut read = None;
+        let mut failed = None;
         let mut ghost = None;
         let mut chain = None;
+        let mut kept_open = None;
         state.log(
             now,
             "hook",
@@ -1156,6 +1177,8 @@ impl Session {
             }
             state.guard.hook(&payload);
             read = state.pairing.hook(agent, &payload, &self.cwd);
+            failed = crate::peerfix::failed(&payload)
+                .filter(|f| !state.told_fixes.contains(&f.signature));
             let line = state.ghost.line();
             ghost = state.ghost.note(&payload, now, crate::ghost::calls());
             if state.ghost.line() != line {
@@ -1222,6 +1245,14 @@ impl Session {
                 .as_str()
                 .filter(|p| !valkyrie_context::extract::injected(p))
             {
+                // A prompt ends all clear; one that comes after an auto-close would
+                // have closed it says the user wanted it open.
+                if let Some(since) = state.clear_since.take() {
+                    let after = now.saturating_sub(since);
+                    if after >= crate::closeout::auto_close_after_ms() {
+                        kept_open = Some(after);
+                    }
+                }
                 // A reply to a wrap-up that named the next piece: "next" counts.
                 if let Some(named) = state.chain_named.take()
                     && valkyrie_context::chain::says_continue(prompt)
@@ -1248,8 +1279,10 @@ impl Session {
         Heard {
             seen,
             read,
+            failed,
             ghost,
             chain,
+            kept_open,
         }
     }
 
@@ -1831,6 +1864,28 @@ impl Session {
         self.changed.notify_one();
     }
 
+    /// Its agent is to be told a peer's fix for `signature` (backlog #353), and
+    /// not again: false when another lookup already told it.
+    pub fn fix_told(&self, signature: u64, found: &valkyrie_context::served::Found) -> bool {
+        let mut state = self.state.locked();
+        if !state.told_fixes.insert(signature) {
+            return false;
+        }
+        let valkyrie_context::served::Found::Transcript { path, line, call } = found;
+        let found = json!({"transcript": path, "line": line, "call": call});
+        state.log(
+            now_ms(),
+            "peer_fix",
+            json!({"sig": valkyrie_context::retro::sig(signature), "found": found}),
+        );
+        true
+    }
+
+    /// Whether its agent was told a peer's fix for `signature` already.
+    pub fn fix_was_told(&self, signature: u64) -> bool {
+        self.state.locked().told_fixes.contains(&signature)
+    }
+
     /// Its agent was handed the second look on a prompt.
     pub fn ghost_delivered(&self) {
         let mut state = self.state.locked();
@@ -2110,13 +2165,48 @@ impl Session {
 
     /// Writes into the event log what the user did with its close-out (backlog
     /// #362): what, and how long after it read all clear, if it did.
-    pub fn log_close_out(&self, act: valkyrie_proto::CloseAct, clear_since: Option<u64>) {
+    /// `policy`: the auto-close policy that closed it (backlog #404), for the away
+    /// digest to say so.
+    pub fn log_close_out(
+        &self,
+        act: valkyrie_proto::CloseAct,
+        clear_since: Option<u64>,
+        policy: Option<u32>,
+    ) {
         let now = now_ms();
-        self.state.locked().log(
-            now,
-            "closeout",
-            json!({"act": act, "after_clear_ms": clear_since.map(|t| now.saturating_sub(t))}),
-        );
+        let mut fields =
+            json!({"act": act, "after_clear_ms": clear_since.map(|t| now.saturating_sub(t))});
+        if let Some(id) = policy {
+            fields["auto"] = true.into();
+            fields["policy"] = id.into();
+        }
+        self.state.locked().log(now, "closeout", fields);
+    }
+
+    /// Test only: its last git read found the work clean.
+    #[cfg(all(test, unix))]
+    pub fn read_clean(&self) {
+        self.state.locked().facts.work = Some("clean".into());
+    }
+
+    /// Test only: it has read all clear since `ms`.
+    #[cfg(all(test, unix))]
+    pub fn clear_since_ms(&self, ms: u64) {
+        let mut state = self.state.locked();
+        if state.clear_since.is_some() {
+            state.clear_since = Some(ms);
+        }
+    }
+
+    /// Sets the auto-close policy that will close it (backlog #404), and says
+    /// whether that changed: its row's line then needs classifying again.
+    pub fn set_auto_close(&self, policy: Option<u32>) -> bool {
+        let mut state = self.state.locked();
+        if state.auto_close == policy {
+            return false;
+        }
+        state.auto_close = policy;
+        true
     }
 
     /// The pull request the PR poll read for its branch or item (backlog #355).
@@ -2201,6 +2291,17 @@ impl Session {
             (true, None) => Some(now_ms()),
             (false, _) => None,
         };
+        // With an auto-close policy on it, the row says it'll close (backlog #404).
+        if clear
+            && state.auto_close.is_some()
+            && let Some(w) = verdict.work.as_mut()
+        {
+            w.line = w.line.replacen(
+                valkyrie_context::lifecycle::CLEAR_LINE,
+                "all clear · closes itself soon",
+                1,
+            );
+        }
         if let Some(w) = &wrap
             && ended
             && state.read_ms >= w.at_ms
@@ -2799,6 +2900,7 @@ mod tests {
             cell_px: Mutex::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
+            agents_dir: dir.join("agents"),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
@@ -2844,6 +2946,7 @@ mod tests {
             cell_px: Mutex::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
+            agents_dir: dir.join("agents"),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
@@ -2915,6 +3018,7 @@ mod tests {
             cell_px: Mutex::default(),
             colors: Mutex::default(),
             context_dir: dir.join("context"),
+            agents_dir: dir.join("agents"),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],

@@ -19,12 +19,13 @@ pub mod ghost;
 pub mod git;
 pub mod handoff;
 pub mod inject;
+pub mod labels;
 pub mod lifecycle;
 pub mod mine;
 pub mod model;
 pub mod moves;
-pub mod notes;
 pub mod outcome;
+pub mod peerfix;
 pub mod policy;
 pub mod project;
 pub mod promote;
@@ -512,29 +513,18 @@ impl Store {
         {
             d.pinned |= self.supersede(root, old, id, now)?;
         }
-        // Proposed from recurring notes (ADR-0017 §7): the decision now carries
-        // what they said, so they leave search. The decision is already written,
-        // so a failure here doesn't undo the accept: the daemon's next recurrence
-        // check (`promote::Store::heal_promotions`) marks them.
-        if accepting {
-            let _ = self.promote_notes(root, &d);
-        }
-        // An accept taken back: what it replaced holds again, and what it
-        // promoted is live again.
-        if reopening {
-            if let Some(old) = d.supersedes
-                && let Some((path, o)) = files.get(&old)
-                && o.status == Superseded
-                && o.superseded_by == Some(id)
-            {
-                let mut o = o.clone();
-                o.status = Active;
-                o.superseded_by = None;
-                o.updated = now;
-                self.write(root, &o, Some(path))?;
-            }
-            // Best-effort, as promoting is: the decision is already written.
-            let _ = self.demote_notes(root, &d);
+        // An accept taken back: what it replaced holds again.
+        if reopening
+            && let Some(old) = d.supersedes
+            && let Some((path, o)) = files.get(&old)
+            && o.status == Superseded
+            && o.superseded_by == Some(id)
+        {
+            let mut o = o.clone();
+            o.status = Active;
+            o.superseded_by = None;
+            o.updated = now;
+            self.write(root, &o, Some(path))?;
         }
         Ok(d)
     }
@@ -1144,7 +1134,7 @@ impl Store {
         self.record_lines(root, serves.iter().map(served::Serve::to_json), now)
     }
 
-    /// Records notes and transcript lines a search served (ADR-0017 rule 3), in
+    /// Records the transcript lines a search served (ADR-0017 rule 3), in
     /// the same log as decisions, the same way.
     pub fn record_found(&self, root: &Path, found: &[served::FoundServe], now: u64) -> Result<()> {
         self.record_lines(root, found.iter().map(served::FoundServe::to_json), now)
@@ -1211,7 +1201,7 @@ impl Store {
             .collect()
     }
 
-    /// The notes and transcript lines searches served in `root` over the last
+    /// The transcript lines searches served in `root` over the last
     /// [`served::SERVED_DAYS`] days, oldest first.
     pub fn found_served(&self, root: &Path, now: u64) -> Vec<served::FoundServe> {
         self.served_values(root, now)
@@ -1476,7 +1466,7 @@ pub fn shown(text: &str, multiline: bool) -> String {
 /// file is made new (`O_EXCL`) under a name nobody can guess, so a symlink
 /// planted where it goes is never followed: in the docs folder, anything that can
 /// write there could otherwise aim the daemon's write at another file (#154).
-pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
+pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1516,7 +1506,15 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
 /// How an agent should run Valkyrie: `valk` when that is this binary on `$PATH`,
 /// else this binary's full path.
 pub fn valk_command() -> String {
-    let Ok(me) = std::env::current_exe().and_then(|me| valkyrie_proto::canonical(&me)) else {
+    match std::env::current_exe() {
+        Ok(me) => valk_command_for(&me),
+        Err(_) => "valk".into(),
+    }
+}
+
+/// [`valk_command`] for the binary at `exe`.
+pub fn valk_command_for(exe: &Path) -> String {
+    let Ok(me) = valkyrie_proto::canonical(exe) else {
         return "valk".into();
     };
     let name = format!("valk{}", std::env::consts::EXE_SUFFIX);
@@ -2568,7 +2566,11 @@ mod tests {
         f.store.record_served(&f.repo, &[old], day).unwrap();
         let note = FoundServe {
             session: "valk:1".into(),
-            found: Found::Note(4),
+            found: Found::Transcript {
+                path: "/s.jsonl".into(),
+                line: 3,
+                call: Some("toolu_01".into()),
+            },
             layer: Layer::Search,
             at: 60 * day,
         };
@@ -2576,6 +2578,7 @@ mod tests {
             found: Found::Transcript {
                 path: "/t.jsonl".into(),
                 line: 7,
+                call: None,
             },
             ..note.clone()
         };

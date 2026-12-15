@@ -6,11 +6,11 @@ mod doc;
 mod guard;
 mod hook;
 mod mcp;
-mod notes;
 mod pane;
 mod pings;
 mod remote;
 mod service;
+mod sessions;
 mod stats;
 mod statusline;
 mod todo;
@@ -266,29 +266,17 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<context::DecisionsCmd>,
     },
-    /// Write an agent note: one short finding about this repository (a flaky test,
-    /// a slow build, an environment trap) that any agent can look up later. Not
-    /// reviewed, never injected; where it came from is recorded with it.
-    Note {
-        /// At most 1,000 characters; `-` reads it from stdin.
-        text: String,
-        /// The note this one corrects: it's marked replaced and never served again.
-        #[arg(long, value_name = "ID")]
-        replaces: Option<u32>,
-        /// Write it even though it matches a deleted note. For you, not agents.
-        #[arg(long)]
-        force: bool,
-    },
-    /// This repository's agent notes: list, show, delete, and their health.
+    /// The old name of `valk sessions search`, kept for a release.
+    #[command(hide = true)]
     Notes {
         #[command(subcommand)]
-        action: Option<notes::NotesCmd>,
+        action: sessions::NotesCmd,
     },
     /// Past agent sessions: resume one, or search this repository's for what
     /// failed and what fixed it. Lists the ones that ended without a command.
     Sessions {
         #[command(subcommand)]
-        action: Option<notes::SessionsCmd>,
+        action: Option<sessions::SessionsCmd>,
     },
     /// The backlog: bugs, features and chores written down for later, each of
     /// which can start an agent on itself. Lists the open ones without a command.
@@ -1306,20 +1294,28 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             }
         }
         Some(Cmd::Doc(cmd)) => doc::run(&connect(&socket).await?.0, cmd).await,
-        Some(Cmd::Note {
-            text,
-            replaces,
-            force,
-        }) => notes::write(&connect(&socket).await?.0, text, replaces, force).await,
-        Some(Cmd::Notes { action }) => notes::run(&connect(&socket).await?.0, action).await,
+        Some(Cmd::Notes {
+            action: sessions::NotesCmd::Search { words },
+        }) => sessions::search_sessions(&words),
         Some(Cmd::Sessions { action }) => {
-            let action = action.unwrap_or(notes::SessionsCmd::Recent {
+            let action = action.unwrap_or(sessions::SessionsCmd::Recent {
                 limit: 20,
                 json: false,
             });
             match action {
-                notes::SessionsCmd::Search { words } => notes::search_sessions(&words),
-                notes::SessionsCmd::Recent { limit, json } => {
+                sessions::SessionsCmd::Search { words } => sessions::search_sessions(&words),
+                sessions::SessionsCmd::Forget { moment } => {
+                    let client = connect(&socket).await?.0;
+                    let t = client
+                        .forget_label(std::env::current_dir()?, moment)
+                        .await?;
+                    println!(
+                        "forgot the lesson on moment {}; the retro won't write it again",
+                        valkyrie_proto::Label::moment_ref(&t.conversation, &t.call)
+                    );
+                    Ok(())
+                }
+                sessions::SessionsCmd::Recent { limit, json } => {
                     let client = connect(&socket).await?.0;
                     let mut sessions = client.history().await?;
                     sessions.truncate(limit);
@@ -1327,17 +1323,17 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&sessions)?);
                     } else {
                         let tz = jiff::tz::TimeZone::system();
-                        print!("{}", notes::recent_text(&sessions, &tz));
+                        print!("{}", sessions::recent_text(&sessions, &tz));
                     }
                     Ok(())
                 }
-                notes::SessionsCmd::Resume { which, attach } => {
+                sessions::SessionsCmd::Resume { which, attach } => {
                     if attach {
                         require_tty()?;
                     }
                     let (client, pushes) = connect(&socket).await?;
                     let sessions = client.history().await?;
-                    let key = notes::pick(&sessions, &which)?;
+                    let key = sessions::pick(&sessions, &which)?;
                     let size = valkyrie_tui::session_size()
                         .ok()
                         .filter(|s| s.cols >= 20 && s.rows >= 4)

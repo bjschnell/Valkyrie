@@ -500,6 +500,11 @@ fn start(
         .stderr(log)
         // Nothing the daemon's sessions set for themselves.
         .env_remove("VALK_SESSION")
+        // Whose death it goes with, even before it looks at its parent.
+        .env(
+            valkyrie_web::MANAGED_DAEMON_ENV,
+            std::process::id().to_string(),
+        )
         .no_window();
     if let Mode::Pinned(_) = mode {
         // It stops by itself when the setting goes off: not the user's setting.

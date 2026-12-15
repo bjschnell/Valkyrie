@@ -16,6 +16,13 @@ pub const STEP_DAYS: u64 = 90;
 pub const REJECTED_DAYS: u64 = 30;
 /// Sessions the same step must be taken in before it's offered as a policy.
 pub const SESSIONS: usize = 2;
+/// Sessions the user must have closed soon after they read all clear before an
+/// auto-close policy is offered (backlog #404): more than [`SESSIONS`], since a
+/// close ends the session.
+pub const CLOSE_SESSIONS: usize = 3;
+/// How soon after a session read all clear the user's close counts toward an
+/// auto-close policy (backlog #404). A slower close isn't recorded.
+pub const CLOSE_WITHIN_MS: u64 = 15 * 60 * 1000;
 
 /// How the supervisor found a flagged pull request (ADR-0019 §7): recorded with
 /// each step so `valk decisions health` can say whether watching branches with
@@ -97,6 +104,7 @@ impl Record {
                 StepAction::Leave,
                 StepAction::Launch,
                 StepAction::Continue,
+                StepAction::Close,
             ]
             .into_iter()
             .find(|a| a.as_str() == s)
@@ -175,6 +183,7 @@ pub fn said(r: &Record) -> String {
             format!("start the next piece while {on} waits on review")
         }
         StepAction::Continue => format!("carry on to the next piece after {on}"),
+        StepAction::Close => format!("close {on}"),
     };
     match (r.policy, r.taken) {
         (Some(id), taken) => format!("policy #{id}: {}", what(taken)),
@@ -297,7 +306,12 @@ pub fn offers(records: &[Record], project: &[Decision], now: u64) -> Vec<Offer> 
             .filter(|r| r.taken == action)
             .collect();
         let sessions: HashSet<&str> = taken.iter().map(|r| r.session.as_str()).collect();
-        if sessions.len() >= SESSIONS {
+        let needed = if action == StepAction::Close {
+            CLOSE_SESSIONS
+        } else {
+            SESSIONS
+        };
+        if sessions.len() >= needed {
             out.push(Offer {
                 step,
                 taken: taken.into_iter().cloned().collect(),
@@ -336,6 +350,9 @@ pub fn proposal(offer: &Offer) -> (String, String) {
             "When a session's item ships, carry on to the next ready piece of its chain, \
              without asking"
         }
+        StepAction::Close => {
+            "Close a session that has read all clear for 10 minutes, without asking"
+        }
         _ => "Rerun failed jobs the supervisor calls a flake, without asking",
     };
     let mut body = format!(
@@ -346,7 +363,10 @@ pub fn proposal(offer: &Offer) -> (String, String) {
     let launch = offer.step.action == StepAction::Launch;
     let carry = offer.step.action == StepAction::Continue;
     let review = carry && offer.step.on == Trigger::Review;
-    body.push_str(&if launch {
+    let close = offer.step.action == StepAction::Close;
+    body.push_str(&if close {
+        "> Learned from sessions you closed soon after they read all clear:\n".to_owned()
+    } else if launch {
         "> Learned from the supervisor's offers you took (launch on a ready item):\n".to_owned()
     } else if review {
         "> Learned, once chain-continue had run for a while, from your replies to a \
@@ -371,7 +391,13 @@ pub fn proposal(offer: &Offer) -> (String, String) {
             body.push_str(&format!("> {} ({})\n", r.pr, r.session));
         }
     }
-    body.push_str(if review {
+    body.push_str(if close {
+        "> Accepted, a session that has read all clear for 10 minutes (its chain shipped, \
+         its work clean, no PR open, nothing on you) is closed, and its shipped items' clean \
+         worktrees are taken away, as closing it from its row does. Its row says so first, \
+         and the away digest keeps a line for it. Anything that ends all clear, such as a \
+         prompt you type, starts the 10 minutes over; retiring it stops it.\n"
+    } else if review {
         "> Accepted, while a session's PR waits on your review, the session starts the next \
          piece of its chain that has no after-link on it (a sibling under the same parent), \
          on a new branch in a new worktree, while the week's quota is under quota_hold. A \
@@ -522,6 +548,86 @@ mod tests {
         assert_eq!(
             said(&records[1]),
             format!("you took: carry on to the next piece after PR #{}", NOW - 5)
+        );
+    }
+
+    /// Closes soon after all clear in three sessions: an auto-close policy. Two
+    /// aren't enough, and a session the user kept open starts the count over.
+    #[test]
+    fn closing_three_all_clear_sessions_becomes_an_auto_close_policy() {
+        let close = |at: u64, name: &str, taken: StepAction| {
+            let mut r = rec(
+                at,
+                &format!("{name}, 3m after all clear"),
+                StepAction::Close,
+                taken,
+            );
+            (r.trigger, r.pr) = (Trigger::Clear, String::new());
+            r
+        };
+        let two = [
+            close(NOW - 30, "a", StepAction::Close),
+            close(NOW - 20, "b", StepAction::Close),
+        ];
+        assert!(learned(&two, &[]).is_empty(), "two closes aren't enough");
+        let three = [
+            close(NOW - 30, "a", StepAction::Close),
+            close(NOW - 20, "b", StepAction::Close),
+            close(NOW - 10, "c", StepAction::Close),
+        ];
+        assert_eq!(
+            learned(&three, &[]),
+            vec![(StepAction::Close, Trigger::Clear)]
+        );
+        let kept = [
+            close(NOW - 40, "a", StepAction::Close),
+            close(NOW - 30, "b", StepAction::Close),
+            close(NOW - 25, "z", Leave),
+            close(NOW - 20, "c", StepAction::Close),
+            close(NOW - 10, "d", StepAction::Close),
+        ];
+        assert!(
+            learned(&kept, &[]).is_empty(),
+            "kept open: the count starts over"
+        );
+        let (title, body) = proposal(&offers(&three, &[], NOW).remove(0));
+        assert!(
+            title.starts_with("Close a session that has read all clear"),
+            "{title}"
+        );
+        assert!(body.starts_with("template: close\non: clear\n"), "{body}");
+        assert!(body.contains("> c, 3m after all clear\n"), "{body}");
+        assert!(body.contains("away digest keeps a line"), "{body}");
+        assert_eq!(
+            policy::step(&body).unwrap(),
+            Ok(StepPolicy {
+                action: StepAction::Close,
+                on: Trigger::Clear
+            })
+        );
+        assert!(policy::check(&body, false).is_ok(), "{body}");
+        let active = policy(9, DecisionStatus::Active, 1, &body);
+        assert_eq!(
+            policy::step_policy(
+                std::slice::from_ref(&active),
+                StepAction::Close,
+                Trigger::Clear
+            ),
+            Some(9)
+        );
+        assert!(
+            learned(&three, &[active]).is_empty(),
+            "not offered while active"
+        );
+        for r in &three {
+            assert_eq!(Record::from_json(&r.to_json()).as_ref(), Some(r));
+        }
+        assert_eq!(said(&three[2]), "you took: close c, 3m after all clear");
+        // A close only answers clear.
+        assert!(
+            policy::step("template: close\non: shipped")
+                .unwrap()
+                .is_err()
         );
     }
 

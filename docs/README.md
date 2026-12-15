@@ -7,7 +7,7 @@
 - [The phone app](phone.md): `valk web`, pairing, devices
 - [Project decisions](decisions.md): rules and skills agents start with, and how they're learned
 - [Repository wiki](wiki.md): pages agents write for agents on how the code is built
-- [Agent notes](notes.md): unreviewed findings agents leave for each other, never injected
+- [Past sessions](past-sessions.md): search what failed and what fixed it here, with the retro's lessons on top
 - [Policies](policies.md): ship, ci-fix and the merge guard
 - [The supervisor](supervisor.md): red and conflicting PRs, starting ready work
 - [Backlog](backlog.md): items, the board, launching agents
