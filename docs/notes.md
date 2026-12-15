@@ -54,15 +54,14 @@ Before it writes, the retro is shown the lessons on moments with the same failur
 
 The retro's notes from before were moved onto their moments once, when the daemon first started with this change.
 
-## Recurring notes become a proposal
+## A recurring failure becomes a proposal
 
-When agents in three separate sessions write notes about the same trap, Valkyrie proposes it as one `gotcha` or `fix` for you to review. Notes belong together when they share a failure signature or mostly the same words, the test that keeps a rejected decision from being proposed again. Sessions are told apart by their conversation, or by the session's name when there's no conversation. A note written outside any session doesn't count. Neither do replaced, deleted or stale notes.
+When the same failure is labelled with the same lesson in three separate sessions, Valkyrie proposes it as one `gotcha` or `fix` for you to review (ADR-0025 §6). Moments belong together when their failures share a signature in `failures.jsonl` and their lessons say mostly the same thing: the signature alone isn't enough, because unrelated traps share one (two different Python `JSONDecodeError`s, say). Sessions are told apart by their conversation. A failure with no lesson doesn't count, and neither does a stale lesson, a forgotten one, or one whose failure is older than 90 days.
 
-- **Who drafts it.** With `valk decisions auto` on, the same locked-down model that drafts rules from corrections writes it from the notes. If the model finds it already covered by a decision, nothing is proposed and the cluster is held. With auto off, the newest note's text is used as it is: its first line is the title.
-- **What it cites.** The body lists every note it came from, with its session and commit.
-- **Accepted:** its notes become `promoted` and drop out of search, because the decision now carries what they said.
-- **Rejected:** the notes stay live and searchable, and that cluster isn't proposed again, even when a new note joins it.
-- **One at a time.** While a cluster's proposal waits, no second one is made from it. A note that joins it meanwhile is promoted with it if you accept.
-- **A cluster stays held** after the notes it was proposed from go stale or are deleted: the notes that joined it carry the hold.
+- **Who drafts it.** With `valk decisions auto` on, the same locked-down model that drafts rules from corrections writes it from the lessons. If the model finds it already covered by a decision, nothing is proposed and the cluster is held. With auto off, the newest lesson is used as it is: its first line is the title.
+- **What it cites.** The body lists every moment it came from, as a search hit names it, with its session and commit.
+- **Rejected:** that cluster isn't proposed again, even when a new moment joins it.
+- **One at a time.** While a cluster's proposal waits, no second one is made from it.
+- **A cluster stays held** after the lessons it was proposed from are forgotten: the moments that joined it carry the hold.
 
-Which notes went into which proposal is kept in `notes/promotions.jsonl`. A check runs each time a note is written.
+Which moments went into which proposal is kept in `promotions.jsonl` in the project's state dir. A check runs each time the retro labels a moment.

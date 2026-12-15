@@ -2545,133 +2545,6 @@ fn agents_search_past_sessions_and_each_hit_is_logged() {
     drop(daemon);
 }
 
-/// ADR-0017 §7: one note write proposes every recurring cluster that's due, not
-/// only the first; the rest don't wait for the project's next note.
-#[test]
-fn one_note_write_proposes_every_cluster_due() {
-    if Command::new("script").arg("--version").output().is_err() {
-        eprintln!("skipped: needs util-linux script for a human's terminal");
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("valkyrie-due-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let daemon = Daemon { dir: dir.clone() };
-    let (bin, repo, out) = (dir.join("bin"), dir.join("repo"), dir.join("out"));
-    for d in [&bin, &repo, &out] {
-        std::fs::create_dir_all(d).unwrap();
-    }
-    let o = Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(o.status.success(), "{o:?}");
-    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-
-    // Two clusters, each from three sessions, already on disk; drafting is off,
-    // so each is proposed as its newest note says it.
-    let context = dir.join("state/valkyrie/context");
-    for d in [
-        dir.join("state"),
-        dir.join("state/valkyrie"),
-        context.clone(),
-    ] {
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    }
-    std::fs::write(context.join("auto"), "off\n").unwrap();
-    let store = valkyrie_context::Store::new(context.clone());
-    let root = valkyrie_context::project::root(&repo);
-    let topics = [
-        "the net retry test is flaky under load, rerun it once",
-        "builds need protoc installed from the system packages",
-    ];
-    for (t, text) in topics.iter().enumerate() {
-        for s in 0..3 {
-            store
-                .note(
-                    &valkyrie_proto::NewNote {
-                        cwd: repo.clone(),
-                        text: (*text).into(),
-                        replaces: None,
-                        force: false,
-                    },
-                    valkyrie_proto::Provenance {
-                        by: "agent".into(),
-                        session: Some(format!("s{t}{s}")),
-                        conversation: Some(format!("c{t}{s}")),
-                        commit: None,
-                        cwd: None,
-                    },
-                    None,
-                    1 + (t * 3 + s) as u64,
-                )
-                .unwrap();
-        }
-    }
-
-    let agent = bin.join("claude");
-    std::fs::write(
-        &agent,
-        format!(
-            "#!/bin/sh\ncd {repo}\nvalk note 'the docs site deploys on tag' > {a} 2>&1\nsleep 30\n",
-            repo = repo.display(),
-            a = out.join("a").display(),
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    std::fs::create_dir_all(dir.join("run")).unwrap();
-    std::fs::set_permissions(
-        dir.join("run"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    let (line, go) = common::after_setsid(&format!(
-        "valk new --cwd {} -- {}",
-        repo.display(),
-        agent.display()
-    ));
-    let status = Command::new("setsid")
-        .args(["-f", "script", "-qec", &line, "/dev/null"])
-        .current_dir(&repo)
-        .env("PATH", &path)
-        .env("XDG_STATE_HOME", dir.join("state"))
-        .env("VALK_SOCKET", dir.join("run/v.sock"))
-        .env_remove("VALK_SESSION")
-        .env_remove("VALK_CONTEXT")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    drop(go);
-    let a = wait_for(&out.join("a"));
-    assert!(a.contains("note #7 written"), "{a}");
-
-    let start = Instant::now();
-    let proposed = loop {
-        let proposed: Vec<String> = store
-            .load(&root)
-            .into_iter()
-            .filter(|d| d.provenance.by == "valkyrie")
-            .map(|d| d.title)
-            .collect();
-        if proposed.len() >= 2 || start.elapsed() > Duration::from_secs(10) {
-            break proposed;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert_eq!(proposed.len(), 2, "{proposed:?}");
-    drop(daemon);
-}
-
 /// Backlog #210: an agent writes the repository's wiki with `valk wiki write`,
 /// every session gets its index at start, and a page whose code changed a lot
 /// reads as stale, which `valk wiki explore --stale` then asks an agent to fix.
@@ -2883,4 +2756,176 @@ fn an_edit_asks_the_daemon_about_its_lines_first() {
     assert_eq!(asked[0]["lines"], serde_json::json!([[2, 2]]));
     assert!(asked[0]["file"].as_str().unwrap().ends_with("a.rs"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR-0025 §6: a failure labelled in three separate sessions becomes one
+/// proposal, drafted from the labels and citing each moment. Here the third
+/// label arrives as the retro's old note, moved onto its moment when the daemon
+/// starts; that labelling is what sets promotion off, and it proposes every
+/// cluster that's due, not only the first. A failure under the same signature
+/// with a different lesson isn't part of it.
+#[test]
+fn a_failure_labelled_in_three_sessions_is_proposed_once() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-promote-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("repo"), dir.join("out"));
+    for d in [&bin, &repo.join(".git"), &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    std::fs::set_permissions(
+        dir.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let root = valkyrie_context::project::root(&repo);
+    let calls = out.join("calls");
+    let model = bin.join("model");
+    let draft = r#"{"result":"{\"decisions\":[{\"kind\":\"gotcha\",\"title\":\"Read run status with gh api --jq\",\"body\":\"gh run view piped into python breaks on its output.\",\"scope\":[]}]}"}"#;
+    let protoc = r#"{"result":"{\"decisions\":[{\"kind\":\"fix\",\"title\":\"Install protoc from the system packages\",\"body\":\"The build needs it.\",\"scope\":[]}]}"}"#;
+    std::fs::write(
+        &model,
+        format!(
+            "#!/bin/sh\nin=$(cat)\necho \"$in\" >> {calls}\necho '---' >> {calls}\n\
+             case \"$in\" in *protoc*) echo '{protoc}';; *) echo '{draft}';; esac\n",
+            calls = calls.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&model, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let store = valkyrie_context::Store::new(dir.join("state/valkyrie/context"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let sig = "d51a2d6a955ae9cc";
+    let gh = "Use gh api --jq for run status\nPiping gh run view into python breaks on its output.";
+    let label_as = |sig_of: &str, conv: &str, call: &str, text: &str| {
+        let n = u64::from_str_radix(sig_of, 16).unwrap();
+        store
+            .record_failures(&root, &[(n, call)], Some(conv), now - 60)
+            .unwrap();
+        store
+            .label(
+                &root,
+                valkyrie_context::labels::NewLabel {
+                    conversation: conv.into(),
+                    call: call.into(),
+                    text: text.into(),
+                    sig: sig_of.into(),
+                    by: "valkyrie".into(),
+                    session: Some("#7".into()),
+                    commit: Some("abc1234def".into()),
+                    cwd: root.clone(),
+                },
+                now - 60,
+            )
+            .unwrap();
+    };
+    let label = |conv: &str, call: &str, text: &str| label_as(sig, conv, call, text);
+    // Another trap already due: the same trigger proposes it too, not only the
+    // first cluster.
+    for (conv, call) in [
+        ("eeee-c", "toolu_e"),
+        ("ffff-c", "toolu_f"),
+        ("9999-c", "toolu_g"),
+    ] {
+        label_as(
+            "00000000000000aa",
+            conv,
+            call,
+            "Install protoc first\nBuilds need protoc from the system packages.",
+        );
+    }
+    label("aaaa1111-c", "toolu_a", gh);
+    label("bbbb2222-c", "toolu_b", gh);
+    // The same signature, another trap.
+    label(
+        "dddd4444-c",
+        "toolu_d",
+        "Talk to the daemon over its raw socket\nvalk ls --json can print a warning first.",
+    );
+    // The third session's lesson is still a note.
+    store
+        .record_failures(
+            &root,
+            &[(0xd51a2d6a955ae9cc, "toolu_c")],
+            Some("cccc3333-c"),
+            now - 50,
+        )
+        .unwrap();
+    let notes = dir
+        .join("state/valkyrie/context")
+        .join(valkyrie_context::project::key(&root))
+        .join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join("0001.md"),
+        format!(
+            "---\nid: 1\nstatus: live\ncreated: {}\nby: valkyrie\nsession: '#9'\n\
+             conversation: cccc3333-c\ncommit: abc1234\nsig: {sig}\n---\n{gh}\n",
+            now - 40
+        ),
+    )
+    .unwrap();
+
+    let valk = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .current_dir(&repo)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("VALK_SOCKET", dir.join("run/v.sock"))
+            .env("VALK_EXTRACTOR", model.to_str().unwrap())
+            .env_remove("VALK_SESSION")
+            .env_remove("VALK_CONTEXT")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let start = Instant::now();
+    let mut listed = valk(&["decisions"]);
+    while start.elapsed() < Duration::from_secs(15)
+        && !(listed.contains("gh api") && listed.contains("protoc"))
+    {
+        std::thread::sleep(Duration::from_millis(100));
+        listed = valk(&["decisions"]);
+    }
+    assert!(
+        listed.contains("Read run status with gh api --jq (proposed)")
+            && listed.contains("Install protoc from the system packages (proposed)"),
+        "{listed}"
+    );
+    let id = store
+        .load(&root)
+        .into_iter()
+        .find(|d| d.title.contains("gh api"))
+        .unwrap()
+        .id;
+    let shown = stored(&dir, &repo, id);
+    assert!(
+        shown.contains("Recurred in 3 sessions, at these moments:"),
+        "{shown}"
+    );
+    for m in ["aaaa1111:toolu_a", "bbbb2222:toolu_b", "cccc3333:toolu_c"] {
+        assert!(shown.contains(m), "{m} not cited: {shown}");
+    }
+    assert!(!shown.contains("dddd4444"), "{shown}");
+    let asked = std::fs::read_to_string(&calls).unwrap();
+    assert!(asked.contains("<lessons>"), "{asked}");
+    assert!(!asked.contains("raw socket"), "{asked}");
+    // Each proposed once: nothing more is drafted while they wait.
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(
+        std::fs::read_to_string(&calls)
+            .unwrap()
+            .matches("\n---")
+            .count(),
+        2
+    );
+    assert_eq!(store.load(&root).len(), 2);
+    drop(daemon);
 }

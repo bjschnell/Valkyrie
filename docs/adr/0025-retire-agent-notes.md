@@ -1,6 +1,6 @@
 # ADR-0025: Retire the agent-notes tier; the retro's lessons label past-session moments
 
-Status: accepted (2026-12-13, spike #371 option B); not built: the label is #417, promotion #418, removing the commands #419
+Status: accepted (2026-12-13, spike #371 option B); built: the label (#417), promotion from failure recurrence (#418); not built: removing the commands (#419)
 Date: 2026-12-14
 Supersedes: [ADR-0017](0017-agent-notes.md) §1–3 (the notes tier, `valk note`, numbered notes, provenance and replacement as a note's), §7 (promotion from recurring notes), §8 (`valk notes rm`)
 Amends: [ADR-0017](0017-agent-notes.md) §4–6 (what search, the retro and staleness work on), [ADR-0011](0011-learning-loops.md) §1 (what the retro writes, which ADR-0017 had already changed once)

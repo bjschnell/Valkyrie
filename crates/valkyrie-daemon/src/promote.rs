@@ -1,8 +1,9 @@
-//! Recurring notes become a proposal (ADR-0017 §7). After a note is written, its
-//! project's notes are clustered; one that has recurred in enough separate
-//! sessions is proposed, once, as a `gotcha` or `fix` by `valkyrie`. The model
-//! drafts it under `valk decisions auto` consent; with that off, or when the
-//! model gives nothing, the newest note says it as written.
+//! A recurring failure becomes a proposal (ADR-0025 §6). After the retro labels
+//! a moment, its project's labelled failures are clustered; one that has
+//! recurred in enough separate sessions is proposed, once, as a `gotcha` or
+//! `fix` by `valkyrie`. The model drafts it from the labels under `valk
+//! decisions auto` consent; with that off, or when the model gives nothing, the
+//! newest label says it as written.
 
 use crate::Registry;
 use crate::lock::Locked;
@@ -19,7 +20,7 @@ use valkyrie_proto::{AutoMode, NewDecision, Provenance};
 const PER_HOUR: usize = 6;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Takes the projects notes were written in and proposes what has recurred.
+/// Takes the projects moments were labelled in and proposes what has recurred.
 pub(crate) async fn run(registry: Arc<Registry>, mut written: mpsc::UnboundedReceiver<PathBuf>) {
     let command = valkyrie_context::model::command(promote::SYSTEM);
     let mut calls: VecDeque<Instant> = VecDeque::new();
@@ -57,37 +58,46 @@ async fn check(
     command: &[String],
     calls: &mut VecDeque<Instant>,
 ) -> bool {
-    let (mut notes, links, known) = {
+    let now = now_secs();
+    let (labels, recorded, links, known) = {
         let store = registry.context.locked();
-        let known = store.load(&root);
-        if let Err(e) = store.heal_promotions(&root, &known) {
-            tracing::warn!(project = %root.display(), "couldn't promote notes: {e:#}");
-        }
-        (store.notes(&root), store.promotion_links(&root), known)
+        (
+            store.labels(&root),
+            store.recorded_calls(&root, now),
+            store.promotion_links(&root),
+            store.load(&root),
+        )
     };
-    // Off the lock and the runtime: it runs `git` once per live note with anchors.
+    // Moments that joined a cluster already proposed are recorded with it, so it
+    // stays held after the labels it came from are forgotten.
+    for (decision, moments) in promote::joined(&labels, &links, &known) {
+        record(registry, &root, decision, &moments, true, now);
+    }
+    // Off the lock and the runtime: it runs `git` once per label with anchors.
+    // Only the labels that could make a cluster due are checked.
     let at = root.clone();
-    notes = match tokio::task::spawn_blocking(move || {
-        for n in &mut notes {
-            n.stale = valkyrie_context::notes::staleness(&at, n);
-        }
-        notes
+    let candidates: Vec<valkyrie_proto::Label> = labels
+        .iter()
+        .filter(|l| recorded.contains(&l.call) && !l.anchors.is_empty())
+        .cloned()
+        .collect();
+    let stale = match tokio::task::spawn_blocking(move || {
+        candidates
+            .iter()
+            .filter(|l| valkyrie_context::labels::staleness(&at, l).is_some())
+            .map(|l| l.call.clone())
+            .collect()
     })
     .await
     {
-        Ok(notes) => notes,
+        Ok(stale) => stale,
         Err(_) => return false,
     };
-    let now = now_secs();
-    // Notes that joined a cluster already proposed are recorded with it, so it
-    // stays held after the notes it came from go stale or are deleted.
-    for (decision, matched, ids) in promote::joined(&notes, &links, &known) {
-        record(registry, &root, decision, &ids, matched, now);
-    }
-    let Some(cluster) = promote::ready(&notes, &links, &known) else {
+    let counting = promote::Counting { recorded, stale };
+    let Some(cluster) = promote::ready(&labels, &counting, &links, &known) else {
         return false;
     };
-    let ids: Vec<u32> = cluster.iter().map(|n| n.id).collect();
+    let ids: Vec<String> = cluster.iter().map(|l| l.call.clone()).collect();
     let Some(plain) = promote::plain(&cluster) else {
         return false;
     };
@@ -118,15 +128,15 @@ async fn check(
                 promote::Reply::Draft(f) => found = Some(f),
                 // The model found it already known: held, not proposed.
                 promote::Reply::Known => {
-                    tracing::info!(project = %root.display(), notes = ?ids, "recurring notes already known");
+                    tracing::info!(project = %root.display(), moments = ?ids, "recurring failure already known");
                     return record(registry, &root, (promote::KNOWN, None), &ids, true, now);
                 }
                 promote::Reply::Garbled => {
-                    tracing::warn!(project = %root.display(), "drafting from notes gave nothing usable")
+                    tracing::warn!(project = %root.display(), "drafting from labels gave nothing usable")
                 }
             },
             Err(e) => {
-                tracing::warn!(project = %root.display(), "drafting from notes failed: {e:#}")
+                tracing::warn!(project = %root.display(), "drafting from labels failed: {e:#}")
             }
         }
     }
@@ -159,7 +169,7 @@ async fn check(
         cwd: Some(root.clone()),
     };
     // The proposal and its link under one lock, so nobody accepts it before the
-    // link says which notes it promotes.
+    // link says which moments it came from.
     let decided = {
         let store = registry.context.locked();
         store.decide(&new, provenance, now).map(|d| {
@@ -171,7 +181,7 @@ async fn check(
     };
     match decided {
         Ok((d, linked, sig)) => {
-            tracing::info!(project = %root.display(), id = d.id, notes = ?ids, "proposed from recurring notes");
+            tracing::info!(project = %root.display(), id = d.id, moments = ?ids, "proposed from a recurring failure");
             if let Some(Err(e)) = &sig {
                 tracing::warn!(id = d.id, "couldn't record the proposal: {e:#}");
             }
@@ -181,13 +191,13 @@ async fn check(
             match linked {
                 Ok(()) => true,
                 Err(e) => {
-                    tracing::warn!(id = d.id, "couldn't record the notes' proposal: {e:#}");
+                    tracing::warn!(id = d.id, "couldn't record the moments' proposal: {e:#}");
                     false
                 }
             }
         }
         Err(e) => {
-            tracing::warn!(project = %root.display(), "couldn't propose from notes: {e:#}");
+            tracing::warn!(project = %root.display(), "couldn't propose from a recurring failure: {e:#}");
             false
         }
     }
@@ -206,16 +216,16 @@ fn record(
     registry: &Registry,
     root: &std::path::Path,
     decision: promote::Target,
-    notes: &[u32],
+    moments: &[String],
     matched: bool,
     now: u64,
 ) -> bool {
     let recorded = registry
         .context
         .locked()
-        .record_promotion(root, decision, notes, matched, now);
+        .record_promotion(root, decision, moments, matched, now);
     if let Err(e) = recorded {
-        tracing::warn!(project = %root.display(), decision = decision.0, "couldn't record the notes' proposal: {e:#}");
+        tracing::warn!(project = %root.display(), decision = decision.0, "couldn't record the moments' proposal: {e:#}");
         return false;
     }
     true

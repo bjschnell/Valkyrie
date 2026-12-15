@@ -514,29 +514,18 @@ impl Store {
         {
             d.pinned |= self.supersede(root, old, id, now)?;
         }
-        // Proposed from recurring notes (ADR-0017 §7): the decision now carries
-        // what they said, so they leave search. The decision is already written,
-        // so a failure here doesn't undo the accept: the daemon's next recurrence
-        // check (`promote::Store::heal_promotions`) marks them.
-        if accepting {
-            let _ = self.promote_notes(root, &d);
-        }
-        // An accept taken back: what it replaced holds again, and what it
-        // promoted is live again.
-        if reopening {
-            if let Some(old) = d.supersedes
-                && let Some((path, o)) = files.get(&old)
-                && o.status == Superseded
-                && o.superseded_by == Some(id)
-            {
-                let mut o = o.clone();
-                o.status = Active;
-                o.superseded_by = None;
-                o.updated = now;
-                self.write(root, &o, Some(path))?;
-            }
-            // Best-effort, as promoting is: the decision is already written.
-            let _ = self.demote_notes(root, &d);
+        // An accept taken back: what it replaced holds again.
+        if reopening
+            && let Some(old) = d.supersedes
+            && let Some((path, o)) = files.get(&old)
+            && o.status == Superseded
+            && o.superseded_by == Some(id)
+        {
+            let mut o = o.clone();
+            o.status = Active;
+            o.superseded_by = None;
+            o.updated = now;
+            self.write(root, &o, Some(path))?;
         }
         Ok(d)
     }
