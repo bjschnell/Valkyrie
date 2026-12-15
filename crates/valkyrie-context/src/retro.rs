@@ -10,7 +10,7 @@
 use crate::extract::{self, Found};
 use crate::skill;
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use valkyrie_proto::{Decision, DecisionKind, Label};
 
 /// Moments sent to the model at once, and proposals taken from its reply.
@@ -35,6 +35,10 @@ const MECHANICS: &[&str] = &[
     "Sibling tool call errored",
     "Cancelled",
     "gave no verdict",
+    // A command in a folder that's been deleted (a shipped worktree): the
+    // harness refused it unrun, whatever it was (#413).
+    "the shell's folder, which no longer exists",
+    "no longer exists, so this command was not run",
 ];
 
 /// Tools whose refusal is an answer, not a lesson (you picked something else).
@@ -118,8 +122,13 @@ pub(crate) fn moments_in(events: &[(usize, Value)]) -> Vec<Moment> {
     // Each tool call: its id, tool, input and line, and how it ended once known.
     let mut calls: Vec<(String, String, Value, usize)> = Vec::new();
     let mut ended: HashMap<String, Option<String>> = HashMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for (line, event) in events {
-        if event["isSidechain"] == true {
+        // Only the conversation's turns: a transcript also keeps records beside
+        // them, such as each API request's messages (`api-request-blob`), which
+        // repeat its calls as sent, with no time or branch (#413).
+        let turn = matches!(event["type"].as_str(), Some("user" | "assistant"));
+        if !turn || event["isSidechain"] == true {
             continue;
         }
         let Some(blocks) = event["message"]["content"].as_array() else {
@@ -131,7 +140,10 @@ pub(crate) fn moments_in(events: &[(usize, Value)]) -> Vec<Moment> {
                     let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) else {
                         continue;
                     };
-                    calls.push((id.to_owned(), name.to_owned(), b["input"].clone(), *line));
+                    // A call is read once, where it was first made.
+                    if seen.insert(id.to_owned()) {
+                        calls.push((id.to_owned(), name.to_owned(), b["input"].clone(), *line));
+                    }
                 }
                 Some("tool_result") => {
                     let Some(id) = b["tool_use_id"].as_str() else {
@@ -639,6 +651,47 @@ mod tests {
         assert_eq!(m.len(), 1, "{m:?}");
         assert_eq!(m[0].input, "make");
         assert!(!m[0].answered());
+    }
+
+    #[test]
+    fn a_call_refused_because_its_folder_was_deleted_is_mechanics() {
+        // #413: the harness won't run a command in a worktree that's gone. The
+        // refusal says nothing about the command, so it's no lesson and no hit.
+        let t = jsonl(&[
+            call(
+                "1",
+                "Bash",
+                json!({"command": "gh pr view 334 --json state"}),
+            ),
+            result(
+                "1",
+                Some(
+                    "Bash was not run: the command begins with a cd to /r-feat-1, the shell's \
+                     folder, which no longer exists, so it would fail. This is not a judgment \
+                     that the action is unsafe.",
+                ),
+            ),
+            call(
+                "2",
+                "Bash",
+                json!({"command": "cd /r && gh pr view 334 --json state"}),
+            ),
+            result(
+                "2",
+                Some(
+                    "Working directory \"/r-feat-1\" no longer exists, so this command was \
+                     not run. Shell cwd recovered to \"/home/u\": re-issue the command if it \
+                     still makes sense there.",
+                ),
+            ),
+            call(
+                "3",
+                "Bash",
+                json!({"command": "gh pr view 334 --json state"}),
+            ),
+            result("3", None),
+        ]);
+        assert!(moments(&t).is_empty(), "{:?}", moments(&t));
     }
 
     #[test]
