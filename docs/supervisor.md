@@ -134,7 +134,7 @@ look and suggests one thing. Stuck means either:
 The model (Haiku unless `ghost_model` says otherwise) runs with no tools, hooks,
 MCP servers or settings: it can't edit, run anything or talk to you. It reads
 the failing call and its output, the branch's diff against its base, and up to
-five hits from agent notes and past sessions for that error, all redacted. The
+five hits from past sessions for that error, all redacted. The
 hits are logged in `served.jsonl` like a search's. It answers with one
 suggestion, or with nothing.
 

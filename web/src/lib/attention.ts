@@ -177,3 +177,27 @@ export function diskLine(low: LowDisk[]): string {
  * every session, the ones waiting on you too, so the count is how many you have
  * going and never drops when one asks (#387). */
 export const sessionRows = (sessions: SessionInfo[]) => sessions.map((s, i) => ({ s, n: i + 1 }));
+
+/** One block of Needs you as the Inbox draws it: waiting sessions as cards,
+ * moves as rows, records as rows. */
+export type NeedsBlock =
+  | { kind: "cards"; list: Extract<Attn, { kind: "ask" | "stuck" | "done" }>[] }
+  | { kind: "moves"; list: MoveAttn[] }
+  | { kind: "records"; list: RecordAttn[] };
+
+const blockOf = (a: Attn): NeedsBlock["kind"] =>
+  a.kind === "move" ? "moves" : a.kind === "ask" || a.kind === "stuck" || a.kind === "done" ? "cards" : "records";
+
+/** Needs you split into the blocks the Inbox draws, top to bottom: runs of the
+ * list in its own order, so what's drawn is what j/k move through. A low disk
+ * is a record above the session cards (#402). */
+export function needsBlocks(list: Attn[]): NeedsBlock[] {
+  const out: NeedsBlock[] = [];
+  for (const a of list) {
+    const kind = blockOf(a);
+    const last = out[out.length - 1];
+    if (last?.kind === kind) (last.list as Attn[]).push(a);
+    else out.push({ kind, list: [a] } as NeedsBlock);
+  }
+  return out;
+}

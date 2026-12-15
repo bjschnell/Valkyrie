@@ -228,6 +228,10 @@ pub enum StepAction {
     /// When a session's item ships, the session carries on to the next ready
     /// piece of its own chain (backlog #363). Learned, never offered on a flag.
     Continue,
+    /// Closes a session that has read all clear for a while, taking its shipped
+    /// items' clean worktrees away (backlog #404). Learned from the user's
+    /// close-outs, never offered on a flag.
+    Close,
 }
 
 impl StepAction {
@@ -241,6 +245,7 @@ impl StepAction {
             StepAction::Reassign => "reassign",
             StepAction::Combine => "combine",
             StepAction::Continue => "continue",
+            StepAction::Close => "close",
         }
     }
 
@@ -257,6 +262,7 @@ impl StepAction {
             StepAction::Reassign => "make it the owner",
             StepAction::Combine => "fold its work into the owner's",
             StepAction::Continue => "carry on to the next piece of its chain",
+            StepAction::Close => "close the session",
         }
     }
 }

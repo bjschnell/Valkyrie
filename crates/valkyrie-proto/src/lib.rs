@@ -14,8 +14,8 @@ pub mod digest;
 pub mod disk;
 pub mod docs;
 pub mod ipc;
+pub mod labels;
 pub mod layout;
-pub mod notes;
 pub mod pastes;
 pub mod quota;
 pub mod remote;
@@ -52,8 +52,8 @@ pub use docs::{
     CommentState, DeletedDoc, Doc, DocComment, DocKind, DocVersion, DocsListing, FileMention,
     NewDoc, SessionFile,
 };
+pub use labels::{Label, LabelTombstone};
 pub use layout::{Axis, Pane, Side};
-pub use notes::{NewNote, Note, NoteStatus, NotesListing, Tombstone};
 pub use quota::{Quota, QuotaLimit};
 pub use repos::{KnownRepo, RepoEdit, RepoList, ScanFolder};
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
@@ -977,24 +977,15 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
-    /// Writes an agent note (ADR-0017, protocol 38). Replies `Note`.
-    Note {
-        req: ReqId,
-        note: NewNote,
-    },
-    /// The notes of the project holding `cwd`, every status, each live one's
-    /// staleness worked out, with the tombstones; `None`: every project's
-    /// (protocol 41). Replies `Notes`.
-    Notes {
-        req: ReqId,
-        cwd: Option<PathBuf>,
-    },
-    /// Deletes a note and leaves a tombstone (ADR-0017 rule 4). Anyone may.
-    /// Replies `Tombstone`.
-    NoteRm {
+    /// Removes the retro's lesson from a past-session moment and leaves a
+    /// tombstone, so the retro doesn't write it again (ADR-0025 §4). `moment` is
+    /// the ref a search hit prints ([`Label::moment_ref`]), or any prefix of the
+    /// conversation and call id that names one label. Anyone may. Replies
+    /// `LabelForgotten`.
+    ForgetLabel {
         req: ReqId,
         cwd: PathBuf,
-        id: u32,
+        moment: String,
     },
     /// The wiki of the repository holding `cwd`, each page's staleness worked
     /// out, without bodies (backlog #210, protocol 47). Replies `Wiki`.
@@ -1340,14 +1331,8 @@ pub enum Reply {
     Search {
         results: Box<SearchResults>,
     },
-    Note {
-        note: Box<Note>,
-    },
-    Notes {
-        listing: NotesListing,
-    },
-    Tombstone {
-        tombstone: Tombstone,
+    LabelForgotten {
+        tombstone: LabelTombstone,
     },
     Wiki {
         listing: WikiListing,

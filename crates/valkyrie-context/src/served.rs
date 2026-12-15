@@ -1,8 +1,8 @@
 //! Which decisions reached which session, and how (ADR-0014 §5), so `health`
 //! can flag a decision no session gets. The hooks and the read commands append
 //! to the project's `served.jsonl`; this is the pure part.
-//! Searches log the agent notes and past-session lines they return in the same
-//! file (ADR-0017 rule 3, [`FoundServe`]).
+//! Searches log the past-session lines they return in the same file (ADR-0017
+//! rule 3, [`FoundServe`]).
 
 use crate::stale;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +37,9 @@ pub enum Layer {
     Show,
     /// Given to a ghost reading a stuck moment for the session (backlog #352).
     Ghost,
+    /// Told to an agent whose tool call failed the way it had for another
+    /// session, which then got past it (backlog #353, ADR-0024).
+    Failure,
 }
 
 impl Layer {
@@ -49,6 +52,7 @@ impl Layer {
             Layer::Search => "search",
             Layer::Show => "show",
             Layer::Ghost => "ghost",
+            Layer::Failure => "failure",
         }
     }
 
@@ -61,6 +65,7 @@ impl Layer {
             "search" => Layer::Search,
             "show" => Layer::Show,
             "ghost" => Layer::Ghost,
+            "failure" => Layer::Failure,
             _ => return None,
         })
     }
@@ -102,17 +107,36 @@ impl Serve {
     }
 }
 
-/// What a search served that isn't a decision (ADR-0017 rule 3): an agent note,
-/// or a line of one of this repository's past session transcripts.
+/// What a search served that isn't a decision (ADR-0017 rule 3): a line of one
+/// of this repository's past session transcripts. A serve of an agent note,
+/// logged before notes went (#419), isn't read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
-    Note(u32),
-    Transcript { path: String, line: usize },
+    /// `call`: the failed call's id, for a moment (logged since #417).
+    Transcript {
+        path: String,
+        line: usize,
+        call: Option<String>,
+    },
 }
 
-/// A note or a transcript line served to one session. Its line in the log has
-/// `note` or `transcript` and `line` where a decision's has `id`, so readers of
-/// either kind skip the other's.
+impl Found {
+    /// The same line served, whether or not either names its call: a serve
+    /// logged before calls were is still the same one.
+    pub fn same(&self, other: &Found) -> bool {
+        let (
+            Found::Transcript { path, line, .. },
+            Found::Transcript {
+                path: p, line: l, ..
+            },
+        ) = (self, other);
+        path == p && line == l
+    }
+}
+
+/// A transcript line served to one session. Its line in the log has
+/// `transcript` and `line` where a decision's has `id`, so readers of either
+/// kind skip the other's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundServe {
     pub session: String,
@@ -129,23 +153,22 @@ impl FoundServe {
             "at": self.at,
         });
         match &self.found {
-            Found::Note(id) => v["note"] = (*id).into(),
-            Found::Transcript { path, line } => {
+            Found::Transcript { path, line, call } => {
                 v["transcript"] = path.as_str().into();
                 v["line"] = (*line).into();
+                if let Some(call) = call {
+                    v["call"] = call.as_str().into();
+                }
             }
         }
         v
     }
 
     pub fn from_json(v: &serde_json::Value) -> Option<FoundServe> {
-        let found = match (v["note"].as_u64(), v["transcript"].as_str()) {
-            (Some(id), _) => Found::Note(u32::try_from(id).ok()?),
-            (None, Some(path)) => Found::Transcript {
-                path: path.to_owned(),
-                line: usize::try_from(v["line"].as_u64()?).ok()?,
-            },
-            (None, None) => return None,
+        let found = Found::Transcript {
+            path: v["transcript"].as_str()?.to_owned(),
+            line: usize::try_from(v["line"].as_u64()?).ok()?,
+            call: v["call"].as_str().map(str::to_owned),
         };
         Some(FoundServe {
             session: v["session"].as_str()?.to_owned(),
@@ -341,24 +364,31 @@ mod tests {
 
     #[test]
     fn found_serves_round_trip_and_decision_readers_skip_them() {
-        let note = FoundServe {
-            session: "valk:3".into(),
-            found: Found::Note(12),
-            layer: Layer::Search,
-            at: 9,
-        };
         let line = FoundServe {
+            session: "valk:3".into(),
             found: Found::Transcript {
                 path: "/c/projects/-r/a.jsonl".into(),
                 line: 40,
+                call: Some("toolu_01".into()),
             },
-            ..note.clone()
+            layer: Layer::Search,
+            at: 9,
         };
-        for f in [&note, &line] {
+        let old = FoundServe {
+            found: Found::Transcript {
+                path: "/c/projects/-r/b.jsonl".into(),
+                line: 7,
+                call: None,
+            },
+            ..line.clone()
+        };
+        for f in [&line, &old] {
             assert_eq!(FoundServe::from_json(&f.to_json()).as_ref(), Some(f));
             assert_eq!(Serve::from_json(&f.to_json()), None);
         }
-        assert_eq!(note.to_json()["note"], 12);
+        // A note's serve, logged before notes went (#419), is skipped.
+        let note = serde_json::json!({"session": "valk:3", "note": 12, "layer": "search", "at": 9});
+        assert_eq!(FoundServe::from_json(&note), None);
         assert_eq!(
             FoundServe::from_json(&serve(1, 2, Layer::Search, 3).to_json()),
             None

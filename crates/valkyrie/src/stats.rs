@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use valkyrie_context::served::{Found, FoundServe, Serve};
+use valkyrie_context::served::{FoundServe, Serve};
 use valkyrie_context::steps::Record as Step;
 use valkyrie_context::usage::{self, Use};
 use valkyrie_context::{FailureLine, Store, outcome, project};
-use valkyrie_proto::{Item, ItemStatus, Note};
+use valkyrie_proto::{Item, ItemStatus, Label};
 
 const WEEK: u64 = 7 * 86_400;
 
@@ -37,7 +37,7 @@ pub struct Input {
     pub served: Vec<Serve>,
     pub found: Vec<FoundServe>,
     pub failures: Vec<FailureLine>,
-    pub notes: Vec<Note>,
+    pub labels: Vec<Label>,
     pub steps: Vec<Step>,
     pub outcomes: Vec<outcome::Record>,
     pub items: Vec<Item>,
@@ -279,38 +279,17 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
             .map(|s| (s.at, (&s.session, s.id))),
         now,
     );
-    let notes_found = counts(
-        w,
-        input
-            .found
-            .iter()
-            .filter(|f| matches!(f.found, Found::Note(_)))
-            .map(|f| f.at),
-        now,
-    );
-    let past_found = counts(
-        w,
-        input
-            .found
-            .iter()
-            .filter(|f| matches!(f.found, Found::Transcript { .. }))
-            .map(|f| f.at),
-        now,
-    );
-    // When each signature was first learned from: a note written from it or a
-    // decision proposed from it.
+    let past_found = counts(w, input.found.iter().map(|f| f.at), now);
+    // When each signature was first learned from: a lesson the retro labelled a
+    // moment of it with, or a decision proposed from it.
     let mut learned: HashMap<u64, u64> = HashMap::new();
     let mut learn = |sig: u64, at: u64| {
         let e = learned.entry(sig).or_insert(at);
         *e = (*e).min(at);
     };
-    for n in &input.notes {
-        if let Some(sig) = n
-            .sig
-            .as_deref()
-            .and_then(|s| u64::from_str_radix(s, 16).ok())
-        {
-            learn(sig, n.created);
+    for l in &input.labels {
+        if let Ok(sig) = u64::from_str_radix(&l.sig, 16) {
+            learn(sig, l.created);
         }
     }
     for l in input.failures.iter().filter(|l| l.decision.is_some()) {
@@ -417,7 +396,7 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
             true,
         ),
         trend(
-            "failures already noted or decided, per conversation",
+            "failures already learned from, per conversation",
             &repeated,
             &conversations,
             true,
@@ -467,10 +446,9 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
                     "decisions read whole, per conv.",
                     per(&read, &conversations),
                 ),
-                ("notes found by a search", notes_found),
                 ("past-session lines found", past_found),
                 ("failed tool calls", failed),
-                ("  already noted or decided", repeated),
+                ("  already learned from", repeated),
             ],
         },
         Section {
@@ -575,7 +553,7 @@ pub fn gather(root: &Path, now: u64, weeks: usize) -> Result<Input> {
         served: store.served(root, now),
         found: store.found_served(root, now),
         failures: store.failure_log(root, now),
-        notes: store.notes(root),
+        labels: store.labels(root),
         steps: store.steps(root, now),
         outcomes: store.outcomes(root, now),
         items,
@@ -947,10 +925,10 @@ mod tests {
             call: Some(call.into()),
             decision: None,
         };
-        let note: Note = serde_json::from_value(json!({
-            "id": 1, "project": "/r", "text": "use --socket", "status": "live",
-            "created": NOW - 2 * WEEK, "by": "valkyrie", "session": "s",
-            "sig": format!("{sig:016x}"),
+        let label: Label = serde_json::from_value(json!({
+            "conversation": "s", "call": "c1", "text": "use --socket",
+            "sig": format!("{sig:016x}"), "by": "valkyrie", "session": "s",
+            "created": NOW - 2 * WEEK,
         }))
         .unwrap();
         let input = Input {
@@ -964,7 +942,7 @@ mod tests {
                     ..fail(NOW - 5, "c4")
                 },
             ],
-            notes: vec![note],
+            labels: vec![label],
             served: vec![Serve {
                 session: "s".into(),
                 id: 3,
@@ -975,10 +953,7 @@ mod tests {
         };
         let s = compute(&input, NOW, 4, "/r");
         assert_eq!(row(&s, "failed tool calls"), &vec![1.0, 0.0, 1.0, 2.0]);
-        assert_eq!(
-            row(&s, "already noted or decided"),
-            &vec![0.0, 0.0, 1.0, 1.0]
-        );
+        assert_eq!(row(&s, "already learned from"), &vec![0.0, 0.0, 1.0, 1.0]);
         assert_eq!(
             row(&s, "conversations that got context"),
             &vec![0.0, 0.0, 0.0, 1.0]

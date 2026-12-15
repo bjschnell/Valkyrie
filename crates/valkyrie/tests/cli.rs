@@ -1533,6 +1533,15 @@ fn context_hook_gives_decisions_at_session_start_only() {
         assert!(text.contains("decide --kind"), "{text}");
         assert_silent_success(&run(agent, false, start("SessionStart")));
     }
+    // pi gets the lean start, pointing at its skill, and nothing per prompt.
+    let out = run("pi", true, start("SessionStart"));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("`valkyrie` skill"), "{text}");
+    assert!(!text.contains("decide --kind"), "{text}");
+    assert_silent_success(&run("pi", true, start("UserPromptSubmit")));
     assert_silent_success(&run("codex", true, start("Stop")));
     assert_silent_success(&run("aider", true, start("SessionStart")));
     remove_test_dir(&dir);

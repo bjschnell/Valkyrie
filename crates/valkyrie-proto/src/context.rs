@@ -316,8 +316,7 @@ pub enum ReviewAction {
     /// Take back an accept or a reject: proposed again, so it waits on review
     /// (backlog #271, protocol 51). A retire taken back is in use again,
     /// unlike `Restore` not confirmed as of now.
-    /// An accept that replaced another gives that one back its place, and the
-    /// notes it was drafted from go back to search.
+    /// An accept that replaced another gives that one back its place.
     Reopen,
     /// It still holds: an active decision flagged for review is confirmed as of now.
     Confirm,

@@ -23,7 +23,7 @@ import { ConnectionPill, StateIcon } from "./bits";
 import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
 import { isMove, isRecord, MoveRow, openMove, RecordRow, useAttention } from "./Attention";
-import { sessionKind, sessionRows } from "../lib/attention";
+import { needsBlocks, sessionKind, sessionRows } from "../lib/attention";
 import { NotifyHint } from "./Notify";
 import { QuotaMeter } from "./Quota";
 import { Backdrop } from "./Backdrop";
@@ -63,16 +63,15 @@ export function Inbox({
   const [opened, setOpened] = useState<string | null>(null);
   // The one row swiped open to show its Close button.
   const [swiped, setSwiped] = useState<SessionId | null>(null);
-  // Everything waiting on you, sessions (Ask, Stuck), then the moves a finished
-  // session's work leaves (#359), then records (Decide, Filed): a waiting
-  // session as its card. Sessions lists every session in tab
+  // Everything waiting on you, drawn in its own order (#402): a low disk, then
+  // sessions (Ask, Stuck) as cards, the moves a finished session's work leaves
+  // (#359), then records (Decide, Filed). Sessions lists every session in tab
   // order whatever its state, the waiting ones too, so its rows never move and
   // its count never drops when one asks (#387). A row keeps its number, which
   // Alt+digit goes to.
   const needs = useAttention();
   const records = needs.filter(isRecord);
   const moves = needs.filter(isMove);
-  const waiting = needs.flatMap((a) => (isRecord(a) || isMove(a) ? [] : [a.item]));
   const rows = sessionRows(sessions);
   // What j/k move through, in the order they're drawn: `new` for New session,
   // keys (`s<id>` for a waiting session's card), `r<id>` for a row under Sessions.
@@ -221,39 +220,39 @@ export function Inbox({
             </div>
           ) : (
             <>
-              {waiting.length > 0 && (
-                <div className="cards">
-                  {waiting.map((item) => (
-                    <QueueCard
-                      key={item.session}
-                      item={item}
-                      info={sessions.find((s) => s.id === item.session)}
-                      picked={selected === `s${item.session}`}
-                      current={beside === item.session}
-                    />
-                  ))}
-                </div>
-              )}
-              {moves.length > 0 && (
-                <div className="list attn-records">
-                  {moves.map((a) => (
-                    <MoveRow key={a.key} a={a} picked={selected === a.key} />
-                  ))}
-                </div>
-              )}
-              {records.length > 0 && (
-                <div className="list attn-records">
-                  {records.map((a) => (
-                    <RecordRow
-                      key={a.key}
-                      a={a}
-                      picked={selected === a.key}
-                      open={opened === a.key}
-                      current={pane === a.key}
-                      onToggle={() => setOpened((was) => (was === a.key ? null : a.key))}
-                    />
-                  ))}
-                </div>
+              {needsBlocks(needs).map((b) =>
+                b.kind === "cards" ? (
+                  <div className="cards" key={`cards-${b.list[0].key}`}>
+                    {b.list.map(({ item }) => (
+                      <QueueCard
+                        key={item.session}
+                        item={item}
+                        info={sessions.find((s) => s.id === item.session)}
+                        picked={selected === `s${item.session}`}
+                        current={beside === item.session}
+                      />
+                    ))}
+                  </div>
+                ) : b.kind === "moves" ? (
+                  <div className="list attn-records" key={`moves-${b.list[0].key}`}>
+                    {b.list.map((a) => (
+                      <MoveRow key={a.key} a={a} picked={selected === a.key} />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="list attn-records" key={`records-${b.list[0].key}`}>
+                    {b.list.map((a) => (
+                      <RecordRow
+                        key={a.key}
+                        a={a}
+                        picked={selected === a.key}
+                        open={opened === a.key}
+                        current={pane === a.key}
+                        onToggle={() => setOpened((was) => (was === a.key ? null : a.key))}
+                      />
+                    ))}
+                  </div>
+                ),
               )}
             </>
           )}

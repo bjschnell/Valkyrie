@@ -71,12 +71,20 @@ fn web_of(daemon: u32, within: Duration) -> Option<u32> {
 }
 
 fn daemon(dir: &Path, port: u16) -> Child {
+    // `bin` first: a test's stand-in for programs the web server runs.
+    let path = std::env::join_paths(
+        std::iter::once(dir.join("bin")).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )),
+    )
+    .unwrap();
     Command::new(BIN)
         .arg("--socket")
         .arg(dir.join("d.sock"))
         .args(["daemon", "--dev", "--web", &format!("127.0.0.1:{port}")])
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("PATH", path)
         .env_remove("VALK_SESSION")
         .env_remove("VALK_CONTEXT")
         .env_remove("VALK_SESSION_HOOKS")
@@ -88,12 +96,11 @@ fn daemon(dir: &Path, port: u16) -> Child {
         .expect("start the daemon")
 }
 
-#[test]
-fn a_killed_daemons_web_server_goes_with_it_and_the_next_daemon_serves() {
+/// A scratch dir for one test, and a free port for its daemons' web server.
+fn scratch(name: &str) -> (Scratch, u16) {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("valk-w400-{}", std::process::id()));
-    let _scratch = Scratch { dir: dir.clone() };
-    for sub in ["state", "config"] {
+    let dir = std::env::temp_dir().join(format!("valk-{name}-{}", std::process::id()));
+    for sub in ["state", "config", "bin"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
     for private in [&dir, &dir.join("state")] {
@@ -104,6 +111,22 @@ fn a_killed_daemons_web_server_goes_with_it_and_the_next_daemon_serves() {
         .local_addr()
         .unwrap()
         .port();
+    (Scratch { dir }, port)
+}
+
+/// Waits up to `within` for `pid` to stop running.
+fn gone(pid: u32, within: Duration) -> bool {
+    let start = Instant::now();
+    while alive(pid) && start.elapsed() < within {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !alive(pid)
+}
+
+#[test]
+fn a_killed_daemons_web_server_goes_with_it_and_the_next_daemon_serves() {
+    let (scratch, port) = scratch("w400");
+    let dir = scratch.dir.clone();
 
     let mut first = daemon(&dir, port);
     let old_web = web_of(first.id(), Duration::from_secs(20)).expect("the first daemon's web");
@@ -114,12 +137,8 @@ fn a_killed_daemons_web_server_goes_with_it_and_the_next_daemon_serves() {
     first.wait().unwrap();
     let mut second = daemon(&dir, port);
 
-    let start = Instant::now();
-    while alive(old_web) && start.elapsed() < Duration::from_secs(8) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
     assert!(
-        !alive(old_web),
+        gone(old_web, Duration::from_secs(8)),
         "the killed daemon's valk web (pid {old_web}) still runs, holding port {port}"
     );
     let new_web = web_of(second.id(), Duration::from_secs(15));
@@ -128,5 +147,48 @@ fn a_killed_daemons_web_server_goes_with_it_and_the_next_daemon_serves() {
     assert!(
         new_web.is_some(),
         "the next daemon started no valk web of its own on port {port}"
+    );
+}
+
+/// Backlog #421: the daemon killed while its server is still starting up (on a
+/// loaded CI runner, a few hundred milliseconds after the spawn). The server
+/// mustn't take whoever adopted it for its daemon, or the next daemon on the
+/// socket answers its looks and it keeps the port. A slow `tailscale`, which
+/// the server asks for its tailnet name as it starts, holds that moment open.
+#[test]
+fn a_daemon_killed_while_its_web_server_starts_takes_the_server_too() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (scratch, port) = scratch("w421");
+    let dir = scratch.dir.clone();
+    let tailscale = dir.join("bin/tailscale");
+    std::fs::write(&tailscale, "#!/bin/sh\nsleep 3\nexit 1\n").unwrap();
+    std::fs::set_permissions(&tailscale, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut first = daemon(&dir, port);
+    let old_web = web_of(first.id(), Duration::from_secs(20)).expect("the first daemon's web");
+    // Past its first connect to the daemon, and not yet serving.
+    let start = Instant::now();
+    let asking = loop {
+        let asking = pids()
+            .into_iter()
+            .any(|p| parent(p) == Some(old_web) && cmdline(p).contains("tailscale"));
+        if asking || start.elapsed() > Duration::from_secs(10) {
+            break asking;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(asking, "the web server never asked tailscale for its name");
+
+    let _ = Command::new("kill").arg(first.id().to_string()).status();
+    first.wait().unwrap();
+    let mut second = daemon(&dir, port);
+
+    let went = gone(old_web, Duration::from_secs(15));
+    let _ = second.kill();
+    let _ = second.wait();
+    assert!(
+        went,
+        "the valk web (pid {old_web}) of a daemon killed while it started still runs, \
+         holding port {port}"
     );
 }

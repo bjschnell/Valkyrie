@@ -64,6 +64,10 @@ const MANAGED_EVERY: Duration = Duration::from_secs(2);
 /// A managed server outlives its daemon this many looks: long enough for an
 /// upgrade to hand the socket over, short enough not to hold the port for long.
 const MANAGED_ORPHANED: u32 = 5;
+/// The daemon's pid, which it hands the managed server it starts (backlog
+/// #421): read as the server starts up, its parent may already be whoever
+/// adopted it.
+pub const MANAGED_DAEMON_ENV: &str = "VALK_WEB_DAEMON";
 
 /// Ends once a daemon-started server should stop: the setting is off, the daemon
 /// that started it died (it was reparented: killed, crashed), or its daemon
@@ -72,10 +76,15 @@ const MANAGED_ORPHANED: u32 = 5;
 /// The parent counts first (backlog #400): a daemon killed and started again on
 /// the same socket answers here, so the old server, on the old binary, would keep
 /// the port from the new daemon's own. An upgrade handoff execs in place, as does
-/// this server when it follows one, so neither changes the parent.
+/// this server when it follows one, so neither changes the parent, and the
+/// exec keeps `MANAGED_DAEMON_ENV`. A server started without it (by a daemon
+/// from before #421) takes its parent now for its daemon.
 async fn managed_until_stopped(socket: PathBuf) -> &'static str {
     #[cfg(unix)]
-    let daemon = std::os::unix::process::parent_id();
+    let daemon = std::env::var(MANAGED_DAEMON_ENV)
+        .ok()
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(std::os::unix::process::parent_id);
     let mut missed = 0;
     loop {
         tokio::time::sleep(MANAGED_EVERY).await;
@@ -804,11 +813,6 @@ fn same_origin(headers: &HeaderMap) -> bool {
 ///
 /// A session's markdown and text files (ADR-0021 item 9) are read by session and
 /// path, with every check in the daemon.
-///
-/// Agent notes (ADR-0017): the web app's Memory page lists, corrects (a note
-/// with `replaces`) and deletes them, as the user. Writing past a tombstone
-/// (`force`) stays the user's own terminal's; the daemon refuses it from the
-/// bridge too.
 fn allowed(msg: &ClientMsg) -> bool {
     !matches!(
         msg,
@@ -821,10 +825,6 @@ fn allowed(msg: &ClientMsg) -> bool {
             | ClientMsg::WriteDoc { .. }
             | ClientMsg::EditDoc { .. }
             | ClientMsg::DocsRoot { root: Some(_), .. }
-            | ClientMsg::Note {
-                note: valkyrie_proto::NewNote { force: true, .. },
-                ..
-            }
     )
 }
 
@@ -1384,23 +1384,11 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_lists_corrects_and_deletes_notes_but_never_forces_one() {
-        assert!(allowed(&ClientMsg::Notes { req: 1, cwd: None }));
-        let note = |force| ClientMsg::Note {
-            req: 1,
-            note: valkyrie_proto::NewNote {
-                cwd: "/r".into(),
-                text: "x".into(),
-                replaces: Some(1),
-                force,
-            },
-        };
-        assert!(allowed(&note(false)));
-        assert!(!allowed(&note(true)), "past a tombstone is the terminal's");
-        assert!(allowed(&ClientMsg::NoteRm {
+    fn a_browser_may_forget_a_lesson() {
+        assert!(allowed(&ClientMsg::ForgetLabel {
             req: 1,
             cwd: "/r".into(),
-            id: 1,
+            moment: "c1:toolu_1".into(),
         }));
     }
 

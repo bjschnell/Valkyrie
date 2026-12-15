@@ -392,6 +392,10 @@ pub fn classify(
 /// Most item numbers a close-out line names before "+N".
 const LEFT_NAMED: usize = 3;
 
+/// What a session's row says once its chain is all shipped and its work clean
+/// (backlog #362).
+pub const CLEAR_LINE: &str = "all clear · close?";
+
 /// Adds the close-out (backlog #362, doc 15 G3) to a session's classified
 /// `work`: its chain (`chain`, from `valkyrie_proto::session_work` over `items`
 /// on daemon `boot`) set against the facts. Offered only to a session on an
@@ -449,7 +453,7 @@ pub fn close_out(
     let rest = strip_tally(&w.line);
     if left.is_empty() {
         w.close = Some(CloseOut::Clear);
-        w.line = join("all clear · close?", rest);
+        w.line = join(CLEAR_LINE, rest);
         return Some(w);
     }
     let ready = |i: &&Item| {
