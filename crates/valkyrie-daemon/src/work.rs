@@ -132,7 +132,9 @@ pub const LAUNCH_ENV: &str = "VALK_LAUNCH_DIR";
 pub fn at(cwd: &Path, item: Option<&Item>, launch: Option<&Path>) -> Option<Value> {
     // Another session's checkout says nothing about this session's work.
     judged(cwd, item, launch)?;
-    let (state, branch, pr, _) = state_for(cwd, item, &|dir, which| gh_pr(dir, which, GH_TIMEOUT))?;
+    let (state, branch, pr, _) = state_for(cwd, item, launch, &|dir, which| {
+        gh_pr(dir, which, GH_TIMEOUT)
+    })?;
     Some(json!({"state": state.as_str(), "branch": branch, "pr": pr}))
 }
 
@@ -228,11 +230,19 @@ pub fn state(
 /// its launch's checkout, or the worktree its branch is checked out in, and its
 /// pull request (by URL, which `gh` finds whatever the branch is called) when the
 /// branch read is the item's. Its branch checked out nowhere, or no item: `cwd`.
+///
+/// The session's `launch` checkout stays its own too (#415): a session whose PR
+/// waits on review builds the next piece elsewhere, and fixes review comments in
+/// the launch, on the PR's branch. With the piece clean, work left there is what
+/// the stop reports, read in the launch. A launch in another repository (#406)
+/// isn't this work's.
 pub fn state_for(
     cwd: &Path,
     item: Option<&Item>,
+    launch: Option<&Path>,
     pr: &dyn Fn(&Path, &str) -> Pr,
 ) -> Option<(State, Option<String>, Option<String>, PathBuf)> {
+    use valkyrie_context::project::{checkout, in_git, root};
     let dir = dir(cwd, item);
     let lookup = |dir: &Path, branch: &str| match item {
         Some(Item {
@@ -242,8 +252,16 @@ pub fn state_for(
         }) if b == branch => pr(dir, url),
         _ => pr(dir, branch),
     };
-    let (state, branch, url) = state(&dir, &lookup)?;
-    Some((state, branch, url, dir))
+    let (here, branch, url) = state(&dir, &lookup)?;
+    if here == State::Clean
+        && let Some(launch) = launch.filter(|l| l.is_dir() && in_git(l))
+        && checkout(launch) != checkout(&dir)
+        && root(launch) == root(&dir)
+        && let Some((left, b, u)) = state(launch, &lookup).filter(|(s, ..)| *s != State::Clean)
+    {
+        return Some((left, b, u, launch.to_path_buf()));
+    }
+    Some((here, branch, url, dir))
 }
 
 /// Where a stop in `cwd` of a session on `item`, launched in `launch`, is judged:
@@ -950,24 +968,24 @@ mod tests {
             }
         };
         let item = taken(&app, "fix/65", url65);
-        let (state, branch, url, dir) = state_for(&app, Some(&item), &lookup).unwrap();
+        let (state, branch, url, dir) = state_for(&app, Some(&item), None, &lookup).unwrap();
         assert_eq!(state, State::PrRed);
         assert_eq!(branch.as_deref(), Some("fix/65"));
         assert_eq!(url.as_deref(), Some(url65));
         assert_eq!(dir.canonicalize().unwrap(), other.canonicalize().unwrap());
         assert_eq!(*asked.borrow(), [url65]);
         // No item, or one on the cwd's own branch: the cwd, as before.
-        let (state, ..) = state_for(&app, None, &lookup).unwrap();
+        let (state, ..) = state_for(&app, None, None, &lookup).unwrap();
         assert_eq!(state, State::Clean);
         let here = taken(&app, "fix/38", url38);
-        let (state, branch, url, _) = state_for(&app, Some(&here), &lookup).unwrap();
+        let (state, branch, url, _) = state_for(&app, Some(&here), None, &lookup).unwrap();
         assert_eq!(
             (state, branch.as_deref(), url.as_deref()),
             (State::Clean, Some("fix/38"), Some(url38))
         );
         // Its branch checked out nowhere: nothing to read there, so the cwd.
         let gone = taken(&app, "fix/99", "https://example.com/pr/9");
-        let (_, branch, ..) = state_for(&app, Some(&gone), &lookup).unwrap();
+        let (_, branch, ..) = state_for(&app, Some(&gone), None, &lookup).unwrap();
         assert_eq!(branch.as_deref(), Some("fix/38"));
     }
 
@@ -1016,7 +1034,7 @@ mod tests {
         let read = |cwd: &Path| {
             let dir = judged(cwd, Some(&item), Some(&app)).expect("the session's work");
             assert_eq!(dir.canonicalize().unwrap(), piece.canonicalize().unwrap());
-            let (state, branch, ..) = state_for(cwd, Some(&item), &lookup).unwrap();
+            let (state, branch, ..) = state_for(cwd, Some(&item), Some(&app), &lookup).unwrap();
             (state, branch.unwrap_or_default())
         };
         // Nothing of its own yet: the launch's PR is green, the piece clean.
@@ -1032,5 +1050,75 @@ mod tests {
         git(&piece, &["push", "--quiet", "-u", "origin", "fix/65"]);
         assert_eq!(read(&app), (State::NoPr, "fix/65".into()));
         assert_eq!(read(&piece), (State::NoPr, "fix/65".into()));
+    }
+
+    /// Backlog #415, the mirror of #410: while the session builds the next piece,
+    /// a review fix it makes in the launch worktree (on the PR's branch, as
+    /// `review_how` tells it) and leaves uncommitted or unpushed is its work too.
+    #[test]
+    fn a_review_fix_left_in_the_launch_is_read_while_the_next_piece_builds() {
+        let repo = Repo::new("revfix");
+        let app = repo.app();
+        git(&app, &["checkout", "--quiet", "-b", "fix/38"]);
+        std::fs::write(app.join("a.txt"), "38").unwrap();
+        commit(&app, "38");
+        git(&app, &["push", "--quiet", "-u", "origin", "fix/38"]);
+        let url38 = "https://example.com/pr/98";
+        let lookup = |_: &Path, which: &str| match which {
+            w if w == "fix/38" || w == url38 => Pr::Open {
+                url: url38.into(),
+                failed: Vec::new(),
+                conflicts: None,
+                head: String::new(),
+                settled: true,
+                author: String::new(),
+            },
+            _ => Pr::None,
+        };
+        let piece = repo.0.join("app-65");
+        let path = piece.to_str().unwrap();
+        git(
+            &app,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "fix/65",
+                path,
+                "origin/main",
+            ],
+        );
+        let item = Item {
+            pr: None,
+            ..taken(&app, "fix/65", "")
+        };
+        let read = |cwd: &Path| {
+            let (state, branch, ..) = state_for(cwd, Some(&item), Some(&app), &lookup).unwrap();
+            (state, branch.unwrap_or_default())
+        };
+        assert_eq!(read(&app), (State::Clean, "fix/65".into()));
+        // The review fix, left uncommitted in the launch: seen from either cwd.
+        std::fs::write(app.join("a.txt"), "38 fixed").unwrap();
+        assert_eq!(read(&app), (State::Uncommitted, "fix/38".into()));
+        assert_eq!(read(&piece), (State::Uncommitted, "fix/38".into()));
+        // Committed, not pushed.
+        commit(&app, "38 fixed");
+        assert_eq!(read(&piece), (State::Unpushed, "fix/38".into()));
+        // Pushed: the PR is open and green again, so nothing's left.
+        git(&app, &["push", "--quiet"]);
+        assert_eq!(read(&piece), (State::Clean, "fix/65".into()));
+        // The piece's own work comes first while there is some.
+        std::fs::write(app.join("a.txt"), "38 again").unwrap();
+        std::fs::write(piece.join("a.txt"), "65").unwrap();
+        assert_eq!(read(&app), (State::Uncommitted, "fix/65".into()));
+        // A launch in another repository isn't this work's.
+        git(&piece, &["checkout", "--quiet", "a.txt"]);
+        let elsewhere = Repo::new("elsewhere");
+        let other = elsewhere.app();
+        git(&other, &["checkout", "--quiet", "-b", "fix/1"]);
+        std::fs::write(other.join("a.txt"), "dirty").unwrap();
+        let (state, ..) = state_for(&piece, Some(&item), Some(&other), &lookup).unwrap();
+        assert_eq!(state, State::Clean);
     }
 }

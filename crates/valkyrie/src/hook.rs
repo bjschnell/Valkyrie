@@ -308,7 +308,8 @@ fn policy_block(payload: &mut Value) -> Option<String> {
         *seen.borrow_mut() = Some(pr.clone());
         pr
     };
-    let (state, branch, url, _) = work::state_for(&dir, item.as_ref(), &pr)?;
+    // Read in the launch when work left there is what's short (#415).
+    let (state, branch, url, dir) = work::state_for(&dir, item.as_ref(), launch.as_deref(), &pr)?;
     let branch = branch.unwrap_or_default();
     let named = |source: policy::Source| match source {
         policy::Source::User(id) => (id, "user"),
