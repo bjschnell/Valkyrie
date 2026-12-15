@@ -1789,10 +1789,12 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 branch,
                 pr,
                 steal,
-            } => (
-                req,
-                registry.take_item(id, branch.as_deref(), pr.as_deref(), steal, peer),
-            ),
+                checkout,
+            } => {
+                let taken =
+                    registry.take_item(id, branch.as_deref(), pr.as_deref(), checkout, steal, peer);
+                (req, taken.await)
+            }
             ClientMsg::AdoptSession {
                 req,
                 session,

@@ -700,8 +700,8 @@ pub enum ClientMsg {
         why: String,
     },
     /// Claims an accepted item for the caller's session, as a launch would link it,
-    /// so its lane follows that session; and records its branch and pull request,
-    /// when given. From inside a valk session only, agent or user. Refused while
+    /// so its lane follows that session; and records its branch, pull request and
+    /// checkout, when given. From inside a valk session only, agent or user. Refused while
     /// another live session is on the item, unless the user `steal`s it (protocol
     /// 17), which hands it to their session. Replies `Item`.
     TakeItem {
@@ -713,6 +713,11 @@ pub enum ClientMsg {
         pr: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steal: bool,
+        /// The linked worktree the work is in, on the item's branch, when the
+        /// session made it itself (backlog #411): recorded as the item's
+        /// checkout, so shipping takes it away as it does a launch's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkout: Option<PathBuf>,
     },
     /// Writes an item down for a live agent session started outside the backlog
     /// and links that session to it, as a launch would, so its lane follows the

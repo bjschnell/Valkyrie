@@ -1325,13 +1325,15 @@ impl Client {
         }
     }
 
-    /// Claims an item for the session this process runs in, with its branch and
-    /// pull request if given; `steal` takes it from another session (the user's).
+    /// Claims an item for the session this process runs in, with its branch, pull
+    /// request and checkout if given; `steal` takes it from another session (the
+    /// user's).
     pub async fn take_item(
         &self,
         id: u32,
         branch: Option<String>,
         pr: Option<String>,
+        checkout: Option<std::path::PathBuf>,
         steal: bool,
     ) -> Result<crate::Item> {
         match self
@@ -1341,6 +1343,7 @@ impl Client {
                 branch,
                 pr,
                 steal,
+                checkout,
             })
             .await?
         {

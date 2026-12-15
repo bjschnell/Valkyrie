@@ -1358,6 +1358,7 @@ mod tests {
             branch: None,
             pr: None,
             steal: false,
+            checkout: None,
         };
         assert!(!allowed(&take));
         let add = |take| ClientMsg::AddItem {

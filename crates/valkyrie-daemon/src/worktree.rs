@@ -296,6 +296,35 @@ pub(crate) fn valid(branch: &str) -> Result<()> {
     Ok(())
 }
 
+/// `dir` resolved, when it's a linked worktree of `repo` with `branch` checked
+/// out: one a session made itself for an item it takes (backlog #411), which
+/// shipping may then take away. Anything else is refused, the main checkout
+/// above all, so a take can't point shipping at a folder that isn't the item's.
+pub(crate) fn own_checkout(dir: &Path, repo: Option<&Path>, branch: &str) -> Result<PathBuf> {
+    let shown = dir.display();
+    let Ok(dir) = valkyrie_proto::canonical(dir) else {
+        bail!("{shown} isn't there");
+    };
+    if !project::in_git(&dir) || project::checkout(&dir) != dir {
+        bail!("{shown} isn't a git checkout's top folder");
+    }
+    let Some(repo) = repo else {
+        bail!("the item has no repository for {shown} to be a worktree of");
+    };
+    let root = project::root(&dir);
+    if root == dir {
+        bail!("{shown} is the main checkout, which shipping never takes; name a worktree");
+    }
+    if valkyrie_proto::canonical(repo).ok().as_deref() != Some(root.as_path()) {
+        bail!("{shown} isn't a worktree of {}", repo.display());
+    }
+    match git_out(&dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        Ok(on) if on == branch => Ok(dir),
+        Ok(on) => bail!("{shown} is on {on}, not the item's branch {branch}"),
+        Err(_) => bail!("{shown} isn't on the item's branch {branch}"),
+    }
+}
+
 fn has_branch(checkout: &Path, branch: &str) -> bool {
     let reference = format!("refs/heads/{branch}");
     git(checkout, &["rev-parse", "--verify", "--quiet", &reference]).is_ok()
@@ -1097,6 +1126,43 @@ pub(crate) mod tests {
         assert!(
             !gone && repo.main().exists(),
             "the main checkout is never taken"
+        );
+    }
+
+    /// Backlog #411: a take records only a linked worktree of the item's
+    /// repository on the item's branch as its checkout.
+    #[test]
+    fn a_take_records_only_its_own_worktree_on_the_items_branch() {
+        let repo = Repo::new("own");
+        let other = Repo::new("own-other");
+        let made = create(&repo.main(), "feat/4-next", None).unwrap();
+        let at = made.start.clone();
+        let main = repo.main();
+        let shown = |r: Result<PathBuf>| r.map_err(|e| e.to_string());
+
+        assert_eq!(
+            shown(own_checkout(&at, Some(&main), "feat/4-next")),
+            Ok(at.clone())
+        );
+        let refused = |dir: &Path, repo: Option<&Path>, branch: &str, why: &str| {
+            let err = shown(own_checkout(dir, repo, branch)).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        };
+        refused(&main, Some(&main), "main", "is the main checkout");
+        refused(&at, Some(&main), "feat/5-else", "is on feat/4-next, not");
+        refused(
+            &at,
+            Some(&other.main()),
+            "feat/4-next",
+            "isn't a worktree of",
+        );
+        refused(&at.join("src"), Some(&main), "feat/4-next", "top folder");
+        refused(&at, None, "feat/4-next", "no repository");
+        refused(
+            &repo.0.join("gone"),
+            Some(&main),
+            "feat/4-next",
+            "isn't there",
         );
     }
 
