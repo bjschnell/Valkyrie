@@ -64,6 +64,10 @@ const MANAGED_EVERY: Duration = Duration::from_secs(2);
 /// A managed server outlives its daemon this many looks: long enough for an
 /// upgrade to hand the socket over, short enough not to hold the port for long.
 const MANAGED_ORPHANED: u32 = 5;
+/// The daemon's pid, which it hands the managed server it starts (backlog
+/// #421): read as the server starts up, its parent may already be whoever
+/// adopted it.
+pub const MANAGED_DAEMON_ENV: &str = "VALK_WEB_DAEMON";
 
 /// Ends once a daemon-started server should stop: the setting is off, the daemon
 /// that started it died (it was reparented: killed, crashed), or its daemon
@@ -72,10 +76,15 @@ const MANAGED_ORPHANED: u32 = 5;
 /// The parent counts first (backlog #400): a daemon killed and started again on
 /// the same socket answers here, so the old server, on the old binary, would keep
 /// the port from the new daemon's own. An upgrade handoff execs in place, as does
-/// this server when it follows one, so neither changes the parent.
+/// this server when it follows one, so neither changes the parent, and the
+/// exec keeps `MANAGED_DAEMON_ENV`. A server started without it (by a daemon
+/// from before #421) takes its parent now for its daemon.
 async fn managed_until_stopped(socket: PathBuf) -> &'static str {
     #[cfg(unix)]
-    let daemon = std::os::unix::process::parent_id();
+    let daemon = std::env::var(MANAGED_DAEMON_ENV)
+        .ok()
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(std::os::unix::process::parent_id);
     let mut missed = 0;
     loop {
         tokio::time::sleep(MANAGED_EVERY).await;
