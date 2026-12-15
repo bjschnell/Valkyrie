@@ -6,7 +6,7 @@ template's fixed text, never your body as prose.
 
 ## ship: finishing the job
 
-When a Claude agent is about to end its turn with work short of
+When a Claude or Codex agent is about to end its turn with work short of
 where you ship it, the hook keeps it going instead, with fixed text that has it
 run your checks and then commit, push, or open a pull request. It never merges
 and never pushes the default branch. Its settings live in two places
@@ -71,7 +71,7 @@ marks a whole repository (or, with `--global`, every one).
 
 ## ci-fix: staying on a red pull request
 
-With `ci: gh` set for a repository, a Claude agent about to stop with a pull
+With `ci: gh` set for a repository, a Claude or Codex agent about to stop with a pull
 request whose checks failed is kept going: it reads the failing logs, fixes
 them, pushes and waits for the checks. If the failure is in code it didn't
 change, it files a bug instead of retrying. This happens at most twice per pull
@@ -84,7 +84,7 @@ and, with `ci: gh` set, types ci-fix's text into the idle agent without asking.
 Those tries count toward the same two.
 
 With `ci: agent`, for CI that posts nothing to GitHub, Valkyrie can't see a red
-build. A Claude agent that stops with an open pull request is asked once to
+build. A Claude or Codex agent that stops with an open pull request is asked once to
 check the branch's CI with its own tools, fix and push if it's red, or stop and
 say why. It asks once per pushed commit and at most twice per pull request, and
 takes the agent's word for the result

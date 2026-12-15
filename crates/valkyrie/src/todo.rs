@@ -150,6 +150,10 @@ pub enum TodoCmd {
         /// The pull request's https:// URL.
         #[arg(long, value_name = "URL")]
         pr: Option<String>,
+        /// The worktree you made for it, on its branch: shipping it takes that
+        /// away, as it does a launch's.
+        #[arg(long, value_name = "DIR")]
+        checkout: Option<PathBuf>,
         /// Take it from the session already on it (yours to do, not an agent's).
         #[arg(long)]
         steal: bool,
@@ -401,6 +405,7 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                 text.clear();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
             }
+            let dir_for_refs = dir.clone();
             let cwd = match (dir, no_folder) {
                 (_, true) => None,
                 (Some(dir), _) => Some(std::path::absolute(dir)?),
@@ -413,7 +418,12 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                 .into_iter()
                 .map(std::path::absolute)
                 .collect::<std::io::Result<_>>()?;
-            let names = Items::load(client).await?;
+            // A bare `--after N` is read in the repository the item goes into,
+            // which `-C` or `--no-folder` may make other than the one you're in.
+            let mut names = Items::load(client).await?;
+            if let Some(repo) = repo_of(dir_for_refs, no_folder)? {
+                names.here = repo;
+            }
             let new = NewItem {
                 parent: parent.as_ref().map(|p| names.resolve(p)).transpose()?,
                 title: if body.is_some() {
@@ -721,13 +731,18 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
             id,
             branch,
             pr,
+            checkout,
             steal,
         } => {
             let id = or_mine(client, id).await?;
-            let item = client.take_item(id, branch, pr, steal).await?;
+            let checkout = checkout.map(std::path::absolute).transpose()?;
+            let item = client.take_item(id, branch, pr, checkout, steal).await?;
             let mut has = Vec::new();
             if let Some(b) = &item.branch {
                 has.push(format!("branch {b}"));
+            }
+            if let Some(c) = &item.checkout {
+                has.push(format!("in {}", c.display()));
             }
             if let Some(pr) = &item.pr {
                 has.push(format!("PR {pr}"));

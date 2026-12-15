@@ -110,7 +110,7 @@ pub enum Change {
 /// Whether `anchors` (files under `root`) changed enough since `commit` to doubt
 /// what was said about them: one deleted, or [`CHURN_LINES`] lines changed on
 /// `root`'s side since it and `commit` forked. Runs `git` in `root`. Shared by
-/// decisions and agent notes (ADR-0017 §6).
+/// decisions and the retro's lessons (ADR-0017 §6, ADR-0025 §5).
 pub fn changed(root: &Path, anchors: &[String], commit: Option<&str>) -> Option<Change> {
     if anchors.is_empty() {
         return None;

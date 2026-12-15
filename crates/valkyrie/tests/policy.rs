@@ -176,6 +176,19 @@ fn run_hook_launched(
     socket: &Path,
     launch: Option<&Path>,
 ) -> String {
+    run_agent_hook("claude", dir, repo, active, bin, socket, launch)
+}
+
+/// `run_hook_launched`, as `valk hook <agent>`.
+fn run_agent_hook(
+    agent: &str,
+    dir: &Path,
+    repo: &Path,
+    active: bool,
+    bin: Option<&Path>,
+    socket: &Path,
+    launch: Option<&Path>,
+) -> String {
     let mut path = std::env::var_os("PATH").unwrap_or_default();
     if let Some(bin) = bin {
         let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
@@ -187,7 +200,7 @@ fn run_hook_launched(
         None => hook.env_remove("VALK_LAUNCH_DIR"),
     };
     let mut child = hook
-        .args(["hook", "claude"])
+        .args(["hook", agent])
         .env("VALK_SESSION", "1")
         .env("VALK_SOCKET", socket)
         .env("VALK_CONTEXT", dir.join("context"))
@@ -294,6 +307,59 @@ fn a_ship_policy_keeps_the_turn_going_until_work_is_where_the_user_ships_it() {
         ..new
     };
     assert!(store.decide(&bad, human, 2).is_err());
+}
+
+#[test]
+fn a_ship_policy_keeps_a_codex_turn_going_too() {
+    // Codex's Stop blocks like Claude's (backlog #356): same output, and the next
+    // stop says `stop_hook_active`.
+    let dir =
+        Dir(std::env::temp_dir().join(format!("valkyrie-policy-codex-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = dir.0.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "init"]);
+    git(&repo, &["checkout", "--quiet", "-b", "fix"]);
+    std::fs::write(repo.join("a.txt"), "fixed").unwrap();
+    let store = valkyrie_context::Store::new(dir.0.join("context"));
+    let new = NewDecision {
+        cwd: repo.clone(),
+        title: "Ship finished work by pushing its branch".into(),
+        body: "template: ship\nuntil: push\nchecks: true".into(),
+        kind: DecisionKind::Policy,
+        propose: false,
+        supersedes: None,
+        review_every: None,
+        session: None,
+        scope: None,
+    };
+    let human = Provenance {
+        by: "human".into(),
+        ..Default::default()
+    };
+    store.decide(&new, human, 1).unwrap();
+    let socket = dir.0.join("run/none.sock");
+    let hook = |agent: &str, active: bool| {
+        run_agent_hook(agent, &dir.0, &repo, active, None, &socket, None)
+    };
+
+    let out = hook("codex", false);
+    let block: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(block["decision"], "block", "{out}");
+    assert!(
+        block["reason"]
+            .as_str()
+            .unwrap()
+            .contains("`fix` has changes that aren't committed"),
+        "{out}"
+    );
+    // Once per turn, as for Claude.
+    assert_eq!(hook("codex", true), "");
+    // An agent whose Stop can't block isn't answered.
+    assert_eq!(hook("generic", false), "");
 }
 
 #[test]

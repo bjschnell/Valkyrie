@@ -18,6 +18,10 @@
 //! merges a pull request or pushes to the default branch gets Claude's "ask", a
 //! confirm the user answers at their own terminal, or Codex's refusal.
 //!
+//! Before Claude's tool call, a peer's fix for its last failure (backlog #353),
+//! left by the daemon, is claimed and printed as the call's context, once; with
+//! the merge guard's answer when that comes too.
+//!
 //! And a second look (backlog #352): after Claude's or Codex's tool call, a suggestion the
 //! daemon left for this session is claimed and printed as the call's context,
 //! once, and the payload says so, so the daemon takes the next call of that tool
@@ -98,13 +102,15 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
         codex_failure(&mut payload);
     }
     let mut payload = slim(payload);
-    let block = (agent == "claude")
-        .then(|| policy_block(&mut payload))
-        .flatten();
+    let block = polices(agent).then(|| policy_block(&mut payload)).flatten();
     let block = wrap_nudge(agent, &mut payload, block, my_turn);
     let look = matches!(agent, "claude" | "codex")
         .then(|| second_look(&mut payload, &event, socket, session))
         .flatten();
+    let fix = (agent == "claude")
+        .then(|| peer_fix(&mut payload, socket, session))
+        .flatten();
+    let guard = pre_answer(guard, fix);
     let sent = send(socket, session, agent, sent_us, payload);
     if let Some(look) = look {
         println!("{look}");
@@ -209,6 +215,41 @@ fn second_look(
     }))
 }
 
+/// One answer per `PreToolUse`: a peer's fix rides in the merge guard's when
+/// both come.
+fn pre_answer(guard: Option<Value>, fix: Option<String>) -> Option<Value> {
+    match (guard, fix) {
+        (Some(mut decision), Some(fix)) => {
+            decision["hookSpecificOutput"]["additionalContext"] = fix.into();
+            Some(decision)
+        }
+        (None, Some(fix)) => Some(serde_json::json!({
+            "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": fix}
+        })),
+        (guard, None) => guard,
+    }
+}
+
+/// Before a main-thread tool call, a peer's fix the daemon left for this
+/// session's last failure (backlog #353), claimed once, for the call's context.
+fn peer_fix(
+    payload: &mut Value,
+    socket: &Path,
+    session: valkyrie_proto::SessionId,
+) -> Option<String> {
+    if payload["hook_event_name"] != "PreToolUse" || !payload["agent_id"].is_null() {
+        return None;
+    }
+    let path = valkyrie_context::peerfix::pending(socket, session);
+    // Nearly always absent: one stat on the hot path.
+    if !path.exists() {
+        return None;
+    }
+    let text = valkyrie_context::peerfix::claim(&path)?;
+    payload["valk_peer_fix_delivered"] = true.into();
+    Some(text)
+}
+
 fn send(
     socket: &Path,
     session: valkyrie_proto::SessionId,
@@ -231,14 +272,22 @@ fn send(
     Ok(())
 }
 
+/// Whether `agent`'s `Stop` hook can keep a turn going, so the policies answer
+/// its stops (ADR-0013 §5): Claude's, and Codex's since 0.177.0 (backlog #356),
+/// which takes the same `{"decision": "block", "reason": …}` and marks the next
+/// stop `stop_hook_active`.
+fn polices(agent: &str) -> bool {
+    matches!(agent, "claude" | "codex")
+}
+
 /// On a main-thread `Stop`, the user's accepted policies (ADR-0013): the text to
 /// keep the turn going, with the payload marked so the daemon doesn't count a turn
 /// end. `ship` (the user's habit with the project's settings over it, ADR-0016)
 /// answers work short of where the user ships it; `ci-fix`, on where the
 /// repository's `ci: gh` is accepted, answers a pull request whose checks failed,
 /// at most [`policy::CI_FIX_LIMIT`] times per pull request, and marks the stop
-/// after that `valk_ci_fix_spent`. Once per turn: Claude says `stop_hook_active`
-/// when the stop follows a block.
+/// after that `valk_ci_fix_spent`. Once per turn: Claude and Codex say
+/// `stop_hook_active` when the stop follows a block.
 fn policy_block(payload: &mut Value) -> Option<String> {
     use valkyrie_context::policy;
     use valkyrie_daemon::work;
@@ -292,7 +341,8 @@ fn policy_block(payload: &mut Value) -> Option<String> {
         *seen.borrow_mut() = Some(pr.clone());
         pr
     };
-    let (state, branch, url, _) = work::state_for(&dir, item.as_ref(), &pr)?;
+    // Read in the launch when work left there is what's short (#415).
+    let (state, branch, url, dir) = work::state_for(&dir, item.as_ref(), launch.as_deref(), &pr)?;
     let branch = branch.unwrap_or_default();
     let named = |source: policy::Source| match source {
         policy::Source::User(id) => (id, "user"),
@@ -422,7 +472,7 @@ fn wrap_nudge(
 ) -> Option<String> {
     if payload["hook_event_name"] != "Stop"
         || !payload["agent_id"].is_null()
-        || !matches!(agent, "claude" | "codex")
+        || !polices(agent)
         || !valkyrie_tui::context_enabled()
     {
         return block;
@@ -956,6 +1006,48 @@ mod tests {
             codex_failure(&mut p);
             assert_eq!(p, before);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_peers_fix_is_handed_over_once_before_a_main_thread_tool_call() {
+        let dir = std::env::temp_dir().join(format!("valk-fix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("d.sock");
+        let path = valkyrie_context::peerfix::pending(&socket, 7);
+        let pre = || pre_tool("cargo build");
+        let mut p = pre();
+        assert_eq!(peer_fix(&mut p, &socket, 7), None);
+        assert!(p["valk_peer_fix_delivered"].is_null());
+        valkyrie_context::ghost::leave(&path, "Peer: try Y.").unwrap();
+        // Not after a call, not in a subagent's, not another session's.
+        let mut post = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"});
+        assert_eq!(peer_fix(&mut post, &socket, 7), None);
+        let mut sub = pre();
+        sub["agent_id"] = "a1".into();
+        assert_eq!(peer_fix(&mut sub, &socket, 7), None);
+        assert_eq!(peer_fix(&mut pre(), &socket, 8), None);
+        let mut p = pre();
+        let fix = peer_fix(&mut p, &socket, 7).unwrap();
+        assert_eq!(fix, "Peer: try Y.");
+        assert_eq!(p["valk_peer_fix_delivered"], true);
+        assert_eq!(peer_fix(&mut pre(), &socket, 7), None);
+        // Alone, it's the call's context; with the merge guard, it rides along.
+        let out = pre_answer(None, Some(fix.clone())).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert_eq!(
+            out["hookSpecificOutput"]["additionalContext"],
+            "Peer: try Y."
+        );
+        let mut payload = pre_tool("gh pr merge 81 --squash");
+        let guard = merge_guard("claude", &mut payload, &OnMain);
+        let out = pre_answer(guard, Some(fix)).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert_eq!(
+            out["hookSpecificOutput"]["additionalContext"],
+            "Peer: try Y."
+        );
+        assert_eq!(pre_answer(None, None), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

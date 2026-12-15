@@ -81,6 +81,9 @@ to paired devices.
   Claude model it uses, and `ghost_codex_model` the Codex one (default: Codex's
   own). `ghost_calls` (default 40) is how many tool calls without a file
   changing count as stuck.
+- `peer_fixes` (`on`/`off`, on by default; `VALK_PEER_FIXES` overrides it):
+  tell an agent whose tool call failed [the call that got another session past
+  the same failure](past-sessions.md#a-peers-fix-on-the-same-failure).
 - `quota_hold` (default 95): the percent of the week's quota past which work
   Valkyrie starts on its own waits for the week to reset. For now that's only
   the second look.

@@ -295,76 +295,14 @@ impl Registry {
         })
     }
 
-    /// Writes an agent note (ADR-0017). Where it came from is worked out here,
-    /// from the connecting process and the checkout's `HEAD`, never the client.
-    pub(crate) fn note(&self, new: valkyrie_proto::NewNote, peer: Option<Peer>) -> Result<Reply> {
-        let caller = self.caller(peer);
-        let provenance = Provenance {
-            // Fail closed, as for decisions: anything not shown to be a human's is
-            // an agent's.
-            by: if caller.agent.is_some() {
-                "agent"
-            } else {
-                "user"
-            }
-            .into(),
-            session: caller.session.as_ref().map(|s| s.info().name),
-            conversation: caller.session.as_ref().and_then(|s| s.conversation()),
-            // Before taking the lock: it runs `git`.
-            commit: valkyrie_context::project::head(&new.cwd),
-            cwd: Some(new.cwd.clone()),
-        };
-        // Past a tombstone only from the user's own terminal: a paired device
-        // counts as the user, but this is checked here too, not only by the web
-        // app's allow-list.
-        if new.force && (caller.bridge || caller.desktop) {
-            bail!("--force is for the user's own terminal");
-        }
-        let note = self
-            .context
-            .locked()
-            .note(&new, provenance, None, now_secs())?;
-        tracing::info!(
-            id = note.id,
-            project = %note.project.display(),
-            by = note.by,
-            replaces = note.replaces,
-            "note written"
-        );
-        let _ = self.notes_written.send(note.project.clone());
-        Ok(Reply::Note {
-            note: Box::new(note),
-        })
-    }
-
-    /// A project's notes, each live one's staleness worked out, with the
-    /// tombstones.
-    pub(crate) fn notes(&self, cwd: Option<&Path>) -> Reply {
-        let (mut notes, mut deleted) = (Vec::new(), Vec::new());
-        {
-            let store = self.context.locked();
-            let roots = match cwd {
-                Some(cwd) => vec![valkyrie_context::project::root(cwd)],
-                None => store.projects(),
-            };
-            for root in roots {
-                notes.extend(store.notes(&root));
-                deleted.extend(store.deleted_notes(&root));
-            }
-        }
-        // After the lock: it runs `git` once per note with anchors.
-        for n in &mut notes {
-            let root = n.project.clone();
-            n.stale = valkyrie_context::notes::staleness(&root, n);
-        }
-        Reply::Notes {
-            listing: valkyrie_proto::NotesListing { notes, deleted },
-        }
-    }
-
-    /// Deletes a note, leaving a tombstone. Anyone may (notes are unreviewed); an
-    /// agent's deletion is shown to the user in `valk notes health`.
-    pub(crate) fn note_rm(&self, cwd: &Path, id: u32, peer: Option<Peer>) -> Result<Reply> {
+    /// Forgets the retro's lesson on a past-session moment, leaving a tombstone
+    /// (ADR-0025 §4). Anyone may; who did is recorded.
+    pub(crate) fn forget_label(
+        &self,
+        cwd: &Path,
+        moment: &str,
+        peer: Option<Peer>,
+    ) -> Result<Reply> {
         let caller = self.caller(peer);
         let root = valkyrie_context::project::root(cwd);
         let by = if caller.agent.is_some() {
@@ -373,12 +311,44 @@ impl Registry {
             "user"
         };
         let session = caller.session.as_ref().map(|s| s.info().name);
-        let tombstone = self
-            .context
-            .locked()
-            .rm_note(&root, id, by, session, now_secs())?;
-        tracing::info!(id, project = %root.display(), by, "note deleted");
-        Ok(Reply::Tombstone { tombstone })
+        let tombstone =
+            self.context
+                .locked()
+                .forget_label(&root, moment, by, session, now_secs())?;
+        tracing::info!(call = tombstone.call, project = %root.display(), by, "lesson forgotten");
+        Ok(Reply::LabelForgotten { tombstone })
+    }
+
+    /// The retro's lessons in the project holding `cwd`, or in every project,
+    /// newest first (#425). Staleness runs `git`: call it off the async threads.
+    pub(crate) fn lessons(&self, cwd: Option<&Path>) -> Reply {
+        let labels: Vec<(PathBuf, valkyrie_proto::Label)> = {
+            let store = self.context.locked();
+            let roots = match cwd {
+                Some(cwd) => vec![valkyrie_context::project::root(cwd)],
+                None => store.projects(),
+            };
+            roots
+                .into_iter()
+                .flat_map(|root| {
+                    store
+                        .labels(&root)
+                        .into_iter()
+                        .map(move |l| (root.clone(), l))
+                })
+                .collect()
+        };
+        // After the lock: one `git diff` per lesson that names a file.
+        let mut lessons: Vec<valkyrie_proto::Lesson> = labels
+            .into_iter()
+            .map(|(project, label)| valkyrie_proto::Lesson {
+                stale: valkyrie_context::labels::staleness(&project, &label),
+                project,
+                label,
+            })
+            .collect();
+        lessons.sort_by_key(|l| std::cmp::Reverse(l.label.created));
+        Reply::Lessons { lessons }
     }
 
     /// Only a human may act on decisions; through the `valk web` bridge, that is
@@ -524,6 +494,11 @@ impl Registry {
         if let Some(look) = valkyrie_context::ghost::claim(&pending) {
             me.ghost_delivered();
             said.push(look);
+        }
+        // A peer's fix for its last failure, if no tool call claimed it (#353).
+        let fix = valkyrie_context::peerfix::pending(&self.host.socket, id);
+        if let Some(fix) = valkyrie_context::peerfix::claim(&fix) {
+            said.push(fix);
         }
         if !said.is_empty() {
             if !text.is_empty() {
@@ -858,6 +833,63 @@ mod tests {
             s.kill();
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn lessons_list_every_projects_newest_first_and_forgetting_drops_one() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-lessons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (api, web) = (dir.join("api"), dir.join("web"));
+        for repo in [&api, &web] {
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+        }
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let label = |repo: &Path, call: &str, text: &str, at: u64| {
+            let root = valkyrie_context::project::root(repo);
+            let new = valkyrie_context::labels::NewLabel {
+                conversation: "3a345b16-fa32".into(),
+                call: call.into(),
+                text: text.into(),
+                sig: "d51a2d6a955ae9cc".into(),
+                by: "valkyrie".into(),
+                session: Some("#271".into()),
+                commit: Some("abc1234".into()),
+                cwd: root.clone(),
+            };
+            registry.context.locked().label(&root, new, at).unwrap();
+        };
+        label(&api, "toolu_01A", "Use gh api --jq", 1);
+        label(&web, "toolu_01B", "Talk over the raw socket", 2);
+        let Reply::Lessons { lessons } = registry.lessons(None) else {
+            panic!("not lessons");
+        };
+        let calls: Vec<&str> = lessons.iter().map(|l| l.label.call.as_str()).collect();
+        assert_eq!(calls, ["toolu_01B", "toolu_01A"]);
+        assert_eq!(lessons[1].project, valkyrie_context::project::root(&api));
+        assert_eq!(lessons[0].label.session, "#271");
+        // One project's, as the CLI would ask from inside it.
+        let Reply::Lessons { lessons } = registry.lessons(Some(&api)) else {
+            panic!("not lessons");
+        };
+        assert_eq!(lessons.len(), 1);
+        // Forgotten by the ref a row carries: gone from the list.
+        let moment = valkyrie_proto::Label::moment_ref("3a345b16-fa32", "toolu_01A");
+        registry.forget_label(&api, &moment, None).unwrap();
+        let Reply::Lessons { lessons } = registry.lessons(None) else {
+            panic!("not lessons");
+        };
+        assert_eq!(lessons.len(), 1);
+        assert_eq!(lessons[0].label.call, "toolu_01B");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

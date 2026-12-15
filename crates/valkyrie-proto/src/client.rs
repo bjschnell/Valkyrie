@@ -535,32 +535,28 @@ impl Client {
         }
     }
 
-    pub async fn note(&self, note: crate::NewNote) -> Result<crate::Note> {
-        match self.request(|req| ClientMsg::Note { req, note }).await? {
-            Reply::Note { note } => Ok(*note),
+    /// Forgets the lesson on a past-session moment (ADR-0025 §4).
+    pub async fn forget_label(
+        &self,
+        cwd: PathBuf,
+        moment: String,
+    ) -> Result<crate::LabelTombstone> {
+        match self
+            .request(|req| ClientMsg::ForgetLabel { req, cwd, moment })
+            .await?
+        {
+            Reply::LabelForgotten { tombstone } => Ok(tombstone),
             other => bail!("unexpected reply: {other:?}"),
         }
     }
 
-    pub async fn notes(&self, cwd: PathBuf) -> Result<crate::NotesListing> {
+    /// The retro's lessons in every project, newest first (#425).
+    pub async fn lessons(&self) -> Result<Vec<crate::Lesson>> {
         match self
-            .request(|req| ClientMsg::Notes {
-                req,
-                cwd: Some(cwd),
-            })
+            .request(|req| ClientMsg::Lessons { req, cwd: None })
             .await?
         {
-            Reply::Notes { listing } => Ok(listing),
-            other => bail!("unexpected reply: {other:?}"),
-        }
-    }
-
-    pub async fn note_rm(&self, cwd: PathBuf, id: u32) -> Result<crate::Tombstone> {
-        match self
-            .request(|req| ClientMsg::NoteRm { req, cwd, id })
-            .await?
-        {
-            Reply::Tombstone { tombstone } => Ok(tombstone),
+            Reply::Lessons { lessons } => Ok(lessons),
             other => bail!("unexpected reply: {other:?}"),
         }
     }
@@ -1325,13 +1321,15 @@ impl Client {
         }
     }
 
-    /// Claims an item for the session this process runs in, with its branch and
-    /// pull request if given; `steal` takes it from another session (the user's).
+    /// Claims an item for the session this process runs in, with its branch, pull
+    /// request and checkout if given; `steal` takes it from another session (the
+    /// user's).
     pub async fn take_item(
         &self,
         id: u32,
         branch: Option<String>,
         pr: Option<String>,
+        checkout: Option<std::path::PathBuf>,
         steal: bool,
     ) -> Result<crate::Item> {
         match self
@@ -1341,6 +1339,7 @@ impl Client {
                 branch,
                 pr,
                 steal,
+                checkout,
             })
             .await?
         {

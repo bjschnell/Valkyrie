@@ -4890,6 +4890,13 @@ button.as-text {
   font: var(--type-heading);
 }
 
+.lesson-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+  line-height: 1.45;
+}
+
 .mem-facts {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -4985,13 +4992,6 @@ a.mem-reached-what {
 
 .mem-link + .mem-link {
   border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
-}
-
-.note-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: var(--text-md);
-  line-height: 1.45;
 }
 
 /* Search over session history (backlog #106). */

@@ -963,7 +963,7 @@ pub(crate) fn valk_command() -> String {
     valkyrie_context::valk_command()
 }
 
-/// `valk context-hook <agent>`: Claude Code's and Codex's context hook. At session
+/// `valk context-hook <agent>`: Claude Code's, Codex's and pi's context hook. At session
 /// start it prints the project's decisions as added context; with each prompt,
 /// what the other agents in the repository are doing, when that's news. Like `valk hook` it
 /// never fails and never prints anything else; outside a Valkyrie session it
@@ -971,7 +971,7 @@ pub(crate) fn valk_command() -> String {
 /// with `ambient` (the copy in the user's own settings) where the session's own
 /// settings already carry the hook.
 pub fn hook(agent: &str, ambient: bool) {
-    let ours = matches!(agent, "claude" | "codex")
+    let ours = matches!(agent, "claude" | "codex" | "pi")
         && std::env::var_os("VALK_SESSION").is_some()
         && !(ambient && std::env::var_os("VALK_SESSION_HOOKS").is_some());
     let mut raw = Vec::new();
@@ -997,6 +997,18 @@ pub fn hook(agent: &str, ambient: bool) {
         return;
     };
     let text = match event {
+        // pi pulls the rest through its `valkyrie` skill (backlog #389).
+        "SessionStart" if agent == "pi" => {
+            let root = valkyrie_context::project::root(&cwd);
+            let store = valkyrie_context::Store::new(store_base());
+            valkyrie_context::inject::lean(
+                &root,
+                &store.load(&root),
+                &store.load(&valkyrie_context::project::user()),
+                &valk_command(),
+            )
+        }
+        _ if agent == "pi" => return,
         "SessionStart" => {
             let root = valkyrie_context::project::root(&cwd);
             let store = valkyrie_context::Store::new(store_base());

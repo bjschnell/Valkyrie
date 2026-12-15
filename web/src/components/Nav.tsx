@@ -52,9 +52,9 @@ export const MEMORY_TABS: Tab[] = [
   { label: "Skills", hash: HASH.skills, warm: DESTS.memory.warm },
   { label: "Policies", hash: HASH.policies, warm: DESTS.memory.warm },
   { label: "Your habits", hash: HASH.habits, warm: DESTS.memory.warm },
-  { label: "Notes", hash: HASH.notes, warm: DESTS.memory.warm },
   { label: "Wiki", hash: HASH.wiki },
   { label: "Docs", hash: HASH.docs, warm: () => prefetch("docs", allDocs) },
+  { label: "Lessons", hash: HASH.lessons, warm: DESTS.memory.warm },
 ];
 
 export const HISTORY_TABS: Tab[] = [

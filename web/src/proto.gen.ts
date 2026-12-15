@@ -143,7 +143,13 @@ listen?: string | null, url?: string | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
   | { "t": "untangle", req: number, session: number, why: string, }
-  | { "t": "take_item", req: number, id: number, branch?: string | null, pr?: string | null, steal?: boolean, }
+  | { "t": "take_item", req: number, id: number, branch?: string | null, pr?: string | null, steal?: boolean, 
+/**
+ * The linked worktree the work is in, on the item's branch, when the
+ * session made it itself (backlog #411): recorded as the item's
+ * checkout, so shipping takes it away as it does a launch's.
+ */
+checkout?: string | null, }
   | { "t": "adopt_session", req: number, session: number, title?: string | null, kind: ItemKind, }
   | { "t": "my_item", req: number, }
   | { "t": "my_turn", req: number, }
@@ -193,9 +199,8 @@ remote: boolean, remove: boolean, }
  * Only sessions in this repository (its folder name).
  */
 repo?: string | null, limit?: number | null, }
-  | { "t": "note", req: number, note: NewNote, }
-  | { "t": "notes", req: number, cwd: string | null, }
-  | { "t": "note_rm", req: number, cwd: string, id: number, }
+  | { "t": "forget_label", req: number, cwd: string, moment: string, }
+  | { "t": "lessons", req: number, cwd: string | null, }
   | { "t": "wiki", req: number, cwd: string, }
   | { "t": "wiki_page", req: number, cwd: string, page: string, }
   | { "t": "wiki_explore", req: number, cwd: string, stale: boolean, agent: string, size: Size, 
@@ -842,6 +847,60 @@ label: string,
 added: boolean, };
 
 /**
+ * The retro's lesson on one past-session moment (ADR-0025 §2), stored in
+ * `<state dir>/context/<project>/labels.json`. Keyed by the failed tool call:
+ * relabelling a moment replaces its lesson, so two never sit side by side.
+ */
+export type Label = { 
+/**
+ * The Claude conversation the moment is in.
+ */
+conversation: string, 
+/**
+ * The failed call's id (`toolu_…`): what the label is keyed by.
+ */
+call: string, 
+/**
+ * The lesson: a title on the first line, then a sentence or two.
+ */
+text: string, 
+/**
+ * The failure signature of the moment, as `failures.jsonl` has it.
+ */
+sig: string, 
+/**
+ * `valkyrie` for the retro's.
+ */
+by: string, 
+/**
+ * The Valkyrie session it was written in, or `none`.
+ */
+session: string, 
+/**
+ * The checkout's `HEAD` when it was written.
+ */
+commit: string | null, 
+/**
+ * The files its text names, found when it was written (ADR-0017 §6).
+ */
+anchors: Array<string>, created: number, };
+
+/**
+ * What forgetting a label leaves in `labels-forgotten.jsonl`, so the retro
+ * doesn't write it again (ADR-0025 §4). The text is gone: only hashes of its
+ * words are kept, enough to recognise it.
+ */
+export type LabelTombstone = { conversation: string, call: string, sig: string, 
+/**
+ * Hashes of the words that carry its meaning, sorted.
+ */
+words: Array<string>, 
+/**
+ * `agent` or `user`.
+ */
+by: string, session: string, at: number, };
+
+/**
  * The digest's groups under "your moves", in order (doc 14 §4).
  */
 export type Lane = "in_flight" | "waiting_on_ci" | "finished";
@@ -888,6 +947,20 @@ waived?: Array<number>,
  * Seconds since the epoch.
  */
 made: number, };
+
+/**
+ * A lesson as Memory's Lessons tab lists it (#425): the label, the project it's
+ * in, and why it may be out of date.
+ */
+export type Lesson = { 
+/**
+ * The project's root, where `valk sessions forget` runs for it.
+ */
+project: string, label: Label, 
+/**
+ * A file it names was deleted or changed a lot since it was written.
+ */
+stale: string | null, };
 
 /**
  * A disk running low on space.
@@ -1005,64 +1078,6 @@ cwd?: string | null,
  * Files to keep with it (an upload's path, or any file the daemon can read).
  */
 attachments?: Array<string>, };
-
-/**
- * A note to write, as a client asks for it. Where it came from is the daemon's to
- * work out, never the client's (ADR-0017 rule 1).
- */
-export type NewNote = { cwd: string, text: string, 
-/**
- * The note this one corrects: it becomes `replaced` in the same write.
- */
-replaces: number | null, 
-/**
- * Write it even though it matches a deleted note. Only a human may.
- */
-force?: boolean, };
-
-/**
- * One note, as stored in `<state dir>/context/<project>/notes/NNNN.md`.
- */
-export type Note = { id: number, 
-/**
- * The repository it belongs to. Not stored in the file: the directory says.
- */
-project: string, text: string, status: NoteStatus, created: number, 
-/**
- * `agent`, `user` or `valkyrie`.
- */
-by: string, 
-/**
- * The Valkyrie session it was written in, or `none`.
- */
-session: string, conversation: string | null, 
-/**
- * The checkout's `HEAD` when it was written, read by the daemon itself.
- */
-commit: string | null, cwd: string | null, 
-/**
- * The files its text names, found when it was written.
- */
-anchors: Array<string>, 
-/**
- * The failure signature it came from, for a note the retro wrote.
- */
-sig: string | null, replaces: number | null, replaced_by: number | null, 
-/**
- * Why it may be out of date (ADR-0017 §6). Worked out when it's read, never
- * stored.
- */
-stale?: string | null, };
-
-/**
- * Where a note stands. Only a live one is ever served.
- */
-export type NoteStatus = "live" | "replaced" | "promoted";
-
-/**
- * A project's notes, every status, with its tombstones.
- */
-export type NotesListing = { notes: Array<Note>, deleted: Array<Tombstone>, };
 
 /**
  * Which ping sound a `Notify` makes, as the queue's own pings do: `request` for
@@ -1439,9 +1454,8 @@ against: Array<string>, worktrees: Array<Worktree>, }
   | { "t": "digest", digest: Digest, }
   | { "t": "history", sessions: Array<PastSession>, }
   | { "t": "search", results: SearchResults, }
-  | { "t": "note", note: Note, }
-  | { "t": "notes", listing: NotesListing, }
-  | { "t": "tombstone", tombstone: Tombstone, }
+  | { "t": "label_forgotten", tombstone: LabelTombstone, }
+  | { "t": "lessons", lessons: Array<Lesson>, }
   | { "t": "wiki", listing: WikiListing, }
   | { "t": "repos", list: RepoList, }
   | { "t": "served_to", sessions: Array<ServedTo>, }
@@ -1819,7 +1833,7 @@ why: string, alt?: StepAction | null, };
  * What the supervisor can do for a flagged session. Each is a fixed template;
  * no free text reaches an agent.
  */
-export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch" | "reassign" | "combine" | "continue";
+export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch" | "reassign" | "combine" | "continue" | "close";
 
 export type Style = { fg?: Color, bg?: Color, flags?: number, };
 
@@ -1853,21 +1867,6 @@ pr?: string | null, };
  * and the 16 ANSI colors (black to bright white), each as RGB.
  */
 export type TermColors = { fg: [number, number, number], bg: [number, number, number], ansi: Array<[number, number, number]>, };
-
-/**
- * What `valk notes rm` leaves behind in `notes/deleted.jsonl`, so nothing writes the
- * same note again (ADR-0017 rule 4). The text itself is gone: only hashes of its
- * words are kept, enough to recognise it.
- */
-export type Tombstone = { id: number, sig: string | null, 
-/**
- * Hashes of the words that carry its meaning, sorted.
- */
-words: Array<string>, 
-/**
- * `agent` or `user`.
- */
-by: string, session: string, at: number, };
 
 /**
  * What the PR poll last read of a pull request it watches (backlog #181,

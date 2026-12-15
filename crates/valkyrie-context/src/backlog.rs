@@ -573,6 +573,16 @@ impl Backlog {
         Ok(item)
     }
 
+    /// Records `dir` as the item's checkout: a worktree its taker made itself
+    /// (backlog #411), which shipping then takes away as it does a launch's.
+    pub fn checked_out(&self, id: u32, dir: PathBuf, now: u64) -> Result<Item> {
+        let mut item = self.get(id)?;
+        item.checkout = Some(dir);
+        item.updated = now;
+        self.write(&item)?;
+        Ok(item)
+    }
+
     /// Forgets the checkout once it's gone.
     pub fn cleared(&self, id: u32, now: u64) -> Result<Item> {
         let mut item = self.get(id)?;
@@ -1062,7 +1072,8 @@ fn review_how(n: u32, base: &str, here: &Path) -> String {
         "Build it in a new worktree off the up-to-date base, so this one ({}) stays on \
          the PR's branch: `git fetch`, then `git worktree add ../{dir}-{n} -b <branch> \
          origin/{base}`, and work there. Take it with `valk todo take {n} --branch \
-         <branch>`. This session's VALK_ITEM still names the item in review, so pass `-i \
+         <branch> --checkout ../{dir}-{n}`, so shipping it takes that worktree away. \
+         This session's VALK_ITEM still names the item in review, so pass `-i \
          {n}` to `valk todo note` and `{n}` to `valk todo take --pr`. If review comments or \
          CI on the PR come back, fix them here, on its branch.",
         here.display()
@@ -1296,6 +1307,11 @@ mod tests {
         assert!(take.contains("as policy #12 says"), "{take}");
         assert!(
             take.contains("`git worktree add ../repo-feat-2-3 -b <branch> origin/main`"),
+            "{take}"
+        );
+        // Recorded on the take, so shipping the piece takes its worktree away (#411).
+        assert!(
+            take.contains("`valk todo take 3 --branch <branch> --checkout ../repo-feat-2-3`"),
             "{take}"
         );
         assert!(take.contains("fix them here"), "{take}");
