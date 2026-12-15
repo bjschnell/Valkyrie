@@ -1482,9 +1482,14 @@ fn decisions_about_rewritten_files_are_flagged() {
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    // A human, as in agents_only_propose_and_never_review.
+    // A human, as in agents_only_propose_and_never_review, run to its end: a
+    // command can print a line, work, then print the next, so a file that ends
+    // in a newline may not be finished (backlog #426). A done marker is.
+    let runs = std::cell::Cell::new(0);
     let human = |line: &str| {
-        let (line, _go) = common::after_setsid(line);
+        runs.set(runs.get() + 1);
+        let done = out.join(format!("done-{}", runs.get()));
+        let (line, go) = common::after_setsid(&format!("{line}; echo > {}", done.display()));
         let status = Command::new("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
@@ -1499,6 +1504,8 @@ fn decisions_about_rewritten_files_are_flagged() {
             .status()
             .unwrap();
         assert!(status.success(), "{line}");
+        drop(go);
+        wait_for(&done);
     };
     let o = |name: &str| out.join(name).display().to_string();
     human(&format!(
@@ -1507,17 +1514,11 @@ fn decisions_about_rewritten_files_are_flagged() {
     ));
     assert!(wait_for(&out.join("decide")).contains("#1 recorded"));
     human(&format!("valk decisions show 1 > {} 2>&1", o("show")));
-    assert!(
-        wait_for(&out.join("show")).contains("anchors: src/auth.rs"),
-        "{}",
-        wait_for(&out.join("show"))
-    );
+    let show = wait_for(&out.join("show"));
+    assert!(show.contains("anchors: src/auth.rs"), "{show}");
     human(&format!("valk decisions health > {} 2>&1", o("before")));
-    assert!(
-        wait_for(&out.join("before")).contains("healthy"),
-        "{}",
-        wait_for(&out.join("before"))
-    );
+    let before = wait_for(&out.join("before"));
+    assert!(before.contains("healthy"), "{before}");
 
     std::fs::write(repo.join("src/auth.rs"), "fn b() {}\n".repeat(300)).unwrap();
     git(&["commit", "-qam", "rewrite"]);
