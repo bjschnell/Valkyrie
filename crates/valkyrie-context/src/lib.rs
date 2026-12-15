@@ -24,7 +24,6 @@ pub mod lifecycle;
 pub mod mine;
 pub mod model;
 pub mod moves;
-pub mod notes;
 pub mod outcome;
 pub mod peerfix;
 pub mod policy;
@@ -1135,7 +1134,7 @@ impl Store {
         self.record_lines(root, serves.iter().map(served::Serve::to_json), now)
     }
 
-    /// Records notes and transcript lines a search served (ADR-0017 rule 3), in
+    /// Records the transcript lines a search served (ADR-0017 rule 3), in
     /// the same log as decisions, the same way.
     pub fn record_found(&self, root: &Path, found: &[served::FoundServe], now: u64) -> Result<()> {
         self.record_lines(root, found.iter().map(served::FoundServe::to_json), now)
@@ -1202,7 +1201,7 @@ impl Store {
             .collect()
     }
 
-    /// The notes and transcript lines searches served in `root` over the last
+    /// The transcript lines searches served in `root` over the last
     /// [`served::SERVED_DAYS`] days, oldest first.
     pub fn found_served(&self, root: &Path, now: u64) -> Vec<served::FoundServe> {
         self.served_values(root, now)
@@ -2567,7 +2566,11 @@ mod tests {
         f.store.record_served(&f.repo, &[old], day).unwrap();
         let note = FoundServe {
             session: "valk:1".into(),
-            found: Found::Note(4),
+            found: Found::Transcript {
+                path: "/s.jsonl".into(),
+                line: 3,
+                call: Some("toolu_01".into()),
+            },
             layer: Layer::Search,
             at: 60 * day,
         };

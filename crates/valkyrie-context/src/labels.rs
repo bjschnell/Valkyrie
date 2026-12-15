@@ -5,11 +5,11 @@
 //! Search shows a label as its moment's headline ([`crate::recall`]); forgetting
 //! one leaves a tombstone so the retro doesn't write it again.
 
-use crate::{Store, extract, notes, project, shown, stale, write_atomic};
+use crate::{Store, extract, project, shown, stale, write_atomic};
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use valkyrie_proto::{Label, LabelTombstone, NoteStatus};
+use valkyrie_proto::{Label, LabelTombstone};
 
 /// Longest lesson kept (ADR-0025 §2).
 pub const MAX_LABEL: usize = 1000;
@@ -30,6 +30,15 @@ pub fn lesson_text(found: &extract::Found) -> String {
     extract::clip(&head, MAX_LABEL - 1)
 }
 
+/// Hashes of the words that carry `text`'s meaning: what a tombstone keeps instead
+/// of the text, enough for [`extract::similar`]'s test.
+pub fn word_hashes(text: &str) -> BTreeSet<String> {
+    extract::words(text)
+        .iter()
+        .map(|w| format!("{:016x}", project::fnv1a(w.as_bytes())))
+        .collect()
+}
+
 /// The tombstone a lesson matches, if any: one on the same moment, or one with
 /// most of the same words on any moment. A signature alone isn't enough: unrelated
 /// traps share one (ADR-0025, notes #5 and #6).
@@ -38,7 +47,7 @@ pub fn buried<'a>(
     call: &str,
     forgotten: &'a [LabelTombstone],
 ) -> Option<&'a LabelTombstone> {
-    let words = notes::word_hashes(text);
+    let words = word_hashes(text);
     forgotten.iter().find(|t| {
         t.call == call
             || (!words.is_empty() && extract::similar(&words, &t.words.iter().cloned().collect()))
@@ -188,7 +197,7 @@ impl Store {
             conversation: label.conversation.clone(),
             call: label.call.clone(),
             sig: label.sig.clone(),
-            words: notes::word_hashes(&label.text).into_iter().collect(),
+            words: word_hashes(&label.text).into_iter().collect(),
             by: by.to_owned(),
             session: session.unwrap_or_else(|| "none".into()),
             at: now,
@@ -213,8 +222,8 @@ impl Store {
     /// project (#417, ADR-0025 §2). A note names its conversation and failure
     /// signature; `failures.jsonl` gives the call that failed with it there, the
     /// one recorded nearest before the note. A note that can't be placed is
-    /// dropped. The note files stay until `valk note` goes (#419). Returns how
-    /// many it labelled.
+    /// dropped. Nothing else reads the note files since `valk note` went (#419);
+    /// they're left where they are. Returns how many it labelled.
     pub fn migrate_notes(&self, root: &Path) -> Result<usize> {
         let marker = self.base.join(project::key(root)).join(MIGRATED);
         if marker.exists() {
@@ -240,8 +249,8 @@ impl Store {
                 .push((v["at"].as_u64().unwrap_or(0), call.to_owned()));
         }
         let mut moved = 0;
-        for n in self.notes(root) {
-            if n.status != NoteStatus::Live || n.by != "valkyrie" {
+        for n in self.legacy_notes(root) {
+            if n.by != "valkyrie" {
                 continue;
             }
             let (Some(conversation), Some(sig)) = (&n.conversation, &n.sig) else {
@@ -283,6 +292,83 @@ impl Store {
         self.mark_project(root)?;
         std::fs::write(&marker, "")?;
         Ok(moved)
+    }
+
+    /// The live notes left in `notes/NNNN.md` by builds before #419, for
+    /// [`Self::migrate_notes`] only. A note another one replaced isn't live,
+    /// whatever its own file says.
+    fn legacy_notes(&self, root: &Path) -> Vec<LegacyNote> {
+        let dir = self.base.join(project::key(root)).join("notes");
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let notes: Vec<LegacyNote> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .filter_map(|p| LegacyNote::parse(&std::fs::read_to_string(p).ok()?))
+            .collect();
+        let replaced: HashSet<u32> = notes.iter().filter_map(|n| n.replaces).collect();
+        notes
+            .into_iter()
+            .filter(|n| n.live && !replaced.contains(&n.id))
+            .collect()
+    }
+}
+
+/// What [`Store::migrate_notes`] reads of an old note file: `key: value` front
+/// matter between `---` lines, then the text.
+struct LegacyNote {
+    id: u32,
+    live: bool,
+    text: String,
+    created: u64,
+    by: String,
+    session: String,
+    conversation: Option<String>,
+    commit: Option<String>,
+    cwd: Option<PathBuf>,
+    sig: Option<String>,
+    replaces: Option<u32>,
+}
+
+impl LegacyNote {
+    fn parse(file: &str) -> Option<Self> {
+        let (front, body) = file.strip_prefix("---\n")?.split_once("\n---\n")?;
+        let mut n = LegacyNote {
+            id: 0,
+            live: true,
+            text: body.trim().to_owned(),
+            created: 0,
+            by: String::new(),
+            session: "none".into(),
+            conversation: None,
+            commit: None,
+            cwd: None,
+            sig: None,
+            replaces: None,
+        };
+        for line in front.lines() {
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            let v = v.trim();
+            let some = || (!v.is_empty()).then(|| v.to_owned());
+            match k.trim() {
+                "id" => n.id = v.parse().ok()?,
+                "status" => n.live = v == "live",
+                "created" => n.created = v.parse().unwrap_or(0),
+                "by" => n.by = v.to_owned(),
+                "session" => n.session = some().unwrap_or_else(|| "none".into()),
+                "conversation" => n.conversation = some(),
+                "commit" => n.commit = some(),
+                "cwd" => n.cwd = some().map(PathBuf::from),
+                "sig" => n.sig = some(),
+                "replaces" => n.replaces = v.parse().ok(),
+                _ => {}
+            }
+        }
+        (n.id > 0).then_some(n)
     }
 }
 

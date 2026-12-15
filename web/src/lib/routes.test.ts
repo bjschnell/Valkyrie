@@ -4,6 +4,7 @@ import { docHash, HASH, memoryShelf, moved } from "./routes";
 describe("moved", () => {
   it("sends the old pages to their section's tab", () => {
     expect(moved("#/decisions")).toBe(HASH.memory);
+    expect(moved("#/memory/notes")).toBe(HASH.memory);
     expect(moved("#/docs")).toBe(HASH.docs);
     expect(moved("#/wiki")).toBe(HASH.wiki);
     expect(moved("#/summary")).toBe(HASH.history);
@@ -35,7 +36,7 @@ describe("memoryShelf", () => {
     expect(memoryShelf(HASH.memory)).toBeNull();
     expect(memoryShelf("#/memory/decisions")).toBe("decisions");
     expect(memoryShelf(HASH.habits)).toBe("habits");
-    expect(memoryShelf(HASH.notes)).toBe("notes");
+    expect(memoryShelf("#/memory/notes")).toBeUndefined();
     expect(memoryShelf(HASH.docs)).toBeUndefined();
     expect(memoryShelf("#/memory/skills/2")).toBeUndefined();
   });

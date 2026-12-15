@@ -1623,18 +1623,6 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             }
             ClientMsg::Notify { req, text, sound } => (req, registry.notify(&text, sound)),
             ClientMsg::Decide { req, decision } => (req, registry.decide(decision, peer)),
-            ClientMsg::Note { req, note } => (req, registry.note(note, peer)),
-            ClientMsg::Notes { req, cwd } => {
-                // Staleness runs `git` per note: off the connection's thread.
-                let registry = registry.clone();
-                let listed =
-                    tokio::task::spawn_blocking(move || registry.notes(cwd.as_deref())).await;
-                (
-                    req,
-                    listed.map_err(|e| anyhow::anyhow!("listing notes: {e}")),
-                )
-            }
-            ClientMsg::NoteRm { req, cwd, id } => (req, registry.note_rm(&cwd, id, peer)),
             ClientMsg::ForgetLabel { req, cwd, moment } => {
                 (req, registry.forget_label(&cwd, &moment, peer))
             }

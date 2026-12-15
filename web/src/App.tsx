@@ -60,7 +60,7 @@ type Route =
  * beside the Inbox when there's room (the launcher when there isn't), `#/start` Start agents over the Inbox,
  * `#/settings` settings, `#/backlog` the backlog, `#/backlog/features` its Features tab,
  * `#/backlog/new` and `#/backlog/3` writing an item down and changing item 3.
- * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `/notes`, `#/memory/docs`
+ * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
  * (`#/history`: past sessions to resume) has `#/history/summary`, `#/history/search` and
  * `#/history/supervisor`. The pages those used to be (`#/docs`, `#/summary`…) redirect (lib/routes.ts).

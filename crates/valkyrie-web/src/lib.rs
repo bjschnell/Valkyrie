@@ -813,11 +813,6 @@ fn same_origin(headers: &HeaderMap) -> bool {
 ///
 /// A session's markdown and text files (ADR-0021 item 9) are read by session and
 /// path, with every check in the daemon.
-///
-/// Agent notes (ADR-0017): the web app's Memory page lists, corrects (a note
-/// with `replaces`) and deletes them, as the user. Writing past a tombstone
-/// (`force`) stays the user's own terminal's; the daemon refuses it from the
-/// bridge too.
 fn allowed(msg: &ClientMsg) -> bool {
     !matches!(
         msg,
@@ -830,10 +825,6 @@ fn allowed(msg: &ClientMsg) -> bool {
             | ClientMsg::WriteDoc { .. }
             | ClientMsg::EditDoc { .. }
             | ClientMsg::DocsRoot { root: Some(_), .. }
-            | ClientMsg::Note {
-                note: valkyrie_proto::NewNote { force: true, .. },
-                ..
-            }
     )
 }
 
@@ -1393,24 +1384,7 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_lists_corrects_and_deletes_notes_but_never_forces_one() {
-        assert!(allowed(&ClientMsg::Notes { req: 1, cwd: None }));
-        let note = |force| ClientMsg::Note {
-            req: 1,
-            note: valkyrie_proto::NewNote {
-                cwd: "/r".into(),
-                text: "x".into(),
-                replaces: Some(1),
-                force,
-            },
-        };
-        assert!(allowed(&note(false)));
-        assert!(!allowed(&note(true)), "past a tombstone is the terminal's");
-        assert!(allowed(&ClientMsg::NoteRm {
-            req: 1,
-            cwd: "/r".into(),
-            id: 1,
-        }));
+    fn a_browser_may_forget_a_lesson() {
         assert!(allowed(&ClientMsg::ForgetLabel {
             req: 1,
             cwd: "/r".into(),

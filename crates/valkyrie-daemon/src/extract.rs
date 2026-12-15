@@ -6,8 +6,9 @@
 //!
 //! A turn that ended after a tool failed also gets a retro (ADR-0011): the failed
 //! calls and what worked next are read for the lasting lesson in them, under the
-//! same limits. A lesson is written as an agent note (ADR-0017 §5), which reaches
-//! review only once it recurs; a skill's rewrite is still proposed.
+//! same limits. A lesson is written as a label on the moment it came from
+//! (ADR-0025 §2), which reaches review only once its failure recurs; a skill's
+//! rewrite is still proposed.
 
 use crate::Registry;
 use crate::lock::Locked;
@@ -298,9 +299,9 @@ async fn reflect(registry: &Registry, id: SessionId, mode: AutoMode, command: &[
             .into_iter()
             .filter(|s| s.at >= info.created_unix)
             .filter(|s| s.session == reader || Some(&s.session) == conversation.as_ref())
-            .filter_map(|s| match s.found {
-                valkyrie_context::served::Found::Transcript { call, .. } => call,
-                _ => None,
+            .filter_map(|s| {
+                let valkyrie_context::served::Found::Transcript { call, .. } = s.found;
+                call
             })
             .collect();
         let priors = retro::priors(&store.labels(&root), &moments, &served);

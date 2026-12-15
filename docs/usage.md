@@ -12,8 +12,7 @@ valk handoff 3 --to codex -a   # start codex on session 3's work, with a resume 
 valk notify "deploy done" --sound done   # a toast, ping and desktop notification
 valk pings                 # where agents stopped and waited on you, last 30 days
 valk stats                 # is Valkyrie helping? the agents week by week, this repo
-valk notes                 # findings agents left about this repo (unreviewed, never injected)
-valk notes search WORDS    # those notes and past sessions here: what failed, what fixed it
+valk sessions search WORDS # past sessions here: what failed, what fixed it, lessons on top
 valk summary                # what every agent did while you were gone, as markdown
 valk sessions              # agent sessions that ended, newest first, numbered
 valk sessions resume 1 -a  # pick the newest back up where it left off, and attach
