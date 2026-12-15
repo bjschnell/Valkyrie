@@ -193,7 +193,7 @@ pub(crate) fn judge(
                 Trigger::Conflicting => conflicts.is_none(),
                 Trigger::Red => failed.is_empty(),
                 // A launch or a continue isn't judged by a pull request.
-                Trigger::Ready | Trigger::Shipped | Trigger::Review => true,
+                Trigger::Ready | Trigger::Shipped | Trigger::Review | Trigger::Clear => true,
             };
             if clean {
                 Judged::Outcome {
@@ -696,6 +696,7 @@ impl Registry {
             StepAction::Leave => format!("left session {id}'s flag for you"),
             StepAction::Launch => bail!("launch is offered on a ready item, not a flagged session"),
             StepAction::Continue => bail!("continue is learned from a shipped item, not offered"),
+            StepAction::Close => bail!("close is learned from your close-outs, not offered"),
             StepAction::Reassign | StepAction::Combine => {
                 bail!(
                     "{} is offered on a conflict between agents",

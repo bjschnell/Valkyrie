@@ -5,14 +5,14 @@ valk                       # open the TUI
 valk tutor                 # learn Valkyrie: an agent teaches it, one lesson at a time
 valk new -a -- claude      # start Claude Code in a new session and attach
 valk new -- codex          # start Codex in the background
+valk new -- pi             # start pi (no setup step; see "Pi" below)
 valk new -w --name "fix login" -a -- claude   # in its own git worktree and branch
 valk ls                    # list sessions, with their state
 valk handoff 3 --to codex -a   # start codex on session 3's work, with a resume of it
 valk notify "deploy done" --sound done   # a toast, ping and desktop notification
 valk pings                 # where agents stopped and waited on you, last 30 days
 valk stats                 # is Valkyrie helping? the agents week by week, this repo
-valk notes                 # findings agents left about this repo (unreviewed, never injected)
-valk notes search WORDS    # those notes and past sessions here: what failed, what fixed it
+valk sessions search WORDS # past sessions here: what failed, what fixed it, lessons on top
 valk summary                # what every agent did while you were gone, as markdown
 valk sessions              # agent sessions that ended, newest first, numbered
 valk sessions resume 1 -a  # pick the newest back up where it left off, and attach
@@ -35,6 +35,42 @@ lesson in progress instead of starting over. `?` on the TUI's home screen
 and "Start the tutor" in the web app start the same one.
 `valk setup claude` also installs it as a skill, so `/valk-tutor` works in any
 Claude Code session, and `valk tutor --print` shows its brief.
+
+## Pi
+
+[pi](https://github.com/earendil-works/pi-mono) runs next to Claude Code and Codex:
+`valk new -- pi`, `+` in the TUI's composer (shift-tab to pick Pi), or Pi in the web
+app's launcher. Install it with `npm install -g @earendil-works/pi-coding-agent` and
+sign in the way pi does (`/login` or an API key). Valkyrie never handles model
+credentials.
+
+There's no setup step. Each pi session Valkyrie starts loads two files the daemon
+writes under its state folder (`agents/pi/`):
+
+- **An extension** (`-e valk-pi.js`) reports pi's events to `valk hook pi`. The
+  queue reads pi's state from those events, not from the screen: working, done (or
+  a question, when the turn ends on one), stopped on an error, interrupted, and
+  waiting on an extension's dialog. pi asks no permissions, so "needs you" only
+  comes from a question or a dialog. The merge guard refuses `gh pr merge` and
+  pushes to the default branch, as it does for Codex.
+- **The `valkyrie` skill** (`--skill`). pi lists only its name and description in
+  the prompt, and reads it when the task calls for it. It covers how to read
+  decisions, file and take backlog items, write docs and wrap up, all through the
+  `valk` CLI.
+
+Context reaches pi by pull, not push. The first prompt of a session carries a few
+lines: Valkyrie is there, load the skill, never merge or ship on your own, plus the
+user's habits and the project's constraints and pinned decisions. Everything else is
+a `valk decisions`, `valk todo` or `valk doc` call away. Claude and Codex also get
+each prompt's matching decisions and per-file context; pi doesn't.
+
+After a restart, a pi session comes back with `pi --session <id>` and keeps its
+options. `--print`, `--mode json`/`rpc` and pi's package commands are one-shot and
+aren't restored.
+
+Not there yet for pi: backlog launch and `handoff --to`, the tutor, the Stop
+policies and wrap-up nudge, the ghost pair, quota, and the Chat tab and `valk
+sessions` history.
 
 ## One worktree per agent
 
@@ -217,6 +253,18 @@ to take the next ready one, `B` (Return to backlog) puts its own item back as
 `valk todo return` does, when it's open with no pull request, and `x` twice
 (Close anyway) closes it. Work that isn't clean gets no close-out: the row says
 what's in the way.
+
+Close three all-clear sessions within 15 minutes of their rows reading
+`all clear`, in three different sessions, and a `template: close` / `on: clear`
+policy is proposed. Once you accept it, a session that has read all clear for 10
+minutes closes by itself, and its shipped items' clean worktrees go too, the same
+as an `x`. Until then its row reads `all clear · closes itself soon`, and the
+away digest keeps a line for it (`#12 shipped · closed on its own after 10m all
+clear (policy #31)`). Anything that ends all clear starts the 10 minutes over,
+including a prompt you type. A prompt typed after the 10 minutes, into a session
+the policy would already have closed, counts against proposing it. Turning off
+the Context setting or `valk supervise off` stops it, and retiring the policy
+ends it.
 
 When a turn that did work (edited files, committed, pushed, or opened or
 changed a pull request) ends without a wrap-up, Valkyrie asks the agent for one

@@ -295,76 +295,14 @@ impl Registry {
         })
     }
 
-    /// Writes an agent note (ADR-0017). Where it came from is worked out here,
-    /// from the connecting process and the checkout's `HEAD`, never the client.
-    pub(crate) fn note(&self, new: valkyrie_proto::NewNote, peer: Option<Peer>) -> Result<Reply> {
-        let caller = self.caller(peer);
-        let provenance = Provenance {
-            // Fail closed, as for decisions: anything not shown to be a human's is
-            // an agent's.
-            by: if caller.agent.is_some() {
-                "agent"
-            } else {
-                "user"
-            }
-            .into(),
-            session: caller.session.as_ref().map(|s| s.info().name),
-            conversation: caller.session.as_ref().and_then(|s| s.conversation()),
-            // Before taking the lock: it runs `git`.
-            commit: valkyrie_context::project::head(&new.cwd),
-            cwd: Some(new.cwd.clone()),
-        };
-        // Past a tombstone only from the user's own terminal: a paired device
-        // counts as the user, but this is checked here too, not only by the web
-        // app's allow-list.
-        if new.force && (caller.bridge || caller.desktop) {
-            bail!("--force is for the user's own terminal");
-        }
-        let note = self
-            .context
-            .locked()
-            .note(&new, provenance, None, now_secs())?;
-        tracing::info!(
-            id = note.id,
-            project = %note.project.display(),
-            by = note.by,
-            replaces = note.replaces,
-            "note written"
-        );
-        let _ = self.notes_written.send(note.project.clone());
-        Ok(Reply::Note {
-            note: Box::new(note),
-        })
-    }
-
-    /// A project's notes, each live one's staleness worked out, with the
-    /// tombstones.
-    pub(crate) fn notes(&self, cwd: Option<&Path>) -> Reply {
-        let (mut notes, mut deleted) = (Vec::new(), Vec::new());
-        {
-            let store = self.context.locked();
-            let roots = match cwd {
-                Some(cwd) => vec![valkyrie_context::project::root(cwd)],
-                None => store.projects(),
-            };
-            for root in roots {
-                notes.extend(store.notes(&root));
-                deleted.extend(store.deleted_notes(&root));
-            }
-        }
-        // After the lock: it runs `git` once per note with anchors.
-        for n in &mut notes {
-            let root = n.project.clone();
-            n.stale = valkyrie_context::notes::staleness(&root, n);
-        }
-        Reply::Notes {
-            listing: valkyrie_proto::NotesListing { notes, deleted },
-        }
-    }
-
-    /// Deletes a note, leaving a tombstone. Anyone may (notes are unreviewed); an
-    /// agent's deletion is shown to the user in `valk notes health`.
-    pub(crate) fn note_rm(&self, cwd: &Path, id: u32, peer: Option<Peer>) -> Result<Reply> {
+    /// Forgets the retro's lesson on a past-session moment, leaving a tombstone
+    /// (ADR-0025 §4). Anyone may; who did is recorded.
+    pub(crate) fn forget_label(
+        &self,
+        cwd: &Path,
+        moment: &str,
+        peer: Option<Peer>,
+    ) -> Result<Reply> {
         let caller = self.caller(peer);
         let root = valkyrie_context::project::root(cwd);
         let by = if caller.agent.is_some() {
@@ -373,12 +311,12 @@ impl Registry {
             "user"
         };
         let session = caller.session.as_ref().map(|s| s.info().name);
-        let tombstone = self
-            .context
-            .locked()
-            .rm_note(&root, id, by, session, now_secs())?;
-        tracing::info!(id, project = %root.display(), by, "note deleted");
-        Ok(Reply::Tombstone { tombstone })
+        let tombstone =
+            self.context
+                .locked()
+                .forget_label(&root, moment, by, session, now_secs())?;
+        tracing::info!(call = tombstone.call, project = %root.display(), by, "lesson forgotten");
+        Ok(Reply::LabelForgotten { tombstone })
     }
 
     /// Only a human may act on decisions; through the `valk web` bridge, that is
@@ -524,6 +462,11 @@ impl Registry {
         if let Some(look) = valkyrie_context::ghost::claim(&pending) {
             me.ghost_delivered();
             said.push(look);
+        }
+        // A peer's fix for its last failure, if no tool call claimed it (#353).
+        let fix = valkyrie_context::peerfix::pending(&self.host.socket, id);
+        if let Some(fix) = valkyrie_context::peerfix::claim(&fix) {
+            said.push(fix);
         }
         if !said.is_empty() {
             if !text.is_empty() {

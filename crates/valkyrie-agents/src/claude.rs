@@ -52,7 +52,7 @@ impl Adapter for Claude {
         "claude"
     }
 
-    fn prepare(&self, command: &mut Vec<String>, hook_exe: &Path) {
+    fn prepare(&self, command: &mut Vec<String>, hook_exe: &Path, _support: &Path) {
         let exe = shell_quote(hook_exe);
         let settings = hook_settings(
             &format!("{exe} hook claude 2>/dev/null || true"),
@@ -822,7 +822,7 @@ mod tests {
     #[test]
     fn prepare_registers_every_event_with_a_quoted_hook_command() {
         let mut cmd = vec!["claude".to_string(), "--model".into(), "haiku".into()];
-        Claude.prepare(&mut cmd, Path::new("/opt/it's/valk"));
+        Claude.prepare(&mut cmd, Path::new("/opt/it's/valk"), Path::new("/s"));
         assert_eq!(cmd[0], "claude");
         assert_eq!(cmd[1], "--settings");
         assert_eq!(&cmd[3..], ["--model", "haiku"]);

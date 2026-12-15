@@ -113,6 +113,9 @@ pub struct Run {
     /// Pull requests this log was told merged: any session in the repository is.
     pub merged: Vec<String>,
     pub exited_ms: Option<u64>,
+    /// Closed by an auto-close policy (backlog #404): the policy, and how long
+    /// (ms) it had read all clear.
+    pub auto_closed: Option<(u32, u64)>,
     /// The command it started with.
     pub command: Vec<String>,
     /// Where it started; older logs don't say, and its agent's first hook does.
@@ -348,6 +351,11 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
             run.exited_ms = Some(t);
             run.active(t, since, until);
         }
+        "closeout" if v["auto"].as_bool() == Some(true) => {
+            let policy = v["policy"].as_u64().unwrap_or(0) as u32;
+            run.auto_closed = Some((policy, v["after_clear_ms"].as_u64().unwrap_or(0)));
+            run.active(t, since, until);
+        }
         _ => {}
     }
 }
@@ -441,6 +449,24 @@ pub fn span(ms: u64) -> String {
 
 /// Where a run's work ended up, and why, one line.
 pub fn classify(
+    run: &Run,
+    item: Option<&Item>,
+    merged: &HashSet<String>,
+    live: bool,
+    now: u64,
+) -> (Outcome, String) {
+    let (outcome, mut detail) = outcome_of(run, item, merged, live, now);
+    // Closed without the user there: the line says so (backlog #404).
+    if let Some((policy, after)) = run.auto_closed {
+        detail.push_str(&format!(
+            " · closed on its own after {}m all clear (policy #{policy})",
+            after / 60_000
+        ));
+    }
+    (outcome, detail)
+}
+
+fn outcome_of(
     run: &Run,
     item: Option<&Item>,
     merged: &HashSet<String>,
@@ -1215,6 +1241,39 @@ mod tests {
         assert_eq!(
             classify(&back, None, &merged, false, NOON),
             (Outcome::Shipped, "PR #177 merged".into())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_auto_closed_session_keeps_a_line_that_says_so() {
+        let dir = tempdir("autoclose");
+        let path = write_log(
+            &dir,
+            "1-9",
+            &[
+                json!({"k": "start", "t": NOON - 3 * H, "off": 0, "agent": "claude", "command": ["claude"]}),
+                json!({"k": "closeout", "t": NOON - H, "off": 0, "act": "close",
+                    "after_clear_ms": 10 * 60_000 + 5, "auto": true, "policy": 31}),
+                json!({"k": "exit", "t": NOON - H + 2, "off": 0, "code": 0}),
+            ],
+        );
+        let mut run = read_run(&path, NOON - 3 * H, NOON).unwrap();
+        assert_eq!(run.auto_closed, Some((31, 10 * 60_000 + 5)));
+        run.agent = Some("claude".into());
+        let shipped = item(5, ItemStatus::Shipped, None);
+        assert_eq!(
+            classify(&run, Some(&shipped), &HashSet::new(), false, NOON),
+            (
+                Outcome::Shipped,
+                "#5 shipped · closed on its own after 10m all clear (policy #31)".into()
+            )
+        );
+        // A close the user made isn't marked.
+        run.auto_closed = None;
+        assert_eq!(
+            classify(&run, Some(&shipped), &HashSet::new(), false, NOON).1,
+            "#5 shipped"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

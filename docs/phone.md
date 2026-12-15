@@ -21,8 +21,8 @@ agents:
   day, with counts of what finished, got stuck or shipped; Resume picks an
   ended session up where it left off.
 - **Memory** (the pin, or `d`) lists what Valkyrie keeps for agents: decisions,
-  skills, policies, your habits and agent notes. Read one in full with where it
-  came from, then edit, pin, retire or restore it, or correct or delete a note.
+  skills, policies and your habits. Read one in full with where it came from,
+  then edit, pin, retire or restore it.
 - Search every session's history (the field on top of History) for something
   you or an agent said, and resume the session it was in.
 

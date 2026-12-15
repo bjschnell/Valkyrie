@@ -1,6 +1,7 @@
 # ADR-0017: Agents keep unreviewed notes below decisions; notes are only searched, never injected, and recurring ones become proposals
 
-Status: accepted (2026-11-11); phase 1 built (#158): the store, `valk note`, `valk notes show|list|rm|health`, tombstones and staleness; phase 2 built (#159): `valk notes search`, `valk sessions search`, MCP `search_notes`, and their serves in `served.jsonl`; phase 3 built (#160): recurring notes become one proposal, promoted on accept; phase 4 built (#161): the retro writes notes, shown the live ones on the same failure, and replaces one this session was served
+Status: accepted (2026-11-11); phase 1 built (#158): the store, `valk note`, `valk notes show|list|rm|health`, tombstones and staleness; phase 2 built (#159): `valk notes search`, `valk sessions search`, MCP `search_notes`, and their serves in `served.jsonl`; phase 3 built (#160): recurring notes become one proposal, promoted on accept; phase 4 built (#161): the retro writes notes, shown the live ones on the same failure, and replaces one this session was served; §4 amended by [ADR-0024](0024-tell-a-failing-agent-a-peers-fix.md) (2026-12-13): a past session's verified fix is told to an agent that hits the same failure
+Superseded in part by [ADR-0025](0025-retire-agent-notes.md) (2026-12-14): §1–3, §7 and §8 (the notes tier, `valk note`, numbered notes, promotion from notes, `valk notes rm`) are retired; the retro's lessons label past-session moments instead, and §4–6 now apply to those labels. The four rules hold as properties of past-session recall.
 Date: 2026-11-02
 Amends: [ADR-0011](0011-learning-loops.md) §1 (the retro writes notes instead of proposing), [ADR-0014](0014-serve-decisions-by-relevance.md) §5 (the serve log also records notes)
 

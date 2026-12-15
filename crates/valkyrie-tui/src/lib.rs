@@ -33,6 +33,7 @@ mod review_run;
 mod search;
 mod settings;
 mod supervisor;
+mod switcher;
 mod term;
 mod theme;
 mod watch;
@@ -350,7 +351,7 @@ struct App {
     docs_on: DocsOn,
     /// The repository wiki is open (`W` on the home screen).
     wiki: Option<wiki::Page>,
-    /// Memory's Decisions, Skills or Notes tab (`g m`).
+    /// Memory's Decisions or Skills tab (`g m`).
     memory: Option<memory::Page>,
     /// Backlog's Pull requests tab: the PRs the supervisor's poll watches.
     prs: Option<prs::Page>,
@@ -388,6 +389,8 @@ struct App {
     kill_armed: Option<SessionId>,
     /// The `?` sheet of every key is open.
     help: bool,
+    /// Find a session (Alt-/): every session, to type in and pick from.
+    switcher: Option<switcher::Switcher>,
     /// How wide the bar under a session was last drawn, so a click finds its
     /// keys where they were drawn.
     bar_cols: std::cell::Cell<u16>,
@@ -589,6 +592,7 @@ impl App {
             cursor_moved: false,
             kill_armed: None,
             help: false,
+            switcher: None,
             bar_cols: std::cell::Cell::new(80),
             home_cols: std::cell::Cell::new(120),
             home_detail: false,
@@ -941,6 +945,10 @@ impl App {
             let mut joined = std::mem::take(&mut self.partial);
             joined.extend(bytes);
             bytes = joined;
+        }
+        // A dialog over everything: it has every key and click while open.
+        if self.switcher.is_some() {
+            return self.switcher_input(bytes).await;
         }
         if self.view.is_none() && self.backlog.is_none() && !self.mini_open() {
             // Home: reports are clicks, and never typed into a prompt.
@@ -1304,6 +1312,10 @@ impl App {
                 continue;
             }
             Box::pin(self.on_home_key(key)).await;
+            // Or Find a session's, once its key opened it.
+            if self.switcher.is_some() {
+                return Box::pin(self.switcher_input(bytes[end..].to_vec())).await;
+            }
             // The rest of the read is the backlog page's, once a key opened it.
             if self.backlog.is_some() {
                 return self.backlog_keys(&bytes[end..]).await;
@@ -1416,7 +1428,9 @@ impl App {
         if keys.is_empty() {
             return;
         }
-        if self.backlog.is_some() {
+        if self.switcher.is_some() {
+            self.switcher_input(keys.to_vec()).await;
+        } else if self.backlog.is_some() {
             self.backlog_keys(keys).await;
         } else if self.menu.is_some() {
             self.menu_keys(keys).await;
@@ -1477,6 +1491,7 @@ impl App {
             Action::Pane => self.cycle_focus(1),
             Action::Zoom => self.toggle_zoom(),
             Action::Mini => self.toggle_mini().await,
+            Action::Sessions => self.open_switcher(),
             Action::Capture => {
                 self.open_backlog().await;
                 if let Some(page) = &mut self.backlog {
@@ -1485,6 +1500,110 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Find a session, on the attached one's row.
+    fn open_switcher(&mut self) {
+        let here = self.view.as_ref().map(|v| v.id);
+        let at = self
+            .listed()
+            .iter()
+            .position(|s| Some(s.id) == here)
+            .unwrap_or(0);
+        self.tab_mode = false;
+        self.switcher = Some(switcher::Switcher::new(at));
+    }
+
+    /// The sessions Find a session lists: the Inbox's, in tab order, that match
+    /// what's typed.
+    fn switcher_shown(&self) -> Vec<&SessionInfo> {
+        let query = self.switcher.as_ref().map_or("", |s| s.query.text());
+        self.listed()
+            .into_iter()
+            .filter(|s| switcher::matches(s, query))
+            .collect()
+    }
+
+    /// Find a session over the whole screen, which dims; its keys on the footer.
+    fn draw_switcher(&self, frame: &mut ratatui::Frame) {
+        let Some(sw) = &self.switcher else { return };
+        let t = self.settings.theme;
+        let area = frame.area();
+        dim(frame, area, t);
+        let [body, footer] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
+        // The dialog's inside, as `Switcher::draw` sizes it.
+        let width =
+            (body.width.saturating_sub(4).min(switcher::MAX_WIDTH) as usize).saturating_sub(2);
+        let now = now_ms();
+        let spin = (now / SPIN_EVERY.as_millis() as u64) as usize;
+        let rows = self
+            .switcher_shown()
+            .iter()
+            .map(|s| inbox_session_row(s, self.tab_of(s.id), now, spin, width, t))
+            .collect();
+        sw.draw(frame, body, footer, rows, self.sessions.len(), t);
+    }
+
+    /// Keys and clicks while Find a session is open: a click on a row attaches
+    /// it, one off the rows closes it; Ctrl-] closes it and goes home.
+    async fn switcher_input(&mut self, mut bytes: Vec<u8>) {
+        if let Some(cut) = mouse::unfinished(&bytes) {
+            self.partial = bytes.split_off(cut);
+        }
+        for input in mouse::split(&bytes) {
+            let Some(sw) = &self.switcher else { break };
+            match input {
+                Input::Mouse(m) if m.kind == MouseKind::Press => {
+                    let at = sw.row_at(m.x, m.y);
+                    let id = at.and_then(|i| self.switcher_shown().get(i).map(|s| s.id));
+                    self.switcher = None;
+                    if let Some(id) = id {
+                        self.switcher_attach(id).await;
+                    }
+                }
+                Input::Mouse(_) => {}
+                Input::Bytes(keys) => {
+                    let mut rest: &[u8] = &keys;
+                    while !rest.is_empty() {
+                        let key = switcher::next_key(rest);
+                        rest = &rest[key.len()..];
+                        if key == [keys::HOME_KEY] {
+                            self.switcher = None;
+                            self.on_direct(Action::Home).await;
+                            break;
+                        }
+                        let shown: Vec<SessionId> =
+                            self.switcher_shown().iter().map(|s| s.id).collect();
+                        let Some(sw) = &mut self.switcher else { break };
+                        match sw.key(key, &shown, &self.settings.keys) {
+                            switcher::Outcome::Stay => continue,
+                            switcher::Outcome::Close => self.switcher = None,
+                            switcher::Outcome::Attach(id) => {
+                                self.switcher = None;
+                                self.switcher_attach(id).await;
+                            }
+                        }
+                        break;
+                    }
+                    // What came after the key that closed it goes where it led.
+                    if !rest.is_empty() {
+                        return Box::pin(self.on_input(rest.to_vec())).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Attaches the session picked in Find a session; from home, the section's
+    /// page waits for you to come back to it.
+    async fn switcher_attach(&mut self, id: SessionId) {
+        if self.view.is_some() {
+            return self.switch_to(id).await;
+        }
+        self.park();
+        self.switch_to(id).await;
+        self.unpark_unless_attached();
     }
 
     /// Whether `key` is the one tab mode is mapped to.
@@ -1569,6 +1688,11 @@ impl App {
                 b"z" => {
                     self.tab_mode = false;
                     self.toggle_zoom();
+                }
+                b"/" => {
+                    self.tab_mode = false;
+                    self.open_switcher();
+                    return Box::pin(self.switcher_input(keys.to_vec())).await;
                 }
                 // The docs this session wrote, beside it; again, they close.
                 b"D" => {
@@ -2211,6 +2335,7 @@ impl App {
                 self.tab_mode = false;
                 self.new_shell(self.attached_cwd()).await;
             }
+            (MouseKind::Press, Some(TabHit::More)) => self.open_switcher(),
             (MouseKind::RightPress, Some(TabHit::Session(id))) => {
                 self.tab_mode = false;
                 self.open_menu(id, MENU_RENAME);
@@ -3267,6 +3392,7 @@ impl App {
             ),
             (", · ?", "settings (. there: the keys) · this sheet"),
             ("alt h · ctrl ]", "home, from a session"),
+            ("alt /", "find a session: type, ↩ attach"),
             ("q", "quit"),
         ];
         let mut lines = vec![Line::default()];
@@ -3312,6 +3438,7 @@ impl App {
         let rows: &[(&str, &str)] = &[
             ("s · v", "split below · beside"),
             ("z", "zoom"),
+            ("/", "find a session"),
             ("p", "pane menu"),
             ("r", "rename"),
             ("b", "backlog"),
@@ -3380,7 +3507,7 @@ impl App {
         }
     }
 
-    /// `]` (forward) or `[` in Memory (Decisions, Skills, Docs, Wiki, Notes) or
+    /// `]` (forward) or `[` in Memory (Decisions, Skills, Docs, Wiki) or
     /// Backlog (its filter row: All, Ready, Running, Review, then Pull
     /// requests): the next or last stop. History's are its window, which its
     /// page keeps.
@@ -3540,45 +3667,17 @@ impl App {
         self.load_memory().await;
     }
 
-    /// Every project's decisions, and the notes of each repository the daemon
-    /// knows or a decision names (notes are asked for one repository at a time).
+    /// Every project's decisions, with the policies' override tallies.
     async fn load_memory(&mut self) {
-        let got = async {
-            let decisions = self.client.decisions(None).await?;
-            let mut repos: Vec<PathBuf> = self
-                .repo_list
-                .repos
-                .iter()
-                .map(|r| r.path.clone())
-                .collect();
-            for d in &decisions {
-                if d.project.as_os_str() != USER_SCOPE && !repos.contains(&d.project) {
-                    repos.push(d.project.clone());
-                }
-            }
-            let mut notes = Vec::new();
-            let mut failed = 0;
-            for repo in repos {
-                // One repository's failure leaves the rest's notes, and says so.
-                match self.client.notes(repo).await {
-                    Ok(listing) => notes.extend(listing.notes),
-                    Err(_) => failed += 1,
-                }
-            }
-            anyhow::Ok((decisions, notes, failed))
-        }
-        .await
-        .map_err(|e| format!("{e:#}"));
+        let got = self
+            .client
+            .decisions(None)
+            .await
+            .map_err(|e| format!("{e:#}"));
         let overrides = self.client.overrides().await.map_err(|e| format!("{e:#}"));
         if let Some(page) = &mut self.memory {
             page.overrides_loaded(overrides);
-            match got {
-                Ok((decisions, notes, failed)) => {
-                    page.notes_failed = failed;
-                    page.loaded(Ok((decisions, notes)));
-                }
-                Err(e) => page.loaded(Err(e)),
-            }
+            page.loaded(got);
         }
     }
 
@@ -3941,7 +4040,6 @@ impl App {
                         MemoryTab::Page(memory::Tab::Skills) => {
                             counted(memory::Tab::Skills, "Skills")
                         }
-                        MemoryTab::Page(memory::Tab::Notes) => counted(memory::Tab::Notes, "Notes"),
                         MemoryTab::Docs => "Docs".into(),
                         MemoryTab::Wiki => "Wiki".into(),
                     };
@@ -6294,6 +6392,7 @@ impl App {
                         && !self.docs_shown()
                         && self.backlog.is_none()
                         && !self.mini_open()
+                        && self.switcher.is_none()
                         && !self.rail_open();
                     // The docs beside have the keyboard: no cursor in a pane.
                     let cursor = cursor && docs_area.is_none();
@@ -6387,6 +6486,7 @@ impl App {
                 dim(frame, area, t);
                 page.draw(frame, t);
             }
+            self.draw_switcher(frame);
         })?;
         Ok(())
     }
@@ -7995,6 +8095,8 @@ enum TabHit {
     Home,
     Session(SessionId),
     New,
+    /// A mark for tabs that didn't fit: it opens Find a session.
+    More,
 }
 
 /// Where each visible tab is drawn, and where the marks for tabs left off either
@@ -8005,6 +8107,38 @@ struct TabLayout {
     plus: Rect,
     more_before: Option<Rect>,
     more_after: Option<Rect>,
+    /// What the marks say: how many tabs each side left off, and whether one of
+    /// them waits on you.
+    hidden_before: Hidden,
+    hidden_after: Hidden,
+}
+
+/// Tabs the strip left off on one side: how many, and whether one waits on you.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Hidden {
+    count: usize,
+    needs: bool,
+}
+
+impl Hidden {
+    /// The top strip's mark: `‹3` before, `3›` after, a `●` by the count when
+    /// one waits on you.
+    fn top_mark(self, before: bool) -> String {
+        let needs = if self.needs { "●" } else { "" };
+        if before {
+            format!("‹{needs}{}", self.count)
+        } else {
+            format!("{needs}{}›", self.count)
+        }
+    }
+
+    fn top_width(self, before: bool) -> u16 {
+        if self.count == 0 {
+            0
+        } else {
+            self.top_mark(before).width() as u16
+        }
+    }
 }
 
 impl App {
@@ -8154,6 +8288,17 @@ impl App {
         self.resize_panes();
     }
 
+    /// Whether each tab, in order, has a pane that waits on you.
+    fn tabs_needing(&self) -> Vec<bool> {
+        self.tabs()
+            .iter()
+            .map(|tab| {
+                tab.iter()
+                    .any(|&i| self.queue.iter().any(|q| q.session == self.sessions[i].id))
+            })
+            .collect()
+    }
+
     /// Tabs keep the order sessions were made in, so each stays where you left it.
     /// When they don't all fit, the strip slides to keep the cursor (else the
     /// attached tab) in view.
@@ -8181,28 +8326,39 @@ impl App {
             })
             .collect();
         let focus = self.attached_index().unwrap_or(0);
-        // One column between tabs; the arrows take one each when shown.
-        let fits = |start: usize, end: usize| {
-            let arrows = u16::from(start > 0) + u16::from(end < widths.len());
-            let used: u16 = widths[start..end].iter().map(|w| w + 1).sum();
-            used + arrows + PLUS_WIDTH <= area.width
+        let needing = self.tabs_needing();
+        let hidden = |range: std::ops::Range<usize>| Hidden {
+            count: range.len(),
+            needs: needing[range].iter().any(|&n| n),
         };
-        let (start, end) = window(widths.len(), focus, fits);
-        let mut x = area.x + u16::from(start > 0);
+        let n = widths.len();
+        // One column between tabs; the marks take what they say when shown.
+        let fits = |start: usize, end: usize| {
+            let marks = hidden(0..start).top_width(true) + hidden(end..n).top_width(false);
+            let used: u16 = widths[start..end].iter().map(|w| w + 1).sum();
+            used + marks + PLUS_WIDTH <= area.width
+        };
+        let (start, end) = window(n, focus, fits);
+        let (before, after) = (hidden(0..start), hidden(end..n));
+        let mut x = area.x + before.top_width(true);
         let mut tabs = Vec::new();
         for (i, &w) in widths.iter().enumerate().take(end).skip(start) {
             let w = w.min(area.right().saturating_sub(x + PLUS_WIDTH));
             tabs.push((i, Rect::new(x, area.y, w, area.height)));
             x += w + 1;
         }
-        let more_right = end < widths.len();
-        let plus_x = (x + u16::from(more_right)).min(area.right().saturating_sub(PLUS_WIDTH));
+        let after_w = after.top_width(false);
+        let plus_x = (x + after_w).min(area.right().saturating_sub(PLUS_WIDTH));
         TabLayout {
             home,
             tabs,
             plus: Rect::new(plus_x, area.y, PLUS_WIDTH, area.height),
-            more_before: (start > 0).then(|| Rect::new(home.right(), area.y, 1, 1)),
-            more_after: more_right.then(|| Rect::new(plus_x.saturating_sub(1), area.y, 1, 1)),
+            more_before: (start > 0)
+                .then(|| Rect::new(home.right(), area.y, before.top_width(true), 1)),
+            more_after: (end < n)
+                .then(|| Rect::new(plus_x.saturating_sub(after_w), area.y, after_w, 1)),
+            hidden_before: before,
+            hidden_after: after,
         }
     }
 
@@ -8229,6 +8385,11 @@ impl App {
             (end - start) as u16 * step + marks < room
         };
         let (start, end) = window(n, focus, fits);
+        let needing = self.tabs_needing();
+        let hidden = |range: std::ops::Range<usize>| Hidden {
+            count: range.len(),
+            needs: needing[range].iter().any(|&n| n),
+        };
         let mut y = first;
         let more_before = (start > 0).then(|| {
             y += 1;
@@ -8249,6 +8410,8 @@ impl App {
             plus: row(y.min(strip.bottom().saturating_sub(1)), 1),
             more_before,
             more_after,
+            hidden_before: hidden(0..start),
+            hidden_after: hidden(end..n),
         }
     }
 
@@ -8260,6 +8423,13 @@ impl App {
         }
         if layout.plus.contains(at) {
             return Some(TabHit::New);
+        }
+        if [layout.more_before, layout.more_after]
+            .iter()
+            .flatten()
+            .any(|r| r.contains(at))
+        {
+            return Some(TabHit::More);
         }
         let (i, _) = layout.tabs.iter().find(|(_, r)| r.contains(at))?;
         Some(TabHit::Session(self.tab_session(*i)?.id))
@@ -8276,17 +8446,40 @@ impl App {
         }
     }
 
-    /// Marks for tabs that did not fit: before the first shown and after the last.
+    /// Marks for tabs that did not fit, before the first shown and after the
+    /// last: how many, and a `●` in the needs-you color when one of them waits
+    /// on you, so it isn't out of sight. A click on one finds a session.
     fn draw_more(&self, frame: &mut ratatui::Frame, layout: &TabLayout) {
-        let (before, after) = match self.settings.tab_side {
-            TabSide::Top => ("‹", "›"),
-            _ if self.rail_shut() => ("  ▲", "  ▼"),
-            _ => ("  ▲ more", "  ▼ more"),
-        };
-        for (rect, mark) in [(layout.more_before, before), (layout.more_after, after)] {
-            if let Some(rect) = rect {
-                frame.render_widget(Paragraph::new(mark.fg(self.settings.theme.muted)), rect);
-            }
+        let t = self.settings.theme;
+        let marks = [
+            (layout.more_before, layout.hidden_before, true),
+            (layout.more_after, layout.hidden_after, false),
+        ];
+        for (rect, hidden, before) in marks {
+            let Some(rect) = rect else { continue };
+            let needs = || {
+                if hidden.needs {
+                    "●".fg(t.needs).bold()
+                } else {
+                    "".into()
+                }
+            };
+            let count = hidden.count.to_string().fg(t.muted);
+            let line = match self.settings.tab_side {
+                TabSide::Top if before => Line::from(vec!["‹".fg(t.muted), needs(), count]),
+                TabSide::Top => Line::from(vec![needs(), count, "›".fg(t.muted)]),
+                _ => {
+                    // The shut rail has five columns: ` ▲●12`.
+                    let (arrow, more) = match (self.rail_shut(), before) {
+                        (true, true) => (" ▲", ""),
+                        (true, false) => (" ▼", ""),
+                        (false, true) => ("  ▲ ", " more"),
+                        (false, false) => ("  ▼ ", " more"),
+                    };
+                    Line::from(vec![arrow.fg(t.muted), needs(), count, more.fg(t.muted)])
+                }
+            };
+            frame.render_widget(Paragraph::new(line), rect);
         }
     }
 
@@ -8656,7 +8849,9 @@ impl App {
             let gaps = std::iter::once(layout.home.right().saturating_sub(1))
                 .chain(layout.tabs.iter().map(|&(_, r)| r.right()));
             for x in gaps {
-                let mark = layout.more_after.is_some_and(|m| m.x == x);
+                let mark = layout
+                    .more_after
+                    .is_some_and(|m| (m.x..m.right()).contains(&x));
                 if x >= layout.plus.x || mark {
                     continue;
                 }
@@ -10197,7 +10392,7 @@ impl Section {
     }
 }
 
-/// One of Memory's tabs: Decisions, Skills and Notes are the memory page's;
+/// One of Memory's tabs: Decisions and Skills are the memory page's;
 /// Docs and Wiki are pages of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MemoryTab {
@@ -10207,12 +10402,11 @@ enum MemoryTab {
 }
 
 /// Memory's tabs in the order `]` goes through them (spec: Memory).
-const MEMORY_TABS: [MemoryTab; 5] = [
+const MEMORY_TABS: [MemoryTab; 4] = [
     MemoryTab::Page(memory::Tab::Decisions),
     MemoryTab::Page(memory::Tab::Skills),
     MemoryTab::Docs,
     MemoryTab::Wiki,
-    MemoryTab::Page(memory::Tab::Notes),
 ];
 
 /// A section page set aside while you're in a session you opened from it. Each
@@ -10801,7 +10995,7 @@ mod tests {
         }
     }
 
-    fn info(id: SessionId) -> SessionInfo {
+    pub(crate) fn info(id: SessionId) -> SessionInfo {
         SessionInfo {
             id,
             name: String::new(),
@@ -11880,7 +12074,7 @@ mod tests {
         assert_eq!(app.section(), Section::Memory);
         let wide = strip(&app, 120);
         assert!(
-            wide.contains("Decisions · Skills · Docs · Wiki · Notes  [ ]"),
+            wide.contains("Decisions · Skills · Docs · Wiki  [ ]"),
             "{wide}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -14386,6 +14580,153 @@ mod tests {
         for (_, r) in &layout.tabs {
             assert!(r.right() <= layout.plus.x, "tabs overlap the +");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Marks for tabs the strip left off say how many, and show a `●` when one
+    /// of them waits on you; a click on one finds a session (backlog #420).
+    #[tokio::test]
+    async fn overflow_marks_count_and_flag_hidden_tabs_that_need_you() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-marks-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        app.sessions = (1..=20).map(info).collect();
+        app.view = Some(Attached::new(1, "proj1".into(), None));
+        let area = Rect::new(0, 0, 80, 2);
+        let layout = app.tab_layout(area);
+        let after = layout.hidden_after;
+        assert!(layout.hidden_before.count == 0 && layout.more_before.is_none());
+        assert_eq!(after.count, 20 - layout.tabs.len());
+        assert!(!after.needs);
+        // One far off to the right asks.
+        app.queue = vec![queued(19)];
+        let layout = app.tab_layout(area);
+        assert!(layout.hidden_after.needs);
+        let mark = layout.more_after.unwrap();
+        assert!(mark.right() <= layout.plus.x, "{mark:?} {:?}", layout.plus);
+        for (_, r) in &layout.tabs {
+            assert!(r.right() <= mark.x, "a tab under the mark");
+        }
+        let mut terminal = Terminal::new(TestBackend::new(80, 2)).unwrap();
+        terminal.draw(|frame| app.draw_tabs(frame, area)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = (mark.x..mark.right())
+            .map(|x| buf[(x, 0)].symbol())
+            .collect();
+        assert_eq!(text, format!("●{}›", after.count));
+        assert_eq!(buf[(mark.x, 0)].fg, app.settings.theme.needs);
+        assert_eq!(app.tab_hit(area, mark.x, 0), Some(TabHit::More));
+        // Attached at the far end: the count is on the left now.
+        app.view = Some(Attached::new(20, "proj20".into(), None));
+        let layout = app.tab_layout(area);
+        assert_eq!(layout.hidden_before.count, layout.tabs[0].0);
+        assert!(layout.hidden_before.needs || layout.tabs.iter().any(|(i, _)| *i == 18));
+        // In a column too, and on the shut rail.
+        for (side, minimal) in [(TabSide::Left, false), (TabSide::Left, true)] {
+            app.settings.tab_side = side;
+            app.settings.minimal_tabs = minimal;
+            app.view = Some(Attached::new(1, "proj1".into(), None));
+            let strip = Rect::new(0, 0, if minimal { RAIL_WIDTH } else { SIDE_WIDTH }, 12);
+            let layout = app.tab_layout(strip);
+            assert!(layout.hidden_after.count > 0 && layout.hidden_after.needs);
+            let mut terminal = Terminal::new(TestBackend::new(strip.width, 12)).unwrap();
+            terminal.draw(|frame| app.draw_tabs(frame, strip)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            let r = layout.more_after.unwrap();
+            let text: String = (r.x..r.right()).map(|x| buf[(x, r.y)].symbol()).collect();
+            let count = layout.hidden_after.count;
+            if minimal {
+                assert_eq!(text.trim_end(), format!(" ▼●{count}"));
+            } else {
+                assert!(text.contains(&format!("▼ ●{count} more")), "{text:?}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Alt-/ finds a session: every one in tab order, the attached one picked;
+    /// typing narrows them, the arrows move, Enter attaches, Esc goes back. A
+    /// dialog: it takes every key, and the footer is its own (backlog #420).
+    #[tokio::test]
+    async fn find_a_session_filters_and_attaches() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-find-{}", std::process::id()));
+        let named = |id, name: &str, cwd: &str| SessionInfo {
+            name: name.into(),
+            cwd: cwd.into(),
+            ..info(id)
+        };
+        let sessions = vec![
+            named(1, "login", "/r/api"),
+            named(2, "styles", "/r/web"),
+            named(3, "deploy", "/r/infra"),
+            named(4, "signup", "/r/api"),
+        ];
+        let (mut app, _sent) = answering_app(&dir, sessions).await;
+        app.view = Some(Attached::new(2, "styles".into(), None));
+
+        app.on_input(b"\x1b/".to_vec()).await;
+        let sw = app.switcher.as_ref().expect("open");
+        assert_eq!(sw.cursor, 1, "on the attached session");
+        let names = |app: &App| -> Vec<String> {
+            app.switcher_shown()
+                .iter()
+                .map(|s| s.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&app), ["login", "styles", "deploy", "signup"]);
+        // Letters type, so j and k are text here; nothing reaches the session.
+        app.on_input(b"api".to_vec()).await;
+        assert_eq!(names(&app), ["login", "signup"]);
+        assert_eq!(app.switcher.as_ref().unwrap().cursor, 0);
+
+        for (cols, rows) in [(80, 24), (100, 30), (140, 40)] {
+            let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
+            terminal.draw(|frame| app.draw_switcher(frame)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            let lines: Vec<String> = (0..rows)
+                .map(|y| (0..cols).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            let screen = lines.join("\n");
+            assert!(screen.contains("find a session"), "{screen}");
+            assert!(screen.contains("2 of 4"), "{screen}");
+            assert!(screen.contains("› api"), "{screen}");
+            assert!(screen.contains("signup") && !screen.contains("styles"));
+            let footer = &lines[rows as usize - 1];
+            assert!(footer.contains("↩ attach") && footer.contains("esc back"));
+            for line in &lines {
+                assert!(line.width() <= cols as usize);
+            }
+        }
+
+        app.on_input(b"\x1b[B\r".to_vec()).await;
+        assert!(app.switcher.is_none());
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(4));
+
+        // Esc goes back where you were; so does the key again.
+        app.on_input(b"\x1b/".to_vec()).await;
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.switcher.is_none());
+        app.on_keys(vec![TABS_KEY, b'/']).await;
+        assert!(
+            app.switcher.is_some() && !app.tab_mode,
+            "^\\ / opens it too"
+        );
+        app.on_input(b"\x1b/".to_vec()).await;
+        assert!(app.switcher.is_none());
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(4));
+
+        // Nothing matches: Enter just closes.
+        app.on_input(b"\x1b/zzz\r".to_vec()).await;
+        assert!(app.switcher.is_none());
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(4));
+
+        // From home too.
+        app.detach().await;
+        app.on_input(b"\x1b/deploy\r".to_vec()).await;
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(3));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
