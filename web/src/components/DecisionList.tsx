@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { MemoryTabs } from "./Nav";
-import type { Decision } from "../proto";
+import type { Decision, Lesson } from "../proto";
 import { byProject, inFull, layerWords, matches, pinnable, served, shelf as shelfOf } from "../lib/decisions";
 import { HASH, SHELF_HASH, type MemoryShelf } from "../lib/routes";
 import { USER_SCOPE, scopeName } from "../lib/scope";
 import { age } from "../lib/time";
-import { allDecisions, review, servedTo, useApp } from "../store";
+import { allDecisions, allLessons, forgetLesson, review, servedTo, useApp } from "../store";
 import { DecisionEditor, ToReview } from "./Decisions";
 import { useCached } from "../cache";
 import { Loading } from "./bits";
@@ -15,10 +15,11 @@ import { Markdown } from "./Markdown";
 import { usePageKeys } from "../lib/pageKeys";
 import { useDesktop, useWide } from "./Terminal";
 
-/** Every project's decisions; null when they can't be asked. */
-export async function fetchMemory(): Promise<{ decisions: Decision[] } | null> {
-  const decisions = await allDecisions();
-  return decisions ? { decisions } : null;
+/** Every project's decisions and the retro's lessons, either missing when it
+ * can't be asked; null when neither can. */
+export async function fetchMemory(): Promise<{ decisions: Decision[] | null; lessons: Lesson[] | null } | null> {
+  const [decisions, lessons] = await Promise.all([allDecisions(), allLessons()]);
+  return decisions || lessons ? { decisions, lessons } : null;
 }
 
 const home = () => {
@@ -31,6 +32,7 @@ const NAME: Record<MemoryShelf, string> = {
   skills: "Skills",
   policies: "Policies",
   habits: "Your habits",
+  lessons: "Lessons",
 };
 
 /** What an empty shelf says to do next. Agents' proposals show under To review. */
@@ -39,6 +41,7 @@ const EMPTY_HINT: Record<MemoryShelf, string> = {
   skills: "Agents propose procedures worth repeating; the ones you accept land here.",
   policies: "Agents propose policies; the ones you accept land here.",
   habits: "Valkyrie learns these from how you work, and they land here once you accept them.",
+  lessons: "When an agent gets past a failure, the retro writes what to do instead on that moment, and it lands here.",
 };
 
 const ABOUT: Record<MemoryShelf, string> = {
@@ -47,6 +50,8 @@ const ABOUT: Record<MemoryShelf, string> = {
   skills: "Procedures you approved. Agents get each one's title, and read the steps when they do what it covers.",
   policies: "What Valkyrie does for you in this repository on its own, such as how far to ship and the checks to run first.",
   habits: "How you work in every project. They hold everywhere, so they have no scope and aren't pinned.",
+  lessons:
+    "What the retro learned from a failure, written on the moment it happened. Never told to agents: a search of past sessions shows it on top of that moment. Forget one so it isn't shown or written again.",
 };
 
 /** Read the memory again once the daemon says a proposal was answered (here or
@@ -87,6 +92,7 @@ function MemoryHome() {
   usePageKeys("decisions", { q: home, Escape: home, "/": none, j: none, k: none, Enter: none });
   const inUse = (t: MemoryShelf) => decisions?.filter((d) => d.status === "active" && shelfOf(d) === t).length;
   const told: MemoryShelf[] = ["decisions", "skills", "policies", "habits"];
+  const lessons = memory?.lessons?.length;
   const link = (label: string, hash: string, n?: number, sub?: string) => (
     <a key={hash} className="row mem-link" href={hash}>
       <span className="row-main">
@@ -117,18 +123,28 @@ function MemoryHome() {
         <nav className="list" aria-label="Written down">
           {link("Docs", HASH.docs, undefined, unread ? `${unread} unread` : undefined)}
           {link("Wiki", HASH.wiki)}
+          {link(NAME.lessons, SHELF_HASH.lessons, lessons, "never told; past-session search shows them")}
         </nav>
       </main>
     </div>
   );
 }
 
-/** A row on a shelf: a decision, keyed as the list picks it. */
-type Row = { key: string; d: Decision };
+/** A row on a shelf: a decision or a lesson, keyed as the list picks it. */
+type Row = { key: string; d: Decision; l?: undefined } | { key: string; l: Lesson; d?: undefined };
+
+/** Lessons by project, by project name; each project's newest first, as listed. */
+function lessonsByProject(list: Lesson[]): [string, Lesson[]][] {
+  const groups = new Map<string, Lesson[]>();
+  for (const l of list) groups.set(l.project, [...(groups.get(l.project) ?? []), l]);
+  return [...groups.entries()].sort(([a], [b]) => scopeName(a).localeCompare(scopeName(b)));
+}
 
 function ShelfPage({ tab }: { tab: MemoryShelf }) {
   const { data: memory, failed: why, reload: load } = useMemory();
   const decisions = memory?.decisions ?? null;
+  const lessons = memory?.lessons ?? null;
+  const isLessons = tab === "lessons";
   const desktop = useDesktop();
   const wide = useWide();
   const [only, setOnly] = useState<string | null>(null);
@@ -136,15 +152,22 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
   const [words, setWords] = useState("");
   const filter = useRef<HTMLInputElement>(null);
 
-  const onShelf = (decisions ?? []).filter((d) => shelfOf(d) === tab);
-  const groups: [string, Row[]][] = byProject(
-    onShelf.filter((d) => matches(words, d.title, d.body, d.scope?.join(" "))),
-    showEnded,
-  ).map(([p, ds]) => [p, ds.map((d) => ({ key: `${d.project}#${d.id}`, d }))]);
+  const onShelf = isLessons ? [] : (decisions ?? []).filter((d) => shelfOf(d) === tab);
+  const groups: [string, Row[]][] = isLessons
+    ? lessonsByProject((lessons ?? []).filter((l) => matches(words, l.label.text, l.label.session))).map(([p, ls]) => [
+        p,
+        ls.map((l) => ({ key: `l${l.project}#${l.label.call}`, l })),
+      ])
+    : byProject(
+        onShelf.filter((d) => matches(words, d.title, d.body, d.scope?.join(" "))),
+        showEnded,
+      ).map(([p, ds]) => [p, ds.map((d) => ({ key: `${d.project}#${d.id}`, d }))]);
   // The project picker lists every project on this tab, whatever the filter says.
-  const projects = [...new Set(onShelf.map((d) => d.project))].sort((a, b) => scopeName(a).localeCompare(scopeName(b)));
+  const projects = [...new Set(isLessons ? (lessons ?? []).map((l) => l.project) : onShelf.map((d) => d.project))].sort((a, b) =>
+    scopeName(a).localeCompare(scopeName(b)),
+  );
   const shown = groups.filter(([p]) => only === null || p === only);
-  const loaded = decisions !== null;
+  const loaded = isLessons ? lessons !== null : decisions !== null;
 
   // j/k pick a row and Enter opens it: in the column beside the list when
   // there's room, under its row when there isn't. Esc closes it, then goes back.
@@ -187,7 +210,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
       <MemoryTabs />
 
       <main className="inbox">
-        <ToReview />
+        {!isLessons && <ToReview />}
         <p className="decisions-about">{ABOUT[tab]}</p>
         <div className="memory-filters">
           <input
@@ -200,7 +223,8 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
             onChange={(e) => setWords(e.target.value)}
             spellCheck={false}
           />
-          <div className="seg" role="radiogroup" aria-label="Which">
+          {/* A forgotten lesson is gone, not ended: nothing to show it by. */}
+          {!isLessons && <div className="seg" role="radiogroup" aria-label="Which">
             {[false, true].map((e) => (
               <button
                 key={String(e)}
@@ -212,7 +236,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
                 {e ? "ended" : "in use"}
               </button>
             ))}
-          </div>
+          </div>}
         </div>
         {projects.length > 1 && (
           <div className="seg" role="radiogroup" aria-label="Project">
@@ -229,7 +253,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
             ))}
           </div>
         )}
-        {!loaded && (why !== null ? <ErrorState what="what Valkyrie remembers" why={why} onRetry={load} /> : <Loading rows={5} />)}
+        {!loaded && (why !== null || memory ? <ErrorState what={isLessons ? "the lessons" : "what Valkyrie remembers"} why={why ?? (memory ? "the daemon didn't answer" : null)} onRetry={load} /> : <Loading rows={5} />)}
         {loaded && shown.length === 0 && (
           <EmptyState
             title={words.trim() ? "Nothing matches those words" : `No ${showEnded ? "ended " : ""}${NAME[tab].toLowerCase()} yet`}
@@ -256,7 +280,11 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
                 const isOpen = opened === r.key;
                 return (
                   <div key={r.key} className={`mem-slot ${picked ? "picked" : ""}`}>
-                    <DecisionRow d={r.d} tab={tab} picked={picked} open={isOpen} current={isOpen && wide} onToggle={() => toggle(r.key)} />
+                    {r.d ? (
+                      <DecisionRow d={r.d} tab={tab} picked={picked} open={isOpen} current={isOpen && wide} onToggle={() => toggle(r.key)} />
+                    ) : (
+                      <LessonRow l={r.l} picked={picked} open={isOpen} current={isOpen && wide} onToggle={() => toggle(r.key)} />
+                    )}
                     {isOpen && !wide && <Detail row={r} onChange={load} inline />}
                   </div>
                 );
@@ -285,7 +313,11 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
 
 /** `inline` under its row, which already says its title and kind: the rest only. */
 function Detail({ row, onChange, inline = false }: { row: Row; onChange: () => Promise<void>; inline?: boolean }) {
-  return <DecisionDetail d={row.d} onChange={onChange} inline={inline} />;
+  return row.d ? (
+    <DecisionDetail d={row.d} onChange={onChange} inline={inline} />
+  ) : (
+    <LessonDetail l={row.l} onChange={onChange} inline={inline} />
+  );
 }
 
 /** A decision's row: its number, title, and how it reaches agents. */
@@ -476,5 +508,96 @@ function Reached({ d }: { d: Decision }) {
         </ul>
       )}
     </section>
+  );
+}
+
+const firstLine = (text: string) => text.split("\n", 1)[0];
+/** The Valkyrie session a lesson was written in, if it was. */
+const sessionOf = (l: Lesson) => (l.label.session === "none" || !l.label.session ? null : l.label.session);
+/** The moment as a past-session search hit names it: `3a345b16:toolu_013HPCR7`. */
+const momentRef = (l: Lesson) => `${l.label.conversation.slice(0, 8)}:${l.label.call.slice(0, 14)}`;
+
+/** A lesson's row: its title, whether it's stale, and the session it came from. */
+function LessonRow({
+  l,
+  picked,
+  open,
+  current,
+  onToggle,
+}: {
+  l: Lesson;
+  picked: boolean;
+  open: boolean;
+  current: boolean;
+  onToggle: () => void;
+}) {
+  const now = useApp((s) => s.now);
+  return (
+    <button
+      className={`row mem-row ${picked ? "picked" : ""} ${current ? "current" : ""}`}
+      aria-expanded={open}
+      aria-current={current || undefined}
+      onClick={onToggle}
+    >
+      <span className="row-main">
+        <span className="row-name">{firstLine(l.label.text)}</span>
+        <span className="row-sub">
+          {l.stale && <span className="state-tag state-text-stale">stale</span>}
+          <span className="tag">{sessionOf(l) ?? momentRef(l)}</span>
+        </span>
+      </span>
+      <span className="row-age">{age(l.label.created * 1000, now)}</span>
+    </button>
+  );
+}
+
+/** A lesson in full: where its moment is, and Forget, which asks once more since
+ * it can't be taken back. */
+function LessonDetail({ l, onChange, inline }: { l: Lesson; onChange: () => Promise<void>; inline: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [sure, setSure] = useState(false);
+  const forget = async () => {
+    setBusy(true);
+    try {
+      if (await forgetLesson(l)) await onChange();
+    } finally {
+      setBusy(false);
+      setSure(false);
+    }
+  };
+  const [title, ...rest] = l.label.text.split("\n");
+  const session = sessionOf(l);
+  return (
+    <article className={`card decision-card mem-detail ${l.stale ? "stale" : ""}`}>
+      {!inline && (
+        <div className="card-head">
+          <span className="tag">lesson</span>
+          <span className="card-name">{title}</span>
+          <span className="card-prog">{scopeName(l.project)}</span>
+        </div>
+      )}
+      {rest.join("\n").trim() && <p className="lesson-text">{rest.join("\n").trim()}</p>}
+      <dl className="mem-facts">
+        {l.stale && (
+          <>
+            <dt>May be out of date</dt>
+            <dd>{l.stale}</dd>
+          </>
+        )}
+        <dt>Moment</dt>
+        <dd className="mem-mono">{momentRef(l)}</dd>
+        <dt>Served</dt>
+        <dd>Never told to agents; a search of past sessions shows it on top of this moment.</dd>
+      </dl>
+      <div className="decision-by">
+        by the retro · {session ? `in ${session}` : "outside a session"}
+        {l.label.commit && <> · at {l.label.commit.slice(0, 7)}</>}
+      </div>
+      <div className="card-actions">
+        <button className={`ghost no ${sure ? "item-sure" : ""}`} disabled={busy} onClick={() => (sure ? void forget() : setSure(true))}>
+          {sure ? "Forget for good" : "Forget"}
+        </button>
+      </div>
+    </article>
   );
 }

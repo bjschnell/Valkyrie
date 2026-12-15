@@ -2,7 +2,8 @@
 //! beside Docs and Wiki (`g m`, then `[ ]`). Decisions has what's up for
 //! review on top, `a`/`d` answering it (`e` rewrites it in your editor, then
 //! accepts; `z` takes the last answer back), then every accepted one grouped by kind;
-//! Skills the accepted procedures. A selected row's
+//! Skills the accepted procedures; Lessons the retro's lessons on past-session
+//! moments (ADR-0025, #425), `x` twice forgetting one. A selected row's
 //! text shows beside the list on a wide screen; `↩` reads it in full. A policy
 //! you keep overriding says so on its row, and its text quotes what you said
 //! instead, beside `e` to reword it (backlog #309).
@@ -15,7 +16,7 @@ use ratatui::style::{self, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::path::{Path, PathBuf};
-use valkyrie_proto::{Decision, DecisionKind, DecisionStatus, PolicyOverrides};
+use valkyrie_proto::{Decision, DecisionKind, DecisionStatus, Label, Lesson, PolicyOverrides};
 
 /// The user scope's root: habits that hold in every project.
 const USER_SCOPE: &str = "~user";
@@ -25,6 +26,7 @@ const USER_SCOPE: &str = "~user";
 pub(crate) enum Tab {
     Decisions,
     Skills,
+    Lessons,
 }
 
 /// What a key on the page asks the app to do.
@@ -44,6 +46,13 @@ pub(crate) enum Do {
     Reword(Box<Decision>),
     /// Take back the last answer given here (`Page::undo`).
     Undo,
+    /// Forget the lesson on `moment` in `project` (`valk sessions forget`).
+    Forget {
+        project: PathBuf,
+        moment: String,
+    },
+    /// A line for the status bar.
+    Say(String),
 }
 
 /// What `z` takes back: the last answer given on this page.
@@ -164,6 +173,8 @@ pub(crate) fn is_habit(d: &Decision) -> bool {
 enum Anchor {
     Review(std::path::PathBuf, u32),
     Decision(std::path::PathBuf, u32),
+    /// A lesson, by its project and the failed call it labels.
+    Lesson(std::path::PathBuf, String),
 }
 
 /// How far reading may scroll; drawing keeps it to the text's length.
@@ -176,12 +187,19 @@ enum Row {
     /// A proposal, by its index among the pushed proposals.
     Review(usize),
     Decision(usize),
+    Lesson(usize),
 }
 
 #[derive(Debug)]
 pub(crate) struct Page {
     pub(crate) tab: Tab,
     decisions: Option<Vec<Decision>>,
+    /// The retro's lessons, newest first; `None` until the daemon answers.
+    lessons: Option<Vec<Lesson>>,
+    /// Why the lessons couldn't be read, while the decisions could.
+    lessons_failed: Option<String>,
+    /// The lesson `x` was pressed on once: a second `x` forgets it.
+    armed: Option<Anchor>,
     /// The policies that kept going lately, with their overrides; empty until
     /// the daemon answers (an older daemon never does).
     overrides: Vec<PolicyOverrides>,
@@ -205,6 +223,9 @@ impl Page {
         Page {
             tab,
             decisions: None,
+            lessons: None,
+            lessons_failed: None,
+            armed: None,
             overrides: Vec::new(),
             failed: None,
             cursor: 0,
@@ -230,6 +251,22 @@ impl Page {
             }
             Err(e) => self.failed = Some(e),
         }
+    }
+
+    /// The retro's lessons in every project, or why not. Failing keeps what
+    /// was there.
+    pub(crate) fn lessons_loaded(&mut self, got: Result<Vec<Lesson>, String>) {
+        match got {
+            Ok(lessons) => {
+                self.lessons = Some(lessons);
+                self.lessons_failed = None;
+            }
+            Err(e) => self.lessons_failed = Some(e),
+        }
+    }
+
+    fn lesson(&self, i: usize) -> Option<&Lesson> {
+        self.lessons.as_ref()?.get(i)
     }
 
     /// The daemon's override tallies. Failing keeps what was there: they only
@@ -263,7 +300,10 @@ impl Page {
 
     /// How many each tab holds, for the strip: `Decisions 24 · Skills 4`.
     pub(crate) fn count(&self, tab: Tab, proposals: &[Decision]) -> Option<usize> {
-        self.decisions.as_ref()?;
+        match tab {
+            Tab::Lessons => self.lessons.as_ref().map(|_| ())?,
+            _ => self.decisions.as_ref().map(|_| ())?,
+        }
         Some(
             self.rows(tab, proposals)
                 .iter()
@@ -313,8 +353,22 @@ impl Page {
         }
     }
 
-    /// What `/` matches a row by: its title, kind and repository.
+    /// What `/` matches a row by: its title, kind and repository (a lesson:
+    /// its text, repository and session).
     fn said(&self, row: &Row, proposals: &[Decision]) -> String {
+        if let Row::Lesson(i) = *row {
+            return self
+                .lesson(i)
+                .map(|l| {
+                    format!(
+                        "{} {} {}",
+                        l.label.text,
+                        repo_name(&l.project),
+                        l.label.session
+                    )
+                })
+                .unwrap_or_default();
+        }
         let decision = match *row {
             Row::Review(i) => proposals.get(i),
             Row::Decision(i) => self.decisions.as_ref().and_then(|d| d.get(i)),
@@ -373,6 +427,16 @@ impl Page {
                     .collect();
                 by_repo(&mut rows, &skills, Row::Decision);
             }
+            Tab::Lessons => {
+                let lessons: Vec<(usize, &Path)> = self
+                    .lessons
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(i, l)| (i, l.project.as_path()))
+                    .collect();
+                by_repo(&mut rows, &lessons, Row::Lesson);
+            }
         }
         rows
     }
@@ -397,6 +461,10 @@ impl Page {
             Row::Decision(i) => {
                 let d = self.decisions.as_ref()?.get(i)?;
                 Anchor::Decision(d.project.clone(), d.id)
+            }
+            Row::Lesson(i) => {
+                let l = self.lesson(i)?;
+                Anchor::Lesson(l.project.clone(), l.label.call.clone())
             }
             Row::Head(..) => return None,
         })
@@ -426,7 +494,7 @@ impl Page {
     /// Keys while the page is open. List: j/k pick, ↩ reads in full, `a`/`d`
     /// accept or reject a proposal, `e` rewrites it then accepts (an accepted
     /// policy: rewords it in place), `z` takes the
-    /// last answer back, `/` searches, Esc or `q` closes. Reading:
+    /// last answer back, `x` twice forgets a lesson, `/` searches, Esc or `q` closes. Reading:
     /// j/k and PgUp/PgDn scroll, Esc back to the list; `a`, `d`, `e` and `z`
     /// act on the row being read as they do in the list.
     pub(crate) fn keys(&mut self, mut bytes: &[u8], proposals: &[Decision]) -> Vec<Do> {
@@ -451,7 +519,7 @@ impl Page {
                     _ => {}
                 }
                 // The row's own keys go on to the list's handling below.
-                if !matches!(key, b"a" | b"d" | b"e" | b"z") {
+                if !matches!(key, b"a" | b"d" | b"e" | b"z" | b"x") {
                     continue;
                 }
             }
@@ -468,6 +536,8 @@ impl Page {
                     continue;
                 }
             }
+            // Any other key takes back a first `x`.
+            let armed = self.armed.take();
             match key {
                 b"\x1b" if whole => out.push(Do::Close),
                 b"q" | [0x03] => out.push(Do::Close),
@@ -502,10 +572,31 @@ impl Page {
                     out.push(Do::Undo);
                     break;
                 }
+                b"x" => {
+                    let Some(row @ Row::Lesson(i)) = picks.get(self.cursor) else {
+                        continue;
+                    };
+                    let (Some(l), here) = (self.lesson(*i), self.anchor_of(row, proposals)) else {
+                        continue;
+                    };
+                    if armed.is_some() && armed == here {
+                        out.push(Do::Forget {
+                            project: l.project.clone(),
+                            moment: format!("{}:{}", l.label.conversation, l.label.call),
+                        });
+                        break;
+                    }
+                    let said = format!(
+                        "x again forgets “{}” for good",
+                        crate::fit(first_line(&l.label.text), 40)
+                    );
+                    self.armed = here;
+                    out.push(Do::Say(said));
+                }
                 _ => {}
             }
         }
-        if !out.is_empty() {
+        if out.iter().any(|d| !matches!(d, Do::Say(_))) {
             // An answer changes the row under the reader: back to the list.
             self.reading = None;
         }
@@ -525,6 +616,11 @@ impl Page {
         t: &Theme,
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
+        if let Row::Lesson(i) = *row
+            && let Some(l) = self.lesson(i)
+        {
+            return lesson_detail(l, width, t);
+        }
         let decision = match *row {
             Row::Review(i) => proposals.get(i),
             Row::Decision(i) => self.decisions.as_ref().and_then(|d| d.get(i)),
@@ -624,6 +720,8 @@ impl Page {
         let fit = crate::fit;
         // A policy you keep overriding: its state, as a word in the ask color.
         let mut flagged = false;
+        // A lesson whose files changed under it: `stale`, in the same color.
+        let mut stale = false;
         let (mark, title, words) = match *row {
             Row::Head(ref label, n) => {
                 return Line::from(vec![
@@ -648,10 +746,19 @@ impl Page {
                 flagged = self.overrides_of(d).is_some_and(|o| o.flagged);
                 (" ".into(), d.title.clone(), words)
             }
+            Row::Lesson(i) => {
+                let l = &self.lessons.as_ref().expect("listed")[i];
+                stale = l.stale.is_some();
+                let words = session_of(&l.label).unwrap_or_else(|| short_moment(&l.label));
+                (" ".into(), first_line(&l.label.text).to_string(), words)
+            }
         };
         const OVERRIDDEN: &str = "overridden · ";
+        const STALE: &str = "stale · ";
         let state = if flagged {
             OVERRIDDEN.chars().count()
+        } else if stale {
+            STALE.chars().count()
         } else {
             0
         };
@@ -667,6 +774,10 @@ impl Page {
         ];
         if flagged {
             spans.push("overridden".fg(t.needs));
+            spans.push(" · ".fg(t.muted));
+        }
+        if stale {
+            spans.push("stale".fg(t.needs));
             spans.push(" · ".fg(t.muted));
         }
         spans.push(words.fg(t.muted));
@@ -698,6 +809,8 @@ impl Page {
             keys
         } else if policy.is_some() {
             vec![hint(" e ", "reword ")]
+        } else if matches!(here, Some(Row::Lesson(_))) {
+            vec![hint(" x ", "forget ")]
         } else {
             Vec::new()
         };
@@ -735,6 +848,7 @@ impl Page {
         let title = match self.tab {
             Tab::Decisions => " Decisions ",
             Tab::Skills => " Skills ",
+            Tab::Lessons => " Lessons ",
         };
         let block = crate::section_block(t)
             .title(title.fg(t.fg).bold())
@@ -763,13 +877,25 @@ impl Page {
             true => self.search.line(t),
             false => Line::default(),
         }];
-        match (&self.decisions, &self.failed) {
+        let (loaded, failed) = match self.tab {
+            Tab::Lessons => (
+                self.lessons.is_some(),
+                self.lessons_failed.as_ref().or(self.failed.as_ref()),
+            ),
+            _ => (self.decisions.is_some(), self.failed.as_ref()),
+        };
+        match (loaded, failed) {
+            (_, Some(e)) if self.tab == Tab::Lessons => lines.push(
+                format!(" Couldn't load the lessons: {e} · trying again")
+                    .fg(t.blocked)
+                    .into(),
+            ),
             (_, Some(e)) => lines.push(
                 format!(" Couldn't load memory: {e} · trying again")
                     .fg(t.blocked)
                     .into(),
             ),
-            (None, None) => lines.push(" Loading…".fg(t.muted).into()),
+            (false, None) => lines.push(" Loading…".fg(t.muted).into()),
             _ if picks.is_empty() && !self.search.query.is_empty() => lines.push(
                 format!(" Nothing matches “{}”: esc clears it", self.search.query)
                     .fg(t.muted)
@@ -779,6 +905,9 @@ impl Page {
                 match self.tab {
                     Tab::Decisions => " Nothing decided yet: agents propose, you review.",
                     Tab::Skills => " No skills yet: agents propose procedures worth repeating.",
+                    Tab::Lessons => {
+                        " No lessons yet: the retro writes one on a failure an agent got past."
+                    }
                 }
                 .fg(t.muted)
                 .into(),
@@ -844,6 +973,62 @@ fn said_where(o: &valkyrie_proto::Override, tz: &jiff::tz::TimeZone) -> String {
             },
         );
     format!("{date} · {} · {}, session {}", o.how, o.repo, o.session)
+}
+
+/// A lesson's first line: its title.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+/// The Valkyrie session a lesson was written in, if it was.
+fn session_of(l: &Label) -> Option<String> {
+    match l.session.as_str() {
+        "none" | "" => None,
+        s => Some(s.to_string()),
+    }
+}
+
+/// The moment as a search hit names it: `3a345b16:toolu_013HPCR7`.
+fn short_moment(l: &Label) -> String {
+    Label::moment_ref(&l.conversation, &l.call)
+}
+
+/// A lesson read in full: its title, where its moment is (the repository, the
+/// session, the commit and the ref a search hit prints), why it may be out of
+/// date, `x` to forget it, then the rest of its text.
+fn lesson_detail(l: &Lesson, width: u16, t: &Theme) -> Vec<Line<'static>> {
+    let label = &l.label;
+    let mut lines = vec![Line::from(
+        first_line(&label.text).to_string().fg(t.fg).bold(),
+    )];
+    let mut about = vec![repo_name(&l.project)];
+    about.extend(session_of(label).map(|s| format!("in {s}")));
+    about.extend(
+        label
+            .commit
+            .as_ref()
+            .map(|c| format!("at {}", c.chars().take(7).collect::<String>())),
+    );
+    lines.push(Line::from(about.join(" · ").fg(t.muted)));
+    lines.push(Line::from(
+        format!("moment {}", short_moment(label)).fg(t.muted),
+    ));
+    if let Some(why) = &l.stale {
+        lines.push(Line::from(vec![
+            "stale".fg(t.needs),
+            format!(": {why}").fg(t.muted),
+        ]));
+    }
+    lines.push(Line::from(vec![
+        "x".fg(t.accent).bold(),
+        " twice forgets it, so the retro won't write it again".fg(t.dim()),
+    ]));
+    let rest = label.text.split_once('\n').map_or("", |(_, r)| r).trim();
+    if !rest.is_empty() {
+        lines.push(Line::default());
+        lines.extend(markdown::render(rest, width, t).lines);
+    }
+    lines
 }
 
 /// `rows` grouped under each repository's name, in the order they first come.
@@ -1266,5 +1451,133 @@ mod overrides {
         let wide = screen(&page, 160);
         assert!(wide.contains("e reword it"));
         assert!(!wide.contains("overridden"));
+    }
+}
+
+#[cfg(test)]
+mod lessons {
+    use super::*;
+
+    fn lesson(project: &str, call: &str, text: &str, session: &str) -> Lesson {
+        Lesson {
+            project: project.into(),
+            label: Label {
+                conversation: "3a345b16-fa32-47d6".into(),
+                call: call.into(),
+                text: text.into(),
+                sig: "d51a2d6a955ae9cc".into(),
+                by: "valkyrie".into(),
+                session: session.into(),
+                commit: Some("abc1234def".into()),
+                anchors: Vec::new(),
+                created: 1,
+            },
+            stale: None,
+        }
+    }
+
+    fn screen(page: &Page, width: u16) -> String {
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        term.draw(|f| page.draw(f, &[], &crate::theme::DRACULA))
+            .unwrap();
+        let buf = term.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn page() -> Page {
+        let mut page = Page::new(Tab::Lessons);
+        page.loaded(Ok(Vec::new()));
+        let mut stale = lesson(
+            "/r/web",
+            "toolu_01B",
+            "Talk over the raw socket\nvalk web's bridge drops it.",
+            "none",
+        );
+        stale.stale = Some("src/a.rs no longer exists".into());
+        page.lessons_loaded(Ok(vec![
+            lesson(
+                "/r/api",
+                "toolu_01A",
+                "Use gh api --jq\nnot python.",
+                "#271",
+            ),
+            stale,
+        ]));
+        page
+    }
+
+    #[test]
+    fn lessons_list_by_repository_with_their_session_or_moment() {
+        let page = page();
+        assert_eq!(page.count(Tab::Lessons, &[]), Some(2));
+        let wide = screen(&page, 160);
+        for want in [
+            " Lessons ",
+            "api",
+            "Use gh api --jq",
+            "#271",
+            "web",
+            "Talk over the raw socket",
+            // No session: the moment a search hit prints.
+            "3a345b16:toolu_01B",
+            "stale",
+            "x forget",
+            // Beside the list: where its moment is.
+            "api · in #271 · at abc1234",
+            "moment 3a345b16:toolu_01A",
+            "not python.",
+        ] {
+            assert!(wide.contains(want), "{want:?} in\n{wide}");
+        }
+    }
+
+    #[test]
+    fn x_twice_forgets_the_lesson_under_the_cursor_and_anything_between_disarms() {
+        let mut page = page();
+        assert!(matches!(&page.keys(b"x", &[])[..], [Do::Say(s)] if s.contains("x again")));
+        // Moving takes the first x back.
+        page.keys(b"j", &[]);
+        page.keys(b"k", &[]);
+        assert!(matches!(&page.keys(b"x", &[])[..], [Do::Say(_)]));
+        assert_eq!(
+            page.keys(b"x", &[]),
+            [Do::Forget {
+                project: "/r/api".into(),
+                moment: "3a345b16-fa32-47d6:toolu_01A".into(),
+            }]
+        );
+        // Reading it in full, x still forgets it.
+        page.keys(b"j\r", &[]);
+        page.keys(b"x", &[]);
+        assert!(matches!(&page.keys(b"x", &[])[..],
+            [Do::Forget { moment, .. }] if moment.ends_with("toolu_01B")));
+        // x on a decision does nothing.
+        let mut decisions = Page::new(Tab::Decisions);
+        decisions.loaded(Ok(vec![super::tests_support::decision(
+            1,
+            "/r/api",
+            DecisionKind::Gotcha,
+            DecisionStatus::Active,
+        )]));
+        assert!(decisions.keys(b"xx", &[]).is_empty());
+    }
+
+    #[test]
+    fn no_lessons_says_where_they_come_from_and_a_failure_says_why() {
+        let mut page = Page::new(Tab::Lessons);
+        page.loaded(Ok(Vec::new()));
+        assert!(screen(&page, 120).contains("Loading"));
+        page.lessons_loaded(Ok(Vec::new()));
+        assert!(screen(&page, 120).contains("No lessons yet"));
+        page.lessons_loaded(Err("older daemon".into()));
+        assert!(screen(&page, 120).contains("Couldn't load the lessons: older daemon"));
     }
 }

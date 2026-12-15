@@ -49,6 +49,7 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
         ClientMsg::Digest { .. } => "digest",
         ClientMsg::Search { .. } => "search",
         ClientMsg::ForgetLabel { .. } => "forget_label",
+        ClientMsg::Lessons { .. } => "lessons",
         ClientMsg::ServedTo { .. } => "served_to",
         ClientMsg::Overrides { .. } => "overrides",
         ClientMsg::Repos { .. } => "repos",
