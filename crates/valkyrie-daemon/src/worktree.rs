@@ -302,7 +302,9 @@ pub(crate) fn valid(branch: &str) -> Result<()> {
 /// above all, so a take can't point shipping at a folder that isn't the item's.
 pub(crate) fn own_checkout(dir: &Path, repo: Option<&Path>, branch: &str) -> Result<PathBuf> {
     let shown = dir.display();
-    let Ok(dir) = valkyrie_proto::canonical(dir) else {
+    // Compared as `project` resolves paths, `\\?\` and all on Windows; returned
+    // without it, as launches record a checkout.
+    let Ok(dir) = std::fs::canonicalize(dir) else {
         bail!("{shown} isn't there");
     };
     if !project::in_git(&dir) || project::checkout(&dir) != dir {
@@ -315,11 +317,11 @@ pub(crate) fn own_checkout(dir: &Path, repo: Option<&Path>, branch: &str) -> Res
     if root == dir {
         bail!("{shown} is the main checkout, which shipping never takes; name a worktree");
     }
-    if valkyrie_proto::canonical(repo).ok().as_deref() != Some(root.as_path()) {
+    if std::fs::canonicalize(repo).ok().as_deref() != Some(root.as_path()) {
         bail!("{shown} isn't a worktree of {}", repo.display());
     }
     match git_out(&dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
-        Ok(on) if on == branch => Ok(dir),
+        Ok(on) if on == branch => Ok(valkyrie_proto::canonical(&dir)?),
         Ok(on) => bail!("{shown} is on {on}, not the item's branch {branch}"),
         Err(_) => bail!("{shown} isn't on the item's branch {branch}"),
     }
