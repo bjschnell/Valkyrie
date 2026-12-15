@@ -18,7 +18,7 @@
 //! merges a pull request or pushes to the default branch gets Claude's "ask", a
 //! confirm the user answers at their own terminal, or Codex's refusal.
 //!
-//! And a second look (backlog #352): after Claude's tool call, a suggestion the
+//! And a second look (backlog #352): after Claude's or Codex's tool call, a suggestion the
 //! daemon left for this session is claimed and printed as the call's context,
 //! once, and the payload says so, so the daemon takes the next call of that tool
 //! as the attempt it's measured by.
@@ -89,13 +89,21 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     let mut payload: Value = serde_json::from_slice(&raw)?;
     // Before `slim`, which cuts long commands short.
     let guard = merge_guard(agent, &mut payload, &crate::guard::Git);
+    // What the agent sent, before a Codex failure is renamed.
+    let event = payload["hook_event_name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if agent == "codex" {
+        codex_failure(&mut payload);
+    }
     let mut payload = slim(payload);
     let block = (agent == "claude")
         .then(|| policy_block(&mut payload))
         .flatten();
     let block = wrap_nudge(agent, &mut payload, block, my_turn);
-    let look = (agent == "claude")
-        .then(|| second_look(&mut payload, socket, session))
+    let look = matches!(agent, "claude" | "codex")
+        .then(|| second_look(&mut payload, &event, socket, session))
         .flatten();
     let sent = send(socket, session, agent, sent_us, payload);
     if let Some(look) = look {
@@ -157,17 +165,36 @@ fn merge_guard(agent: &str, payload: &mut Value, repo: &dyn crate::guard::Repo) 
     }))
 }
 
+/// Codex sends no `PostToolUseFailure` (backlog #395): a main-thread PostToolUse
+/// whose call its rollout records as failed becomes one, with Claude's `error`,
+/// marked `valk_codex_failed`, so the daemon counts it as Claude's.
+fn codex_failure(payload: &mut Value) {
+    if payload["hook_event_name"] != "PostToolUse" || !payload["agent_id"].is_null() {
+        return;
+    }
+    let (Some(rollout), Some(id)) = (
+        payload["transcript_path"].as_str(),
+        payload["tool_use_id"].as_str(),
+    ) else {
+        return;
+    };
+    if let Some(error) = valkyrie_agents::codex::failure(Path::new(rollout), id) {
+        payload["hook_event_name"] = "PostToolUseFailure".into();
+        payload["error"] = error.into();
+        payload["valk_codex_failed"] = true.into();
+    }
+}
+
 /// After a main-thread tool call, the second look the daemon left for this
-/// session, claimed once, as the call's added context (backlog #352).
+/// session, claimed once, as the call's added context (backlog #352; Codex's,
+/// #395). `event` is the one the agent sent, which its answer must name.
 fn second_look(
     payload: &mut Value,
+    event: &str,
     socket: &Path,
     session: valkyrie_proto::SessionId,
 ) -> Option<Value> {
-    let event = payload["hook_event_name"].as_str()?.to_owned();
-    if !matches!(event.as_str(), "PostToolUse" | "PostToolUseFailure")
-        || !payload["agent_id"].is_null()
-    {
+    if !matches!(event, "PostToolUse" | "PostToolUseFailure") || !payload["agent_id"].is_null() {
         return None;
     }
     let path = valkyrie_context::ghost::pending(socket, session);
@@ -854,29 +881,81 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("d.sock");
         let path = valkyrie_context::ghost::pending(&socket, 7);
+        let look = |p: &mut Value, socket: &Path, session| {
+            let event = p["hook_event_name"].as_str().unwrap().to_owned();
+            second_look(p, &event, socket, session)
+        };
         let failed = || json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"});
         // Nothing left: nothing said, the payload untouched.
         let mut p = failed();
-        assert_eq!(second_look(&mut p, &socket, 7), None);
+        assert_eq!(look(&mut p, &socket, 7), None);
         assert!(p["valk_ghost_delivered"].is_null());
         valkyrie_context::ghost::leave(&path, "Try X.").unwrap();
         // Not before a call, and not in a subagent's.
         let mut pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"});
-        assert_eq!(second_look(&mut pre, &socket, 7), None);
+        assert_eq!(look(&mut pre, &socket, 7), None);
         let mut sub = failed();
         sub["agent_id"] = "a1".into();
-        assert_eq!(second_look(&mut sub, &socket, 7), None);
+        assert_eq!(look(&mut sub, &socket, 7), None);
         // Another session's isn't this one's.
-        assert_eq!(second_look(&mut failed(), &socket, 8), None);
+        assert_eq!(look(&mut failed(), &socket, 8), None);
         let mut p = failed();
-        let out = second_look(&mut p, &socket, 7).unwrap();
+        let out = look(&mut p, &socket, 7).unwrap();
         assert_eq!(
             out["hookSpecificOutput"]["hookEventName"],
             "PostToolUseFailure"
         );
         assert_eq!(out["hookSpecificOutput"]["additionalContext"], "Try X.");
         assert_eq!(p["valk_ghost_delivered"], true);
-        assert_eq!(second_look(&mut failed(), &socket, 7), None);
+        assert_eq!(look(&mut failed(), &socket, 7), None);
+        // Codex's: a failure the hook renamed is answered as what Codex sent.
+        valkyrie_context::ghost::leave(&path, "Try Y.").unwrap();
+        let mut p = failed();
+        let out = second_look(&mut p, "PostToolUse", &socket, 7).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+        assert_eq!(out["hookSpecificOutput"]["additionalContext"], "Try Y.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_codex_call_its_rollout_says_failed_is_sent_as_a_failure() {
+        let dir = std::env::temp_dir().join(format!("valk-codex-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rollout = dir.join("rollout.jsonl");
+        let item = |id: &str, code: i64| {
+            json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+                "id": id, "status": if code == 0 { "completed" } else { "failed" },
+                "exit_code": code, "aggregated_output": "out"}}})
+            .to_string()
+        };
+        std::fs::write(&rollout, format!("{}\n{}\n", item("e1", 1), item("e2", 0))).unwrap();
+        let post = |id: &str| {
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": id,
+                   "transcript_path": rollout, "tool_response": "out"})
+        };
+        let mut p = post("e1");
+        codex_failure(&mut p);
+        assert_eq!(p["hook_event_name"], "PostToolUseFailure");
+        assert_eq!(p["error"], "Exit code 1\nout");
+        assert_eq!(p["valk_codex_failed"], true);
+        // Worked, a subagent's, or before the call: as sent.
+        for mut p in [
+            post("e2"),
+            {
+                let mut p = post("e1");
+                p["agent_id"] = "a1".into();
+                p
+            },
+            {
+                let mut p = post("e1");
+                p["hook_event_name"] = "PreToolUse".into();
+                p
+            },
+        ] {
+            let before = p.clone();
+            codex_failure(&mut p);
+            assert_eq!(p, before);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

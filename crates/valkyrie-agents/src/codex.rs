@@ -42,7 +42,7 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
     if p.get("agent_id").is_some_and(|v| !v.is_null())
         && !matches!(
             p["hook_event_name"].as_str(),
-            Some("PreToolUse" | "PermissionRequest" | "PostToolUse")
+            Some("PreToolUse" | "PermissionRequest" | "PostToolUse" | "PostToolUseFailure")
         )
     {
         return None;
@@ -58,7 +58,9 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
         "PermissionRequest" => E::PermissionAsked {
             summary: describe_tool(p),
         },
-        "PostToolUse" => E::ToolFinished,
+        // The second is Valkyrie's: Codex sends no failure event, so `valk hook
+        // codex` renames a PostToolUse whose call failed (see [`failure`]).
+        "PostToolUse" | "PostToolUseFailure" => E::ToolFinished,
         // Valkyrie's hook blocked this stop (the wrap-up nudge, backlog #357):
         // Codex goes on in the same turn.
         "Stop" if !p["valk_continued"].is_null() => return None,
@@ -108,6 +110,61 @@ fn scan(screen: &str) -> Option<Screen> {
         None => false,
     });
     composer.then_some(Screen::Idle)
+}
+
+/// How much of the rollout's end [`failure`] reads: the call it looks for has
+/// just finished, so it's among the last lines.
+const ROLLOUT_TAIL: u64 = 512 * 1024;
+
+/// Whether the tool call `tool_use_id` failed, from the session's rollout
+/// (`transcript_path`), and if so its error, in Claude's `PostToolUseFailure`
+/// form: `Exit code N` then the output. Codex's PostToolUse carries only the
+/// output, but its rollout has already recorded the call's `item_completed`, with
+/// `status` and `exit_code`, by the time the hook runs (codex-cli 0.177, backlog
+/// #395). `None` when it worked or isn't found, as when its line is longer than
+/// what's read.
+pub fn failure(rollout: &std::path::Path, tool_use_id: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(rollout).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(ROLLOUT_TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    file.take(ROLLOUT_TAIL).read_to_end(&mut tail).ok()?;
+    let tail = String::from_utf8_lossy(&tail);
+    let needle = format!(r#""id":"{tool_use_id}""#);
+    // The first line may be cut: past it, unless the read started at the top.
+    let whole = match start {
+        0 => &tail[..],
+        _ => tail.split_once('\n').map_or("", |(_, rest)| rest),
+    };
+    let item = whole
+        .lines()
+        .rev()
+        .filter(|l| l.contains(&needle))
+        .find_map(|l| {
+            let v: Value = serde_json::from_str(l).ok()?;
+            let item = &v["payload"]["item"];
+            (v["payload"]["type"] == "item_completed" && item["id"] == tool_use_id)
+                .then(|| item.clone())
+        })?;
+    failed(&item)
+}
+
+/// A completed item's error, if it failed.
+fn failed(item: &Value) -> Option<String> {
+    let code = item["exit_code"].as_i64();
+    if item["status"] != "failed" && code.is_none_or(|c| c == 0) {
+        return None;
+    }
+    let output = ["aggregated_output", "error", "output"]
+        .iter()
+        .find_map(|k| item[k].as_str())
+        .unwrap_or_default();
+    Some(match code {
+        Some(code) => format!("Exit code {code}\n{output}"),
+        None => output.to_owned(),
+    })
 }
 
 /// `hooks.json` with our entry for every event added, replacing any older copy of
@@ -184,6 +241,41 @@ fn is_pre_rename(command: &str) -> bool {
 mod tests {
     use super::*;
     use crate::AgentEvent as E;
+
+    fn completed(id: &str, status: &str, code: Option<i64>, output: &str) -> String {
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "CommandExecution", "id": id, "status": status,
+            "aggregated_output": output, "exit_code": code}}})
+        .to_string()
+    }
+
+    #[test]
+    fn a_failed_call_is_read_from_the_end_of_the_rollout() {
+        let dir = std::env::temp_dir().join(format!("valk-codex-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rollout = dir.join("rollout.jsonl");
+        let filler = format!(r#"{{"type":"response_item","pad":"{}"}}"#, "x".repeat(4000));
+        let mut lines: Vec<String> = (0..200).map(|_| filler.clone()).collect();
+        lines.push(completed("exec-old", "failed", Some(1), "too far back"));
+        lines.extend((0..200).map(|_| filler.clone()));
+        lines.push(completed("exec-1", "failed", Some(2), "ls: cannot access"));
+        // Its id quoted in a later message isn't the item.
+        lines.push(r#"{"type":"response_item","text":"\"id\":\"exec-1\""}"#.into());
+        lines.push(completed("exec-2", "completed", Some(0), "fine"));
+        lines.push(completed("mcp-3", "failed", None, "server gone"));
+        std::fs::write(&rollout, lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            failure(&rollout, "exec-1").as_deref(),
+            Some("Exit code 2\nls: cannot access")
+        );
+        assert_eq!(failure(&rollout, "exec-2"), None);
+        assert_eq!(failure(&rollout, "mcp-3").as_deref(), Some("server gone"));
+        // Past the tail it reads, or not there at all: no signal.
+        assert_eq!(failure(&rollout, "exec-old"), None);
+        assert_eq!(failure(&rollout, "exec-9"), None);
+        assert_eq!(failure(&dir.join("missing.jsonl"), "exec-1"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn maps_events_including_interrupt() {

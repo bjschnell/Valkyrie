@@ -123,7 +123,7 @@ ready` policy is proposed, and once accepted it starts them on its own.
 
 ## A second look at a stuck agent
 
-When a live Claude agent keeps hitting the same wall, a cheap model takes one
+When a live Claude or Codex agent keeps hitting the same wall, a cheap model takes one
 look and suggests one thing. Stuck means either:
 
 - the same failure (the same tool, and the same error once numbers, paths and
@@ -131,8 +131,11 @@ look and suggests one thing. Stuck means either:
 - or `ghost_calls` tool calls (40 by default) without a file changing, with at
   least two of them failing. An agent that's only reading code isn't stuck.
 
-The model (Haiku unless `ghost_model` says otherwise) runs with no tools, hooks,
-MCP servers or settings: it can't edit, run anything or talk to you. It reads
+The session's own agent runs the model, unless `ghost_agent` names one for every
+session. Claude's is Haiku unless `ghost_model` says otherwise; Codex's is
+`codex exec` with its default model at low effort (`ghost_codex_model` to pick
+another). Either runs with no tools, hooks, MCP servers or settings, Codex's
+in a read-only sandbox: it can't edit, run anything or talk to you. It reads
 the failing call and its output, the branch's diff against its base, and up to
 five hits from agent notes and past sessions for that error, all redacted. The
 hits are logged in `served.jsonl` like a search's. It answers with one
@@ -153,7 +156,10 @@ Guards:
 Every suggestion is recorded in `supervisor.jsonl`, along with how the next
 attempt went (worked, failed the same way, failed another way, or never came).
 `valk supervise` shows the tally for the repository, so you can turn it off if
-it doesn't help. Only Claude runs it for now (`ghost_agent = claude`).
+it doesn't help.
+
+Codex sends no event for a failed call, so `valk hook codex` reads the exit code
+from the session's rollout file and tells the daemon the call failed.
 
 ## The supervisor page
 

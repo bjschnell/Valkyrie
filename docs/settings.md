@@ -76,9 +76,11 @@ to paired devices.
 
 - `ghost` (`on`/`off`, on by default; `VALK_GHOST` overrides it): a cheap model
   takes [a second look](supervisor.md#a-second-look-at-a-stuck-agent) at a
-  stuck agent. `ghost_model` (default `haiku`) is the Claude model it uses, and
-  `ghost_agent` the agent (only `claude` for now). `ghost_calls` (default 40) is
-  how many tool calls without a file changing count as stuck.
+  stuck agent. `ghost_agent` (`claude` or `codex`) runs it for every session;
+  unset, each session's own agent does. `ghost_model` (default `haiku`) is the
+  Claude model it uses, and `ghost_codex_model` the Codex one (default: Codex's
+  own). `ghost_calls` (default 40) is how many tool calls without a file
+  changing count as stuck.
 - `quota_hold` (default 95): the percent of the week's quota past which work
   Valkyrie starts on its own waits for the week to reset. For now that's only
   the second look.
