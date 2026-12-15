@@ -2033,3 +2033,50 @@ fn the_daemon_starts_the_web_app_on_localhost_until_it_is_turned_off() {
     within(20, "the web app stops with its daemon", &|| !listening());
     remove_test_dir(&dir);
 }
+
+/// `todo add -C DIR --after N` (backlog #409): a bare N is read in the repository
+/// the new item goes into, not the one the command runs from.
+#[test]
+fn todo_add_reads_after_in_the_repository_c_names() {
+    let dir = temp("add-c-after");
+    let socket = dir.join("run/o.sock");
+    let (here, demo) = (dir.join("here"), dir.join("demo"));
+    for repo in [&here, &demo] {
+        std::fs::create_dir_all(repo).unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+    }
+    let mut daemon = start_daemon(valk(&socket, &dir), &socket);
+    let add = |args: &[&str]| {
+        let out = valk(&socket, &dir)
+            .current_dir(&here)
+            .args(["todo", "add"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let demo_arg = demo.to_str().unwrap();
+    add(&["-C", demo_arg, "first in demo"]);
+    // `here` has no #1: read against it, this used to fail with "no item #1 in here".
+    add(&["-C", demo_arg, "--after", "1", "second in demo"]);
+
+    let out = valk(&socket, &dir)
+        .args(["todo", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    let by_title = |t: &str| items.iter().find(|i| i["title"] == t).unwrap().clone();
+    let (first, second) = (by_title("first in demo"), by_title("second in demo"));
+    assert_eq!(second["number"], 2);
+    assert_eq!(second["blocked_by"], serde_json::json!([first["id"]]));
+
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    remove_test_dir(&dir);
+}

@@ -401,6 +401,7 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                 text.clear();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
             }
+            let dir_for_refs = dir.clone();
             let cwd = match (dir, no_folder) {
                 (_, true) => None,
                 (Some(dir), _) => Some(std::path::absolute(dir)?),
@@ -413,7 +414,12 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                 .into_iter()
                 .map(std::path::absolute)
                 .collect::<std::io::Result<_>>()?;
-            let names = Items::load(client).await?;
+            // A bare `--after N` is read in the repository the item goes into,
+            // which `-C` or `--no-folder` may make other than the one you're in.
+            let mut names = Items::load(client).await?;
+            if let Some(repo) = repo_of(dir_for_refs, no_folder)? {
+                names.here = repo;
+            }
             let new = NewItem {
                 parent: parent.as_ref().map(|p| names.resolve(p)).transpose()?,
                 title: if body.is_some() {
