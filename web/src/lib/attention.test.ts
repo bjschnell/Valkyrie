@@ -111,8 +111,8 @@ describe("a low disk", () => {
 
 describe("filedLine", () => {
   it("says how many and where", () => {
-    expect(filedLine({ project: "/r/api", items: [item(1, "/r/api", 0), item(2, "/r/api", 0)] })).toBe("2 items filed · api");
-    expect(filedLine({ project: null, items: [item(1, undefined, 0)] })).toBe("1 item filed · no repository");
+    expect(filedLine({ project: "/r/api", items: [item(1, "/r/api", 0), item(2, "/r/api", 0)] })).toBe("2 items to accept · api");
+    expect(filedLine({ project: null, items: [item(1, undefined, 0)] })).toBe("1 item to accept · no repository");
   });
 });
 

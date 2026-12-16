@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, type Feature } from "./backlog";
+import { GROUPS, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, type Feature } from "./backlog";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -235,6 +235,20 @@ describe("rowState", () => {
     expect(rowState(item({ pr: "https://github.com/o/r/pull/41" }), "review", all).word).toBe("PR #41 open");
     expect(rowState(item(), "review", all, "CI red on PR #41: test")).toEqual({ state: "blocked", word: "CI red on PR #41" });
     expect(rowState(item(), "needs", all).state).toBe("needs_input");
+  });
+
+  // #435: a row the user still has to accept says so in every lane.
+  it("marks what nobody accepted yet, wherever it stands", () => {
+    const all: Item[] = [];
+    const untaken = item({ status: "proposed", by: "claude" });
+    // In the Features list an untaken one isn't "ready": it waits on the user.
+    expect(rowState(untaken, "proposed", all)).toEqual({ state: "idle", word: "to accept" });
+    expect(acceptTag(untaken, rowState(untaken, "proposed", all).word)).toBe(false);
+    // An agent's own filed work keeps its lane's word, with the tag beside it.
+    const own = item({ status: "proposed", by: "claude", sessions: [4], taken: [4], filed_by: [7, 4] });
+    for (const l of ["running", "review", "needs"] as const) expect(acceptTag(own, rowState(own, l, all).word)).toBe(true);
+    expect(rowState(own, "running", all).word).toBe("running");
+    expect(acceptTag(item(), rowState(item(), "review", all).word)).toBe(false);
   });
 });
 
@@ -573,7 +587,7 @@ describe("a session's work (#346)", () => {
     expect(workState(item({ sessions: [3], pr: "https://x/pull/4" }), sessions, 7).word).toBe("PR open");
     expect(workState(item({ status: "shipped" }), sessions, 7)).toEqual({ state: "exited", word: "shipped" });
     expect(workState(item({}), sessions, 7).word).toBe("open");
-    expect(workState(item({ status: "proposed", filed_by: [7, 1] }), sessions, 7).word).toBe("proposed");
+    expect(workState(item({ status: "proposed", filed_by: [7, 1] }), sessions, 7).word).toBe("to accept");
   });
 });
 

@@ -39,7 +39,8 @@ impl Lane {
 
     fn title(self) -> &'static str {
         match self {
-            Lane::Proposed => "proposed",
+            // What the user does with it, not where it came from (#435).
+            Lane::Proposed => "to accept",
             Lane::Needs => "needs you",
             Lane::Running => "in progress",
             Lane::Review => "review",
@@ -136,7 +137,7 @@ pub(crate) fn work_state(
     let lane = lane(item, sessions, boot);
     let word = match lane {
         Lane::Done => item.status.as_str(),
-        Lane::Backlog if item.status == ItemStatus::Proposed => "proposed",
+        Lane::Backlog if item.status == ItemStatus::Proposed => "to accept",
         Lane::Backlog => "open",
         Lane::Review if item.pr_closed => "PR closed",
         Lane::Review if item.pr.is_some() => "PR open",
@@ -1680,7 +1681,14 @@ fn item_line(
     let prio = format!("{:<3}", item.priority.as_str());
     let kind = format!("{:<8}", item.kind.as_str());
     // The lane as a column too, so a row still says its state when the heading scrolls away.
-    let state = format!("{:<12}", lane.title());
+    // One nobody accepted says so whatever its lane: an agent's own filed work
+    // runs and goes to review before the user accepts it (#435).
+    let (state, state_fg) = if item.status == ItemStatus::Proposed {
+        (Lane::Proposed.title(), Lane::Proposed.color(t))
+    } else {
+        (lane.title(), lane.color(t))
+    };
+    let state = format!("{state:<12}");
     let folder = format!("  {}", fit(&folder, 16));
     // What it still waits on (`rows_of` cut `blocked_by` to that), before the folder.
     let after = match after {
@@ -1706,7 +1714,7 @@ fn item_line(
         head.fg(t.muted),
         prio.fg(t.muted),
         kind.fg(t.muted),
-        state.fg(lane.color(t)),
+        state.fg(state_fg),
         indent.fg(t.dim()),
         // Padded, so the folders line up at the right.
         format!("{:<room$}", fit(&item.title, room)).fg(title_fg),
@@ -2317,6 +2325,27 @@ mod tests {
             .map(|l| l.to_string())
             .collect();
         assert!(text[2].contains("agent-filed by claude"), "{text:?}");
+        // Its row says it still waits on the user's accept, in any lane (#435).
+        let row = |item: &Item, lane| -> String {
+            item_line(item, lane, "", "", &[], false, 90, &t)
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect()
+        };
+        for l in [Lane::Running, Lane::Review, Lane::Needs] {
+            assert!(
+                row(&filed, l).contains("to accept"),
+                "{l:?}: {}",
+                row(&filed, l)
+            );
+        }
+        assert!(row(&untaken, Lane::Proposed).contains("to accept"));
+        let accepted = Item {
+            status: ItemStatus::Open,
+            ..filed.clone()
+        };
+        assert!(row(&accepted, Lane::Running).contains("in progress"));
         // Never launched before it's accepted; accepting it is a key away.
         let rows = rows(&[filed], &[], 7);
         assert_eq!(rows[0].0, Lane::Review, "taken: it waits on review");
