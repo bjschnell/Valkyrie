@@ -68,9 +68,15 @@ After a restart, a pi session comes back with `pi --session <id>` and keeps its
 options. `--print`, `--mode json`/`rpc` and pi's package commands are one-shot and
 aren't restored.
 
+The web app's Chat tab reads pi's own session file (the extension says where it
+is): what you typed, what pi said, and its tool calls as the same cards Claude's
+get. A branch you left with `/tree` stays in pi's file, so the Chat tab shows it
+in the order it was written. A pi session that ended is in `valk sessions` and
+comes back with `valk sessions resume`, and `valk sessions search` finds its
+failed tool calls and what worked next, from the events Valkyrie logged.
+
 Not there yet for pi: backlog launch and `handoff --to`, the tutor, the Stop
-policies and wrap-up nudge, the ghost pair, quota, and the Chat tab and `valk
-sessions` history.
+policies and wrap-up nudge, the ghost pair and quota.
 
 ## One worktree per agent
 
