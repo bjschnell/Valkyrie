@@ -9,12 +9,13 @@ import { useRepos } from "./Repos";
 import { isKnown, isScanned } from "../lib/repos";
 import type { RepoEdit, RepoList } from "../proto";
 
-type Agent = "claude" | "codex" | "pi" | "shell";
+type Agent = "claude" | "codex" | "pi" | "copilot" | "shell";
 
 const AGENTS: { id: Agent; label: string }[] = [
   { id: "claude", label: "Claude Code" },
   { id: "codex", label: "Codex" },
   { id: "pi", label: "Pi" },
+  { id: "copilot", label: "Copilot" },
   { id: "shell", label: "Shell" },
 ];
 
@@ -94,7 +95,7 @@ export function Launcher() {
     if (busy || !folder.trim() || !places) return;
     const text = message.trim();
     const command =
-      agent === "shell" ? [places.shell] : text ? [agent, text] : [agent];
+      agent === "shell" ? [places.shell] : text ? (agent === "copilot" ? [agent, "-i", text] : [agent, text]) : [agent];
     setBusy(true);
     try {
       const path = expand(folder, places.home);
