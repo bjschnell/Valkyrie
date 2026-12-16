@@ -3,9 +3,9 @@
 // parts live here so they can be tested without a page.
 
 import type { Item, SessionInfo } from "../proto";
-import { base, itemRef, liveSession, order, waitingOn } from "./backlog";
+import { base, isBriefAgent, itemRef, liveSession, order, waitingOn, type BriefAgent } from "./backlog";
 
-export type ComposeAgent = "claude" | "codex";
+export type ComposeAgent = BriefAgent;
 
 /** An agent and the model it runs; `model` absent is the agent's own default. */
 export interface Ran {
@@ -51,7 +51,7 @@ export function guessRepo(text: string, repos: string[]): string | null {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const isAgent = (a: string | undefined): a is ComposeAgent => a === "claude" || a === "codex";
+const isAgent = (a: string | undefined): a is ComposeAgent => isBriefAgent(a);
 
 /**
  * What `repo` last ran (decision #46): what this composer last started there,

@@ -241,9 +241,9 @@ enum Cmd {
     /// Prints it, or with --to starts that agent on it.
     Handoff {
         session: SessionId,
-        /// Start this agent (claude or codex) in the same directory, with the
+        /// Start this agent (claude, codex or pi) in the same directory, with the
         /// handoff as its first message.
-        #[arg(long, value_parser = ["claude", "codex"])]
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(valkyrie_proto::agent::BRIEFED))]
         to: Option<String>,
         /// Attach to the new session (with --to).
         #[arg(short, long, requires = "to")]
@@ -301,7 +301,7 @@ enum Cmd {
     /// instead. The TUI's `?` and the web app start the same one.
     Tutor {
         /// The agent that teaches.
-        #[arg(long, default_value = "claude", value_parser = ["claude", "codex"])]
+        #[arg(long, default_value = "claude", value_parser = clap::builder::PossibleValuesParser::new(valkyrie_proto::agent::BRIEFED))]
         agent: String,
         /// Print the tutor's brief instead of starting it.
         #[arg(long)]

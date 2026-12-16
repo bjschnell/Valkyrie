@@ -125,7 +125,7 @@ pub enum TodoCmd {
     /// it. Prints the session's id.
     Launch {
         id: Ref,
-        #[arg(long, default_value = "claude", value_parser = ["claude", "codex"])]
+        #[arg(long, default_value = "claude", value_parser = clap::builder::PossibleValuesParser::new(valkyrie_proto::agent::BRIEFED))]
         agent: String,
         /// The model to run, as the agent names it (`opus`, `gpt-5-codex`), or
         /// `default` for the agent's own. Without it, the item's last launch of

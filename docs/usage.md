@@ -25,7 +25,7 @@ valk remote web box        # box's web app in this machine's browser, paired
 
 ## Learning it: the tutor
 
-`valk tutor` starts an agent (Claude, or `--agent codex`) that teaches Valkyrie
+`valk tutor` starts an agent (Claude, or `--agent codex` or `pi`) that teaches Valkyrie
 one hands-on lesson at a time: sessions and their states, driving one without
 attaching, the TUI, decisions, the backlog, the supervisor. It opens a shell
 pane beside itself for you to type in and reads what happened, so there is
@@ -68,6 +68,11 @@ After a restart, a pi session comes back with `pi --session <id>` and keeps its
 options. `--print`, `--mode json`/`rpc` and pi's package commands are one-shot and
 aren't restored.
 
+A backlog item starts on pi too: pick Pi in the launch form (TUI `L`, the web
+card's agent field) or `valk todo launch N --agent pi`; `--model` takes pi's model
+name. So do `valk handoff --to pi`, `valk tutor --agent pi` and `valk wiki explore
+--agent pi`.
+
 The web app's Chat tab reads pi's own session file (the extension says where it
 is): what you typed, what pi said, and its tool calls as the same cards Claude's
 get. A branch you left with `/tree` stays in pi's file, so the Chat tab shows it
@@ -75,8 +80,7 @@ in the order it was written. A pi session that ended is in `valk sessions` and
 comes back with `valk sessions resume`, and `valk sessions search` finds its
 failed tool calls and what worked next, from the events Valkyrie logged.
 
-Not there yet for pi: backlog launch and `handoff --to`, the tutor, the Stop
-policies and wrap-up nudge, the ghost pair and quota.
+Not there yet for pi: the Stop policies and wrap-up nudge, the ghost pair and quota.
 
 ## One worktree per agent
 
