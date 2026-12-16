@@ -43,7 +43,7 @@ pub enum WikiCmd {
         #[arg(long)]
         stale: bool,
         /// The agent to start.
-        #[arg(long, default_value = "claude", value_parser = ["claude", "codex"])]
+        #[arg(long, default_value = "claude", value_parser = clap::builder::PossibleValuesParser::new(valkyrie_proto::agent::BRIEFED))]
         agent: String,
         /// Print the agent's brief instead of starting it.
         #[arg(long)]

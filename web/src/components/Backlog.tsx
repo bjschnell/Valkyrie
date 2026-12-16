@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { editPatch } from "../lib/optimistic";
-import { GROUPS, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, lane as laneOf, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, allFeatures, featureFinished, featureNext, featureOf, featureProgress, mergeAfter, treeParent, waitingOn, startAgent, startModel, type Group, type Feature, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { GROUPS, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, lane as laneOf, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, allFeatures, featureFinished, featureNext, featureOf, featureProgress, mergeAfter, treeParent, waitingOn, startAgent, startModel, type BriefAgent, type Group, type Feature, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { age } from "../lib/time";
 import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority } from "../proto";
 import { addItem, setStatuses, changeItem, checkMerged, editItem, itemFacts, takeFailedEdit, launchItem, noteItem, removeItem, sendFile, setStatus, shipMerged, toast, useApp } from "../store";
@@ -11,7 +11,7 @@ import { MicButton } from "./Mic";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
 
-type Agent = "claude" | "codex";
+type Agent = BriefAgent;
 const AGENT_KEY = "valk.backlog.agent";
 const FOLDER_KEY = "valk.backlog.folder";
 const DRAFT_KEY = "valk.backlog.draft";
@@ -884,6 +884,7 @@ function ItemCard({
                     >
                       <option value="claude">Claude</option>
                       <option value="codex">Codex</option>
+                      <option value="pi">Pi</option>
                     </select>
                     <input
                       aria-label="Model"

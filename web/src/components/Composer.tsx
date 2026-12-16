@@ -368,6 +368,7 @@ export function AgentChip({ ran, onPick }: { ran: Ran; onPick: (r: Ran) => void 
     { agent: "claude" },
     ...MODEL_CHOICES.claude.map((model) => ({ agent: "claude" as const, model })),
     { agent: "codex" },
+    { agent: "pi" },
     { agent: "copilot" },
   ];
   if (!options.some((o) => ranKey(o) === ranKey(ran))) options.push(ran);

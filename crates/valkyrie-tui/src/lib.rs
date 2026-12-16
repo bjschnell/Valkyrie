@@ -2221,7 +2221,16 @@ impl App {
         let Some(item) = self.items.iter().find(|i| i.id == id) else {
             return;
         };
-        let agent = backlog::last_agent(item);
+        // What it last ran (decision #46), else the agent picked here, as the web
+        // app's composer has it.
+        let picked = self
+            .composer
+            .agent
+            .and_then(|i| backlog::briefed(compose::AGENTS[i % compose::AGENTS.len()].0));
+        let agent = match item.launch {
+            Some(_) => backlog::last_agent(item),
+            None => picked.unwrap_or("claude"),
+        };
         let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
         match self.client.launch_item(id, agent, true, size, None).await {
             Ok(info) => {
