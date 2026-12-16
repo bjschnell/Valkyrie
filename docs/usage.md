@@ -86,7 +86,10 @@ in the order it was written. A pi session that ended is in `valk sessions` and
 comes back with `valk sessions resume`, and `valk sessions search` finds its
 failed tool calls and what worked next, from the events Valkyrie logged.
 
-Not there yet for pi: the ghost pair and quota.
+The [second look](supervisor.md#a-second-look-at-a-stuck-agent) at a stuck agent
+works for pi too, run by `pi --print` unless `ghost_agent` names another agent.
+
+Not there yet for pi: quota.
 
 ## Copilot
 

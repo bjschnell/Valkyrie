@@ -77,7 +77,15 @@ export default function (pi) {
     if (event.parentToolCallId) payload.agent_id = event.parentToolCallId;
     // What went wrong, for `valk sessions search` to pair with what worked next.
     if (event.isError) payload.error = resultText(event.result);
-    hook(ctx, event.isError ? "PostToolUseFailure" : "PostToolUse", payload);
+    // A second look (the ghost pair, backlog #432) comes back here, as Claude's
+    // does: pi reads it before its next model call.
+    hook(ctx, event.isError ? "PostToolUseFailure" : "PostToolUse", payload).then((out) => {
+      const look = field(out, "additionalContext");
+      if (typeof look !== "string" || !look) return;
+      try {
+        pi.sendMessage({ customType: "valkyrie", content: look, display: true }, { deliverAs: "steer" });
+      } catch {}
+    });
   });
 
   pi.on("ui_prompt_start", (event, ctx) => {
