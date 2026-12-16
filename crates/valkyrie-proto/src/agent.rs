@@ -88,6 +88,19 @@ pub struct AgentStatus {
     pub resets_at: Option<u64>,
 }
 
+/// The agents Valkyrie can start on a brief (a backlog item, a handoff, the
+/// tutor, the wiki): each takes it as its first message and `--model` (codex
+/// `-m`) for the model.
+pub const BRIEFED: &[&str] = &["claude", "codex", "pi"];
+
+/// `BRIEFED`, read for an error: "claude, codex or pi".
+pub fn briefed_list() -> String {
+    match BRIEFED.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => BRIEFED.join(""),
+    }
+}
+
 impl Default for AgentStatus {
     fn default() -> Self {
         Self::new("unknown", 0)

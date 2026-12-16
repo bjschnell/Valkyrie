@@ -1095,8 +1095,11 @@ impl Registry {
         env: Vec<(String, Option<String>)>,
         peer: Option<Peer>,
     ) -> Result<Reply> {
-        if !matches!(agent, "claude" | "codex") {
-            bail!("an item starts claude or codex, not {agent}");
+        if !valkyrie_proto::agent::BRIEFED.contains(&agent) {
+            bail!(
+                "an item starts {}, not {agent}",
+                valkyrie_proto::agent::briefed_list()
+            );
         }
         let item = self.backlog.locked().get(id)?;
         let model = match model {
@@ -1317,6 +1320,11 @@ mod tests {
         assert_eq!(
             agent_command("codex", "gpt-5-codex", brief()),
             ["codex", "-m", "gpt-5-codex", "the brief"]
+        );
+        // pi takes the brief as its first message too (backlog #428).
+        assert_eq!(
+            agent_command("pi", "anthropic/claude-sonnet-4-5", brief()),
+            ["pi", "--model", "anthropic/claude-sonnet-4-5", "the brief"]
         );
     }
 

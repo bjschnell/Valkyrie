@@ -51,7 +51,7 @@ import type {
 import { applyChat, type Chat } from "./lib/chat";
 import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choices";
 import { getJson, upload, type Places } from "./lib/api";
-import { itemNo, shippedSummary, wouldShip } from "./lib/backlog";
+import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
 import { HASH } from "./lib/routes";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
@@ -1578,7 +1578,7 @@ export async function itemFacts(id: number): Promise<ItemFacts | null> {
  * `model` absent keeps the item's last one for that agent, `""` is the agent's own. */
 export async function launchItem(
   id: number,
-  agent: "claude" | "codex",
+  agent: BriefAgent,
   worktree = true,
   model?: string,
 ): Promise<SessionId> {

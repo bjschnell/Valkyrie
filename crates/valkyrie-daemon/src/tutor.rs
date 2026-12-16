@@ -17,8 +17,11 @@ impl Registry {
         size: Size,
         env: Vec<(String, Option<String>)>,
     ) -> Result<(Reply, bool)> {
-        if !matches!(agent, "claude" | "codex") {
-            bail!("the tutor is claude or codex, not {agent}");
+        if !valkyrie_proto::agent::BRIEFED.contains(&agent) {
+            bail!(
+                "the tutor is {}, not {agent}",
+                valkyrie_proto::agent::briefed_list()
+            );
         }
         if let Some(live) = self
             .all()
