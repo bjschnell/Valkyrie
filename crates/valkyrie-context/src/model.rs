@@ -43,20 +43,68 @@ pub fn command(system: &str) -> Vec<String> {
 
 /// [`command`] with another model than Haiku: `model` is Claude's `--model`.
 pub fn command_with(model: &str, system: &str) -> Vec<String> {
-    let stand_in = std::env::var("VALK_EXTRACTOR")
-        .ok()
-        .filter(|_| cfg!(debug_assertions));
-    match stand_in {
-        Some(cmd) if !cmd.trim().is_empty() => cmd.split_whitespace().map(str::to_owned).collect(),
-        _ => LOCKED_DOWN
+    stand_in().unwrap_or_else(|| {
+        LOCKED_DOWN
             .iter()
             .map(|s| match *s {
                 "haiku" => model.to_owned(),
                 s => s.to_owned(),
             })
             .chain([system.to_owned()])
-            .collect(),
-    }
+            .collect()
+    })
+}
+
+/// `codex exec` as locked down as [`LOCKED_DOWN`] (backlog #395): no shell tool,
+/// hooks, web search, user config (so no MCP servers), rules or AGENTS.md, a
+/// read-only sandbox, no saved session, low reasoning effort. Prints only the final
+/// message on stdout. `model` is Codex's `-m`, else its own default. Your own login.
+pub fn codex_command(model: Option<&str>, system: &str) -> Vec<String> {
+    stand_in().unwrap_or_else(|| {
+        let mut cmd: Vec<String> = [
+            "codex",
+            "exec",
+            "--ephemeral",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--color",
+            "never",
+            "--disable",
+            "shell_tool",
+            "--disable",
+            "hooks",
+            "-c",
+            r#"approval_policy="never""#,
+            "-c",
+            r#"web_search="disabled""#,
+            "-c",
+            "project_doc_max_bytes=0",
+            "-c",
+            r#"model_reasoning_effort="low""#,
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(model) = model {
+            cmd.extend(["--model".to_owned(), model.to_owned()]);
+        }
+        // A TOML string: JSON's escaping is a subset TOML reads.
+        let system = serde_json::Value::from(system).to_string();
+        cmd.extend(["-c".to_owned(), format!("developer_instructions={system}")]);
+        // The prompt comes on stdin.
+        cmd.push("-".to_owned());
+        cmd
+    })
+}
+
+/// In a debug build, `$VALK_EXTRACTOR`'s stand-in for the model (see [`command`]).
+fn stand_in() -> Option<Vec<String>> {
+    std::env::var("VALK_EXTRACTOR")
+        .ok()
+        .filter(|cmd| cfg!(debug_assertions) && !cmd.trim().is_empty())
+        .map(|cmd| cmd.split_whitespace().map(str::to_owned).collect())
 }
 
 /// Runs `command` in `dir` with `prompt` on stdin and returns the answer: `result`
@@ -145,6 +193,29 @@ fn kill_tree(pid: i32) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_runs_without_tools_hooks_or_config_and_reads_the_prompt_from_stdin() {
+        if stand_in().is_some() {
+            return;
+        }
+        let cmd = codex_command(Some("m1"), "Say \"one\" thing.\nShort.");
+        let has = |pair: &[&str]| cmd.windows(pair.len()).any(|w| w == pair);
+        assert_eq!(cmd[..2], ["codex", "exec"]);
+        for pair in [
+            &["--sandbox", "read-only"][..],
+            &["--disable", "shell_tool"],
+            &["--disable", "hooks"],
+            &["--model", "m1"],
+            &["--ignore-user-config"],
+            &["--ephemeral"],
+        ] {
+            assert!(has(pair), "{pair:?} missing from {cmd:?}");
+        }
+        assert!(cmd.contains(&r#"developer_instructions="Say \"one\" thing.\nShort.""#.to_owned()));
+        assert_eq!(cmd.last().unwrap(), "-");
+        assert!(!codex_command(None, "s").contains(&"--model".to_owned()));
+    }
 
     #[test]
     fn reads_the_result_or_plain_output_and_gives_up_in_time() {

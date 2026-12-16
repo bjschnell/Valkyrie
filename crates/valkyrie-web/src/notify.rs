@@ -400,6 +400,8 @@ fn note(item: &QueueItem, badge: usize) -> Note {
     let agent = match s.agent.as_str() {
         "claude" => "Claude",
         "codex" => "Codex",
+        "pi" => "Pi",
+        "copilot" => "Copilot",
         _ => "",
     };
     // A supervisor's flag names its reason, and what it offers to do about it.

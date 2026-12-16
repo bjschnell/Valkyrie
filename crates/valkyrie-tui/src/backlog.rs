@@ -39,7 +39,8 @@ impl Lane {
 
     fn title(self) -> &'static str {
         match self {
-            Lane::Proposed => "proposed",
+            // What the user does with it, not where it came from (#435).
+            Lane::Proposed => "to accept",
             Lane::Needs => "needs you",
             Lane::Running => "in progress",
             Lane::Review => "review",
@@ -136,7 +137,7 @@ pub(crate) fn work_state(
     let lane = lane(item, sessions, boot);
     let word = match lane {
         Lane::Done => item.status.as_str(),
-        Lane::Backlog if item.status == ItemStatus::Proposed => "proposed",
+        Lane::Backlog if item.status == ItemStatus::Proposed => "to accept",
         Lane::Backlog => "open",
         Lane::Review if item.pr_closed => "PR closed",
         Lane::Review if item.pr.is_some() => "PR open",
@@ -451,10 +452,18 @@ pub(crate) struct LaunchForm {
 /// The agent item `item` was last launched with, claude if never (decision #46):
 /// `↩` and `L` both start from it.
 pub(crate) fn last_agent(item: &Item) -> &'static str {
-    match item.launch.as_ref().map(|l| l.agent.as_str()) {
-        Some("codex") => "codex",
-        _ => "claude",
-    }
+    item.launch
+        .as_ref()
+        .and_then(|l| briefed(&l.agent))
+        .unwrap_or("claude")
+}
+
+/// `agent` as one an item can start on (`valkyrie_proto::agent::BRIEFED`).
+pub(crate) fn briefed(agent: &str) -> Option<&'static str> {
+    valkyrie_proto::agent::BRIEFED
+        .iter()
+        .copied()
+        .find(|a| *a == agent)
 }
 
 impl LaunchForm {
@@ -502,15 +511,15 @@ impl LaunchForm {
         self.field = fields[at];
     }
 
-    /// Flips the agent, or the worktree; the model follows the agent.
-    fn change(&mut self) {
+    /// Steps to the next agent (the one before without `on`), or flips the
+    /// worktree; the model follows the agent.
+    fn change(&mut self, on: bool) {
         match self.field {
             Field::Agent => {
-                self.agent = if self.agent == "claude" {
-                    "codex"
-                } else {
-                    "claude"
-                };
+                let all = valkyrie_proto::agent::BRIEFED;
+                let at = all.iter().position(|a| *a == self.agent).unwrap_or(0);
+                let step = if on { 1 } else { all.len() - 1 };
+                self.agent = all[(at + step) % all.len()];
                 self.model = LineEdit::new(self.last_model());
             }
             Field::Worktree => self.worktree = !self.worktree,
@@ -735,9 +744,8 @@ impl Page {
                         }
                         b"\x1b" if whole => self.typing = None,
                         [0x03] => self.typing = None,
-                        b" " | b"h" | b"l" | b"\x1b[C" | b"\x1bOC" | b"\x1b[D" | b"\x1bOD" => {
-                            form.change()
-                        }
+                        b" " | b"l" | b"\x1b[C" | b"\x1bOC" => form.change(true),
+                        b"h" | b"\x1b[D" | b"\x1bOD" => form.change(false),
                         b"k" | b"\x1b[A" | b"\x1bOA" => form.step(false),
                         b"j" | b"\x1b[B" | b"\x1bOB" | b"\t" => form.step(true),
                         _ => {}
@@ -1481,7 +1489,7 @@ fn launch_window(frame: &mut ratatui::Frame, over: Rect, form: &LaunchForm, t: &
                 label.fg(t.muted)
             }];
             match field {
-                Field::Agent => spans.extend(["claude", "codex"].map(|a| {
+                Field::Agent => spans.extend(valkyrie_proto::agent::BRIEFED.iter().map(|&a| {
                     if a == form.agent {
                         format!("● {a}  ").fg(t.fg).bold()
                     } else {
@@ -1508,6 +1516,7 @@ fn launch_window(frame: &mut ratatui::Frame, over: Rect, form: &LaunchForm, t: &
     lines.push(Line::default());
     let note = match form.field {
         Field::Model if form.agent == "claude" => "empty is the default; tab: opus, sonnet, haiku",
+        Field::Model if form.agent == "pi" => "as pi names it (provider/id); empty is its default",
         Field::Model => "as codex names it; empty is its default",
         _ if !form.fresh => "goes back to its earlier checkout",
         Field::Agent => "the model follows the agent",
@@ -1680,7 +1689,14 @@ fn item_line(
     let prio = format!("{:<3}", item.priority.as_str());
     let kind = format!("{:<8}", item.kind.as_str());
     // The lane as a column too, so a row still says its state when the heading scrolls away.
-    let state = format!("{:<12}", lane.title());
+    // One nobody accepted says so whatever its lane: an agent's own filed work
+    // runs and goes to review before the user accepts it (#435).
+    let (state, state_fg) = if item.status == ItemStatus::Proposed {
+        (Lane::Proposed.title(), Lane::Proposed.color(t))
+    } else {
+        (lane.title(), lane.color(t))
+    };
+    let state = format!("{state:<12}");
     let folder = format!("  {}", fit(&folder, 16));
     // What it still waits on (`rows_of` cut `blocked_by` to that), before the folder.
     let after = match after {
@@ -1706,7 +1722,7 @@ fn item_line(
         head.fg(t.muted),
         prio.fg(t.muted),
         kind.fg(t.muted),
-        state.fg(lane.color(t)),
+        state.fg(state_fg),
         indent.fg(t.dim()),
         // Padded, so the folders line up at the right.
         format!("{:<room$}", fit(&item.title, room)).fg(title_fg),
@@ -2118,7 +2134,7 @@ mod tests {
         assert_eq!(form.fields(), [Field::Agent, Field::Model]);
         assert!(press(&mut page, b"\x1b[B\x1b[B").is_empty());
         // Back to claude, which it never ran: claude's own default.
-        assert!(press(&mut page, b"\x1b[A ").is_empty());
+        assert!(press(&mut page, b"\x1b[Ah").is_empty());
         let Some(Typing::Launch(form)) = &page.typing else {
             panic!()
         };
@@ -2134,6 +2150,52 @@ mod tests {
                 worktree: true,
             }]
         );
+    }
+
+    /// Pi takes a brief too (backlog #428): the agent field steps through all
+    /// three, both ways, and an item last run on pi starts on it again.
+    #[test]
+    fn the_launch_window_steps_through_pi() {
+        let on_pi = Item {
+            launch: Some(ItemLaunch {
+                agent: "pi".into(),
+                model: "anthropic/claude-sonnet-4-5".into(),
+            }),
+            ..item(1, 1)
+        };
+        assert_eq!(last_agent(&on_pi), "pi");
+        let mut form = LaunchForm::new(&on_pi);
+        assert_eq!(form.model.text(), "anthropic/claude-sonnet-4-5");
+        form.field = Field::Agent;
+        form.change(true);
+        assert_eq!((form.agent, form.model.text()), ("claude", ""));
+        form.change(false);
+        assert_eq!(form.agent, "pi");
+        form.change(false);
+        assert_eq!(form.agent, "codex");
+        form.change(true);
+        assert_eq!(
+            (form.agent, form.model.text()),
+            ("pi", "anthropic/claude-sonnet-4-5")
+        );
+        assert_eq!(
+            form.launch(),
+            Do::Launch {
+                id: 1,
+                agent: "pi",
+                model: Some("anthropic/claude-sonnet-4-5".into()),
+                worktree: true,
+            }
+        );
+        // An agent no item can start on reads as never launched.
+        let shell = Item {
+            launch: Some(ItemLaunch {
+                agent: "shell".into(),
+                model: String::new(),
+            }),
+            ..item(1, 1)
+        };
+        assert_eq!(last_agent(&shell), "claude");
     }
 
     #[test]
@@ -2317,6 +2379,27 @@ mod tests {
             .map(|l| l.to_string())
             .collect();
         assert!(text[2].contains("agent-filed by claude"), "{text:?}");
+        // Its row says it still waits on the user's accept, in any lane (#435).
+        let row = |item: &Item, lane| -> String {
+            item_line(item, lane, "", "", &[], false, 90, &t)
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect()
+        };
+        for l in [Lane::Running, Lane::Review, Lane::Needs] {
+            assert!(
+                row(&filed, l).contains("to accept"),
+                "{l:?}: {}",
+                row(&filed, l)
+            );
+        }
+        assert!(row(&untaken, Lane::Proposed).contains("to accept"));
+        let accepted = Item {
+            status: ItemStatus::Open,
+            ..filed.clone()
+        };
+        assert!(row(&accepted, Lane::Running).contains("in progress"));
         // Never launched before it's accepted; accepting it is a key away.
         let rows = rows(&[filed], &[], 7);
         assert_eq!(rows[0].0, Lane::Review, "taken: it waits on review");

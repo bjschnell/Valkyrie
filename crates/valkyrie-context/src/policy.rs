@@ -183,6 +183,9 @@ pub enum Trigger {
     /// A session's pull request is green and waits on the user's review, and a
     /// piece of its chain that doesn't wait on it is ready (backlog #366).
     Review,
+    /// A session's chain is all shipped, its work clean, and its row reads `all
+    /// clear · close?` (backlog #404).
+    Clear,
 }
 
 impl Trigger {
@@ -193,6 +196,7 @@ impl Trigger {
             "ready" => Some(Trigger::Ready),
             "shipped" => Some(Trigger::Shipped),
             "review" => Some(Trigger::Review),
+            "clear" => Some(Trigger::Clear),
             _ => None,
         }
     }
@@ -204,6 +208,7 @@ impl Trigger {
             Trigger::Ready => "ready",
             Trigger::Shipped => "shipped",
             Trigger::Review => "review",
+            Trigger::Clear => "clear",
         }
     }
 }
@@ -225,11 +230,13 @@ pub const LEARNABLE: &[(StepAction, Trigger)] = &[
     (StepAction::Launch, Trigger::Ready),
     (StepAction::Continue, Trigger::Shipped),
     (StepAction::Continue, Trigger::Review),
+    (StepAction::Close, Trigger::Clear),
 ];
 
 const STEP_FORMAT: &str = "a supervisor step's body is `template: merge-base` with \
      `on: conflicting`, `template: ci-fix|rerun` with `on: red`, `template: launch` \
-     with `on: ready`, or `template: continue` with `on: shipped` or `on: review`, one a line";
+     with `on: ready`, `template: continue` with `on: shipped` or `on: review`, or `template: \
+     close` with `on: clear`, one a line";
 
 /// Reads a supervisor step's body; `None` when its template isn't one (a `ship`
 /// policy, say). Lines starting `>` are evidence, as in [`parse`].
@@ -248,6 +255,7 @@ pub fn step(body: &str) -> Option<Result<StepPolicy, String>> {
         StepAction::Rerun,
         StepAction::Launch,
         StepAction::Continue,
+        StepAction::Close,
     ]
     .into_iter()
     .find(|a| a.as_str() == template)?;
@@ -267,7 +275,7 @@ pub fn step(body: &str) -> Option<Result<StepPolicy, String>> {
                 "on" => {
                     on = Some(Trigger::parse(value).ok_or_else(|| {
                         format!(
-                            "on is {value:?}, not conflicting, red, ready, shipped or review; {STEP_FORMAT}"
+                            "on is {value:?}, not conflicting, red, ready, shipped, review or clear; {STEP_FORMAT}"
                         )
                     })?)
                 }

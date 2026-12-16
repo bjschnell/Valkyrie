@@ -387,14 +387,18 @@ impl Registry {
     /// Claims item `id` for the caller's session, as a launch links one, so its
     /// lane follows that session and the session may leave notes on it. Agents may:
     /// it's how one working through accepted items outside a launch says which it's
-    /// on. No checkout is recorded, since the session may be in the main one. One
-    /// session at a time: another live one on it refuses the take, unless the user
-    /// `steal`s it, which hands it to their session.
-    pub(crate) fn take_item(
+    /// on. The session's own folder is never recorded as the checkout, since it may
+    /// be the main one; `checkout`, a linked worktree of the item's repository on
+    /// its branch that the session made itself, is (backlog #411), so shipping
+    /// takes it away as it does a launch's. One session at a time: another live one
+    /// on it refuses the take, unless the user `steal`s it, which hands it to their
+    /// session.
+    pub(crate) async fn take_item(
         &self,
         id: u32,
         branch: Option<&str>,
         pr: Option<&str>,
+        checkout: Option<PathBuf>,
         steal: bool,
         peer: Option<Peer>,
     ) -> Result<Reply> {
@@ -436,10 +440,37 @@ impl Registry {
         }
         let project = valkyrie_context::project::in_git(&info.cwd)
             .then(|| valkyrie_context::project::root(&info.cwd));
+        let checkout = match checkout {
+            Some(dir) => {
+                let Some(on) = branch.or(item.branch.as_deref()).map(str::to_owned) else {
+                    bail!("#{} has no branch; take it with --branch too", item.number);
+                };
+                let repo = item.project.clone().or_else(|| project.clone());
+                let dir = tokio::task::spawn_blocking(move || {
+                    worktree::own_checkout(&dir, repo.as_deref(), &on)
+                })
+                .await??;
+                Some(dir)
+            }
+            None => None,
+        };
         // Checked and recorded under one lock, so two takes can't both find it free.
         let item = {
             let backlog = self.backlog.locked();
             let item = backlog.get(id)?;
+            // A launch's, or one an earlier take recorded, stays its checkout.
+            let same = |had: &PathBuf| {
+                checkout
+                    .as_ref()
+                    .is_none_or(|dir| valkyrie_proto::canonical(had).is_ok_and(|had| had == *dir))
+            };
+            if let Some(had) = item.checkout.as_ref().filter(|had| !same(had)) {
+                bail!(
+                    "#{} already has its checkout in {}",
+                    item.number,
+                    had.display()
+                );
+            }
             let from = self.claim(
                 &item,
                 Some(info.id),
@@ -447,7 +478,7 @@ impl Registry {
                 Some(info.id),
                 Claim::Take { steal },
             )?;
-            backlog.taken(
+            let taken = backlog.taken(
                 id,
                 info.id,
                 self.boot,
@@ -456,7 +487,11 @@ impl Registry {
                 pr,
                 project,
                 now_secs(),
-            )?
+            )?;
+            match checkout {
+                Some(dir) => backlog.checked_out(id, dir, now_secs())?,
+                None => taken,
+            }
         };
         let by = caller.agent.unwrap_or_else(|| "human".into());
         tracing::info!(id, session = info.id, by, "backlog item taken");
@@ -1060,8 +1095,11 @@ impl Registry {
         env: Vec<(String, Option<String>)>,
         peer: Option<Peer>,
     ) -> Result<Reply> {
-        if !matches!(agent, "claude" | "codex") {
-            bail!("an item starts claude or codex, not {agent}");
+        if !valkyrie_proto::agent::BRIEFED.contains(&agent) {
+            bail!(
+                "an item starts {}, not {agent}",
+                valkyrie_proto::agent::briefed_list()
+            );
         }
         let item = self.backlog.locked().get(id)?;
         let model = match model {
@@ -1282,6 +1320,11 @@ mod tests {
         assert_eq!(
             agent_command("codex", "gpt-5-codex", brief()),
             ["codex", "-m", "gpt-5-codex", "the brief"]
+        );
+        // pi takes the brief as its first message too (backlog #428).
+        assert_eq!(
+            agent_command("pi", "anthropic/claude-sonnet-4-5", brief()),
+            ["pi", "--model", "anthropic/claude-sonnet-4-5", "the brief"]
         );
     }
 

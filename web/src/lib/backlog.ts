@@ -74,6 +74,13 @@ export function takenOnly(item: Item, sessions: SessionInfo[], boot: number): bo
  * follows its session like an open item, and shipping it accepts it. */
 export const agentFiled = (item: Item) => item.status === "proposed" && !!item.filed_by && !!item.taken?.length;
 
+/** What the board calls an item nobody has accepted yet, in whatever lane (#435). */
+export const TO_ACCEPT = "to accept";
+
+/** Whether a row says `to accept` beside its state: a proposed item in a lane whose
+ * word says something else (an agent's own filed work, running or in review). */
+export const acceptTag = (item: Item, word: string) => item.status === "proposed" && word !== TO_ACCEPT;
+
 export type CardAction = "accept" | "open" | "launch" | "folder";
 
 /** What an open card offers, in order, the last one primary: Accept for an agent's own
@@ -201,12 +208,14 @@ export function rowState(
     case "needs":
       return { state: "needs_input", word: "needs you" };
     case "running":
-      return { state: "working", word: agentFiled(item) ? "running · not accepted" : "running" };
+      return { state: "working", word: "running" };
     case "review":
       if (item.pr_closed) return { state: "idle", word: "PR closed" };
       return { state: "review_ready", word: item.pr ? `PR #${item.pr.split("/").pop()} open` : "to review" };
     case "done":
       return { state: "exited", word: item.status };
+    case "proposed":
+      return { state: "idle", word: TO_ACCEPT };
     default: {
       const waits = waitingOn(item, items);
       return { state: "idle", word: waits.length ? `after ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "ready" };
@@ -360,17 +369,25 @@ export const launchesOn = (o: LaunchOffer) => (o.model ? `${o.agent} · ${o.mode
 
 /** The agent `item` starts on: the one it was last launched with (decision #46),
  * else `fallback` (the agent last picked on this device), else claude. */
-export function startAgent(item: Item | null | undefined, fallback: string | null): "claude" | "codex" {
+export function startAgent(item: Item | null | undefined, fallback: string | null): BriefAgent {
   const last = item?.launch?.agent;
-  if (last === "claude" || last === "codex") return last;
-  return fallback === "codex" ? "codex" : "claude";
+  if (isBriefAgent(last)) return last;
+  return isBriefAgent(fallback) ? fallback : "claude";
 }
 
-/** Claude Code's own aliases, which follow its newest models; Codex's names change
- * too often to list (the TUI's launch form has the same split). */
-export const MODEL_CHOICES: Record<"claude" | "codex", string[]> = {
+/** The agents an item, a handoff, the tutor or the wiki can start on: each takes
+ * the brief as its first message (`valkyrie_proto::agent::BRIEFED`). */
+export const BRIEF_AGENTS = ["claude", "codex", "pi"] as const;
+export type BriefAgent = (typeof BRIEF_AGENTS)[number];
+export const isBriefAgent = (a: string | null | undefined): a is BriefAgent =>
+  (BRIEF_AGENTS as readonly string[]).includes(a ?? "");
+
+/** Claude Code's own aliases, which follow its newest models; Codex's and pi's
+ * names change too often to list (the TUI's launch form has the same split). */
+export const MODEL_CHOICES: Record<BriefAgent, string[]> = {
   claude: ["opus", "sonnet", "haiku"],
   codex: [],
+  pi: [],
 };
 
 /** The model the Launch field starts on: what `item` last ran with `agent`, else
@@ -468,9 +485,9 @@ export function workState(
     case "done":
       return { state: "exited", word: item.status };
     case "proposed":
-      return { state: "idle", word: "proposed" };
+      return { state: "idle", word: TO_ACCEPT };
     default:
-      return { state: "idle", word: item.status === "proposed" ? "proposed" : "open" };
+      return { state: "idle", word: item.status === "proposed" ? TO_ACCEPT : "open" };
   }
 }
 

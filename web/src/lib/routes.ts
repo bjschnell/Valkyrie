@@ -11,7 +11,8 @@ export const HASH = {
   skills: "#/memory/skills",
   policies: "#/memory/policies",
   habits: "#/memory/habits",
-  notes: "#/memory/notes",
+  /** The retro's lessons on past-session moments (ADR-0025, #425). */
+  lessons: "#/memory/lessons",
   docs: "#/memory/docs",
   wiki: "#/memory/wiki",
   history: "#/history",
@@ -28,19 +29,19 @@ export const HASH = {
 
 /** Memory's shelves (#253), each a tab. `#/memory` is Decisions; a phone lands
  * there on an overview instead, and reaches Decisions at `#/memory/decisions`. */
-export type MemoryShelf = "decisions" | "skills" | "policies" | "habits" | "notes";
+export type MemoryShelf = "decisions" | "skills" | "policies" | "habits" | "lessons";
 export const SHELF_HASH: Record<MemoryShelf, string> = {
   decisions: `${HASH.memory}/decisions`,
   skills: HASH.skills,
   policies: HASH.policies,
   habits: HASH.habits,
-  notes: HASH.notes,
+  lessons: HASH.lessons,
 };
 
 /** The shelf a Memory address is, or undefined for none: null is `#/memory`. */
 export function memoryShelf(hash: string): MemoryShelf | null | undefined {
   if (hash === HASH.memory) return null;
-  const m = /^#\/memory\/(decisions|skills|policies|habits|notes)$/.exec(hash);
+  const m = /^#\/memory\/(decisions|skills|policies|habits|lessons)$/.exec(hash);
   return m ? (m[1] as MemoryShelf) : undefined;
 }
 
@@ -49,6 +50,8 @@ export const docHash = (key: string) => `${HASH.docs}/${encodeURIComponent(key)}
 
 const MOVED: Record<string, string> = {
   "#/decisions": HASH.memory,
+  // Agent notes went (ADR-0025, #419); the retro's lessons took their place (#425).
+  "#/memory/notes": HASH.lessons,
   "#/docs": HASH.docs,
   "#/wiki": HASH.wiki,
   "#/summary": HASH.history,

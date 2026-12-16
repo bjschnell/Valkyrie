@@ -187,6 +187,9 @@ mod windows {
         let entry = match agent {
             "codex" => r"node_modules\@openai\codex\bin\codex.js",
             "claude" => r"node_modules\@anthropic-ai\claude-code\cli.js",
+            "pi" => r"node_modules\@earendil-works\pi-coding-agent\dist\cli.js",
+            // The package's `bin` (npm view @github/copilot bin, 1.0.127).
+            "copilot" => r"node_modules\@github\copilot\npm-loader.js",
             _ => anyhow::bail!(
                 "start {} from a shell tab; ConPTY needs an executable",
                 program.display()

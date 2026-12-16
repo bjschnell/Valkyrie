@@ -1,4 +1,4 @@
-//! The real binary: `valk hook` contract (ADR-0005) and `valk setup codex`.
+//! The real binary: `valk hook` contract (ADR-0005), `valk setup codex` and `valk setup copilot`.
 #![cfg(unix)]
 
 use std::io::Write;
@@ -350,6 +350,59 @@ fn a_dev_daemon_keeps_its_own_web_server() {
     );
     assert_eq!(String::from_utf8_lossy(&up.stdout).trim(), addr);
     assert!(std::net::TcpStream::connect(&addr).is_ok());
+}
+
+#[test]
+fn setup_copilot_writes_its_own_file_and_remove_deletes_it() {
+    let dir = temp("copilot");
+    let hooks = dir.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    // Another file in the folder is never touched.
+    std::fs::write(hooks.join("mine.json"), r#"{"version":1,"hooks":{}}"#).unwrap();
+    let setup = |exe: &str, extra: &[&str]| {
+        let out = Command::new(BIN)
+            .env("COPILOT_HOME", &dir)
+            .args(["setup", "copilot", "--exe", exe])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let file = hooks.join("valkyrie.json");
+    let dry = setup("/opt/valk", &["--dry-run"]);
+    assert!(
+        dry.contains(r#""bash": "'/opt/valk' hook copilot 2>/dev/null || true""#),
+        "{dry}"
+    );
+    assert!(!file.exists());
+
+    assert!(setup("/opt/valk", &[]).contains("installed"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(doc["version"], 1);
+    assert_eq!(
+        doc["hooks"]["Stop"][0]["bash"],
+        "'/opt/valk' hook copilot 2>/dev/null || true"
+    );
+    assert_eq!(
+        doc["hooks"]["SessionStart"][1]["bash"],
+        "'/opt/valk' context-hook copilot 2>/dev/null || true"
+    );
+    assert!(setup("/opt/valk", &[]).contains("already up to date"));
+    // A moved valk rewrites it.
+    setup("/new/valk", &[]);
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("'/new/valk' hook copilot")
+    );
+
+    setup("/new/valk", &["--remove"]);
+    assert!(!file.exists());
+    assert!(setup("/new/valk", &["--remove"]).contains("nothing to remove"));
+    assert!(hooks.join("mine.json").exists());
+    remove_test_dir(&dir);
 }
 
 #[test]
@@ -1533,6 +1586,25 @@ fn context_hook_gives_decisions_at_session_start_only() {
         assert!(text.contains("decide --kind"), "{text}");
         assert_silent_success(&run(agent, false, start("SessionStart")));
     }
+    // pi gets the lean start, pointing at its skill, and nothing per prompt.
+    let out = run("pi", true, start("SessionStart"));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("`valkyrie` skill"), "{text}");
+    assert!(!text.contains("decide --kind"), "{text}");
+    assert_silent_success(&run("pi", true, start("UserPromptSubmit")));
+    // Copilot gets Claude's start, under both the documented top-level key and
+    // Claude's.
+    let out = run("copilot", true, start("SessionStart"));
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = v["additionalContext"].as_str().unwrap();
+    assert!(text.contains("decide --kind"), "{text}");
+    assert_eq!(v["hookSpecificOutput"]["additionalContext"], text);
+    assert_silent_success(&run("copilot", false, start("SessionStart")));
+    assert_silent_success(&run("copilot", true, start("Stop")));
     assert_silent_success(&run("codex", true, start("Stop")));
     assert_silent_success(&run("aider", true, start("SessionStart")));
     remove_test_dir(&dir);
@@ -2022,5 +2094,52 @@ fn the_daemon_starts_the_web_app_on_localhost_until_it_is_turned_off() {
     daemon.kill().unwrap();
     daemon.wait().unwrap();
     within(20, "the web app stops with its daemon", &|| !listening());
+    remove_test_dir(&dir);
+}
+
+/// `todo add -C DIR --after N` (backlog #409): a bare N is read in the repository
+/// the new item goes into, not the one the command runs from.
+#[test]
+fn todo_add_reads_after_in_the_repository_c_names() {
+    let dir = temp("add-c-after");
+    let socket = dir.join("run/o.sock");
+    let (here, demo) = (dir.join("here"), dir.join("demo"));
+    for repo in [&here, &demo] {
+        std::fs::create_dir_all(repo).unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+    }
+    let mut daemon = start_daemon(valk(&socket, &dir), &socket);
+    let add = |args: &[&str]| {
+        let out = valk(&socket, &dir)
+            .current_dir(&here)
+            .args(["todo", "add"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let demo_arg = demo.to_str().unwrap();
+    add(&["-C", demo_arg, "first in demo"]);
+    // `here` has no #1: read against it, this used to fail with "no item #1 in here".
+    add(&["-C", demo_arg, "--after", "1", "second in demo"]);
+
+    let out = valk(&socket, &dir)
+        .args(["todo", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    let by_title = |t: &str| items.iter().find(|i| i["title"] == t).unwrap().clone();
+    let (first, second) = (by_title("first in demo"), by_title("second in demo"));
+    assert_eq!(second["number"], 2);
+    assert_eq!(second["blocked_by"], serde_json::json!([first["id"]]));
+
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
     remove_test_dir(&dir);
 }

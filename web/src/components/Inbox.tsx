@@ -22,7 +22,7 @@ import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
 import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
-import { isMove, isRecord, MoveRow, openMove, RecordRow, useAttention } from "./Attention";
+import { isMove, isRecord, MoveRow, openMove, RecordRow, triage, useAttention } from "./Attention";
 import { needsBlocks, sessionKind, sessionRows } from "../lib/attention";
 import { NotifyHint } from "./Notify";
 import { QuotaMeter } from "./Quota";
@@ -94,7 +94,7 @@ export function Inbox({
     const move = moves.find((m) => m.key === selected);
     if (move) return openMove(move.move);
     const rec = records.find((r) => r.key === selected);
-    if (rec?.kind === "filed") location.hash = HASH.backlog;
+    if (rec?.kind === "filed") triage(rec);
     else if (rec) setOpened(rec.key);
   };
   // Esc puts nothing back in the pane: the composer, with the keys still the list's.

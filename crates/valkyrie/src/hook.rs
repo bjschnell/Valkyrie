@@ -1,4 +1,4 @@
-//! `valk hook <agent>` and `valk setup codex` (ADR-0005).
+//! `valk hook <agent>`, `valk setup codex` and `valk setup copilot` (ADR-0005).
 //!
 //! The hook runs inside the agent on every event, so its contract is strict: print
 //! nothing (stdout becomes model context on some events), always exit 0 (exit 2
@@ -18,7 +18,11 @@
 //! merges a pull request or pushes to the default branch gets Claude's "ask", a
 //! confirm the user answers at their own terminal, or Codex's refusal.
 //!
-//! And a second look (backlog #352): after Claude's tool call, a suggestion the
+//! Before Claude's tool call, a peer's fix for its last failure (backlog #353),
+//! left by the daemon, is claimed and printed as the call's context, once; with
+//! the merge guard's answer when that comes too.
+//!
+//! And a second look (backlog #352): after Claude's or Codex's tool call, a suggestion the
 //! daemon left for this session is claimed and printed as the call's context,
 //! once, and the payload says so, so the daemon takes the next call of that tool
 //! as the attempt it's measured by.
@@ -89,14 +93,24 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     let mut payload: Value = serde_json::from_slice(&raw)?;
     // Before `slim`, which cuts long commands short.
     let guard = merge_guard(agent, &mut payload, &crate::guard::Git);
+    // What the agent sent, before a Codex failure is renamed.
+    let event = payload["hook_event_name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if agent == "codex" {
+        codex_failure(&mut payload);
+    }
     let mut payload = slim(payload);
-    let block = (agent == "claude")
-        .then(|| policy_block(&mut payload))
-        .flatten();
+    let block = polices(agent).then(|| policy_block(&mut payload)).flatten();
     let block = wrap_nudge(agent, &mut payload, block, my_turn);
-    let look = (agent == "claude")
-        .then(|| second_look(&mut payload, socket, session))
+    let look = matches!(agent, "claude" | "codex")
+        .then(|| second_look(&mut payload, &event, socket, session))
         .flatten();
+    let fix = (agent == "claude")
+        .then(|| peer_fix(&mut payload, socket, session))
+        .flatten();
+    let guard = pre_answer(guard, fix);
     let sent = send(socket, session, agent, sent_us, payload);
     if let Some(look) = look {
         println!("{look}");
@@ -157,17 +171,36 @@ fn merge_guard(agent: &str, payload: &mut Value, repo: &dyn crate::guard::Repo) 
     }))
 }
 
+/// Codex sends no `PostToolUseFailure` (backlog #395): a main-thread PostToolUse
+/// whose call its rollout records as failed becomes one, with Claude's `error`,
+/// marked `valk_codex_failed`, so the daemon counts it as Claude's.
+fn codex_failure(payload: &mut Value) {
+    if payload["hook_event_name"] != "PostToolUse" || !payload["agent_id"].is_null() {
+        return;
+    }
+    let (Some(rollout), Some(id)) = (
+        payload["transcript_path"].as_str(),
+        payload["tool_use_id"].as_str(),
+    ) else {
+        return;
+    };
+    if let Some(error) = valkyrie_agents::codex::failure(Path::new(rollout), id) {
+        payload["hook_event_name"] = "PostToolUseFailure".into();
+        payload["error"] = error.into();
+        payload["valk_codex_failed"] = true.into();
+    }
+}
+
 /// After a main-thread tool call, the second look the daemon left for this
-/// session, claimed once, as the call's added context (backlog #352).
+/// session, claimed once, as the call's added context (backlog #352; Codex's,
+/// #395). `event` is the one the agent sent, which its answer must name.
 fn second_look(
     payload: &mut Value,
+    event: &str,
     socket: &Path,
     session: valkyrie_proto::SessionId,
 ) -> Option<Value> {
-    let event = payload["hook_event_name"].as_str()?.to_owned();
-    if !matches!(event.as_str(), "PostToolUse" | "PostToolUseFailure")
-        || !payload["agent_id"].is_null()
-    {
+    if !matches!(event, "PostToolUse" | "PostToolUseFailure") || !payload["agent_id"].is_null() {
         return None;
     }
     let path = valkyrie_context::ghost::pending(socket, session);
@@ -180,6 +213,41 @@ fn second_look(
     Some(serde_json::json!({
         "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
     }))
+}
+
+/// One answer per `PreToolUse`: a peer's fix rides in the merge guard's when
+/// both come.
+fn pre_answer(guard: Option<Value>, fix: Option<String>) -> Option<Value> {
+    match (guard, fix) {
+        (Some(mut decision), Some(fix)) => {
+            decision["hookSpecificOutput"]["additionalContext"] = fix.into();
+            Some(decision)
+        }
+        (None, Some(fix)) => Some(serde_json::json!({
+            "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": fix}
+        })),
+        (guard, None) => guard,
+    }
+}
+
+/// Before a main-thread tool call, a peer's fix the daemon left for this
+/// session's last failure (backlog #353), claimed once, for the call's context.
+fn peer_fix(
+    payload: &mut Value,
+    socket: &Path,
+    session: valkyrie_proto::SessionId,
+) -> Option<String> {
+    if payload["hook_event_name"] != "PreToolUse" || !payload["agent_id"].is_null() {
+        return None;
+    }
+    let path = valkyrie_context::peerfix::pending(socket, session);
+    // Nearly always absent: one stat on the hot path.
+    if !path.exists() {
+        return None;
+    }
+    let text = valkyrie_context::peerfix::claim(&path)?;
+    payload["valk_peer_fix_delivered"] = true.into();
+    Some(text)
 }
 
 fn send(
@@ -204,14 +272,23 @@ fn send(
     Ok(())
 }
 
+/// Whether `agent`'s `Stop` hook can keep a turn going, so the policies answer
+/// its stops (ADR-0013 §5): Claude's, Codex's since 0.177.0 (backlog #356),
+/// which takes the same `{"decision": "block", "reason": …}` and marks the next
+/// stop `stop_hook_active`, and pi's, whose extension sends Stop from
+/// `agent_before_settle` and continues the run with the reason (backlog #429).
+fn polices(agent: &str) -> bool {
+    matches!(agent, "claude" | "codex" | "pi")
+}
+
 /// On a main-thread `Stop`, the user's accepted policies (ADR-0013): the text to
 /// keep the turn going, with the payload marked so the daemon doesn't count a turn
 /// end. `ship` (the user's habit with the project's settings over it, ADR-0016)
 /// answers work short of where the user ships it; `ci-fix`, on where the
 /// repository's `ci: gh` is accepted, answers a pull request whose checks failed,
 /// at most [`policy::CI_FIX_LIMIT`] times per pull request, and marks the stop
-/// after that `valk_ci_fix_spent`. Once per turn: Claude says `stop_hook_active`
-/// when the stop follows a block.
+/// after that `valk_ci_fix_spent`. Once per turn: Claude and Codex say
+/// `stop_hook_active` when the stop follows a block.
 fn policy_block(payload: &mut Value) -> Option<String> {
     use valkyrie_context::policy;
     use valkyrie_daemon::work;
@@ -265,7 +342,8 @@ fn policy_block(payload: &mut Value) -> Option<String> {
         *seen.borrow_mut() = Some(pr.clone());
         pr
     };
-    let (state, branch, url, _) = work::state_for(&dir, item.as_ref(), &pr)?;
+    // Read in the launch when work left there is what's short (#415).
+    let (state, branch, url, dir) = work::state_for(&dir, item.as_ref(), launch.as_deref(), &pr)?;
     let branch = branch.unwrap_or_default();
     let named = |source: policy::Source| match source {
         policy::Source::User(id) => (id, "user"),
@@ -395,7 +473,7 @@ fn wrap_nudge(
 ) -> Option<String> {
     if payload["hook_event_name"] != "Stop"
         || !payload["agent_id"].is_null()
-        || !matches!(agent, "claude" | "codex")
+        || !polices(agent)
         || !valkyrie_tui::context_enabled()
     {
         return block;
@@ -596,6 +674,64 @@ pub fn setup_codex(exe: &Path, path: &Path, remove: bool, dry_run: bool) -> Resu
             "They run `{command}` and `{context}`; moving the binary means trusting them again."
         );
     }
+    Ok(())
+}
+
+/// The command lines Copilot runs for `valk hook copilot` and `valk
+/// context-hook copilot`, quiet and never failing as Codex's are.
+pub fn copilot_commands(exe: &Path) -> (String, String) {
+    let exe = quote(exe);
+    (
+        format!("{exe} hook copilot 2>/dev/null || true"),
+        format!("{exe} context-hook copilot 2>/dev/null || true"),
+    )
+}
+
+/// Valkyrie's file among Copilot's user hooks: `$COPILOT_HOME/hooks/valkyrie.json`,
+/// else `~/.copilot/hooks/valkyrie.json`.
+pub fn copilot_hooks_path() -> PathBuf {
+    let home = std::env::var_os("COPILOT_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| valkyrie_proto::home_dir().join(".copilot"));
+    home.join("hooks")
+        .join(valkyrie_agents::copilot::HOOKS_FILE)
+}
+
+/// Writes (or with `remove`, deletes) Valkyrie's Copilot hooks file. The file is
+/// Valkyrie's alone, so it's written whole; Copilot merges it with the others in
+/// the folder.
+pub fn setup_copilot(exe: &Path, path: &Path, remove: bool, dry_run: bool) -> Result<()> {
+    if remove {
+        if !path.exists() {
+            println!("{} does not exist; nothing to remove", path.display());
+        } else if dry_run {
+            println!("would delete {}", path.display());
+        } else {
+            std::fs::remove_file(path).with_context(|| format!("delete {}", path.display()))?;
+            println!("removed {}", path.display());
+        }
+        return Ok(());
+    }
+    let (command, context) = copilot_commands(exe);
+    let doc = valkyrie_agents::copilot::hooks_file(&command, &context);
+    let text = serde_json::to_string_pretty(&doc)? + "\n";
+    if dry_run {
+        print!("{text}");
+        return Ok(());
+    }
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        println!("{} already up to date", path.display());
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    println!("installed Valkyrie hooks in {}", path.display());
+    println!("Copilot loads hooks when it starts: restart any copilot already running.");
     Ok(())
 }
 
@@ -854,29 +990,123 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("d.sock");
         let path = valkyrie_context::ghost::pending(&socket, 7);
+        let look = |p: &mut Value, socket: &Path, session| {
+            let event = p["hook_event_name"].as_str().unwrap().to_owned();
+            second_look(p, &event, socket, session)
+        };
         let failed = || json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"});
         // Nothing left: nothing said, the payload untouched.
         let mut p = failed();
-        assert_eq!(second_look(&mut p, &socket, 7), None);
+        assert_eq!(look(&mut p, &socket, 7), None);
         assert!(p["valk_ghost_delivered"].is_null());
         valkyrie_context::ghost::leave(&path, "Try X.").unwrap();
         // Not before a call, and not in a subagent's.
         let mut pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash"});
-        assert_eq!(second_look(&mut pre, &socket, 7), None);
+        assert_eq!(look(&mut pre, &socket, 7), None);
         let mut sub = failed();
         sub["agent_id"] = "a1".into();
-        assert_eq!(second_look(&mut sub, &socket, 7), None);
+        assert_eq!(look(&mut sub, &socket, 7), None);
         // Another session's isn't this one's.
-        assert_eq!(second_look(&mut failed(), &socket, 8), None);
+        assert_eq!(look(&mut failed(), &socket, 8), None);
         let mut p = failed();
-        let out = second_look(&mut p, &socket, 7).unwrap();
+        let out = look(&mut p, &socket, 7).unwrap();
         assert_eq!(
             out["hookSpecificOutput"]["hookEventName"],
             "PostToolUseFailure"
         );
         assert_eq!(out["hookSpecificOutput"]["additionalContext"], "Try X.");
         assert_eq!(p["valk_ghost_delivered"], true);
-        assert_eq!(second_look(&mut failed(), &socket, 7), None);
+        assert_eq!(look(&mut failed(), &socket, 7), None);
+        // Codex's: a failure the hook renamed is answered as what Codex sent.
+        valkyrie_context::ghost::leave(&path, "Try Y.").unwrap();
+        let mut p = failed();
+        let out = second_look(&mut p, "PostToolUse", &socket, 7).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+        assert_eq!(out["hookSpecificOutput"]["additionalContext"], "Try Y.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_codex_call_its_rollout_says_failed_is_sent_as_a_failure() {
+        let dir = std::env::temp_dir().join(format!("valk-codex-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rollout = dir.join("rollout.jsonl");
+        let item = |id: &str, code: i64| {
+            json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+                "id": id, "status": if code == 0 { "completed" } else { "failed" },
+                "exit_code": code, "aggregated_output": "out"}}})
+            .to_string()
+        };
+        std::fs::write(&rollout, format!("{}\n{}\n", item("e1", 1), item("e2", 0))).unwrap();
+        let post = |id: &str| {
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": id,
+                   "transcript_path": rollout, "tool_response": "out"})
+        };
+        let mut p = post("e1");
+        codex_failure(&mut p);
+        assert_eq!(p["hook_event_name"], "PostToolUseFailure");
+        assert_eq!(p["error"], "Exit code 1\nout");
+        assert_eq!(p["valk_codex_failed"], true);
+        // Worked, a subagent's, or before the call: as sent.
+        for mut p in [
+            post("e2"),
+            {
+                let mut p = post("e1");
+                p["agent_id"] = "a1".into();
+                p
+            },
+            {
+                let mut p = post("e1");
+                p["hook_event_name"] = "PreToolUse".into();
+                p
+            },
+        ] {
+            let before = p.clone();
+            codex_failure(&mut p);
+            assert_eq!(p, before);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_peers_fix_is_handed_over_once_before_a_main_thread_tool_call() {
+        let dir = std::env::temp_dir().join(format!("valk-fix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("d.sock");
+        let path = valkyrie_context::peerfix::pending(&socket, 7);
+        let pre = || pre_tool("cargo build");
+        let mut p = pre();
+        assert_eq!(peer_fix(&mut p, &socket, 7), None);
+        assert!(p["valk_peer_fix_delivered"].is_null());
+        valkyrie_context::ghost::leave(&path, "Peer: try Y.").unwrap();
+        // Not after a call, not in a subagent's, not another session's.
+        let mut post = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"});
+        assert_eq!(peer_fix(&mut post, &socket, 7), None);
+        let mut sub = pre();
+        sub["agent_id"] = "a1".into();
+        assert_eq!(peer_fix(&mut sub, &socket, 7), None);
+        assert_eq!(peer_fix(&mut pre(), &socket, 8), None);
+        let mut p = pre();
+        let fix = peer_fix(&mut p, &socket, 7).unwrap();
+        assert_eq!(fix, "Peer: try Y.");
+        assert_eq!(p["valk_peer_fix_delivered"], true);
+        assert_eq!(peer_fix(&mut pre(), &socket, 7), None);
+        // Alone, it's the call's context; with the merge guard, it rides along.
+        let out = pre_answer(None, Some(fix.clone())).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert_eq!(
+            out["hookSpecificOutput"]["additionalContext"],
+            "Peer: try Y."
+        );
+        let mut payload = pre_tool("gh pr merge 81 --squash");
+        let guard = merge_guard("claude", &mut payload, &OnMain);
+        let out = pre_answer(guard, Some(fix)).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert_eq!(
+            out["hookSpecificOutput"]["additionalContext"],
+            "Peer: try Y."
+        );
+        assert_eq!(pre_answer(None, None), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

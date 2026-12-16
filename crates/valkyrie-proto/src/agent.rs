@@ -88,6 +88,19 @@ pub struct AgentStatus {
     pub resets_at: Option<u64>,
 }
 
+/// The agents Valkyrie can start on a brief (a backlog item, a handoff, the
+/// tutor, the wiki): each takes it as its first message and `--model` (codex
+/// `-m`) for the model.
+pub const BRIEFED: &[&str] = &["claude", "codex", "pi"];
+
+/// `BRIEFED`, read for an error: "claude, codex or pi".
+pub fn briefed_list() -> String {
+    match BRIEFED.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => BRIEFED.join(""),
+    }
+}
+
 impl Default for AgentStatus {
     fn default() -> Self {
         Self::new("unknown", 0)
@@ -228,6 +241,10 @@ pub enum StepAction {
     /// When a session's item ships, the session carries on to the next ready
     /// piece of its own chain (backlog #363). Learned, never offered on a flag.
     Continue,
+    /// Closes a session that has read all clear for a while, taking its shipped
+    /// items' clean worktrees away (backlog #404). Learned from the user's
+    /// close-outs, never offered on a flag.
+    Close,
 }
 
 impl StepAction {
@@ -241,6 +258,7 @@ impl StepAction {
             StepAction::Reassign => "reassign",
             StepAction::Combine => "combine",
             StepAction::Continue => "continue",
+            StepAction::Close => "close",
         }
     }
 
@@ -257,6 +275,7 @@ impl StepAction {
             StepAction::Reassign => "make it the owner",
             StepAction::Combine => "fold its work into the owner's",
             StepAction::Continue => "carry on to the next piece of its chain",
+            StepAction::Close => "close the session",
         }
     }
 }

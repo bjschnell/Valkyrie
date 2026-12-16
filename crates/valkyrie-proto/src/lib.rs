@@ -14,8 +14,8 @@ pub mod digest;
 pub mod disk;
 pub mod docs;
 pub mod ipc;
+pub mod labels;
 pub mod layout;
-pub mod notes;
 pub mod pastes;
 pub mod quota;
 pub mod remote;
@@ -52,8 +52,8 @@ pub use docs::{
     CommentState, DeletedDoc, Doc, DocComment, DocKind, DocVersion, DocsListing, FileMention,
     NewDoc, SessionFile,
 };
+pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
-pub use notes::{NewNote, Note, NoteStatus, NotesListing, Tombstone};
 pub use quota::{Quota, QuotaLimit};
 pub use repos::{KnownRepo, RepoEdit, RepoList, ScanFolder};
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
@@ -711,8 +711,8 @@ pub enum ClientMsg {
         why: String,
     },
     /// Claims an accepted item for the caller's session, as a launch would link it,
-    /// so its lane follows that session; and records its branch and pull request,
-    /// when given. From inside a valk session only, agent or user. Refused while
+    /// so its lane follows that session; and records its branch, pull request and
+    /// checkout, when given. From inside a valk session only, agent or user. Refused while
     /// another live session is on the item, unless the user `steal`s it (protocol
     /// 17), which hands it to their session. Replies `Item`.
     TakeItem {
@@ -724,6 +724,11 @@ pub enum ClientMsg {
         pr: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steal: bool,
+        /// The linked worktree the work is in, on the item's branch, when the
+        /// session made it itself (backlog #411): recorded as the item's
+        /// checkout, so shipping takes it away as it does a launch's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkout: Option<PathBuf>,
     },
     /// Writes an item down for a live agent session started outside the backlog
     /// and links that session to it, as a launch would, so its lane follows the
@@ -988,24 +993,21 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
-    /// Writes an agent note (ADR-0017, protocol 38). Replies `Note`.
-    Note {
-        req: ReqId,
-        note: NewNote,
-    },
-    /// The notes of the project holding `cwd`, every status, each live one's
-    /// staleness worked out, with the tombstones; `None`: every project's
-    /// (protocol 41). Replies `Notes`.
-    Notes {
-        req: ReqId,
-        cwd: Option<PathBuf>,
-    },
-    /// Deletes a note and leaves a tombstone (ADR-0017 rule 4). Anyone may.
-    /// Replies `Tombstone`.
-    NoteRm {
+    /// Removes the retro's lesson from a past-session moment and leaves a
+    /// tombstone, so the retro doesn't write it again (ADR-0025 §4). `moment` is
+    /// the ref a search hit prints ([`Label::moment_ref`]), or any prefix of the
+    /// conversation and call id that names one label. Anyone may. Replies
+    /// `LabelForgotten`.
+    ForgetLabel {
         req: ReqId,
         cwd: PathBuf,
-        id: u32,
+        moment: String,
+    },
+    /// The retro's lessons in the project holding `cwd`, or in every project,
+    /// newest first, each one's staleness worked out (#425). Replies `Lessons`.
+    Lessons {
+        req: ReqId,
+        cwd: Option<PathBuf>,
     },
     /// The wiki of the repository holding `cwd`, each page's staleness worked
     /// out, without bodies (backlog #210, protocol 47). Replies `Wiki`.
@@ -1355,14 +1357,11 @@ pub enum Reply {
     Search {
         results: Box<SearchResults>,
     },
-    Note {
-        note: Box<Note>,
+    LabelForgotten {
+        tombstone: LabelTombstone,
     },
-    Notes {
-        listing: NotesListing,
-    },
-    Tombstone {
-        tombstone: Tombstone,
+    Lessons {
+        lessons: Vec<Lesson>,
     },
     Wiki {
         listing: WikiListing,

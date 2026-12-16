@@ -238,16 +238,56 @@ fn enabled() -> bool {
     valkyrie_proto::setting_on("VALK_GHOST", "ghost")
 }
 
-/// The agent and model that run it: `ghost_agent` and `ghost_model`, else Claude's
-/// cheapest.
-fn agent_and_model() -> (String, String) {
-    let agent = valkyrie_proto::setting("ghost_agent")
-        .filter(|a| !a.is_empty())
-        .unwrap_or_else(|| "claude".into());
-    let model = valkyrie_proto::setting("ghost_model")
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| MODEL.into());
-    (agent, model)
+/// What runs a ghost: the agent, and its model (`None`: the agent's own default).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Runner {
+    agent: String,
+    model: Option<String>,
+}
+
+impl Runner {
+    /// For a session of `session_agent`: `ghost_agent` if set, else the session's
+    /// own agent (backlog #395). Claude's model is `ghost_model`, else
+    /// [`MODEL`]; Codex's is `ghost_codex_model`, else Codex's default.
+    fn for_session(session_agent: &str) -> Self {
+        let set = |key: &str| valkyrie_proto::setting(key).filter(|v| !v.trim().is_empty());
+        Self::pick(session_agent, set("ghost_agent"), |agent| match agent {
+            "codex" => set("ghost_codex_model"),
+            _ => set("ghost_model"),
+        })
+    }
+
+    fn pick(
+        session_agent: &str,
+        agent: Option<String>,
+        model: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        let agent = agent.unwrap_or_else(|| session_agent.to_owned());
+        let model = match agent.as_str() {
+            "claude" => Some(model("claude").unwrap_or_else(|| MODEL.into())),
+            other => model(other),
+        };
+        Self { agent, model }
+    }
+
+    /// Why it can't run, if it can't.
+    fn unsupported(&self) -> Option<String> {
+        (!matches!(self.agent.as_str(), "claude" | "codex"))
+            .then(|| format!("ghost_agent = {} isn't supported", self.agent))
+    }
+
+    fn command(&self) -> Vec<String> {
+        use valkyrie_context::model;
+        match self.agent.as_str() {
+            "codex" => model::codex_command(self.model.as_deref(), ghost::SYSTEM),
+            _ => model::command_with(self.model.as_deref().unwrap_or(MODEL), ghost::SYSTEM),
+        }
+    }
+
+    /// What the record names: the model, else the agent's default.
+    fn label(&self) -> String {
+        self.model.clone().unwrap_or_else(|| self.agent.clone())
+    }
 }
 
 /// What the agent's checkout changed against its base branch, at most
@@ -285,12 +325,13 @@ impl Registry {
         if !self.supervisor.locked().on() || !crate::supervise::context_on() {
             return Some("supervisor or context is off".into());
         }
-        if s.agent_behind().as_deref() != Some("claude") {
-            return Some("not a Claude session".into());
+        // Only their hooks hand a suggestion over.
+        let agent = s.agent_behind().unwrap_or_default();
+        if !matches!(agent.as_str(), "claude" | "codex") {
+            return Some("not a Claude or Codex session".into());
         }
-        let (agent, _) = agent_and_model();
-        if agent != "claude" {
-            return Some(format!("ghost_agent = {agent} isn't supported yet"));
+        if let Some(why) = Runner::for_session(&agent).unsupported() {
+            return Some(why);
         }
         crate::quota::held_back(
             self.quota.borrow().as_deref(),
@@ -315,15 +356,16 @@ impl Registry {
 
     fn run_ghost(&self, s: &Arc<Session>, run: u64, moment: Moment) {
         use valkyrie_context::{recall, served};
-        let (_, model) = agent_and_model();
+        let runner = Runner::for_session(&s.agent_behind().unwrap_or_default());
+        let model = runner.label();
         let info = s.info();
         let root = valkyrie_context::project::root(&info.cwd);
         let now = crate::context::now_secs();
-        // What notes and past sessions say about it, logged as served to the session.
-        let notes = self.context.locked().notes(&root);
+        // What past sessions say about it, logged as served to the session.
+        let labels = self.context.locked().labels(&root);
         let files = recall::session_files(&recall::claude_home(), &root);
         let logs = recall::event_logs(&self.host.transcript_dir);
-        let mut hits = recall::search(&notes, &files, &logs, &root, &moment.query());
+        let mut hits = recall::search(&labels, &files, &logs, &root, &moment.query());
         hits.truncate(ghost::MAX_HITS);
         recall::resolve(&root, &mut hits);
         let found: Vec<_> = hits
@@ -343,7 +385,7 @@ impl Registry {
             false => recall::render(&hits),
         };
         let prompt = ghost::prompt(&moment, &diff(&info.cwd), &hits);
-        let command = valkyrie_context::model::command_with(&model, ghost::SYSTEM);
+        let command = runner.command();
         let answer = valkyrie_context::model::ask(&command, &prompt, &info.cwd, ASK_TIMEOUT)
             .inspect_err(|e| tracing::debug!(session = s.id, "ghost failed: {e:#}"))
             .ok();
@@ -421,6 +463,46 @@ mod tests {
             Some(Heard::Outcome(r)) => r.outcome.unwrap(),
             other => panic!("no outcome: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_ghost_runs_on_the_sessions_own_agent_unless_ghost_agent_says() {
+        let models = |agent: &str| match agent {
+            "codex" => None,
+            _ => Some("sonnet".to_owned()),
+        };
+        let r = Runner::pick("codex", None, models);
+        assert_eq!((r.agent.as_str(), r.model.as_deref()), ("codex", None));
+        assert_eq!(r.label(), "codex");
+        assert_eq!(r.unsupported(), None);
+        let r = Runner::pick("codex", Some("claude".into()), models);
+        assert_eq!(
+            (r.agent.as_str(), r.model.as_deref()),
+            ("claude", Some("sonnet"))
+        );
+        // Claude's default is Haiku.
+        let r = Runner::pick("claude", None, |_| None);
+        assert_eq!(r.model.as_deref(), Some(MODEL));
+        assert!(
+            Runner::pick("claude", Some("gemini".into()), |_| None)
+                .unsupported()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_codex_failure_counts_like_claudes() {
+        // What `valk hook codex` sends for a call its rollout says failed.
+        let codex = |e: &str| {
+            let mut p = fail("Bash", e);
+            p["valk_codex_failed"] = true.into();
+            p
+        };
+        let mut g = Ghost::default();
+        let e = "Exit code 101\nerror[E0425]";
+        assert_eq!(g.note(&codex(e), 0, 40), None);
+        assert_eq!(g.note(&codex(e), 0, 40), None);
+        assert_eq!(stuck(g.note(&codex(e), 0, 40)).why, Why::Repeat);
     }
 
     #[test]

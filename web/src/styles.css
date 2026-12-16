@@ -2896,6 +2896,27 @@ html.with-tabs .offline-banner {
   background: var(--state);
 }
 
+/* Nobody accepted it yet (#435): the Filed mark's square and color, beside the
+   lane's own state, so an agent's own work in progress or review still reads as
+   waiting on the user's accept. */
+.accept-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-15);
+  font: var(--type-mono);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.accept-tag::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
 /* A filter: one segmented control. A raised track, the chosen segment lifted. */
 .seg {
   display: flex;
@@ -4890,6 +4911,13 @@ button.as-text {
   font: var(--type-heading);
 }
 
+.lesson-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+  line-height: 1.45;
+}
+
 .mem-facts {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -4985,13 +5013,6 @@ a.mem-reached-what {
 
 .mem-link + .mem-link {
   border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
-}
-
-.note-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: var(--text-md);
-  line-height: 1.45;
 }
 
 /* Search over session history (backlog #106). */

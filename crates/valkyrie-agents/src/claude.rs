@@ -52,7 +52,7 @@ impl Adapter for Claude {
         "claude"
     }
 
-    fn prepare(&self, command: &mut Vec<String>, hook_exe: &Path) {
+    fn prepare(&self, command: &mut Vec<String>, hook_exe: &Path, _support: &Path) {
         let exe = shell_quote(hook_exe);
         let settings = hook_settings(
             &format!("{exe} hook claude 2>/dev/null || true"),
@@ -287,19 +287,9 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
         // A policy blocked this stop (ADR-0013 §5): the turn goes on.
         "Stop" if !p["valk_continued"].is_null() => return None,
         // `ci-fix` gave up on a red pull request (ADR-0013 §3): the user's now.
-        "Stop" if !p["valk_ci_fix_spent"].is_null() => {
-            let spent = &p["valk_ci_fix_spent"];
-            let url = spent["pr"].as_str().unwrap_or("");
-            let pr = url
-                .rsplit_once("/pull/")
-                .map_or("its pull request".to_owned(), |(_, n)| format!("PR #{n}"));
-            E::TurnFailed {
-                summary: format!(
-                    "CI still red on {pr} after {} fixes",
-                    spent["blocks"].as_u64().unwrap_or(0)
-                ),
-            }
-        }
+        "Stop" if !p["valk_ci_fix_spent"].is_null() => E::TurnFailed {
+            summary: ci_fix_spent(&p["valk_ci_fix_spent"]),
+        },
         "Stop" => E::TurnEnded {
             summary: p["last_assistant_message"]
                 .as_str()
@@ -380,6 +370,18 @@ fn is_busy_line(line: &str) -> bool {
 }
 
 /// Whether one ` · `-separated part of the spinner's parentheses is the timer alone:
+/// What the queue says of a stop `ci-fix` gave up on (`valk_ci_fix_spent`).
+pub(crate) fn ci_fix_spent(spent: &Value) -> String {
+    let url = spent["pr"].as_str().unwrap_or("");
+    let pr = url
+        .rsplit_once("/pull/")
+        .map_or("its pull request".to_owned(), |(_, n)| format!("PR #{n}"));
+    format!(
+        "CI still red on {pr} after {} fixes",
+        spent["blocks"].as_u64().unwrap_or(0)
+    )
+}
+
 /// `5s · ↓ 1k tokens)`, or `running Stop hooks… 0/4 · 2m 20s · …)` at a turn's end.
 fn has_timer(inner: &str) -> bool {
     let inner = inner.split_once(')').map_or(inner, |(i, _)| i);
@@ -822,7 +824,7 @@ mod tests {
     #[test]
     fn prepare_registers_every_event_with_a_quoted_hook_command() {
         let mut cmd = vec!["claude".to_string(), "--model".into(), "haiku".into()];
-        Claude.prepare(&mut cmd, Path::new("/opt/it's/valk"));
+        Claude.prepare(&mut cmd, Path::new("/opt/it's/valk"), Path::new("/s"));
         assert_eq!(cmd[0], "claude");
         assert_eq!(cmd[1], "--settings");
         assert_eq!(&cmd[3..], ["--model", "haiku"]);

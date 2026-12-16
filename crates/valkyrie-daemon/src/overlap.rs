@@ -324,18 +324,20 @@ fn conflicts(checkout: &Path, a: &str, b: &str) -> Option<Vec<Clash>> {
             "--write-tree",
             "--name-only",
             "--no-messages",
+            // Raw names: git quotes one with non-ASCII bytes or a tab.
+            "-z",
             a,
             b,
         ])
         .ok()?;
     let files: BTreeSet<String> = match code {
         Some(0) => return Some(Vec::new()),
-        // The tree, then each conflicted file (once per stage).
-        Some(1) => String::from_utf8_lossy(&out)
-            .lines()
+        // The tree, then each conflicted file (once per stage), NUL-ended.
+        Some(1) => out
+            .split(|&b| b == 0)
             .skip(1)
             .filter(|l| !l.is_empty())
-            .map(str::to_owned)
+            .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect(),
         _ => return None,
     };
@@ -2457,6 +2459,53 @@ mod watch_tests {
                 b: at
             }]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #399: git quotes a name with non-ASCII bytes or a tab
+    /// (`"\303\251.txt"`) unless asked for raw names, so such a file's conflict
+    /// kept the escaped name and lost its lines.
+    #[test]
+    fn a_non_ascii_file_name_gets_its_own_lines() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-quoted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        let base: String = (1..=9).map(|n| format!("{n}\n")).collect();
+        let names = ["é.txt", "tab\there"];
+        for name in names {
+            write(&dir, name, &base);
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "one"]);
+        let side = |branch: &str, line: &str| {
+            git(&dir, &["checkout", "-q", "-b", branch, "main"]);
+            for name in names {
+                write(&dir, name, &base.replace("5\n", line));
+            }
+            git(&dir, &["commit", "-q", "-am", branch]);
+            let out = Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let a = side("x", "x 5\n");
+        let b = side("y", "y 5\n");
+        use super::{Clash, Lines, conflicts};
+        let found = conflicts(&dir, &a, &b).unwrap();
+        let at = Some(vec![Lines { start: 5, end: 5 }]);
+        let mut want: Vec<Clash> = names
+            .iter()
+            .map(|name| Clash {
+                file: (*name).into(),
+                a: at.clone(),
+                b: at.clone(),
+            })
+            .collect();
+        want.sort_by(|x, y| x.file.cmp(&y.file));
+        assert_eq!(found, want);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

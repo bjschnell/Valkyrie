@@ -33,6 +33,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | Anywhere | `Alt-1`–`Alt-9` · `Alt-h` | jump to a tab · home |
 | | `Alt-j` / `Alt-k` · `Alt-p` | next / previous tab · the tab you were last on |
 | | `Alt-n` | each session that needs you, then back where you started |
+| | `Alt-/` | find a session: every session in one list, in tab order; type to narrow it (name, repo, folder, what it's doing), `↑`/`↓` or `Alt-j`/`Alt-k` move, `↩` attaches, `Esc` goes back. When the tab strip can't show every tab, its `‹3` / `3›` marks say how many it left off, with a `●` when one of them waits on you; a click on a mark opens this too |
 | | `Alt-t` · `Alt-w` · `Alt-o` | new shell tab · close tab · next pane |
 | | `Alt-z` | zoom: the pane you're in fills the screen, `Alt-z` again shows the split; `Alt-o` while zoomed shows the next pane full-size |
 | | `Alt-a` | add a bug or idea into the backlog (`↩` adds, `Esc` cancels), then back where you were |
@@ -40,6 +41,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | Attached | `^\` | actions (below) |
 | | `^]` | back home |
 | Actions | `s` / `v` · `p` · `z` | split below / beside · the pane's menu · zoom |
+| | `/` | find a session, as `Alt-/` |
 | | `r` · `,` | rename the tab · settings |
 | | `m` | minimal tabs: one row each; at the side, a rail of icons that opens under the mouse |
 | | `d` | decisions to review, over the session (`a`/`d` accept/reject) |

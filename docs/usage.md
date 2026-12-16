@@ -5,19 +5,20 @@ valk                       # open the TUI
 valk tutor                 # learn Valkyrie: an agent teaches it, one lesson at a time
 valk new -a -- claude      # start Claude Code in a new session and attach
 valk new -- codex          # start Codex in the background
+valk new -- pi             # start pi (no setup step; see "Pi" below)
 valk new -w --name "fix login" -a -- claude   # in its own git worktree and branch
 valk ls                    # list sessions, with their state
 valk handoff 3 --to codex -a   # start codex on session 3's work, with a resume of it
 valk notify "deploy done" --sound done   # a toast, ping and desktop notification
 valk pings                 # where agents stopped and waited on you, last 30 days
 valk stats                 # is Valkyrie helping? the agents week by week, this repo
-valk notes                 # findings agents left about this repo (unreviewed, never injected)
-valk notes search WORDS    # those notes and past sessions here: what failed, what fixed it
+valk sessions search WORDS # past sessions here: what failed, what fixed it, lessons on top
 valk summary                # what every agent did while you were gone, as markdown
 valk sessions              # agent sessions that ended, newest first, numbered
 valk sessions resume 1 -a  # pick the newest back up where it left off, and attach
 valk search WORDS          # the session where you (or an agent) said or did something
 valk setup codex           # once, if you use Codex: adds Valkyrie's hooks
+valk setup copilot         # once, if you use GitHub Copilot CLI: adds Valkyrie's hooks
 valk setup alias           # optional: type v instead of valk, if nothing else is called v
 valk --remote box          # the TUI here, on box's sessions, over SSH
 valk remote web box        # box's web app in this machine's browser, paired
@@ -25,7 +26,7 @@ valk remote web box        # box's web app in this machine's browser, paired
 
 ## Learning it: the tutor
 
-`valk tutor` starts an agent (Claude, or `--agent codex`) that teaches Valkyrie
+`valk tutor` starts an agent (Claude, or `--agent codex` or `pi`) that teaches Valkyrie
 one hands-on lesson at a time: sessions and their states, driving one without
 attaching, the TUI, decisions, the backlog, the supervisor. It opens a shell
 pane beside itself for you to type in and reads what happened, so there is
@@ -35,6 +36,84 @@ lesson in progress instead of starting over. `?` on the TUI's home screen
 and "Start the tutor" in the web app start the same one.
 `valk setup claude` also installs it as a skill, so `/valk-tutor` works in any
 Claude Code session, and `valk tutor --print` shows its brief.
+
+## Pi
+
+[pi](https://github.com/earendil-works/pi-mono) runs next to Claude Code and Codex:
+`valk new -- pi`, `+` in the TUI's composer (shift-tab to pick Pi), or Pi in the web
+app's launcher. Install it with `npm install -g @earendil-works/pi-coding-agent` and
+sign in the way pi does (`/login` or an API key). Valkyrie never handles model
+credentials.
+
+There's no setup step. Each pi session Valkyrie starts loads two files the daemon
+writes under its state folder (`agents/pi/`):
+
+- **An extension** (`-e valk-pi.js`) reports pi's events to `valk hook pi`. The
+  queue reads pi's state from those events, not from the screen: working, done (or
+  a question, when the turn ends on one), stopped on an error, interrupted, and
+  waiting on an extension's dialog. pi asks no permissions, so "needs you" only
+  comes from a question or a dialog. The merge guard refuses `gh pr merge` and
+  pushes to the default branch, as it does for Codex.
+- **The `valkyrie` skill** (`--skill`). pi lists only its name and description in
+  the prompt, and reads it when the task calls for it. It covers how to read
+  decisions, file and take backlog items, write docs and wrap up, all through the
+  `valk` CLI.
+
+Context reaches pi by pull, not push. The first prompt of a session carries a few
+lines: Valkyrie is there, load the skill, never merge or ship on your own, plus the
+user's habits and the project's constraints and pinned decisions. Everything else is
+a `valk decisions`, `valk todo` or `valk doc` call away. Claude and Codex also get
+each prompt's matching decisions and per-file context; pi doesn't.
+
+After a restart, a pi session comes back with `pi --session <id>` and keeps its
+options. `--print`, `--mode json`/`rpc` and pi's package commands are one-shot and
+aren't restored.
+
+A backlog item starts on pi too: pick Pi in the launch form (TUI `L`, the web
+card's agent field) or `valk todo launch N --agent pi`; `--model` takes pi's model
+name. So do `valk handoff --to pi`, `valk tutor --agent pi` and `valk wiki explore
+--agent pi`.
+
+The Stop policies (`ship`, `ci-fix`) and the wrap-up nudge reach pi as they reach
+Claude: the extension asks `valk hook pi` at `agent_before_settle`, the last point
+a run can go on, and a block continues the run with its reason, shown in pi's
+transcript.
+
+Not there yet for pi: the ghost pair, quota, and the Chat tab and `valk sessions`
+history.
+
+## Copilot
+
+[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) (`copilot`)
+runs next to the others: `valk new -- copilot`. Install it with `npm install -g
+@github/copilot` and sign in the way it asks. Valkyrie never handles your GitHub
+credentials.
+
+Run `valk setup copilot` once. It writes one file, `~/.copilot/hooks/valkyrie.json`
+(`$COPILOT_HOME/hooks/` if you set that), and touches nothing else in that folder.
+Copilot reads hooks when it starts, so restart any `copilot` already open.
+`valk setup copilot --remove` deletes the file again.
+
+What works:
+
+- **The queue.** Copilot's hooks tell Valkyrie when a turn starts and ends, when a
+  tool runs, when it asks for permission or asks you a question, and when it stops
+  on an error it can't recover from. Copilot's Stop hook carries no reply text, so a
+  finished turn shows no summary line.
+- **Context.** Each session starts with the project's decisions, as Claude and Codex
+  get them. With each prompt it also gets what other agents in the repository are
+  doing, if Copilot passes that along; GitHub's docs disagree on whether it does.
+- **Restart.** After a restart, a session comes back with `copilot --resume=<id>` and
+  keeps its options. A `-p` run was one-shot and isn't restored.
+
+Copilot sends no event when you interrupt it, and Valkyrie can't yet read its idle
+screen, so a turn you stop with Esc stays "working" until the next prompt. All of
+this is built from GitHub's docs and hasn't been tested against a real `copilot`
+yet; tell us what's off.
+
+Not there yet for Copilot: the merge guard, the Stop policies and wrap-up nudge,
+backlog launch and `handoff --to`, the tutor, the ghost pair, peer fixes, quota,
+per-file decisions, and the Chat tab and `valk sessions` history.
 
 ## One worktree per agent
 
@@ -218,6 +297,18 @@ to take the next ready one, `B` (Return to backlog) puts its own item back as
 (Close anyway) closes it. Work that isn't clean gets no close-out: the row says
 what's in the way.
 
+Close three all-clear sessions within 15 minutes of their rows reading
+`all clear`, in three different sessions, and a `template: close` / `on: clear`
+policy is proposed. Once you accept it, a session that has read all clear for 10
+minutes closes by itself, and its shipped items' clean worktrees go too, the same
+as an `x`. Until then its row reads `all clear · closes itself soon`, and the
+away digest keeps a line for it (`#12 shipped · closed on its own after 10m all
+clear (policy #31)`). Anything that ends all clear starts the 10 minutes over,
+including a prompt you type. A prompt typed after the 10 minutes, into a session
+the policy would already have closed, counts against proposing it. Turning off
+the Context setting or `valk supervise off` stops it, and retiring the policy
+ends it.
+
 When a turn that did work (edited files, committed, pushed, or opened or
 changed a pull request) ends without a wrap-up, Valkyrie asks the agent for one
 through its Stop hook, once, before the turn reaches you. It never asks twice in
@@ -225,7 +316,7 @@ a row. It doesn't ask when the turn ended on a question or waits on a
 permission, since those already say what your move is. It doesn't ask when the
 turn only read, built or tested. When a `ship` or `ci-fix` policy blocks the stop
 too, the request for a wrap-up rides along with the policy's own. This works for
-Claude and Codex.
+Claude, Codex and pi.
 
 `valk stats` counts how often you still asked an agent where things stand, how
 often it had wrapped up when you did, and how often the facts contradicted a

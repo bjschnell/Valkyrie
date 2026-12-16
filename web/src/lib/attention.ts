@@ -155,10 +155,10 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
   }
 }
 
-/** A Filed row's line: `3 items filed · api`. */
+/** A Filed row's line: `3 items to accept · api` (#435). */
 export function filedLine(a: { project: string | null; items: Item[] }): string {
   const n = a.items.length;
-  return `${n} item${n === 1 ? "" : "s"} filed · ${a.project ? base(a.project) : "no repository"}`;
+  return `${n} item${n === 1 ? "" : "s"} to accept · ${a.project ? base(a.project) : "no repository"}`;
 }
 
 /** `bytes` for a person: `12.3 GB`, `512 MB`, `1.8 TB`, as the daemon says it. */
