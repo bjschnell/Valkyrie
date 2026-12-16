@@ -369,17 +369,25 @@ export const launchesOn = (o: LaunchOffer) => (o.model ? `${o.agent} · ${o.mode
 
 /** The agent `item` starts on: the one it was last launched with (decision #46),
  * else `fallback` (the agent last picked on this device), else claude. */
-export function startAgent(item: Item | null | undefined, fallback: string | null): "claude" | "codex" {
+export function startAgent(item: Item | null | undefined, fallback: string | null): BriefAgent {
   const last = item?.launch?.agent;
-  if (last === "claude" || last === "codex") return last;
-  return fallback === "codex" ? "codex" : "claude";
+  if (isBriefAgent(last)) return last;
+  return isBriefAgent(fallback) ? fallback : "claude";
 }
 
-/** Claude Code's own aliases, which follow its newest models; Codex's names change
- * too often to list (the TUI's launch form has the same split). */
-export const MODEL_CHOICES: Record<"claude" | "codex", string[]> = {
+/** The agents an item, a handoff, the tutor or the wiki can start on: each takes
+ * the brief as its first message (`valkyrie_proto::agent::BRIEFED`). */
+export const BRIEF_AGENTS = ["claude", "codex", "pi"] as const;
+export type BriefAgent = (typeof BRIEF_AGENTS)[number];
+export const isBriefAgent = (a: string | null | undefined): a is BriefAgent =>
+  (BRIEF_AGENTS as readonly string[]).includes(a ?? "");
+
+/** Claude Code's own aliases, which follow its newest models; Codex's and pi's
+ * names change too often to list (the TUI's launch form has the same split). */
+export const MODEL_CHOICES: Record<BriefAgent, string[]> = {
   claude: ["opus", "sonnet", "haiku"],
   codex: [],
+  pi: [],
 };
 
 /** The model the Launch field starts on: what `item` last ran with `agent`, else

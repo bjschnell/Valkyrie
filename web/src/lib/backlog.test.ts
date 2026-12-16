@@ -457,6 +457,10 @@ describe("startAgent", () => {
     expect(startAgent(null, null)).toBe("claude");
     expect(startAgent(item({ launch: { agent: "aider" } }), "nonsense")).toBe("claude");
   });
+  it("starts pi like the others (#428)", () => {
+    expect(startAgent(item({ launch: { agent: "pi", model: "anthropic/claude-sonnet-4-5" } }), "claude")).toBe("pi");
+    expect(startAgent(item(), "pi")).toBe("pi");
+  });
 });
 
 describe("the launch model", () => {

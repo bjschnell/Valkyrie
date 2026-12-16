@@ -58,8 +58,11 @@ impl Registry {
         size: Size,
         env: Vec<(String, Option<String>)>,
     ) -> Result<(Reply, bool)> {
-        if !matches!(agent, "claude" | "codex") {
-            bail!("the wiki is written by claude or codex, not {agent}");
+        if !valkyrie_proto::agent::BRIEFED.contains(&agent) {
+            bail!(
+                "the wiki is written by {}, not {agent}",
+                valkyrie_proto::agent::briefed_list()
+            );
         }
         let root = valkyrie_context::project::root(cwd);
         if let Some(live) = self
@@ -145,7 +148,7 @@ mod tests {
         };
         assert_eq!(listing.root, valkyrie_context::project::root(&repo));
         assert!(listing.pages.is_empty());
-        // Nothing to refresh, and only claude or codex write it.
+        // Nothing to refresh, and only an agent that takes a brief writes it.
         let e = registry
             .wiki_explore(&repo, true, "claude", size, vec![])
             .await
