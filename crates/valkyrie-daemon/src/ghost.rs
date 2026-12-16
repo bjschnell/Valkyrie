@@ -248,11 +248,13 @@ struct Runner {
 impl Runner {
     /// For a session of `session_agent`: `ghost_agent` if set, else the session's
     /// own agent (backlog #395). Claude's model is `ghost_model`, else
-    /// [`MODEL`]; Codex's is `ghost_codex_model`, else Codex's default.
+    /// [`MODEL`]; Codex's is `ghost_codex_model`, else Codex's default; pi's is
+    /// `ghost_pi_model`, else pi's default (backlog #432).
     fn for_session(session_agent: &str) -> Self {
         let set = |key: &str| valkyrie_proto::setting(key).filter(|v| !v.trim().is_empty());
         Self::pick(session_agent, set("ghost_agent"), |agent| match agent {
             "codex" => set("ghost_codex_model"),
+            "pi" => set("ghost_pi_model"),
             _ => set("ghost_model"),
         })
     }
@@ -272,7 +274,7 @@ impl Runner {
 
     /// Why it can't run, if it can't.
     fn unsupported(&self) -> Option<String> {
-        (!matches!(self.agent.as_str(), "claude" | "codex"))
+        (!matches!(self.agent.as_str(), "claude" | "codex" | "pi"))
             .then(|| format!("ghost_agent = {} isn't supported", self.agent))
     }
 
@@ -280,6 +282,7 @@ impl Runner {
         use valkyrie_context::model;
         match self.agent.as_str() {
             "codex" => model::codex_command(self.model.as_deref(), ghost::SYSTEM),
+            "pi" => model::pi_command(self.model.as_deref(), ghost::SYSTEM),
             _ => model::command_with(self.model.as_deref().unwrap_or(MODEL), ghost::SYSTEM),
         }
     }
@@ -327,8 +330,8 @@ impl Registry {
         }
         // Only their hooks hand a suggestion over.
         let agent = s.agent_behind().unwrap_or_default();
-        if !matches!(agent.as_str(), "claude" | "codex") {
-            return Some("not a Claude or Codex session".into());
+        if !matches!(agent.as_str(), "claude" | "codex" | "pi") {
+            return Some("not a Claude, Codex or pi session".into());
         }
         if let Some(why) = Runner::for_session(&agent).unsupported() {
             return Some(why);
@@ -488,6 +491,10 @@ mod tests {
                 .unsupported()
                 .is_some()
         );
+        // pi's ghost is pi, on pi's default model unless ghost_pi_model says.
+        let r = Runner::pick("pi", None, |_| None);
+        assert_eq!((r.agent.as_str(), r.model.as_deref()), ("pi", None));
+        assert_eq!(r.unsupported(), None);
     }
 
     #[test]

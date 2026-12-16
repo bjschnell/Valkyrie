@@ -123,7 +123,7 @@ ready` policy is proposed, and once accepted it starts them on its own.
 
 ## A second look at a stuck agent
 
-When a live Claude or Codex agent keeps hitting the same wall, a cheap model takes one
+When a live Claude, Codex or pi agent keeps hitting the same wall, a cheap model takes one
 look and suggests one thing. Stuck means either:
 
 - the same failure (the same tool, and the same error once numbers, paths and
@@ -134,7 +134,9 @@ look and suggests one thing. Stuck means either:
 The session's own agent runs the model, unless `ghost_agent` names one for every
 session. Claude's is Haiku unless `ghost_model` says otherwise; Codex's is
 `codex exec` with its default model at low effort (`ghost_codex_model` to pick
-another). Either runs with no tools, hooks, MCP servers or settings, Codex's
+another); pi's is `pi --print` with its default model at low thinking
+(`ghost_pi_model`). Each runs with no tools, hooks, MCP servers or settings
+(pi's also without extensions, skills or AGENTS.md), Codex's
 in a read-only sandbox: it can't edit, run anything or talk to you. It reads
 the failing call and its output, the branch's diff against its base, and up to
 five hits from past sessions for that error, all redacted. The
@@ -160,6 +162,10 @@ it doesn't help.
 
 Codex sends no event for a failed call, so `valk hook codex` reads the exit code
 from the session's rollout file and tells the daemon the call failed.
+
+pi's extension reports each failed call with its error, and hands pi the
+suggestion as a message it reads before its next model call. pi gets it with
+the result of its next tool call only, not with your next prompt.
 
 ## The supervisor page
 

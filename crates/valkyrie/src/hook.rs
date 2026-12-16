@@ -104,7 +104,7 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     let mut payload = slim(payload);
     let block = polices(agent).then(|| policy_block(&mut payload)).flatten();
     let block = wrap_nudge(agent, &mut payload, block, my_turn);
-    let look = matches!(agent, "claude" | "codex")
+    let look = matches!(agent, "claude" | "codex" | "pi")
         .then(|| second_look(&mut payload, &event, socket, session))
         .flatten();
     let fix = (agent == "claude")

@@ -75,8 +75,11 @@ in the order it was written. A pi session that ended is in `valk sessions` and
 comes back with `valk sessions resume`, and `valk sessions search` finds its
 failed tool calls and what worked next, from the events Valkyrie logged.
 
+The [second look](supervisor.md#a-second-look-at-a-stuck-agent) at a stuck agent
+works for pi too, run by `pi --print` unless `ghost_agent` names another agent.
+
 Not there yet for pi: backlog launch and `handoff --to`, the tutor, the Stop
-policies and wrap-up nudge, the ghost pair and quota.
+policies and wrap-up nudge, and quota.
 
 ## One worktree per agent
 
