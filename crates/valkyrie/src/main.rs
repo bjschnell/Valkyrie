@@ -537,6 +537,19 @@ enum SetupCmd {
         #[arg(long)]
         exe: Option<PathBuf>,
     },
+    /// Write Valkyrie's hooks for GitHub Copilot CLI to ~/.copilot/hooks/valkyrie.json
+    /// ($COPILOT_HOME/hooks/ when that's set). Restart copilot to load them.
+    Copilot {
+        /// Print the hooks file instead of writing it.
+        #[arg(long)]
+        dry_run: bool,
+        /// Delete Valkyrie's hooks file instead.
+        #[arg(long)]
+        remove: bool,
+        /// The valk binary the hooks run (default: this one).
+        #[arg(long)]
+        exe: Option<PathBuf>,
+    },
     /// Add Valkyrie's hooks to Claude Code's own settings (~/.claude/settings.json),
     /// so a `claude` typed in any Valkyrie session gets the project's decisions and
     /// is watched like one Valkyrie started. `valk` does this itself while Context is on.
@@ -1366,6 +1379,17 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 None => std::env::current_exe()?,
             };
             hook::setup_codex(&exe, &hook::codex_hooks_path(), remove, dry_run)
+        }
+        Some(Cmd::Setup(SetupCmd::Copilot {
+            dry_run,
+            remove,
+            exe,
+        })) => {
+            let exe = match exe {
+                Some(exe) => std::path::absolute(exe)?,
+                None => std::env::current_exe()?,
+            };
+            hook::setup_copilot(&exe, &hook::copilot_hooks_path(), remove, dry_run)
         }
         Some(Cmd::Setup(SetupCmd::Claude {
             dry_run,

@@ -1,4 +1,4 @@
-//! The real binary: `valk hook` contract (ADR-0005) and `valk setup codex`.
+//! The real binary: `valk hook` contract (ADR-0005), `valk setup codex` and `valk setup copilot`.
 #![cfg(unix)]
 
 use std::io::Write;
@@ -350,6 +350,59 @@ fn a_dev_daemon_keeps_its_own_web_server() {
     );
     assert_eq!(String::from_utf8_lossy(&up.stdout).trim(), addr);
     assert!(std::net::TcpStream::connect(&addr).is_ok());
+}
+
+#[test]
+fn setup_copilot_writes_its_own_file_and_remove_deletes_it() {
+    let dir = temp("copilot");
+    let hooks = dir.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    // Another file in the folder is never touched.
+    std::fs::write(hooks.join("mine.json"), r#"{"version":1,"hooks":{}}"#).unwrap();
+    let setup = |exe: &str, extra: &[&str]| {
+        let out = Command::new(BIN)
+            .env("COPILOT_HOME", &dir)
+            .args(["setup", "copilot", "--exe", exe])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let file = hooks.join("valkyrie.json");
+    let dry = setup("/opt/valk", &["--dry-run"]);
+    assert!(
+        dry.contains(r#""bash": "'/opt/valk' hook copilot 2>/dev/null || true""#),
+        "{dry}"
+    );
+    assert!(!file.exists());
+
+    assert!(setup("/opt/valk", &[]).contains("installed"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(doc["version"], 1);
+    assert_eq!(
+        doc["hooks"]["Stop"][0]["bash"],
+        "'/opt/valk' hook copilot 2>/dev/null || true"
+    );
+    assert_eq!(
+        doc["hooks"]["SessionStart"][1]["bash"],
+        "'/opt/valk' context-hook copilot 2>/dev/null || true"
+    );
+    assert!(setup("/opt/valk", &[]).contains("already up to date"));
+    // A moved valk rewrites it.
+    setup("/new/valk", &[]);
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("'/new/valk' hook copilot")
+    );
+
+    setup("/new/valk", &["--remove"]);
+    assert!(!file.exists());
+    assert!(setup("/new/valk", &["--remove"]).contains("nothing to remove"));
+    assert!(hooks.join("mine.json").exists());
+    remove_test_dir(&dir);
 }
 
 #[test]
@@ -1542,6 +1595,16 @@ fn context_hook_gives_decisions_at_session_start_only() {
     assert!(text.contains("`valkyrie` skill"), "{text}");
     assert!(!text.contains("decide --kind"), "{text}");
     assert_silent_success(&run("pi", true, start("UserPromptSubmit")));
+    // Copilot gets Claude's start, under both the documented top-level key and
+    // Claude's.
+    let out = run("copilot", true, start("SessionStart"));
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = v["additionalContext"].as_str().unwrap();
+    assert!(text.contains("decide --kind"), "{text}");
+    assert_eq!(v["hookSpecificOutput"]["additionalContext"], text);
+    assert_silent_success(&run("copilot", false, start("SessionStart")));
+    assert_silent_success(&run("copilot", true, start("Stop")));
     assert_silent_success(&run("codex", true, start("Stop")));
     assert_silent_success(&run("aider", true, start("SessionStart")));
     remove_test_dir(&dir);
