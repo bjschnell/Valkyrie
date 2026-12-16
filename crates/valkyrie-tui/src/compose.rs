@@ -660,7 +660,10 @@ mod tests {
             ["claude", "--model", "opus", "fix"]
         );
         assert_eq!(command(&d("codex", "o3"), ""), ["codex", "-m", "o3"]);
-        assert_eq!(command(&d("copilot", ""), "fix it"), ["copilot", "-i", "fix it"]);
+        assert_eq!(
+            command(&d("copilot", ""), "fix it"),
+            ["copilot", "-i", "fix it"]
+        );
         assert_eq!(command(&d("copilot", ""), ""), ["copilot"]);
         assert_eq!(command(&d("shell", ""), "x").len(), 1);
     }

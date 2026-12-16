@@ -471,6 +471,23 @@ mod tests {
             ),
             Some(v("copilot --resume=u3 --add-dir /x"))
         );
+        // What the composers launch: the task goes, the model stays.
+        let launched: Vec<String> = ["copilot", "--model", "gpt-5", "-i", "fix the login bug"]
+            .map(String::from)
+            .into();
+        assert_eq!(
+            copilot(&launched, Some("u5")),
+            Some(v("copilot --resume=u5 --model gpt-5"))
+        );
+        assert_eq!(
+            copilot(
+                &v("copilot --model=gpt-5 --interactive=fix-it --interactive again"),
+                Some("u6")
+            ),
+            Some(v("copilot --resume=u6 --model=gpt-5"))
+        );
+        // No conversation id from its hooks: not restored, as for Codex.
+        assert_eq!(copilot(&launched, None), None);
         assert_eq!(copilot(&v("copilot -p summarize"), Some("u4")), None);
         assert_eq!(copilot(&v("copilot --prompt=hi"), Some("u4")), None);
         assert_eq!(copilot(&v("copilot"), None), None);
