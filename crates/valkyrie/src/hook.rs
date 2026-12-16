@@ -1,4 +1,4 @@
-//! `valk hook <agent>` and `valk setup codex` (ADR-0005).
+//! `valk hook <agent>`, `valk setup codex` and `valk setup copilot` (ADR-0005).
 //!
 //! The hook runs inside the agent on every event, so its contract is strict: print
 //! nothing (stdout becomes model context on some events), always exit 0 (exit 2
@@ -674,6 +674,64 @@ pub fn setup_codex(exe: &Path, path: &Path, remove: bool, dry_run: bool) -> Resu
             "They run `{command}` and `{context}`; moving the binary means trusting them again."
         );
     }
+    Ok(())
+}
+
+/// The command lines Copilot runs for `valk hook copilot` and `valk
+/// context-hook copilot`, quiet and never failing as Codex's are.
+pub fn copilot_commands(exe: &Path) -> (String, String) {
+    let exe = quote(exe);
+    (
+        format!("{exe} hook copilot 2>/dev/null || true"),
+        format!("{exe} context-hook copilot 2>/dev/null || true"),
+    )
+}
+
+/// Valkyrie's file among Copilot's user hooks: `$COPILOT_HOME/hooks/valkyrie.json`,
+/// else `~/.copilot/hooks/valkyrie.json`.
+pub fn copilot_hooks_path() -> PathBuf {
+    let home = std::env::var_os("COPILOT_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| valkyrie_proto::home_dir().join(".copilot"));
+    home.join("hooks")
+        .join(valkyrie_agents::copilot::HOOKS_FILE)
+}
+
+/// Writes (or with `remove`, deletes) Valkyrie's Copilot hooks file. The file is
+/// Valkyrie's alone, so it's written whole; Copilot merges it with the others in
+/// the folder.
+pub fn setup_copilot(exe: &Path, path: &Path, remove: bool, dry_run: bool) -> Result<()> {
+    if remove {
+        if !path.exists() {
+            println!("{} does not exist; nothing to remove", path.display());
+        } else if dry_run {
+            println!("would delete {}", path.display());
+        } else {
+            std::fs::remove_file(path).with_context(|| format!("delete {}", path.display()))?;
+            println!("removed {}", path.display());
+        }
+        return Ok(());
+    }
+    let (command, context) = copilot_commands(exe);
+    let doc = valkyrie_agents::copilot::hooks_file(&command, &context);
+    let text = serde_json::to_string_pretty(&doc)? + "\n";
+    if dry_run {
+        print!("{text}");
+        return Ok(());
+    }
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        println!("{} already up to date", path.display());
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    println!("installed Valkyrie hooks in {}", path.display());
+    println!("Copilot loads hooks when it starts: restart any copilot already running.");
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 
 mod claude;
 pub mod codex;
+pub mod copilot;
 pub mod pi;
 mod restore;
 pub mod summary;
@@ -159,6 +160,7 @@ pub fn by_name(name: &str) -> &'static dyn Adapter {
     match name {
         "claude" => &claude::Claude,
         "codex" => &codex::Codex,
+        "copilot" => &copilot::Copilot,
         "pi" => &pi::Pi,
         _ => &Generic,
     }
@@ -284,6 +286,7 @@ mod tests {
         );
         assert_eq!(adapter_for(&cmd("codex")).name(), "codex");
         assert_eq!(adapter_for(&cmd("/usr/bin/pi")).name(), "pi");
+        assert_eq!(adapter_for(&cmd("copilot.cmd")).name(), "copilot");
         assert_eq!(adapter_for(&cmd("bash")).name(), "generic");
         assert_eq!(adapter_for(&[]).name(), "generic");
     }

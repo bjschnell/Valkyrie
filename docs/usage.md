@@ -18,6 +18,7 @@ valk sessions              # agent sessions that ended, newest first, numbered
 valk sessions resume 1 -a  # pick the newest back up where it left off, and attach
 valk search WORDS          # the session where you (or an agent) said or did something
 valk setup codex           # once, if you use Codex: adds Valkyrie's hooks
+valk setup copilot         # once, if you use GitHub Copilot CLI: adds Valkyrie's hooks
 valk setup alias           # optional: type v instead of valk, if nothing else is called v
 valk --remote box          # the TUI here, on box's sessions, over SSH
 valk remote web box        # box's web app in this machine's browser, paired
@@ -86,6 +87,39 @@ comes back with `valk sessions resume`, and `valk sessions search` finds its
 failed tool calls and what worked next, from the events Valkyrie logged.
 
 Not there yet for pi: the ghost pair and quota.
+
+## Copilot
+
+[GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli) (`copilot`)
+runs next to the others: `valk new -- copilot`. Install it with `npm install -g
+@github/copilot` and sign in the way it asks. Valkyrie never handles your GitHub
+credentials.
+
+Run `valk setup copilot` once. It writes one file, `~/.copilot/hooks/valkyrie.json`
+(`$COPILOT_HOME/hooks/` if you set that), and touches nothing else in that folder.
+Copilot reads hooks when it starts, so restart any `copilot` already open.
+`valk setup copilot --remove` deletes the file again.
+
+What works:
+
+- **The queue.** Copilot's hooks tell Valkyrie when a turn starts and ends, when a
+  tool runs, when it asks for permission or asks you a question, and when it stops
+  on an error it can't recover from. Copilot's Stop hook carries no reply text, so a
+  finished turn shows no summary line.
+- **Context.** Each session starts with the project's decisions, as Claude and Codex
+  get them. With each prompt it also gets what other agents in the repository are
+  doing, if Copilot passes that along; GitHub's docs disagree on whether it does.
+- **Restart.** After a restart, a session comes back with `copilot --resume=<id>` and
+  keeps its options. A `-p` run was one-shot and isn't restored.
+
+Copilot sends no event when you interrupt it, and Valkyrie can't yet read its idle
+screen, so a turn you stop with Esc stays "working" until the next prompt. All of
+this is built from GitHub's docs and hasn't been tested against a real `copilot`
+yet; tell us what's off.
+
+Not there yet for Copilot: the merge guard, the Stop policies and wrap-up nudge,
+backlog launch and `handoff --to`, the tutor, the ghost pair, peer fixes, quota,
+per-file decisions, and the Chat tab and `valk sessions` history.
 
 ## One worktree per agent
 
