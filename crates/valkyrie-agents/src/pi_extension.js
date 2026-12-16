@@ -53,7 +53,11 @@ export default function (pi) {
   });
 
   pi.on("tool_call", async (event, ctx) => {
-    const payload = { tool_name: toolName(event.toolName), tool_input: toolInput(event) };
+    const payload = {
+      tool_name: toolName(event.toolName),
+      tool_input: toolInput(event),
+      tool_use_id: event.toolCallId,
+    };
     inputs.set(event.toolCallId, payload.tool_input);
     if (event.parentToolCallId) payload.agent_id = event.parentToolCallId;
     if (payload.tool_name !== "Bash") return void hook(ctx, "PreToolUse", payload);
@@ -67,9 +71,12 @@ export default function (pi) {
     const payload = {
       tool_name: toolName(event.toolName),
       tool_input: inputs.get(event.toolCallId) ?? {},
+      tool_use_id: event.toolCallId,
     };
     inputs.delete(event.toolCallId);
     if (event.parentToolCallId) payload.agent_id = event.parentToolCallId;
+    // What went wrong, for `valk sessions search` to pair with what worked next.
+    if (event.isError) payload.error = resultText(event.result);
     hook(ctx, event.isError ? "PostToolUseFailure" : "PostToolUse", payload);
   });
 
@@ -127,10 +134,21 @@ function stop(ctx, aborted) {
 
 function base(ctx) {
   let session_id;
+  let transcript_path;
   try {
     session_id = ctx.sessionManager.getSessionId();
+    // The session file, for the web app's Chat tab (backlog #430); none with
+    // `--no-session`.
+    transcript_path = ctx.sessionManager.getSessionFile() ?? undefined;
   } catch {}
-  return { session_id, cwd: ctx.cwd };
+  return { session_id, transcript_path, cwd: ctx.cwd };
+}
+
+// A tool result's text, cut short: what a failure said.
+function resultText(result) {
+  const content = result?.content ?? result;
+  const out = typeof content === "string" ? content : text({ content });
+  return out.length > 2000 ? out.slice(0, 2000) : out;
 }
 
 // pi's tools under Claude's names, so the daemon's tool rules apply as they are.
