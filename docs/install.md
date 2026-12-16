@@ -204,6 +204,24 @@ A `valk` built from a checkout never downloads a release over itself: `git pull 
 does the handoff. Downloads use `curl` and `tar`, which Linux, macOS and Windows 10
 1803 or later already have.
 
+### Following main
+
+On edge, or on a build from a checkout, **Follow main** in the settings (`,` in
+the TUI, Settings in the web app; `follow_main = on` in `settings.toml`) does the
+upgrade for you after each merge. Every five minutes, and right after the supervisor
+sees a pull request merge, the daemon checks whether main has moved. On edge it
+downloads the new edge build. From a checkout, it fast-forwards the checkout to
+`origin/main` and runs `cargo build --release` there. It only does that when the
+checkout is on `main` with nothing uncommitted. It always builds into the checkout's
+own `target/`, even if `CARGO_TARGET_DIR` is set. Once the binary is ready, it waits
+until no agent is mid-turn and hands the daemon over, so sessions keep running. An
+agent that has gone quiet in a long tool call counts as mid-turn. The web server and
+open TUIs follow the handoff as above, and a toast names the new commit. The settings
+row says what it's doing ("building abc1234", "ready; switching once 2 agents
+finish", "the checkout is on feat/x, not main"). A failed build is logged to
+`follow-main-build.log` in the state directory and isn't tried again until main moves.
+It's off by default, and Linux and macOS only.
+
 ## After installing
 
 - `valk` opens the TUI. `valk new -a -- claude` starts an agent and attaches.

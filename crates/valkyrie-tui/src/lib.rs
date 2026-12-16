@@ -335,6 +335,9 @@ struct App {
     keys_page: Option<KeysPage>,
     /// The web server page is open (Enter on the settings panel's Web server row).
     web_page: Option<webserver::Page>,
+    /// What following main last did, as the daemon said when the settings panel
+    /// opened (backlog #377); shown under the panel on its row.
+    follow_status: Option<String>,
     /// The away digest is open (`w` on the home screen).
     digest: Option<digest::Page>,
     /// The supervisor page is open (`s` on the home screen).
@@ -565,6 +568,7 @@ impl App {
             settings_cursor: None,
             keys_page: None,
             web_page: None,
+            follow_status: None,
             digest: None,
             supervisor: None,
             watch: None,
@@ -2701,12 +2705,15 @@ impl App {
                 b"j" | b"\x1b[B" | b"\x1bOB" => self.settings_cursor = Some((cursor + 1).min(last)),
                 // The daemon's settings, kept on its machine (backlog #317).
                 b"h" | b"\x1b[D" | b"\x1bOD" | b"l" | b"\x1b[C" | b"\x1bOC" | b" "
-                    if matches!(Field::ALL[cursor], Field::Context | Field::WebServer) =>
+                    if matches!(
+                        Field::ALL[cursor],
+                        Field::Context | Field::WebServer | Field::FollowMain
+                    ) =>
                 {
                     self.change_daemons(Field::ALL[cursor]).await
                 }
-                b"\r" if Field::ALL[cursor] == Field::Context => {
-                    self.change_daemons(Field::Context).await
+                b"\r" if matches!(Field::ALL[cursor], Field::Context | Field::FollowMain) => {
+                    self.change_daemons(Field::ALL[cursor]).await
                 }
                 b"h" | b"\x1b[D" | b"\x1bOD" => self.change(Field::ALL[cursor], -1),
                 // The web server has a page of its own (backlog #321).
@@ -2729,8 +2736,9 @@ impl App {
         }
     }
 
-    /// Flips Context or Web server through the daemon, which keeps them on its
-    /// own machine: under `--remote`, this machine's file isn't the one it reads.
+    /// Flips Context, Web server or Follow main through the daemon, which keeps
+    /// them on its own machine: under `--remote`, this machine's file isn't the
+    /// one it reads.
     async fn change_daemons(&mut self, field: Field) {
         match field {
             Field::WebServer => {
@@ -2749,6 +2757,29 @@ impl App {
                     Err(_) => self.say("Context: the daemon didn't answer".into()),
                 }
             }
+            Field::FollowMain => {
+                let asked = tokio::time::timeout(
+                    PREVIEW_WAIT * 4,
+                    self.client.follow_main(Some(!self.settings.follow_main)),
+                )
+                .await;
+                match asked {
+                    Ok(Ok(state)) => {
+                        self.settings.follow_main = state.on;
+                        if state.on {
+                            let how = match state.install.as_deref() {
+                                Some("edge") => "downloads each edge release",
+                                _ => "pulls main and builds it",
+                            };
+                            self.say(format!(
+                                "Follow main: {how}, then switches once no agent is mid-turn"
+                            ));
+                        }
+                    }
+                    Ok(Err(e)) => self.say(format!("Follow main: {e:#}")),
+                    Err(_) => self.say("Follow main: the daemon didn't answer".into()),
+                }
+            }
             _ => {}
         }
     }
@@ -2756,6 +2787,13 @@ impl App {
     /// What the daemon's machine has for Context and Web server, when that isn't
     /// this one (`--remote`); here the file says the same.
     async fn read_daemons(&mut self) {
+        // Its status is the daemon's alone, wherever it runs.
+        if let Ok(Ok(state)) =
+            tokio::time::timeout(PREVIEW_WAIT, self.client.follow_main(None)).await
+        {
+            self.settings.follow_main = state.on;
+            self.follow_status = state.status.filter(|_| state.install.is_some());
+        }
         if remote().is_none() {
             return;
         }
@@ -8797,7 +8835,15 @@ impl App {
             });
         }
         lines.push(Line::default());
-        lines.push(Line::from(format!("  {file}").fg(t.muted)));
+        // On Follow main, what it's doing stands where the file's name is.
+        let under = match (Field::ALL.get(cursor), &self.follow_status) {
+            (Some(Field::FollowMain), Some(status)) => status
+                .chars()
+                .take((width as usize).saturating_sub(4))
+                .collect(),
+            _ => file.to_string(),
+        };
+        lines.push(Line::from(format!("  {under}").fg(t.muted)));
         let mut hints = vec![
             " ↑↓ ".fg(t.accent).bold(),
             "choose ".fg(t.muted),
@@ -11130,6 +11176,13 @@ mod tests {
                             url: None,
                             default_url: "http://127.0.0.1:8790".into(),
                             run: valkyrie_proto::WebRun::Running,
+                        },
+                    },
+                    ClientMsg::FollowMain { on, .. } => Reply::FollowMain {
+                        state: valkyrie_proto::FollowMainState {
+                            on: on.unwrap_or(false),
+                            install: Some("source".into()),
+                            status: Some("on main abc1234".into()),
                         },
                     },
                     _ if serde_json::to_value(&msg).unwrap()["t"] == "context" => Reply::Text {
@@ -14265,6 +14318,21 @@ mod tests {
         app.on_input(b"j".repeat(down)).await;
         app.on_input(b" ".to_vec()).await;
         assert!(!app.settings.web_server);
+        // Backlog #377: Follow main is the daemon's too, and says what it's doing.
+        app.on_input(b"j".repeat(row(Field::FollowMain) - row(Field::WebServer)))
+            .await;
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| app.draw_settings(frame, row(Field::FollowMain)))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let screen: String = (0..30)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol().to_string())
+            .collect();
+        assert!(screen.contains("on main abc1234"), "{screen}");
+        app.on_input(b"l".to_vec()).await;
+        assert!(app.settings.follow_main);
         let asked: Vec<serde_json::Value> = sent
             .lock()
             .unwrap()
@@ -14283,9 +14351,17 @@ mod tests {
                 .any(|m| m["t"] == "web_server_config" && m["on"] == false),
             "{asked:?}"
         );
+        assert!(
+            asked
+                .iter()
+                .any(|m| m["t"] == "follow_main" && m["on"] == true),
+            "{asked:?}"
+        );
         let saved = std::fs::read_to_string(&file).unwrap_or_default();
         assert!(
-            !saved.contains("context") && !saved.contains("web_server"),
+            !saved.contains("context")
+                && !saved.contains("web_server")
+                && !saved.contains("follow_main"),
             "wrote the daemon's settings here: {saved}"
         );
         let _ = std::fs::remove_dir_all(&dir);

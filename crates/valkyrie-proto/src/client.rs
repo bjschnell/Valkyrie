@@ -1115,6 +1115,18 @@ impl Client {
         }
     }
 
+    /// Whether the daemon follows main, after setting it when `on` is `Some`
+    /// (see `ClientMsg::FollowMain`).
+    pub async fn follow_main(&self, on: Option<bool>) -> Result<crate::FollowMainState> {
+        match self
+            .request(|req| ClientMsg::FollowMain { req, on })
+            .await?
+        {
+            Reply::FollowMain { state } => Ok(state),
+            other => bail!("unexpected reply to FollowMain: {other:?}"),
+        }
+    }
+
     /// The daemon's web server: sets what's `Some`, then says what it's doing
     /// (see `ClientMsg::WebServerConfig`).
     pub async fn web_server_config(

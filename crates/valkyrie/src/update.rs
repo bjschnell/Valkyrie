@@ -109,6 +109,52 @@ pub fn update(check: bool, tag: Option<&str>, channel: Option<Channel>) -> Resul
     install(&release)
 }
 
+/// How this build can follow main (backlog #377): `edge` downloads each new
+/// edge release, `source` pulls and builds its checkout. A versioned release
+/// can't, and neither can Windows, which has no handoff to switch through.
+pub fn follows() -> Option<&'static str> {
+    if cfg!(windows) {
+        return None;
+    }
+    match (COMMIT, Channel::ours()) {
+        (None, _) => Some("source"),
+        (Some(_), Channel::Edge) => Some("edge"),
+        (Some(_), Channel::Stable) => None,
+    }
+}
+
+/// What following edge found (backlog #377).
+pub enum Edge {
+    /// This binary is edge's build already, from this commit.
+    Current(String),
+    /// Edge moved to `commit`, but its builds aren't uploaded yet.
+    NotUp(String),
+    /// Edge is still at `commit`, which the daemon couldn't switch to before.
+    Failed(String),
+    /// Edge's build of `commit` is in place of this binary, at `exe`.
+    Ready { exe: PathBuf, commit: String },
+}
+
+/// Puts edge's build in place of this binary when edge has moved past it, unless
+/// edge is still at `failed`, a commit the daemon couldn't switch to.
+pub fn follow_edge(failed: Option<&str>) -> Result<Edge> {
+    let ours = COMMIT.context("a build from source doesn't download edge")?;
+    let release = find(Some(EDGE))?;
+    if release.commit == ours {
+        return Ok(Edge::Current(release.commit));
+    }
+    if failed == Some(release.commit.as_str()) {
+        return Ok(Edge::Failed(release.commit));
+    }
+    match install(&release)? {
+        Next::Handoff(Some(exe)) => Ok(Edge::Ready {
+            exe,
+            commit: release.commit,
+        }),
+        _ => Ok(Edge::NotUp(release.commit)),
+    }
+}
+
 /// The newest release on this build's channel when it isn't this build, as
 /// `v0.0.2 (abc1234)` or `edge (abc1234)`: the TUI's notice. GitHub is asked at most
 /// once a day, the answer kept in `<state>/update-check` (`update-check-edge` for

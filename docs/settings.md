@@ -34,6 +34,11 @@ Press `,` to open the settings panel. You can change:
   doing: running, starting, off, stood aside for an old `valk-web` service it
   couldn't remove (`valk setup web --remove` takes it away), or port taken. A tailnet IP stays a `web_listen` you set in the file; the
   page shows it and keeps it until you pick another
+- follow main (`on`/`off`, off by default; edge and source installs on Linux and
+  macOS): after each merge, the daemon brings itself up to main and switches to
+  it once no agent is mid-turn, keeping every session
+  ([Following main](install.md#following-main)). The daemon keeps it, as it
+  keeps the web server; the web app has it under Settings → Follow main.
 
 With `theme` colors, a session's background, default text and 16 ANSI colors come
 from the theme. Colors a program picks exactly (256-color or RGB) stay as it drew
@@ -88,4 +93,4 @@ to paired devices.
 Settings are kept in `~/.config/valkyrie/settings.toml`
 (`%APPDATA%\Valkyrie\settings.toml` on Windows), which you can also edit by hand.
 `VALK_THEME`, `VALK_SESSION_COLORS`, `VALK_TABS`, `VALK_TAB_SIDE`, `VALK_TAB_DETAIL`, `VALK_SOUND`, `VALK_DESKTOP`, `VALK_PROPOSALS` and
-`VALK_PROJECT_CONTEXT`, `VALK_ANALYTICS` and `VALK_WEB_SERVER` override it for one run.
+`VALK_PROJECT_CONTEXT`, `VALK_ANALYTICS`, `VALK_WEB_SERVER` and `VALK_FOLLOW_MAIN` override it for one run.

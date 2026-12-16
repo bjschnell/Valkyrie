@@ -140,6 +140,7 @@ take?: boolean, branch?: string | null, pr?: string | null, }
  * An address like `127.0.0.1:8790` or `0.0.0.0:8790`.
  */
 listen?: string | null, url?: string | null, }
+  | { "t": "follow_main", req: number, on?: boolean | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
   | { "t": "untangle", req: number, session: number, why: string, }
@@ -590,6 +591,26 @@ working?: boolean,
  * is `reassign`, its alternative `combine`, and `leave` lets both run.
  */
 conflict?: Conflict | null, };
+
+/**
+ * Whether the daemon follows main (backlog #377), and how it's going.
+ */
+export type FollowMainState = { 
+/**
+ * `follow_main` in `settings.toml`.
+ */
+on: boolean, 
+/**
+ * How this install follows main: `edge` (downloads the edge release) or
+ * `source` (pulls and builds its checkout). None for a versioned release,
+ * which can't.
+ */
+install?: string | null, 
+/**
+ * One line on what it last did or waits for: "on main abc1234", "building
+ * abc1234", "checkout is on feat/x, not main".
+ */
+status?: string | null, };
 
 /**
  * Whether a decision may be out of date (DESIGN §6.4).
@@ -1417,6 +1438,7 @@ note?: string | null, }
 launches?: Array<LaunchOffer>, }
   | { "t": "supervisor_log", entries: Array<SupervisorEntry>, on: boolean, }
   | { "t": "web_server_state", state: WebServerState, }
+  | { "t": "follow_main", state: FollowMainState, }
   | { "t": "supervisor_watch", prs: Array<WatchedPr>, 
 /**
  * When the poll last finished, seconds since the epoch; `None` before
