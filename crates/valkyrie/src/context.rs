@@ -963,7 +963,7 @@ pub(crate) fn valk_command() -> String {
     valkyrie_context::valk_command()
 }
 
-/// `valk context-hook <agent>`: Claude Code's, Codex's and pi's context hook. At session
+/// `valk context-hook <agent>`: Claude Code's, Codex's, pi's and Copilot's context hook. At session
 /// start it prints the project's decisions as added context; with each prompt,
 /// what the other agents in the repository are doing, when that's news. Like `valk hook` it
 /// never fails and never prints anything else; outside a Valkyrie session it
@@ -971,7 +971,7 @@ pub(crate) fn valk_command() -> String {
 /// with `ambient` (the copy in the user's own settings) where the session's own
 /// settings already carry the hook.
 pub fn hook(agent: &str, ambient: bool) {
-    let ours = matches!(agent, "claude" | "codex" | "pi")
+    let ours = matches!(agent, "claude" | "codex" | "pi" | "copilot")
         && std::env::var_os("VALK_SESSION").is_some()
         && !(ambient && std::env::var_os("VALK_SESSION_HOOKS").is_some());
     let mut raw = Vec::new();
@@ -1035,6 +1035,8 @@ pub fn hook(agent: &str, ambient: bool) {
             }
             text
         }
+        // Copilot's docs disagree on whether it reads this on a prompt (doc 27):
+        // untested for it.
         "UserPromptSubmit" => {
             let prompt = payload["prompt"].as_str().unwrap_or("");
             let root = valkyrie_context::project::root(&cwd);
@@ -1098,7 +1100,18 @@ pub fn hook(agent: &str, ambient: bool) {
         }
         _ => return,
     };
-    println!("{}", valkyrie_context::inject::hook_output(event, &text));
+    let out = valkyrie_context::inject::hook_output(event, &text);
+    if agent != "copilot" {
+        println!("{out}");
+        return;
+    }
+    // Copilot's docs name a top-level `additionalContext` and don't say whether
+    // its Claude-style mode reads Claude's `hookSpecificOutput`: both, untested.
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&out) else {
+        return;
+    };
+    v["additionalContext"] = text.into();
+    println!("{v}");
 }
 
 /// The repository wiki's index (backlog #210) for a session's start, after a

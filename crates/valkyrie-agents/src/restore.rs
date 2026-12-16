@@ -279,6 +279,38 @@ pub fn pi(command: &[String], conversation: Option<&str>) -> Option<Vec<String>>
     Some(out)
 }
 
+const COPILOT: Flags = Flags {
+    // From `copilot --help` as GitHub documents it; unverified against a binary.
+    value: &[
+        "--model",
+        "--agent",
+        "--add-dir",
+        "--allow-tool",
+        "--deny-tool",
+        "--log-dir",
+        "--log-level",
+        "--config-dir",
+        "--additional-mcp-config",
+    ],
+    drop: &["--continue"],
+    // `-i` is the first prompt, which isn't sent twice.
+    drop_value: &["--resume", "--session-id", "-i", "--interactive"],
+};
+
+/// `copilot --resume=<id> [options]`. A `-p`/`--prompt` run was one-shot.
+pub fn copilot(command: &[String], conversation: Option<&str>) -> Option<Vec<String>> {
+    let id = conversation?;
+    let (program, args) = command.split_first()?;
+    let split = split(args, &COPILOT);
+    let once = |a: &String| matches!(a.as_str(), "-p" | "--prompt") || a.starts_with("--prompt=");
+    if split.options.iter().any(once) {
+        return None;
+    }
+    let mut out = vec![program.clone(), format!("--resume={id}")];
+    out.extend(split.options);
+    Some(out)
+}
+
 /// An interactive shell comes back as it was started, in the same directory.
 pub fn shell(command: &[String]) -> Option<Vec<String>> {
     let program = crate::program_name(command.first()?)?;
@@ -412,6 +444,53 @@ mod tests {
             Some(v("codex resume u3"))
         );
         assert_eq!(codex(&v("codex exec run-tests"), Some("u4")), None);
+    }
+
+    #[test]
+    fn copilot_resumes_its_session_with_the_options() {
+        assert_eq!(
+            copilot(
+                &v("copilot --model gpt-5 --allow-tool shell(git) write"),
+                Some("u1")
+            ),
+            Some(v(
+                "copilot --resume=u1 --model gpt-5 --allow-tool shell(git)"
+            ))
+        );
+        assert_eq!(
+            copilot(
+                &v("copilot --resume=old --continue --session-id s2"),
+                Some("u2")
+            ),
+            Some(v("copilot --resume=u2"))
+        );
+        assert_eq!(
+            copilot(
+                &v("copilot --resume old -i fix-it --add-dir /x"),
+                Some("u3")
+            ),
+            Some(v("copilot --resume=u3 --add-dir /x"))
+        );
+        // What the composers launch: the task goes, the model stays.
+        let launched: Vec<String> = ["copilot", "--model", "gpt-5", "-i", "fix the login bug"]
+            .map(String::from)
+            .into();
+        assert_eq!(
+            copilot(&launched, Some("u5")),
+            Some(v("copilot --resume=u5 --model gpt-5"))
+        );
+        assert_eq!(
+            copilot(
+                &v("copilot --model=gpt-5 --interactive=fix-it --interactive again"),
+                Some("u6")
+            ),
+            Some(v("copilot --resume=u6 --model=gpt-5"))
+        );
+        // No conversation id from its hooks: not restored, as for Codex.
+        assert_eq!(copilot(&launched, None), None);
+        assert_eq!(copilot(&v("copilot -p summarize"), Some("u4")), None);
+        assert_eq!(copilot(&v("copilot --prompt=hi"), Some("u4")), None);
+        assert_eq!(copilot(&v("copilot"), None), None);
     }
 
     #[test]

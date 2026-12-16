@@ -96,12 +96,48 @@ export default function (pi) {
     hook(ctx, "UiPromptEnd", { idle: ctx.isIdle() });
   });
 
-  pi.on("agent_settled", (event, ctx) => {
-    const last = lastAssistant(ctx);
-    const extra = { aborted: event.aborted === true, last_assistant_message: text(last) };
-    if (last?.stopReason === "error") extra.error = last.errorMessage ?? "error";
-    hook(ctx, "Stop", extra);
+  // Whether this run's Stop went out at `agent_before_settle` already, and
+  // whether Valkyrie kept the run going there (Claude's `stop_hook_active`).
+  let stopped = false;
+  let kept = false;
+
+  // The last point a run can still go on: Valkyrie's Stop policies and its
+  // wrap-up nudge (ADR-0013) answer here, as a block from Claude's Stop hook
+  // does, by adding their reason and asking pi to continue (backlog #429).
+  pi.on("agent_before_settle", async (event, ctx) => {
+    const payload = stop(ctx, false);
+    // A failed turn is never kept going; `agent_settled` tells of it.
+    if (payload.error) return;
+    payload.stop_hook_active = kept;
+    const reason = field(await hook(ctx, "Stop", payload), "reason");
+    if (typeof reason !== "string" || !reason) {
+      stopped = true;
+      return;
+    }
+    kept = true;
+    const entries = Array.isArray(event.entries) ? event.entries : [];
+    return {
+      entries: [...entries, { type: "custom_message", customType: "valkyrie", content: reason, display: true }],
+      continue: true,
+    };
   });
+
+  pi.on("agent_settled", (event, ctx) => {
+    const aborted = event.aborted === true;
+    // An abort skips `agent_before_settle`, or comes after it: told here.
+    const told = stopped && !aborted;
+    stopped = false;
+    kept = false;
+    if (!told) hook(ctx, "Stop", stop(ctx, aborted));
+  });
+}
+
+// A Stop hook's payload for the run that is ending.
+function stop(ctx, aborted) {
+  const last = lastAssistant(ctx);
+  const extra = { aborted, last_assistant_message: text(last) };
+  if (last?.stopReason === "error") extra.error = last.errorMessage ?? "error";
+  return extra;
 }
 
 function base(ctx) {
@@ -165,14 +201,18 @@ function text(message) {
     .join("\n");
 }
 
-// A field of the hook's JSON answer, wherever it nests.
+// A field of the hook's JSON answer, wherever it nests: the last line that
+// has it, since a hook may print more than one answer.
 function field(out, name) {
-  try {
-    const doc = JSON.parse(out);
-    return doc?.hookSpecificOutput?.[name] ?? doc?.[name];
-  } catch {
-    return undefined;
+  let found;
+  for (const line of String(out ?? "").split("\n")) {
+    try {
+      const doc = JSON.parse(line);
+      const value = doc?.hookSpecificOutput?.[name] ?? doc?.[name];
+      if (value !== undefined) found = value;
+    } catch {}
   }
+  return found;
 }
 
 function call(args, payload) {

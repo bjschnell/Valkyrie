@@ -5,7 +5,8 @@
 import type { Item, SessionInfo } from "../proto";
 import { base, isBriefAgent, itemRef, liveSession, order, waitingOn, type BriefAgent } from "./backlog";
 
-export type ComposeAgent = BriefAgent;
+// Copilot starts tasks but not backlog items yet (#443).
+export type ComposeAgent = BriefAgent | "copilot";
 
 /** An agent and the model it runs; `model` absent is the agent's own default. */
 export interface Ran {
@@ -51,7 +52,7 @@ export function guessRepo(text: string, repos: string[]): string | null {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const isAgent = (a: string | undefined): a is ComposeAgent => isBriefAgent(a);
+const isAgent = (a: string | undefined): a is ComposeAgent => isBriefAgent(a) || a === "copilot";
 
 /**
  * What `repo` last ran (decision #46): what this composer last started there,
@@ -81,7 +82,9 @@ export function lastRan(
 
 /** The agent's command line for a first message. */
 export function command(ran: Ran, text: string): string[] {
-  return [ran.agent, ...(ran.model ? ["--model", ran.model] : []), text];
+  // Copilot takes a first message only as `-i`; a bare argument is refused.
+  const first = ran.agent === "copilot" ? ["-i", text] : [text];
+  return [ran.agent, ...(ran.model ? ["--model", ran.model] : []), ...first];
 }
 
 /** How a chip reads: `claude`, `claude · opus`. */

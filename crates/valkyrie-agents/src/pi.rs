@@ -92,6 +92,12 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
         "UiPromptEnd" if p["idle"] == true => E::Interrupted,
         "UiPromptEnd" => E::ToolFinished,
         "Stop" if p["aborted"] == true => E::Interrupted,
+        // A policy or the wrap-up nudge kept the run going (backlog #429).
+        "Stop" if !p["valk_continued"].is_null() => return None,
+        // `ci-fix` gave up on a red pull request (ADR-0013 §3): the user's now.
+        "Stop" if !p["valk_ci_fix_spent"].is_null() => E::TurnFailed {
+            summary: crate::claude::ci_fix_spent(&p["valk_ci_fix_spent"]),
+        },
         "Stop" if p["error"].is_string() => E::TurnFailed {
             summary: crate::summary::truncate(p["error"].as_str().unwrap_or_default()),
         },
@@ -186,6 +192,21 @@ mod tests {
             n(json!({"hook_event_name": "Stop", "aborted": false, "error": "429 rate limited"})),
             Some(E::TurnFailed {
                 summary: "429 rate limited".into()
+            })
+        );
+        // A policy kept the run going: not a turn end (backlog #429).
+        assert_eq!(
+            n(
+                json!({"hook_event_name": "Stop", "aborted": false, "valk_continued": {"template": "ship"}})
+            ),
+            None
+        );
+        assert_eq!(
+            n(
+                json!({"hook_event_name": "Stop", "aborted": false, "valk_ci_fix_spent": {"pr": "https://github.com/o/r/pull/7", "blocks": 3}})
+            ),
+            Some(E::TurnFailed {
+                summary: "CI still red on PR #7 after 3 fixes".into()
             })
         );
         assert_eq!(
@@ -308,6 +329,99 @@ on.tool_execution_end({ toolCallId: "t1", toolName: "bash", isError: true,
   result: { content: [{ type: "text", text: "error: no lockfile" }] } }, ctx);
 await new Promise((r) => setTimeout(r, 500));
 process.stdout.write(JSON.stringify(sent));
+"#;
+
+    /// The extension under node, with a stand-in `valk` that blocks the first
+    /// stop of a run (backlog #429): pi is asked to continue with the reason,
+    /// the next stop says `stop_hook_active`, and the settle after it sends
+    /// nothing more. An abort is told at the settle. Skipped without node.
+    #[cfg(unix)]
+    #[test]
+    fn the_extension_keeps_a_run_going_when_a_stop_is_blocked() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        if Command::new("node").arg("--version").output().is_err() {
+            eprintln!("no node; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("valk-pi-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls");
+        let valk = dir.join("valk");
+        std::fs::write(
+            &valk,
+            format!(
+                "#!/bin/sh\np=$(cat)\necho \"$* $p\" >> '{}'\ncase \"$p\" in *'\"stop_hook_active\":false'*) echo '{{\"decision\":\"block\",\"reason\":\"Ship it first.\"}}';; esac\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&valk, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("ext.mjs"), extension(&valk)).unwrap();
+        std::fs::write(dir.join("drive.mjs"), DRIVER).unwrap();
+        let out = Command::new("node")
+            .arg(dir.join("drive.mjs"))
+            .env("VALK_SESSION", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let results: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(results["first"]["continue"], true);
+        assert_eq!(
+            results["first"]["entries"][0],
+            json!({"type": "custom_message", "customType": "valkyrie",
+                "content": "Ship it first.", "display": true})
+        );
+        assert_eq!(results["second"], Value::Null);
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let stops: Vec<Value> = calls
+            .lines()
+            .map(|l| serde_json::from_str(l.trim_start_matches("hook pi ")).unwrap())
+            .collect();
+        let shape: Vec<_> = stops
+            .iter()
+            .map(|s| (s["aborted"].clone(), s["stop_hook_active"].clone()))
+            .collect();
+        // Blocked, let through, nothing at that settle; then an aborted run.
+        assert_eq!(
+            shape,
+            [
+                (json!(false), json!(false)),
+                (json!(false), json!(true)),
+                (json!(true), Value::Null),
+            ]
+        );
+        assert_eq!(stops[0]["last_assistant_message"], "Done.");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    const DRIVER: &str = r#"
+import { pathToFileURL } from "node:url";
+const { default: ext } = await import(pathToFileURL(new URL("./ext.mjs", import.meta.url).pathname));
+const on = {};
+ext({ on: (name, f) => (on[name] = f) });
+const ctx = {
+  cwd: "/nowhere",
+  isIdle: () => true,
+  sessionManager: {
+    getSessionId: () => "s1",
+    getBranch: () => [{ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] } }],
+  },
+};
+const settle = () => new Promise((r) => setTimeout(r, 300));
+const first = await on.agent_before_settle({ entries: [] }, ctx);
+const second = await on.agent_before_settle({ entries: [] }, ctx);
+on.agent_settled({ aborted: false }, ctx);
+await settle();
+on.agent_settled({ aborted: true }, ctx);
+await settle();
+process.stdout.write(JSON.stringify({ first: first ?? null, second: second ?? null }));
 "#;
 
     #[test]
