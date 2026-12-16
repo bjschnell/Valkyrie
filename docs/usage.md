@@ -73,6 +73,11 @@ card's agent field) or `valk todo launch N --agent pi`; `--model` takes pi's mod
 name. So do `valk handoff --to pi`, `valk tutor --agent pi` and `valk wiki explore
 --agent pi`.
 
+The Stop policies (`ship`, `ci-fix`) and the wrap-up nudge reach pi as they reach
+Claude: the extension asks `valk hook pi` at `agent_before_settle`, the last point
+a run can go on, and a block continues the run with its reason, shown in pi's
+transcript.
+
 The web app's Chat tab reads pi's own session file (the extension says where it
 is): what you typed, what pi said, and its tool calls as the same cards Claude's
 get. A branch you left with `/tree` stays in pi's file, so the Chat tab shows it
@@ -80,7 +85,7 @@ in the order it was written. A pi session that ended is in `valk sessions` and
 comes back with `valk sessions resume`, and `valk sessions search` finds its
 failed tool calls and what worked next, from the events Valkyrie logged.
 
-Not there yet for pi: the Stop policies and wrap-up nudge, the ghost pair and quota.
+Not there yet for pi: the ghost pair and quota.
 
 ## One worktree per agent
 
@@ -283,7 +288,7 @@ a row. It doesn't ask when the turn ended on a question or waits on a
 permission, since those already say what your move is. It doesn't ask when the
 turn only read, built or tested. When a `ship` or `ci-fix` policy blocks the stop
 too, the request for a wrap-up rides along with the policy's own. This works for
-Claude and Codex.
+Claude, Codex and pi.
 
 `valk stats` counts how often you still asked an agent where things stand, how
 often it had wrapped up when you did, and how often the facts contradicted a

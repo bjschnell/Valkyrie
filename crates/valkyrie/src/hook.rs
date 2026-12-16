@@ -273,11 +273,12 @@ fn send(
 }
 
 /// Whether `agent`'s `Stop` hook can keep a turn going, so the policies answer
-/// its stops (ADR-0013 §5): Claude's, and Codex's since 0.177.0 (backlog #356),
+/// its stops (ADR-0013 §5): Claude's, Codex's since 0.177.0 (backlog #356),
 /// which takes the same `{"decision": "block", "reason": …}` and marks the next
-/// stop `stop_hook_active`.
+/// stop `stop_hook_active`, and pi's, whose extension sends Stop from
+/// `agent_before_settle` and continues the run with the reason (backlog #429).
 fn polices(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex")
+    matches!(agent, "claude" | "codex" | "pi")
 }
 
 /// On a main-thread `Stop`, the user's accepted policies (ADR-0013): the text to
