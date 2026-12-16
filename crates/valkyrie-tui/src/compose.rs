@@ -19,6 +19,7 @@ pub(crate) const AGENTS: &[(&str, &str)] = &[
     ("claude", "sonnet"),
     ("codex", ""),
     ("pi", ""),
+    ("copilot", ""),
     ("shell", ""),
 ];
 
@@ -298,6 +299,10 @@ pub(crate) fn command(d: &Defaults, task: &str) -> Vec<String> {
         command.extend([flag.to_owned(), d.model.to_owned()]);
     }
     if !task.is_empty() {
+        // Copilot takes a first message only as `-i`; a bare argument is refused.
+        if d.agent == "copilot" {
+            command.push("-i".to_owned());
+        }
         command.push(task.to_owned());
     }
     command
@@ -655,6 +660,11 @@ mod tests {
             ["claude", "--model", "opus", "fix"]
         );
         assert_eq!(command(&d("codex", "o3"), ""), ["codex", "-m", "o3"]);
+        assert_eq!(
+            command(&d("copilot", ""), "fix it"),
+            ["copilot", "-i", "fix it"]
+        );
+        assert_eq!(command(&d("copilot", ""), ""), ["copilot"]);
         assert_eq!(command(&d("shell", ""), "x").len(), 1);
     }
 

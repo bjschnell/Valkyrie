@@ -401,6 +401,7 @@ fn note(item: &QueueItem, badge: usize) -> Note {
         "claude" => "Claude",
         "codex" => "Codex",
         "pi" => "Pi",
+        "copilot" => "Copilot",
         _ => "",
     };
     // A supervisor's flag names its reason, and what it offers to do about it.

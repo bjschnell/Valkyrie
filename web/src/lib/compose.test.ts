@@ -91,6 +91,10 @@ describe("command", () => {
     expect(command({ agent: "claude" }, "go")).toEqual(["claude", "go"]);
     expect(command({ agent: "claude", model: "opus" }, "go")).toEqual(["claude", "--model", "opus", "go"]);
   });
+
+  it("gives copilot its first message with -i", () => {
+    expect(command({ agent: "copilot" }, "go")).toEqual(["copilot", "-i", "go"]);
+  });
 });
 
 describe("slug", () => {
