@@ -68,9 +68,13 @@ After a restart, a pi session comes back with `pi --session <id>` and keeps its
 options. `--print`, `--mode json`/`rpc` and pi's package commands are one-shot and
 aren't restored.
 
-Not there yet for pi: backlog launch and `handoff --to`, the tutor, the Stop
-policies and wrap-up nudge, the ghost pair, quota, and the Chat tab and `valk
-sessions` history.
+The Stop policies (`ship`, `ci-fix`) and the wrap-up nudge reach pi as they reach
+Claude: the extension asks `valk hook pi` at `agent_before_settle`, the last point
+a run can go on, and a block continues the run with its reason, shown in pi's
+transcript.
+
+Not there yet for pi: backlog launch and `handoff --to`, the tutor, the ghost pair,
+quota, and the Chat tab and `valk sessions` history.
 
 ## One worktree per agent
 
@@ -273,7 +277,7 @@ a row. It doesn't ask when the turn ended on a question or waits on a
 permission, since those already say what your move is. It doesn't ask when the
 turn only read, built or tested. When a `ship` or `ci-fix` policy blocks the stop
 too, the request for a wrap-up rides along with the policy's own. This works for
-Claude and Codex.
+Claude, Codex and pi.
 
 `valk stats` counts how often you still asked an agent where things stand, how
 often it had wrapped up when you did, and how often the facts contradicted a
