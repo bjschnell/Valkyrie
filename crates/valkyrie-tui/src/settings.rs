@@ -219,7 +219,7 @@ impl Field {
             Field::Updates => "Updates",
             Field::Analytics => "Analytics",
             Field::WebServer => "Web server",
-            Field::FollowMain => "Follow main",
+            Field::FollowMain => "Auto-update",
         }
     }
 }

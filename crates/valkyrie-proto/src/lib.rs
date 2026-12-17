@@ -668,12 +668,13 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
     },
-    /// Whether the daemon follows main (backlog #377): `follow_main` in
-    /// `settings.toml`, off by default. On, an edge or source install rebuilds
-    /// (or downloads) after main moves and hands the daemon to the new binary
+    /// Whether the daemon updates itself (backlog #377, #473): `follow_main` in
+    /// `settings.toml`, off by default, shown as "Automatically update". On, a
+    /// stable or edge install downloads its channel's new release, and a source
+    /// install pulls and builds main, then hands the daemon to the new binary
     /// once no agent is mid-turn. `None` only asks; setting it is for the user
-    /// only, and turning it on is refused for a versioned release. Replies
-    /// `FollowMain`.
+    /// only, and turning it on is refused where it can't (Windows, or not the
+    /// daemon serving this machine). Replies `FollowMain`.
     FollowMain {
         req: ReqId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1405,15 +1406,15 @@ pub struct WebServerState {
     pub run: WebRun,
 }
 
-/// Whether the daemon follows main (backlog #377), and how it's going.
+/// Whether the daemon updates itself (backlog #377, #473), and how it's going.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FollowMainState {
     /// `follow_main` in `settings.toml`.
     pub on: bool,
-    /// How this install follows main: `edge` (downloads the edge release) or
-    /// `source` (pulls and builds its checkout). None for a versioned release,
-    /// which can't.
+    /// How this install updates: `stable` (downloads the latest release), `edge`
+    /// (downloads the edge release) or `source` (pulls and builds its checkout).
+    /// None where it can't (Windows, or not the daemon serving this machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<String>,
     /// One line on what it last did or waits for: "on main abc1234", "building

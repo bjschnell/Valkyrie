@@ -34,11 +34,13 @@ Press `,` to open the settings panel. You can change:
   doing: running, starting, off, stood aside for an old `valk-web` service it
   couldn't remove (`valk setup web --remove` takes it away), or port taken. A tailnet IP stays a `web_listen` you set in the file; the
   page shows it and keeps it until you pick another
-- follow main (`on`/`off`, off by default; edge and source installs on Linux and
-  macOS): after each merge, the daemon brings itself up to main and switches to
-  it once no agent is mid-turn, keeping every session
-  ([Following main](install.md#following-main)). The daemon keeps it, as it
-  keeps the web server; the web app has it under Settings → Follow main.
+- automatically update (`follow_main`, `on`/`off`, off by default; Linux and
+  macOS): the daemon brings itself up to date (a new release on stable, a new
+  edge build on edge, main from a checkout) and switches to it once no agent is
+  mid-turn, keeping every session, with no notification
+  ([Automatic updates](install.md#automatic-updates)). The daemon keeps it, as it
+  keeps the web server; the TUI calls it Auto-update, and the web app has it
+  under Settings → Updates.
 
 With `theme` colors, a session's background, default text and 16 ANSI colors come
 from the theme. Colors a program picks exactly (256-color or RGB) stay as it drew

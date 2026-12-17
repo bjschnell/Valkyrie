@@ -1,11 +1,12 @@
-//! Following main (backlog #377). With `follow_main` on, the daemon serving this
-//! machine keeps its install up to main by itself: an edge install downloads each
-//! new edge release, and a source install fast-forwards its checkout to
-//! `origin/main` and runs `cargo build --release` there. The new binary is ready
-//! first, then the daemon waits until no agent is mid-turn and hands itself to
-//! it (ADR-0006), so every session carries on. The web server follows the
-//! handoff by itself (ADR-0023 §4), and the new daemon raises a toast naming the
-//! commit.
+//! Updating automatically (backlog #377, #473). With `follow_main` on (shown as
+//! "Automatically update"), the daemon serving this machine keeps its install up
+//! to date by itself: a stable install downloads each new versioned release, an
+//! edge install each new edge release, and a source install fast-forwards its
+//! checkout to `origin/main` and runs `cargo build --release` there. The new
+//! binary is ready first, then the daemon waits until no agent is mid-turn and
+//! hands itself to it (ADR-0006), so every session carries on. The web server
+//! follows the handoff by itself (ADR-0023 §4). The switch raises no
+//! notification: the settings row says what it runs now.
 //!
 //! A source checkout is only touched when it's on `main` with nothing
 //! uncommitted, and only by a fast-forward. The build runs in the checkout's own
@@ -24,13 +25,13 @@ use crate::update;
 
 /// How often it looks whether main moved, besides when a merge nudges it.
 const EVERY: Duration = Duration::from_secs(300);
+/// How often a stable install looks for a new release: they come seldom, and
+/// each look asks GitHub's API twice.
+const STABLE_EVERY: Duration = Duration::from_secs(3600);
 /// The first look, once the daemon has settled after starting.
 const FIRST: Duration = Duration::from_secs(60);
 /// How often it looks whether the agents are done, with a binary waiting.
 const IDLE_EVERY: Duration = Duration::from_secs(15);
-/// How long after starting the toast for the switch is raised: the TUI and the
-/// web app need a moment to reconnect after a handoff.
-const TOAST_AFTER: Duration = Duration::from_secs(5);
 /// Longest `git fetch` may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -93,7 +94,7 @@ pub async fn keep(exe: PathBuf, socket: PathBuf) {
         return;
     };
     follow::set_install(Some(install));
-    announce(&socket).await;
+    announce(install);
     let mut memo = Memo {
         built: std::fs::read_to_string(built_path())
             .ok()
@@ -111,27 +112,37 @@ pub async fn keep(exe: PathBuf, socket: PathBuf) {
         } else {
             follow::report("off");
         }
+        let every = if install == "stable" {
+            STABLE_EVERY
+        } else {
+            EVERY
+        };
         tokio::select! {
-            _ = tokio::time::sleep(EVERY) => {}
+            _ = tokio::time::sleep(every) => {}
             _ = follow::nudged() => {}
         }
     }
 }
 
-/// After a switch, the new image says what it now runs.
-async fn announce(socket: &Path) {
+/// After a switch, the new image reports what it now runs, in the status only:
+/// an update raises no notification (#473).
+fn announce(install: &str) {
     let Ok(note) = std::fs::read_to_string(pending_path()) else {
         return;
     };
     let _ = std::fs::remove_file(pending_path());
-    let (commit, subject) = note.trim().split_once('\t').unwrap_or((note.trim(), ""));
-    follow::report(format!("on main {}", short(commit)));
-    let text = match subject {
-        "" => format!("valk now runs main {}", short(commit)),
-        subject => format!("valk now runs main {}: {subject}", short(commit)),
-    };
-    tokio::time::sleep(TOAST_AFTER).await;
-    toast(socket, &text).await;
+    let commit = note.trim().split('\t').next().unwrap_or("");
+    follow::report(format!("updated; {}", running(install, commit)));
+}
+
+/// What the daemon runs, for the status: `on v0.4.0`, `on edge abc1234`, `on
+/// main abc1234`.
+fn running(install: &str, commit: &str) -> String {
+    match install {
+        "stable" => format!("on v{}", update::VERSION),
+        "edge" => format!("on edge {}", short(commit)),
+        _ => format!("on main {}", short(commit)),
+    }
 }
 
 async fn toast(socket: &Path, text: &str) {
@@ -141,18 +152,18 @@ async fn toast(socket: &Path, text: &str) {
 }
 
 async fn look_once(install: &'static str, exe: &Path, socket: &Path, memo: &mut Memo) {
-    if install == "source" {
-        follow::report("looking at origin/main");
-    } else {
-        follow::report("looking at the edge release");
-    }
+    follow::report(match install {
+        "source" => "looking at origin/main",
+        "edge" => "looking at the edge release",
+        _ => "looking for a new release",
+    });
     let found = {
         let exe = exe.to_owned();
         let mut moved = std::mem::take(memo);
         let (found, moved) = tokio::task::spawn_blocking(move || {
             let found = match install {
                 "source" => look_source(&exe, &mut moved),
-                _ => look_edge(&mut moved),
+                _ => look_channel(install, &mut moved),
             };
             (found, moved)
         })
@@ -169,18 +180,18 @@ async fn look_once(install: &'static str, exe: &Path, socket: &Path, memo: &mut 
     match found {
         Look::Current(commit) => {
             memo.said = None;
-            follow::report(format!("on main {}", short(&commit)));
+            follow::report(running(install, &commit));
         }
         Look::Wait(why) => follow::report(why),
         Look::Skip(why) => {
             follow::report(why.clone());
-            say_once(socket, memo, format!("follow main: {why}")).await;
+            say_once(socket, memo, format!("automatic update: {why}")).await;
         }
         Look::Failed { commit, why } => {
             memo.failed = Some(commit.clone());
             let line = format!("{} failed: {why}", short(&commit));
             follow::report(line.clone());
-            say_once(socket, memo, format!("follow main: {line}")).await;
+            say_once(socket, memo, format!("automatic update: {line}")).await;
         }
         Look::Ready {
             exe: new,
@@ -233,13 +244,13 @@ async fn switch(
     let note = format!("{commit}\t{}\n", subject.as_deref().unwrap_or(""));
     if let Err(e) = std::fs::write(pending_path(), note) {
         tracing::warn!(
-            "follow main: couldn't write {}: {e}",
+            "automatic update: couldn't write {}: {e}",
             pending_path().display()
         );
     }
     follow::report(format!("switching to {}", short(&commit)));
     tracing::info!(
-        "follow main: handing the daemon to {} ({commit})",
+        "automatic update: handing the daemon to {} ({commit})",
         new.display()
     );
     let result = match Client::connect(socket).await {
@@ -258,7 +269,7 @@ async fn switch(
             say_once(
                 socket,
                 memo,
-                format!("follow main: {line}; `valk upgrade --local` says more"),
+                format!("automatic update: {line}; `valk upgrade --local` says more"),
             )
             .await;
         }
@@ -279,23 +290,28 @@ fn mid_turn(state: AgentState) -> bool {
     matches!(state, AgentState::Working | AgentState::Stale)
 }
 
-fn look_edge(memo: &mut Memo) -> Look {
-    match update::follow_edge(memo.failed.as_deref()) {
+/// The look for an edge or stable install: the newest release on its channel.
+fn look_channel(install: &str, memo: &mut Memo) -> Look {
+    let (name, next) = match install {
+        "edge" => ("edge", "the next edge"),
+        _ => ("the release", "the next release"),
+    };
+    match update::follow_channel(memo.failed.as_deref()) {
         Ok(update::Edge::Current(commit)) => Look::Current(commit),
         Ok(update::Edge::NotUp(commit)) => Look::Wait(format!(
-            "edge {} is building; its builds aren't up yet",
+            "{name} {} is building; its builds aren't up yet",
             short(&commit)
         )),
         Ok(update::Edge::Failed(commit)) => Look::Skip(format!(
-            "switching to {} failed; waiting for the next edge",
+            "switching to {} failed; waiting for {next}",
             short(&commit)
         )),
-        Ok(update::Edge::Ready { exe, commit }) => Look::Ready {
+        Ok(update::Edge::Ready { exe, commit, tag }) => Look::Ready {
             exe,
             commit,
-            subject: None,
+            subject: Some(tag),
         },
-        Err(e) => Look::Wait(format!("couldn't reach the edge release: {e:#}")),
+        Err(e) => Look::Wait(format!("couldn't reach GitHub's releases: {e:#}")),
     }
 }
 
