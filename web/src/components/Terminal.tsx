@@ -23,7 +23,7 @@ import { linkRuns, type LinkedRun, type TermLink } from "../lib/termLinks";
 import { DocOpener, FileOpener } from "./docRefs";
 import { chord as shellChord } from "../lib/chords";
 import { paletteKey } from "../lib/palette";
-import { copiedRows, copiedText, type CopiedRow, encodeKey, fitSize, focusBytes, pasteBytes, wheelBytes } from "../lib/termkeys";
+import { copiedRows, copiedText, type CopiedRow, encodeKey, fitSize, focusBytes, newLineFor, pasteBytes, wheelBytes } from "../lib/termkeys";
 import { openModes, resizeOpen, scrollback, sendBytes, sendBytesTo, sendFile, toast, useApp } from "../store";
 
 const DESKTOP = "(min-width: 760px) and (pointer: fine)";
@@ -56,8 +56,6 @@ interface Back {
 }
 
 export const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-/** Agents whose message box takes Esc Enter as a new line. */
-const AGENTS = ["claude", "codex", "copilot"];
 
 const PROBE = 50;
 /** A page of history that reaches into the live screen is fetched again this often. */
@@ -81,9 +79,10 @@ export function ScreenView({
 }) {
   const screen = useApp((s) => s.screen);
   const openId = useApp((s) => s.openId);
-  const agent = useApp((s) => {
+  // What Shift+Enter sends: the agent's new line, or Enter.
+  const newLine = useApp((s) => {
     const info = s.sessions.find((x) => x.id === s.openId);
-    return !!info && AGENTS.includes(program(info));
+    return info ? newLineFor(program(info)) : undefined;
   });
   const desktop = useDesktop();
   const [back, setBack] = useState<Back | null>(null);
@@ -147,8 +146,8 @@ export function ScreenView({
     void fetchBack(next);
   };
   // The handlers below are set up once per focus; they reach the latest of these.
-  const now = useRef({ back, toLive, scrollLines, agent, rows: screen?.rows.length ?? 0, cols: screen?.cols ?? 0 });
-  now.current = { back, toLive, scrollLines, agent, rows: screen?.rows.length ?? 0, cols: screen?.cols ?? 0 };
+  const now = useRef({ back, toLive, scrollLines, newLine, rows: screen?.rows.length ?? 0, cols: screen?.cols ?? 0 });
+  now.current = { back, toLive, scrollLines, newLine, rows: screen?.rows.length ?? 0, cols: screen?.cols ?? 0 };
   // The session on show and its modes, for what's owed to it once another is open.
   const shown = useRef<{ id: number; modes: Modes } | null>(null);
   if (screen && openId !== null) shown.current = { id: openId, modes: screen.modes };
@@ -240,7 +239,7 @@ export function ScreenView({
         now.current.scrollLines(e.key === "PageUp" ? -page : page);
         return;
       }
-      const data = encodeKey(pressed, modes, { mac: MAC, agent: now.current.agent });
+      const data = encodeKey(pressed, modes, { mac: MAC, newLine: now.current.newLine });
       if (!data) {
         // A dead key or an input method starting: what it types lands in the field.
         if (!e.metaKey && !e.ctrlKey) focusField();
