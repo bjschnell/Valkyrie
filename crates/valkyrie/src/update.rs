@@ -109,9 +109,9 @@ pub fn update(check: bool, tag: Option<&str>, channel: Option<Channel>) -> Resul
     install(&release)
 }
 
-/// How this build can follow main (backlog #377): `edge` downloads each new
-/// edge release, `source` pulls and builds its checkout. A versioned release
-/// can't, and neither can Windows, which has no handoff to switch through.
+/// How this build updates itself (backlog #377, #473): `edge` downloads each new
+/// edge release, `stable` each new versioned release, and `source` pulls and
+/// builds its checkout. Windows can't, having no handoff to switch through.
 pub fn follows() -> Option<&'static str> {
     if cfg!(windows) {
         return None;
@@ -119,27 +119,33 @@ pub fn follows() -> Option<&'static str> {
     match (COMMIT, Channel::ours()) {
         (None, _) => Some("source"),
         (Some(_), Channel::Edge) => Some("edge"),
-        (Some(_), Channel::Stable) => None,
+        (Some(_), Channel::Stable) => Some("stable"),
     }
 }
 
-/// What following edge found (backlog #377).
+/// What following this build's channel found (backlog #377).
 pub enum Edge {
-    /// This binary is edge's build already, from this commit.
+    /// This binary is the channel's newest build already, from this commit.
     Current(String),
-    /// Edge moved to `commit`, but its builds aren't uploaded yet.
+    /// The channel moved to `commit`, but its builds aren't uploaded yet.
     NotUp(String),
-    /// Edge is still at `commit`, which the daemon couldn't switch to before.
+    /// The channel is still at `commit`, which the daemon couldn't switch to before.
     Failed(String),
-    /// Edge's build of `commit` is in place of this binary, at `exe`.
-    Ready { exe: PathBuf, commit: String },
+    /// The build of `commit`, tagged `tag`, is in place of this binary, at `exe`.
+    Ready {
+        exe: PathBuf,
+        commit: String,
+        tag: String,
+    },
 }
 
-/// Puts edge's build in place of this binary when edge has moved past it, unless
-/// edge is still at `failed`, a commit the daemon couldn't switch to.
-pub fn follow_edge(failed: Option<&str>) -> Result<Edge> {
-    let ours = COMMIT.context("a build from source doesn't download edge")?;
-    let release = find(Some(EDGE))?;
+/// Puts the newest build on this binary's channel (edge, or the latest versioned
+/// release) in place of it when the channel has moved past it, unless it's still
+/// at `failed`, a commit the daemon couldn't switch to.
+pub fn follow_channel(failed: Option<&str>) -> Result<Edge> {
+    let ours = COMMIT.context("a build from source doesn't download releases")?;
+    let (tag, _) = wanted(None, None, Channel::ours());
+    let release = find(tag)?;
     if release.commit == ours {
         return Ok(Edge::Current(release.commit));
     }
@@ -150,6 +156,7 @@ pub fn follow_edge(failed: Option<&str>) -> Result<Edge> {
         Next::Handoff(Some(exe)) => Ok(Edge::Ready {
             exe,
             commit: release.commit,
+            tag: release.tag,
         }),
         _ => Ok(Edge::NotUp(release.commit)),
     }

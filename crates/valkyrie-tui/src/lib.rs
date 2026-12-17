@@ -2872,7 +2872,7 @@ impl App {
         }
     }
 
-    /// Flips Context, Web server or Follow main through the daemon, which keeps
+    /// Flips Context, Web server or Auto-update through the daemon, which keeps
     /// them on its own machine: under `--remote`, this machine's file isn't the
     /// one it reads.
     async fn change_daemons(&mut self, field: Field) {
@@ -2904,16 +2904,17 @@ impl App {
                         self.settings.follow_main = state.on;
                         if state.on {
                             let how = match state.install.as_deref() {
+                                Some("stable") => "downloads each new release",
                                 Some("edge") => "downloads each edge release",
                                 _ => "pulls main and builds it",
                             };
                             self.say(format!(
-                                "Follow main: {how}, then switches once no agent is mid-turn"
+                                "Auto-update: {how}, then switches once no agent is mid-turn"
                             ));
                         }
                     }
-                    Ok(Err(e)) => self.say(format!("Follow main: {e:#}")),
-                    Err(_) => self.say("Follow main: the daemon didn't answer".into()),
+                    Ok(Err(e)) => self.say(format!("Auto-update: {e:#}")),
+                    Err(_) => self.say("Auto-update: the daemon didn't answer".into()),
                 }
             }
             _ => {}
@@ -9088,7 +9089,7 @@ impl App {
             });
         }
         lines.push(Line::default());
-        // On Follow main, what it's doing stands where the file's name is.
+        // On Auto-update, what it's doing stands where the file's name is.
         let under = match (Field::ALL.get(cursor), &self.follow_status) {
             (Some(Field::FollowMain), Some(status)) => status
                 .chars()
@@ -14599,7 +14600,7 @@ mod tests {
         app.on_input(b"j".repeat(down)).await;
         app.on_input(b" ".to_vec()).await;
         assert!(!app.settings.web_server);
-        // Backlog #377: Follow main is the daemon's too, and says what it's doing.
+        // Backlog #377: Auto-update is the daemon's too, and says what it's doing.
         app.on_input(b"j".repeat(row(Field::FollowMain) - row(Field::WebServer)))
             .await;
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
