@@ -99,6 +99,44 @@ pub fn codex_command(model: Option<&str>, system: &str) -> Vec<String> {
     })
 }
 
+/// `pi -p` as locked down as [`LOCKED_DOWN`] (backlog #432): no tools,
+/// extensions, skills, prompt templates, MCP servers, AGENTS.md or CLAUDE.md,
+/// project-local settings or saved session, low thinking. Prints only the final
+/// reply. pi prepends stdin to its first message, so the prompt comes on stdin
+/// and the message only says to answer it. `model` is pi's `--model`, else its
+/// own default. Your own login.
+pub fn pi_command(model: Option<&str>, system: &str) -> Vec<String> {
+    stand_in().unwrap_or_else(|| {
+        let mut cmd: Vec<String> = [
+            "pi",
+            "--print",
+            "--no-session",
+            "--no-tools",
+            "--no-extensions",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-context-files",
+            "--no-mcp",
+            "--no-approve",
+            "--thinking",
+            "low",
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(model) = model {
+            cmd.extend(["--model".to_owned(), model.to_owned()]);
+        }
+        cmd.extend([
+            "--system-prompt".to_owned(),
+            system.to_owned(),
+            "--".to_owned(),
+            "Answer what's above as your instructions say.".to_owned(),
+        ]);
+        cmd
+    })
+}
+
 /// In a debug build, `$VALK_EXTRACTOR`'s stand-in for the model (see [`command`]).
 fn stand_in() -> Option<Vec<String>> {
     std::env::var("VALK_EXTRACTOR")
@@ -215,6 +253,30 @@ mod tests {
         assert!(cmd.contains(&r#"developer_instructions="Say \"one\" thing.\nShort.""#.to_owned()));
         assert_eq!(cmd.last().unwrap(), "-");
         assert!(!codex_command(None, "s").contains(&"--model".to_owned()));
+    }
+
+    #[test]
+    fn pi_runs_without_tools_extensions_or_context_and_reads_the_prompt_from_stdin() {
+        if stand_in().is_some() {
+            return;
+        }
+        let cmd = pi_command(Some("anthropic/claude-haiku-4-5"), "Say one thing.");
+        let has = |pair: &[&str]| cmd.windows(pair.len()).any(|w| w == pair);
+        assert_eq!(cmd[..2], ["pi", "--print"]);
+        for pair in [
+            &["--no-tools"][..],
+            &["--no-extensions"],
+            &["--no-session"],
+            &["--no-context-files"],
+            &["--no-mcp"],
+            &["--model", "anthropic/claude-haiku-4-5"],
+            &["--system-prompt", "Say one thing."],
+        ] {
+            assert!(has(pair), "{pair:?} missing from {cmd:?}");
+        }
+        // The message comes after `--`, so it can never read as a flag.
+        assert_eq!(cmd[cmd.len() - 2], "--");
+        assert!(!pi_command(None, "s").contains(&"--model".to_owned()));
     }
 
     #[test]

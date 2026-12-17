@@ -252,6 +252,85 @@ mod tests {
         assert!(!src.contains("__VALK_EXE__"));
     }
 
+    /// The extension under node, with a stand-in `valk` that answers a failed
+    /// call with a second look (backlog #432): the hook hears the call's id and
+    /// error, and pi is handed the look to read before its next model call.
+    /// Skipped without node.
+    #[cfg(unix)]
+    #[test]
+    fn the_extension_hands_pi_a_second_look() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        if Command::new("node").arg("--version").output().is_err() {
+            eprintln!("no node; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("valk-pi-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls");
+        let valk = dir.join("valk");
+        std::fs::write(
+            &valk,
+            format!(
+                "#!/bin/sh\np=$(cat)\necho \"$p\" >> '{}'\ncase \"$p\" in *PostToolUseFailure*) echo '{{\"hookSpecificOutput\":{{\"hookEventName\":\"PostToolUseFailure\",\"additionalContext\":\"Try --locked.\"}}}}';; esac\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&valk, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("ext.mjs"), extension(&valk)).unwrap();
+        std::fs::write(dir.join("drive.mjs"), LOOK_DRIVER).unwrap();
+        let out = Command::new("node")
+            .arg(dir.join("drive.mjs"))
+            .env("VALK_SESSION", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let sent: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            sent,
+            json!([[{"customType": "valkyrie", "content": "Try --locked.", "display": true},
+                {"deliverAs": "steer"}]])
+        );
+        let calls: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let failed = calls
+            .iter()
+            .find(|c| c["hook_event_name"] == "PostToolUseFailure")
+            .expect("the failure");
+        assert_eq!(failed["tool_use_id"], "t1");
+        assert_eq!(failed["error"], "error: no lockfile");
+        assert_eq!(failed["tool_input"]["command"], "cargo build");
+        assert_eq!(failed["transcript_path"], "/s/1.jsonl");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    const LOOK_DRIVER: &str = r#"
+import { pathToFileURL } from "node:url";
+const { default: ext } = await import(pathToFileURL(new URL("./ext.mjs", import.meta.url).pathname));
+const on = {};
+const sent = [];
+ext({ on: (name, f) => (on[name] = f), sendMessage: (m, o) => sent.push([m, o]) });
+const ctx = {
+  cwd: "/nowhere",
+  sessionManager: { getSessionId: () => "s1", getSessionFile: () => "/s/1.jsonl" },
+};
+await on.tool_call({ toolCallId: "t1", toolName: "bash", input: { command: "cargo build" } }, ctx);
+on.tool_execution_end({ toolCallId: "t1", toolName: "bash", isError: true,
+  result: { content: [{ type: "text", text: "error: no lockfile" }] } }, ctx);
+await new Promise((r) => setTimeout(r, 500));
+process.stdout.write(JSON.stringify(sent));
+"#;
+
     /// The extension under node, with a stand-in `valk` that blocks the first
     /// stop of a run (backlog #429): pi is asked to continue with the reason,
     /// the next stop says `stop_hook_active`, and the settle after it sends

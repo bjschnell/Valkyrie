@@ -1,7 +1,8 @@
 //! The Chat view (DESIGN §8.7): a session's agent conversation as messages and tool
 //! cards, read from the agent's own transcript (Claude's `~/.claude/projects/…/<id>.jsonl`,
-//! Codex's `~/.codex/sessions/…/rollout-….jsonl`). The daemon says where the file is.
-//! Neither format is a documented interface, so both are read defensively: a line
+//! Codex's `~/.codex/sessions/…/rollout-….jsonl`, pi's
+//! `~/.pi/agent/sessions/--<dir>--/<time>_<id>.jsonl`). The daemon says where the file is.
+//! None of them is a stable interface, so all are read defensively: a line
 //! that doesn't parse, or that isn't understood, is skipped.
 //!
 //! Ported from Alice's mappers.
@@ -125,18 +126,37 @@ pub struct Detail {
 pub enum Agent {
     Claude,
     Codex,
+    Pi,
 }
 
 impl Agent {
-    /// Codex names its transcripts `rollout-<time>-<id>.jsonl`.
+    /// Codex names its transcripts `rollout-<time>-<id>.jsonl`; pi's start with a
+    /// `{"type":"session","version":…}` header (backlog #430).
     pub fn of(path: &Path) -> Agent {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if name.starts_with("rollout-") {
             Agent::Codex
+        } else if pi_header(path) {
+            Agent::Pi
         } else {
             Agent::Claude
         }
     }
+}
+
+/// Whether the file at `path` starts with pi's session header.
+fn pi_header(path: &Path) -> bool {
+    const HEAD: u64 = 64 * 1024;
+    let mut head = Vec::new();
+    if File::open(path)
+        .and_then(|f| f.take(HEAD).read_to_end(&mut head))
+        .is_err()
+    {
+        return false;
+    }
+    let first = head.split(|&b| b == b'\n').next().unwrap_or_default();
+    serde_json::from_slice::<Value>(first)
+        .is_ok_and(|h| h["type"] == "session" && h["version"].is_number())
 }
 
 /// What Claude Code writes as a user turn when Esc stops it.
@@ -172,6 +192,7 @@ impl Mapper {
         match self.agent {
             Agent::Claude => self.claude(&event),
             Agent::Codex => self.codex(&event),
+            Agent::Pi => self.pi(&event),
         }
     }
 
@@ -513,6 +534,165 @@ impl Mapper {
                     .collect()
             }
         }
+    }
+}
+
+impl Mapper {
+    // -- pi ------------------------------------------------------------------------
+    //
+    // A tree of entries (pi 1.10's session-format.md): a `session` header, then
+    // `message` entries holding pi's messages (`user`; `assistant` with text and
+    // `toolCall` blocks; `toolResult`; `bashExecution` for a `!` command), and
+    // others for compaction, model changes and extensions' state. A branch left
+    // with `/tree` stays in the file, read in the order it was written. pi keeps
+    // no turn's duration, so its turns end without a mark.
+
+    fn pi(&mut self, event: &Value) -> Vec<Item> {
+        let at = event["timestamp"].as_str().map(str::to_owned);
+        let entry = event["id"].as_str().unwrap_or("").to_owned();
+        match event["type"].as_str() {
+            Some("message") => {}
+            Some("compaction") => return vec![self.mark("Conversation compacted".into(), at)],
+            _ => return Vec::new(),
+        }
+        let message = &event["message"];
+        match message["role"].as_str() {
+            Some("user") => {
+                let mut typed = Vec::new();
+                let mut images = 0usize;
+                for block in content(event) {
+                    match block["type"].as_str() {
+                        Some("text") => {
+                            let (text, pasted) = unpaste(block["text"].as_str().unwrap_or(""));
+                            let text = text.trim();
+                            if (pasted && !text.is_empty()) || typed_by_you(text) {
+                                typed.push(text.to_owned());
+                            }
+                        }
+                        Some("image") => images += 1,
+                        _ => {}
+                    }
+                }
+                typed.extend(std::iter::repeat_n("[image]".to_owned(), images));
+                if typed.is_empty() {
+                    return Vec::new();
+                }
+                vec![Item::User {
+                    id: entry,
+                    text: clip(&typed.join("\n"), MAX_TEXT),
+                    at,
+                }]
+            }
+            Some("assistant") => {
+                let mut out = Vec::new();
+                for (i, block) in content(event).iter().enumerate() {
+                    match block["type"].as_str() {
+                        Some("text") => {
+                            let text = block["text"].as_str().unwrap_or("").trim();
+                            if !text.is_empty() {
+                                out.push(Item::Say {
+                                    id: format!("{entry}:{i}"),
+                                    text: clip(text, MAX_TEXT),
+                                    at: at.clone(),
+                                });
+                            }
+                        }
+                        Some("toolCall") => {
+                            let id = block["id"].as_str().unwrap_or(&entry).to_owned();
+                            let (name, args) = pi_tool(
+                                block["name"].as_str().unwrap_or("tool"),
+                                &block["arguments"],
+                            );
+                            out.push(self.tool(id, &name, &args));
+                        }
+                        _ => {}
+                    }
+                }
+                match message["stopReason"].as_str() {
+                    Some("aborted") => out.push(self.mark("Interrupted".into(), at)),
+                    Some("error") => {
+                        let why = one_line(message["errorMessage"].as_str().unwrap_or("error"));
+                        out.push(self.mark(format!("Stopped: {why}"), at));
+                    }
+                    _ => {}
+                }
+                out
+            }
+            Some("toolResult") => {
+                let status = match message["isError"] == true {
+                    true => Status::Error,
+                    false => Status::Ok,
+                };
+                let id = message["toolCallId"].as_str().unwrap_or("");
+                let output = result_text(&message["content"]);
+                self.finish(id, status, &output).into_iter().collect()
+            }
+            // A command you ran with `!`: a card of its own, finished.
+            Some("bashExecution") => {
+                self.tool(
+                    entry.clone(),
+                    "Bash",
+                    &json!({ "command": message["command"] }),
+                );
+                let mut output = message["output"].as_str().unwrap_or("").to_owned();
+                let mut status = Status::Ok;
+                if message["cancelled"] == true {
+                    status = Status::Error;
+                } else if let Some(code) = message["exitCode"].as_i64().filter(|&c| c != 0) {
+                    output = format!("exit {code}\n{output}");
+                    status = Status::Error;
+                }
+                self.finish(&entry, status, &output).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// A pi tool call under the name and arguments Claude's would have, so it gets
+/// the same card: `edit`'s `edits[].oldText` reads as `old_string`, `path` as
+/// `file_path`.
+fn pi_tool(name: &str, args: &Value) -> (String, Value) {
+    let path = &args["path"];
+    match name {
+        "bash" => ("Bash".into(), json!({ "command": args["command"] })),
+        "read" => ("Read".into(), json!({ "file_path": path })),
+        "write" => (
+            "Write".into(),
+            json!({ "file_path": path, "content": args["content"] }),
+        ),
+        "edit" => {
+            let pair =
+                |e: &Value| json!({ "old_string": e["oldText"], "new_string": e["newText"] });
+            let mut edits: Vec<Value> = args["edits"]
+                .as_array()
+                .map(|e| e.iter().map(pair).collect())
+                .unwrap_or_default();
+            // An older pi's single replacement.
+            if edits.is_empty() && args["oldText"].is_string() {
+                edits.push(pair(args));
+            }
+            match edits.as_slice() {
+                [one] => {
+                    let mut one = one.clone();
+                    one["file_path"] = path.clone();
+                    ("Edit".into(), one)
+                }
+                _ => (
+                    "MultiEdit".into(),
+                    json!({ "file_path": path, "edits": edits }),
+                ),
+            }
+        }
+        "grep" => (
+            "Grep".into(),
+            json!({ "pattern": args["pattern"], "path": path }),
+        ),
+        "find" => (
+            "Glob".into(),
+            json!({ "pattern": args["pattern"], "path": path }),
+        ),
+        _ => (name.to_owned(), args.clone()),
     }
 }
 
@@ -1333,6 +1513,96 @@ mod tests {
             panic!()
         };
         assert_eq!(detail.result.as_deref(), Some("exit 1\nboom"));
+    }
+
+    /// A pi session file (backlog #430): its tool calls under Claude's cards,
+    /// a `!` command, an abort and an error, and nothing from extensions.
+    #[test]
+    fn a_pi_turn() {
+        let msg = |id: &str, m: Value| json!({"type":"message","id":id,"parentId":null,"timestamp":"2026-12-16T10:00:00.000Z","message":m});
+        let items = feed(
+            Agent::Pi,
+            &[
+                json!({"type":"session","version":3,"id":"s","cwd":"/w/app"}),
+                msg("a0", json!({"role":"system","content":"You are pi."})),
+                json!({"type":"custom_message","id":"c0","customType":"valkyrie","content":"rules","display":false}),
+                msg("u1", json!({"role":"user","content":"fix the test"})),
+                msg(
+                    "a1",
+                    json!({"role":"assistant","stopReason":"toolUse","content":[
+                    {"type":"thinking","thinking":"hmm"},
+                    {"type":"text","text":"Looking."},
+                    {"type":"toolCall","id":"t1","name":"read","arguments":{"path":"/w/app/src/a.rs"}},
+                    {"type":"toolCall","id":"t2","name":"edit","arguments":{"path":"src/a.rs",
+                        "edits":[{"oldText":"x\n","newText":"y\nz\n"}]}},
+                    {"type":"toolCall","id":"t3","name":"bash","arguments":{"command":"cargo test"}}]}),
+                ),
+                msg(
+                    "r1",
+                    json!({"role":"toolResult","toolCallId":"t1","toolName":"read","isError":false,"content":[{"type":"text","text":"x"}]}),
+                ),
+                msg(
+                    "r2",
+                    json!({"role":"toolResult","toolCallId":"t2","toolName":"edit","isError":false,"content":[]}),
+                ),
+                msg(
+                    "r3",
+                    json!({"role":"toolResult","toolCallId":"t3","toolName":"bash","isError":true,"content":[{"type":"text","text":"1 failed"}]}),
+                ),
+                msg(
+                    "b1",
+                    json!({"role":"bashExecution","command":"git status","output":"dirty","exitCode":1,"cancelled":false}),
+                ),
+                msg(
+                    "a2",
+                    json!({"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"Half"}]}),
+                ),
+                json!({"type":"compaction","id":"k1","summary":"…","firstKeptEntryId":"u1"}),
+                msg(
+                    "a3",
+                    json!({"role":"assistant","stopReason":"error","errorMessage":"429 rate limited","content":[]}),
+                ),
+            ],
+        );
+        assert_eq!(
+            kinds(&items),
+            [
+                "user fix the test",
+                "say Looking.",
+                "Read src/a.rs Ok",
+                "Edit src/a.rs (+2/-1) Ok",
+                "Bash cargo test Error",
+                "Bash git status Error",
+                "say Half",
+                "mark Interrupted",
+                "mark Conversation compacted",
+                "mark Stopped: 429 rate limited",
+            ]
+        );
+        let Item::Tool { detail, .. } = &items[5] else {
+            panic!()
+        };
+        assert_eq!(detail.result.as_deref(), Some("exit 1\ndirty"));
+    }
+
+    /// pi's file is told by its header, whatever it's named.
+    #[test]
+    fn a_pi_session_file_is_known_by_its_header() {
+        let dir = std::env::temp_dir().join(format!("valk-chat-pi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pi = dir.join("2026-12-16T10-00-00-000Z_0b1c.jsonl");
+        std::fs::write(
+            &pi,
+            "{\"type\":\"session\",\"version\":3,\"id\":\"0b1c\"}\n",
+        )
+        .unwrap();
+        let claude = dir.join("0b1c.jsonl");
+        std::fs::write(&claude, "{\"type\":\"user\",\"message\":{}}\n").unwrap();
+        assert_eq!(Agent::of(&pi), Agent::Pi);
+        assert_eq!(Agent::of(&claude), Agent::Claude);
+        assert_eq!(Agent::of(&dir.join("rollout-1-x.jsonl")), Agent::Codex);
+        assert_eq!(Agent::of(&dir.join("gone.jsonl")), Agent::Claude);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

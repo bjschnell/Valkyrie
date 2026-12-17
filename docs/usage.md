@@ -79,8 +79,17 @@ Claude: the extension asks `valk hook pi` at `agent_before_settle`, the last poi
 a run can go on, and a block continues the run with its reason, shown in pi's
 transcript.
 
-Not there yet for pi: the ghost pair, quota, and the Chat tab and `valk sessions`
-history.
+The web app's Chat tab reads pi's own session file (the extension says where it
+is): what you typed, what pi said, and its tool calls as the same cards Claude's
+get. A branch you left with `/tree` stays in pi's file, so the Chat tab shows it
+in the order it was written. A pi session that ended is in `valk sessions` and
+comes back with `valk sessions resume`, and `valk sessions search` finds its
+failed tool calls and what worked next, from the events Valkyrie logged.
+
+The [second look](supervisor.md#a-second-look-at-a-stuck-agent) at a stuck agent
+works for pi too, run by `pi --print` unless `ghost_agent` names another agent.
+
+Not there yet for pi: quota.
 
 ## Copilot
 

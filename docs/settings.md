@@ -81,10 +81,10 @@ to paired devices.
 
 - `ghost` (`on`/`off`, on by default; `VALK_GHOST` overrides it): a cheap model
   takes [a second look](supervisor.md#a-second-look-at-a-stuck-agent) at a
-  stuck agent. `ghost_agent` (`claude` or `codex`) runs it for every session;
-  unset, each session's own agent does. `ghost_model` (default `haiku`) is the
-  Claude model it uses, and `ghost_codex_model` the Codex one (default: Codex's
-  own). `ghost_calls` (default 40) is how many tool calls without a file
+  stuck agent. `ghost_agent` (`claude`, `codex` or `pi`) runs it for every
+  session; unset, each session's own agent does. `ghost_model` (default `haiku`)
+  is the Claude model it uses, `ghost_codex_model` the Codex one (default:
+  Codex's own), and `ghost_pi_model` pi's (default: pi's own). `ghost_calls` (default 40) is how many tool calls without a file
   changing count as stuck.
 - `peer_fixes` (`on`/`off`, on by default; `VALK_PEER_FIXES` overrides it):
   tell an agent whose tool call failed [the call that got another session past
