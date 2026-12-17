@@ -127,3 +127,39 @@ describe("promptContext", () => {
     expect(promptContext(["$ ls", "a b c"])).toBeNull();
   });
 });
+
+// Copilot echoes each message you sent as `❯ <text>   HH:MM`, wrapped lines
+// aligned under it (backlog #472): that's not a menu.
+describe("Copilot's screens", () => {
+  const edge = (s: string) => `${s.padEnd(79)}┃`;
+  it("offer no choice for a sent message, wrapped or not", () => {
+    const sent = [
+      edge(" ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄"),
+      edge("  ❯ Read calc.py, fix add so it returns the sum, then run `python3 -c   12:49"),
+      edge("    \"from calc import add; print(add(2,3))\"`. Reply in one line."),
+      edge(" ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀"),
+      edge(" ● Ran 1 command, edited 1 file"),
+      edge(""),
+      edge(" Fixed add; output: 5"),
+      " /run/user/1000/v469/repo [⎇ master*%]                   Session: 0.29 AIC used",
+      "╻▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
+      "┃",
+      "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+      " Interactive · Manual Approval · / commands   Copilot Fusion → mai-code-2-flash",
+    ];
+    expect(findChoices(sent)).toEqual([]);
+    for (const name of ["copilot_idle.txt", "copilot_busy.txt", "copilot_interrupted.txt", "copilot_resumed.txt"]) {
+      expect(findChoices(fixture(name))).toEqual([]);
+    }
+  });
+  it("still offer an approval's numbered options", () => {
+    const choices = findChoices(fixture("copilot_approval.txt"));
+    expect(choices.map((c) => c.label)).toEqual([
+      "Yes",
+      "Yes, and don't ask again for file operations when in this repo (/run/user/1000/v442/repo)",
+      "No, and tell Copilot what to do differently (Esc to stop)",
+    ]);
+    expect(choices[0].selected).toBe(true);
+    expect(findChoices(fixture("copilot_approval_bash.txt")).map((c) => c.n)).toEqual([1, 2, 3]);
+  });
+});
