@@ -123,7 +123,7 @@ ready` policy is proposed, and once accepted it starts them on its own.
 
 ## A second look at a stuck agent
 
-When a live Claude, Codex or pi agent keeps hitting the same wall, a cheap model takes one
+When a live Claude, Codex, pi or Copilot agent keeps hitting the same wall, a cheap model takes one
 look and suggests one thing. Stuck means either:
 
 - the same failure (the same tool, and the same error once numbers, paths and
@@ -135,9 +135,13 @@ The session's own agent runs the model, unless `ghost_agent` names one for every
 session. Claude's is Haiku unless `ghost_model` says otherwise; Codex's is
 `codex exec` with its default model at low effort (`ghost_codex_model` to pick
 another); pi's is `pi --print` with its default model at low thinking
-(`ghost_pi_model`). Each runs with no tools, hooks, MCP servers or settings
+(`ghost_pi_model`); Copilot's is `copilot -p` on its auto model
+(`ghost_copilot_model`). Each runs with no tools, hooks, MCP servers or settings
 (pi's also without extensions, skills or AGENTS.md), Codex's
-in a read-only sandbox: it can't edit, run anything or talk to you. It reads
+in a read-only sandbox, and Copilot's with one tool, `view`, allowed only in a
+private folder that holds the prompt (Copilot takes no prompt on stdin): it
+can't edit, run anything or talk to you. (A Copilot run spends one of your
+Copilot requests and leaves a saved session.) It reads
 the failing call and its output, the branch's diff against its base, and up to
 five hits from past sessions for that error, all redacted. The
 hits are logged in `served.jsonl` like a search's. It answers with one
