@@ -124,9 +124,14 @@ Copilot's model name (empty is its auto choice, the only one on Copilot Free). S
 do `valk handoff --to copilot`, `valk tutor --agent copilot` and `valk wiki explore
 --agent copilot`. Each passes its brief as `copilot -i "<brief>"`.
 
-Not there yet for Copilot: the merge guard, the Stop policies and wrap-up nudge,
-the ghost pair, peer fixes, quota, per-file decisions, and the Chat tab and `valk
-sessions` history.
+The Stop policies (`ship`, `ci-fix`) and the wrap-up nudge reach Copilot as they
+reach Claude: a blocked stop starts another turn with the policy's text. The merge
+guard refuses `gh pr merge` and pushes to the default branch, and a file's scoped
+decisions arrive before Copilot reads or edits it.
+
+Not there yet for Copilot: the ghost pair, peer fixes and the warning about lines
+another agent owns (Copilot edits by patch, which Valkyrie doesn't read for lines
+yet), quota, and the Chat tab and `valk sessions` history.
 
 ## One worktree per agent
 

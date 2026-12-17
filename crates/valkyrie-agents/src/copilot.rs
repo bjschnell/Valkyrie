@@ -35,11 +35,11 @@ pub const EVENTS: &[&str] = &[
     "ErrorOccurred",
 ];
 
-/// Events the context hook answers (ADR-0007). Copilot is documented to honour
-/// `additionalContext` on session start. On `UserPromptSubmit` the docs disagree
-/// (the reference says it's dropped, changelog 1.0.111 says it reaches the
-/// model): wired as for Codex, untested.
-pub const CONTEXT_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit"];
+/// Events the context hook answers (ADR-0007): decisions at session start, what
+/// other sessions are doing with each prompt, and the decisions scoped to a file
+/// before a tool reads or edits it (ADR-0014 §2). Copilot reads a top-level
+/// `additionalContext` from all three (checked live, backlog #442/#444).
+pub const CONTEXT_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse"];
 
 /// Seconds Copilot gives each hook. A timeout fails open.
 const HOOK_TIMEOUT: u64 = 5;
@@ -170,6 +170,10 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
         // Valkyrie's hook blocked this stop and the turn goes on, as for Codex.
         // `valk hook copilot` doesn't block stops yet, so this is for later.
         "Stop" if !p["valk_continued"].is_null() => return None,
+        // `ci-fix` gave up on a red pull request (ADR-0013 §3): the user's now.
+        "Stop" if !p["valk_ci_fix_spent"].is_null() => E::TurnFailed {
+            summary: crate::claude::ci_fix_spent(&p["valk_ci_fix_spent"]),
+        },
         // `valk hook copilot` adds the reply from the transcript (`final_answer`).
         "Stop" => E::TurnEnded {
             summary: p["last_assistant_message"]
@@ -323,6 +327,14 @@ mod tests {
         assert_eq!(
             n(json!({"hook_event_name": "Stop", "valk_continued": {"template": "wrap"}})),
             None
+        );
+        assert_eq!(
+            n(
+                json!({"hook_event_name": "Stop", "valk_ci_fix_spent": {"pr": "https://github.com/o/r/pull/7", "blocks": 2}})
+            ),
+            Some(E::TurnFailed {
+                summary: "CI still red on PR #7 after 2 fixes".into()
+            })
         );
         assert_eq!(
             n(

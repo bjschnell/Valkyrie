@@ -1139,6 +1139,9 @@ fn file_decisions(payload: &serde_json::Value, cwd: &Path) -> Option<String> {
     let file = input["file_path"]
         .as_str()
         .or_else(|| input["notebook_path"].as_str())
+        // Copilot's `Read` names it `path`; its `Edit` is a patch (backlog #444).
+        .or_else(|| input["path"].as_str())
+        .or_else(|| input.as_str().and_then(patch_file))
         .filter(|f| !f.is_empty())?;
     let session = payload["session_id"].as_str().filter(|s| !s.is_empty())?;
     let (root, path) = scope::locate(Path::new(file), cwd)?;
@@ -1161,6 +1164,15 @@ fn file_decisions(payload: &serde_json::Value, cwd: &Path) -> Option<String> {
         found.iter().map(|d| (d.id, served::Layer::File)),
     )
     .then(|| scope::file_section(&path, &found, &valk_command()))
+}
+
+/// The first file a patch (Copilot's `Edit`, `*** Update File: <path>`) changes.
+fn patch_file(patch: &str) -> Option<&str> {
+    patch.lines().find_map(|l| {
+        l.strip_prefix("*** Update File: ")
+            .or_else(|| l.strip_prefix("*** Add File: "))
+            .map(str::trim)
+    })
 }
 
 /// A file an edit changes, and its lines there (`None`: anywhere).
@@ -1405,6 +1417,17 @@ pub fn save_handoff(text: &str, from: valkyrie_proto::SessionId) -> Result<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copilot_patch_names_its_file() {
+        let patch = "*** Begin Patch\n*** Update File: /r/src/calc.py\n@@\n-a\n+b\n*** End Patch";
+        assert_eq!(patch_file(patch), Some("/r/src/calc.py"));
+        assert_eq!(
+            patch_file("*** Begin Patch\n*** Add File: new.rs\n+x"),
+            Some("new.rs")
+        );
+        assert_eq!(patch_file("no header"), None);
+    }
 
     /// Backlog #348: an edit's lines are where its text is in the file as it
     /// stands, every place for `replace_all`, each of a `MultiEdit`'s; a
