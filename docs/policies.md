@@ -74,14 +74,23 @@ marks a whole repository (or, with `--global`, every one).
 With `ci: gh` set for a repository, a Claude, Codex, pi or Copilot agent about to stop with a pull
 request whose checks failed is kept going: it reads the failing logs, fixes
 them, pushes and waits for the checks. If the failure is in code it didn't
-change, it files a bug instead of retrying. This happens at most twice per pull
-request; after that the stop goes through and the queue marks it as needing
-you ([ADR-0013](adr/0013-learned-policies.md)).
+change (a flaky test), it files a bug and reruns the failed jobs once before
+changing anything. This happens at most twice per pull request; after that the
+stop goes through and the queue marks it as needing you
+([ADR-0013](adr/0013-learned-policies.md)).
+
+Checks cancelled before they ran (most often GitHub couldn't get a runner) say
+nothing of the code, so they aren't counted as a try. When those are the only
+failures, the agent is asked to rerun them and wait, with no code change, up to
+three times per push; after that the stop goes through to you, still red. A new
+push starts the count again.
 
 CI is usually still running when the agent stops, so it goes red later. The
 [supervisor](supervisor.md) catches that on its next look at the pull request
 and, with `ci: gh` set, types ci-fix's text into the idle agent without asking.
-Those tries count toward the same two.
+Those tries count toward the same two. When the only failures are cancelled
+checks, the supervisor reruns them itself instead, sharing the agent's three
+reruns per push.
 
 With `ci: agent`, for CI that posts nothing to GitHub, Valkyrie can't see a red
 build. A Claude, Codex, pi or Copilot agent that stops with an open pull request is asked once to

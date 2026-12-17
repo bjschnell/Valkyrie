@@ -568,6 +568,7 @@ mod tests {
             name: "test".into(),
             url: String::new(),
             run: None,
+            cancelled: false,
         }];
         let pr = "https://github.com/o/r/pull/7";
         for prompt in [

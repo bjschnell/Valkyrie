@@ -556,6 +556,47 @@ fn ci_fix_keeps_the_agent_on_a_red_pull_request_twice_then_lets_it_stop() {
     // The stop after a first block on it isn't marked: tries are left.
     let (_, payload) = stop_heard(&dir.0, &repo, true, Some(&bin));
     assert!(payload["valk_ci_fix_spent"].is_null(), "{payload}");
+
+    // Only checks cancelled before they ran (no runner, #465): a rerun, no fix
+    // spent, three times a pushed head, then the user's.
+    let cancelled = |pr: &str, head: &str| {
+        serde_json::json!({"state": "OPEN", "url": pr, "headRefOid": head, "statusCheckRollup": [
+            {"name": "desktop (macos-latest)", "workflowName": "test", "status": "COMPLETED",
+             "conclusion": "CANCELLED",
+             "detailsUrl": "https://github.com/o/r/actions/runs/777/job/2"},
+            {"name": "rust", "workflowName": "test", "status": "COMPLETED",
+             "conclusion": "SUCCESS"}]})
+        .to_string()
+    };
+    let pr95 = "https://github.com/o/r/pull/95";
+    std::fs::write(&answer, cancelled(pr95, "aaa")).unwrap();
+    for n in 1..=3 {
+        let (out, payload) = stop_heard(&dir.0, &repo, false, Some(&bin));
+        let reason = block(out);
+        assert!(
+            reason.contains(&format!("rerun {n} of 3 for this push")),
+            "{reason}"
+        );
+        assert!(reason.contains("Don't change code for them"), "{reason}");
+        assert!(
+            reason.contains("`test / desktop (macos-latest)` (cancelled): `gh run view 777"),
+            "{reason}"
+        );
+        assert_eq!(payload["valk_continued"]["mode"], "rerun", "{payload}");
+        // The stop right after it: through, with reruns left until the third.
+        let (out, payload) = stop_heard(&dir.0, &repo, true, Some(&bin));
+        assert_eq!(out, "");
+        assert_eq!(payload["valk_ci_fix_spent"].is_null(), n < 3, "{payload}");
+    }
+    // Spent on this push: the user's, marked so.
+    let (out, payload) = stop_heard(&dir.0, &repo, false, Some(&bin));
+    assert_eq!(out, "");
+    assert_eq!(payload["valk_ci_fix_spent"]["reruns"], 3, "{payload}");
+    // A new push starts over, and no fix was spent on any of it.
+    std::fs::write(&answer, cancelled(pr95, "bbb")).unwrap();
+    assert!(block(stop(false)).contains("rerun 1 of 3"));
+    std::fs::write(&answer, red.to_string().replace("/pull/93", "/pull/95")).unwrap();
+    assert!(block(stop(false)).contains("block 1 of 2"));
 }
 
 /// `ci: agent` (ADR-0016 §5): Valkyrie can't read the CI, so a clean stop with an

@@ -1640,6 +1640,7 @@ mod tests {
             name: name.into(),
             url: String::new(),
             run: None,
+            cancelled: false,
         };
         // PR #4 is green but six merges landed on main since it was pushed.
         let red: PrLookup = Arc::new(move |_, pr| {
@@ -1799,6 +1800,7 @@ mod tests {
             name: name.into(),
             url: String::new(),
             run: None,
+            cancelled: false,
         };
         let url = "https://github.com/o/r/pull/101";
         let one = [check("windows")];

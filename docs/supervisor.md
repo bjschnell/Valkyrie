@@ -19,7 +19,10 @@ main") and one step offered:
   this one isn't offered: the agent is woken with it right away, up to ci-fix's
   two tries per pull request, and offered to you after that.
 - `rerun`: when every failed check is a known flake, the failed jobs are rerun
-  once, without waking the agent.
+  once, without waking the agent. When every failed check was cancelled before
+  it ran (GitHub couldn't get a runner, say), that says nothing of the code:
+  with `ci: gh` set they're rerun without asking, up to three times a push, and
+  then `ci-fix` is offered to you rather than spending one of its tries.
 
 Take the same step on the same kind of
 flag in two sessions, with no decline of it since, and a policy such as

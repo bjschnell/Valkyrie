@@ -173,6 +173,7 @@ mod tests {
                     name: "lint".into(),
                     url: String::new(),
                     run: None,
+                    cancelled: false,
                 }]
             } else {
                 Vec::new()

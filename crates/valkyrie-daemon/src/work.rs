@@ -450,6 +450,7 @@ fn parse_pr(v: &Value) -> Pr {
                 name: name(c),
                 run: actions_run(&url),
                 url,
+                cancelled: is(c, &["CANCELLED"]),
             }
         })
         .collect();
@@ -586,6 +587,7 @@ mod tests {
                     name: "ci".into(),
                     url: String::new(),
                     run: None,
+                    cancelled: false,
                 }]
             } else {
                 vec![]
@@ -803,21 +805,25 @@ mod tests {
                     name: "CI / test (windows)".into(),
                     url: "https://github.com/o/r/actions/runs/41005952796/job/12".into(),
                     run: Some(41005952796),
+                    cancelled: false,
                 },
                 Check {
                     name: "bamboo/PLAN-JOB".into(),
                     url: "https://bamboo.example.com/browse/PLAN-JOB-7".into(),
                     run: None,
+                    cancelled: false,
                 },
                 Check {
                     name: "lint".into(),
                     url: String::new(),
                     run: None,
+                    cancelled: false,
                 },
                 Check {
                     name: "build".into(),
                     url: "https://git.corp.example/o/r/actions/runs/9/job/3".into(),
                     run: Some(9),
+                    cancelled: false,
                 },
             ]
         );
@@ -862,11 +868,20 @@ mod tests {
         };
         assert!(failed(json!([run("CANCELLED"), run("SUCCESS")])).is_empty());
         assert!(failed(json!([run("SUCCESS"), run("CANCELLED")])).is_empty());
-        // Cancelled and nothing passed it: still red.
+        // Cancelled and nothing passed it: still red, marked to rerun (#465).
         assert_eq!(
             failed(json!([run("CANCELLED")])),
             ["test / rust (macos-latest)"]
         );
+        let cancelled = |checks: Value| match parse_pr(&json!({
+            "state": "OPEN", "url": "u", "statusCheckRollup": checks
+        })) {
+            Pr::Open { failed, .. } => failed.into_iter().map(|c| c.cancelled).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(cancelled(json!([run("CANCELLED")])), [true]);
+        assert_eq!(cancelled(json!([run("FAILURE")])), [false]);
+        assert_eq!(cancelled(json!([run("TIMED_OUT")])), [false]);
         // A failure stays red, though the other run passed.
         assert_eq!(
             failed(json!([run("FAILURE"), run("SUCCESS")])),
@@ -957,6 +972,7 @@ mod tests {
                             name: "ci".into(),
                             url: String::new(),
                             run: None,
+                            cancelled: false,
                         }],
                         conflicts: None,
                         head: String::new(),

@@ -476,6 +476,11 @@ pub fn reason(ship: &Ship, state: &str, branch: &str) -> String {
 /// one pull request before its stops go through to the user.
 pub const CI_FIX_LIMIT: u32 = 2;
 
+/// How many times `ci-fix` has an agent rerun checks that were cancelled before
+/// they ran (no runner, #465) on one pushed head, apart from [`CI_FIX_LIMIT`]: a
+/// cancel says nothing of the code, so it's no fix to spend.
+pub const CI_RERUN_LIMIT: u32 = 3;
+
 /// What `ci: agent` tells an agent whose pull request is open and whose branch
 /// head was pushed since the last such block (ADR-0016 §5). Valkyrie can't read
 /// that CI, so it asks the agent to, and takes its word. `block` counts from 1 to
@@ -531,6 +536,16 @@ pub struct Check {
     pub url: String,
     /// The GitHub Actions run, when the check is one: `gh run view` reads it.
     pub run: Option<u64>,
+    /// Cancelled, not failed: most often a job GitHub never got a runner for, so
+    /// it says nothing of the code and is rerun, not fixed (#465).
+    pub cancelled: bool,
+}
+
+/// Whether a pull request's failures are all checks cancelled before they ran
+/// (#465), at a known head: rerun, not fixed, at most [`CI_RERUN_LIMIT`] times a
+/// push. Without a head there's nothing to count the reruns against.
+pub fn only_cancelled(failed: &[Check], head: &str) -> bool {
+    !head.is_empty() && !failed.is_empty() && failed.iter().all(|c| c.cancelled)
 }
 
 /// Longest list of failed checks an agent is given; the rest are counted.
@@ -590,6 +605,68 @@ fn ci_fix_text(
         .rsplit_once("/pull/")
         .map(|(_, n)| format!("#{}", n.trim_end_matches('/')))
         .unwrap_or_else(|| pr.to_owned());
+    let list = check_list(failed);
+    let on = match branch {
+        "" => String::new(),
+        b => format!(" (branch `{b}`)"),
+    };
+    let run = match checks {
+        Some(checks) => format!("run `{checks}`"),
+        None => "run the project's checks".to_owned(),
+    };
+    let cancelled = if failed.iter().any(|c| c.cancelled) {
+        " A check marked cancelled never ran, which says nothing of the code: rerun it, \
+         don't change code for it."
+    } else {
+        ""
+    };
+    format!(
+        "{by}: a pull request isn't done while \
+         its CI is red. PR {number}{on} has failed checks:{list}\n\
+         Read the failing logs first.{cancelled} If a failure is in code you didn't \
+         change (a flaky test, a broken runner), look for it in `valk todo list` and \
+         file it with `valk todo add -k bug` if it's new, then rerun the failed jobs \
+         once (`gh run rerun <run> --failed`) and wait before you change any code. \
+         Otherwise fix the cause, {run}, push, and wait for the checks (`gh pr checks \
+         --watch`). For a check outside GitHub Actions, reach its logs through the link \
+         (or its CI's API), or run the same check locally if you can't. If you can't \
+         make it pass, stop and say why. Never merge, and never push to the default \
+         branch. This is block {block} of {CI_FIX_LIMIT} for this PR; after that your \
+         stops go to the user."
+    )
+}
+
+/// What a pull request whose only failures are checks cancelled before they ran
+/// tells the agent (`ci: gh`, #465): rerun them and wait, with no code change and
+/// no fix spent. `rerun` counts from 1 to [`CI_RERUN_LIMIT`] for the pushed head.
+pub fn ci_rerun(ci: Source, pr: &str, branch: &str, failed: &[Check], rerun: u32) -> String {
+    let number = pr
+        .rsplit_once("/pull/")
+        .map(|(_, n)| format!("#{}", n.trim_end_matches('/')))
+        .unwrap_or_else(|| pr.to_owned());
+    let on = match branch {
+        "" => String::new(),
+        b => format!(" (branch `{b}`)"),
+    };
+    let list = check_list(failed);
+    format!(
+        "Valkyrie policy {}, accepted by the user: a pull request isn't done while its \
+         CI is red. PR {number}{on} has checks that were cancelled before they ran (most \
+         often GitHub couldn't get a runner), which says nothing of the code:{list}\n\
+         Don't change code for them. Rerun the failed jobs (`gh run rerun <run> \
+         --failed`) and wait for the checks (`gh pr checks --watch`). If a check then \
+         fails for real, fix it as you would any red check. If they keep getting \
+         cancelled, look for it in `valk todo list` and note it there, or file it with \
+         `valk todo add -k bug`. Never merge, and never push to the default branch. \
+         This is rerun {rerun} of {CI_RERUN_LIMIT} for this push; after that your stops \
+         go to the user.",
+        names(&[ci]),
+    )
+}
+
+/// Each failed check with where its logs are, a line each, the first
+/// [`MAX_CHECKS`] of them.
+fn check_list(failed: &[Check]) -> String {
     let mut list = String::new();
     for c in failed.iter().take(MAX_CHECKS) {
         let name = if c.name.is_empty() {
@@ -602,32 +679,13 @@ fn ci_fix_text(
             (None, false) => format!("{} (not GitHub Actions: open the link)", c.url),
             (None, true) => "no link: run the same check locally".to_owned(),
         };
-        list.push_str(&format!("\n- `{name}`: {how}"));
+        let cancelled = if c.cancelled { " (cancelled)" } else { "" };
+        list.push_str(&format!("\n- `{name}`{cancelled}: {how}"));
     }
     if failed.len() > MAX_CHECKS {
         list.push_str(&format!("\n- and {} more", failed.len() - MAX_CHECKS));
     }
-    let on = match branch {
-        "" => String::new(),
-        b => format!(" (branch `{b}`)"),
-    };
-    let run = match checks {
-        Some(checks) => format!("run `{checks}`"),
-        None => "run the project's checks".to_owned(),
-    };
-    format!(
-        "{by}: a pull request isn't done while \
-         its CI is red. PR {number}{on} has failed checks:{list}\n\
-         Read the failing logs, fix the cause, {run}, push, and wait for the checks \
-         (`gh pr checks --watch`). For a check outside GitHub Actions, reach its logs \
-         through the link (or its CI's API), or run the same check locally if you \
-         can't. If the failure is in code you didn't change (a flaky test, a broken \
-         runner), look for it in `valk todo list` and file it with `valk todo add -k \
-         bug` if it's new, then rerun the failed jobs once (`gh run rerun <run> \
-         --failed`) and wait. If you can't make it pass, stop and say why. Never merge, \
-         and never push to the default branch. This is block {block} of {CI_FIX_LIMIT} \
-         for this PR; after that your stops go to the user."
-    )
+    list
 }
 
 #[cfg(test)]
@@ -815,16 +873,19 @@ mod tests {
                 name: "CI / test".into(),
                 url: "https://github.com/o/r/actions/runs/7/job/8".into(),
                 run: Some(7),
+                cancelled: false,
             },
             Check {
                 name: "bamboo/PLAN".into(),
                 url: "https://bamboo.example.com/browse/PLAN-1".into(),
                 run: None,
+                cancelled: false,
             },
             Check {
                 name: String::new(),
                 url: String::new(),
                 run: None,
+                cancelled: false,
             },
         ];
         let checks = ("make check".to_owned(), Source::Project(39));
@@ -861,5 +922,54 @@ mod tests {
         let text = ci_fix(Source::User(1), None, "u", "b", &many, 2);
         assert!(text.contains("and 3 more"), "{text}");
         assert!(text.contains("run the project's checks"), "{text}");
+        // An unrelated failure is rerun once before any code changes.
+        let rerun = text.find("rerun the failed jobs once").unwrap();
+        assert!(
+            rerun < text.find("Otherwise fix the cause").unwrap(),
+            "{text}"
+        );
+        assert!(!text.contains("(cancelled)"), "{text}");
+        // A cancelled check beside a real failure: marked, and not to be fixed.
+        let mixed = [
+            failed[0].clone(),
+            Check {
+                cancelled: true,
+                ..failed[1].clone()
+            },
+        ];
+        let text = ci_fix(Source::Project(39), None, "u", "b", &mixed, 1);
+        assert!(text.contains("- `bamboo/PLAN` (cancelled):"), "{text}");
+        assert!(text.contains("don't change code for it"), "{text}");
+    }
+
+    #[test]
+    fn ci_rerun_asks_for_a_rerun_not_a_fix() {
+        let cancelled = [Check {
+            name: "test / desktop (macos-latest)".into(),
+            url: "https://github.com/o/r/actions/runs/7/job/8".into(),
+            run: Some(7),
+            cancelled: true,
+        }];
+        let text = ci_rerun(
+            Source::Project(39),
+            "https://github.com/o/r/pull/93",
+            "fix/x",
+            &cancelled,
+            2,
+        );
+        assert!(
+            text.starts_with("Valkyrie policy #39, accepted by the user"),
+            "{text}"
+        );
+        assert!(text.contains("PR #93 (branch `fix/x`)"), "{text}");
+        assert!(
+            text.contains("- `test / desktop (macos-latest)` (cancelled): `gh run view 7"),
+            "{text}"
+        );
+        assert!(text.contains("Don't change code for them"), "{text}");
+        assert!(text.contains("gh run rerun <run> --failed"), "{text}");
+        assert!(text.contains("valk todo list"), "{text}");
+        assert!(text.contains("Never merge"), "{text}");
+        assert!(text.contains("rerun 2 of 3 for this push"), "{text}");
     }
 }
