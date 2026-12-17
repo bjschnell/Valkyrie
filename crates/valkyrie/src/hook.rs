@@ -91,6 +91,16 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
         anyhow::bail!("payload over {MAX_PAYLOAD} bytes, dropped");
     }
     let mut payload: Value = serde_json::from_slice(&raw)?;
+    // A pi session on a Claude plan hears the plan's windows in each model
+    // response's headers (backlog #446): the same reading Claude Code's status
+    // line gives, for the same plan. Not a session event.
+    if agent == "pi" && payload["hook_event_name"] == "Quota" {
+        if let Some(limits) = valkyrie_agents::pi::plan_quota(&payload["headers"]) {
+            let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+            crate::statusline::send(socket, valkyrie_proto::Quota { at, limits })?;
+        }
+        return Ok(());
+    }
     // Before `slim`, which cuts long commands short.
     let guard = merge_guard(agent, &mut payload, &crate::guard::Git);
     // What the agent sent, before a Codex failure is renamed.

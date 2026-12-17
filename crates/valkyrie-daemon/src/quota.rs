@@ -1,6 +1,6 @@
-//! The plan's quota (protocol 30): the latest reading `valk statusline` sent,
-//! pushed to queue watchers and kept on disk, so a restarted daemon still has one
-//! before a Claude session next draws its status line.
+//! The plan's quota (protocol 30): the latest reading `valk statusline` sent, or a
+//! pi session on a Claude plan (backlog #446), pushed to queue watchers and kept on
+//! disk, so a restarted daemon still has one before the next comes.
 
 use crate::Registry;
 use std::path::{Path, PathBuf};

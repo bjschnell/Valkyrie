@@ -50,7 +50,8 @@ fn read(raw: &[u8]) -> Option<Quota> {
     })
 }
 
-fn send(socket: &Path, quota: Quota) -> anyhow::Result<()> {
+/// Hands the daemon a reading; pi's hook sends one too (backlog #446).
+pub(crate) fn send(socket: &Path, quota: Quota) -> anyhow::Result<()> {
     let frame = valkyrie_proto::codec::encode(&ClientMsg::Quota { quota })?;
     valkyrie_proto::ipc::exchange(socket, &frame, false, SEND_TIMEOUT)?;
     Ok(())

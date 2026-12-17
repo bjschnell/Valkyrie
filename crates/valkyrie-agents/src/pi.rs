@@ -56,6 +56,35 @@ impl Adapter for Pi {
     }
 }
 
+/// The plan's windows as a pi session on a Claude plan hears them (backlog
+/// #446): the `anthropic-ratelimit-unified-<window>-utilization` (0 to 1) and
+/// `-reset` (seconds since the epoch) headers of a model response, which the
+/// extension forwards. Named as Claude Code's status line names them, so they
+/// read as the same plan's. `None` without either window: an API key, or a
+/// provider that isn't Anthropic.
+pub fn plan_quota(headers: &Value) -> Option<Vec<valkyrie_proto::QuotaLimit>> {
+    let header = |name: &str| {
+        let v = &headers[format!("anthropic-ratelimit-unified-{name}")];
+        v.as_str()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .or_else(|| v.as_f64())
+    };
+    let limits: Vec<_> = [("5h", "five_hour"), ("7d", "seven_day")]
+        .into_iter()
+        .filter_map(|(window, name)| {
+            let used = header(&format!("{window}-utilization"))?;
+            Some(valkyrie_proto::QuotaLimit {
+                name: name.to_owned(),
+                used: (used * 100.0).round().clamp(0.0, 100.0) as u8,
+                resets_at: header(&format!("{window}-reset"))
+                    .filter(|at| *at > 0.0)
+                    .map(|at| at as u64),
+            })
+        })
+        .collect();
+    (!limits.is_empty()).then_some(limits)
+}
+
 /// The extension's source, running `hook_exe` for its hooks.
 pub fn extension(hook_exe: &Path) -> String {
     let exe = serde_json::to_string(&hook_exe.to_string_lossy()).expect("a string serializes");
@@ -128,6 +157,48 @@ fn scan(screen: &str) -> Option<Screen> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As a pi call on a Claude plan got them (2026-12-17).
+    #[test]
+    fn a_claude_plan_s_headers_are_its_windows() {
+        let headers = json!({
+            "anthropic-ratelimit-unified-5h-reset": "1797496800",
+            "anthropic-ratelimit-unified-5h-status": "allowed",
+            "anthropic-ratelimit-unified-5h-utilization": "0.52",
+            "anthropic-ratelimit-unified-7d-reset": "1797778800",
+            "anthropic-ratelimit-unified-7d-utilization": "0.65",
+            "anthropic-ratelimit-unified-grace-5h-utilization": "0.99",
+            "anthropic-ratelimit-unified-overage-utilization": "1",
+        });
+        let limit = |name: &str, used, resets_at| valkyrie_proto::QuotaLimit {
+            name: name.into(),
+            used,
+            resets_at: Some(resets_at),
+        };
+        assert_eq!(
+            plan_quota(&headers),
+            Some(vec![
+                limit("five_hour", 52, 1797496800),
+                limit("seven_day", 65, 1797778800)
+            ])
+        );
+        // Past 1 is still the whole window; no reset, none said.
+        let over = json!({"anthropic-ratelimit-unified-5h-utilization": "1.3"});
+        assert_eq!(
+            plan_quota(&over),
+            Some(vec![valkyrie_proto::QuotaLimit {
+                name: "five_hour".into(),
+                used: 100,
+                resets_at: None
+            }])
+        );
+        // An API key, or another provider: nothing.
+        assert_eq!(
+            plan_quota(&json!({"x-ratelimit-remaining-requests": "99"})),
+            None
+        );
+        assert_eq!(plan_quota(&json!(null)), None);
+    }
     use crate::AgentEvent as E;
     use serde_json::json;
 
@@ -419,6 +490,88 @@ await on.tool_call({ toolCallId: "t1", toolName: "read", input: { path: "src/mon
 await on.tool_call({ toolCallId: "t2", toolName: "bash", input: { command: "ls" } }, ctx);
 await new Promise((r) => setTimeout(r, 500));
 process.stdout.write(JSON.stringify({ first, second, sent }));
+"#;
+
+    /// The extension under node (backlog #446): a model response's Claude-plan
+    /// headers go to `valk hook pi` as a `Quota`, only those, and the same
+    /// reading again within the minute doesn't. A response without them sends
+    /// nothing. Skipped without node.
+    #[cfg(unix)]
+    #[test]
+    fn the_extension_forwards_a_claude_plan_s_headers() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        if Command::new("node").arg("--version").output().is_err() {
+            eprintln!("no node; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("valk-pi-quota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls");
+        let valk = dir.join("valk");
+        std::fs::write(
+            &valk,
+            format!(
+                "#!/bin/sh\ncat >> '{}'\necho >> '{}'\n",
+                log.display(),
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&valk, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("ext.mjs"), extension(&valk)).unwrap();
+        std::fs::write(dir.join("drive.mjs"), QUOTA_DRIVER).unwrap();
+        let out = Command::new("node")
+            .arg(dir.join("drive.mjs"))
+            .env("VALK_SESSION", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let sent: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let headers: Vec<&Value> = sent
+            .iter()
+            .filter(|p| p["hook_event_name"] == "Quota")
+            .map(|p| &p["headers"])
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                &json!({"anthropic-ratelimit-unified-5h-utilization": "0.52",
+                        "anthropic-ratelimit-unified-7d-reset": "1797778800"}),
+                &json!({"anthropic-ratelimit-unified-5h-utilization": "0.53",
+                        "anthropic-ratelimit-unified-7d-reset": "1797778800"}),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    const QUOTA_DRIVER: &str = r#"
+import { pathToFileURL } from "node:url";
+const { default: ext } = await import(pathToFileURL(new URL("./ext.mjs", import.meta.url).pathname));
+const on = {};
+ext({ on: (name, f) => (on[name] = f), sendMessage: () => {} });
+const ctx = { cwd: "/nowhere", sessionManager: { getSessionId: () => "s1", getSessionFile: () => "/s/1.jsonl" } };
+const plan = (used) => ({ status: 200, headers: {
+  "Anthropic-Ratelimit-Unified-5h-Utilization": used,
+  "anthropic-ratelimit-unified-7d-reset": "1797778800",
+  "anthropic-ratelimit-unified-5h-status": "allowed",
+  "request-id": "req_1" } });
+on.after_provider_response(plan("0.52"), ctx);
+on.after_provider_response(plan("0.52"), ctx);
+on.after_provider_response({ status: 200, headers: { "x-ratelimit-remaining-requests": "9" } }, ctx);
+on.after_provider_response(plan("0.53"), ctx);
+await new Promise((r) => setTimeout(r, 800));
 "#;
 
     /// The extension under node, with a stand-in `valk` that blocks the first

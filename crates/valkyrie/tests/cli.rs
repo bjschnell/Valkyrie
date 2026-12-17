@@ -234,6 +234,52 @@ fn statusline_runs_the_users_own_and_tells_the_daemon_the_quota() {
     remove_test_dir(&dir);
 }
 
+/// A pi session on a Claude plan tells the daemon the plan's windows from its
+/// model responses' headers (backlog #446), as the status line does: the same
+/// reading, kept the same way. Headers without them tell it nothing.
+#[test]
+fn pi_s_hook_tells_the_daemon_a_claude_plan_s_quota() {
+    let dir = temp("pi-quota");
+    let socket = dir.join("run/s.sock");
+    let _daemon = start_daemon(valk(&socket, &dir), &socket);
+    let pi = |payload: &[u8]| {
+        let mut cmd = valk(&socket, &dir);
+        cmd.env("VALK_SESSION", "1");
+        let mut child = cmd
+            .args(["hook", "pi"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(payload).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let kept = dir.join("valkyrie/quota.json");
+    assert_silent_success(&pi(
+        br#"{"hook_event_name":"Quota","headers":{"x-ratelimit-remaining-requests":"9"}}"#,
+    ));
+    assert_silent_success(&pi(br#"{"hook_event_name":"Quota","headers":{
+        "anthropic-ratelimit-unified-5h-utilization":"0.52","anthropic-ratelimit-unified-5h-reset":"4102444800",
+        "anthropic-ratelimit-unified-7d-utilization":"0.65","anthropic-ratelimit-unified-7d-reset":"4102444800"}}"#));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !kept.exists() {
+        assert!(Instant::now() < deadline, "quota never kept");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let quota: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(
+        quota["limits"],
+        serde_json::json!([
+            {"name": "five_hour", "used": 52, "resets_at": 4102444800u64},
+            {"name": "seven_day", "used": 65, "resets_at": 4102444800u64},
+        ])
+    );
+    drop(_daemon);
+    remove_test_dir(&dir);
+}
+
 #[test]
 fn hook_reaches_the_daemon_quickly() {
     let dir = temp("e2e");
