@@ -1398,6 +1398,21 @@ export async function addItem(item: NewItem): Promise<number> {
   return reply.item.id;
 }
 
+/**
+ * Writes a live agent session down as a backlog item whose card follows it
+ * (`valk todo adopt`, the TUI's A; backlog #463), titled by its name or last
+ * prompt. The user only: the daemon refuses an agent.
+ */
+export async function adoptSession(session: SessionId): Promise<void> {
+  if (!conn) return;
+  try {
+    const reply = await conn.request({ t: "adopt_session", session, title: null, kind: "feature" });
+    if (reply.t === "item") toast(`Adopted as #${reply.item.number} ${reply.item.title}`);
+  } catch (e) {
+    toast((e as Error).message);
+  }
+}
+
 /** Changes a backlog item, saying what else happened (a worktree taken away). */
 export async function changeItem(
   id: number,

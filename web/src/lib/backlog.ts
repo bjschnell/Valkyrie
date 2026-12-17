@@ -375,6 +375,26 @@ export function startAgent(item: Item | null | undefined, fallback: string | nul
   return isBriefAgent(fallback) ? fallback : "claude";
 }
 
+/** The agents whose hooks let an item's lane follow a session
+ * (`valkyrie_proto::agent::HOOKED`). */
+export const HOOKED_AGENTS = ["claude", "codex", "pi", "copilot"] as const;
+
+/**
+ * Whether `session` can be adopted into the backlog (`valk todo adopt`, the TUI's
+ * A): live, a hooked agent's, and not on an open or proposed item already. An
+ * item's session ids only count on the daemon `boot` they were recorded on.
+ */
+export function adoptable(session: SessionInfo, items: Item[], boot: number): boolean {
+  if (session.exited !== null) return false;
+  if (!(HOOKED_AGENTS as readonly string[]).includes(session.status.agent)) return false;
+  return !items.some(
+    (i) =>
+      i.boot === boot &&
+      (i.sessions ?? []).includes(session.id) &&
+      (i.status === "open" || i.status === "proposed"),
+  );
+}
+
 /** The agents an item, a handoff, the tutor or the wiki can start on: each takes
  * the brief as its first message (`valkyrie_proto::agent::BRIEFED`). */
 export const BRIEF_AGENTS = ["claude", "codex", "pi", "copilot"] as const;
