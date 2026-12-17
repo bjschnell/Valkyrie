@@ -453,6 +453,7 @@ mod tests {
                     name: (*n).into(),
                     url: String::new(),
                     run: None,
+                    cancelled: false,
                 })
                 .collect(),
             conflicts: conflicts.map(Into::into),

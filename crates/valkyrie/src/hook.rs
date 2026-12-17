@@ -445,9 +445,35 @@ fn policy_block(payload: &mut Value) -> Option<String> {
         return None;
     }
     let url = url?;
-    let Some(work::Pr::Open { failed, .. }) = seen.take() else {
+    let Some(work::Pr::Open { failed, head, .. }) = seen.take() else {
         return None;
     };
+    let (policy, scope) = named(source);
+    // Every failure a check cancelled before it ran (no runner, #465): rerun them,
+    // no code change and no fix spent, at most `CI_RERUN_LIMIT` times a pushed
+    // head. Past that the stop goes through, marked as the user's.
+    if policy::only_cancelled(&failed, &head) {
+        let spent = |payload: &mut Value| {
+            payload["valk_ci_fix_spent"] =
+                serde_json::json!({"pr": url, "reruns": policy::CI_RERUN_LIMIT});
+        };
+        if active {
+            if store.ci_reruns(&root, &url, &head) >= policy::CI_RERUN_LIMIT {
+                spent(payload);
+            }
+            return None;
+        }
+        let Some(rerun) = store
+            .record_ci_rerun(&root, &url, &head, now, policy::CI_RERUN_LIMIT)
+            .ok()?
+        else {
+            spent(payload);
+            return None;
+        };
+        payload["valk_continued"] = serde_json::json!({"template": "ci-fix", "mode": "rerun",
+            "policy": policy, "scope": scope, "state": state.as_str(), "pr": url, "rerun": rerun});
+        return Some(policy::ci_rerun(source, &url, &branch, &failed, rerun));
+    }
     // Past the limit the stop goes through, marked so the queue shows the PR as
     // the user's to look at (ADR-0013 §3) rather than finished.
     let spent = |payload: &mut Value| {
@@ -468,7 +494,6 @@ fn policy_block(payload: &mut Value) -> Option<String> {
         spent(payload);
         return None;
     };
-    let (policy, scope) = named(source);
     payload["valk_continued"] = serde_json::json!({"template": "ci-fix", "policy": policy,
         "scope": scope, "state": state.as_str(), "pr": url, "block": block});
     Some(policy::ci_fix(

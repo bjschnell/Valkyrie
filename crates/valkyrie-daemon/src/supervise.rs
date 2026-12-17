@@ -343,6 +343,38 @@ pub(crate) fn pick(conflicts: bool, verdict: &Verdict, rerun_spent: bool) -> Opt
     })
 }
 
+/// The step for a red pull request whose failures are all checks cancelled before
+/// they ran (#465), `reruns` of them asked for on this push: another rerun, or,
+/// past [`policy::CI_RERUN_LIMIT`], ci-fix for the user to take or leave.
+pub(crate) fn cancelled_step(reruns: u32) -> Step {
+    if reruns >= policy::CI_RERUN_LIMIT {
+        return Step {
+            action: StepAction::CiFix,
+            why: format!(
+                "every failed check was cancelled before it ran, and they were rerun {reruns} \
+                 times on this push"
+            ),
+            alt: None,
+        };
+    }
+    Step {
+        action: StepAction::Rerun,
+        why: "every failed check was cancelled before it ran (no runner, say)".into(),
+        alt: Some(StepAction::CiFix),
+    }
+}
+
+/// Whether the repository's `ci: gh` takes `action` on `trigger` without asking:
+/// ci-fix on a red pull request, and a rerun when its failures are all cancelled
+/// checks (`cancelled`), whose ci-fix past the reruns is the user's (#465).
+fn ci_gh_takes(action: StepAction, trigger: Trigger, cancelled: bool) -> bool {
+    match (action, trigger) {
+        (StepAction::CiFix, Trigger::Red) => !cancelled,
+        (StepAction::Rerun, Trigger::Red) => cancelled,
+        _ => false,
+    }
+}
+
 /// Whether every failed check is a GitHub Actions run, so `rerun` could work.
 fn rerunnable(failed: &[Check]) -> bool {
     !failed.is_empty() && failed.iter().all(|c| c.run.is_some())
@@ -401,6 +433,16 @@ impl Registry {
             sup.offers.insert(session, offer.clone());
         }
         self.host.changed.notify_one();
+        // Checks cancelled before they ran say nothing of the code: no logs to read,
+        // no model to ask. They're rerun up to `CI_RERUN_LIMIT` times a push,
+        // counted with the stop hook's (#465), then they're the user's.
+        if conflicts.is_none() && policy::only_cancelled(failed, head) {
+            let root = project::root(&project);
+            let reruns = self.context.locked().ci_reruns(&root, url, head);
+            let step = cancelled_step(reruns);
+            self.take_or_offer(work, session, seq, offer, step).await;
+            return;
+        }
         let spent = self.rerun_used(url, head, &project, failed).await;
         let verdict = if conflicts.is_some() {
             Verdict::Unsure
@@ -417,6 +459,19 @@ impl Registry {
             why: "the rules couldn't place the failure".into(),
             alt: (!spent).then_some(StepAction::Rerun),
         });
+        self.take_or_offer(work, session, seq, offer, step).await;
+    }
+
+    /// `step` for `offer`: taken at once when a policy covers it, else shown on the
+    /// session's row for the user.
+    async fn take_or_offer(
+        &self,
+        work: &Watched,
+        session: SessionId,
+        seq: u64,
+        mut offer: Offer,
+        step: Step,
+    ) {
         tracing::info!(
             item = work.item,
             session,
@@ -654,9 +709,14 @@ impl Registry {
     /// was still running then goes red only after it (backlog #170).
     fn policy_for(&self, offer: &Offer, step: &Step) -> Option<u32> {
         let key = (offer.pr.clone(), step.action, offer.head.clone());
+        let cancelled = policy::only_cancelled(&offer.failed, &offer.head);
         {
             let sup = self.supervisor.locked();
-            if !sup.context_on.unwrap_or(context_on)() || sup.automatic.contains(&key) {
+            // A rerun of cancelled checks may come again on one head: its own
+            // count, `CI_RERUN_LIMIT`, stops it, in `run_step`.
+            let again =
+                sup.automatic.contains(&key) && !(cancelled && step.action == StepAction::Rerun);
+            if !sup.context_on.unwrap_or(context_on)() || again {
                 return None;
             }
         }
@@ -664,7 +724,9 @@ impl Registry {
         let decisions = self.context.locked().load(&root);
         let trigger = offer.trigger();
         policy::step_policy(&decisions, step.action, trigger).or_else(|| {
-            if (step.action, trigger) != (StepAction::CiFix, Trigger::Red) {
+            // `ci: gh` fixes a red PR without asking, and reruns checks that never
+            // ran; past their reruns those are the user's, not a fix to spend (#465).
+            if !ci_gh_takes(step.action, trigger, cancelled) {
                 return None;
             }
             match policy::ci(&decisions)? {
@@ -737,15 +799,35 @@ impl Registry {
                 )
             }
             StepAction::Rerun => {
-                if self
-                    .rerun_used(&offer.pr, &offer.head, &offer.project, &offer.failed)
-                    .await
-                {
-                    bail!("this commit was rerun once already");
-                }
                 if !rerunnable(&offer.failed) {
                     bail!("a failed check isn't GitHub Actions, so it can't be rerun");
                 }
+                // Checks cancelled before they ran: `CI_RERUN_LIMIT` a push, counted
+                // with the stop hook's (#465). Anything else: once a head.
+                let counted = if policy::only_cancelled(&offer.failed, &offer.head) {
+                    let root = project::root(&offer.project);
+                    let now = crate::session::now_ms() / 1000;
+                    let n = self
+                        .context
+                        .locked()
+                        .record_ci_rerun(&root, &offer.pr, &offer.head, now, policy::CI_RERUN_LIMIT)
+                        .context("couldn't count the rerun")?;
+                    let Some(n) = n else {
+                        bail!(
+                            "the cancelled checks were rerun {} times on this push: they're yours now",
+                            policy::CI_RERUN_LIMIT
+                        );
+                    };
+                    Some(n)
+                } else {
+                    if self
+                        .rerun_used(&offer.pr, &offer.head, &offer.project, &offer.failed)
+                        .await
+                    {
+                        bail!("this commit was rerun once already");
+                    }
+                    None
+                };
                 let mut runs: Vec<u64> = offer.failed.iter().filter_map(|c| c.run).collect();
                 runs.sort_unstable();
                 runs.dedup();
@@ -771,7 +853,14 @@ impl Registry {
                 // Nothing for the agent to do: the flag's been dealt with.
                 session.mark_seen(seq);
                 let runs: Vec<String> = runs.iter().map(u64::to_string).collect();
-                format!("reran the failed jobs of run {}", runs.join(", "))
+                match counted {
+                    Some(n) => format!(
+                        "reran the cancelled jobs of run {} (rerun {n} of {})",
+                        runs.join(", "),
+                        policy::CI_RERUN_LIMIT
+                    ),
+                    None => format!("reran the failed jobs of run {}", runs.join(", ")),
+                }
             }
         };
         let trigger = offer.trigger();
@@ -1265,6 +1354,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Checks cancelled before they ran are rerun without asking under `ci: gh`,
+    /// three times a push, and then they're the user's: ci-fix offered, not taken,
+    /// so no fix is spent on them (#465).
+    #[test]
+    fn cancelled_checks_are_rerun_three_times_a_push_then_offered() {
+        for n in 0..policy::CI_RERUN_LIMIT {
+            let step = cancelled_step(n);
+            assert_eq!(step.action, StepAction::Rerun, "rerun {n}");
+            assert!(ci_gh_takes(step.action, Trigger::Red, true));
+        }
+        let step = cancelled_step(policy::CI_RERUN_LIMIT);
+        assert_eq!(step.action, StepAction::CiFix);
+        assert!(step.why.contains("rerun 3 times"), "{}", step.why);
+        assert!(!ci_gh_takes(step.action, Trigger::Red, true));
+        // Real failures: ci-fix as before, and a rerun stays the user's call.
+        assert!(ci_gh_takes(StepAction::CiFix, Trigger::Red, false));
+        assert!(!ci_gh_takes(StepAction::Rerun, Trigger::Red, false));
+        assert!(!ci_gh_takes(
+            StepAction::MergeBase,
+            Trigger::Conflicting,
+            false
+        ));
+        let check = |cancelled| Check {
+            name: "test / desktop (macos-latest)".into(),
+            url: String::new(),
+            run: Some(7),
+            cancelled,
+        };
+        assert!(policy::only_cancelled(&[check(true)], "h"));
+        assert!(!policy::only_cancelled(&[check(true), check(false)], "h"));
+        assert!(
+            !policy::only_cancelled(&[check(true)], ""),
+            "no head to count against"
+        );
+        assert!(!policy::only_cancelled(&[], "h"));
+    }
+
     #[test]
     fn conflicting_merges_the_base_first_and_red_follows_the_rules() {
         let step = |c, v: Verdict, spent| pick(c, &v, spent).map(|s| (s.action, s.alt));
@@ -1308,6 +1434,7 @@ mod tests {
                     name: "ci".into(),
                     url: String::new(),
                     run: Some(1),
+                    cancelled: false,
                 }]
             } else {
                 vec![]
@@ -1416,6 +1543,7 @@ mod tests {
             name: "test / rust".into(),
             url: String::new(),
             run,
+            cancelled: false,
         };
         let pr = "https://github.com/o/r/pull/1";
         registry.supervisor.locked().attempt = Some(|_, run| if run == 7 { 2 } else { 1 });
@@ -1874,6 +2002,7 @@ mod tests {
                     name: "bamboo".into(),
                     url: String::new(),
                     run: None,
+                    cancelled: false,
                 }],
                 conflicts: None,
                 head: head.into(),

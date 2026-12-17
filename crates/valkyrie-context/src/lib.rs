@@ -839,6 +839,57 @@ impl Store {
         Ok(Some(blocks + 1))
     }
 
+    /// How many reruns of cancelled checks `ci-fix` asked for on the pull request
+    /// at `pr` while its branch is at `head` (#465).
+    pub fn ci_reruns(&self, root: &Path, pr: &str, head: &str) -> u32 {
+        let entry = &self.ci_rerun_file(root)[pr];
+        if entry["head"].as_str() != Some(head) {
+            return 0;
+        }
+        entry["reruns"].as_u64().unwrap_or(0) as u32
+    }
+
+    /// Counts one more rerun of cancelled checks on the pull request at `pr`, its
+    /// branch at `head` (#465), and returns the new count, or `None` once `limit`
+    /// were asked for on that head. A new push starts the count over. Kept apart
+    /// from [`Store::record_ci_fix`]: a check that never ran is no fix spent.
+    pub fn record_ci_rerun(
+        &self,
+        root: &Path,
+        pr: &str,
+        head: &str,
+        now: u64,
+        limit: u32,
+    ) -> Result<Option<u32>> {
+        let reruns = self.ci_reruns(root, pr, head);
+        if reruns >= limit {
+            return Ok(None);
+        }
+        let mut all = self.ci_rerun_file(root);
+        let map = all
+            .as_object_mut()
+            .context("ci-rerun.json isn't an object")?;
+        map.retain(|_, v| {
+            now.saturating_sub(v["at"].as_u64().unwrap_or(0)) <= FAILURE_DAYS * 86_400
+        });
+        map.insert(
+            pr.to_owned(),
+            serde_json::json!({"head": head, "reruns": reruns + 1, "at": now}),
+        );
+        self.mark_project(root)?;
+        let path = self.base.join(project::key(root)).join("ci-rerun.json");
+        write_atomic(&path, &format!("{all}\n"))?;
+        Ok(Some(reruns + 1))
+    }
+
+    fn ci_rerun_file(&self, root: &Path) -> serde_json::Value {
+        std::fs::read_to_string(self.base.join(project::key(root)).join("ci-rerun.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
     /// Records a `ship` block on `branch` at `head`, its work in `state` (`no-pr`
     /// or `unpushed`), and says whether it's the first for that head and state.
     /// The block asks once per head (#88, #406): an agent that heard it and still
@@ -2727,6 +2778,25 @@ mod tests {
         assert_eq!(record(b, later), Some(2));
         assert_eq!(f.store.ci_fix_blocks(&f.repo, a, later), 0);
         assert_eq!(record(a, later), Some(1));
+    }
+
+    #[test]
+    fn ci_reruns_count_per_pushed_head_apart_from_the_fixes() {
+        let f = Fixture::new("ci-rerun");
+        let pr = "https://github.com/o/r/pull/1";
+        let rerun = |head, at| f.store.record_ci_rerun(&f.repo, pr, head, at, 3).unwrap();
+        assert_eq!(rerun("aaa", 1), Some(1));
+        assert_eq!(rerun("aaa", 2), Some(2));
+        assert_eq!(rerun("aaa", 3), Some(3));
+        // At the limit for this push: not counted, not asked.
+        assert_eq!(rerun("aaa", 4), None);
+        assert_eq!(f.store.ci_reruns(&f.repo, pr, "aaa"), 3);
+        // No fix spent on them.
+        assert_eq!(f.store.ci_fix_blocks(&f.repo, pr, 4), 0);
+        // A new push starts over.
+        assert_eq!(f.store.ci_reruns(&f.repo, pr, "bbb"), 0);
+        assert_eq!(rerun("bbb", 5), Some(1));
+        assert_eq!(f.store.ci_reruns(&f.repo, pr, "aaa"), 0);
     }
 
     #[test]

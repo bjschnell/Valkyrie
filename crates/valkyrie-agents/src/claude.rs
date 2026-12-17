@@ -376,10 +376,14 @@ pub(crate) fn ci_fix_spent(spent: &Value) -> String {
     let pr = url
         .rsplit_once("/pull/")
         .map_or("its pull request".to_owned(), |(_, n)| format!("PR #{n}"));
-    format!(
-        "CI still red on {pr} after {} fixes",
-        spent["blocks"].as_u64().unwrap_or(0)
-    )
+    match spent["reruns"].as_u64() {
+        // Checks that never ran, rerun as often as `ci-fix` asks (#465).
+        Some(reruns) => format!("CI checks on {pr} still cancelled after {reruns} reruns"),
+        None => format!(
+            "CI still red on {pr} after {} fixes",
+            spent["blocks"].as_u64().unwrap_or(0)
+        ),
+    }
 }
 
 /// `5s · ↓ 1k tokens)`, or `running Stop hooks… 0/4 · 2m 20s · …)` at a turn's end.
@@ -716,6 +720,14 @@ mod tests {
             ),
             Some(E::TurnFailed {
                 summary: "CI still red on PR #93 after 2 fixes".into()
+            })
+        );
+        // Checks that never ran, rerun to the limit (#465).
+        assert_eq!(
+            n(json!({"hook_event_name": "Stop",
+                "valk_ci_fix_spent": {"pr": "https://github.com/o/r/pull/93", "reruns": 3}})),
+            Some(E::TurnFailed {
+                summary: "CI checks on PR #93 still cancelled after 3 reruns".into()
             })
         );
     }
