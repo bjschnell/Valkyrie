@@ -1109,8 +1109,16 @@ mod tests {
     fn a_copilot_payload_names_its_transcript_from_the_first_prompt() {
         let mut p = json!({"hook_event_name": "UserPromptSubmit", "session_id": "ab-12"});
         copilot_transcript(&mut p);
-        let path = p["transcript_path"].as_str().unwrap();
-        assert!(path.ends_with("session-state/ab-12/events.jsonl"), "{path}");
+        let path = Path::new(p["transcript_path"].as_str().unwrap());
+        assert!(
+            path.ends_with(
+                Path::new("session-state")
+                    .join("ab-12")
+                    .join("events.jsonl")
+            ),
+            "{}",
+            path.display()
+        );
         // Stop's own is kept.
         let mut stop = json!({"hook_event_name": "Stop", "session_id": "ab-12",
             "transcript_path": "/x/events.jsonl"});
