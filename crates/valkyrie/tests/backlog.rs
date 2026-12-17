@@ -747,7 +747,7 @@ fn the_user_adopts_an_ad_hoc_session_into_the_backlog() {
     let shell = new("sh -c 'exec sleep 60'", "shell");
     human(&format!("valk todo adopt {shell}"), "adopt-shell");
     assert!(
-        wait_for(&out.join("adopt-shell")).contains("isn't running claude or codex"),
+        wait_for(&out.join("adopt-shell")).contains("isn't running claude, codex, pi or copilot"),
         "a shell has no lane to follow"
     );
     let session = new(&agent.display().to_string(), "agent");
@@ -819,6 +819,23 @@ fn the_user_adopts_an_ad_hoc_session_into_the_backlog() {
     assert!(
         list.contains("#1") && !list.contains("backlog"),
         "the card follows the session: {list}"
+    );
+
+    // Pi's hooks report its turns as Claude's do, so its lane can follow it too
+    // (backlog #459). The agent is read from the program's name.
+    let pi = bin.join("pi");
+    std::fs::write(&pi, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let pi_session = new(&pi.display().to_string(), "pi");
+    human(
+        &format!("valk todo adopt {pi_session} -t 'tidy the pi lane'"),
+        "adopt-pi",
+    );
+    let adopted = wait_for(&out.join("adopt-pi"));
+    assert!(
+        adopted.contains("#2 tidy the pi lane")
+            && adopted.contains(&format!("session {pi_session} is on it")),
+        "{adopted}"
     );
     drop(daemon);
 }
