@@ -1,0 +1,23 @@
+  Current   Sessions   Issues   Pull requests   Gists
+
+                                                                               ┃
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Update file                                                                  │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ calc.py +1 -1                                                                │
+│ /run/user/1000/v442/repo                                                     │
+│                                                                              │
+│ 1     def add(a, b):                                                         │
+│ 2 -       return a - b                                                       │
+│ 2 +       return a + b                                                       │
+│ 3                                                                            │
+│                                                                              │
+│ Do you want to update /run/user/1000/v442/repo/calc.py?                      │
+│                                                                              │
+│ ❯ 1. Yes                                                                     │
+│   2. Yes, and don't ask again for file operations when in this repo          │
+│   (/run/user/1000/v442/repo)                                                 │
+│   3. No, and tell Copilot what to do differently (Esc to stop)               │
+│                                                                              │
+│ ↑/↓ to navigate · enter to select · esc to cancel                            │
+╰──────────────────────────────────────────────────────────────────────────────╯

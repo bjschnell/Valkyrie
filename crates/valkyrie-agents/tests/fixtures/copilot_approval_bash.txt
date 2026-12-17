@@ -1,0 +1,23 @@
+  Current   Sessions   Issues   Pull requests   Gists
+
+                                                                               ┃
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Verify calc.add returns the sum                                              │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ╭──────────────────────────────────────────────────────────────────────────╮ │
+│ │ python3 - <<'PY'                                                         │ │
+│ │ from calc import add                                                     │ │
+│ │ assert add(2, 3) == 5                                                    │ │
+│ │ print('ok')                                                              │ │
+│ │ PY                                                                       │ │
+│ ╰──────────────────────────────────────────────────────────────────────────╯ │
+│                                                                              │
+│ Do you want to run this command?                                             │
+│                                                                              │
+│ ❯ 1. Yes                                                                     │
+│   2. Yes, and don't ask again for `python3` in this repo                     │
+│   (/run/user/1000/v442/repo)                                                 │
+│   3. No, and tell Copilot what to do differently (Esc to stop)               │
+│                                                                              │
+│ ↑/↓ to navigate · enter to select · esc to cancel                            │
+╰──────────────────────────────────────────────────────────────────────────────╯

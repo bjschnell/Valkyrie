@@ -101,6 +101,9 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     if agent == "codex" {
         codex_failure(&mut payload);
     }
+    if agent == "copilot" {
+        copilot_reply(&mut payload);
+    }
     let mut payload = slim(payload);
     let block = polices(agent).then(|| policy_block(&mut payload)).flatten();
     let block = wrap_nudge(agent, &mut payload, block, my_turn);
@@ -188,6 +191,20 @@ fn codex_failure(payload: &mut Value) {
         payload["hook_event_name"] = "PostToolUseFailure".into();
         payload["error"] = error.into();
         payload["valk_codex_failed"] = true.into();
+    }
+}
+
+/// Copilot's `Stop` carries no reply text (backlog #442): the turn's last reply,
+/// from its transcript, as Claude's `last_assistant_message`.
+fn copilot_reply(payload: &mut Value) {
+    if payload["hook_event_name"] != "Stop" || !payload["last_assistant_message"].is_null() {
+        return;
+    }
+    let Some(transcript) = payload["transcript_path"].as_str() else {
+        return;
+    };
+    if let Some(reply) = valkyrie_agents::copilot::final_answer(Path::new(transcript)) {
+        payload["last_assistant_message"] = reply.into();
     }
 }
 

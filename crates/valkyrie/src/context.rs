@@ -1035,8 +1035,6 @@ pub fn hook(agent: &str, ambient: bool) {
             }
             text
         }
-        // Copilot's docs disagree on whether it reads this on a prompt (doc 27):
-        // untested for it.
         "UserPromptSubmit" => {
             let prompt = payload["prompt"].as_str().unwrap_or("");
             let root = valkyrie_context::project::root(&cwd);
@@ -1105,13 +1103,9 @@ pub fn hook(agent: &str, ambient: bool) {
         println!("{out}");
         return;
     }
-    // Copilot's docs name a top-level `additionalContext` and don't say whether
-    // its Claude-style mode reads Claude's `hookSpecificOutput`: both, untested.
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&out) else {
-        return;
-    };
-    v["additionalContext"] = text.into();
-    println!("{v}");
+    // Copilot reads a top-level `additionalContext` at session start and with each
+    // prompt, and not Claude's `hookSpecificOutput` (checked live, backlog #442).
+    println!("{}", serde_json::json!({ "additionalContext": text }));
 }
 
 /// The repository wiki's index (backlog #210) for a session's start, after a
