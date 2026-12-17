@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { closeOut as offered } from "../lib/wrap";
+import { adoptable } from "../lib/backlog";
 import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
-import { answer, closeOut, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
+import { adoptSession, answer, closeOut, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -53,6 +54,7 @@ function defaultView(): "reflow" | "grid" {
 
 export function SessionView({ id }: { id: number }) {
   const info = useApp((s) => s.sessions.find((x) => x.id === id));
+  const canAdopt = useApp((s) => !!info && adoptable(info, s.items, s.boot));
   const screen = useApp((s) => s.screen);
   const exited = useApp((s) => s.exited);
   const now = useApp((s) => s.now);
@@ -353,6 +355,7 @@ export function SessionView({ id }: { id: number }) {
             id={id}
             agent={info ? program(info) : ""}
             watched={info?.board != null}
+            canAdopt={canAdopt}
             onRename={startNaming}
             onClose={() => setMenu(false)}
           />
@@ -605,6 +608,7 @@ function SessionMenu({
   id,
   agent,
   watched,
+  canAdopt,
   onRename,
   onClose,
 }: {
@@ -612,6 +616,8 @@ function SessionMenu({
   agent: string;
   /** You watch it (#378). */
   watched: boolean;
+  /** It can be written down as a backlog item that follows it (`adoptable`). */
+  canAdopt: boolean;
   onRename: () => void;
   onClose: () => void;
 }) {
@@ -647,6 +653,17 @@ function SessionMenu({
         >
           {watched ? "Stop watching" : "Watch"}
         </button>
+        {canAdopt && (
+          <button
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              void adoptSession(id);
+            }}
+          >
+            Add to the backlog
+          </button>
+        )}
         <button
           role="menuitem"
           className="danger"

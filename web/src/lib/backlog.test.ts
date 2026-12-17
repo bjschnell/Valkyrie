@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, type Feature } from "./backlog";
+import { GROUPS, adoptable, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, type Feature } from "./backlog";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -652,5 +652,28 @@ describe("features", () => {
     const items = [pr(p(1)), pr(p(2, [], "shipped")), pr(p(3, [], "open", { pr_merged: true })), p(4), pr(p(5, [1, 2, 3, 4])), p(6, [1])];
     expect(mergeAfter(items[4], items).map((i) => i.id)).toEqual([1]);
     expect(mergeAfter(items[5], items)).toEqual([]);
+  });
+});
+
+describe("adoptable", () => {
+  const as = (agent: string, over: Partial<SessionInfo> = {}): SessionInfo => {
+    const s = { ...session(3, "idle"), ...over };
+    return { ...s, status: { ...s.status, agent } };
+  };
+
+  it("takes a live session of any hooked agent", () => {
+    for (const agent of ["claude", "codex", "pi", "copilot"]) expect(adoptable(as(agent), [], 7), agent).toBe(true);
+  });
+
+  it("refuses a shell, an exited session, and one already on an item", () => {
+    expect(adoptable(as("generic"), [], 7)).toBe(false);
+    expect(adoptable(as("pi", { exited: 0 }), [], 7)).toBe(false);
+    expect(adoptable(as("pi"), [item({ sessions: [3] })], 7)).toBe(false);
+    expect(adoptable(as("pi"), [item({ sessions: [3], status: "proposed" })], 7)).toBe(false);
+  });
+
+  it("ignores a shipped item, and one whose session ids are from another boot", () => {
+    expect(adoptable(as("pi"), [item({ sessions: [3], status: "shipped" })], 7)).toBe(true);
+    expect(adoptable(as("pi"), [item({ sessions: [3], boot: 6 })], 7)).toBe(true);
   });
 });

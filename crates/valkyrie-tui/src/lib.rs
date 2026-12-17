@@ -5007,7 +5007,10 @@ impl App {
             return;
         }
         let Some(id) = self.adoptable() else {
-            self.status = "only a live claude or codex session not on an item yet".into();
+            self.status = format!(
+                "only a live {} session not on an item yet",
+                valkyrie_proto::agent::hooked_list()
+            );
             return;
         };
         self.status = match self
