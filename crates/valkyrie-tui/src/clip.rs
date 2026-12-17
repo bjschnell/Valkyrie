@@ -1,9 +1,9 @@
-//! Pasting an image into an agent. Claude and Codex read the clipboard themselves
-//! on their image key, but from inside the daemon they may not reach it: on Windows
-//! the daemon is a detached process, and in WSL Windows' clipboard is behind
-//! interop that ends with the terminal that started the daemon. The TUI runs where
-//! you are, so it reads the image, saves it, and pastes the file's path, which both
-//! agents attach as an image.
+//! Pasting an image into an agent. Claude, Codex, Pi and Copilot read the
+//! clipboard themselves on their image key, but from inside the daemon they may not
+//! reach it: on Windows the daemon is a detached process, and in WSL Windows'
+//! clipboard is behind interop that ends with the terminal that started the daemon.
+//! The TUI runs where you are, so it reads the image, saves it, and pastes the
+//! file's path, which these agents attach as an image ([`pastes_image_path`]).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,6 +15,15 @@ use base64::Engine;
 /// terminal pastes from a clipboard holding only an image.
 pub fn is_image_key(keys: &[u8]) -> bool {
     matches!(keys, b"\x16" | b"\x1bv" | b"\x1b[200~\x1b[201~")
+}
+
+/// Whether `agent` attaches an image whose path is pasted into its prompt, so
+/// its image key can be answered with one. Pi's own Ctrl-V (Alt-V on Windows and
+/// WSL) saves the image and types its path, as this does; Copilot turns a pasted
+/// image path into an `[image: …]` attachment (checked against pi 1.10.0 and
+/// Copilot CLI 1.0.128, backlog #459).
+pub fn pastes_image_path(agent: &str) -> bool {
+    matches!(agent, "claude" | "codex" | "pi" | "copilot")
 }
 
 /// Saves the clipboard's image as a PNG in `dir`; `None` when it holds none.
@@ -88,6 +97,14 @@ mod tests {
         assert!(is_image_key(b"\x1b[200~\x1b[201~"));
         assert!(!is_image_key(b"v"));
         assert!(!is_image_key(b"\x1b[200~x\x1b[201~"));
+    }
+
+    #[test]
+    fn agents_that_take_a_pasted_path() {
+        for agent in ["claude", "codex", "pi", "copilot"] {
+            assert!(pastes_image_path(agent), "{agent}");
+        }
+        assert!(!pastes_image_path("generic"));
     }
 
     #[test]

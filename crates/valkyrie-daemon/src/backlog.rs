@@ -518,8 +518,11 @@ impl Registry {
         if session.exited() {
             bail!("session {id} has exited");
         }
-        if !matches!(info.status.agent.as_str(), "claude" | "codex") {
-            bail!("session {id} isn't running claude or codex; only an agent's lane can follow it");
+        if !valkyrie_proto::agent::HOOKED.contains(&info.status.agent.as_str()) {
+            bail!(
+                "session {id} isn't running {}; only an agent's lane can follow it",
+                valkyrie_proto::agent::hooked_list()
+            );
         }
         if let Some(on) = self.item_of(id) {
             bail!("session {id} is already on #{}", on.number);

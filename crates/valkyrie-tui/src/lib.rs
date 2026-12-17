@@ -1411,8 +1411,7 @@ impl App {
     async fn image_paste(&self, keys: &[u8]) -> Option<Vec<u8>> {
         let view = self.view.as_ref()?;
         let session = self.sessions.iter().find(|s| s.id == view.id)?;
-        if !clip::is_image_key(keys) || !matches!(session.status.agent.as_str(), "claude" | "codex")
-        {
+        if !clip::is_image_key(keys) || !clip::pastes_image_path(&session.status.agent) {
             return None;
         }
         let bracketed = view.modes.bracketed_paste;
@@ -4984,12 +4983,12 @@ impl App {
         self.refresh().await;
     }
 
-    /// Whether `A` can adopt the selected session into the backlog: a live claude
-    /// or codex session not on an item already.
+    /// Whether `A` can adopt the selected session into the backlog: a live session
+    /// of a hooked agent (`valkyrie_proto::agent::HOOKED`) not on an item already.
     fn adoptable(&self) -> Option<SessionId> {
         let id = self.selection().0?;
         let session = self.sessions.iter().find(|s| s.id == id)?;
-        let agent = matches!(session.status.agent.as_str(), "claude" | "codex");
+        let agent = valkyrie_proto::agent::HOOKED.contains(&session.status.agent.as_str());
         let on_item = self.items.iter().any(|i| {
             i.boot == self.boot()
                 && i.sessions.contains(&id)
@@ -11786,6 +11785,34 @@ mod tests {
         items.push(item(4, "proposed", "codex"));
         app.on_push(push(&items)).unwrap();
         assert!(app.toast().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `A` adopts a live session of any hooked agent, pi and copilot included
+    /// (backlog #459), and never a shell, whose turns nothing reports.
+    #[tokio::test]
+    async fn a_adopts_any_hooked_agent_but_not_a_shell() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-adopt-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        let agents = ["claude", "codex", "pi", "copilot", "generic"];
+        app.sessions = (1..=agents.len() as SessionId)
+            .map(|id| {
+                let mut s = info(id);
+                s.status.agent = agents[id as usize - 1].into();
+                s
+            })
+            .collect();
+        app.cursor_moved = true;
+        let adoptable: Vec<_> = (0..app.rows())
+            .filter_map(|i| {
+                app.selected = i;
+                app.selection().0.map(|id| (id, app.adoptable().is_some()))
+            })
+            .collect();
+        assert_eq!(
+            adoptable,
+            [(1, true), (2, true), (3, true), (4, true), (5, false)]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

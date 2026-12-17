@@ -93,6 +93,17 @@ pub struct AgentStatus {
 /// `--model` (codex `-m`) for the model. [`brief_command`] builds the line.
 pub const BRIEFED: &[&str] = &["claude", "codex", "pi", "copilot"];
 
+/// The agents whose hooks report a session's turns, prompts and edits, so a
+/// backlog item's lane can follow one (adopting it, backlog #459). The same four
+/// as [`BRIEFED`] today, but a different question: an agent could be started on
+/// a brief without hooks, or hooked without taking a brief.
+pub const HOOKED: &[&str] = &["claude", "codex", "pi", "copilot"];
+
+/// `HOOKED`, read for an error: "claude, codex, pi or copilot".
+pub fn hooked_list() -> String {
+    read_list(HOOKED)
+}
+
 /// The command that starts `agent` on `brief`, on `model` unless it's empty.
 /// Copilot takes a first message only as `-i` (backlog #443); the others take it
 /// as their first argument.
@@ -111,9 +122,14 @@ pub fn brief_command(agent: &str, model: &str, brief: String) -> Vec<String> {
 
 /// `BRIEFED`, read for an error: "claude, codex, pi or copilot".
 pub fn briefed_list() -> String {
-    match BRIEFED.split_last() {
+    read_list(BRIEFED)
+}
+
+/// `["a", "b", "c"]` as "a, b or c".
+fn read_list(names: &[&str]) -> String {
+    match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
-        _ => BRIEFED.join(""),
+        _ => names.join(""),
     }
 }
 
