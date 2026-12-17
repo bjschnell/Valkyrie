@@ -5113,7 +5113,7 @@ a.mem-reached-what {
   display: none;
 }
 
-/* The quota as text, no bars: a warning still takes its colour. */
+/* The quota as a quiet line: smaller bars, muted shares; a warning still takes its colour. */
 .quota.quiet-quota {
   margin: 0;
   padding: var(--space-15) var(--space-1);
@@ -5124,6 +5124,11 @@ a.mem-reached-what {
   text-transform: none;
   letter-spacing: 0;
   font-weight: var(--weight-semibold);
+}
+
+.quota.quiet-quota .quota-bar {
+  width: 40px;
+  height: 4px;
 }
 
 .quota.quiet-quota .quota-used {

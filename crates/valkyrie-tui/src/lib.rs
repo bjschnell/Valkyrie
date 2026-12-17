@@ -6782,14 +6782,26 @@ impl App {
                     " valk upgrade ".fg(t.muted),
                 ]
             });
-        let quota = self.quota.as_ref().map(|q| quota::line(q, now, t).spans);
-        let both = notice
-            .clone()
-            .zip(quota.clone())
-            .map(|(notice, quota)| [quota, notice].concat());
+        // The quota with its bars, then without them where they don't fit.
+        let quotas: Vec<Vec<Span>> = [true, false]
+            .into_iter()
+            .filter_map(|bars| {
+                self.quota
+                    .as_ref()
+                    .map(|q| quota::line(q, now, t, bars).spans)
+            })
+            .collect();
+        let both = quotas.iter().filter_map(|quota| {
+            notice
+                .clone()
+                .map(|notice| [quota.clone(), notice].concat())
+        });
         // Then the host, what's running and the time, as far as there is room.
         let places = self.strip_places();
-        let notices: Vec<Vec<Span>> = [both, quota, notice].into_iter().flatten().collect();
+        let notices: Vec<Vec<Span>> = both
+            .chain(quotas.iter().cloned())
+            .chain(notice.clone())
+            .collect();
         if let Some(right) = notices
             .iter()
             .flat_map(|n| places.iter().map(move |p| [n.clone(), p.clone()].concat()))
