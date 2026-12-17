@@ -54,7 +54,7 @@ pub use docs::{
 };
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
-pub use quota::{Quota, QuotaLimit};
+pub use quota::{PlanQuota, Quota, QuotaLimit};
 pub use repos::{KnownRepo, RepoEdit, RepoList, ScanFolder};
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
 pub use search::{SearchField, SearchHit, SearchResults};
@@ -1143,6 +1143,10 @@ pub enum ServerMsg {
     /// `Queue` and whenever it changes (protocol 30).
     Quota {
         quota: Option<Quota>,
+        /// Other agents' plans, each its latest reading (backlog #468); older
+        /// clients ignore it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        plans: Vec<PlanQuota>,
     },
     /// The disks running low on space, none when all have room; pushed to queue
     /// watchers after the first `Queue` and whenever it changes (protocol 53).

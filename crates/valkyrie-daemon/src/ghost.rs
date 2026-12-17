@@ -349,11 +349,7 @@ impl Registry {
         if let Some(why) = Runner::for_session(&agent).unsupported() {
             return Some(why);
         }
-        crate::quota::held_back(
-            self.quota.borrow().as_deref(),
-            crate::quota::hold(),
-            crate::context::now_secs(),
-        )
+        self.quota_held(&agent, crate::context::now_secs())
     }
 
     /// Starts a ghost on `moment` in session `s`, unless one is held back.

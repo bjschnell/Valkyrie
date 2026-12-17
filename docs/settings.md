@@ -94,7 +94,8 @@ to paired devices.
   the same failure](past-sessions.md#a-peers-fix-on-the-same-failure).
 - `quota_hold` (default 95): the percent of the week's quota past which work
   Valkyrie starts on its own waits for the week to reset. For now that's only
-  the second look.
+  the second look. In a Copilot session it's Copilot's plan that counts: any of
+  its monthly allowances at this percent holds it until the month resets.
 
 ## Where settings are kept
 

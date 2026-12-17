@@ -287,6 +287,8 @@ struct App {
     launches: Vec<valkyrie_proto::LaunchOffer>,
     /// The plan's quota, as last pushed (protocol 30).
     quota: Option<valkyrie_proto::Quota>,
+    /// Other agents' plans, as last pushed (backlog #468).
+    plans: Vec<valkyrie_proto::PlanQuota>,
     /// The disks running low on space (backlog #300): one Needs-you row.
     disk: Vec<valkyrie_proto::LowDisk>,
     /// Where a background task (`P`'s model call) reports a line to say.
@@ -547,6 +549,7 @@ impl App {
             glance: None,
             repo_list: Default::default(),
             quota: None,
+            plans: Vec::new(),
             disk: Vec::new(),
             backlog: None,
             retire_armed: None,
@@ -6334,8 +6337,9 @@ impl App {
             self.launches = launches;
             return Ok(true);
         }
-        if let ServerMsg::Quota { quota } = msg {
+        if let ServerMsg::Quota { quota, plans } = msg {
             self.quota = quota;
+            self.plans = plans;
             return Ok(true);
         }
         if let ServerMsg::Disk { low } = msg {
@@ -6783,13 +6787,20 @@ impl App {
                     " valk upgrade ".fg(t.muted),
                 ]
             });
-        // The quota with its bars, then without them where they don't fit.
+        // The quota with its bars, then without them where they don't fit:
+        // Claude's plan, then the others' (backlog #468).
         let quotas: Vec<Vec<Span>> = [true, false]
             .into_iter()
             .filter_map(|bars| {
                 self.quota
-                    .as_ref()
-                    .map(|q| quota::line(q, now, t, bars).spans)
+                    .iter()
+                    .map(|q| quota::line("claude", q, now, t, bars).spans)
+                    .chain(
+                        self.plans
+                            .iter()
+                            .map(|p| quota::line(&p.plan, &p.quota, now, t, bars).spans),
+                    )
+                    .reduce(|a, b| [a, b].concat())
             })
             .collect();
         let both = quotas.iter().filter_map(|quota| {

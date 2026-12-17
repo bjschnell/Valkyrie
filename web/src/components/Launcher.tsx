@@ -137,7 +137,7 @@ export function Launcher() {
       </header>
 
       <main className="launcher">
-        {agent === "claude" && <QuotaMeter />}
+        {(agent === "claude" || agent === "copilot") && <QuotaMeter only={agent} />}
         <div className="modes agent-pick" role="radiogroup" aria-label="Agent">
           {AGENTS.map((a) => (
             <button key={a.id} role="radio" aria-checked={agent === a.id} className={agent === a.id ? "on" : ""} onClick={() => setAgent(a.id)}>
