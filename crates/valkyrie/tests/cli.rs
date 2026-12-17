@@ -1586,15 +1586,18 @@ fn context_hook_gives_decisions_at_session_start_only() {
         assert!(text.contains("decide --kind"), "{text}");
         assert_silent_success(&run(agent, false, start("SessionStart")));
     }
-    // pi gets the lean start, pointing at its skill, and nothing per prompt.
+    // pi gets Claude's start after the pointer to its skill (backlog #460),
+    // and nothing at a Stop.
     let out = run("pi", true, start("SessionStart"));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let text = v["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
+    assert!(text.starts_with("This session runs in Valkyrie"), "{text}");
     assert!(text.contains("`valkyrie` skill"), "{text}");
-    assert!(!text.contains("decide --kind"), "{text}");
-    assert_silent_success(&run("pi", true, start("UserPromptSubmit")));
+    assert!(text.contains("decide --kind"), "{text}");
+    assert_silent_success(&run("pi", false, start("SessionStart")));
+    assert_silent_success(&run("pi", true, start("Stop")));
     // Copilot gets Claude's start under the top-level key, the only one it reads
     // (backlog #442).
     let out = run("copilot", true, start("SessionStart"));

@@ -997,33 +997,19 @@ pub fn hook(agent: &str, ambient: bool) {
         return;
     };
     let text = match event {
-        // pi pulls the rest through its `valkyrie` skill (backlog #389).
-        "SessionStart" if agent == "pi" => {
-            let root = valkyrie_context::project::root(&cwd);
-            let store = valkyrie_context::Store::new(store_base());
-            let (text, shown) = valkyrie_context::inject::lean(
-                &root,
-                &store.load(&root),
-                &store.load(&valkyrie_context::project::user()),
-                &valk_command(),
-            );
-            // Logged as Claude's block is, so `valk stats` and the serving
-            // counts see what pi had (backlog #431).
-            if let Some(session) = payload["session_id"].as_str().filter(|s| !s.is_empty()) {
-                let serves = shown
-                    .iter()
-                    .map(|id| (*id, valkyrie_context::served::Layer::Block));
-                record_served(&store, &root, session, serves);
-            }
-            text
-        }
-        _ if agent == "pi" => return,
+        // pi gets Claude's start after the pointer to its `valkyrie` skill
+        // (backlog #389), and from then on what Claude gets (#460).
         "SessionStart" => {
             let root = valkyrie_context::project::root(&cwd);
             let store = valkyrie_context::Store::new(store_base());
             let valk = valk_command();
+            let mut text = if agent == "pi" {
+                valkyrie_context::inject::pi_intro(&root, &valk)
+            } else {
+                String::new()
+            };
             let habits = store.load(&valkyrie_context::project::user());
-            let mut text = valkyrie_context::inject::habits(&habits, &valk);
+            text.push_str(&valkyrie_context::inject::habits(&habits, &valk));
             let (block, shown) = valkyrie_context::inject::laid_out(
                 &root,
                 &store.load(&root),

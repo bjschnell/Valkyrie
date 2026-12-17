@@ -80,61 +80,22 @@ pub fn skill_file(valk: &str) -> String {
     )
 }
 
-/// What a lean agent (pi) gets with its first prompt: that Valkyrie is there and
-/// its skill says how to use it, the one boundary, the user's habits, and the
-/// decisions that hold everywhere, in full. The rest stays a `valk` call away.
-/// With the ids of the project's decisions it lists, for the serving log
-/// (backlog #431), as [`laid_out`] gives Claude's.
-pub fn lean(
-    root: &Path,
-    decisions: &[Decision],
-    user: &[Decision],
-    valk: &str,
-) -> (String, Vec<u32>) {
+/// What pi's first prompt opens with, before Claude's session-start block
+/// (backlog #460): that Valkyrie is there, that its `valkyrie` skill says how to
+/// reach it, and the one boundary. pi has no hooks file or MCP server of its own
+/// to say these, as Claude's settings do.
+pub fn pi_intro(root: &Path, valk: &str) -> String {
     let name = root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.display().to_string());
-    let mut out = format!(
+    format!(
         "This session runs in Valkyrie, which keeps the user's decisions, backlog and docs \
          for {name}. Load the `valkyrie` skill before starting or finishing a task, filing \
          something broken, or writing a doc for the user; it says how with `{valk}`. Never \
          ship, accept or merge on your own, and don't push to the default branch: merging \
          is the user's review (ADR-0015).\n\n"
-    );
-    out.push_str(&habits(user, valk));
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let mut rules: Vec<&Decision> = decisions
-        .iter()
-        .filter(|d| d.status == DecisionStatus::Active && everywhere(d))
-        .collect();
-    rules.sort_by(|a, b| {
-        rank(a.kind)
-            .cmp(&rank(b.kind))
-            .then(b.updated.cmp(&a.updated))
-            .then(b.id.cmp(&a.id))
-    });
-    let mut listed = String::new();
-    let mut shown = Vec::new();
-    for d in &rules {
-        let line = entry(d, now, true);
-        if out.len() + listed.len() + line.len() > BUDGET {
-            break;
-        }
-        listed.push_str(&line);
-        shown.push(d.id);
-    }
-    if !listed.is_empty() {
-        out.push_str(&format!(
-            "Project decisions for {name} that hold everywhere, confirmed by the user. Follow \
-             them; if one looks wrong or out of date, say so:\n"
-        ));
-        out.push_str(&listed);
-    }
-    (out, shown)
+    )
 }
 
 /// Where a bug in Valkyrie itself goes from a project that isn't Valkyrie (`root`):
@@ -419,16 +380,14 @@ mod tests {
     }
 
     #[test]
-    fn the_lean_block_carries_only_what_holds_everywhere() {
-        use DecisionKind::*;
-        use DecisionStatus::*;
-        let all = [d(1, Constraint, Active, 1), d(2, Gotcha, Active, 2)];
-        let (text, shown) = lean(Path::new("/r/app"), &all, &[], "valk");
-        assert_eq!(shown, [1]);
+    fn pi_s_intro_points_at_its_skill_and_the_boundary() {
+        let text = pi_intro(Path::new("/r/app"), "valk");
+        assert!(
+            text.contains("decisions, backlog and docs for app"),
+            "{text}"
+        );
         assert!(text.contains("`valkyrie` skill"), "{text}");
         assert!(text.contains("merging is the user's review"), "{text}");
-        assert!(text.contains("- #1 [constraint] Title 1: Body 1"), "{text}");
-        assert!(!text.contains("Title 2"), "{text}");
         let skill = skill_file("valk");
         assert!(skill.starts_with("---\nname: valkyrie\n"));
         assert!(skill.contains("`valk decisions show <id>`"));
