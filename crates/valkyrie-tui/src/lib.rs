@@ -6786,24 +6786,33 @@ impl App {
                     " valk upgrade ".fg(t.muted),
                 ]
             });
+        // The quota with its bars, then without them where they don't fit:
         // Claude's plan, then the others' (backlog #468).
-        let quota = self
-            .quota
-            .iter()
-            .map(|q| quota::line("claude", q, now, t).spans)
-            .chain(
-                self.plans
+        let quotas: Vec<Vec<Span>> = [true, false]
+            .into_iter()
+            .filter_map(|bars| {
+                self.quota
                     .iter()
-                    .map(|p| quota::line(&p.plan, &p.quota, now, t).spans),
-            )
-            .reduce(|a, b| [a, b].concat());
-        let both = notice
-            .clone()
-            .zip(quota.clone())
-            .map(|(notice, quota)| [quota, notice].concat());
+                    .map(|q| quota::line("claude", q, now, t, bars).spans)
+                    .chain(
+                        self.plans
+                            .iter()
+                            .map(|p| quota::line(&p.plan, &p.quota, now, t, bars).spans),
+                    )
+                    .reduce(|a, b| [a, b].concat())
+            })
+            .collect();
+        let both = quotas.iter().filter_map(|quota| {
+            notice
+                .clone()
+                .map(|notice| [quota.clone(), notice].concat())
+        });
         // Then the host, what's running and the time, as far as there is room.
         let places = self.strip_places();
-        let notices: Vec<Vec<Span>> = [both, quota, notice].into_iter().flatten().collect();
+        let notices: Vec<Vec<Span>> = both
+            .chain(quotas.iter().cloned())
+            .chain(notice.clone())
+            .collect();
         if let Some(right) = notices
             .iter()
             .flat_map(|n| places.iter().map(move |p| [n.clone(), p.clone()].concat()))

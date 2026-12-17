@@ -8,8 +8,9 @@ const WHO: Record<string, string> = { claude: "Claude", copilot: "Copilot" };
 /** How much of each plan is used, a bar per window, so a long session isn't
  * started on the last few percent: Claude's, then other agents' (backlog #468).
  * Nothing for a plan until it has been read. `only` keeps one agent's plan, for
- * the launcher; `quiet` drops the bars to a line of text, for the inbox, where
- * it isn't the point. */
+ * the launcher; `quiet` makes it a smaller, softer line, for the inbox and the
+ * Start agents footer, where it isn't the point; the bars stay, so it reads the
+ * same everywhere. */
 export function QuotaMeter({ quiet = false, only }: { quiet?: boolean; only?: string } = {}) {
   const quota = useApp((s) => s.quota);
   const plans = useApp((s) => s.plans);
@@ -35,11 +36,9 @@ export function QuotaMeter({ quiet = false, only }: { quiet?: boolean; only?: st
             {windows.map((w) => (
               <div key={w.label} className={`quota-window quota-${w.level}`} title={w.resets ?? undefined}>
                 <span className="quota-label">{w.label}</span>
-                {!quiet && (
-                  <span className="quota-bar" aria-hidden>
-                    <span style={{ width: `${w.used}%` }} />
-                  </span>
-                )}
+                <span className="quota-bar" aria-hidden>
+                  <span style={{ width: `${w.used}%` }} />
+                </span>
                 <span className="quota-used">{w.level === "reset" ? "reset" : `${w.used}%`}</span>
               </div>
             ))}
