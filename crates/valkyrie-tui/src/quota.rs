@@ -2,7 +2,7 @@
 //! used, so there's no starting a long session on the last few percent.
 
 use crate::theme::Theme;
-use ratatui::style::Stylize;
+use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span};
 use valkyrie_proto::{Quota, QuotaLimit};
 
@@ -25,9 +25,13 @@ pub(crate) fn label(name: &str) -> String {
     }
 }
 
-/// ` claude 5h 26% · wk 10% `, the shares coloured by how full they are; a window
-/// past its reset says so rather than its old share.
-pub(crate) fn line(quota: &Quota, now_ms: u64, t: &Theme) -> Line<'static> {
+/// Cells in a window's bar.
+const BAR: usize = 5;
+
+/// ` claude 5h ▰▱▱▱▱ 26% · wk ▰▱▱▱▱ 10% `, a bar and the share per window, both
+/// coloured by how full it is; a window past its reset says so rather than its old
+/// share. Without `bars`, just the shares, for a strip with no room for them.
+pub(crate) fn line(quota: &Quota, now_ms: u64, t: &Theme, bars: bool) -> Line<'static> {
     let at_ms = quota.at * 1000;
     let stale = now_ms.saturating_sub(at_ms) > FRESH_MS;
     let mut spans: Vec<Span> = vec![" claude ".fg(t.muted)];
@@ -36,7 +40,16 @@ pub(crate) fn line(quota: &Quota, now_ms: u64, t: &Theme) -> Line<'static> {
             spans.push(" · ".fg(t.muted));
         }
         spans.push(format!("{} ", label(&limit.name)).fg(t.muted));
-        spans.push(share(limit, now_ms, stale, t));
+        let reset = limit.resets_at.is_some_and(|at| at * 1000 <= now_ms);
+        if bars {
+            spans.extend(bar(
+                if reset { 0 } else { limit.used },
+                level(limit, stale || reset, t),
+                t,
+            ));
+            spans.push(" ".into());
+        }
+        spans.push(share(limit, reset, stale, t));
     }
     if stale {
         spans.push(format!(" · {} ago", crate::age(at_ms, now_ms)).fg(t.muted));
@@ -45,8 +58,29 @@ pub(crate) fn line(quota: &Quota, now_ms: u64, t: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-fn share(limit: &QuotaLimit, now_ms: u64, stale: bool, t: &Theme) -> Span<'static> {
-    if limit.resets_at.is_some_and(|at| at * 1000 <= now_ms) {
+/// A window's colour: done, then needs from `LOW` and blocked from `FULL`; muted
+/// once the reading is old or the window has reset, like the web's meter.
+fn level(limit: &QuotaLimit, quiet: bool, t: &Theme) -> Color {
+    match limit.used {
+        _ if quiet => t.muted,
+        FULL.. => t.blocked,
+        LOW.. => t.needs,
+        _ => t.done,
+    }
+}
+
+/// `▰▰▱▱▱`: the share in fifths, rounded, the filled cells in the window's colour
+/// and the rest in the border's, a track like the web's.
+fn bar(used: u8, color: Color, t: &Theme) -> [Span<'static>; 2] {
+    let filled = ((usize::from(used.min(100)) * BAR + 50) / 100).min(BAR);
+    [
+        "▰".repeat(filled).fg(color),
+        "▱".repeat(BAR - filled).fg(t.border),
+    ]
+}
+
+fn share(limit: &QuotaLimit, reset: bool, stale: bool, t: &Theme) -> Span<'static> {
+    if reset {
         return "reset".fg(t.muted);
     }
     let text = format!("{}%", limit.used);
@@ -89,18 +123,34 @@ mod tests {
     #[test]
     fn says_each_windows_share_and_colours_a_full_one() {
         let t = crate::theme::THEMES[0];
-        let line = line(&quota(1000, 92, 5000), 1_060_000, t);
-        assert_eq!(text(&line), " claude 5h 92% · wk opus 10% ");
+        let line = line(&quota(1000, 92, 5000), 1_060_000, t, true);
+        assert_eq!(text(&line), " claude 5h ▰▰▰▰▰ 92% · wk opus ▰▱▱▱▱ 10% ");
         let five = line.spans.iter().find(|s| s.content == "92%").unwrap();
         assert_eq!(five.style.fg, Some(t.blocked));
+        let full = line.spans.iter().find(|s| s.content == "▰▰▰▰▰").unwrap();
+        assert_eq!(full.style.fg, Some(t.blocked));
+        let opus = line.spans.iter().find(|s| s.content == "▰").unwrap();
+        assert_eq!(opus.style.fg, Some(t.done));
+    }
+
+    #[test]
+    fn without_bars_it_is_just_the_shares() {
+        let t = crate::theme::THEMES[0];
+        let line = line(&quota(1000, 92, 5000), 1_060_000, t, false);
+        assert_eq!(text(&line), " claude 5h 92% · wk opus 10% ");
     }
 
     #[test]
     fn an_old_reading_says_its_age_and_a_passed_reset_says_reset() {
         let t = crate::theme::THEMES[0];
         // Read at 1000 s, looked at an hour on, the five-hour window reset at 2000 s.
-        let line = line(&quota(1000, 92, 2000), 4_600_000, t);
-        assert_eq!(text(&line), " claude 5h reset · wk opus 10% · 1h ago ");
+        let line = line(&quota(1000, 92, 2000), 4_600_000, t, true);
+        assert_eq!(
+            text(&line),
+            " claude 5h ▱▱▱▱▱ reset · wk opus ▰▱▱▱▱ 10% · 1h ago "
+        );
+        let opus = line.spans.iter().find(|s| s.content == "▰").unwrap();
+        assert_eq!(opus.style.fg, Some(t.muted));
     }
 
     #[test]
