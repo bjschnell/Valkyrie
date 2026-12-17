@@ -16,11 +16,22 @@ pub struct Quota {
     pub limits: Vec<QuotaLimit>,
 }
 
+/// Another agent's plan, apart from Claude's (backlog #468): `copilot` for the
+/// Copilot plan, read from GitHub while a Copilot session runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PlanQuota {
+    /// The agent whose plan it is.
+    pub plan: String,
+    pub quota: Quota,
+}
+
 /// One rate-limit window, e.g. the five-hour one or the week.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QuotaLimit {
-    /// Claude Code's own name for it: `five_hour`, `seven_day`, `seven_day_opus`, …
+    /// Claude Code's own name for it: `five_hour`, `seven_day`, `seven_day_opus`, …;
+    /// for Copilot, GitHub's: `premium_interactions`, `chat`.
     pub name: String,
     /// Share of the window used, 0 to 100.
     pub used: u8,

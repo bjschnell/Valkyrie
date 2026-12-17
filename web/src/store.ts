@@ -37,6 +37,7 @@ import type {
   Modes,
   NewItem,
   LaunchOffer,
+  PlanQuota,
   Quota,
   LowDisk,
   QueueItem,
@@ -119,6 +120,8 @@ interface State {
   launches: LaunchOffer[];
   /** The plan's quota (protocol 30), pushed with the queue. */
   quota: Quota | null;
+  /** Other agents' plans (backlog #468), pushed with the quota. */
+  plans: PlanQuota[];
   /** The disks running low on space (#300), pushed with the queue, and when this
    * app first saw one low (ms). */
   disk: { low: LowDisk[]; since: number };
@@ -170,6 +173,7 @@ export const useApp = create<State>(() => ({
   items: [],
   launches: [],
   quota: null,
+  plans: [],
   disk: { low: [], since: 0 },
   boot: 0,
   openId: null,
@@ -444,7 +448,7 @@ function onPush(msg: ServerMsg): void {
       show();
       break;
     case "quota":
-      set({ quota: msg.quota });
+      set({ quota: msg.quota, plans: msg.plans ?? [] });
       break;
     case "disk": {
       const was = get().disk;

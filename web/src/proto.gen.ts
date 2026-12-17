@@ -1210,6 +1210,16 @@ work?: Work | null,
 lane: Lane, };
 
 /**
+ * Another agent's plan, apart from Claude's (backlog #468): `copilot` for the
+ * Copilot plan, read from GitHub while a Copilot session runs.
+ */
+export type PlanQuota = { 
+/**
+ * The agent whose plan it is.
+ */
+plan: string, quota: Quota, };
+
+/**
  * How often an active policy or habit was overridden since it was accepted,
  * and what the user did instead (backlog #309, protocol 59), from the
  * project's `policy.jsonl` (#308). Only policies that kept going at least once.
@@ -1356,7 +1366,8 @@ limits: Array<QuotaLimit>, };
  */
 export type QuotaLimit = { 
 /**
- * Claude Code's own name for it: `five_hour`, `seven_day`, `seven_day_opus`, …
+ * Claude Code's own name for it: `five_hour`, `seven_day`, `seven_day_opus`, …;
+ * for Copilot, GitHub's: `premium_interactions`, `chat`.
  */
 name: string, 
 /**
@@ -1691,7 +1702,12 @@ moves?: Array<Move>, }
  * (protocol 27).
  */
 launches?: Array<LaunchOffer>, }
-  | { "t": "quota", quota: Quota | null, }
+  | { "t": "quota", quota: Quota | null, 
+/**
+ * Other agents' plans, each its latest reading (backlog #468); older
+ * clients ignore it.
+ */
+plans?: Array<PlanQuota>, }
   | { "t": "disk", low: Array<LowDisk>, }
   | { "t": "clipboard", session: number, text: string, }
   | { "t": "graphics", session: number, x: number, y: number, data: string, };
