@@ -10,6 +10,9 @@ import { spawn } from "node:child_process";
 
 const VALK = __VALK_EXE__;
 const HOOK_MS = 5000;
+// The tools whose file a decision's scope is matched against, as `toolName`
+// names them.
+const FILE_TOOLS = ["Read", "Edit", "Write"];
 
 export default function (pi) {
   if (!process.env.VALK_SESSION) return;
@@ -21,6 +24,11 @@ export default function (pi) {
     (queue = queue.then(() => call(args, payload)).catch(() => ""));
   const hook = (ctx, event, extra) =>
     run(["hook", "pi"], { ...base(ctx), hook_event_name: event, ...extra });
+  // The project's decisions for an event, as `valk context-hook` gives them.
+  const context = (ctx, payload) =>
+    run(["context-hook", "pi"], { ...base(ctx), ...payload }).then(
+      (out) => field(out, "additionalContext") || "",
+    );
 
   let primed = false;
   // A call's input, from its `tool_call` to its `tool_execution_end`, which
@@ -39,16 +47,18 @@ export default function (pi) {
 
   pi.on("before_agent_start", async (event, ctx) => {
     if (event.messageType !== "user") return;
-    hook(ctx, "UserPromptSubmit", { prompt: event.prompt ?? "" });
-    if (primed) return;
-    primed = true;
-    // The first prompt of a session gets Valkyrie's few rules; the rest is
-    // the `valkyrie` skill, read when needed.
-    const out = await run(["context-hook", "pi"], {
-      ...base(ctx),
-      hook_event_name: "SessionStart",
-    });
-    const text = field(out, "additionalContext");
+    const prompt = event.prompt ?? "";
+    hook(ctx, "UserPromptSubmit", { prompt });
+    // What Claude gets (backlog #460): the session's start with its first
+    // prompt, then with each prompt the decisions it bears on. In that order,
+    // so a prompt isn't handed again what the start already gave.
+    const parts = [];
+    if (!primed) {
+      primed = true;
+      parts.push(await context(ctx, { hook_event_name: "SessionStart" }));
+    }
+    parts.push(await context(ctx, { hook_event_name: "UserPromptSubmit", prompt }));
+    const text = parts.filter(Boolean).join("\n\n");
     if (text) return { message: { customType: "valkyrie", content: text, display: false } };
   });
 
@@ -60,6 +70,16 @@ export default function (pi) {
     };
     inputs.set(event.toolCallId, payload.tool_input);
     if (event.parentToolCallId) payload.agent_id = event.parentToolCallId;
+    // The decisions scoped to a file pi opens, the first time (backlog #460),
+    // read before its next model call as Claude reads them. The call doesn't
+    // wait on them.
+    if (FILE_TOOLS.includes(payload.tool_name))
+      context(ctx, { hook_event_name: "PreToolUse", ...payload }).then((text) => {
+        if (!text) return;
+        try {
+          pi.sendMessage({ customType: "valkyrie", content: text, display: false }, { deliverAs: "steer" });
+        } catch {}
+      });
     if (payload.tool_name !== "Bash") return void hook(ctx, "PreToolUse", payload);
     // The merge guard (ADR-0015) answers a shell call before it runs.
     const out = await hook(ctx, "PreToolUse", payload);

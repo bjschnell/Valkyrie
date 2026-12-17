@@ -59,11 +59,13 @@ writes under its state folder (`agents/pi/`):
   decisions, file and take backlog items, write docs and wrap up, all through the
   `valk` CLI.
 
-Context reaches pi by pull, not push. The first prompt of a session carries a few
-lines: Valkyrie is there, load the skill, never merge or ship on your own, plus the
-user's habits and the project's constraints and pinned decisions. Everything else is
-a `valk decisions`, `valk todo` or `valk doc` call away. Claude and Codex also get
-each prompt's matching decisions and per-file context; pi doesn't.
+pi gets the context Claude gets. Its first prompt carries a line saying Valkyrie is
+there and pointing at the skill, then Claude's session-start block: your habits, the
+project's constraints and pinned decisions in full, and every other decision's title.
+After that, each prompt brings the decisions it bears on, and the first read or edit
+of a file brings the decisions scoped to it, which pi reads before its next model
+call. A trial on a local model found that without these, pi seldom looked decisions
+up on its own (backlog #431).
 
 After a restart, a pi session comes back with `pi --session <id>` and keeps its
 options. `--print`, `--mode json`/`rpc` and pi's package commands are one-shot and

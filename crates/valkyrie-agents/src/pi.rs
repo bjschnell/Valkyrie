@@ -331,6 +331,96 @@ await new Promise((r) => setTimeout(r, 500));
 process.stdout.write(JSON.stringify(sent));
 "#;
 
+    /// The extension under node, with a stand-in `valk` whose context hook
+    /// answers each event (backlog #460): pi's first prompt gets the start and
+    /// that prompt's decisions, in that order, the next prompt only its own,
+    /// and opening a file hands pi that file's before its next model call.
+    /// Skipped without node.
+    #[cfg(unix)]
+    #[test]
+    fn the_extension_hands_pi_what_claude_gets() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        if Command::new("node").arg("--version").output().is_err() {
+            eprintln!("no node; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("valk-pi-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("calls");
+        let valk = dir.join("valk");
+        let say = |text: &str| {
+            format!(r#"echo '{{"hookSpecificOutput":{{"additionalContext":"{text}"}}}}'"#)
+        };
+        std::fs::write(
+            &valk,
+            format!(
+                "#!/bin/sh
+p=$(cat)
+echo \"$1 $p\" >> '{}'
+[ \"$1\" = context-hook ] || exit 0
+case \"$p\" in
+  *SessionStart*) {};;
+  *UserPromptSubmit*) {};;
+  *PreToolUse*) {};;
+esac\n",
+                log.display(),
+                say("The start."),
+                say("For this prompt."),
+                say("For the file."),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&valk, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("ext.mjs"), extension(&valk)).unwrap();
+        std::fs::write(dir.join("drive.mjs"), PUSH_DRIVER).unwrap();
+        let out = Command::new("node")
+            .arg(dir.join("drive.mjs"))
+            .env("VALK_SESSION", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let message = |text: &str| json!({"message": {"customType": "valkyrie", "content": text, "display": false}});
+        assert_eq!(got["first"], message("The start.\n\nFor this prompt."));
+        assert_eq!(got["second"], message("For this prompt."));
+        assert_eq!(
+            got["sent"],
+            json!([[{"customType": "valkyrie", "content": "For the file.", "display": false},
+                {"deliverAs": "steer"}]])
+        );
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.contains(r#""tool_name":"Read","tool_input":{"file_path":"src/money.rs"}"#),
+            "{calls}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    const PUSH_DRIVER: &str = r#"
+import { pathToFileURL } from "node:url";
+const { default: ext } = await import(pathToFileURL(new URL("./ext.mjs", import.meta.url).pathname));
+const on = {};
+const sent = [];
+ext({ on: (name, f) => (on[name] = f), sendMessage: (m, o) => sent.push([m, o]) });
+const ctx = {
+  cwd: "/nowhere",
+  sessionManager: { getSessionId: () => "s1", getSessionFile: () => "/s/1.jsonl" },
+};
+const first = await on.before_agent_start({ messageType: "user", prompt: "Fix split()" }, ctx);
+const second = await on.before_agent_start({ messageType: "user", prompt: "And the report" }, ctx);
+await on.tool_call({ toolCallId: "t1", toolName: "read", input: { path: "src/money.rs" } }, ctx);
+await on.tool_call({ toolCallId: "t2", toolName: "bash", input: { command: "ls" } }, ctx);
+await new Promise((r) => setTimeout(r, 500));
+process.stdout.write(JSON.stringify({ first, second, sent }));
+"#;
+
     /// The extension under node, with a stand-in `valk` that blocks the first
     /// stop of a run (backlog #429): pi is asked to continue with the reason,
     /// the next stop says `stop_hook_active`, and the settle after it sends
