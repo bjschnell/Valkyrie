@@ -24,6 +24,10 @@ const NUMBERED = new RegExp(`^(\\s*)(${CURSOR})?\\s*(\\d)[.)]\\s+(.+?)\\s*$`, "u
 const POINTED = new RegExp(`^(\\s*)${CURSOR}\\s+(\\S.*?)\\s*$`, "u");
 const CURSOR_LINE = new RegExp(`^\\s*${CURSOR}(\\s|$)`, "u");
 const RULE = /^\s*[─━═]{8,}\s*$/u;
+/** A message you sent, as Copilot echoes it: `❯ <text>   20:23` (backlog #472). */
+const SENT_AT = /\s{2,}\d{1,2}:\d{2}\s*[│┃║]?\s*$/u;
+/** A box's left edge: Copilot draws its dialogs in one, `│ ❯ 1. Yes`. */
+const LEFT_EDGE = /^[│┃║]/u;
 /** A multi-select option's box, ticked or not: `[ ] Apple`, `[✔] Banana`. */
 const CHECKBOX = /^\[[ ✔✓xX×]\]\s/u;
 
@@ -33,7 +37,8 @@ const CHECKBOX = /^\[[ ✔✓xX×]\]\s/u;
  * question.
  */
 export function findChoices(lines: string[], lookback = 25): Choice[] {
-  const tail = lines.slice(Math.max(0, lines.length - lookback));
+  // A box's left edge reads as a space, so its options start a line as anyone's do.
+  const tail = lines.slice(Math.max(0, lines.length - lookback)).map((l) => l.replace(LEFT_EDGE, " "));
   const numbered = findNumbered(tail);
   const found = numbered.length >= 2 ? numbered : findPointed(tail);
   if (!found.some((c) => c.selected)) return [];
@@ -108,7 +113,8 @@ function findPointed(lines: string[]): Choice[] {
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!CURSOR_LINE.test(lines[i])) continue;
     const m = POINTED.exec(lines[i]);
-    if (!m) return [];
+    // Copilot's echo of a message you sent, its wrapped lines aligned under it.
+    if (!m || SENT_AT.test(lines[i])) return [];
     // The option text starts at the same column on every line.
     const column = lines[i].indexOf(m[2]);
     const option = (j: number) => {
