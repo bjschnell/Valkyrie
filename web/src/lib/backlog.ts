@@ -377,7 +377,7 @@ export function startAgent(item: Item | null | undefined, fallback: string | nul
 
 /** The agents an item, a handoff, the tutor or the wiki can start on: each takes
  * the brief as its first message (`valkyrie_proto::agent::BRIEFED`). */
-export const BRIEF_AGENTS = ["claude", "codex", "pi"] as const;
+export const BRIEF_AGENTS = ["claude", "codex", "pi", "copilot"] as const;
 export type BriefAgent = (typeof BRIEF_AGENTS)[number];
 export const isBriefAgent = (a: string | null | undefined): a is BriefAgent =>
   (BRIEF_AGENTS as readonly string[]).includes(a ?? "");
@@ -388,6 +388,7 @@ export const MODEL_CHOICES: Record<BriefAgent, string[]> = {
   claude: ["opus", "sonnet", "haiku"],
   codex: [],
   pi: [],
+  copilot: [],
 };
 
 /** The model the Launch field starts on: what `item` last ran with `agent`, else

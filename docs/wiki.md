@@ -5,7 +5,7 @@ The wiki is a set of pages agents write for agents about how a repository is bui
 ```sh
 valk wiki explore           # start an agent that maps this repository into pages
 valk wiki explore --stale   # start one that rewrites only the stale pages
-valk wiki explore --print   # print the brief instead (--agent codex or pi, -a to attach)
+valk wiki explore --print   # print the brief instead (--agent codex, pi or copilot, -a to attach)
 valk wiki                   # list the pages, stale ones marked
 valk wiki show daemon       # one page, with what it covers and its commit
 valk wiki rm daemon         # delete a page

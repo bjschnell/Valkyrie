@@ -885,6 +885,7 @@ function ItemCard({
                       <option value="claude">Claude</option>
                       <option value="codex">Codex</option>
                       <option value="pi">Pi</option>
+                      <option value="copilot">Copilot</option>
                     </select>
                     <input
                       aria-label="Model"

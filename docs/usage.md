@@ -26,7 +26,7 @@ valk remote web box        # box's web app in this machine's browser, paired
 
 ## Learning it: the tutor
 
-`valk tutor` starts an agent (Claude, or `--agent codex` or `pi`) that teaches Valkyrie
+`valk tutor` starts an agent (Claude, or `--agent codex`, `pi` or `copilot`) that teaches Valkyrie
 one hands-on lesson at a time: sessions and their states, driving one without
 attaching, the TUI, decisions, the backlog, the supervisor. It opens a shell
 pane beside itself for you to type in and reads what happened, so there is
@@ -120,9 +120,15 @@ screen, so a turn you stop with Esc stays "working" until the next prompt. All o
 this is built from GitHub's docs and hasn't been tested against a real `copilot`
 yet; tell us what's off.
 
+A backlog item starts on Copilot too: pick Copilot in the launch form (TUI `L`, the
+web card's agent field) or `valk todo launch N --agent copilot`; `--model` takes
+Copilot's model name (empty is its auto choice, the only one on Copilot Free). So
+do `valk handoff --to copilot`, `valk tutor --agent copilot` and `valk wiki explore
+--agent copilot`. Each passes its brief as `copilot -i "<brief>"`.
+
 Not there yet for Copilot: the merge guard, the Stop policies and wrap-up nudge,
-backlog launch and `handoff --to`, the tutor, the ghost pair, peer fixes, quota,
-per-file decisions, and the Chat tab and `valk sessions` history.
+the ghost pair, peer fixes, quota, per-file decisions, and the Chat tab and `valk
+sessions` history.
 
 ## One worktree per agent
 

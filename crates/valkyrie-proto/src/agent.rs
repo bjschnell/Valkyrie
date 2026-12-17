@@ -89,11 +89,27 @@ pub struct AgentStatus {
 }
 
 /// The agents Valkyrie can start on a brief (a backlog item, a handoff, the
-/// tutor, the wiki): each takes it as its first message and `--model` (codex
-/// `-m`) for the model.
-pub const BRIEFED: &[&str] = &["claude", "codex", "pi"];
+/// tutor, the wiki): each takes it as its first message (copilot with `-i`) and
+/// `--model` (codex `-m`) for the model. [`brief_command`] builds the line.
+pub const BRIEFED: &[&str] = &["claude", "codex", "pi", "copilot"];
 
-/// `BRIEFED`, read for an error: "claude, codex or pi".
+/// The command that starts `agent` on `brief`, on `model` unless it's empty.
+/// Copilot takes a first message only as `-i` (backlog #443); the others take it
+/// as their first argument.
+pub fn brief_command(agent: &str, model: &str, brief: String) -> Vec<String> {
+    let mut command = vec![agent.to_owned()];
+    if !model.is_empty() {
+        let flag = if agent == "codex" { "-m" } else { "--model" };
+        command.extend([flag.to_owned(), model.to_owned()]);
+    }
+    if agent == "copilot" {
+        command.push("-i".to_owned());
+    }
+    command.push(brief);
+    command
+}
+
+/// `BRIEFED`, read for an error: "claude, codex, pi or copilot".
 pub fn briefed_list() -> String {
     match BRIEFED.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
@@ -277,5 +293,25 @@ impl StepAction {
             StepAction::Continue => "carry on to the next piece of its chain",
             StepAction::Close => "close the session",
         }
+    }
+}
+
+#[cfg(test)]
+mod brief_tests {
+    use super::*;
+
+    #[test]
+    fn brief_commands_put_the_brief_where_each_agent_reads_it() {
+        let b = || "the brief".to_owned();
+        assert_eq!(brief_command("claude", "", b()), ["claude", "the brief"]);
+        assert_eq!(
+            brief_command("codex", "o3", b()),
+            ["codex", "-m", "o3", "the brief"]
+        );
+        assert_eq!(
+            brief_command("copilot", "gpt-5", b()),
+            ["copilot", "--model", "gpt-5", "-i", "the brief"]
+        );
+        assert_eq!(briefed_list(), "claude, codex, pi or copilot");
     }
 }

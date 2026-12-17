@@ -1517,6 +1517,7 @@ fn launch_window(frame: &mut ratatui::Frame, over: Rect, form: &LaunchForm, t: &
     let note = match form.field {
         Field::Model if form.agent == "claude" => "empty is the default; tab: opus, sonnet, haiku",
         Field::Model if form.agent == "pi" => "as pi names it (provider/id); empty is its default",
+        Field::Model if form.agent == "copilot" => "as copilot names it; empty is auto",
         Field::Model => "as codex names it; empty is its default",
         _ if !form.fresh => "goes back to its earlier checkout",
         Field::Agent => "the model follows the agent",
@@ -2168,7 +2169,11 @@ mod tests {
         assert_eq!(form.model.text(), "anthropic/claude-sonnet-4-5");
         form.field = Field::Agent;
         form.change(true);
+        assert_eq!((form.agent, form.model.text()), ("copilot", ""));
+        form.change(true);
         assert_eq!((form.agent, form.model.text()), ("claude", ""));
+        form.change(false);
+        assert_eq!(form.agent, "copilot");
         form.change(false);
         assert_eq!(form.agent, "pi");
         form.change(false);
