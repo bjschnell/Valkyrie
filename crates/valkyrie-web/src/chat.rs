@@ -1,7 +1,8 @@
 //! The Chat view (DESIGN §8.7): a session's agent conversation as messages and tool
 //! cards, read from the agent's own transcript (Claude's `~/.claude/projects/…/<id>.jsonl`,
 //! Codex's `~/.codex/sessions/…/rollout-….jsonl`, pi's
-//! `~/.pi/agent/sessions/--<dir>--/<time>_<id>.jsonl`). The daemon says where the file is.
+//! `~/.pi/agent/sessions/--<dir>--/<time>_<id>.jsonl`, Copilot's
+//! `~/.copilot/session-state/<id>/events.jsonl`). The daemon says where the file is.
 //! None of them is a stable interface, so all are read defensively: a line
 //! that doesn't parse, or that isn't understood, is skipped.
 //!
@@ -127,36 +128,42 @@ pub enum Agent {
     Claude,
     Codex,
     Pi,
+    Copilot,
 }
 
 impl Agent {
     /// Codex names its transcripts `rollout-<time>-<id>.jsonl`; pi's start with a
-    /// `{"type":"session","version":…}` header (backlog #430).
+    /// `{"type":"session","version":…}` header (backlog #430); Copilot's are
+    /// `events.jsonl`, starting with a `session.start` from `copilot-agent`
+    /// (backlog #469).
     pub fn of(path: &Path) -> Agent {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if name.starts_with("rollout-") {
-            Agent::Codex
-        } else if pi_header(path) {
+            return Agent::Codex;
+        }
+        let head = first_line(path);
+        if head["type"] == "session" && head["version"].is_number() {
             Agent::Pi
+        } else if head["type"] == "session.start" && head["data"]["producer"] == "copilot-agent" {
+            Agent::Copilot
         } else {
             Agent::Claude
         }
     }
 }
 
-/// Whether the file at `path` starts with pi's session header.
-fn pi_header(path: &Path) -> bool {
+/// The first line of the file at `path`, parsed; `Null` if it isn't JSON.
+fn first_line(path: &Path) -> Value {
     const HEAD: u64 = 64 * 1024;
     let mut head = Vec::new();
     if File::open(path)
         .and_then(|f| f.take(HEAD).read_to_end(&mut head))
         .is_err()
     {
-        return false;
+        return Value::Null;
     }
     let first = head.split(|&b| b == b'\n').next().unwrap_or_default();
-    serde_json::from_slice::<Value>(first)
-        .is_ok_and(|h| h["type"] == "session" && h["version"].is_number())
+    serde_json::from_slice::<Value>(first).unwrap_or(Value::Null)
 }
 
 /// What Claude Code writes as a user turn when Esc stops it.
@@ -169,6 +176,8 @@ pub struct Mapper {
     /// The session's directory; paths inside it read relative to it.
     repo: String,
     tools: HashMap<String, Item>,
+    /// A Copilot `apply_patch` call's cards, one per file, by the call's id.
+    patches: HashMap<String, Vec<String>>,
     marks: u64,
 }
 
@@ -178,6 +187,7 @@ impl Mapper {
             agent,
             repo: repo.trim_end_matches('/').to_owned(),
             tools: HashMap::new(),
+            patches: HashMap::new(),
             marks: 0,
         }
     }
@@ -193,6 +203,7 @@ impl Mapper {
             Agent::Claude => self.claude(&event),
             Agent::Codex => self.codex(&event),
             Agent::Pi => self.pi(&event),
+            Agent::Copilot => self.copilot(&event),
         }
     }
 
@@ -646,6 +657,231 @@ impl Mapper {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+impl Mapper {
+    // -- Copilot -------------------------------------------------------------------
+    //
+    // One event per line, `{type, data, id, timestamp}` (Copilot CLI 1.0.128):
+    // `user.message` with what you typed in `content` (hooks' context goes in
+    // `transformedContent`, not shown), `assistant.message` with `content` and
+    // `toolRequests`, `tool.execution_complete` with each call's result, and
+    // `abort` when you stop it. Its tools have their own names (`bash`, `view`,
+    // `apply_patch` with a patch for its argument); a shell call that exits
+    // non-zero still says `success`. Its turns end without a mark.
+
+    fn copilot(&mut self, event: &Value) -> Vec<Item> {
+        let at = event["timestamp"].as_str().map(str::to_owned);
+        let entry = event["id"].as_str().unwrap_or("").to_owned();
+        let data = &event["data"];
+        match event["type"].as_str() {
+            Some("user.message") => {
+                let (text, pasted) = unpaste(data["content"].as_str().unwrap_or(""));
+                let mut typed: Vec<String> = Vec::new();
+                let text = text.trim();
+                if (pasted && !text.is_empty()) || typed_by_you(text) {
+                    typed.push(text.to_owned());
+                }
+                let images = data["attachments"]
+                    .as_array()
+                    .map_or(0, |a| a.iter().filter(|a| a["type"] == "image").count());
+                typed.extend(std::iter::repeat_n("[image]".to_owned(), images));
+                if typed.is_empty() {
+                    return Vec::new();
+                }
+                vec![Item::User {
+                    id: entry,
+                    text: clip(&typed.join("\n"), MAX_TEXT),
+                    at,
+                }]
+            }
+            Some("assistant.message") => {
+                let id = data["messageId"].as_str().unwrap_or(&entry).to_owned();
+                let mut out = Vec::new();
+                let text = data["content"].as_str().unwrap_or("").trim();
+                if !text.is_empty() {
+                    out.push(Item::Say {
+                        id: id.clone(),
+                        text: clip(text, MAX_TEXT),
+                        at,
+                    });
+                }
+                for (i, call) in data["toolRequests"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let call_id = call["toolCallId"]
+                        .as_str()
+                        .map_or_else(|| format!("{id}:{i}"), str::to_owned);
+                    let name = call["name"].as_str().unwrap_or("tool");
+                    let args = &call["arguments"];
+                    match (name, args.as_str()) {
+                        ("apply_patch", Some(patch)) => out.extend(self.patch(&call_id, patch)),
+                        _ => {
+                            let (name, args) = copilot_tool(name, args);
+                            out.push(self.tool(call_id, &name, &args));
+                        }
+                    }
+                }
+                out
+            }
+            Some("tool.execution_complete") => {
+                let id = data["toolCallId"].as_str().unwrap_or("");
+                let (status, output) = match data["success"] == true {
+                    false => {
+                        let status = match data["error"]["code"].as_str() {
+                            Some("denied") => Status::Denied,
+                            _ => Status::Error,
+                        };
+                        let why = data["error"]["message"].as_str().unwrap_or("");
+                        (status, why.to_owned())
+                    }
+                    true => {
+                        let output = result_text(&data["result"]["content"]);
+                        let output = shell_footer(&output).to_owned();
+                        match data["shellExecution"]["exitCode"].as_i64() {
+                            Some(code) if code != 0 => {
+                                (Status::Error, format!("exit {code}\n{output}"))
+                            }
+                            _ => (Status::Ok, output),
+                        }
+                    }
+                };
+                if let Some(cards) = self.patches.remove(id) {
+                    return cards
+                        .iter()
+                        .filter_map(|card| self.finish(card, status, ""))
+                        .collect();
+                }
+                self.finish(id, status, &output).into_iter().collect()
+            }
+            Some("abort") => vec![self.mark("Interrupted".into(), at)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// An `apply_patch` call's cards, one per file it touches, running.
+    fn patch(&mut self, call: &str, patch: &str) -> Vec<Item> {
+        let mut out = Vec::new();
+        let mut cards = Vec::new();
+        for (n, (op, path, body)) in patch_files(patch).into_iter().enumerate() {
+            let card = format!("{call}-{n}");
+            let file = rel(path, &self.repo);
+            let item = match op {
+                "Add" => {
+                    let content: Vec<&str> = body
+                        .lines()
+                        .map(|l| l.strip_prefix('+').unwrap_or(l))
+                        .collect();
+                    let args = json!({"file_path": path, "content": content.join("\n")});
+                    self.tool(card.clone(), "Write", &args)
+                }
+                "Delete" => {
+                    let item = Item::Tool {
+                        id: card.clone(),
+                        tool: "Delete".into(),
+                        summary: one_line(&file),
+                        status: Status::Running,
+                        detail: Detail {
+                            file: Some(file),
+                            ..Detail::default()
+                        },
+                    };
+                    self.tools.insert(card.clone(), item.clone());
+                    item
+                }
+                _ => {
+                    let diff = format!("--- a/{file}\n+++ b/{file}\n{}", body.trim_end());
+                    let (added, removed) = count_diff(&diff);
+                    let item = Item::Tool {
+                        id: card.clone(),
+                        tool: "Edit".into(),
+                        summary: one_line(&format!("{file} (+{added}/-{removed})")),
+                        status: Status::Running,
+                        detail: Detail {
+                            file: Some(file),
+                            diff: Some(clip(&diff, MAX_DETAIL)),
+                            ..Detail::default()
+                        },
+                    };
+                    self.tools.insert(card.clone(), item.clone());
+                    item
+                }
+            };
+            out.push(item);
+            cards.push(card);
+        }
+        if !cards.is_empty() {
+            self.patches.insert(call.to_owned(), cards);
+        }
+        out
+    }
+}
+
+/// A patch's files: `*** Update File: <path>`, `*** Add File:` or `*** Delete
+/// File:`, each with the lines under it, as Copilot's (and Codex's)
+/// `apply_patch` writes them.
+fn patch_files(patch: &str) -> Vec<(&'static str, &str, String)> {
+    let mut files: Vec<(&'static str, &str, String)> = Vec::new();
+    for line in patch.lines() {
+        let header = [
+            ("Update", "*** Update File: "),
+            ("Add", "*** Add File: "),
+            ("Delete", "*** Delete File: "),
+        ]
+        .into_iter()
+        .find_map(|(op, prefix)| line.strip_prefix(prefix).map(|path| (op, path.trim())));
+        if let Some((op, path)) = header {
+            files.push((op, path, String::new()));
+        } else if line.starts_with("*** ") {
+            // `*** Begin Patch`, `*** End Patch`, `*** Move to:`, `*** End of File`.
+        } else if let Some((_, _, body)) = files.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    files
+}
+
+/// A Copilot shell call's output without the `<shellId: N completed with exit
+/// code C>` line it ends with.
+fn shell_footer(output: &str) -> &str {
+    let output = output.trim_end();
+    match output.rsplit_once('\n') {
+        Some((rest, last)) if last.starts_with("<shellId: ") => rest,
+        None if output.starts_with("<shellId: ") => "",
+        _ => output,
+    }
+}
+
+/// A Copilot tool call under the name and arguments Claude's would have, so it
+/// gets the same card. `edit` and `create` are the tools Copilot's other models
+/// use (not seen in a recording yet).
+fn copilot_tool(name: &str, args: &Value) -> (String, Value) {
+    let path = &args["path"];
+    match name {
+        "bash" | "powershell" => ("Bash".into(), json!({ "command": args["command"] })),
+        "view" => ("Read".into(), json!({ "file_path": path })),
+        "glob" => (
+            "Glob".into(),
+            json!({ "pattern": args["pattern"], "path": args["paths"] }),
+        ),
+        "rg" | "grep" => (
+            "Grep".into(),
+            json!({ "pattern": args["pattern"], "path": args["paths"] }),
+        ),
+        "edit" => (
+            "Edit".into(),
+            json!({ "file_path": path, "old_string": args["old_str"], "new_string": args["new_str"] }),
+        ),
+        "create" => (
+            "Write".into(),
+            json!({ "file_path": path, "content": args["file_text"] }),
+        ),
+        _ => (name.to_owned(), args.clone()),
     }
 }
 
@@ -1254,6 +1490,157 @@ mod tests {
         );
         assert_eq!(look(Some(path.clone()), Some(&path), false), Look::Stay);
         assert_eq!(look(None, None, false), Look::Missing);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Lines as Copilot CLI 1.0.128 wrote them (trimmed), backlog #469.
+    #[test]
+    fn a_copilot_turn() {
+        let ev = |t: &str, id: &str, data: Value| {
+            json!({"type": t, "id": id, "data": data,
+            "timestamp": "2026-12-17T06:37:56.183Z", "parentId": null})
+        };
+        let items = feed(
+            Agent::Copilot,
+            &[
+                ev(
+                    "session.start",
+                    "e0",
+                    json!({"producer": "copilot-agent", "sessionId": "s"}),
+                ),
+                ev(
+                    "user.message",
+                    "e1",
+                    json!({"content": "fix add", "transformedContent":
+                    "<current_datetime>…</current_datetime>\n\nfix add\n\nValkyrie: decisions…"}),
+                ),
+                ev(
+                    "assistant.message",
+                    "e2",
+                    json!({"messageId": "m1", "content": "",
+                    "toolRequests": [{"toolCallId": "c1", "name": "view",
+                        "arguments": {"path": "/w/app/calc.py"}}]}),
+                ),
+                ev(
+                    "tool.execution_complete",
+                    "e3",
+                    json!({"toolCallId": "c1", "success": true,
+                    "result": {"content": "1. def add(a, b):"}}),
+                ),
+                ev(
+                    "assistant.message",
+                    "e4",
+                    json!({"messageId": "m2", "content": "",
+                    "toolRequests": [{"toolCallId": "c2", "name": "apply_patch", "arguments":
+                        "*** Begin Patch\n*** Update File: /w/app/calc.py\n@@\n def add(a, b):\n-    return a - b\n+    return a + b\n*** End Patch\n"}]}),
+                ),
+                ev(
+                    "tool.execution_complete",
+                    "e5",
+                    json!({"toolCallId": "c2", "success": true,
+                    "result": {"content": "Modified 1 file(s)"}}),
+                ),
+                ev(
+                    "assistant.message",
+                    "e6",
+                    json!({"messageId": "m3", "content": "",
+                    "toolRequests": [{"toolCallId": "c3", "name": "bash",
+                        "arguments": {"command": "cargo build", "mode": "sync"}}]}),
+                ),
+                ev(
+                    "tool.execution_complete",
+                    "e7",
+                    json!({"toolCallId": "c3", "success": true,
+                    "shellExecution": {"exitCode": 101}, "result": {"content":
+                        "error: could not find `Cargo.toml`\n<shellId: 0 completed with exit code 101>"}}),
+                ),
+                ev(
+                    "assistant.message",
+                    "e8",
+                    json!({"messageId": "m4", "content": "",
+                    "toolRequests": [{"toolCallId": "c4", "name": "bash",
+                        "arguments": {"command": "gh pr merge 1"}}]}),
+                ),
+                ev(
+                    "tool.execution_complete",
+                    "e9",
+                    json!({"toolCallId": "c4", "success": false,
+                    "error": {"message": "Denied by preToolUse hook: merging is the user's", "code": "denied"}}),
+                ),
+                ev(
+                    "assistant.message",
+                    "e10",
+                    json!({"messageId": "m5", "phase": "final_answer",
+                    "content": "Fixed `add`."}),
+                ),
+                ev("abort", "e11", json!({"reason": "user_initiated"})),
+            ],
+        );
+        assert_eq!(
+            kinds(&items),
+            [
+                "user fix add",
+                "Read calc.py Ok",
+                "Edit calc.py (+1/-1) Ok",
+                "Bash cargo build Error",
+                "Bash gh pr merge 1 Denied",
+                "say Fixed `add`.",
+                "mark Interrupted",
+            ]
+        );
+        let Item::Tool { detail, .. } = &items[3] else {
+            panic!("{:?}", items[3]);
+        };
+        assert_eq!(
+            detail.result.as_deref(),
+            Some("exit 101\nerror: could not find `Cargo.toml`")
+        );
+        let Item::Tool { detail, .. } = &items[2] else {
+            panic!("{:?}", items[2]);
+        };
+        assert!(
+            detail
+                .diff
+                .as_deref()
+                .unwrap()
+                .contains("+    return a + b")
+        );
+    }
+
+    #[test]
+    fn a_copilot_patch_gets_a_card_per_file() {
+        let patch = "*** Begin Patch\n*** Add File: /w/app/new.txt\n+hello\n*** Delete File: /w/app/old.txt\n*** End Patch\n";
+        let mut m = Mapper::new(Agent::Copilot, "/w/app");
+        let started = m.patch("c9", patch);
+        assert_eq!(
+            kinds(&started),
+            ["Write new.txt (+1 lines) Running", "Delete old.txt Running"]
+        );
+        let done = m.line(
+            json!({"type": "tool.execution_complete", "id": "e",
+                   "data": {"toolCallId": "c9", "success": true, "result": {"content": "ok"}}})
+            .to_string()
+            .as_bytes(),
+        );
+        assert_eq!(
+            kinds(&done),
+            ["Write new.txt (+1 lines) Ok", "Delete old.txt Ok"]
+        );
+    }
+
+    #[test]
+    fn a_copilot_transcript_is_told_by_its_first_line() {
+        let dir = std::env::temp_dir().join(format!("valk-chat-cp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"session.start\",\"data\":{\"producer\":\"copilot-agent\"}}\n",
+        )
+        .unwrap();
+        assert_eq!(Agent::of(&path), Agent::Copilot);
+        std::fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+        assert_eq!(Agent::of(&path), Agent::Claude);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

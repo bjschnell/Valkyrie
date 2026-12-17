@@ -112,6 +112,7 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
         codex_failure(&mut payload);
     }
     if agent == "copilot" {
+        copilot_transcript(&mut payload);
         copilot_reply(&mut payload);
         copilot_failure(&mut payload);
     }
@@ -224,6 +225,22 @@ fn copilot_reply(payload: &mut Value) {
     };
     if let Some(reply) = valkyrie_agents::copilot::final_answer(Path::new(transcript)) {
         payload["last_assistant_message"] = reply.into();
+    }
+}
+
+/// Copilot names its transcript only on `Stop`; the daemon takes a session's
+/// from `SessionStart` or a prompt (backlog #469), so every payload without one
+/// gets the path its conversation id gives.
+fn copilot_transcript(payload: &mut Value) {
+    if payload["transcript_path"].is_string() {
+        return;
+    }
+    let home = valkyrie_agents::copilot::home();
+    let id = payload["session_id"]
+        .as_str()
+        .or(payload["sessionId"].as_str());
+    if let Some(path) = id.and_then(|id| valkyrie_agents::copilot::transcript_in(&home, id)) {
+        payload["transcript_path"] = path.to_string_lossy().into_owned().into();
     }
 }
 
@@ -778,11 +795,8 @@ pub fn copilot_commands(exe: &Path) -> (String, String) {
 /// Valkyrie's file among Copilot's user hooks: `$COPILOT_HOME/hooks/valkyrie.json`,
 /// else `~/.copilot/hooks/valkyrie.json`.
 pub fn copilot_hooks_path() -> PathBuf {
-    let home = std::env::var_os("COPILOT_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| valkyrie_proto::home_dir().join(".copilot"));
-    home.join("hooks")
+    valkyrie_agents::copilot::home()
+        .join("hooks")
         .join(valkyrie_agents::copilot::HOOKS_FILE)
 }
 
@@ -1089,6 +1103,30 @@ mod tests {
         assert!(out["hookSpecificOutput"].is_null());
         assert_eq!(post["valk_ghost_delivered"], true);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copilot_payload_names_its_transcript_from_the_first_prompt() {
+        let mut p = json!({"hook_event_name": "UserPromptSubmit", "session_id": "ab-12"});
+        copilot_transcript(&mut p);
+        let path = Path::new(p["transcript_path"].as_str().unwrap());
+        assert!(
+            path.ends_with(
+                Path::new("session-state")
+                    .join("ab-12")
+                    .join("events.jsonl")
+            ),
+            "{}",
+            path.display()
+        );
+        // Stop's own is kept.
+        let mut stop = json!({"hook_event_name": "Stop", "session_id": "ab-12",
+            "transcript_path": "/x/events.jsonl"});
+        copilot_transcript(&mut stop);
+        assert_eq!(stop["transcript_path"], "/x/events.jsonl");
+        let mut odd = json!({"hook_event_name": "UserPromptSubmit", "session_id": "../x"});
+        copilot_transcript(&mut odd);
+        assert!(odd["transcript_path"].is_null());
     }
 
     #[test]

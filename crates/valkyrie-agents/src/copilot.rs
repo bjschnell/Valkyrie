@@ -103,6 +103,23 @@ pub fn failure(payload: &Value) -> Option<String> {
     (code != 0).then(|| format!("Exit code {code}\n{}", output.trim_end()))
 }
 
+/// Copilot's config directory: `$COPILOT_HOME` when absolute, else `~/.copilot`.
+pub fn home() -> std::path::PathBuf {
+    std::env::var_os("COPILOT_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| valkyrie_proto::home_dir().join(".copilot"))
+}
+
+/// Where Copilot keeps conversation `id`'s transcript,
+/// `<home>/session-state/<id>/events.jsonl` (backlog #469). Its hooks name it
+/// only on `Stop`; the Chat view wants it from the first prompt. `None` for an
+/// id that isn't a plain uuid-like name.
+pub fn transcript_in(home: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+    let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    plain.then(|| home.join("session-state").join(id).join("events.jsonl"))
+}
+
 /// How much of the end of a transcript is read for the last reply.
 const TRANSCRIPT_TAIL: u64 = 512 * 1024;
 
@@ -519,6 +536,17 @@ mod tests {
                 assert_eq!(list[1]["bash"], ctx);
             }
         }
+    }
+
+    #[test]
+    fn a_conversations_transcript_is_under_session_state() {
+        let home = std::path::Path::new("/h/.copilot");
+        assert_eq!(
+            transcript_in(home, "dd1bcb88-c63d-4886-ba69-2cae0a33edb0"),
+            Some(home.join("session-state/dd1bcb88-c63d-4886-ba69-2cae0a33edb0/events.jsonl"))
+        );
+        assert_eq!(transcript_in(home, "../../etc"), None);
+        assert_eq!(transcript_in(home, ""), None);
     }
 
     /// As recorded from Copilot CLI 1.0.128 (backlog #461).

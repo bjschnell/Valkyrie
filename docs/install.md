@@ -287,7 +287,7 @@ short code it shows into the new device's pairing screen. `valk web pair` prints
 one too. `valk web devices` lists paired devices, and `valk web revoke <name>`
 unpairs one (and stops its notifications).
 
-**Chat.** A Claude Code or Codex session opens on its Chat tab: the conversation from the
+**Chat.** A Claude Code, Codex, pi or Copilot session opens on its Chat tab: the conversation from the
 agent's own transcript, with each tool call as a card you can open for the command, diff
 or output. The Terminal tab is the live screen. A `claude` typed at a shell prompt is
 found too. A Codex typed at a prompt needs `valk setup codex` once.

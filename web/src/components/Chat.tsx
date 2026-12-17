@@ -61,7 +61,7 @@ export function ChatView({
       <div ref={scroller} className="chat empty">
         <p>No conversation to show yet.</p>
         <p className="muted">
-          Chat reads Claude Code's, Codex's and pi's own transcripts. This session hasn't named one, so start a
+          Chat reads Claude Code's, Codex's, pi's and Copilot's own transcripts. This session hasn't named one, so start a
           prompt, or use the terminal.
         </p>
         {/* On Watch, one of several: not the view's primary button (rule 2). */}
