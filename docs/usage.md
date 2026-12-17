@@ -140,9 +140,14 @@ A stuck Copilot session gets the ghost pair's second look too: a failed shell
 command counts as a failure (Copilot reports it as a finished call with an exit
 code), and the suggestion comes on its next tool call or prompt.
 
+The web app's Chat tab reads Copilot's own transcript
+(`~/.copilot/session-state/<id>/events.jsonl`) from the first prompt, its
+`apply_patch` edits as a diff card per file. `valk sessions` lists and searches
+Copilot sessions from Valkyrie's own record of their hooks.
+
 Not there yet for Copilot: peer fixes and the warning about lines
 another agent owns (Copilot edits by patch, which Valkyrie doesn't read for lines
-yet), quota, and the Chat tab and `valk sessions` history.
+yet), and quota.
 
 ## One worktree per agent
 
