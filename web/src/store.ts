@@ -18,6 +18,7 @@ import type {
   WatchedPr,
   PrReview,
   WebServerState,
+  FollowMainState,
   PastSession,
   RepoEdit,
   RepoList,
@@ -1065,6 +1066,15 @@ export async function webServerConfig(
   if (!conn) throw new Error("not connected");
   const reply = await conn.request({ t: "web_server_config", ...change });
   if (reply.t !== "web_server_state") throw new Error("unexpected reply");
+  return reply.state;
+}
+
+/** Whether the daemon follows main (backlog #377), after setting it when `on`
+ * is given. Throws with the daemon's reason (an agent asking, a versioned release). */
+export async function followMain(on?: boolean): Promise<FollowMainState> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request(on === undefined ? { t: "follow_main" } : { t: "follow_main", on });
+  if (reply.t !== "follow_main") throw new Error("unexpected reply");
   return reply.state;
 }
 
