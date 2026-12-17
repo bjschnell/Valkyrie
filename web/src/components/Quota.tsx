@@ -3,7 +3,8 @@ import { useApp } from "../store";
 
 /** How much of the Claude plan is used, a bar per window, so a long session isn't
  * started on the last few percent. Nothing until Claude Code has said. `quiet`
- * drops the bars to a line of text, for the inbox, where it isn't the point. */
+ * makes it a smaller, softer line, for the inbox and the Start agents footer,
+ * where it isn't the point; the bars stay, so it reads the same everywhere. */
 export function QuotaMeter({ quiet = false }: { quiet?: boolean } = {}) {
   const quota = useApp((s) => s.quota);
   const now = useApp((s) => s.now);
@@ -19,11 +20,9 @@ export function QuotaMeter({ quiet = false }: { quiet?: boolean } = {}) {
           title={w.resets ?? undefined}
         >
           <span className="quota-label">{w.label}</span>
-          {!quiet && (
-            <span className="quota-bar" aria-hidden>
-              <span style={{ width: `${w.used}%` }} />
-            </span>
-          )}
+          <span className="quota-bar" aria-hidden>
+            <span style={{ width: `${w.used}%` }} />
+          </span>
           <span className="quota-used">
             {w.level === "reset" ? "reset" : `${w.used}%`}
           </span>
