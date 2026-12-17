@@ -165,6 +165,14 @@ fn merge_guard(agent: &str, payload: &mut Value, repo: &dyn crate::guard::Repo) 
         ),
     };
     payload["valk_merge_guard"] = serde_json::json!({"kind": hit.kind(), "decision": decision});
+    // Copilot reads the decision at the top level (backlog #444), not under
+    // Claude's `hookSpecificOutput`.
+    if agent == "copilot" {
+        return Some(serde_json::json!({
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }));
+    }
     Some(serde_json::json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -292,10 +300,12 @@ fn send(
 /// Whether `agent`'s `Stop` hook can keep a turn going, so the policies answer
 /// its stops (ADR-0013 §5): Claude's, Codex's since 0.177.0 (backlog #356),
 /// which takes the same `{"decision": "block", "reason": …}` and marks the next
-/// stop `stop_hook_active`, and pi's, whose extension sends Stop from
-/// `agent_before_settle` and continues the run with the reason (backlog #429).
+/// stop `stop_hook_active`, pi's, whose extension sends Stop from
+/// `agent_before_settle` and continues the run with the reason (backlog #429),
+/// and Copilot's, which takes Claude's block and starts another turn from the
+/// reason, marking the next stop `stop_hook_active` (checked live, #442/#444).
 fn polices(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "pi")
+    matches!(agent, "claude" | "codex" | "pi" | "copilot")
 }
 
 /// On a main-thread `Stop`, the user's accepted policies (ADR-0013): the text to
@@ -1154,6 +1164,22 @@ mod tests {
         assert_eq!(answer["permissionDecision"], "deny");
         let reason = answer["permissionDecisionReason"].as_str().unwrap();
         assert!(reason.contains("default branch (main)") && reason.contains("is ready"));
+    }
+
+    /// Copilot reads the decision at the top level (backlog #444).
+    #[test]
+    fn the_merge_guard_refuses_copilot_at_the_top_level() {
+        let mut payload = pre_tool("gh pr merge 81 --squash");
+        let out = merge_guard("copilot", &mut payload, &OnMain).unwrap();
+        assert_eq!(out["permissionDecision"], "deny");
+        assert!(out["hookSpecificOutput"].is_null());
+        let reason = out["permissionDecisionReason"].as_str().unwrap();
+        assert!(reason.contains("merges a pull request"), "{reason}");
+        assert_eq!(
+            payload["valk_merge_guard"],
+            json!({"kind": "merge", "decision": "deny"})
+        );
+        assert!(polices("copilot"));
     }
 
     #[test]
