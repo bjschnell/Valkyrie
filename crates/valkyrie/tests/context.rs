@@ -2003,6 +2003,96 @@ fn a_prompt_gets_the_decisions_it_bears_on_once_a_session() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// pi's lean start is logged as served, as Claude's block is (backlog #431):
+/// the constraint it carries in full is a `block` serve for that session, and a
+/// gotcha it leaves to the skill isn't served at all.
+#[test]
+fn pi_s_lean_start_is_logged_as_served() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-pi-lean-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let base = dir.join("context");
+    for d in [&dir, &base] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    }
+    let store = valkyrie_context::Store::new(&base);
+    let human = valkyrie_proto::Provenance {
+        by: "human".into(),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for (kind, title) in [
+        (
+            valkyrie_proto::DecisionKind::Constraint,
+            "Never push to main",
+        ),
+        (
+            valkyrie_proto::DecisionKind::Gotcha,
+            "The fixture server needs port 9000 free",
+        ),
+    ] {
+        let new = valkyrie_proto::NewDecision {
+            cwd: repo.clone(),
+            title: title.into(),
+            body: "Because.".into(),
+            kind,
+            propose: false,
+            supersedes: None,
+            review_every: None,
+            session: None,
+            scope: None,
+        };
+        ids.push(store.decide(&new, human.clone(), 1).unwrap().id);
+    }
+    let mut c = Command::new(BIN);
+    c.args(["context-hook", "pi"])
+        .current_dir(&repo)
+        .env("VALK_SESSION", "1")
+        .env("VALK_CONTEXT", &base)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env_remove("VALK_SOCKET")
+        .env_remove("VALK_SESSION_HOOKS")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            serde_json::json!({"hook_event_name":"SessionStart","session_id":"pi-1","cwd":repo})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    assert!(out.contains("Never push to main"), "{out}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let served: Vec<_> = store
+        .served(&valkyrie_context::project::root(&repo), now)
+        .into_iter()
+        .map(|s| (s.session, s.id, s.layer))
+        .collect();
+    assert_eq!(
+        served,
+        [(
+            "pi-1".to_owned(),
+            ids[0],
+            valkyrie_context::served::Layer::Block
+        )],
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// ADR-0014 §2: the first `Read`, `Edit` or `Write` of a file in a decision's
 /// scope adds its body, once a session; the start block's bodies count as had.
 #[test]

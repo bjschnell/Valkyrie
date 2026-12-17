@@ -1001,12 +1001,21 @@ pub fn hook(agent: &str, ambient: bool) {
         "SessionStart" if agent == "pi" => {
             let root = valkyrie_context::project::root(&cwd);
             let store = valkyrie_context::Store::new(store_base());
-            valkyrie_context::inject::lean(
+            let (text, shown) = valkyrie_context::inject::lean(
                 &root,
                 &store.load(&root),
                 &store.load(&valkyrie_context::project::user()),
                 &valk_command(),
-            )
+            );
+            // Logged as Claude's block is, so `valk stats` and the serving
+            // counts see what pi had (backlog #431).
+            if let Some(session) = payload["session_id"].as_str().filter(|s| !s.is_empty()) {
+                let serves = shown
+                    .iter()
+                    .map(|id| (*id, valkyrie_context::served::Layer::Block));
+                record_served(&store, &root, session, serves);
+            }
+            text
         }
         _ if agent == "pi" => return,
         "SessionStart" => {
