@@ -21,8 +21,26 @@ export interface KeyLike {
 export interface KeyOptions {
   /** A Mac keyboard: Option types characters there, and nothing says AltGr. */
   mac?: boolean;
-  /** The program is an agent that takes Esc Enter as a new line in its message. */
-  agent?: boolean;
+  /** What Shift+Enter sends: the program's own new line in its message (see `newLineFor`). */
+  newLine?: string;
+}
+
+/**
+ * The bytes `program` reads as a new line in its message, for Shift+Enter, or
+ * `undefined` for a plain Enter. Claude Code, Codex and Copilot read Esc Enter as
+ * one; to Pi Esc Enter is Alt+Enter, which sends, so it gets Ctrl+J (backlog
+ * #464). Only for agents: to bash Esc Enter switches to vi editing, and in vim it
+ * leaves insert mode.
+ */
+export function newLineFor(program: string): string | undefined {
+  switch (program) {
+    case "claude":
+    case "codex":
+    case "copilot":
+      return "\x1b\r";
+    case "pi":
+      return "\n";
+  }
 }
 
 /** Keys that end a CSI sequence with a letter: `ESC [ A`, or `ESC [ 1 ; 5 A` modified. */
@@ -104,10 +122,10 @@ export function encodeKey(e: KeyLike, modes?: Modes, options: KeyOptions = {}): 
 
   switch (e.key) {
     case "Enter":
-      // Shift+Enter is a new line in Claude Code, Codex and Copilot, which read Esc Enter
-      // as one. Only for them: to bash Esc Enter switches to vi editing, and in
-      // vim it leaves insert mode. A terminal sends Enter for it, so that's the rest.
-      return bytes(alt || (e.shiftKey && options.agent) ? "\x1b\r" : "\r");
+      // Shift+Enter is the agent's new line (`newLineFor`). A terminal sends Enter
+      // for it, so that's the rest.
+      if (alt) return bytes("\x1b\r");
+      return bytes((e.shiftKey && options.newLine) || "\r");
     case "Tab":
       return e.shiftKey ? bytes("\x1b[Z") : meta("\t");
     case "Backspace":

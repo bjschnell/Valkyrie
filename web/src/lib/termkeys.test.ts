@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Modes } from "../proto";
-import { copiedRows, copiedText, encodeKey, fitSize, focusBytes, pasteBytes, wheelBytes, type KeyLike } from "./termkeys";
+import { copiedRows, copiedText, encodeKey, fitSize, focusBytes, newLineFor, pasteBytes, wheelBytes, type KeyLike } from "./termkeys";
 
 const text = (bytes: number[] | null) => (bytes === null ? null : new TextDecoder().decode(new Uint8Array(bytes)));
 const modes = (m: Partial<Modes> = {}): Modes => ({ app_cursor: false, bracketed_paste: false, alt_screen: false, ...m });
@@ -94,7 +94,11 @@ describe("encodeKey", () => {
   it("encodes the editing keys", () => {
     expect(text(encodeKey(key("Enter")))).toBe("\r");
     expect(text(encodeKey(key("Enter", "", "shift")))).toBe("\r");
-    expect(text(encodeKey(key("Enter", "", "shift"), undefined, { agent: true }))).toBe("\x1b\r");
+    expect(text(encodeKey(key("Enter", "", "shift"), undefined, { newLine: newLineFor("claude") }))).toBe("\x1b\r");
+    // Esc Enter sends in Pi; Ctrl+J is its new line (backlog #464).
+    expect(text(encodeKey(key("Enter", "", "shift"), undefined, { newLine: newLineFor("pi") }))).toBe("\n");
+    expect(text(encodeKey(key("Enter", "", "shift"), undefined, { newLine: newLineFor("bash") }))).toBe("\r");
+    expect(text(encodeKey(key("Enter", "", "alt"), undefined, { newLine: newLineFor("pi") }))).toBe("\x1b\r");
     expect(text(encodeKey(key("Enter", "", "alt")))).toBe("\x1b\r");
     expect(text(encodeKey(key("Tab")))).toBe("\t");
     expect(text(encodeKey(key("Tab", "", "shift")))).toBe("\x1b[Z");
