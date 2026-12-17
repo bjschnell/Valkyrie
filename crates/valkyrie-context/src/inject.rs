@@ -83,7 +83,14 @@ pub fn skill_file(valk: &str) -> String {
 /// What a lean agent (pi) gets with its first prompt: that Valkyrie is there and
 /// its skill says how to use it, the one boundary, the user's habits, and the
 /// decisions that hold everywhere, in full. The rest stays a `valk` call away.
-pub fn lean(root: &Path, decisions: &[Decision], user: &[Decision], valk: &str) -> String {
+/// With the ids of the project's decisions it lists, for the serving log
+/// (backlog #431), as [`laid_out`] gives Claude's.
+pub fn lean(
+    root: &Path,
+    decisions: &[Decision],
+    user: &[Decision],
+    valk: &str,
+) -> (String, Vec<u32>) {
     let name = root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -111,12 +118,14 @@ pub fn lean(root: &Path, decisions: &[Decision], user: &[Decision], valk: &str) 
             .then(b.id.cmp(&a.id))
     });
     let mut listed = String::new();
+    let mut shown = Vec::new();
     for d in &rules {
         let line = entry(d, now, true);
         if out.len() + listed.len() + line.len() > BUDGET {
             break;
         }
         listed.push_str(&line);
+        shown.push(d.id);
     }
     if !listed.is_empty() {
         out.push_str(&format!(
@@ -125,7 +134,7 @@ pub fn lean(root: &Path, decisions: &[Decision], user: &[Decision], valk: &str) 
         ));
         out.push_str(&listed);
     }
-    out
+    (out, shown)
 }
 
 /// Where a bug in Valkyrie itself goes from a project that isn't Valkyrie (`root`):
@@ -414,7 +423,8 @@ mod tests {
         use DecisionKind::*;
         use DecisionStatus::*;
         let all = [d(1, Constraint, Active, 1), d(2, Gotcha, Active, 2)];
-        let text = lean(Path::new("/r/app"), &all, &[], "valk");
+        let (text, shown) = lean(Path::new("/r/app"), &all, &[], "valk");
+        assert_eq!(shown, [1]);
         assert!(text.contains("`valkyrie` skill"), "{text}");
         assert!(text.contains("merging is the user's review"), "{text}");
         assert!(text.contains("- #1 [constraint] Title 1: Body 1"), "{text}");
