@@ -91,7 +91,12 @@ failed tool calls and what worked next, from the events Valkyrie logged.
 The [second look](supervisor.md#a-second-look-at-a-stuck-agent) at a stuck agent
 works for pi too, run by `pi --print` unless `ghost_agent` names another agent.
 
-Not there yet for pi: quota.
+A pi session signed in to a Claude plan feeds the quota reading too. Each model
+response carries the plan's five-hour and weekly use in its headers, and the
+extension passes them on, so the home screens, `quota_hold` and the supervisor see
+that plan's use whichever agent spends it. Signed in with an API key or to another
+provider, pi sends nothing and the reading stays Claude Code's. Another plan's
+limits (Codex) aren't read yet (backlog #307).
 
 ## Copilot
 

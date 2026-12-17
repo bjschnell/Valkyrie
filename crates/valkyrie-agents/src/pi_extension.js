@@ -108,6 +108,23 @@ export default function (pi) {
     });
   });
 
+  // A Claude plan's windows, in each model response's headers (backlog #446):
+  // Valkyrie's quota reading, as Claude Code's status line gives it. Sent when
+  // it says something new, or a minute on.
+  let quota = { said: "", at: 0 };
+  pi.on("after_provider_response", (event, ctx) => {
+    const headers = {};
+    for (const [name, value] of Object.entries(event?.headers ?? {}))
+      if (/^anthropic-ratelimit-unified-(5h|7d)-(utilization|reset)$/i.test(name))
+        headers[name.toLowerCase()] = String(value);
+    const said = JSON.stringify(headers);
+    if (said === "{}") return;
+    const now = Date.now();
+    if (said === quota.said && now - quota.at < 60000) return;
+    quota = { said, at: now };
+    hook(ctx, "Quota", { headers });
+  });
+
   pi.on("ui_prompt_start", (event, ctx) => {
     hook(ctx, "UiPromptStart", { kind: event.kind, title: event.title ?? "" });
   });

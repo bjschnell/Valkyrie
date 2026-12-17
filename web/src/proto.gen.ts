@@ -1342,7 +1342,8 @@ work?: Work | null, };
 export type Quota = { 
 /**
  * When it was read (seconds since the epoch): readings only come while a
- * Claude session runs, so a client shows how old it is.
+ * Claude session, or a pi one on a Claude plan, runs, so a client shows how
+ * old it is.
  */
 at: number, 
 /**

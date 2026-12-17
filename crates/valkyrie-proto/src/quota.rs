@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Quota {
     /// When it was read (seconds since the epoch): readings only come while a
-    /// Claude session runs, so a client shows how old it is.
+    /// Claude session, or a pi one on a Claude plan, runs, so a client shows how
+    /// old it is.
     pub at: u64,
     /// The plan's windows, shortest first.
     pub limits: Vec<QuotaLimit>,
