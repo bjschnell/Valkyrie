@@ -30,5 +30,7 @@ describe("quota", () => {
     expect(label("seven_day")).toBe("week");
     expect(label("seven_day_oauth_apps")).toBe("week · oauth apps");
     expect(label("daily")).toBe("daily");
+    expect(label("premium_interactions")).toBe("premium");
+    expect(label("chat")).toBe("chat");
   });
 });

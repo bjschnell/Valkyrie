@@ -13,11 +13,13 @@ const FRESH_MS: u64 = 5 * 60 * 1000;
 const LOW: u8 = 75;
 const FULL: u8 = 90;
 
-/// A window's short name: `5h`, `wk`, `wk opus`, and Claude Code's own for the rest.
+/// A window's short name: `5h`, `wk`, `wk opus`, Copilot's `premium` and
+/// `chat` (a month each), and Claude Code's own for the rest.
 pub(crate) fn label(name: &str) -> String {
     match name {
         "five_hour" => "5h".into(),
         "seven_day" => "wk".into(),
+        "premium_interactions" => "premium".into(),
         _ => match name.strip_prefix("seven_day_") {
             Some(rest) => format!("wk {}", rest.replace('_', " ")),
             None => name.replace('_', " "),
@@ -26,11 +28,11 @@ pub(crate) fn label(name: &str) -> String {
 }
 
 /// ` claude 5h 26% · wk 10% `, the shares coloured by how full they are; a window
-/// past its reset says so rather than its old share.
-pub(crate) fn line(quota: &Quota, now_ms: u64, t: &Theme) -> Line<'static> {
+/// past its reset says so rather than its old share. `who` names the plan.
+pub(crate) fn line(who: &str, quota: &Quota, now_ms: u64, t: &Theme) -> Line<'static> {
     let at_ms = quota.at * 1000;
     let stale = now_ms.saturating_sub(at_ms) > FRESH_MS;
-    let mut spans: Vec<Span> = vec![" claude ".fg(t.muted)];
+    let mut spans: Vec<Span> = vec![format!(" {who} ").fg(t.muted)];
     for (i, limit) in quota.limits.iter().enumerate() {
         if i > 0 {
             spans.push(" · ".fg(t.muted));
@@ -89,7 +91,7 @@ mod tests {
     #[test]
     fn says_each_windows_share_and_colours_a_full_one() {
         let t = crate::theme::THEMES[0];
-        let line = line(&quota(1000, 92, 5000), 1_060_000, t);
+        let line = line("claude", &quota(1000, 92, 5000), 1_060_000, t);
         assert_eq!(text(&line), " claude 5h 92% · wk opus 10% ");
         let five = line.spans.iter().find(|s| s.content == "92%").unwrap();
         assert_eq!(five.style.fg, Some(t.blocked));
@@ -99,7 +101,7 @@ mod tests {
     fn an_old_reading_says_its_age_and_a_passed_reset_says_reset() {
         let t = crate::theme::THEMES[0];
         // Read at 1000 s, looked at an hour on, the five-hour window reset at 2000 s.
-        let line = line(&quota(1000, 92, 2000), 4_600_000, t);
+        let line = line("claude", &quota(1000, 92, 2000), 4_600_000, t);
         assert_eq!(text(&line), " claude 5h reset · wk opus 10% · 1h ago ");
     }
 
@@ -109,5 +111,22 @@ mod tests {
         assert_eq!(label("seven_day"), "wk");
         assert_eq!(label("seven_day_oauth_apps"), "wk oauth apps");
         assert_eq!(label("daily"), "daily");
+        assert_eq!(label("premium_interactions"), "premium");
+        assert_eq!(label("chat"), "chat");
+    }
+
+    #[test]
+    fn another_plan_says_whose_it_is() {
+        let t = crate::theme::THEMES[0];
+        let copilot = Quota {
+            at: 1000,
+            limits: vec![QuotaLimit {
+                name: "premium_interactions".into(),
+                used: 40,
+                resets_at: Some(9_000_000),
+            }],
+        };
+        let line = line("copilot", &copilot, 1_060_000, t);
+        assert_eq!(text(&line), " copilot premium 40% ");
     }
 }

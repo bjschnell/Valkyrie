@@ -140,9 +140,17 @@ A stuck Copilot session gets the ghost pair's second look too: a failed shell
 command counts as a failure (Copilot reports it as a finished call with an exit
 code), and the suggestion comes on its next tool call or prompt.
 
+Copilot's plan has its own quota reading: while a Copilot session runs, the daemon
+asks GitHub with your `gh` login (`gh api /copilot_internal/user`, at most every
+five minutes) how much of the month's allowance is left: premium requests on a
+paid plan, chat on Copilot Free, which Copilot CLI's turns spend. The TUI's header
+and the web app's meters show it beside Claude's, and `quota_hold` holds work in
+a Copilot session on Copilot's plan, not Claude's. GitHub doesn't document that
+endpoint; if it changes, the reading just stops coming.
+
 Not there yet for Copilot: peer fixes and the warning about lines
 another agent owns (Copilot edits by patch, which Valkyrie doesn't read for lines
-yet), quota, and the Chat tab and `valk sessions` history.
+yet), and the Chat tab and `valk sessions` history.
 
 ## One worktree per agent
 
