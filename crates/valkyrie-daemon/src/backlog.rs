@@ -1248,13 +1248,7 @@ pub(crate) fn agent_command(agent: &str, model: &str, brief: String) -> Vec<Stri
     if let Some(standin) = AGENT_STANDIN.locked().clone() {
         return standin;
     }
-    let mut command = vec![agent.to_owned()];
-    if !model.is_empty() {
-        let flag = if agent == "codex" { "-m" } else { "--model" };
-        command.extend([flag.to_owned(), model.to_owned()]);
-    }
-    command.push(brief);
-    command
+    valkyrie_proto::agent::brief_command(agent, model, brief)
 }
 
 /// Refuses a model name that isn't one: it goes on the agent's command line, so
@@ -1325,6 +1319,11 @@ mod tests {
         assert_eq!(
             agent_command("pi", "anthropic/claude-sonnet-4-5", brief()),
             ["pi", "--model", "anthropic/claude-sonnet-4-5", "the brief"]
+        );
+        // Copilot takes its first message only as -i (backlog #443).
+        assert_eq!(
+            agent_command("copilot", "", brief()),
+            ["copilot", "-i", "the brief"]
         );
     }
 

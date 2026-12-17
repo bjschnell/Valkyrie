@@ -293,17 +293,13 @@ pub(crate) fn command(d: &Defaults, task: &str) -> Vec<String> {
     if d.agent == "shell" {
         return vec![valkyrie_proto::default_shell()];
     }
+    if !task.is_empty() {
+        return valkyrie_proto::agent::brief_command(d.agent, d.model, task.to_owned());
+    }
     let mut command = vec![d.agent.to_owned()];
     if !d.model.is_empty() {
         let flag = if d.agent == "codex" { "-m" } else { "--model" };
         command.extend([flag.to_owned(), d.model.to_owned()]);
-    }
-    if !task.is_empty() {
-        // Copilot takes a first message only as `-i`; a bare argument is refused.
-        if d.agent == "copilot" {
-            command.push("-i".to_owned());
-        }
-        command.push(task.to_owned());
     }
     command
 }

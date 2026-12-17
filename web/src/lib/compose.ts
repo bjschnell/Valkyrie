@@ -5,8 +5,7 @@
 import type { Item, SessionInfo } from "../proto";
 import { base, isBriefAgent, itemRef, liveSession, order, waitingOn, type BriefAgent } from "./backlog";
 
-// Copilot starts tasks but not backlog items yet (#443).
-export type ComposeAgent = BriefAgent | "copilot";
+export type ComposeAgent = BriefAgent;
 
 /** An agent and the model it runs; `model` absent is the agent's own default. */
 export interface Ran {
@@ -52,7 +51,7 @@ export function guessRepo(text: string, repos: string[]): string | null {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const isAgent = (a: string | undefined): a is ComposeAgent => isBriefAgent(a) || a === "copilot";
+const isAgent = (a: string | undefined): a is ComposeAgent => isBriefAgent(a);
 
 /**
  * What `repo` last ran (decision #46): what this composer last started there,

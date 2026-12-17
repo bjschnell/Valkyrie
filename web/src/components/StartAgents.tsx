@@ -134,11 +134,7 @@ export function StartAgents() {
         continue;
       }
       try {
-        if (r.item !== null) {
-          // The daemon launches a backlog item only with Claude Code or Codex.
-          if (r.ran.agent === "copilot") throw new Error("Copilot can't start a backlog item yet");
-          await launchItem(r.item, r.ran.agent, true, r.ran.model ?? "");
-        }
+        if (r.item !== null) await launchItem(r.item, r.ran.agent, true, r.ran.model ?? "");
         else await startTask(command(r.ran, r.task), r.repo, slug(r.task));
         if (r.repo) rememberStart(r.repo, r.ran);
         n++;

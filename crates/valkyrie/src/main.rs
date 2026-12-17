@@ -242,7 +242,7 @@ enum Cmd {
     /// Prints it, or with --to starts that agent on it.
     Handoff {
         session: SessionId,
-        /// Start this agent (claude, codex or pi) in the same directory, with the
+        /// Start this agent (claude, codex, pi or copilot) in the same directory, with the
         /// handoff as its first message.
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(valkyrie_proto::agent::BRIEFED))]
         to: Option<String>,
@@ -1223,7 +1223,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             );
             let info = client
                 .spawn(SpawnSpec {
-                    command: vec![agent, first],
+                    command: valkyrie_proto::agent::brief_command(&agent, "", first),
                     cwd: Some(from.cwd),
                     name: None,
                     size: Size {
