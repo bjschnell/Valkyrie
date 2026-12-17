@@ -101,6 +101,9 @@ pub struct Settings {
     /// The daemon keeps `valk web` running on localhost (backlog #316). The
     /// daemon reads it, as it reads `context`.
     pub web_server: bool,
+    /// The daemon follows main (backlog #377): `follow_main`, which the daemon
+    /// writes; the panel asks it to, as for `web_server`.
+    pub follow_main: bool,
     pub keys: Keymap,
 }
 
@@ -127,6 +130,7 @@ impl PartialEq for Settings {
                 s.updates,
                 s.analytics,
                 s.web_server,
+                s.follow_main,
                 s.keys,
             )
         };
@@ -157,6 +161,7 @@ impl Default for Settings {
             updates: true,
             analytics: false,
             web_server: true,
+            follow_main: false,
             keys: Keymap::default(),
         }
     }
@@ -178,6 +183,7 @@ pub enum Field {
     Updates,
     Analytics,
     WebServer,
+    FollowMain,
 }
 
 impl Field {
@@ -195,6 +201,7 @@ impl Field {
         Field::Updates,
         Field::Analytics,
         Field::WebServer,
+        Field::FollowMain,
     ];
 
     pub fn label(self) -> &'static str {
@@ -212,6 +219,7 @@ impl Field {
             Field::Updates => "Updates",
             Field::Analytics => "Analytics",
             Field::WebServer => "Web server",
+            Field::FollowMain => "Follow main",
         }
     }
 }
@@ -235,6 +243,7 @@ impl Settings {
             ("updates", "VALK_UPDATES"),
             ("analytics", "VALK_ANALYTICS"),
             ("web_server", "VALK_WEB_SERVER"),
+            ("follow_main", "VALK_FOLLOW_MAIN"),
         ] {
             if let Ok(value) = std::env::var(var) {
                 settings.set(key, &value);
@@ -272,6 +281,8 @@ impl Settings {
             Field::Updates => kept.updates = self.updates,
             Field::Analytics => kept.analytics = self.analytics,
             Field::WebServer => kept.web_server = self.web_server,
+            // The daemon's to write.
+            Field::FollowMain => {}
         });
     }
 
@@ -420,6 +431,8 @@ impl Settings {
             },
             // As the daemon reads it: only `false` or `off` turns it off.
             "web_server" => self.web_server = !matches!(value, "false" | "off"),
+            // As the daemon reads it: only `true` or `on` turns it on.
+            "follow_main" => self.follow_main = matches!(value, "true" | "on"),
             _ => {
                 if let Some(action) = key.strip_prefix("keys.") {
                     self.keys.set(action, value);
@@ -476,6 +489,7 @@ impl Settings {
             Field::Updates => on_off(self.updates),
             Field::Analytics => on_off(self.analytics),
             Field::WebServer => on_off(self.web_server),
+            Field::FollowMain => on_off(self.follow_main),
         }
     }
 
@@ -511,6 +525,7 @@ impl Settings {
             Field::Updates => self.updates = !self.updates,
             Field::Analytics => self.analytics = !self.analytics,
             Field::WebServer => self.web_server = !self.web_server,
+            Field::FollowMain => self.follow_main = !self.follow_main,
         }
     }
 }
@@ -761,7 +776,8 @@ mod tests {
                 | Field::Context
                 | Field::Updates
                 | Field::Analytics
-                | Field::WebServer => 2,
+                | Field::WebServer
+                | Field::FollowMain => 2,
             };
             for _ in 0..n {
                 s.cycle(field, 1);

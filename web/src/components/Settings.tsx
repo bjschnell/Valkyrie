@@ -6,8 +6,8 @@ import { Back, Check } from "./icons";
 import { NotifySettings } from "./Notify";
 import { Backdrop } from "./Backdrop";
 import { usePageKeys } from "../lib/pageKeys";
-import { useApp, webServerConfig } from "../store";
-import type { WebServerState } from "../proto";
+import { followMain, useApp, webServerConfig } from "../store";
+import type { FollowMainState, WebServerState } from "../proto";
 
 const home = () => {
   location.hash = "#/";
@@ -52,6 +52,7 @@ export function Settings() {
         <NotifySettings />
         <ProposalSettings />
         <WebServerSettings />
+        <FollowMainSettings />
         <AddDeviceSettings />
       </main>
     </div>
@@ -285,6 +286,64 @@ function WebServerSettings() {
             onKeyDown={enter(saveUrl)}
           />
         </label>
+      </div>
+    </section>
+  );
+}
+
+/** Whether the daemon keeps this install on main (backlog #377): the daemon's
+ * setting, so it holds for every device. A versioned release can't follow. */
+function FollowMainSettings() {
+  const [state, setState] = useState<FollowMainState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const open = useApp((s) => s.status === "open");
+  const apply = (next: Promise<FollowMainState>) =>
+    next
+      .then((now) => {
+        setState(now);
+        setError(null);
+      })
+      .catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)));
+  useEffect(() => {
+    if (!open) return;
+    void apply(followMain());
+    const timer = setInterval(() => void apply(followMain()), POLL_MS);
+    return () => clearInterval(timer);
+  }, [open]);
+
+  const on = state?.on ?? false;
+  const can = state?.install != null;
+  const sub =
+    state?.install === "edge"
+      ? "Downloads edge, switches once agents rest"
+      : state?.install === "source"
+        ? "Pulls and builds main, switches once agents rest"
+        : "Edge and source installs only";
+  return (
+    <section>
+      <h2 className="section-title">Follow main</h2>
+      <div className="list">
+        <button
+          className="row"
+          role="switch"
+          aria-checked={on}
+          disabled={!state || (!can && !on)}
+          onClick={() => void apply(followMain(!on))}
+        >
+          <span className="row-main">
+            <span className="row-name">Update after each merge</span>
+            <span className="row-sub">{sub}</span>
+          </span>
+          <span className="look-check">{on && <Check />}</span>
+        </button>
+        {(error ?? (on && state?.status)) && (
+          <div className="row" role="status">
+            <span className="row-main">
+              <span className="row-name">{error ? "Couldn't change it" : state?.status}</span>
+              {error && <span className="row-sub">{error}</span>}
+            </span>
+          </div>
+        )}
       </div>
     </section>
   );

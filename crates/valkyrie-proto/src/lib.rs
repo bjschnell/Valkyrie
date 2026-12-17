@@ -668,6 +668,17 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
     },
+    /// Whether the daemon follows main (backlog #377): `follow_main` in
+    /// `settings.toml`, off by default. On, an edge or source install rebuilds
+    /// (or downloads) after main moves and hands the daemon to the new binary
+    /// once no agent is mid-turn. `None` only asks; setting it is for the user
+    /// only, and turning it on is refused for a versioned release. Replies
+    /// `FollowMain`.
+    FollowMain {
+        req: ReqId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+    },
     /// Starts the supervisor session (ADR-0019 §10, backlog #236, protocol 45):
     /// one Claude session that reads every other agent session and prompts the
     /// idle ones. With one already running, replies with it instead of starting
@@ -1300,6 +1311,10 @@ pub enum Reply {
     WebServerState {
         state: WebServerState,
     },
+    /// What `FollowMain` asked for.
+    FollowMain {
+        state: FollowMainState,
+    },
     /// What `SupervisorWatch` asked for: open PRs, red and conflicting first.
     SupervisorWatch {
         prs: Vec<WatchedPr>,
@@ -1388,6 +1403,23 @@ pub struct WebServerState {
     /// here, else the listen address.
     pub default_url: String,
     pub run: WebRun,
+}
+
+/// Whether the daemon follows main (backlog #377), and how it's going.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FollowMainState {
+    /// `follow_main` in `settings.toml`.
+    pub on: bool,
+    /// How this install follows main: `edge` (downloads the edge release) or
+    /// `source` (pulls and builds its checkout). None for a versioned release,
+    /// which can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
+    /// One line on what it last did or waits for: "on main abc1234", "building
+    /// abc1234", "checkout is on feat/x, not main".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 /// What the daemon's web server is doing.

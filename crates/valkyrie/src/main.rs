@@ -3,6 +3,7 @@ mod autoweb;
 mod bench;
 mod context;
 mod doc;
+mod follow;
 mod guard;
 mod hook;
 mod mcp;
@@ -777,6 +778,11 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             if let Some(mode) = autoweb::mode(&socket, dev, web) {
                 autoweb::starting(&mode);
                 tokio::spawn(autoweb::keep(exe.clone(), socket.clone(), mode));
+            }
+            // Only the daemon serving this machine follows main (#377), never a
+            // test's or a verify run's.
+            if !dev && socket == valkyrie_proto::default_socket_path() {
+                tokio::spawn(follow::keep(exe.clone(), socket.clone()));
             }
             match resume_fd {
                 #[cfg(unix)]

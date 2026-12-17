@@ -44,6 +44,8 @@ impl Registry {
         root: &Path,
         item: Option<&Item>,
     ) {
+        // An install following main looks now, not at its next poll (#377).
+        crate::follow::nudge();
         let typing = {
             let sup = self.supervisor.locked();
             sup.on() && sup.context_on.unwrap_or(crate::supervise::context_on)()
