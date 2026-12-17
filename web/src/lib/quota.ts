@@ -26,9 +26,11 @@ export interface Reading {
   stale: string | null;
 }
 
-/** A window's short name: `5h`, `week`, `week · opus`, and Claude Code's own for the rest. */
+/** A window's short name: `5h`, `week`, `week · opus`, Copilot's `premium` and
+ * `chat` (a month each), and Claude Code's own for the rest. */
 export function label(name: string): string {
   if (name === "five_hour") return "5h";
+  if (name === "premium_interactions") return "premium";
   if (name === "seven_day") return "week";
   if (name.startsWith("seven_day_")) return `week · ${name.slice(10).replace(/_/g, " ")}`;
   return name.replace(/_/g, " ");

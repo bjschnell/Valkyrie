@@ -288,6 +288,10 @@ struct Registry {
     /// pushed with the queue, and where it's kept.
     quota: watch::Sender<quota::Held>,
     quota_file: PathBuf,
+    /// Other agents' plans (backlog #468), pushed with the queue, and where
+    /// they're kept.
+    plans: watch::Sender<quota::Plans>,
+    plans_file: PathBuf,
     /// The disks running low on space (backlog #300), pushed with the queue, and
     /// the state folder, whose disk is one of those read.
     disk: watch::Sender<disk::Held>,
@@ -733,6 +737,8 @@ fn new_registry(
         dispatch_kick: Notify::new(),
         quota: watch::Sender::new(quota::load(&quota::file(state_dir))),
         quota_file: quota::file(state_dir),
+        plans: watch::Sender::new(quota::load_plans(&quota::plans_file(state_dir))),
+        plans_file: quota::plans_file(state_dir),
         disk: watch::Sender::new(disk::Held::default()),
         state_dir: state_dir.to_path_buf(),
         presence: Mutex::new(digest::load(&digest::file(state_dir))),
@@ -1535,6 +1541,15 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 // agent is still at it, and nothing should say it finished.
                 let turn_ended =
                     payload["hook_event_name"] == "Stop" && payload["valk_continued"].is_null();
+                // Copilot's plan, as its sessions start and end turns (backlog #468).
+                if agent == "copilot"
+                    && matches!(
+                        payload["hook_event_name"].as_str(),
+                        Some("SessionStart" | "Stop")
+                    )
+                {
+                    registry.read_copilot_quota();
+                }
                 let mut payload = payload;
                 if payload["hook_event_name"] == "StopFailure"
                     && let Some(at) = quota::resets_at(registry.quota.borrow().as_deref(), &payload)
@@ -2250,6 +2265,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     let mut backlog = registry.items.subscribe();
     let mut launches = registry.launches.subscribe();
     let mut quota = registry.quota.subscribe();
+    let mut plans = registry.plans.subscribe();
     let mut disk = registry.disk.subscribe();
     drop(registry);
     let send = async |msg| out.send(Arc::new(msg)).await.is_ok();
@@ -2280,10 +2296,12 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     if !send(both(&mut backlog, &mut launches)).await {
         return;
     }
-    let reading = |quota: &mut watch::Receiver<quota::Held>| ServerMsg::Quota {
+    let reading = |quota: &mut watch::Receiver<quota::Held>,
+                   plans: &mut watch::Receiver<quota::Plans>| ServerMsg::Quota {
         quota: quota.borrow_and_update().as_deref().cloned(),
+        plans: quota::listed(&plans.borrow_and_update()),
     };
-    if !send(reading(&mut quota)).await {
+    if !send(reading(&mut quota, &mut plans)).await {
         return;
     }
     let disks = |disk: &mut watch::Receiver<disk::Held>| ServerMsg::Disk {
@@ -2311,7 +2329,11 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
                 Err(_) => return,
             },
             changed = quota.changed() => match changed {
-                Ok(()) => reading(&mut quota),
+                Ok(()) => reading(&mut quota, &mut plans),
+                Err(_) => return,
+            },
+            changed = plans.changed() => match changed {
+                Ok(()) => reading(&mut quota, &mut plans),
                 Err(_) => return,
             },
             changed = disk.changed() => match changed {

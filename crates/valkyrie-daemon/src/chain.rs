@@ -115,8 +115,7 @@ impl Registry {
             return backlog::merged_own(url, Some(shipped), &After::Named(next));
         };
         let now = crate::session::now_ms() / 1000;
-        let held =
-            crate::quota::held_back(self.quota.borrow().as_deref(), crate::quota::hold(), now);
+        let held = self.quota_held(&session.agent_behind().unwrap_or_default(), now);
         if let Some(why) = held {
             tracing::info!(session = id, item = next.id, why, "chain continue held");
             return backlog::merged_own(url, Some(shipped), &After::Held(next, why));
@@ -292,8 +291,7 @@ impl Registry {
             return;
         }
         let now = crate::session::now_ms() / 1000;
-        let held =
-            crate::quota::held_back(self.quota.borrow().as_deref(), crate::quota::hold(), now);
+        let held = self.quota_held(&session.agent_behind().unwrap_or_default(), now);
         if let Some(why) = held {
             // Looked at again on the next green read, once the week's quota allows.
             tracing::info!(session = id, item = next.id, why, "continue in review held");
