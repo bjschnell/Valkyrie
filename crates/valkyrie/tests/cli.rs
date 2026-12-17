@@ -1595,14 +1595,14 @@ fn context_hook_gives_decisions_at_session_start_only() {
     assert!(text.contains("`valkyrie` skill"), "{text}");
     assert!(!text.contains("decide --kind"), "{text}");
     assert_silent_success(&run("pi", true, start("UserPromptSubmit")));
-    // Copilot gets Claude's start, under both the documented top-level key and
-    // Claude's.
+    // Copilot gets Claude's start under the top-level key, the only one it reads
+    // (backlog #442).
     let out = run("copilot", true, start("SessionStart"));
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let text = v["additionalContext"].as_str().unwrap();
     assert!(text.contains("decide --kind"), "{text}");
-    assert_eq!(v["hookSpecificOutput"]["additionalContext"], text);
+    assert!(v["hookSpecificOutput"].is_null(), "{v}");
     assert_silent_success(&run("copilot", false, start("SessionStart")));
     assert_silent_success(&run("copilot", true, start("Stop")));
     assert_silent_success(&run("codex", true, start("Stop")));

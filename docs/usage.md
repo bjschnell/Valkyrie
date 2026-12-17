@@ -103,22 +103,20 @@ Run `valk setup copilot` once. It writes one file, `~/.copilot/hooks/valkyrie.js
 Copilot reads hooks when it starts, so restart any `copilot` already open.
 `valk setup copilot --remove` deletes the file again.
 
-What works:
+What works (checked against Copilot CLI 1.0.128):
 
 - **The queue.** Copilot's hooks tell Valkyrie when a turn starts and ends, when a
   tool runs, when it asks for permission or asks you a question, and when it stops
-  on an error it can't recover from. Copilot's Stop hook carries no reply text, so a
-  finished turn shows no summary line.
+  on an error it can't recover from. A finished turn's summary line is Copilot's
+  last reply, read from its transcript. Copilot sends no event when you interrupt a
+  turn (ctrl+c), so Valkyrie reads its idle prompt off the screen instead.
 - **Context.** Each session starts with the project's decisions, as Claude and Codex
-  get them. With each prompt it also gets what other agents in the repository are
-  doing, if Copilot passes that along; GitHub's docs disagree on whether it does.
+  get them, and each prompt carries what other agents in the repository are doing.
+  Copilot's session-start hook runs with your first prompt, not at launch.
 - **Restart.** After a restart, a session comes back with `copilot --resume=<id>` and
-  keeps its options. A `-p` run was one-shot and isn't restored.
-
-Copilot sends no event when you interrupt it, and Valkyrie can't yet read its idle
-screen, so a turn you stop with Esc stays "working" until the next prompt. All of
-this is built from GitHub's docs and hasn't been tested against a real `copilot`
-yet; tell us what's off.
+  keeps its options. A `-p` run was one-shot and isn't restored. Copilot asks again
+  whether to trust the folder each time it resumes (unless you picked "remember"),
+  so a restored session waits on you in the queue until you answer.
 
 A backlog item starts on Copilot too: pick Copilot in the launch form (TUI `L`, the
 web card's agent field) or `valk todo launch N --agent copilot`; `--model` takes

@@ -104,7 +104,7 @@ export function encodeKey(e: KeyLike, modes?: Modes, options: KeyOptions = {}): 
 
   switch (e.key) {
     case "Enter":
-      // Shift+Enter is a new line in Claude Code and Codex, which read Esc Enter
+      // Shift+Enter is a new line in Claude Code, Codex and Copilot, which read Esc Enter
       // as one. Only for them: to bash Esc Enter switches to vi editing, and in
       // vim it leaves insert mode. A terminal sends Enter for it, so that's the rest.
       return bytes(alt || (e.shiftKey && options.agent) ? "\x1b\r" : "\r");

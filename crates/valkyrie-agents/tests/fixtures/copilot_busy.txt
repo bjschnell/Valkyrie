@@ -1,0 +1,23 @@
+  Current   Sessions   Issues   Pull requests   Gists
+
+   them.                                                                       ┃
+                                                                               ┃
+ ● MCP Servers reloaded: 1 server connected                                    ┃
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ ┃
+  ❯ Fix the bug in calc.py. Keep it to one small edit.                 20:23   ┃
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ┃
+ ● Copilot Fusion selected MAI Code 2 Flash because it was the best choice out ┃
+   of the models available in your plan.                                       ┃
+                                                                               ┃
+ ❯ Thought for 1s                                                              ┃
+                                                                               ┃
+ I’m tracing the calculator implementation and the smallest relevant test      ┃
+ surface before changing it.                                                   ┃
+                                                                               ┃
+ ● Searched twice, read 1 file                                                 ┃
+                                                                               ┃
+ /run/user/1000/v442/repo [⎇ master%]                    Session: 0.16 AIC used
+╻▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+┃
+╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ ○ Working · 755 B ctrl+c interrupt           Copilot Fusion → mai-code-2-flash

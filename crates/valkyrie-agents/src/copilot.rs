@@ -4,15 +4,17 @@
 //! Hooks load when the CLI starts.
 //!
 //! The file uses PascalCase event keys (`SessionStart`, `Stop`, …), which make
-//! Copilot (1.0.6 and later) send Claude-style snake_case payloads carrying
-//! `hook_event_name` and `session_id`. Everything here is from GitHub's docs
-//! (doc 27, read 2026-12-16 against Copilot CLI 1.0.127) and has not been checked
-//! against a live binary: field names marked "guessed" below are the snake_case
-//! form of what the docs name in camelCase.
+//! Copilot send Claude-style snake_case payloads carrying `hook_event_name` and
+//! `session_id`. Checked against a live Copilot CLI 1.0.128 (backlog #442): the
+//! fixtures under `tests/fixtures/copilot_*.txt` are its screens.
 //!
-//! Copilot fires no event when the user interrupts a turn, so the screen has to
-//! catch that ([`Adapter::hook_gaps`]); until its idle screen is recorded,
-//! nothing on screen reads as idle, and an interrupted turn stays "working".
+//! What the recording showed:
+//! - `SessionStart` fires with the first prompt, not at launch, with source `new`.
+//! - Tools are named as Claude Code names them (`Read`, `Edit`, `Bash`, …).
+//! - A notification carries `sessionId` (camelCase) beside `notification_type`.
+//! - `Stop` has no reply text; [`final_answer`] reads it from the transcript.
+//! - An interrupt (ctrl+c) fires no hook at all, so the screen catches it
+//!   ([`Adapter::hook_gaps`]): its idle composer is matched.
 
 use crate::{Adapter, AgentEvent, Screen};
 use serde_json::{Value, json};
@@ -65,6 +67,85 @@ impl Adapter for Copilot {
     fn restore(&self, command: &[String], conversation: Option<&str>) -> Option<Vec<String>> {
         crate::restore::copilot(command, conversation)
     }
+
+    /// `session_id`, or `sessionId` on a notification.
+    fn conversation(&self, payload: &Value) -> Option<String> {
+        payload["session_id"]
+            .as_str()
+            .or_else(|| payload["sessionId"].as_str())
+            .map(str::to_owned)
+    }
+}
+
+/// How much of the end of a transcript is read for the last reply.
+const TRANSCRIPT_TAIL: u64 = 512 * 1024;
+
+/// The turn's last reply, from Copilot's `events.jsonl` (the `Stop` payload's
+/// `transcript_path`): the newest `assistant.message` with text since the turn's
+/// prompt, preferring its `final_answer`. Copilot runs the `Stop` hook before that
+/// last message reaches the file, so it waits up to [`FINAL_WAIT`] for one.
+pub fn final_answer(transcript: &std::path::Path) -> Option<String> {
+    let deadline = std::time::Instant::now() + FINAL_WAIT;
+    loop {
+        let (reply, last) = read_reply(transcript);
+        if reply.is_some() || std::time::Instant::now() >= deadline {
+            return reply.or(last);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// How long [`final_answer`] waits for the turn's final answer to be written.
+const FINAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The turn's `final_answer`, and else its newest text.
+fn read_reply(transcript: &std::path::Path) -> (Option<String>, Option<String>) {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> Option<String> {
+        let mut file = std::fs::File::open(transcript).ok()?;
+        let len = file.metadata().ok()?.len();
+        let start = len.saturating_sub(TRANSCRIPT_TAIL);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut tail = Vec::new();
+        file.take(TRANSCRIPT_TAIL).read_to_end(&mut tail).ok()?;
+        let tail = String::from_utf8_lossy(&tail).into_owned();
+        // The first line may be cut: past it, unless the read started at the top.
+        Some(match start {
+            0 => tail,
+            _ => tail
+                .split_once('\n')
+                .map_or("", |(_, rest)| rest)
+                .to_owned(),
+        })
+    };
+    let Some(whole) = read() else {
+        return (None, None);
+    };
+    let mut last = None;
+    for line in whole.lines().rev() {
+        if !line.contains("\"assistant.") && !line.contains("\"user.message\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            // Back past this turn's prompt: what came before is another turn.
+            Some("user.message") => break,
+            Some("assistant.message") => {
+                let text = v["data"]["content"].as_str().map(str::trim).unwrap_or("");
+                if text.is_empty() {
+                    continue;
+                }
+                if v["data"]["phase"] == "final_answer" {
+                    return (Some(text.to_owned()), None);
+                }
+                last.get_or_insert_with(|| text.to_owned());
+            }
+            _ => {}
+        }
+    }
+    (None, last)
 }
 
 fn normalize(p: &Value) -> Option<AgentEvent> {
@@ -89,9 +170,12 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
         // Valkyrie's hook blocked this stop and the turn goes on, as for Codex.
         // `valk hook copilot` doesn't block stops yet, so this is for later.
         "Stop" if !p["valk_continued"].is_null() => return None,
-        // The payload carries no message text, so no summary.
-        "Stop" => E::TurnEnded { summary: None },
-        // `notification_type` and `message`: guessed.
+        // `valk hook copilot` adds the reply from the transcript (`final_answer`).
+        "Stop" => E::TurnEnded {
+            summary: p["last_assistant_message"]
+                .as_str()
+                .and_then(crate::summary::pick_summary_line),
+        },
         "Notification" => match p["notification_type"].as_str()? {
             "permission_prompt" => E::PermissionAsked {
                 summary: message(p).unwrap_or_else(|| "Copilot asks for permission".into()),
@@ -105,7 +189,8 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
             }
             _ => return None,
         },
-        // `recoverable` and `error` (an object with `message`, or a string): guessed.
+        // `recoverable` and `error` (an object with `message`, or a string): from
+        // the docs; no error came up while recording.
         "ErrorOccurred" if p["recoverable"] == false => E::TurnFailed {
             summary: crate::summary::truncate(
                 p["error"]["message"]
@@ -126,23 +211,41 @@ fn message(p: &Value) -> Option<String> {
         .map(crate::summary::truncate)
 }
 
-/// From the docs' wording, unverified: the folder trust prompt and the tool
-/// approval dialog. Kept loose, since the exact text isn't recorded. The busy
-/// and idle screens aren't documented, so neither is matched.
+/// Verified against Copilot CLI 1.0.128 recordings: the folder trust prompt
+/// (asked again on every `--resume`), the approval dialog, busy, and the composer.
 fn scan(screen: &str) -> Option<Screen> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let flat = crate::flatten(screen);
     let has = |needle: &str| flat.contains(needle);
-    if has("trust the files in this location") || has("remember this folder") {
+    if has("Confirm folder trust") || has("Do you trust the files in this folder?") {
         return Some(Screen::Prompt {
             summary: "Copilot asks whether to trust this folder".into(),
         });
     }
-    if has("for the rest of the running session") || has("tell Copilot what to do differently") {
-        return Some(Screen::Prompt {
-            summary: "Copilot asks to run a tool".into(),
-        });
+    if has("tell Copilot what to do differently") {
+        // "Do you want to update …?", "Do you want to run this command?"
+        let summary = lines
+            .iter()
+            .map(|l| l.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+            .find(|l| l.starts_with("Do you want to") && l.ends_with('?'))
+            .map_or_else(
+                || "Copilot asks to run a tool".into(),
+                crate::summary::truncate,
+            );
+        return Some(Screen::Prompt { summary });
     }
-    None
+    // The status line under the composer: "○ Working · 755 B ctrl+c interrupt".
+    if lines
+        .iter()
+        .any(|l| l.contains("Working ·") && l.contains("ctrl+c interrupt"))
+    {
+        return Some(Screen::Busy);
+    }
+    // The composer's bottom edge, which a dialog hides.
+    lines
+        .iter()
+        .any(|l| l.starts_with("╹▀▀▀"))
+        .then_some(Screen::Idle)
 }
 
 /// The whole of `valkyrie.json`: `command` (which observes every event) on each
@@ -210,6 +313,14 @@ mod tests {
             Some(E::TurnEnded { summary: None })
         );
         assert_eq!(
+            n(
+                json!({"hook_event_name": "Stop", "last_assistant_message": "Fixed `calc.py` by using addition."})
+            ),
+            Some(E::TurnEnded {
+                summary: Some("Fixed calc.py by using addition.".into())
+            })
+        );
+        assert_eq!(
             n(json!({"hook_event_name": "Stop", "valk_continued": {"template": "wrap"}})),
             None
         );
@@ -275,26 +386,79 @@ mod tests {
         assert_eq!(n(json!({"prompt": "no event name"})), None);
     }
 
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    /// Screens recorded from Copilot CLI 1.0.128 (backlog #442).
     #[test]
-    fn scans_the_documented_prompts_only() {
-        let trust = "Do you trust the files in this folder?\n\
-                     You should only proceed if you trust the files in this location.\n\
-                     1. Yes\n 2. Yes, and remember this folder for future sessions\n 3. No (Esc)";
+    fn scans_recorded_copilot_screens() {
+        let trust = Some(Screen::Prompt {
+            summary: "Copilot asks whether to trust this folder".into(),
+        });
+        assert_eq!(scan(&fixture("copilot_trust.txt")), trust);
         assert_eq!(
-            scan(trust),
+            scan(&fixture("copilot_approval.txt")),
             Some(Screen::Prompt {
-                summary: "Copilot asks whether to trust this folder".into()
+                summary: "Do you want to update /run/user/1000/v442/repo/calc.py?".into()
             })
         );
-        let approval = "Run this command?\n 1. Yes\n 2. Yes, and approve `git` for the rest of\n   the running session\n 3. No, and tell Copilot what to do differently (Esc)";
         assert_eq!(
-            scan(approval),
+            scan(&fixture("copilot_approval_bash.txt")),
             Some(Screen::Prompt {
-                summary: "Copilot asks to run a tool".into()
+                summary: "Do you want to run this command?".into()
             })
         );
+        assert_eq!(scan(&fixture("copilot_busy.txt")), Some(Screen::Busy));
+        assert_eq!(scan(&fixture("copilot_idle.txt")), Some(Screen::Idle));
+        // After ctrl+c ("Operation cancelled by user"), and a resumed session.
+        assert_eq!(
+            scan(&fixture("copilot_interrupted.txt")),
+            Some(Screen::Idle)
+        );
+        assert_eq!(scan(&fixture("copilot_resumed.txt")), Some(Screen::Idle));
         assert_eq!(scan("> fix the login bug"), None);
         assert!(Copilot.hook_gaps());
+    }
+
+    #[test]
+    fn the_final_answer_comes_from_the_transcript() {
+        let dir = std::env::temp_dir().join(format!("valk-copilot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        let line = |v: Value| v.to_string() + "\n";
+        let older = [
+            line(json!({"type": "user.message", "data": {"content": "first"}})),
+            line(json!({"type": "assistant.message", "data": {"content": "Old reply.", "phase": "final_answer"}})),
+            line(json!({"type": "user.message", "data": {"content": "fix it"}})),
+        ]
+        .concat();
+        let turn = [
+            line(json!({"type": "assistant.turn_start", "data": {"turnId": "0"}})),
+            line(json!({"type": "assistant.message", "data": {"content": "Tracing it first.", "phase": "commentary"}})),
+            line(json!({"type": "assistant.message", "data": {"content": "", "toolRequests": [{"name": "view"}]}})),
+            line(json!({"type": "assistant.message", "data": {"content": "Fixed `calc.py`.", "phase": "final_answer"}})),
+            line(json!({"type": "assistant.turn_end", "data": {"turnId": "3"}})),
+        ]
+        .concat();
+        std::fs::write(&path, older.clone() + &turn).unwrap();
+        assert_eq!(final_answer(&path), Some("Fixed `calc.py`.".into()));
+        // No final answer (an interrupted turn): the newest commentary of this turn.
+        std::fs::write(
+            &path,
+            older.clone() + &turn.replace("final_answer", "commentary"),
+        )
+        .unwrap();
+        assert_eq!(final_answer(&path), Some("Fixed `calc.py`.".into()));
+        // Nothing said this turn: not the turn before's reply.
+        std::fs::write(&path, older).unwrap();
+        assert_eq!(final_answer(&path), None);
+        assert_eq!(final_answer(&dir.join("missing.jsonl")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -323,6 +487,13 @@ mod tests {
     fn conversation_is_the_session_id() {
         assert_eq!(
             Copilot.conversation(&json!({"session_id": "0b5f-uuid"})),
+            Some("0b5f-uuid".into())
+        );
+        // A notification names it in camelCase.
+        assert_eq!(
+            Copilot.conversation(
+                &json!({"sessionId": "0b5f-uuid", "notification_type": "permission_prompt"})
+            ),
             Some("0b5f-uuid".into())
         );
     }

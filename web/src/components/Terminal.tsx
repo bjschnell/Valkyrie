@@ -57,7 +57,7 @@ interface Back {
 
 export const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 /** Agents whose message box takes Esc Enter as a new line. */
-const AGENTS = ["claude", "codex"];
+const AGENTS = ["claude", "codex", "copilot"];
 
 const PROBE = 50;
 /** A page of history that reaches into the live screen is fetched again this often. */
