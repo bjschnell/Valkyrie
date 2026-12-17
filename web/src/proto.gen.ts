@@ -598,7 +598,7 @@ working?: boolean,
 conflict?: Conflict | null, };
 
 /**
- * Whether the daemon follows main (backlog #377), and how it's going.
+ * Whether the daemon updates itself (backlog #377, #473), and how it's going.
  */
 export type FollowMainState = { 
 /**
@@ -606,9 +606,9 @@ export type FollowMainState = {
  */
 on: boolean, 
 /**
- * How this install follows main: `edge` (downloads the edge release) or
- * `source` (pulls and builds its checkout). None for a versioned release,
- * which can't.
+ * How this install updates: `stable` (downloads the latest release), `edge`
+ * (downloads the edge release) or `source` (pulls and builds its checkout).
+ * None where it can't (Windows, or not the daemon serving this machine).
  */
 install?: string | null, 
 /**

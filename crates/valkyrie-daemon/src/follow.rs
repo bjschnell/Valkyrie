@@ -1,7 +1,8 @@
-//! Following main (backlog #377): with `follow_main` on, an edge or source
-//! install brings itself up to main after a merge and hands the daemon to the
-//! new binary (ADR-0006), so sessions carry on. The work (downloading edge, or
-//! pulling and building the checkout) is the binary's `follow` module, which
+//! Updating automatically (backlog #377, #473): with `follow_main` on (shown as
+//! "Automatically update"), a stable, edge or source install brings itself up to
+//! date and hands the daemon to the new binary (ADR-0006), so sessions carry on.
+//! The work (downloading a release, or pulling and building the checkout) is the
+//! binary's `follow` module, which
 //! runs beside the daemon as autoweb does; this side keeps the setting, what
 //! that work last reported, and a nudge for when the supervisor sees a merge.
 
@@ -37,7 +38,7 @@ static REPORT: Mutex<Report> = Mutex::new(Report {
 
 static NUDGE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-/// How this install follows main (`edge` or `source`), said once at start by
+/// How this install updates (`stable`, `edge` or `source`), said once at start by
 /// the keeper; none (the default) refuses the setting.
 pub fn set_install(install: Option<&'static str>) {
     REPORT.lock().unwrap_or_else(|e| e.into_inner()).install = install;
@@ -72,12 +73,12 @@ impl Registry {
     /// `ClientMsg::FollowMain`: asks or sets `follow_main`.
     pub(crate) fn follow_main(&self, on: Option<bool>, peer: Option<Peer>) -> Result<Reply> {
         if let Some(on) = on {
-            self.caller(peer).vouch("turning follow main on or off")?;
+            self.caller(peer)
+                .vouch("turning automatic updates on or off")?;
             if on && state().install.is_none() {
                 bail!(
-                    "only the daemon serving this machine, from an edge or source \
-                     install, follows main; a versioned release can move onto edge \
-                     with `valk upgrade --edge`"
+                    "only the daemon serving this machine updates itself, and not \
+                     on Windows; `valk upgrade` updates by hand"
                 );
             }
             valkyrie_proto::set_setting(KEY, if on { "on" } else { "off" })
@@ -161,7 +162,7 @@ mod tests {
         );
         let refused = registry.follow_main(Some(true), None).unwrap_err();
         assert!(
-            format!("{refused:#}").contains("edge or source"),
+            format!("{refused:#}").contains("updates itself"),
             "{refused:#}"
         );
 

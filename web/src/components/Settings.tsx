@@ -291,8 +291,9 @@ function WebServerSettings() {
   );
 }
 
-/** Whether the daemon keeps this install on main (backlog #377): the daemon's
- * setting, so it holds for every device. A versioned release can't follow. */
+/** Whether the daemon keeps this install up to date (backlog #377, #473): the
+ * daemon's setting, so it holds for every device. Stable follows releases, edge
+ * the edge release, a source build main. */
 function FollowMainSettings() {
   const [state, setState] = useState<FollowMainState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -314,14 +315,16 @@ function FollowMainSettings() {
   const on = state?.on ?? false;
   const can = state?.install != null;
   const sub =
-    state?.install === "edge"
-      ? "Downloads edge, switches once agents rest"
-      : state?.install === "source"
-        ? "Pulls and builds main, switches once agents rest"
-        : "Edge and source installs only";
+    state?.install === "stable"
+      ? "Downloads each release, switches once agents rest"
+      : state?.install === "edge"
+        ? "Downloads edge, switches once agents rest"
+        : state?.install === "source"
+          ? "Pulls and builds main, switches once agents rest"
+          : "Not on Windows";
   return (
     <section>
-      <h2 className="section-title">Follow main</h2>
+      <h2 className="section-title">Updates</h2>
       <div className="list">
         <button
           className="row"
@@ -331,7 +334,7 @@ function FollowMainSettings() {
           onClick={() => void apply(followMain(!on))}
         >
           <span className="row-main">
-            <span className="row-name">Update after each merge</span>
+            <span className="row-name">Automatically update</span>
             <span className="row-sub">{sub}</span>
           </span>
           <span className="look-check">{on && <Check />}</span>
