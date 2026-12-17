@@ -77,6 +77,32 @@ impl Adapter for Copilot {
     }
 }
 
+/// A shell call that exited non-zero, as Claude's `PostToolUseFailure` would
+/// word it ("Exit code N" and the output). Copilot reports such a call as a
+/// `PostToolUse` with `result_type: success`, the exit code only in the text's
+/// last line, `<shellId: 0 completed with exit code 101>` (backlog #461).
+pub fn failure(payload: &Value) -> Option<String> {
+    if payload["hook_event_name"] != "PostToolUse"
+        || !matches!(payload["tool_name"].as_str(), Some("Bash" | "PowerShell"))
+    {
+        return None;
+    }
+    let text = payload["tool_result"]["text_result_for_llm"].as_str()?;
+    let (output, tail) = text
+        .trim_end()
+        .rsplit_once('\n')
+        .unwrap_or(("", text.trim_end()));
+    let code = tail
+        .trim()
+        .strip_prefix("<shellId: ")?
+        .split_once(" completed with exit code ")?
+        .1
+        .strip_suffix('>')?
+        .parse::<i64>()
+        .ok()?;
+    (code != 0).then(|| format!("Exit code {code}\n{}", output.trim_end()))
+}
+
 /// How much of the end of a transcript is read for the last reply.
 const TRANSCRIPT_TAIL: u64 = 512 * 1024;
 
@@ -493,6 +519,29 @@ mod tests {
                 assert_eq!(list[1]["bash"], ctx);
             }
         }
+    }
+
+    /// As recorded from Copilot CLI 1.0.128 (backlog #461).
+    #[test]
+    fn a_shell_call_that_exits_non_zero_is_a_failure() {
+        let post = |text: &str| {
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_result": {"result_type": "success", "text_result_for_llm": text}})
+        };
+        assert_eq!(
+            failure(&post(
+                "error: could not find `Cargo.toml` in `/r`\n<shellId: 0 completed with exit code 101>"
+            )),
+            Some("Exit code 101\nerror: could not find `Cargo.toml` in `/r`".into())
+        );
+        assert_eq!(
+            failure(&post("ok\n<shellId: 3 completed with exit code 0>")),
+            None
+        );
+        assert_eq!(failure(&post("no footer")), None);
+        let mut read = post("x\n<shellId: 0 completed with exit code 1>");
+        read["tool_name"] = "Read".into();
+        assert_eq!(failure(&read), None);
     }
 
     #[test]

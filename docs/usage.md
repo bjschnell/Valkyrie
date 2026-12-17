@@ -131,7 +131,11 @@ reach Claude: a blocked stop starts another turn with the policy's text. The mer
 guard refuses `gh pr merge` and pushes to the default branch, and a file's scoped
 decisions arrive before Copilot reads or edits it.
 
-Not there yet for Copilot: the ghost pair, peer fixes and the warning about lines
+A stuck Copilot session gets the ghost pair's second look too: a failed shell
+command counts as a failure (Copilot reports it as a finished call with an exit
+code), and the suggestion comes on its next tool call or prompt.
+
+Not there yet for Copilot: peer fixes and the warning about lines
 another agent owns (Copilot edits by patch, which Valkyrie doesn't read for lines
 yet), quota, and the Chat tab and `valk sessions` history.
 

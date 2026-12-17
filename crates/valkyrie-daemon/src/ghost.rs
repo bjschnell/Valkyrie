@@ -249,12 +249,14 @@ impl Runner {
     /// For a session of `session_agent`: `ghost_agent` if set, else the session's
     /// own agent (backlog #395). Claude's model is `ghost_model`, else
     /// [`MODEL`]; Codex's is `ghost_codex_model`, else Codex's default; pi's is
-    /// `ghost_pi_model`, else pi's default (backlog #432).
+    /// `ghost_pi_model`, else pi's default (backlog #432); Copilot's is
+    /// `ghost_copilot_model`, else its auto choice (backlog #461).
     fn for_session(session_agent: &str) -> Self {
         let set = |key: &str| valkyrie_proto::setting(key).filter(|v| !v.trim().is_empty());
         Self::pick(session_agent, set("ghost_agent"), |agent| match agent {
             "codex" => set("ghost_codex_model"),
             "pi" => set("ghost_pi_model"),
+            "copilot" => set("ghost_copilot_model"),
             _ => set("ghost_model"),
         })
     }
@@ -274,7 +276,7 @@ impl Runner {
 
     /// Why it can't run, if it can't.
     fn unsupported(&self) -> Option<String> {
-        (!matches!(self.agent.as_str(), "claude" | "codex" | "pi"))
+        (!matches!(self.agent.as_str(), "claude" | "codex" | "pi" | "copilot"))
             .then(|| format!("ghost_agent = {} isn't supported", self.agent))
     }
 
@@ -283,7 +285,18 @@ impl Runner {
         match self.agent.as_str() {
             "codex" => model::codex_command(self.model.as_deref(), ghost::SYSTEM),
             "pi" => model::pi_command(self.model.as_deref(), ghost::SYSTEM),
+            "copilot" => model::copilot_command(self.model.as_deref(), ghost::SYSTEM),
             _ => model::command_with(self.model.as_deref().unwrap_or(MODEL), ghost::SYSTEM),
+        }
+    }
+
+    /// The runner's answer to `prompt`, run in `dir` (Copilot's in a private
+    /// folder of its own, where its prompt file is).
+    fn ask(&self, prompt: &str, dir: &Path) -> anyhow::Result<String> {
+        let command = self.command();
+        match self.agent.as_str() {
+            "copilot" => valkyrie_context::model::ask_copilot(&command, prompt, ASK_TIMEOUT),
+            _ => valkyrie_context::model::ask(&command, prompt, dir, ASK_TIMEOUT),
         }
     }
 
@@ -330,8 +343,8 @@ impl Registry {
         }
         // Only their hooks hand a suggestion over.
         let agent = s.agent_behind().unwrap_or_default();
-        if !matches!(agent.as_str(), "claude" | "codex" | "pi") {
-            return Some("not a Claude, Codex or pi session".into());
+        if !matches!(agent.as_str(), "claude" | "codex" | "pi" | "copilot") {
+            return Some("not a Claude, Codex, pi or Copilot session".into());
         }
         if let Some(why) = Runner::for_session(&agent).unsupported() {
             return Some(why);
@@ -388,8 +401,8 @@ impl Registry {
             false => recall::render(&hits),
         };
         let prompt = ghost::prompt(&moment, &diff(&info.cwd), &hits);
-        let command = runner.command();
-        let answer = valkyrie_context::model::ask(&command, &prompt, &info.cwd, ASK_TIMEOUT)
+        let answer = runner
+            .ask(&prompt, &info.cwd)
             .inspect_err(|e| tracing::debug!(session = s.id, "ghost failed: {e:#}"))
             .ok();
         let suggestion = answer.as_deref().and_then(ghost::clean);
@@ -491,6 +504,11 @@ mod tests {
                 .unsupported()
                 .is_some()
         );
+        // Copilot's ghost is Copilot, on its auto choice unless
+        // ghost_copilot_model says (backlog #461).
+        let r = Runner::pick("copilot", None, |_| None);
+        assert_eq!((r.agent.as_str(), r.model.as_deref()), ("copilot", None));
+        assert_eq!(r.unsupported(), None);
         // pi's ghost is pi, on pi's default model unless ghost_pi_model says.
         let r = Runner::pick("pi", None, |_| None);
         assert_eq!((r.agent.as_str(), r.model.as_deref()), ("pi", None));

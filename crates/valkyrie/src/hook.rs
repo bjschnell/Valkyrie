@@ -103,12 +103,13 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     }
     if agent == "copilot" {
         copilot_reply(&mut payload);
+        copilot_failure(&mut payload);
     }
     let mut payload = slim(payload);
     let block = polices(agent).then(|| policy_block(&mut payload)).flatten();
     let block = wrap_nudge(agent, &mut payload, block, my_turn);
-    let look = matches!(agent, "claude" | "codex" | "pi")
-        .then(|| second_look(&mut payload, &event, socket, session))
+    let look = matches!(agent, "claude" | "codex" | "pi" | "copilot")
+        .then(|| second_look(agent, &mut payload, &event, socket, session))
         .flatten();
     let fix = (agent == "claude")
         .then(|| peer_fix(&mut payload, socket, session))
@@ -216,16 +217,38 @@ fn copilot_reply(payload: &mut Value) {
     }
 }
 
+/// Copilot reports a failed shell call as a `PostToolUse` (backlog #461): a
+/// main-thread one that exited non-zero becomes a `PostToolUseFailure`, with
+/// Claude's `error`, marked `valk_copilot_failed`, so the daemon counts it.
+fn copilot_failure(payload: &mut Value) {
+    if !payload["agent_id"].is_null() {
+        return;
+    }
+    if let Some(error) = valkyrie_agents::copilot::failure(payload) {
+        payload["hook_event_name"] = "PostToolUseFailure".into();
+        payload["error"] = error.into();
+        payload["valk_copilot_failed"] = true.into();
+    }
+}
+
 /// After a main-thread tool call, the second look the daemon left for this
 /// session, claimed once, as the call's added context (backlog #352; Codex's,
 /// #395). `event` is the one the agent sent, which its answer must name.
 fn second_look(
+    agent: &str,
     payload: &mut Value,
     event: &str,
     socket: &Path,
     session: valkyrie_proto::SessionId,
 ) -> Option<Value> {
-    if !matches!(event, "PostToolUse" | "PostToolUseFailure") || !payload["agent_id"].is_null() {
+    // Copilot reads a top-level `additionalContext` from `PostToolUse` (checked
+    // live, backlog #461); its `PostToolUseFailure` answer is untested, so the
+    // suggestion waits for the next call that sends `PostToolUse`.
+    let events: &[&str] = match agent {
+        "copilot" => &["PostToolUse"],
+        _ => &["PostToolUse", "PostToolUseFailure"],
+    };
+    if !events.contains(&event) || !payload["agent_id"].is_null() {
         return None;
     }
     let path = valkyrie_context::ghost::pending(socket, session);
@@ -235,6 +258,9 @@ fn second_look(
     }
     let text = valkyrie_context::ghost::claim(&path)?;
     payload["valk_ghost_delivered"] = true.into();
+    if agent == "copilot" {
+        return Some(serde_json::json!({ "additionalContext": text }));
+    }
     Some(serde_json::json!({
         "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
     }))
@@ -1011,6 +1037,41 @@ mod tests {
                "tool_input": {"command": command}})
     }
 
+    /// Copilot gets it at the top level, and only on `PostToolUse`
+    /// (backlog #461).
+    #[test]
+    fn copilot_gets_the_second_look_at_the_top_level_on_post_tool_use() {
+        let dir = std::env::temp_dir().join(format!("valk-look-cp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("d.sock");
+        let path = valkyrie_context::ghost::pending(&socket, 9);
+        valkyrie_context::ghost::leave(&path, "try the other flag").unwrap();
+        let mut failed = json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"});
+        assert!(second_look("copilot", &mut failed, "PostToolUseFailure", &socket, 9).is_none());
+        let mut post = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"});
+        let out = second_look("copilot", &mut post, "PostToolUse", &socket, 9).unwrap();
+        assert_eq!(out["additionalContext"], "try the other flag");
+        assert!(out["hookSpecificOutput"].is_null());
+        assert_eq!(post["valk_ghost_delivered"], true);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copilot_shell_call_that_exits_non_zero_becomes_a_failure() {
+        let mut p = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_result": {"result_type": "success",
+                "text_result_for_llm": "boom\n<shellId: 0 completed with exit code 2>"}});
+        copilot_failure(&mut p);
+        assert_eq!(p["hook_event_name"], "PostToolUseFailure");
+        assert_eq!(p["error"], "Exit code 2\nboom");
+        assert_eq!(p["valk_copilot_failed"], true);
+        // A subagent's isn't the session's.
+        let mut sub = json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "agent_id": "a",
+            "tool_result": {"text_result_for_llm": "x\n<shellId: 0 completed with exit code 1>"}});
+        copilot_failure(&mut sub);
+        assert_eq!(sub["hook_event_name"], "PostToolUse");
+    }
+
     #[test]
     fn a_second_look_is_handed_over_once_after_a_main_thread_tool_call() {
         let dir = std::env::temp_dir().join(format!("valk-look-{}", std::process::id()));
@@ -1019,7 +1080,7 @@ mod tests {
         let path = valkyrie_context::ghost::pending(&socket, 7);
         let look = |p: &mut Value, socket: &Path, session| {
             let event = p["hook_event_name"].as_str().unwrap().to_owned();
-            second_look(p, &event, socket, session)
+            second_look("claude", p, &event, socket, session)
         };
         let failed = || json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"});
         // Nothing left: nothing said, the payload untouched.
@@ -1047,7 +1108,7 @@ mod tests {
         // Codex's: a failure the hook renamed is answered as what Codex sent.
         valkyrie_context::ghost::leave(&path, "Try Y.").unwrap();
         let mut p = failed();
-        let out = second_look(&mut p, "PostToolUse", &socket, 7).unwrap();
+        let out = second_look("claude", &mut p, "PostToolUse", &socket, 7).unwrap();
         assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PostToolUse");
         assert_eq!(out["hookSpecificOutput"]["additionalContext"], "Try Y.");
         std::fs::remove_dir_all(&dir).unwrap();

@@ -145,6 +145,94 @@ fn stand_in() -> Option<Vec<String>> {
         .map(|cmd| cmd.split_whitespace().map(str::to_owned).collect())
 }
 
+/// The file [`ask_copilot`] leaves the prompt in, in a folder of its own.
+pub const COPILOT_PROMPT: &str = "prompt.md";
+
+/// `copilot -p` as locked down as Copilot allows (backlog #461): its only tool is
+/// `view`, approved for the run's own folder and nothing else, so it can read the
+/// prompt file; no custom instructions (AGENTS.md and the like), built-in MCP
+/// servers or `ask_user`. Copilot doesn't read a prompt from stdin, and one on
+/// its command line would show in `ps`, so the prompt goes in a private file.
+/// Prints only the reply. `model` is Copilot's `--model` (with low effort), else
+/// its auto choice, which takes no effort setting. Your own login; each run
+/// spends a Copilot request and leaves a saved session.
+pub fn copilot_command(model: Option<&str>, system: &str) -> Vec<String> {
+    stand_in().unwrap_or_else(|| {
+        let mut cmd: Vec<String> = [
+            "copilot",
+            "-s",
+            "--no-color",
+            "--no-custom-instructions",
+            "--disable-builtin-mcps",
+            "--no-ask-user",
+            "--available-tools=view",
+            "--allow-tool=view",
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(model) = model {
+            cmd.extend(["--model".to_owned(), model.to_owned()]);
+            cmd.extend(["--reasoning-effort".to_owned(), "low".to_owned()]);
+        }
+        cmd.extend([
+            "-p".to_owned(),
+            format!(
+                "{system}\n\nRead {COPILOT_PROMPT} in the current folder with the view \
+                 tool, then answer what it says as those instructions say. Read nothing else."
+            ),
+        ]);
+        cmd
+    })
+}
+
+/// [`ask`] for a [`copilot_command`]: the prompt goes in [`COPILOT_PROMPT`] in a
+/// new private folder the run starts in, removed after. A stand-in reads stdin.
+pub fn ask_copilot(command: &[String], prompt: &str, timeout: Duration) -> Result<String> {
+    if stand_in().is_some() {
+        return ask(command, prompt, &std::env::temp_dir(), timeout);
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "valk-ghost-{}-{nanos}-{}",
+        std::process::id(),
+        next_run()
+    ));
+    valkyrie_proto::ensure_private_dir(&dir)?;
+    let result = (|| {
+        let file = dir.join(COPILOT_PROMPT);
+        write_private(&file, prompt)?;
+        ask(command, "", &dir, timeout)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// A per-call number, so two runs at once never share a folder.
+fn next_run() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Writes `text` to a file only its owner can read.
+fn write_private(path: &Path, text: &str) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))?
+        .write_all(text.as_bytes())?;
+    Ok(())
+}
+
 /// Runs `command` in `dir` with `prompt` on stdin and returns the answer: `result`
 /// of Claude's JSON output, else stdout as it is. Killed past `timeout`.
 pub fn ask(command: &[String], prompt: &str, dir: &Path, timeout: Duration) -> Result<String> {
@@ -253,6 +341,34 @@ mod tests {
         assert!(cmd.contains(&r#"developer_instructions="Say \"one\" thing.\nShort.""#.to_owned()));
         assert_eq!(cmd.last().unwrap(), "-");
         assert!(!codex_command(None, "s").contains(&"--model".to_owned()));
+    }
+
+    #[test]
+    fn copilot_runs_with_only_view_and_reads_the_prompt_from_its_file() {
+        if stand_in().is_some() {
+            return;
+        }
+        let cmd = copilot_command(None, "Say one thing.");
+        let has = |pair: &[&str]| cmd.windows(pair.len()).any(|w| w == pair);
+        assert_eq!(cmd[0], "copilot");
+        for pair in [
+            &["-s"][..],
+            &["--no-custom-instructions"],
+            &["--disable-builtin-mcps"],
+            &["--no-ask-user"],
+            &["--available-tools=view"],
+            &["--allow-tool=view"],
+        ] {
+            assert!(has(pair), "{pair:?} missing from {cmd:?}");
+        }
+        let prompt = &cmd[cmd.len() - 1];
+        assert_eq!(cmd[cmd.len() - 2], "-p");
+        assert!(prompt.starts_with("Say one thing.") && prompt.contains(COPILOT_PROMPT));
+        // Auto takes no effort setting; a named model does.
+        assert!(!cmd.contains(&"--reasoning-effort".to_owned()));
+        let named = copilot_command(Some("gpt-5.4"), "s");
+        assert!(named.windows(2).any(|w| w == ["--model", "gpt-5.4"]));
+        assert!(named.windows(2).any(|w| w == ["--reasoning-effort", "low"]));
     }
 
     #[test]
