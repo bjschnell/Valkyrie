@@ -1,0 +1,448 @@
+//! `valk jobs`: scheduled runs (backlog #451). A cron line starts a headless
+//! agent turn or a plain command in a folder, as an unattended session whose
+//! end lands in the inbox as a report.
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+use std::path::PathBuf;
+use valkyrie_proto::client::Client;
+use valkyrie_proto::{
+    ContextProfile, Job, JobAction, JobEnv, JobRun, JobRunRecord, JobView, PushPolicy, Reply,
+    Trigger,
+};
+
+#[derive(Subcommand)]
+pub enum JobsCmd {
+    /// Every job, its next fire and its last run.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a job. An agent job takes --agent, --model, --prompt and --env; a
+    /// command job takes its program after `--`.
+    ///
+    /// For example, `valk jobs add mail --cron "0 7 * * *" --agent claude
+    /// --model haiku --env ~/.config/valk/api.env --prompt @mail.md`, or
+    /// `valk jobs add backup --cron @daily -- restic backup ~/docs`.
+    Add {
+        name: String,
+        #[command(flatten)]
+        spec: Spec,
+    },
+    /// Change a job: only the options given change.
+    Edit {
+        name: String,
+        #[command(flatten)]
+        spec: Spec,
+    },
+    /// Remove a job. Its run history stays.
+    Rm {
+        name: String,
+    },
+    /// Stop a job firing until it's resumed. No run is owed for the pause.
+    Pause {
+        name: String,
+    },
+    Resume {
+        name: String,
+    },
+    /// Run a job now.
+    Run {
+        name: String,
+    },
+    /// Run a job again after its last run failed.
+    Retry {
+        name: String,
+    },
+    /// A job's runs (every job's without a name), newest first.
+    History {
+        name: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Args)]
+pub struct Spec {
+    /// When: five fields (minute hour day month weekday, local time) or
+    /// @hourly, @daily, @weekly, @monthly, @yearly.
+    #[arg(long)]
+    cron: Option<String>,
+    /// The folder it runs in (default: here).
+    #[arg(short = 'C', long, value_name = "DIR")]
+    dir: Option<PathBuf>,
+    /// When its report pushes to your phone: always, failure (the default) or never.
+    #[arg(long, value_parser = crate::parse_push)]
+    push: Option<PushPolicy>,
+    /// Its session's steering: full, lean or none (default: the folder's).
+    #[arg(long, value_parser = crate::parse_profile)]
+    profile: Option<ContextProfile>,
+    /// Kill a run that goes longer, e.g. 90s, 30m, 2h (default 30m).
+    #[arg(long, value_parser = parse_duration, value_name = "TIME")]
+    timeout: Option<u32>,
+    /// The agent: claude, codex or pi.
+    #[arg(long, conflicts_with = "command")]
+    agent: Option<String>,
+    /// The agent's model, pinned for every run.
+    #[arg(long)]
+    model: Option<String>,
+    /// What to ask, or @FILE (relative to the folder) to read it at each run.
+    #[arg(long)]
+    prompt: Option<String>,
+    /// The account it runs as: an env file of KEY=VALUE lines that only you
+    /// can read (chmod 600), read at each run; or `inherit` for the daemon's
+    /// own login. Required for an agent job.
+    #[arg(long, value_name = "FILE|inherit")]
+    env: Option<String>,
+    /// Claude's --permission-mode, or Codex's --sandbox (default read-only).
+    #[arg(long)]
+    permission: Option<String>,
+    /// A tool it may use (Claude's --allowedTools, pi's --tools); repeat for
+    /// more. None given: none beyond the agent's read-only defaults.
+    #[arg(long = "allow", value_name = "TOOL")]
+    allow: Vec<String>,
+    /// Claude's --mcp-config.
+    #[arg(long, value_name = "FILE")]
+    mcp_config: Option<PathBuf>,
+    /// A plain command instead of an agent.
+    #[arg(last = true)]
+    command: Vec<String>,
+}
+
+/// `90s`, `30m`, `2h`, or plain seconds.
+fn parse_duration(s: &str) -> Result<u32, String> {
+    let (n, unit) = s
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or((s, ""), |i| s.split_at(i));
+    let n: u32 = n.parse().map_err(|_| "like 90s, 30m or 2h".to_string())?;
+    let secs = match unit {
+        "" | "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        _ => return Err("like 90s, 30m or 2h".into()),
+    };
+    if secs == 0 {
+        return Err("a timeout of 0".into());
+    }
+    Ok(secs)
+}
+
+fn expand(path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => valkyrie_proto::home_dir().join(rest),
+        None => PathBuf::from(path),
+    }
+}
+
+fn absolute(path: PathBuf) -> Result<PathBuf> {
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    Ok(std::env::current_dir()?.join(path))
+}
+
+fn env_of(s: &str) -> Result<JobEnv> {
+    Ok(match JobEnv::parse(s) {
+        JobEnv::Inherit => JobEnv::Inherit,
+        JobEnv::File(_) => JobEnv::File(absolute(expand(s))?),
+    })
+}
+
+impl Spec {
+    /// A new job from these options.
+    fn new_job(self, name: String) -> Result<Job> {
+        let cron = self.cron.clone().context("a job needs --cron")?;
+        let folder = match &self.dir {
+            Some(d) => absolute(d.clone())?,
+            None => std::env::current_dir()?,
+        };
+        let run = if self.command.is_empty() {
+            let Some(agent) = self.agent.clone() else {
+                bail!("give --agent (with --model, --prompt and --env), or a command after --");
+            };
+            JobRun::Agent {
+                agent,
+                model: self.model.clone().context("an agent job pins its --model")?,
+                prompt: self.prompt.clone().context("an agent job needs a --prompt")?,
+                env: env_of(self.env.as_deref().context(
+                    "an agent job names its account: --env FILE, or --env inherit for the daemon's login",
+                )?)?,
+                permission: self.permission.clone(),
+                allowed_tools: self.allow.clone(),
+                mcp_config: self.mcp_config.clone().map(absolute).transpose()?,
+            }
+        } else {
+            if self.model.is_some()
+                || self.prompt.is_some()
+                || self.permission.is_some()
+                || !self.allow.is_empty()
+                || self.mcp_config.is_some()
+            {
+                bail!(
+                    "--model, --prompt, --permission, --allow and --mcp-config are for agent jobs"
+                );
+            }
+            JobRun::Command {
+                argv: self.command.clone(),
+                env: self
+                    .env
+                    .as_deref()
+                    .map(env_of)
+                    .transpose()?
+                    .unwrap_or_default(),
+            }
+        };
+        Ok(Job {
+            name,
+            cron,
+            folder,
+            profile: self.profile,
+            push: self.push.unwrap_or_default(),
+            timeout_secs: self.timeout,
+            paused: false,
+            run,
+        })
+    }
+
+    /// `job` with these options laid over it.
+    fn apply(self, mut job: Job) -> Result<Job> {
+        if let Some(c) = self.cron {
+            job.cron = c;
+        }
+        if let Some(d) = self.dir {
+            job.folder = absolute(d)?;
+        }
+        if self.push.is_some() {
+            job.push = self.push.unwrap_or_default();
+        }
+        if self.profile.is_some() {
+            job.profile = self.profile;
+        }
+        if self.timeout.is_some() {
+            job.timeout_secs = self.timeout;
+        }
+        match &mut job.run {
+            JobRun::Agent {
+                agent,
+                model,
+                prompt,
+                env,
+                permission,
+                allowed_tools,
+                mcp_config,
+            } => {
+                if !self.command.is_empty() {
+                    bail!("an agent job can't take a command; remove it and add it again");
+                }
+                if let Some(a) = self.agent {
+                    *agent = a;
+                }
+                if let Some(m) = self.model {
+                    *model = m;
+                }
+                if let Some(p) = self.prompt {
+                    *prompt = p;
+                }
+                if let Some(e) = self.env {
+                    *env = env_of(&e)?;
+                }
+                if let Some(p) = self.permission {
+                    *permission = Some(p);
+                }
+                if !self.allow.is_empty() {
+                    *allowed_tools = self.allow;
+                }
+                if let Some(m) = self.mcp_config {
+                    *mcp_config = Some(absolute(m)?);
+                }
+            }
+            JobRun::Command { argv, env } => {
+                if self.agent.is_some() || self.model.is_some() || self.prompt.is_some() {
+                    bail!("a command job can't become an agent job; remove it and add it again");
+                }
+                if !self.command.is_empty() {
+                    *argv = self.command;
+                }
+                if let Some(e) = self.env {
+                    *env = env_of(&e)?;
+                }
+            }
+        }
+        Ok(job)
+    }
+}
+
+async fn list(client: &Client) -> Result<Vec<JobView>> {
+    match client.jobs(JobAction::List).await? {
+        Reply::Jobs { jobs } => Ok(jobs),
+        other => bail!("unexpected reply {other:?}"),
+    }
+}
+
+pub async fn run(client: &Client, action: Option<JobsCmd>) -> Result<()> {
+    let action = action.unwrap_or(JobsCmd::List { json: false });
+    let reply = match action {
+        JobsCmd::List { json } => {
+            let jobs = list(client).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&jobs)?);
+            } else {
+                print_jobs(&jobs);
+            }
+            return Ok(());
+        }
+        JobsCmd::Add { name, spec } => {
+            let job = spec.new_job(name)?;
+            client
+                .jobs(JobAction::Put {
+                    job: Box::new(job),
+                    replace: false,
+                })
+                .await?
+        }
+        JobsCmd::Edit { name, spec } => {
+            let Some(current) = list(client).await?.into_iter().find(|v| v.job.name == name) else {
+                bail!("no job named {name:?}");
+            };
+            let job = spec.apply(current.job)?;
+            client
+                .jobs(JobAction::Put {
+                    job: Box::new(job),
+                    replace: true,
+                })
+                .await?
+        }
+        JobsCmd::Rm { name } => client.jobs(JobAction::Remove { name }).await?,
+        JobsCmd::Pause { name } => client.jobs(JobAction::Pause { name, paused: true }).await?,
+        JobsCmd::Resume { name } => {
+            client
+                .jobs(JobAction::Pause {
+                    name,
+                    paused: false,
+                })
+                .await?
+        }
+        JobsCmd::Run { name } => client.jobs(JobAction::Run { name, retry: false }).await?,
+        JobsCmd::Retry { name } => client.jobs(JobAction::Run { name, retry: true }).await?,
+        JobsCmd::History { name, json } => {
+            let Reply::JobRuns { runs } = client.jobs(JobAction::History { name }).await? else {
+                bail!("unexpected reply");
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&runs)?);
+            } else if runs.is_empty() {
+                println!("No runs yet.");
+            } else {
+                for r in &runs {
+                    println!("{}", run_line(r));
+                }
+            }
+            return Ok(());
+        }
+    };
+    match reply {
+        Reply::Jobs { jobs } => print_jobs(&jobs),
+        Reply::JobRuns { runs } => {
+            for r in &runs {
+                match r.session {
+                    Some((id, _)) => println!("{} started as session {id}", r.job),
+                    None => println!("{}", run_line(r)),
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn when(ms: u64) -> String {
+    jiff::Timestamp::from_millisecond(ms as i64)
+        .map(|t| {
+            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%a %d %b %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn print_jobs(jobs: &[JobView]) {
+    if jobs.is_empty() {
+        println!("No jobs. Add one with `valk jobs add NAME --cron ...`.");
+        return;
+    }
+    for v in jobs {
+        let j = &v.job;
+        let what = match &j.run {
+            JobRun::Agent {
+                agent, model, env, ..
+            } => format!("{agent} {model} as {}", env.describe()),
+            JobRun::Command { argv, .. } => argv.join(" "),
+        };
+        let next = if j.paused {
+            "paused".to_owned()
+        } else {
+            v.next_ms
+                .map_or("never".to_owned(), |ms| format!("next {}", when(ms)))
+        };
+        println!("{}  [{}]  {next}", j.name, j.cron);
+        println!("    {what}  in {}", j.folder.display());
+        if let Some(r) = &v.last {
+            println!("    last: {}", run_line(r));
+        }
+    }
+}
+
+fn run_line(r: &JobRunRecord) -> String {
+    let state = match (r.ok, r.ended_ms) {
+        (_, None) => "running".to_owned(),
+        (Some(true), _) => "ok".to_owned(),
+        _ => format!("failed: {}", r.why.as_deref().unwrap_or("?")),
+    };
+    let took = r
+        .ended_ms
+        .map(|e| format!(", {}s", e.saturating_sub(r.started_ms) / 1000))
+        .unwrap_or_default();
+    let usage = r
+        .usage
+        .as_ref()
+        .map(|u| {
+            let cost = u.cost_usd.map(|c| format!(", ${c:.3}")).unwrap_or_default();
+            format!(
+                ", {} in / {} out tokens{cost}",
+                u.input_tokens + u.cache_read_tokens + u.cache_write_tokens,
+                u.output_tokens
+            )
+        })
+        .unwrap_or_default();
+    let session = r
+        .session
+        .map(|(id, _)| format!(", session {id}"))
+        .unwrap_or_default();
+    let trigger = match r.trigger {
+        Trigger::Schedule => "scheduled",
+        Trigger::Missed => "missed while down",
+        Trigger::Now => "by hand",
+        Trigger::Retry => "retry",
+        Trigger::Unknown => "?",
+    };
+    format!(
+        "{} {} ({trigger}{took}{session}{usage}): {state}",
+        r.job,
+        when(r.started_ms)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_with_a_unit() {
+        assert_eq!(parse_duration("90s"), Ok(90));
+        assert_eq!(parse_duration("30m"), Ok(1800));
+        assert_eq!(parse_duration("2h"), Ok(7200));
+        assert_eq!(parse_duration("45"), Ok(45));
+        assert!(parse_duration("0m").is_err());
+        assert!(parse_duration("1d").is_err());
+    }
+}

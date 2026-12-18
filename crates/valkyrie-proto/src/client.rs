@@ -532,6 +532,11 @@ impl Client {
             .map(drop)
     }
 
+    /// Scheduled jobs (backlog #451): the jobs after `action`, or its runs.
+    pub async fn jobs(&self, action: crate::JobAction) -> Result<Reply> {
+        self.request(|req| ClientMsg::Jobs { req, action }).await
+    }
+
     pub async fn decide(&self, decision: crate::NewDecision) -> Result<crate::Decision> {
         match self
             .request(|req| ClientMsg::Decide { req, decision })

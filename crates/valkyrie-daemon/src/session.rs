@@ -924,6 +924,23 @@ impl Session {
         self.state.locked().exited.is_some()
     }
 
+    /// How its program ended: `None` while it runs, `Some(None)` without a code.
+    pub fn exit_status(&self) -> Option<Option<i32>> {
+        self.state.locked().exited
+    }
+
+    /// The agent's own transcript, once a hook has named it.
+    pub fn chat_path(&self) -> Option<PathBuf> {
+        self.state.locked().chat.clone()
+    }
+
+    /// Kills a scheduled run that ran too long (backlog #451): its report, if
+    /// not filed yet, is a failure that says `why`.
+    pub fn time_out(self: &Arc<Self>, why: String) {
+        self.state.locked().run.killed = Some(why);
+        self.kill();
+    }
+
     /// SIGKILL now, for a killed session that must not outlive a handoff unreaped.
     #[cfg(unix)]
     pub fn force_kill(&self) {
@@ -1128,6 +1145,24 @@ impl Session {
             Reap::Pid(pid) => wait_pid(pid),
         };
         tracing::info!(session = self.id, ?code, "exited");
+        // An unattended run's report quotes the screen at its exit: give the
+        // reader a moment to take in what the program wrote last, which a
+        // short command (`echo done`) may not have been read yet. A background
+        // job holding the terminal keeps the reader going, hence the limit.
+        // This thread starts before the reader does: a program that exits at
+        // once may find none yet.
+        if self.unattended.is_some() {
+            let until = std::time::Instant::now() + Duration::from_millis(500);
+            while std::time::Instant::now() < until
+                && self
+                    .reader
+                    .locked()
+                    .as_ref()
+                    .is_none_or(|r| !r.is_finished())
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let now = now_ms();
         let mut state = self.state.locked();
         state.exited = Some(code);

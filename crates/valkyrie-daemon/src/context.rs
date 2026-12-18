@@ -180,6 +180,12 @@ impl Registry {
             .then(|| foreground::remote_bridge(peer.pid))
             .flatten();
         let agent = match &session {
+            // Nobody is at an unattended run (backlog #450, #451), whatever it
+            // runs: a plain command's script is no more the user than an
+            // agent is, so it can't merge, ship or accept.
+            Some(s) if s.unattended() => {
+                Some(seen_agent.unwrap_or_else(|| "an unattended run".to_owned()))
+            }
             Some(s) => seen_agent.or_else(|| s.agent_behind()),
             None if seen_agent.is_some() => seen_agent,
             // Whoever ran there, it can't be told now: fail closed.
@@ -831,6 +837,69 @@ mod tests {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         for s in [agents, humans] {
+            s.kill();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Nothing an unattended run starts is the user (backlog #451): a plain
+    /// command job's script can't merge, ship or accept, though a shell in an
+    /// ordinary session is someone at a keyboard.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn an_unattended_runs_programs_are_never_the_user() {
+        use valkyrie_proto::{Size, SpawnSpec, Unattended};
+        let dir = std::env::temp_dir().join(format!("valkyrie-unattended-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spawn = |unattended: Option<Unattended>| {
+            let spec = SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                cwd: Some(dir.clone()),
+                size: Size { cols: 40, rows: 10 },
+                unattended,
+                ..Default::default()
+            };
+            let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+                panic!("no session");
+            };
+            registry.get(info.id).unwrap()
+        };
+        let job = spawn(Some(Unattended {
+            job: "backup".into(),
+            push: Default::default(),
+        }));
+        let desk = spawn(None);
+        let who = |s: &Arc<Session>| {
+            let pid = s.pid().unwrap() as i32;
+            registry
+                .caller(Some(Peer {
+                    pid,
+                    started: foreground::started(pid),
+                }))
+                .agent
+        };
+        assert_eq!(who(&job).as_deref(), Some("an unattended run"));
+        assert_eq!(who(&desk), None);
+        let refused = registry
+            .caller(Some(Peer {
+                pid: job.pid().unwrap() as i32,
+                started: foreground::started(job.pid().unwrap() as i32),
+            }))
+            .vouch("merging a pull request")
+            .unwrap_err();
+        assert!(refused.to_string().contains("is for the user"), "{refused}");
+        for s in [job, desk] {
             s.kill();
         }
         std::fs::remove_dir_all(&dir).unwrap();
