@@ -1927,3 +1927,38 @@ async fn finished_of(client: &Client, id: u32) -> valkyrie_proto::AgentStatus {
     }
     panic!("the turn never ended");
 }
+
+/// #475: the per-daemon stores (reports, launch offers, reruns) save through
+/// `ensure_private_dir(state_dir)`, which refuses a 0755 folder. The daemon makes
+/// a fresh state folder 0700, and tightens a loose one we own, such as one an older
+/// CLI made with a plain `create_dir_all`.
+#[tokio::test]
+async fn state_folder_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    for loose in [false, true] {
+        let dir = scratch();
+        if loose {
+            std::fs::DirBuilder::new()
+                .create(dir.join("state"))
+                .unwrap();
+            std::fs::set_permissions(dir.join("state"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        start_in(&dir, "run/o.sock").await;
+        assert_eq!(mode(&dir.join("state")), 0o700, "loose={loose}");
+    }
+}
+
+/// A temp dir like `start`'s, with no daemon in it yet.
+fn scratch() -> TempDir {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "valkyrie-test-private-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    TempDir(dir)
+}
