@@ -47,7 +47,7 @@ Press `,` to open the settings panel. You can change:
 Valkyrie steers an agent: it puts your habits and the project's decisions in front of it at start, adds the decisions a prompt or a file bears on, tells it how to use the backlog and docs, and keeps a turn going when your ship or CI policy says the work isn't done. An assistant (a chat, a scheduled run) usually wants the raw agent instead. Each folder can set how much of this its new sessions get:
 
 - `full`, the default: all of it.
-- `lean`: a short start (Valkyrie is here and merging is yours, your habits, the folder's constraints and pinned decisions, how to search the rest) and nothing after it.
+- `lean`: a short start (Valkyrie is here and merging is yours, your habits, the folder's constraints and pinned decisions, how to search the rest: decisions, and past conversations in every folder with `valk search`) and nothing after it.
 - `none`: nothing. The agent runs as it would outside Valkyrie.
 
 The setting holds in the folder and every folder under it, and in a repository's worktrees; the deepest folder with one wins. Its hooks still report the session's state either way, and the merge guard still asks before a merge. In the TUI, `^t` in the composer steps the folder it starts in through them; in the web app, the folder's Steering row in New session sets it. `valk new --profile <full|lean|none>` picks one for a single session. The daemon keeps folder settings in `repos.json`, and a session keeps the profile it started with across a restart.

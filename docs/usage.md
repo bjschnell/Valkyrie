@@ -629,6 +629,10 @@ valk search layout.rs --repo .        # only this repository
 valk search flaky test --json
 ```
 
+Agents can search the same way: from their shell, or with the MCP tool
+`search_history`. A [lean](settings.md) session's start block points at it for
+recalling a past conversation.
+
 The agent's mid-turn messages aren't searched, only the reply it ended each
 turn with. A hit whose worktree has since been removed says so: the agent may
 not find its conversation from another folder. In the web app, the magnifier on
