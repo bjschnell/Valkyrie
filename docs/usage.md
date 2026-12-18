@@ -474,6 +474,56 @@ It stays there for 30 days.
 default) or `never`. A push goes out as soon as the report is filed, whether or
 not you're at the desk. Tapping it opens the report.
 
+## Scheduled jobs
+
+Valkyrie has its own cron. Claude Code's scheduled tasks end with the session
+that made them, and Codex has none. A job is a cron line, a folder, and either
+one headless agent turn or a plain command. Each run is an unattended session,
+so it ends in a report (above), never in Needs you.
+
+```sh
+valk jobs add mail --cron "0 7 * * 1-5" --agent claude --model haiku \
+  --env ~/.config/valk/api.env --prompt @prompts/mail.md --push always
+valk jobs add backup --cron @daily --timeout 2h -- restic backup ~/docs
+valk jobs                      # each job, its next fire and its last run
+valk jobs run mail             # now
+valk jobs retry mail           # again, after a failed run
+valk jobs history mail         # start, length, session, tokens, result
+valk jobs edit mail --model sonnet
+valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
+```
+
+- **When.** Five fields (minute hour day month weekday) in the daemon's local
+  time, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`.
+- **Agent runs** use `claude -p`, `codex exec` or `pi -p`, with the model
+  pinned per job. `--prompt @FILE` reads the prompt from a file in the folder
+  at each run.
+- **Account.** An agent job must name the account it runs as. `--env FILE` is
+  a `KEY=VALUE` file that only you can read (`chmod 600`). It's read at each
+  run, and its values go only into that run's environment, never into
+  Valkyrie's files or logs. `--env inherit` uses the daemon's own login. A
+  command job inherits unless it's given a file.
+- **Tools are denied by default.** `--allow TOOL` (repeat it) is Claude's
+  `--allowedTools` or pi's `--tools`. With none, Claude keeps its read-only
+  defaults and pi gets no tools. `--permission` is Claude's permission mode or
+  Codex's sandbox (`read-only` unless given). A tool the run wasn't allowed
+  makes it a failed report. Nothing is bypassed unless you name the bypass.
+- **Timeout.** A run is killed after `--timeout` (30 minutes by default) and
+  reported as timed out.
+- **Overlap.** A fire that comes while the last run is still going is skipped,
+  and the skip is recorded.
+- **Durable.** Jobs and their history are kept across restarts and upgrades.
+  A fire missed while the machine was down runs once when the daemon is back,
+  however many were missed. A paused job owes nothing when it resumes.
+- **Never merges or ships.** Every program a job starts counts as an agent to
+  the daemon, so merging, shipping and accepting are refused, whatever it
+  runs. (A script that calls `gh pr merge` itself goes around Valkyrie, so
+  don't schedule one.)
+- A finished run's session stays for an hour for you to look at, then closes.
+  Its report stays.
+
+Jobs are managed from the CLI for now.
+
 Each run is a session of its own, so its output never lands in a conversation
 you're having. A run that stopped on a question stays open: open it from the
 report (`s` in the TUI, Session in the web app) to answer. The session keeps its

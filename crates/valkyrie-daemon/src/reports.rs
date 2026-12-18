@@ -148,6 +148,9 @@ pub(crate) struct Run {
     /// Its report is filed: one per run.
     #[serde(default)]
     pub reported: bool,
+    /// Killed for running too long (backlog #451): why, for its report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killed: Option<String>,
 }
 
 /// How a run has ended, if it has: its program exited (`exited`), a turn
@@ -165,6 +168,7 @@ pub(crate) fn ending<F: FnOnce() -> String>(
     let mut screen =
         || Some(tail.take().map(|f| f()).unwrap_or_default()).filter(|t| !t.trim().is_empty());
     let (ok, why) = match exited {
+        Some(_) if run.killed.is_some() => (false, run.killed.clone()),
         Some(Some(0)) => (true, None),
         Some(Some(code)) => (false, Some(format!("exited {code}"))),
         Some(None) => (false, Some("ended without an exit code".to_owned())),
@@ -253,13 +257,34 @@ mod tests {
         }
     }
 
+    /// A run the scheduler killed for its timeout (backlog #451) is a failure
+    /// that says so, whatever its exit code.
+    #[test]
+    fn a_timed_out_run_reports_its_timeout() {
+        let killed = Run {
+            killed: Some("timed out after 30 min".into()),
+            ..Run::default()
+        };
+        let end = ending(
+            &status(AgentState::Exited, None, None),
+            Some(Some(0)),
+            &killed,
+            || "partial output".to_owned(),
+        )
+        .unwrap();
+        assert_eq!(
+            (end.ok, end.why.as_deref(), end.message.as_str()),
+            (false, Some("timed out after 30 min"), "partial output")
+        );
+    }
+
     #[test]
     fn a_run_ends_at_its_turn_end_question_failure_or_exit() {
         let fresh = Run::default();
         let turned = Run {
             turned: true,
             last_message: Some("Three new mails, none urgent.".into()),
-            reported: false,
+            ..Run::default()
         };
         let tail = || "$ ".to_owned();
         // An idle prompt before any turn is its start.

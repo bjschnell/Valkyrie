@@ -14,6 +14,7 @@ pub mod digest;
 pub mod disk;
 pub mod docs;
 pub mod ipc;
+pub mod job;
 pub mod labels;
 pub mod layout;
 pub mod pastes;
@@ -53,6 +54,7 @@ pub use docs::{
     CommentState, DeletedDoc, Doc, DocComment, DocKind, DocVersion, DocsListing, FileMention,
     NewDoc, SessionFile,
 };
+pub use job::{Job, JobAction, JobEnv, JobRun, JobRunRecord, JobView, RunUsage, Trigger};
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use quota::{PlanQuota, Quota, QuotaLimit};
@@ -488,6 +490,12 @@ pub enum ClientMsg {
     MarkReportRead {
         req: ReqId,
         id: u64,
+    },
+    /// Scheduled jobs (backlog #451): list, add, change, remove, pause, run now
+    /// or retry, and run history. Replies `Jobs` or `JobRuns`.
+    Jobs {
+        req: ReqId,
+        action: JobAction,
     },
     /// Mark a session's current state seen (DESIGN §14.4). Ignored if the session has
     /// moved past `seq` since the client looked.
@@ -1421,6 +1429,14 @@ pub enum Reply {
     },
     WikiPage {
         page: Box<WikiPage>,
+    },
+    /// The scheduled jobs (backlog #451).
+    Jobs {
+        jobs: Vec<JobView>,
+    },
+    /// Runs of scheduled jobs, newest first (backlog #451).
+    JobRuns {
+        runs: Vec<JobRunRecord>,
     },
     Scrollback {
         /// The first row's line, counting from the oldest line in history.

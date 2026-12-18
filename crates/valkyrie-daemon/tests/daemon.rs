@@ -1927,3 +1927,173 @@ async fn finished_of(client: &Client, id: u32) -> valkyrie_proto::AgentStatus {
     }
     panic!("the turn never ended");
 }
+
+/// Runs of `name`, newest first, once `pred` holds for them.
+async fn wait_runs(
+    client: &Client,
+    name: &str,
+    pred: impl Fn(&[valkyrie_proto::JobRunRecord]) -> bool,
+) -> Vec<valkyrie_proto::JobRunRecord> {
+    let mut runs = Vec::new();
+    for _ in 0..150 {
+        let reply = client
+            .jobs(valkyrie_proto::JobAction::History {
+                name: Some(name.into()),
+            })
+            .await
+            .unwrap();
+        let valkyrie_proto::Reply::JobRuns { runs: got } = reply else {
+            panic!("expected runs");
+        };
+        runs = got;
+        if pred(&runs) {
+            return runs;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("runs never matched; last: {runs:?}");
+}
+
+/// A scheduled job's run (backlog #451), started by hand: an unattended
+/// session whose end settles the run with its exit and report. One past its
+/// timeout is killed and reported as timed out, and only a failed run retries.
+#[tokio::test]
+async fn a_job_runs_now_settles_with_its_report_and_a_stuck_run_times_out() {
+    use valkyrie_proto::{Job, JobAction, JobEnv, JobRun, PushPolicy, Reply, Trigger};
+    // SAFETY: set before this test's daemon starts; only the job tick reads it.
+    unsafe { std::env::set_var("VALK_JOBS_EVERY_MS", "100") };
+    let (client, mut pushes, dir) = start().await;
+    client.watch_queue().await.unwrap();
+    let job = |name: &str, script: &str, timeout_secs: Option<u32>| Job {
+        name: name.into(),
+        cron: "0 7 * * *".into(),
+        folder: std::env::temp_dir(),
+        profile: None,
+        push: PushPolicy::Never,
+        timeout_secs,
+        paused: false,
+        run: JobRun::Command {
+            argv: vec!["sh".into(), "-c".into(), script.into()],
+            env: JobEnv::Inherit,
+        },
+    };
+    for j in [
+        job("backup", "echo backed up 3 files", None),
+        job("stuck", "echo waiting; sleep 30", Some(1)),
+    ] {
+        client
+            .jobs(JobAction::Put {
+                job: Box::new(j),
+                replace: false,
+            })
+            .await
+            .unwrap();
+    }
+    let Reply::Jobs { jobs } = client.jobs(JobAction::List).await.unwrap() else {
+        panic!("expected jobs");
+    };
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|j| j.next_ms.is_some() && j.last.is_none()));
+    // A name is unique.
+    assert!(
+        client
+            .jobs(JobAction::Put {
+                job: Box::new(job("backup", "true", None)),
+                replace: false
+            })
+            .await
+            .is_err()
+    );
+
+    // Nothing to retry before a failure.
+    let retry = |name: &str| JobAction::Run {
+        name: name.into(),
+        retry: true,
+    };
+    assert!(client.jobs(retry("backup")).await.is_err());
+    client
+        .jobs(JobAction::Run {
+            name: "backup".into(),
+            retry: false,
+        })
+        .await
+        .unwrap();
+    let runs = wait_runs(&client, "backup", |r| r[0].ended_ms.is_some()).await;
+    let r = &runs[0];
+    assert_eq!(
+        (r.trigger, r.ok, r.exit),
+        (Trigger::Now, Some(true), Some(0))
+    );
+    let (reports, queue) = wait_reports(&mut pushes, |r| r.len() == 1).await;
+    assert_eq!(r.report, Some(reports[0].id));
+    assert_eq!(reports[0].job, "backup");
+    assert!(
+        reports[0].message.contains("backed up 3 files"),
+        "{:?}",
+        reports[0]
+    );
+    assert!(queue.unwrap_or_default().is_empty());
+
+    client
+        .jobs(JobAction::Run {
+            name: "stuck".into(),
+            retry: false,
+        })
+        .await
+        .unwrap();
+    let runs = wait_runs(&client, "stuck", |r| r[0].ended_ms.is_some()).await;
+    assert_eq!(runs[0].ok, Some(false));
+    assert_eq!(runs[0].why.as_deref(), Some("timed out after 1 s"));
+    let (reports, _) = wait_reports(&mut pushes, |r| r.len() == 2).await;
+    assert_eq!(reports[0].why.as_deref(), Some("timed out after 1 s"));
+    // A failed run retries.
+    let Reply::JobRuns { runs } = client.jobs(retry("stuck")).await.unwrap() else {
+        panic!("expected runs");
+    };
+    assert_eq!(runs[0].trigger, Trigger::Retry);
+    let (sid, _) = runs[0].session.unwrap();
+    client.kill(sid).await.unwrap();
+
+    // An agent job with an env file anyone can read is refused.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let env = dir.join("api.env");
+        std::fs::write(&env, "ANTHROPIC_API_KEY=sk\n").unwrap();
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let agent = Job {
+            name: "mail".into(),
+            run: JobRun::Agent {
+                agent: "claude".into(),
+                model: "haiku".into(),
+                prompt: "triage".into(),
+                env: JobEnv::File(env.clone()),
+                permission: None,
+                allowed_tools: Vec::new(),
+                mcp_config: None,
+            },
+            ..job("mail", "", None)
+        };
+        let err = client
+            .jobs(JobAction::Put {
+                job: Box::new(agent),
+                replace: false,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("chmod 600"), "{err:#}");
+    }
+
+    // Removed, it's gone from the list; its history stays.
+    client
+        .jobs(JobAction::Remove {
+            name: "backup".into(),
+        })
+        .await
+        .unwrap();
+    let Reply::Jobs { jobs } = client.jobs(JobAction::List).await.unwrap() else {
+        panic!("expected jobs");
+    };
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(wait_runs(&client, "backup", |_| true).await.len(), 1);
+}
