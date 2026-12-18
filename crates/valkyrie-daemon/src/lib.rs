@@ -9,6 +9,7 @@ mod chat;
 mod closeout;
 mod context;
 mod contract;
+mod cron;
 mod digest;
 mod disk;
 mod dispatch;
@@ -22,6 +23,7 @@ mod ghost;
 mod guard;
 mod habit;
 mod history;
+mod jobs;
 mod lifecycle;
 mod lock;
 mod merge_order;
@@ -201,6 +203,8 @@ struct Registry {
     dev: bool,
     /// Set while a handoff is under way: no new sessions.
     frozen: AtomicBool,
+    /// Scheduled jobs and their runs (backlog #451).
+    jobs: Arc<jobs::Jobs>,
     /// Spawns hold it shared from the `frozen` check to the insert; a handoff takes
     /// it exclusively, so no child is forked that the snapshot would miss.
     gate: std::sync::RwLock<()>,
@@ -709,6 +713,11 @@ fn new_registry(
         boot,
         dev,
         frozen: AtomicBool::new(false),
+        jobs: Arc::new(jobs::Jobs::load(restore::per_daemon(
+            state_dir,
+            &own_socket,
+            "jobs",
+        ))),
         gate: std::sync::RwLock::new(()),
         dying: Mutex::default(),
         upgrades,
@@ -821,6 +830,7 @@ async fn serve_forever(
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
     tokio::spawn(tick(registry.clone()));
+    tokio::spawn(jobs::run(registry.clone()));
     #[cfg(unix)]
     tokio::spawn(watch_socket(registry.host.socket.clone()));
     tokio::spawn(restore::keep(
@@ -1756,6 +1766,13 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 (req, Ok(registry.decisions(cwd, peer)))
             }
             ClientMsg::MarkReportRead { req, id } => (req, registry.read_report(id)),
+            ClientMsg::Jobs { req, action } => {
+                let r = registry.clone();
+                let result = tokio::task::spawn_blocking(move || r.jobs_request(action))
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("jobs: {e}")));
+                (req, result)
+            }
             ClientMsg::MarkSeen { req, session, seq } => (
                 req,
                 registry.get(session).map(|s| {

@@ -1,0 +1,1148 @@
+//! Scheduled jobs (backlog #451): Valkyrie's own cron. Claude Code's cron
+//! lives and dies with one session, and Codex has none (decision #102), so the
+//! daemon starts each run itself: a headless agent turn (`claude -p`, `codex
+//! exec`, `pi -p`) or a plain command, as an unattended session (#450) whose
+//! end files a report.
+//!
+//! The jobs, when each last fired and every run are kept in one file per
+//! daemon, so they outlive restarts and upgrades. A fire missed while the
+//! daemon was down runs once when it's back, however many were missed. A run
+//! still going when its job fires again makes that fire a skip. A run that
+//! outlasts its job's timeout is killed and reported as a failure.
+//!
+//! An agent job names the account it runs as (`JobEnv`): there is no default.
+//! An env file is read when the job fires, refused if anyone but its owner can
+//! read it, and its values go only into that run's environment: never into the
+//! job file, the logs or the restore file. A run is spawned on the ordinary
+//! path, so the daemon's agent markers are stripped from it as from any
+//! session. An unattended session counts as an agent to the daemon (see
+//! `context.rs`), so nothing a job runs can merge, ship or accept.
+
+use crate::Registry;
+use crate::cron::Cron;
+use crate::lock::Locked;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use valkyrie_proto::{
+    Job, JobAction, JobEnv, JobRun, JobRunRecord, JobView, Reply, RunUsage, Size, SpawnSpec,
+    Trigger, Unattended,
+};
+
+/// Between looks at the jobs and their runs.
+const TICK: Duration = Duration::from_secs(10);
+/// Before the first look, so a restart's sessions are back to be seen.
+const FIRST: Duration = Duration::from_secs(5);
+/// A fire found this late is a missed one, not an on-time one.
+const LATE_MS: u64 = 2 * 60 * 1000;
+/// Runs kept per job, and in all.
+const KEEP_PER_JOB: usize = 100;
+const KEEP_ALL: usize = 2000;
+/// A run's screen size: nobody looks at it while it runs.
+const SIZE: Size = Size {
+    cols: 120,
+    rows: 40,
+};
+/// An open run: its id, session, start and its job's timeout.
+type OpenRun = (u64, (u32, u64), u64, Option<u32>);
+
+/// A finished run's session stays this long to look at, then closes.
+const CLOSE_AFTER_MS: u64 = 3_600_000;
+pub(crate) const AGENTS: [&str; 3] = ["claude", "codex", "pi"];
+
+#[derive(Default, Serialize, Deserialize)]
+struct Book {
+    #[serde(default)]
+    jobs: Vec<Entry>,
+    #[serde(default)]
+    next_run: u64,
+    /// Oldest first.
+    #[serde(default)]
+    runs: Vec<JobRunRecord>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    job: Job,
+    /// The scheduler had looked at this job's line up to here (ms): the next
+    /// fire is the first after it.
+    since_ms: u64,
+}
+
+pub struct Jobs {
+    book: Mutex<Book>,
+    path: PathBuf,
+}
+
+impl Jobs {
+    pub fn load(path: PathBuf) -> Self {
+        let book = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Self {
+            book: Mutex::new(book),
+            path,
+        }
+    }
+
+    fn save(&self, book: &Book) {
+        let write = || -> Result<()> {
+            if let Some(dir) = self.path.parent() {
+                valkyrie_proto::ensure_private_dir(dir)?;
+            }
+            let tmp = self.path.with_extension("json.tmp");
+            let mut f = valkyrie_proto::private_file()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&tmp)?;
+            std::io::Write::write_all(&mut f, serde_json::to_string(book)?.as_bytes())?;
+            std::fs::rename(&tmp, &self.path)?;
+            Ok(())
+        };
+        if let Err(e) = write() {
+            tracing::warn!("couldn't save jobs: {e:#}");
+        }
+    }
+
+    fn views(&self, book: &Book, now: u64, tz: &jiff::tz::TimeZone) -> Vec<JobView> {
+        book.jobs
+            .iter()
+            .map(|e| JobView {
+                job: e.job.clone(),
+                next_ms: (!e.job.paused)
+                    .then(|| {
+                        Cron::parse(&e.job.cron)
+                            .ok()?
+                            .next_after(e.since_ms.max(now), tz)
+                    })
+                    .flatten(),
+                last: book
+                    .runs
+                    .iter()
+                    .rev()
+                    .find(|r| r.job == e.job.name)
+                    .cloned(),
+            })
+            .collect()
+    }
+
+    fn record(&self, book: &mut Book, mut run: JobRunRecord) -> JobRunRecord {
+        book.next_run += 1;
+        run.id = book.next_run;
+        book.runs.push(run.clone());
+        prune(&mut book.runs);
+        run
+    }
+}
+
+/// Drops the oldest finished runs past the caps.
+fn prune(runs: &mut Vec<JobRunRecord>) {
+    let mut per: std::collections::HashMap<String, usize> = Default::default();
+    let mut keep = vec![true; runs.len()];
+    for (i, r) in runs.iter().enumerate().rev() {
+        let n = per.entry(r.job.clone()).or_default();
+        *n += 1;
+        if *n > KEEP_PER_JOB && r.ended_ms.is_some() {
+            keep[i] = false;
+        }
+    }
+    let mut i = 0;
+    runs.retain(|_| {
+        i += 1;
+        keep[i - 1]
+    });
+    if runs.len() > KEEP_ALL {
+        let over = runs.len() - KEEP_ALL;
+        runs.drain(..over);
+    }
+}
+
+/// What a job's line owes at `now`, given it was looked at up to `since`: a
+/// fire on time, a missed one, or none.
+pub(crate) fn due(cron: &Cron, since: u64, now: u64, tz: &jiff::tz::TimeZone) -> Option<Trigger> {
+    let next = cron.next_after(since, tz)?;
+    if next > now {
+        return None;
+    }
+    Some(if now - next > LATE_MS {
+        Trigger::Missed
+    } else {
+        Trigger::Schedule
+    })
+}
+
+/// Refuses a job that can't run as it stands.
+pub(crate) fn check(job: &Job) -> Result<()> {
+    let name = job.name.trim();
+    ensure!(!name.is_empty(), "a job needs a name");
+    ensure!(
+        name == job.name && name.len() <= 64 && !name.chars().any(|c| c.is_control()),
+        "a job's name is at most 64 characters, without leading or trailing spaces"
+    );
+    Cron::parse(&job.cron).with_context(|| format!("cron line {:?}", job.cron))?;
+    ensure!(
+        job.folder.is_absolute(),
+        "the folder must be an absolute path: {}",
+        job.folder.display()
+    );
+    ensure!(
+        job.folder.is_dir(),
+        "no such folder: {}",
+        job.folder.display()
+    );
+    ensure!(job.timeout_secs() > 0, "a timeout of 0");
+    match &job.run {
+        JobRun::Agent {
+            agent,
+            model,
+            prompt,
+            env,
+            ..
+        } => {
+            ensure!(
+                AGENTS.contains(&agent.as_str()),
+                "unknown agent {agent:?}: claude, codex or pi"
+            );
+            ensure!(!model.trim().is_empty(), "an agent job pins its model");
+            ensure!(!prompt.trim().is_empty(), "an agent job needs a prompt");
+            if let JobEnv::File(path) = env {
+                read_env_file(path)?;
+            }
+            command(job, &job.folder)?;
+        }
+        JobRun::Command { argv, env } => {
+            ensure!(
+                !argv.is_empty() && !argv[0].is_empty(),
+                "a command job needs a program"
+            );
+            if let JobEnv::File(path) = env {
+                read_env_file(path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The program a fire runs. A prompt from a file is read now.
+pub(crate) fn command(job: &Job, folder: &Path) -> Result<Vec<String>> {
+    let JobRun::Agent {
+        agent,
+        model,
+        prompt,
+        permission,
+        allowed_tools,
+        mcp_config,
+        ..
+    } = &job.run
+    else {
+        let JobRun::Command { argv, .. } = &job.run else {
+            unreachable!()
+        };
+        return Ok(argv.clone());
+    };
+    let prompt = match prompt.strip_prefix('@') {
+        Some(file) => {
+            let path = folder.join(file);
+            std::fs::read_to_string(&path)
+                .with_context(|| format!("reading the prompt from {}", path.display()))?
+        }
+        None => prompt.clone(),
+    };
+    let prompt = prompt.trim().to_owned();
+    ensure!(!prompt.is_empty(), "the prompt is empty");
+    // It goes last, where a leading dash would read as an option.
+    ensure!(!prompt.starts_with('-'), "a prompt can't start with '-'");
+    let s = |x: &str| x.to_owned();
+    let mut argv = Vec::new();
+    match agent.as_str() {
+        "claude" => {
+            argv.extend([s("claude"), s("--model"), model.clone()]);
+            if let Some(mode) = permission {
+                argv.extend([s("--permission-mode"), mode.clone()]);
+            }
+            if let Some(path) = mcp_config {
+                argv.extend([
+                    s("--mcp-config"),
+                    path.display().to_string(),
+                    s("--strict-mcp-config"),
+                ]);
+            }
+            // One `=` each: the flag takes several values, and would take the
+            // prompt as one.
+            argv.extend(allowed_tools.iter().map(|t| format!("--allowedTools={t}")));
+            argv.extend([s("-p"), prompt]);
+        }
+        "codex" => {
+            ensure!(
+                allowed_tools.is_empty(),
+                "codex has no allowed-tools list; its permission is its sandbox"
+            );
+            ensure!(
+                mcp_config.is_none(),
+                "codex reads MCP servers from its own config"
+            );
+            argv.extend([s("codex"), s("exec"), s("-m"), model.clone()]);
+            let sandbox = permission.as_deref().unwrap_or("read-only");
+            argv.extend([
+                s("--sandbox"),
+                s(sandbox),
+                s("--skip-git-repo-check"),
+                prompt,
+            ]);
+        }
+        "pi" => {
+            ensure!(
+                permission.is_none(),
+                "pi has no permission mode; give its tools"
+            );
+            ensure!(
+                mcp_config.is_none(),
+                "pi reads MCP servers from its own config"
+            );
+            argv.extend([s("pi"), s("-p"), s("--model"), model.clone()]);
+            if allowed_tools.is_empty() {
+                argv.push(s("--no-tools"));
+            } else {
+                argv.extend([s("--tools"), allowed_tools.join(",")]);
+            }
+            argv.push(prompt);
+        }
+        other => bail!("unknown agent {other:?}"),
+    }
+    Ok(argv)
+}
+
+/// An env file's variables. Refused unless only its owner can read it, since
+/// it holds an account's credentials.
+pub(crate) fn read_env_file(path: &Path) -> Result<Vec<(String, Option<String>)>> {
+    ensure!(
+        path.is_absolute(),
+        "the env file must be an absolute path: {}",
+        path.display()
+    );
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("reading the env file {}", path.display()))?;
+    ensure!(meta.is_file(), "{} is not a file", path.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        ensure!(
+            mode & 0o077 == 0,
+            "{} can be read by others (mode {:o}): chmod 600 it",
+            path.display(),
+            mode & 0o777
+        );
+    }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading the env file {}", path.display()))?;
+    let mut vars = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        // Only the line number: the line may be a secret.
+        let Some((key, value)) = line.split_once('=') else {
+            bail!("{} line {}: not KEY=VALUE", path.display(), n + 1);
+        };
+        let key = key.trim();
+        ensure!(
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            "{} line {}: a bad variable name",
+            path.display(),
+            n + 1
+        );
+        let value = value.trim();
+        let value = ['"', '\'']
+            .iter()
+            .find_map(|q| value.strip_prefix(*q)?.strip_suffix(*q))
+            .unwrap_or(value);
+        vars.push((key.to_owned(), Some(value.to_owned())));
+    }
+    Ok(vars)
+}
+
+/// A run's environment: its env file's variables, or nothing beyond what every
+/// session gets.
+fn run_env(job: &Job) -> Result<Vec<(String, Option<String>)>> {
+    let env = match &job.run {
+        JobRun::Agent { env, .. } | JobRun::Command { env, .. } => env,
+    };
+    match env {
+        JobEnv::Inherit => Ok(Vec::new()),
+        JobEnv::File(path) => read_env_file(path),
+    }
+}
+
+fn agent_of(job: &Job) -> &str {
+    match &job.run {
+        JobRun::Agent { agent, .. } => agent,
+        JobRun::Command { .. } => "generic",
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+/// Looks at the jobs every `TICK`: fires what's due and settles runs that ended
+/// or ran out of time.
+pub(crate) async fn run(registry: Arc<Registry>) {
+    let every = std::env::var("VALK_JOBS_EVERY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(TICK, Duration::from_millis);
+    tokio::time::sleep(FIRST.min(every)).await;
+    let mut interval = tokio::time::interval(every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        // Handing over to a new build: it looks next, with the same file.
+        if registry.frozen.load(std::sync::atomic::Ordering::SeqCst) {
+            continue;
+        }
+        let r = registry.clone();
+        let _ = tokio::task::spawn_blocking(move || r.tick_jobs(now_ms())).await;
+    }
+}
+
+impl Registry {
+    fn tick_jobs(&self, now: u64) {
+        self.settle_runs(now);
+        let tz = jiff::tz::TimeZone::system();
+        let owed: Vec<(Job, Trigger)> = {
+            let jobs = &self.host_jobs();
+            let mut book = jobs.book.locked();
+            let mut owed = Vec::new();
+            for e in &mut book.jobs {
+                let Ok(cron) = Cron::parse(&e.job.cron) else {
+                    continue;
+                };
+                if let Some(trigger) = due(&cron, e.since_ms, now, &tz) {
+                    // However many were missed, one run.
+                    e.since_ms = now;
+                    if !e.job.paused {
+                        owed.push((e.job.clone(), trigger));
+                    }
+                }
+            }
+            if !owed.is_empty() {
+                jobs.save(&book);
+            }
+            owed
+        };
+        for (job, trigger) in owed {
+            if let Err(e) = self.fire(&job, trigger, now) {
+                tracing::warn!(job = %job.name, "job didn't fire: {e:#}");
+            }
+        }
+    }
+
+    fn host_jobs(&self) -> Arc<Jobs> {
+        self.jobs.clone()
+    }
+
+    /// Starts a run of `job`. A run still going makes a scheduled fire a skip,
+    /// and a run by hand an error.
+    fn fire(&self, job: &Job, trigger: Trigger, now: u64) -> Result<JobRunRecord> {
+        let jobs = self.host_jobs();
+        let running = {
+            let book = jobs.book.locked();
+            book.runs
+                .iter()
+                .rev()
+                .find(|r| r.job == job.name && r.ended_ms.is_none() && r.session.is_some())
+                .and_then(|r| r.session)
+        };
+        let mut run = JobRunRecord {
+            id: 0,
+            job: job.name.clone(),
+            trigger,
+            started_ms: now,
+            ended_ms: None,
+            session: None,
+            exit: None,
+            ok: None,
+            why: None,
+            report: None,
+            usage: None,
+        };
+        if let Some((session, _)) = running {
+            if matches!(trigger, Trigger::Now | Trigger::Retry) {
+                bail!("{} is still running (session {session})", job.name);
+            }
+            run.ended_ms = Some(now);
+            run.ok = Some(false);
+            run.why = Some(format!("skipped: still running (session {session})"));
+            let mut book = jobs.book.locked();
+            let run = jobs.record(&mut book, run);
+            jobs.save(&book);
+            return Ok(run);
+        }
+        let started = command(job, &job.folder).and_then(|command| {
+            let spec = SpawnSpec {
+                command,
+                cwd: Some(job.folder.clone()),
+                name: Some(format!("job: {}", job.name)),
+                size: SIZE,
+                env: run_env(job)?,
+                profile: job.profile,
+                unattended: Some(Unattended {
+                    job: job.name.clone(),
+                    push: job.push,
+                }),
+                ..Default::default()
+            };
+            match crate::spawn(self, spec)? {
+                Reply::Session { info } => Ok((info.id, info.created_unix)),
+                _ => bail!("the spawn didn't start a session"),
+            }
+        });
+        match started {
+            Ok(session) => {
+                tracing::info!(job = %job.name, session = session.0, ?trigger, "job fired");
+                run.session = Some(session);
+            }
+            Err(e) => {
+                // Nobody is watching: the failure is a report, as a failed run's is.
+                let why = format!("couldn't start: {e:#}");
+                tracing::warn!(job = %job.name, "{why}");
+                let report = self.host.reports.file(
+                    (0, 0),
+                    job.folder.clone(),
+                    agent_of(job),
+                    &Unattended {
+                        job: job.name.clone(),
+                        push: job.push,
+                    },
+                    crate::reports::Ending {
+                        ok: false,
+                        why: Some("couldn't start".to_owned()),
+                        message: format!("{e:#}"),
+                    },
+                    now,
+                );
+                run.ended_ms = Some(now);
+                run.ok = Some(false);
+                run.why = Some(why);
+                run.report = Some(report.id);
+            }
+        }
+        let mut book = jobs.book.locked();
+        let run = jobs.record(&mut book, run);
+        jobs.save(&book);
+        Ok(run)
+    }
+
+    /// Settles the runs still open: an ended session finishes its run, one
+    /// past its timeout is killed, and one gone with a restart is lost.
+    fn settle_runs(&self, now: u64) {
+        let jobs = self.host_jobs();
+        let open: Vec<OpenRun> = {
+            let book = jobs.book.locked();
+            book.runs
+                .iter()
+                .filter(|r| r.ended_ms.is_none())
+                .filter_map(|r| {
+                    let timeout = book
+                        .jobs
+                        .iter()
+                        .find(|e| e.job.name == r.job)
+                        .map(|e| e.job.timeout_secs());
+                    Some((r.id, r.session?, r.started_ms, timeout))
+                })
+                .collect()
+        };
+        self.close_finished(now);
+        if open.is_empty() {
+            return;
+        }
+        let reports = self.host.reports.subscribe().borrow().clone();
+        let mut done = Vec::new();
+        for (id, (sid, created), started, timeout) in open {
+            let session = self
+                .get(sid)
+                .ok()
+                .filter(|s| s.info().created_unix == created);
+            let report = reports
+                .iter()
+                .find(|r| r.session == sid && r.started == created);
+            let Some(session) = session else {
+                done.push((
+                    id,
+                    None,
+                    report.cloned(),
+                    None,
+                    Some("lost: its session is gone".to_owned()),
+                ));
+                continue;
+            };
+            match session.exit_status() {
+                Some(exit) => {
+                    let usage = session.chat_path().and_then(|p| usage(&p));
+                    done.push((id, exit, report.cloned(), usage, None));
+                }
+                None => {
+                    let limit =
+                        u64::from(timeout.unwrap_or(valkyrie_proto::job::DEFAULT_TIMEOUT_SECS));
+                    if now.saturating_sub(started) > limit * 1000 {
+                        let why = format!("timed out after {}", human_secs(limit));
+                        tracing::warn!(session = sid, "{why}: killing the run");
+                        session.time_out(why);
+                    }
+                }
+            }
+        }
+        if done.is_empty() {
+            return;
+        }
+        let mut book = jobs.book.locked();
+        for (id, exit, report, usage, lost) in done {
+            let Some(run) = book.runs.iter_mut().find(|r| r.id == id) else {
+                continue;
+            };
+            run.ended_ms = Some(now);
+            run.exit = exit;
+            run.usage = usage;
+            run.report = report.as_ref().map(|r| r.id);
+            let (ok, why) = match (&report, &lost) {
+                (Some(r), _) => (r.ok, r.why.clone()),
+                (None, Some(lost)) => (false, Some(lost.clone())),
+                (None, None) => match exit {
+                    Some(0) => (true, None),
+                    Some(code) => (false, Some(format!("exited {code}"))),
+                    None => (false, Some("ended without an exit code".to_owned())),
+                },
+            };
+            run.ok = Some(ok);
+            run.why = why;
+        }
+        jobs.save(&book);
+    }
+
+    /// Closes the sessions of runs that ended `CLOSE_AFTER` ago, so a day of
+    /// runs doesn't fill the tabs. Their reports stay.
+    fn close_finished(&self, now: u64) {
+        let ended: Vec<(u32, u64)> = {
+            let book = self.jobs.book.locked();
+            book.runs
+                .iter()
+                .filter(|r| {
+                    r.ended_ms.is_some_and(|at| {
+                        let age = now.saturating_sub(at);
+                        (CLOSE_AFTER_MS..CLOSE_AFTER_MS + 24 * 3_600_000).contains(&age)
+                    })
+                })
+                .filter_map(|r| r.session)
+                .collect()
+        };
+        for (sid, created) in ended {
+            if self
+                .get(sid)
+                .is_ok_and(|s| s.exited() && s.info().created_unix == created)
+            {
+                let _ = self.kill_session(sid);
+            }
+        }
+    }
+
+    /// Answers `ClientMsg::Jobs`.
+    pub(crate) fn jobs_request(&self, action: JobAction) -> Result<Reply> {
+        let jobs = self.host_jobs();
+        let now = now_ms();
+        let tz = jiff::tz::TimeZone::system();
+        let list = |book: &Book| Reply::Jobs {
+            jobs: jobs.views(book, now, &tz),
+        };
+        match action {
+            JobAction::List => Ok(list(&jobs.book.locked())),
+            JobAction::Put { job, replace } => {
+                let job = *job;
+                check(&job)?;
+                let mut book = jobs.book.locked();
+                match book.jobs.iter_mut().find(|e| e.job.name == job.name) {
+                    Some(_) if !replace => bail!("there's already a job named {:?}", job.name),
+                    Some(e) => {
+                        // A new line starts from now: no fire is owed for the old one.
+                        if e.job.cron != job.cron {
+                            e.since_ms = now;
+                        }
+                        e.job = job;
+                    }
+                    None if replace => bail!("no job named {:?}", job.name),
+                    None => book.jobs.push(Entry { job, since_ms: now }),
+                }
+                jobs.save(&book);
+                Ok(list(&book))
+            }
+            JobAction::Remove { name } => {
+                let mut book = jobs.book.locked();
+                let before = book.jobs.len();
+                book.jobs.retain(|e| e.job.name != name);
+                ensure!(book.jobs.len() != before, "no job named {name:?}");
+                jobs.save(&book);
+                Ok(list(&book))
+            }
+            JobAction::Pause { name, paused } => {
+                let mut book = jobs.book.locked();
+                let Some(e) = book.jobs.iter_mut().find(|e| e.job.name == name) else {
+                    bail!("no job named {name:?}");
+                };
+                e.job.paused = paused;
+                // A resumed job owes nothing for its pause.
+                e.since_ms = now;
+                jobs.save(&book);
+                Ok(list(&book))
+            }
+            JobAction::Run { name, retry } => {
+                let job = {
+                    let book = jobs.book.locked();
+                    let Some(e) = book.jobs.iter().find(|e| e.job.name == name) else {
+                        bail!("no job named {name:?}");
+                    };
+                    if retry {
+                        let last = book
+                            .runs
+                            .iter()
+                            .rev()
+                            .find(|r| r.job == name && r.ended_ms.is_some());
+                        ensure!(
+                            last.is_some_and(|r| r.ok == Some(false)),
+                            "{name}'s last run didn't fail: nothing to retry (run it now instead)"
+                        );
+                    }
+                    e.job.clone()
+                };
+                check(&job)?;
+                let trigger = if retry { Trigger::Retry } else { Trigger::Now };
+                let run = self.fire(&job, trigger, now)?;
+                Ok(Reply::JobRuns { runs: vec![run] })
+            }
+            JobAction::History { name } => {
+                let book = jobs.book.locked();
+                let runs = book
+                    .runs
+                    .iter()
+                    .rev()
+                    .filter(|r| name.as_ref().is_none_or(|n| &r.job == n))
+                    .cloned()
+                    .collect();
+                Ok(Reply::JobRuns { runs })
+            }
+        }
+    }
+}
+
+fn human_secs(secs: u64) -> String {
+    match secs {
+        s if s % 3600 == 0 => format!("{} h", s / 3600),
+        s if s % 60 == 0 => format!("{} min", s / 60),
+        s => format!("{s} s"),
+    }
+}
+
+/// The tokens a run used, from its agent's transcript: Claude's (per message,
+/// each counted once), Codex's (its last running total) or pi's (with cost).
+pub(crate) fn usage(path: &Path) -> Option<RunUsage> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut total = RunUsage::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut found = false;
+    let mut cost = 0.0;
+    let mut costed = false;
+    let n = |v: &serde_json::Value, k: &str| v[k].as_u64().unwrap_or(0);
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let msg = &v["message"];
+        let u = &msg["usage"];
+        if v["type"] == "assistant" && u.is_object() {
+            // Claude writes a message once per content block, with one id.
+            if let Some(id) = msg["id"].as_str()
+                && !seen.insert(id.to_owned())
+            {
+                continue;
+            }
+            found = true;
+            total.input_tokens += n(u, "input_tokens");
+            total.output_tokens += n(u, "output_tokens");
+            total.cache_read_tokens += n(u, "cache_read_input_tokens");
+            total.cache_write_tokens += n(u, "cache_creation_input_tokens");
+        } else if v["type"] == "message" && msg["role"] == "assistant" && u.is_object() {
+            found = true;
+            total.input_tokens += n(u, "input");
+            total.output_tokens += n(u, "output");
+            total.cache_read_tokens += n(u, "cacheRead");
+            total.cache_write_tokens += n(u, "cacheWrite");
+            if let Some(c) = u["cost"]["total"].as_f64() {
+                cost += c;
+                costed = true;
+            }
+        } else if v["payload"]["type"] == "token_count" {
+            let t = &v["payload"]["info"]["total_token_usage"];
+            if t.is_object() {
+                found = true;
+                let cached = n(t, "cached_input_tokens");
+                total.input_tokens = n(t, "input_tokens").saturating_sub(cached);
+                total.output_tokens = n(t, "output_tokens");
+                total.cache_read_tokens = cached;
+                total.cache_write_tokens = 0;
+            }
+        }
+    }
+    total.cost_usd = costed.then_some(cost);
+    found.then_some(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::tz::TimeZone;
+    use valkyrie_proto::PushPolicy;
+
+    fn job(run: JobRun) -> Job {
+        Job {
+            name: "mail".into(),
+            cron: "0 7 * * *".into(),
+            folder: std::env::temp_dir(),
+            profile: None,
+            push: PushPolicy::OnFailure,
+            timeout_secs: None,
+            paused: false,
+            run,
+        }
+    }
+
+    fn agent(agent: &str, tools: &[&str]) -> JobRun {
+        JobRun::Agent {
+            agent: agent.into(),
+            model: "m".into(),
+            prompt: "triage the inbox".into(),
+            env: JobEnv::Inherit,
+            permission: None,
+            allowed_tools: tools.iter().map(|t| t.to_string()).collect(),
+            mcp_config: None,
+        }
+    }
+
+    #[test]
+    fn a_missed_fire_is_owed_once_and_an_on_time_one_is_on_time() {
+        let tz = TimeZone::UTC;
+        let cron = Cron::parse("0 * * * *").unwrap();
+        let hour = 3_600_000;
+        // Looked at up to 10:00, now 10:00:30: the 10:00 fire... was at 10:00,
+        // not after it, so nothing yet.
+        let ten = 10 * hour;
+        assert_eq!(due(&cron, ten, ten + 30_000, &tz), None);
+        // 11:00:30: on time.
+        assert_eq!(
+            due(&cron, ten, 11 * hour + 30_000, &tz),
+            Some(Trigger::Schedule)
+        );
+        // Down from 10:00 to 15:20: five fires missed, one owed.
+        assert_eq!(
+            due(&cron, ten, 15 * hour + 20 * 60_000, &tz),
+            Some(Trigger::Missed)
+        );
+    }
+
+    #[test]
+    fn each_agent_gets_its_headless_command_with_tools_denied_by_default() {
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            command(&job(agent("claude", &[])), &dir).unwrap(),
+            ["claude", "--model", "m", "-p", "triage the inbox"]
+        );
+        assert_eq!(
+            command(&job(agent("claude", &["Read", "Bash(git log:*)"])), &dir).unwrap(),
+            [
+                "claude",
+                "--model",
+                "m",
+                "--allowedTools=Read",
+                "--allowedTools=Bash(git log:*)",
+                "-p",
+                "triage the inbox"
+            ]
+        );
+        assert_eq!(
+            command(&job(agent("codex", &[])), &dir).unwrap(),
+            [
+                "codex",
+                "exec",
+                "-m",
+                "m",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "triage the inbox"
+            ]
+        );
+        assert!(command(&job(agent("codex", &["x"])), &dir).is_err());
+        assert_eq!(
+            command(&job(agent("pi", &[])), &dir).unwrap(),
+            ["pi", "-p", "--model", "m", "--no-tools", "triage the inbox"]
+        );
+    }
+
+    #[test]
+    fn a_prompt_can_come_from_a_file_but_never_reads_as_an_option() {
+        let dir = std::env::temp_dir().join(format!("valk-jobs-prompt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("p.md"), "Summarise my mail.\n").unwrap();
+        let mut j = job(agent("claude", &[]));
+        if let JobRun::Agent { prompt, .. } = &mut j.run {
+            *prompt = "@p.md".into();
+        }
+        assert_eq!(
+            command(&j, &dir).unwrap().last().unwrap(),
+            "Summarise my mail."
+        );
+        if let JobRun::Agent { prompt, .. } = &mut j.run {
+            *prompt = "--dangerously-skip-permissions".into();
+        }
+        assert!(command(&j, &dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_env_file_is_read_only_when_its_owner_alone_can_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("valk-jobs-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("haiku.env");
+        std::fs::write(
+            &path,
+            "# the API account\nexport ANTHROPIC_API_KEY=\"sk-1\"\nMODEL_HINT='x y'\n\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = read_env_file(&path).unwrap_err().to_string();
+        assert!(err.contains("chmod 600"), "{err}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            read_env_file(&path).unwrap(),
+            [
+                ("ANTHROPIC_API_KEY".to_owned(), Some("sk-1".to_owned())),
+                ("MODEL_HINT".to_owned(), Some("x y".to_owned()))
+            ]
+        );
+        // A bad line names its number, never its text.
+        std::fs::write(&path, "sk-secret-without-a-key\n").unwrap();
+        let err = read_env_file(&path).unwrap_err().to_string();
+        assert!(
+            err.contains("line 1") && !err.contains("sk-secret"),
+            "{err}"
+        );
+        assert!(read_env_file(Path::new("relative.env")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_refuses_what_could_not_run() {
+        assert!(check(&job(agent("claude", &[]))).is_ok());
+        let mut bad = job(agent("gpt", &[]));
+        assert!(check(&bad).is_err());
+        bad = job(agent("claude", &[]));
+        bad.cron = "every morning".into();
+        assert!(check(&bad).is_err());
+        bad = job(agent("claude", &[]));
+        bad.folder = "relative".into();
+        assert!(check(&bad).is_err());
+        bad = job(JobRun::Command {
+            argv: vec![],
+            env: JobEnv::Inherit,
+        });
+        assert!(check(&bad).is_err());
+    }
+
+    #[test]
+    fn usage_reads_claude_pi_and_codex_transcripts() {
+        let dir = std::env::temp_dir().join(format!("valk-jobs-usage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let claude = dir.join("c.jsonl");
+        let line = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"{id}","usage":{{"input_tokens":2,"output_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}}}}}"#
+            )
+        };
+        std::fs::write(&claude, [line("a"), line("a"), line("b")].join("\n")).unwrap();
+        let u = usage(&claude).unwrap();
+        assert_eq!(
+            (
+                u.input_tokens,
+                u.output_tokens,
+                u.cache_read_tokens,
+                u.cache_write_tokens
+            ),
+            (4, 20, 200, 10)
+        );
+        assert_eq!(u.cost_usd, None);
+        let pi = dir.join("p.jsonl");
+        std::fs::write(
+            &pi,
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":4,"output":2,"cacheRead":0,"cacheWrite":86,"cost":{"total":0.04}}}}"#,
+        )
+        .unwrap();
+        let u = usage(&pi).unwrap();
+        assert_eq!(
+            (u.input_tokens, u.output_tokens, u.cost_usd),
+            (4, 2, Some(0.04))
+        );
+        let codex = dir.join("x.jsonl");
+        std::fs::write(
+            &codex,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":600,"output_tokens":50}}}}"#,
+        )
+        .unwrap();
+        let u = usage(&codex).unwrap();
+        assert_eq!(
+            (u.input_tokens, u.cache_read_tokens, u.output_tokens),
+            (400, 600, 50)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn registry(name: &str) -> (Arc<Registry>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("valk-jobs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        (registry, dir)
+    }
+
+    #[cfg(unix)]
+    fn command_job(name: &str, script: &str) -> Job {
+        Job {
+            name: name.into(),
+            cron: "0 * * * *".into(),
+            run: JobRun::Command {
+                argv: vec!["sh".into(), "-c".into(), script.into()],
+                env: JobEnv::Inherit,
+            },
+            ..job(agent("claude", &[]))
+        }
+    }
+
+    /// The tick: a line due since the daemon went down fires once, marked
+    /// missed; a run still going makes the next fire a skip; a paused job
+    /// passes its fires by.
+    #[cfg(unix)]
+    #[test]
+    fn the_tick_fires_a_missed_run_once_skips_while_running_and_passes_paused_jobs() {
+        let (registry, dir) = registry("tick");
+        for j in [
+            command_job("long", "sleep 30"),
+            Job {
+                paused: true,
+                ..command_job("off", "true")
+            },
+        ] {
+            registry
+                .jobs_request(JobAction::Put {
+                    job: Box::new(j),
+                    replace: false,
+                })
+                .unwrap();
+        }
+        let now = now_ms();
+        // As if the daemon had been down for five hours.
+        for e in &mut registry.jobs.book.locked().jobs {
+            e.since_ms = now - 5 * 3_600_000;
+        }
+        registry.tick_jobs(now);
+        let runs = |r: &Registry| r.jobs.book.locked().runs.clone();
+        let first = runs(&registry);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(
+            (first[0].job.as_str(), first[0].trigger),
+            ("long", Trigger::Missed)
+        );
+        let (sid, _) = first[0].session.unwrap();
+        // Owed once: the next tick has nothing to fire.
+        registry.tick_jobs(now + 1_000);
+        assert_eq!(runs(&registry).len(), 1);
+        // The next hour comes while it still runs.
+        let next_hour = (now / 3_600_000 + 1) * 3_600_000 + 1_000;
+        registry.tick_jobs(next_hour);
+        let all = runs(&registry);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].trigger, Trigger::Schedule);
+        assert_eq!(all[1].ok, Some(false));
+        assert!(
+            all[1]
+                .why
+                .as_deref()
+                .unwrap()
+                .starts_with("skipped: still running"),
+            "{:?}",
+            all[1].why
+        );
+        // A run by hand while it runs is refused, not skipped.
+        let err = registry
+            .jobs_request(JobAction::Run {
+                name: "long".into(),
+                retry: false,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("still running"), "{err}");
+        // The paused job's state moved on with the clock: resuming owes nothing.
+        let off = registry
+            .jobs
+            .book
+            .locked()
+            .jobs
+            .iter()
+            .find(|e| e.job.name == "off")
+            .unwrap()
+            .since_ms;
+        assert_eq!(off, next_hour);
+        registry.kill_session(sid).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pruning_keeps_running_runs_and_the_newest_finished() {
+        let run = |id: u64, ended: bool| JobRunRecord {
+            id,
+            job: "j".into(),
+            trigger: Trigger::Schedule,
+            started_ms: id,
+            ended_ms: ended.then_some(id),
+            session: None,
+            exit: None,
+            ok: None,
+            why: None,
+            report: None,
+            usage: None,
+        };
+        let mut runs: Vec<_> = (1..=KEEP_PER_JOB as u64 + 5)
+            .map(|i| run(i, i != 1))
+            .collect();
+        prune(&mut runs);
+        assert_eq!(runs.len(), KEEP_PER_JOB + 1);
+        assert_eq!(runs[0].id, 1);
+        assert_eq!(runs[1].id, 6);
+    }
+}

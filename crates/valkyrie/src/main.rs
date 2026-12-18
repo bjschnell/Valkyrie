@@ -6,6 +6,7 @@ mod doc;
 mod follow;
 mod guard;
 mod hook;
+mod jobs;
 mod mcp;
 mod pane;
 mod pings;
@@ -298,6 +299,13 @@ enum Cmd {
     Todo {
         #[command(subcommand)]
         action: Option<todo::TodoCmd>,
+    },
+    /// Scheduled runs: a cron line starts a headless agent turn or a plain
+    /// command, and its end lands in the inbox as a report. Lists them without
+    /// a command.
+    Jobs {
+        #[command(subcommand)]
+        action: Option<jobs::JobsCmd>,
     },
     /// Docs for you to read: plans, research and reports agents write into the
     /// docs folder (your Obsidian vault, if you point it there).
@@ -1277,6 +1285,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 None => Ok(()),
             }
         }
+        Some(Cmd::Jobs { action }) => jobs::run(&connect(&socket).await?.0, action).await,
         Some(Cmd::Wiki { action }) => {
             let action = action.unwrap_or(wiki::WikiCmd::List);
             if wiki::run_local(&action)?.is_some() {

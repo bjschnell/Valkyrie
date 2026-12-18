@@ -99,6 +99,7 @@ sent_us: number, payload: JsonValue, }
   | { "t": "watch_notices", req: number, shows: boolean, }
   | { "t": "notify", req: number, text: string, sound: NoticeSound | null, }
   | { "t": "mark_report_read", req: number, id: number, }
+  | { "t": "jobs", req: number, action: JobAction, }
   | { "t": "mark_seen", req: number, session: number, seq: number, }
   | { "t": "move", req: number, session: number, to: number, }
   | { "t": "report", req: number, session: number, text: string | null, ttl_secs: number, }
@@ -854,6 +855,141 @@ from_number?: number, };
 
 export type ItemStatus = "open" | "shipped" | "dropped" | "proposed";
 
+/**
+ * One scheduled job, as the user defined it.
+ */
+export type Job = { 
+/**
+ * Unique among the daemon's jobs; its reports carry it.
+ */
+name: string, 
+/**
+ * Five fields (minute hour day-of-month month day-of-week) in the daemon's
+ * local time, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`.
+ */
+cron: string, 
+/**
+ * Where it runs.
+ */
+folder: string, 
+/**
+ * Its session's steering (#453); `None`: the folder's default.
+ */
+profile?: ContextProfile | null, push: PushPolicy, 
+/**
+ * Seconds before a run is killed and reported as timed out; `None`:
+ * `DEFAULT_TIMEOUT_SECS`.
+ */
+timeout_secs?: number | null, 
+/**
+ * Paused: its fires pass without a run, and none is owed on resume.
+ */
+paused?: boolean, run: JobRun, };
+
+/**
+ * What `ClientMsg::Jobs` asks.
+ */
+export type JobAction = { "do": "list" }
+  | { "do": "put", job: Job, replace: boolean, }
+  | { "do": "remove", name: string, }
+  | { "do": "pause", name: string, paused: boolean, }
+  | { "do": "run", name: string, retry: boolean, }
+  | { "do": "history", name?: string | null, };
+
+/**
+ * Where a run's credentials come from. Valkyrie never keeps them: a file is
+ * read when the job fires and its values go only to the run's environment.
+ */
+export type JobEnv = "inherit" | { "file": string };
+
+/**
+ * What a fire runs.
+ */
+export type JobRun = { "kind": "agent", 
+/**
+ * `claude`, `codex` or `pi`.
+ */
+agent: string, 
+/**
+ * Pinned per job: the agent's own model name.
+ */
+model: string, 
+/**
+ * The prompt, or `@path` (relative to the folder) to read it from
+ * that file when the job fires.
+ */
+prompt: string, 
+/**
+ * The account it runs as. Required: there is no default.
+ */
+env: JobEnv, 
+/**
+ * Claude's `--permission-mode`, or Codex's `--sandbox` (`read-only`
+ * unless given). Never a bypass unless named.
+ */
+permission?: string | null, 
+/**
+ * The tools it may use (Claude's `--allowedTools`, pi's `--tools`).
+ * Empty: none beyond the agent's read-only defaults; pi gets none.
+ */
+allowed_tools?: Array<string>, 
+/**
+ * Claude's `--mcp-config` (with `--strict-mcp-config`).
+ */
+mcp_config?: string | null, }
+  | { "kind": "command", argv: Array<string>, env: JobEnv, };
+
+/**
+ * One run of a job: a fire that started a session, or one that couldn't.
+ */
+export type JobRunRecord = { 
+/**
+ * Unique and increasing, never reused.
+ */
+id: number, job: string, trigger: Trigger, 
+/**
+ * ms since the epoch.
+ */
+started_ms: number, 
+/**
+ * ms since the epoch; `None` while it runs.
+ */
+ended_ms?: number | null, 
+/**
+ * Its session and that session's `created_unix`; none if it never started.
+ */
+session?: [number, number] | null, 
+/**
+ * The program's exit code, if it exited with one.
+ */
+exit?: number | null, 
+/**
+ * `None` while it runs.
+ */
+ok?: boolean | null, 
+/**
+ * Why it isn't ok: "timed out after 30 min", "skipped: still running".
+ */
+why?: string | null, 
+/**
+ * The report it filed (#450).
+ */
+report?: number | null, usage?: RunUsage | null, };
+
+/**
+ * A job with what the scheduler knows about it.
+ */
+export type JobView = { job: Job, 
+/**
+ * Its next fire (ms since the epoch); none when paused or the line never
+ * fires.
+ */
+next_ms?: number | null, 
+/**
+ * Its latest run.
+ */
+last?: JobRunRecord | null, };
+
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 
 /**
@@ -1515,6 +1651,8 @@ against: Array<string>, worktrees: Array<Worktree>, }
   | { "t": "served_to", sessions: Array<ServedTo>, }
   | { "t": "overrides", policies: Array<PolicyOverrides>, }
   | { "t": "wiki_page", page: WikiPage, }
+  | { "t": "jobs", jobs: Array<JobView>, }
+  | { "t": "job_runs", runs: Array<JobRunRecord>, }
   | { "t": "scrollback", 
 /**
  * The first row's line, counting from the oldest line in history.
@@ -1632,6 +1770,15 @@ read: boolean,
  * The job's push policy at the time of the run.
  */
 push: PushPolicy, };
+
+/**
+ * Tokens a run used, where its agent's transcript says.
+ */
+export type RunUsage = { input_tokens: number, output_tokens: number, cache_read_tokens: number, cache_write_tokens: number, 
+/**
+ * Dollars, if the agent reports a cost.
+ */
+cost_usd?: number | null, };
 
 /**
  * A folder whose repositories (one level down) are offered.
@@ -2002,6 +2149,11 @@ pr?: string | null, };
  * and the 16 ANSI colors (black to bright white), each as RGB.
  */
 export type TermColors = { fg: [number, number, number], bg: [number, number, number], ansi: Array<[number, number, number]>, };
+
+/**
+ * What set a run off.
+ */
+export type Trigger = "schedule" | "missed" | "now" | "retry" | "unknown";
 
 /**
  * A session started with nobody watching it (`SpawnSpec::unattended`): a
