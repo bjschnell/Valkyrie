@@ -7205,11 +7205,22 @@ impl App {
         let mut spans = vec!["   ".into()];
         let profile = self.folder_profile(&compose::folder(&d));
         spans.extend(compose::defaults_line(&d, profile, t));
-        spans.push(if self.composing() {
-            "   tab repo · shift-tab agent · ^t steering".fg(t.muted)
+        let used: usize = spans.iter().map(|s| s.width()).sum();
+        // As much of what changes them as fits, `^t` first to go.
+        let keys = if self.composing() {
+            [
+                "   tab repo · shift-tab agent · ^t steering",
+                "   tab repo · shift-tab agent",
+                "   tab change",
+            ]
+            .into_iter()
+            .find(|k| used + k.chars().count() < width)
         } else {
-            "   tab change".fg(t.muted)
-        });
+            Some("   tab change")
+        };
+        if let Some(keys) = keys {
+            spans.push(keys.fg(t.muted));
+        }
         vec![Line::from(spans)]
     }
 

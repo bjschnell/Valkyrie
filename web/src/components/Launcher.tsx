@@ -215,7 +215,7 @@ export function Launcher() {
 
         {places && folder.trim() && (
           <label className="field">
-            <span className="field-label">Steering in {label}</span>
+            <span className="field-label">Steering</span>
             <select
               aria-label="Steering for this folder"
               value={profileFor(repos, expand(folder, places.home))}
