@@ -1,5 +1,5 @@
 // Valkyrie's service worker: it shows pushes from `valk web` and, when one is
-// tapped, opens the session it's about. It caches nothing: the app is no use
+// tapped, opens the session (or report) it's about. It caches nothing: the app is no use
 // without the live daemon, and a stale copy would only confuse.
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -12,7 +12,13 @@ self.addEventListener("push", (event) => {
   } catch {
     note = { title: "Valkyrie", body: event.data ? event.data.text() : "" };
   }
-  const url = note.session != null ? `/#/s/${note.session}` : "/";
+  // A report names its own page (backlog #450); the rest open their session.
+  const url =
+    typeof note.url === "string" && note.url.startsWith("/")
+      ? note.url
+      : note.session != null
+        ? `/#/s/${note.session}`
+        : "/";
   event.waitUntil(
     (async () => {
       if (typeof note.badge === "number" && navigator.setAppBadge) {

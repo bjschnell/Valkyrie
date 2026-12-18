@@ -29,6 +29,7 @@ mod prs;
 mod quiet;
 mod quota;
 mod rain;
+mod reports;
 mod review_run;
 mod search;
 mod settings;
@@ -68,8 +69,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use valkyrie_proto::client::{Client, DaemonInfo, Pushes};
 use valkyrie_proto::{
     AgentState, AgentStatus, ClientBuild, CloseAct, CloseOut, Color, CursorShape, Decision, Item,
-    ItemChange, KeptItem, Modes, NewItem, Pane, QueueItem, ReviewAction, Row, ScreenUpdate,
-    ScrollAnchor, ServerMsg, SessionId, SessionInfo, ShippedItem, Side, Size, SpawnSpec, Style,
+    ItemChange, KeptItem, Modes, NewItem, Pane, QueueItem, ReviewAction, Row, RunReport,
+    ScreenUpdate, ScrollAnchor, ServerMsg, SessionId, SessionInfo, ShippedItem, Side, Size,
+    SpawnSpec, Style,
 };
 
 /// Ctrl-] — detach from the attached session, whatever the keys page maps.
@@ -274,6 +276,8 @@ struct App {
     proposals: Vec<Decision>,
     /// Every backlog item, as last pushed (DESIGN §8.12).
     items: Vec<Item>,
+    /// Unattended runs' reports, newest first, as last pushed (backlog #450).
+    reports: Vec<RunReport>,
     /// The Inbox's top row: a task to start or file (backlog #276).
     composer: compose::Composer,
     /// Start agents: the composer's lines, one session each (backlog #280).
@@ -345,6 +349,9 @@ struct App {
     digest: Option<digest::Page>,
     /// The supervisor page is open (`s` on the home screen).
     supervisor: Option<supervisor::Page>,
+    /// The reports page is open (`u` on the home screen, or ↩ on a report in
+    /// the Inbox; backlog #450).
+    reports_page: Option<reports::Page>,
     /// Watch is open (`F` on the home screen, backlog #378, #381).
     watch: Option<watch::Page>,
     /// The Docs page is open (`D` on the home screen).
@@ -577,6 +584,8 @@ impl App {
             follow_status: None,
             digest: None,
             supervisor: None,
+            reports_page: None,
+            reports: Vec::new(),
             watch: None,
             docs: None,
             beside: None,
@@ -982,6 +991,9 @@ impl App {
         if self.supervisor.is_some() {
             return self.supervisor_keys(&bytes).await;
         }
+        if self.reports_page.is_some() {
+            return self.reports_keys(&bytes).await;
+        }
         if self.watch.is_some() {
             return self.watch_keys(&bytes).await;
         }
@@ -1126,6 +1138,9 @@ impl App {
         if self.supervisor.is_some() {
             return self.supervisor_keys(&bytes).await;
         }
+        if self.reports_page.is_some() {
+            return self.reports_keys(&bytes).await;
+        }
         if self.watch.is_some() {
             return self.watch_keys(&bytes).await;
         }
@@ -1207,6 +1222,7 @@ impl App {
             || self.keys_page.is_some()
             || self.digest.is_some()
             || self.supervisor.is_some()
+            || self.reports_page.is_some()
             || self.wiki.is_some()
             || self.memory.is_some()
             || self.prs.is_some()
@@ -1937,6 +1953,7 @@ impl App {
             || self.wiki.is_some()
             || self.prs.is_some()
             || self.supervisor.is_some()
+            || self.reports_page.is_some()
             || self.watch.is_some()
     }
 
@@ -3357,8 +3374,24 @@ impl App {
         if !self.filed().is_empty() {
             rows.push(InboxRow::Filed);
         }
+        // Reports (backlog #450): beside Needs you, never in it.
+        rows.extend(self.unread_reports().map(|r| InboxRow::Report(r.id)));
         rows.extend(self.listed().iter().map(|s| InboxRow::Session(s.id)));
         rows
+    }
+
+    /// Unattended runs' reports nobody has opened yet, newest first.
+    fn unread_reports(&self) -> impl Iterator<Item = &RunReport> {
+        self.reports.iter().filter(|r| !r.read)
+    }
+
+    /// The run's session while it's still there: after a daemon restart
+    /// another session may have its id (`RunReport::started`).
+    fn report_session(&self, r: &RunReport) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .find(|s| s.id == r.session && (r.started == 0 || s.created_unix == r.started))
+            .map(|s| s.id)
     }
 
     /// The section on screen: the one whose page is open, else the Inbox.
@@ -3367,7 +3400,7 @@ impl App {
             Section::Backlog
         } else if self.docs_shown() || self.wiki.is_some() || self.memory.is_some() {
             Section::Memory
-        } else if self.digest.is_some() {
+        } else if self.digest.is_some() || self.reports_page.is_some() {
             Section::History
         } else {
             Section::Inbox
@@ -3386,6 +3419,7 @@ impl App {
             && !self.composing()
             && self.batch.is_none()
             && self.supervisor.is_none()
+            && self.reports_page.is_none()
             && self.watch.is_none()
             && self.backlog.as_ref().is_none_or(backlog::Page::at_list)
             && self.docs.as_ref().is_none_or(docs::Page::at_list)
@@ -3486,7 +3520,7 @@ impl App {
         }
         lines.push(Line::default());
         lines.push(Line::from(
-            "  Still work for now: b backlog · D docs · W wiki · w h history · s supervisor · . keys"
+            "  Still work for now: b backlog · D docs · W wiki · w h history · s supervisor · u reports · . keys"
                 .fg(t.muted),
         ));
         lines.push(Line::default());
@@ -4862,6 +4896,7 @@ impl App {
                     Some(InboxRow::Decide) => self.reviewing = Some(0),
                     Some(InboxRow::Ready) => self.open_supervisor().await,
                     Some(InboxRow::Disk) => self.free_disk(),
+                    Some(InboxRow::Report(id)) => self.open_report(id).await,
                     // Triage in the backlog, from the oldest.
                     Some(InboxRow::Filed) => {
                         if let Some(id) = self.filed().first().map(|i| i.id) {
@@ -4975,6 +5010,7 @@ impl App {
                 self.start_ready().await
             }
             HomeKey::Supervisor => self.open_supervisor().await,
+            HomeKey::Reports => self.reports_page = Some(reports::Page::list()),
             // `h`, as it was: History, which now holds the past sessions too.
             HomeKey::Past => self.open_digest().await,
             HomeKey::Docs => self.open_docs().await,
@@ -5213,6 +5249,51 @@ impl App {
         if let Some(page) = &mut self.supervisor {
             page.loaded(got);
             page.watched(watch);
+        }
+    }
+
+    /// Opens report `id` from the Inbox, and marks it read: it leaves the
+    /// Inbox for `u`'s list (backlog #450).
+    async fn open_report(&mut self, id: u64) {
+        self.reports_page = Some(reports::Page::reading(id));
+        self.read_report(id).await;
+    }
+
+    async fn read_report(&mut self, id: u64) {
+        if let Some(r) = self.reports.iter_mut().find(|r| r.id == id) {
+            // At once; the daemon's push says the same.
+            r.read = true;
+        }
+        if let Err(e) = self.client.mark_report_read(id).await {
+            self.say(format!("couldn't mark it read: {e:#}"));
+        }
+    }
+
+    /// Keys while the reports page is open.
+    async fn reports_keys(&mut self, bytes: &[u8]) {
+        let live: std::collections::HashMap<u64, SessionId> = self
+            .reports
+            .iter()
+            .filter_map(|r| self.report_session(r).map(|s| (r.id, s)))
+            .collect();
+        let Some(page) = &mut self.reports_page else {
+            return;
+        };
+        for act in page.keys(bytes, &self.reports, |r| live.get(&r.id).copied()) {
+            match act {
+                reports::Do::Close => {
+                    self.reports_page = None;
+                    // What was read is gone from the Inbox: keep the cursor in it.
+                    self.clamp_selection();
+                }
+                reports::Do::Read(id) => self.read_report(id).await,
+                reports::Do::Say(text) => self.say(text),
+                reports::Do::Attach(id) => {
+                    self.reports_page = None;
+                    self.attach(id).await;
+                    return;
+                }
+            }
         }
     }
 
@@ -6375,6 +6456,12 @@ impl App {
             self.plans = plans;
             return Ok(true);
         }
+        if let ServerMsg::Reports { items } = msg {
+            let anchor = self.anchor();
+            self.reports = items;
+            self.restore(anchor);
+            return Ok(true);
+        }
         if let ServerMsg::Disk { low } = msg {
             let anchor = self.anchor();
             self.disk = low;
@@ -6499,6 +6586,7 @@ impl App {
                         && self.keys_page.is_none()
                         && self.digest.is_none()
                         && self.supervisor.is_none()
+                        && self.reports_page.is_none()
                         && self.wiki.is_none()
                         && !self.docs_shown()
                         && self.backlog.is_none()
@@ -6548,6 +6636,15 @@ impl App {
             }
             if let Some(page) = &self.supervisor {
                 page.draw(frame, &self.waiting(), now_ms(), self.settings.theme);
+            }
+            if let Some(page) = &self.reports_page {
+                page.draw(
+                    frame,
+                    &self.reports,
+                    |r| self.report_session(r).is_some(),
+                    now_ms(),
+                    self.settings.theme,
+                );
             }
             if let Some(page) = self.watch.as_ref().filter(|_| self.view.is_none()) {
                 self.draw_watch(frame, page);
@@ -7411,6 +7508,15 @@ impl App {
                 InboxRow::Ready => self.ready_row(now, width),
                 InboxRow::Filed => self.filed_row(now, width),
                 InboxRow::Disk => self.disk_row(width),
+                InboxRow::Report(id) => {
+                    // The group's label before its first row: beside Needs
+                    // you, never under it (backlog #450).
+                    if i == 0 || !matches!(rows[i - 1], InboxRow::Report(_)) {
+                        label(&mut lines, "Reports", self.unread_reports().count());
+                    }
+                    let r = self.reports.iter().find(|r| r.id == id).expect("listed");
+                    reports::row(r, false, now, width, t)
+                }
                 InboxRow::Session(id) => {
                     let s = listed.iter().find(|s| s.id == id).expect("listed");
                     // The group's label before its first row.
@@ -10473,6 +10579,9 @@ enum InboxRow {
     Ready,
     /// Items agents filed, not triaged, as one row.
     Filed,
+    /// An unattended run's unread report (backlog #450), by its id: listed
+    /// apart from Needs you, never waiting on you.
+    Report(u64),
     /// A session not waiting on you.
     Session(SessionId),
 }
@@ -10480,7 +10589,10 @@ enum InboxRow {
 /// A row that waits on you: Needs you's rows, not the composer or a session
 /// below them.
 fn waits(row: &InboxRow) -> bool {
-    !matches!(row, InboxRow::Session(_) | InboxRow::Compose)
+    !matches!(
+        row,
+        InboxRow::Session(_) | InboxRow::Compose | InboxRow::Report(_)
+    )
 }
 
 /// The supervisor at a glance (`App::glance`).
@@ -10608,6 +10720,8 @@ enum HomeKey {
     Digest,
     /// Open the supervisor page.
     Supervisor,
+    /// `u`: every unattended run's report, read ones too (backlog #450).
+    Reports,
     /// Open past sessions, to resume one.
     Past,
     /// Open the Docs page.
@@ -10692,6 +10806,7 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             b'b' => Some(HomeKey::Backlog),
             b'w' => Some(HomeKey::Digest),
             b's' => Some(HomeKey::Supervisor),
+            b'u' => Some(HomeKey::Reports),
             b'h' => Some(HomeKey::Past),
             b'D' => Some(HomeKey::Docs),
             b'W' => Some(HomeKey::Wiki),
@@ -11170,6 +11285,7 @@ mod tests {
             supervisor: false,
             board: None,
             profile: Default::default(),
+            unattended: None,
         }
     }
 
@@ -11943,6 +12059,104 @@ mod tests {
         // ...and once none are left, the cursor stays where it was: on the next row.
         app.on_push(ServerMsg::Proposals { items: vec![] }).unwrap();
         assert_eq!((app.selected, app.selection().0), (2, Some(1)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Unattended runs' reports (backlog #450): unread ones are listed under
+    /// Reports, between Needs you and Sessions, and never count as needing you.
+    /// ↩ opens one and marks it read, which takes it off the Inbox; `u` lists
+    /// them all, read ones too.
+    #[tokio::test]
+    async fn reports_sit_beside_needs_you_and_leave_once_read() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-reports-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        let report = |id: u64, ok: bool, read: bool| RunReport {
+            id,
+            job: "mail".into(),
+            session: 1,
+            started: 0,
+            cwd: "/home/u".into(),
+            agent: "claude".into(),
+            ok,
+            why: (!ok).then(|| "asked a question".into()),
+            message: format!("report {id} says hi"),
+            at_ms: 0,
+            read,
+            push: Default::default(),
+        };
+        app.queue = vec![queued(1)];
+        app.on_push(ServerMsg::Reports {
+            items: vec![
+                report(3, true, false),
+                report(2, false, false),
+                report(1, true, true),
+            ],
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), 1, "a report never needs you");
+        let rows = app.inbox_rows();
+        assert_eq!(
+            rows[1..],
+            [
+                InboxRow::Queue(0),
+                InboxRow::Report(3),
+                InboxRow::Report(2),
+                InboxRow::Session(1)
+            ]
+        );
+        // The cursor rests on what needs you, never on a report.
+        assert_eq!(app.inbox_rows()[app.resting_row()], InboxRow::Queue(0));
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                let [body, bar] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)])
+                    .areas(frame.area());
+                app.draw_home(frame, body, bar);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: Vec<String> = (0..30)
+            .map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let find = |what: &str| text.iter().position(|r| r.contains(what));
+        let (needs, reports, sessions) = (
+            find("Needs you 1").expect("Needs you"),
+            find("Reports 2").expect("Reports"),
+            find("Sessions 1").expect("Sessions"),
+        );
+        assert!(needs < reports && reports < sessions, "{}", text.join("\n"));
+        assert!(
+            text[reports + 1].contains("mail · done") && text[reports + 1].contains("report 3")
+        );
+        assert!(text[reports + 2].contains("mail · asked a question"));
+        assert!(
+            find("report 1 says hi").is_none(),
+            "a read one isn't listed"
+        );
+
+        // ↩ on the first report opens it and marks it read.
+        app.selected = 2;
+        app.cursor_moved = true;
+        app.on_home_key(HomeKey::Enter).await;
+        assert_eq!(app.reports_page.as_ref().and_then(|p| p.read_id()), Some(3));
+        assert!(
+            sent.lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, valkyrie_proto::ClientMsg::MarkReportRead { id: 3, .. }))
+        );
+        assert_eq!(app.section(), Section::History);
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.reports_page.is_none());
+        assert_eq!(app.unread_reports().count(), 1);
+
+        // u lists them all, read ones too.
+        assert_eq!(home_keys(b"u", &Keymap::default()), [HomeKey::Reports]);
+        app.on_home_key(HomeKey::Reports).await;
+        assert_eq!(app.reports_page.as_ref().and_then(|p| p.read_id()), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

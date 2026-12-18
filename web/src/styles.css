@@ -7284,3 +7284,34 @@ html.with-tabs .composer-phone {
 .review-run-diff .session-diff-sum {
   margin-left: 0;
 }
+
+/* Reports (#450): what unattended runs left. Rows like any other; the dot's color
+   is the run's outcome (done or blocked), the words say the rest. */
+.run-report-outcome {
+  font-weight: normal;
+  color: var(--muted);
+}
+
+.run-report-row.read .row-name {
+  color: var(--soft);
+  font-weight: normal;
+}
+
+.run-report-body {
+  padding: var(--space-2) 0;
+  font-size: var(--text-md);
+  word-break: break-word;
+}
+
+.run-report-state {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+  font: var(--type-label);
+  color: var(--muted);
+}
+
+.run-report-empty {
+  color: var(--muted);
+}

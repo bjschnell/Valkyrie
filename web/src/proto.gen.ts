@@ -98,6 +98,7 @@ sent_us: number, payload: JsonValue, }
   | { "t": "watch_queue", req: number, }
   | { "t": "watch_notices", req: number, shows: boolean, }
   | { "t": "notify", req: number, text: string, sound: NoticeSound | null, }
+  | { "t": "mark_report_read", req: number, id: number, }
   | { "t": "mark_seen", req: number, session: number, seq: number, }
   | { "t": "move", req: number, session: number, to: number, }
   | { "t": "report", req: number, session: number, text: string | null, ttl_secs: number, }
@@ -1336,6 +1337,11 @@ commit?: string | null,
  */
 cwd?: string | null, };
 
+/**
+ * When an unattended run's report buzzes the phone.
+ */
+export type PushPolicy = "always" | "on_failure" | "never" | "unknown";
+
 export type QueueItem = { session: number, name: string, 
 /**
  * The name is the agent's topic, not one the user gave (`SessionInfo::auto_name`).
@@ -1582,6 +1588,52 @@ export type Row = { y: number, spans: Array<Span>,
 wrapped?: boolean, };
 
 /**
+ * What one unattended run left: one per run, filed at its first turn end,
+ * question, failure or exit.
+ */
+export type RunReport = { 
+/**
+ * Unique and increasing, never reused.
+ */
+id: number, job: string, 
+/**
+ * The session the run was. It may be gone by the time the report is read,
+ * and after a daemon restart another session may have its id: it's that
+ * session only if its `created_unix` is `started`.
+ */
+session: number, started: number, cwd: string, 
+/**
+ * The agent's adapter name (`claude`, `codex`, `pi`, `generic`).
+ */
+agent: string, 
+/**
+ * The run finished. False: it failed, or it stopped on a question or a
+ * permission that nobody was there to answer.
+ */
+ok: boolean, 
+/**
+ * Why it isn't ok, in a few words ("asked a question", "exited 1").
+ */
+why?: string | null, 
+/**
+ * The run's final message: the agent's last reply, its question, or a
+ * plain command's last lines.
+ */
+message: string, 
+/**
+ * When it was filed (ms since the epoch).
+ */
+at_ms: number, 
+/**
+ * Opened by someone. Read reports leave the inbox and stay in history.
+ */
+read: boolean, 
+/**
+ * The job's push policy at the time of the run.
+ */
+push: PushPolicy, };
+
+/**
  * A folder whose repositories (one level down) are offered.
  */
 export type ScanFolder = { path: string, label: string, };
@@ -1728,6 +1780,7 @@ launches?: Array<LaunchOffer>, }
  */
 plans?: Array<PlanQuota>, }
   | { "t": "disk", low: Array<LowDisk>, }
+  | { "t": "reports", items: Array<RunReport>, }
   | { "t": "clipboard", session: number, text: string, }
   | { "t": "graphics", session: number, x: number, y: number, data: string, };
 
@@ -1821,7 +1874,11 @@ board?: number | null,
  * How much steering it gets, once settled at its start (backlog #453):
  * left out when it's `Full`.
  */
-profile?: ContextProfile, };
+profile?: ContextProfile, 
+/**
+ * An unattended run's job and push policy (backlog #450).
+ */
+unattended?: Unattended | null, };
 
 /**
  * An item `ShipMerged` shipped.
@@ -1883,7 +1940,13 @@ hidden?: boolean,
  * How much steering it gets (backlog #453); `None`: its folder's default,
  * else `Full`.
  */
-profile?: ContextProfile | null, };
+profile?: ContextProfile | null, 
+/**
+ * Nobody watches it (backlog #450): its end, or a question it asks, files
+ * a report instead of waiting on the user, and it never counts toward the
+ * queue or the tray. Kept across restore.
+ */
+unattended?: Unattended | null, };
 
 /**
  * Where a piece of work is in its life (doc 14).
@@ -1939,6 +2002,16 @@ pr?: string | null, };
  * and the 16 ANSI colors (black to bright white), each as RGB.
  */
 export type TermColors = { fg: [number, number, number], bg: [number, number, number], ansi: Array<[number, number, number]>, };
+
+/**
+ * A session started with nobody watching it (`SpawnSpec::unattended`): a
+ * scheduled job's run (#451), or one started by hand to test with.
+ */
+export type Unattended = { 
+/**
+ * The job it's a run of, as its report names it.
+ */
+job: string, push: PushPolicy, };
 
 /**
  * What the PR poll last read of a pull request it watches (backlog #181,

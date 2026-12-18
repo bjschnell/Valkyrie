@@ -194,6 +194,7 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
             worktree: None,
             hidden: false,
             profile: Some(entry.profile),
+            unattended: entry.unattended.clone(),
         };
         match spawn_with(registry, spec, entry.conversation.clone()) {
             Ok(Reply::Session { info }) => {

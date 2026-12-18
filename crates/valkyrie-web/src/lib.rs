@@ -737,6 +737,7 @@ async fn push_test(State(app): State<Arc<App>>, headers: HeaderMap) -> Response 
         urgency: push::Urgency::High,
         from_screen: false,
         clear: Vec::new(),
+        url: None,
     };
     Json(notify::send(&app, &note, Some(device.id())).await).into_response()
 }

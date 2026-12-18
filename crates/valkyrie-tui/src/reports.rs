@@ -1,0 +1,318 @@
+//! Reports (backlog #450): what unattended runs left. The Inbox lists the
+//! unread ones in a group of their own beside Needs you, never in it. ↩ on one
+//! opens it here. `u` on the home screen opens the whole list, which is
+//! History's Reports: read ones included, newest first. Opening a report marks
+//! it read.
+
+use crate::theme::Theme;
+use crate::{age, fit, next_key};
+use ratatui::style::{self, Stylize};
+use ratatui::text::Line;
+use ratatui::widgets::{Clear, Paragraph};
+use valkyrie_proto::{RunReport, SessionId};
+
+/// What a key on the page asks the app to do.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Do {
+    Close,
+    /// Mark the report read: it was opened.
+    Read(u64),
+    /// Attach to the run's session, while it's there.
+    Attach(SessionId),
+    Say(String),
+}
+
+/// The open page: the list's cursor, and the report being read, if any.
+#[derive(Debug, Default)]
+pub(crate) struct Page {
+    cursor: usize,
+    /// The report open for reading, by id.
+    reading: Option<u64>,
+    /// Opened straight on a report from the Inbox: Esc goes back there, not
+    /// to the list.
+    from_inbox: bool,
+    scroll: usize,
+}
+
+/// A report's outcome, in a word or a few: "done", "asked a question".
+pub(crate) fn outcome(r: &RunReport) -> String {
+    match (&r.why, r.ok) {
+        (_, true) => "done".into(),
+        (Some(why), false) => why.clone(),
+        (None, false) => "failed".into(),
+    }
+}
+
+impl Page {
+    /// The list, from History.
+    pub(crate) fn list() -> Self {
+        Self::default()
+    }
+
+    /// One report, from the Inbox.
+    pub(crate) fn reading(id: u64) -> Self {
+        Self {
+            reading: Some(id),
+            from_inbox: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_id(&self) -> Option<u64> {
+        self.reading
+    }
+
+    /// Keys while the page is open. On the list: j/k pick, ↩ reads it, Esc or
+    /// `q` closes. Reading: j/k scroll, `s` opens the run's session while it's
+    /// there, Esc or `q` goes back. `session` says whether report `id`'s run
+    /// is still a live session.
+    pub(crate) fn keys(
+        &mut self,
+        mut bytes: &[u8],
+        reports: &[RunReport],
+        session: impl Fn(&RunReport) -> Option<SessionId>,
+    ) -> Vec<Do> {
+        let mut out = Vec::new();
+        while !bytes.is_empty() {
+            let key = next_key(bytes);
+            let whole = key.len() == bytes.len();
+            bytes = &bytes[key.len()..];
+            let back = matches!(key, b"q" | [0x03]) || (key == b"\x1b" && whole);
+            if let Some(id) = self.reading {
+                let r = reports.iter().find(|r| r.id == id);
+                match key {
+                    b"k" | b"\x1b[A" | b"\x1bOA" => self.scroll = self.scroll.saturating_sub(1),
+                    b"j" | b"\x1b[B" | b"\x1bOB" => self.scroll += 1,
+                    b"\x1b[5~" => self.scroll = self.scroll.saturating_sub(10),
+                    b"\x1b[6~" => self.scroll += 10,
+                    b"s" => match r.and_then(&session) {
+                        Some(s) => out.push(Do::Attach(s)),
+                        None => out.push(Do::Say("its session is gone".into())),
+                    },
+                    _ if back && self.from_inbox => out.push(Do::Close),
+                    _ if back => {
+                        self.reading = None;
+                        self.scroll = 0;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let n = reports.len();
+            self.cursor = self.cursor.min(n.saturating_sub(1));
+            match key {
+                b"k" | b"\x1b[A" | b"\x1bOA" => self.cursor = self.cursor.saturating_sub(1),
+                b"j" | b"\x1b[B" | b"\x1bOB" => {
+                    self.cursor = (self.cursor + 1).min(n.saturating_sub(1))
+                }
+                b"\r" | b"\n" => {
+                    if let Some(r) = reports.get(self.cursor) {
+                        self.reading = Some(r.id);
+                        self.scroll = 0;
+                        if !r.read {
+                            out.push(Do::Read(r.id));
+                        }
+                    }
+                }
+                _ if back => out.push(Do::Close),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub(crate) fn draw(
+        &self,
+        frame: &mut ratatui::Frame,
+        reports: &[RunReport],
+        has_session: impl Fn(&RunReport) -> bool,
+        now_ms: u64,
+        t: &Theme,
+    ) {
+        let area = frame.area();
+        let rect = crate::section_rect(area);
+        frame.render_widget(Clear, rect);
+        let inner = rect.width.saturating_sub(4) as usize;
+        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
+        let room = (rect.height as usize).saturating_sub(2);
+
+        let reading = self
+            .reading
+            .and_then(|id| reports.iter().find(|r| r.id == id));
+        let (title, lines, hints, around) = match (self.reading, reading) {
+            (Some(_), Some(r)) => {
+                let color = if r.ok { t.done } else { t.blocked };
+                let mut lines = vec![
+                    Line::default(),
+                    Line::from(vec![
+                        " ● ".fg(color),
+                        outcome(r).fg(color).bold(),
+                        format!(
+                            " · {} ago · {} in {}",
+                            age(r.at_ms, now_ms),
+                            r.agent,
+                            r.cwd.display()
+                        )
+                        .fg(t.muted),
+                    ]),
+                    Line::default(),
+                ];
+                if r.message.is_empty() {
+                    lines.push("   The run left no message.".fg(t.muted).into());
+                } else {
+                    let md = crate::markdown::render(&r.message, inner as u16, t);
+                    lines.extend(md.lines.into_iter().map(|l| {
+                        let mut spans = vec![" ".into()];
+                        spans.extend(l.spans);
+                        Line::from(spans)
+                    }));
+                }
+                let skip = self.scroll.min(lines.len().saturating_sub(room));
+                let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
+                let mut hints = Vec::new();
+                if has_session(r) {
+                    hints.extend(hint(" s ", "session "));
+                }
+                hints.extend(hint(" esc ", "back "));
+                (format!(" {} ", r.job), lines, hints, "j/k scroll")
+            }
+            (Some(_), None) => (
+                " Report ".to_owned(),
+                vec![
+                    Line::default(),
+                    "   No such report: read ones are kept for 30 days."
+                        .fg(t.muted)
+                        .into(),
+                ],
+                hint(" esc ", "back ").to_vec(),
+                "",
+            ),
+            (None, _) => {
+                let mut lines = vec![
+                    Line::default(),
+                    Line::from(vec![
+                        " Reports ".fg(t.dim()).bold(),
+                        format!("· {}", reports.len()).fg(t.muted),
+                    ]),
+                ];
+                if reports.is_empty() {
+                    lines.push(
+                        "   None yet: a run started with `valk new --unattended JOB` files one when it ends."
+                            .fg(t.muted)
+                            .into(),
+                    );
+                }
+                let cursor = self.cursor.min(reports.len().saturating_sub(1));
+                let mut at_cursor = 0;
+                for (i, r) in reports.iter().enumerate() {
+                    let here = i == cursor;
+                    if here {
+                        at_cursor = lines.len();
+                    }
+                    lines.push(row(r, here, now_ms, inner, t));
+                }
+                let skip = (at_cursor + 1).saturating_sub(room);
+                let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
+                (
+                    " Reports ".to_owned(),
+                    lines,
+                    [hint(" ↩ ", "read "), hint(" esc ", "close ")].concat(),
+                    "j/k move",
+                )
+            }
+        };
+        let block = crate::section_block(t)
+            .title(title.fg(t.fg).bold())
+            .title_bottom(
+                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
+            );
+        frame.render_widget(Paragraph::new(lines).block(block), rect);
+    }
+}
+
+/// One report's row: the outcome's dot (color is state), job and outcome, its
+/// first line, its age. A read one is dimmer.
+pub(crate) fn row(
+    r: &RunReport,
+    here: bool,
+    now_ms: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let color = if r.ok { t.done } else { t.blocked };
+    let mark = if here { "▌".fg(t.accent) } else { " ".into() };
+    let name = format!("{} · {}", r.job, outcome(r));
+    let when = age(r.at_ms, now_ms);
+    let room = width.saturating_sub(name.chars().count() + when.chars().count() + 9);
+    let name_color = if r.read { t.secondary() } else { t.fg };
+    // Padded, so ages line up at the right edge as the session rows' do.
+    let said = fit(r.headline(), room);
+    let pad = room.saturating_sub(said.chars().count());
+    let mut line = Line::from(vec![
+        mark,
+        " ● ".fg(color),
+        name.fg(name_color).bold(),
+        "  ".into(),
+        said.fg(t.secondary()),
+        " ".repeat(pad).into(),
+        format!("  {when}").fg(t.muted),
+    ]);
+    if here {
+        line = line.style(style::Style::new().bg(t.selection));
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(id: u64, ok: bool, read: bool) -> RunReport {
+        RunReport {
+            id,
+            job: "mail".into(),
+            session: 3,
+            started: 0,
+            cwd: "/".into(),
+            agent: "claude".into(),
+            ok,
+            why: (!ok).then(|| "asked a question".into()),
+            message: "Three new mails.".into(),
+            at_ms: 0,
+            read,
+            push: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_list_reads_one_and_marks_it_read_once() {
+        let list = [report(2, true, false), report(1, false, true)];
+        let mut page = Page::list();
+        let alive = |_: &RunReport| Some(3);
+        assert_eq!(page.keys(b"\r", &list, alive), [Do::Read(2)]);
+        assert_eq!(page.read_id(), Some(2));
+        assert_eq!(page.keys(b"s", &list, alive), [Do::Attach(3)]);
+        // Esc goes back to the list, then closes it.
+        assert!(page.keys(b"\x1b", &list, alive).is_empty());
+        assert_eq!(page.read_id(), None);
+        // A read one opens without marking it again.
+        assert!(page.keys(b"j\r", &list, alive).is_empty());
+        assert_eq!(page.read_id(), Some(1));
+        assert_eq!(
+            page.keys(b"s", &list, |_| None),
+            [Do::Say("its session is gone".into())]
+        );
+        page.keys(b"q", &list, alive);
+        assert_eq!(page.keys(b"q", &list, alive), [Do::Close]);
+    }
+
+    #[test]
+    fn one_opened_from_the_inbox_closes_back_to_it() {
+        let list = [report(2, true, false)];
+        let mut page = Page::reading(2);
+        assert_eq!(page.keys(b"\x1b", &list, |_| None), [Do::Close]);
+        assert_eq!(outcome(&list[0]), "done");
+        assert_eq!(outcome(&report(1, false, false)), "asked a question");
+    }
+}

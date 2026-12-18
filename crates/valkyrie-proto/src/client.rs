@@ -525,6 +525,13 @@ impl Client {
             .map(drop)
     }
 
+    /// Marks an unattended run's report read (backlog #450).
+    pub async fn mark_report_read(&self, id: u64) -> Result<()> {
+        self.request(|req| ClientMsg::MarkReportRead { req, id })
+            .await
+            .map(drop)
+    }
+
     pub async fn decide(&self, decision: crate::NewDecision) -> Result<crate::Decision> {
         match self
             .request(|req| ClientMsg::Decide { req, decision })

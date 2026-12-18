@@ -33,6 +33,7 @@ mod peerfix;
 mod promote;
 mod pty;
 mod quota;
+mod reports;
 mod repos;
 mod restore;
 mod review_run;
@@ -442,6 +443,9 @@ impl Registry {
         let mut items: Vec<QueueItem> = self
             .listed()
             .iter()
+            // Nobody is there for an unattended run: it files a report instead
+            // (backlog #450).
+            .filter(|s| !s.unattended())
             .map(|s| (s.info(), s))
             .filter_map(|(info, s)| {
                 let flag = self.flag_of(s, info.id);
@@ -476,7 +480,7 @@ impl Registry {
         let running: Vec<Running> = self
             .listed()
             .iter()
-            .filter(|s| !s.exited())
+            .filter(|s| !s.exited() && !s.unattended())
             .map(|s| {
                 let info = s.info();
                 let item = self.item_of(info.id);
@@ -691,6 +695,11 @@ fn new_registry(
             colors: Mutex::default(),
             context_dir: state_dir.join("context"),
             agents_dir: state_dir.join("agents"),
+            reports: Arc::new(reports::Reports::load(restore::per_daemon(
+                state_dir,
+                &own_socket,
+                "reports",
+            ))),
         },
         queue: watch::Sender::new(Arc::default()),
         generation,
@@ -1743,6 +1752,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 registry.check_stale(root, Duration::from_secs(30)).await;
                 (req, Ok(registry.decisions(cwd, peer)))
             }
+            ClientMsg::MarkReportRead { req, id } => (req, registry.read_report(id)),
             ClientMsg::MarkSeen { req, session, seq } => (
                 req,
                 registry.get(session).map(|s| {
@@ -2267,6 +2277,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     let mut quota = registry.quota.subscribe();
     let mut plans = registry.plans.subscribe();
     let mut disk = registry.disk.subscribe();
+    let mut reports = registry.host.reports.subscribe();
     drop(registry);
     let send = async |msg| out.send(Arc::new(msg)).await.is_ok();
     let held = |mut items: Vec<valkyrie_proto::Decision>| {
@@ -2310,6 +2321,12 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     if !send(disks(&mut disk)).await {
         return;
     }
+    let filed = |reports: &mut watch::Receiver<reports::Held>| ServerMsg::Reports {
+        items: (**reports.borrow_and_update()).clone(),
+    };
+    if !send(filed(&mut reports)).await {
+        return;
+    }
     loop {
         let msg = tokio::select! {
             changed = rx.changed() => match changed {
@@ -2340,6 +2357,10 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
                 Ok(()) => disks(&mut disk),
                 Err(_) => return,
             },
+            changed = reports.changed() => match changed {
+                Ok(()) => filed(&mut reports),
+                Err(_) => return,
+            },
         };
         if !send(msg).await {
             return;
@@ -2351,6 +2372,19 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
 const NOTICE_MAX: usize = 200;
 
 impl Registry {
+    /// Marks a report read (backlog #450), and its session's state seen while
+    /// it's still there: reading the report is looking at the run.
+    fn read_report(&self, id: u64) -> Result<Reply> {
+        let (session, started) = self.host.reports.read(id)?;
+        if let Ok(s) = self.get(session) {
+            let info = s.info();
+            if info.created_unix == started {
+                s.mark_seen(info.status.seq);
+            }
+        }
+        Ok(Reply::Done)
+    }
+
     /// Raises a toast on every watching client. Control characters become spaces,
     /// since the text reaches terminals and desktop notifications.
     fn notify(&self, text: &str, sound: Option<valkyrie_proto::NoticeSound>) -> Result<Reply> {

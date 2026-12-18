@@ -1,0 +1,142 @@
+//! Reports (backlog #450): what an unattended run left when it ended. A
+//! scheduled or other unattended session never waits on the user. Its end, or
+//! a question nobody is there to answer, files a report instead. The inbox
+//! lists the report apart from Needs you, and the tray, the badge and the
+//! queue never count it. A push goes out only if the job asked for one.
+
+use crate::SessionId;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// When an unattended run's report buzzes the phone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PushPolicy {
+    /// Every report.
+    Always,
+    /// Only a failed run's.
+    #[default]
+    OnFailure,
+    /// None: the report waits in the inbox.
+    Never,
+    /// A policy from a newer build that this one doesn't know: never pushes.
+    #[serde(other)]
+    Unknown,
+}
+
+impl PushPolicy {
+    pub const ALL: [PushPolicy; 3] = [PushPolicy::Always, PushPolicy::OnFailure, PushPolicy::Never];
+
+    /// Its name, as the CLI spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PushPolicy::Always => "always",
+            PushPolicy::OnFailure => "failure",
+            PushPolicy::Never => "never",
+            PushPolicy::Unknown => "unknown",
+        }
+    }
+
+    /// `always`, `failure` (or `on-failure`), `never`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "always" => Some(PushPolicy::Always),
+            "failure" | "on-failure" | "on_failure" => Some(PushPolicy::OnFailure),
+            "never" => Some(PushPolicy::Never),
+            _ => None,
+        }
+    }
+
+    /// Whether a report of a run that went `ok` pushes.
+    pub fn pushes(self, ok: bool) -> bool {
+        match self {
+            PushPolicy::Always => true,
+            PushPolicy::OnFailure => !ok,
+            PushPolicy::Never | PushPolicy::Unknown => false,
+        }
+    }
+}
+
+/// A session started with nobody watching it (`SpawnSpec::unattended`): a
+/// scheduled job's run (#451), or one started by hand to test with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Unattended {
+    /// The job it's a run of, as its report names it.
+    pub job: String,
+    #[serde(default)]
+    pub push: PushPolicy,
+}
+
+/// What one unattended run left: one per run, filed at its first turn end,
+/// question, failure or exit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RunReport {
+    /// Unique and increasing, never reused.
+    pub id: u64,
+    pub job: String,
+    /// The session the run was. It may be gone by the time the report is read,
+    /// and after a daemon restart another session may have its id: it's that
+    /// session only if its `created_unix` is `started`.
+    pub session: SessionId,
+    #[serde(default)]
+    pub started: u64,
+    pub cwd: PathBuf,
+    /// The agent's adapter name (`claude`, `codex`, `pi`, `generic`).
+    pub agent: String,
+    /// The run finished. False: it failed, or it stopped on a question or a
+    /// permission that nobody was there to answer.
+    pub ok: bool,
+    /// Why it isn't ok, in a few words ("asked a question", "exited 1").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The run's final message: the agent's last reply, its question, or a
+    /// plain command's last lines.
+    pub message: String,
+    /// When it was filed (ms since the epoch).
+    pub at_ms: u64,
+    /// Opened by someone. Read reports leave the inbox and stay in history.
+    #[serde(default)]
+    pub read: bool,
+    /// The job's push policy at the time of the run.
+    #[serde(default)]
+    pub push: PushPolicy,
+}
+
+impl RunReport {
+    /// The message's first non-empty line, for a row or a push.
+    pub fn headline(&self) -> &str {
+        self.message
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_policy_reads_and_decides() {
+        for p in PushPolicy::ALL {
+            assert_eq!(PushPolicy::parse(p.as_str()), Some(p));
+        }
+        assert_eq!(PushPolicy::parse("on-failure"), Some(PushPolicy::OnFailure));
+        assert!(PushPolicy::Always.pushes(true));
+        assert!(!PushPolicy::OnFailure.pushes(true));
+        assert!(PushPolicy::OnFailure.pushes(false));
+        assert!(!PushPolicy::Never.pushes(false));
+        let later: PushPolicy = serde_json::from_str("\"hourly\"").unwrap();
+        assert!(!later.pushes(false));
+    }
+
+    #[test]
+    fn unattended_defaults_to_pushing_failures() {
+        let u: Unattended = serde_json::from_str(r#"{"job":"mail"}"#).unwrap();
+        assert_eq!(u.push, PushPolicy::OnFailure);
+    }
+}

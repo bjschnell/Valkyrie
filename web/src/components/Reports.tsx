@@ -1,0 +1,150 @@
+// Reports (#450): what unattended runs left. The Inbox lists the unread ones in a
+// section of their own beside Needs you, never in it. History's Reports tab holds
+// them all. A report's page shows the run's final message and marks it read.
+import { useEffect, useState } from "react";
+import type { RunReport } from "../proto";
+import { headline, outcome, reportHash, reportSession } from "../lib/reports";
+import { age } from "../lib/time";
+import { usePageKeys } from "../lib/pageKeys";
+import { HASH } from "../lib/routes";
+import { readReport, useApp } from "../store";
+import { StateIcon } from "./bits";
+import { Back } from "./icons";
+import { HistoryTabs } from "./Nav";
+import { Markdown } from "./Markdown";
+import { EmptyState } from "./states";
+
+/** One report as a row: its outcome's dot (color is state), job, first line, age. */
+export function ReportRow({ r, picked }: { r: RunReport; picked: boolean }) {
+  const now = useApp((s) => s.now);
+  return (
+    <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
+      <button
+        className={`row run-report-row ${picked ? "picked" : ""} ${r.read ? "read" : ""}`}
+        onClick={() => (location.hash = reportHash(r.id))}
+      >
+        <StateIcon state={r.ok ? "review_ready" : "blocked"} />
+        <span className="row-main">
+          <span className="row-name">
+            {r.job} <span className="run-report-outcome">· {outcome(r)}</span>
+          </span>
+          <span className="row-sub">{headline(r) || "no message"}</span>
+        </span>
+        <span className="row-age">{age(r.at_ms, now)}</span>
+      </button>
+    </div>
+  );
+}
+
+const back = () => {
+  if (history.length > 1) history.back();
+  else location.hash = HASH.reports;
+};
+
+/** History's Reports tab: every kept report, newest first, read or not. */
+export function ReportsView() {
+  const reports = useApp((s) => s.reports);
+  const [sel, setSel] = useState(-1);
+  const pick = (i: number) => {
+    const next = Math.max(0, Math.min(reports.length - 1, i));
+    setSel(next);
+    document.querySelectorAll<HTMLElement>("[data-pick]")[next]?.scrollIntoView({ block: "nearest" });
+  };
+  const open = () => {
+    const r = reports[sel];
+    if (r) location.hash = reportHash(r.id);
+  };
+  const home = () => (location.hash = HASH.inbox);
+  usePageKeys("reports", {
+    j: () => pick(sel + 1),
+    k: () => pick(sel - 1),
+    Enter: open,
+    o: open,
+    Escape: () => (sel >= 0 ? setSel(-1) : home()),
+    q: home,
+  });
+  return (
+    <div className="page">
+      <header className="topbar">
+        <button className="icon-btn" aria-label="Back" onClick={home}>
+          <Back />
+        </button>
+        <div className="title">
+          <h1 className="title-name">Reports</h1>
+          <div className="title-sub">what unattended runs left when they ended</div>
+        </div>
+      </header>
+      <HistoryTabs />
+      <main className="inbox">
+        <section>
+          <h2 className="section-title">
+            Reports <span className="count">{reports.length}</span>
+          </h2>
+          <div className="list">
+            {reports.map((r, i) => (
+              <ReportRow key={r.id} r={r} picked={i === sel} />
+            ))}
+            {reports.length === 0 && (
+              <EmptyState
+                title="No reports yet"
+                hint="A run started unattended (valk new --unattended JOB) files one when it ends."
+              />
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+/** One report: the run's final message. Opening it marks it read. */
+export function ReportView({ id }: { id: number }) {
+  const r = useApp((s) => s.reports.find((x) => x.id === id));
+  const sessions = useApp((s) => s.sessions);
+  const now = useApp((s) => s.now);
+  const status = useApp((s) => s.status);
+  useEffect(() => {
+    if (status === "open" && r && !r.read) void readReport(r.id);
+  }, [status, r]);
+  const session = r ? reportSession(r, sessions) : null;
+  const openSession = () => session && (location.hash = `#/s/${session.id}`);
+  usePageKeys("report", { q: back, Escape: back, s: openSession });
+  return (
+    <div className="page">
+      <header className="topbar">
+        <button className="icon-btn" aria-label="Back" onClick={back}>
+          <Back />
+        </button>
+        <div className="title">
+          <h1 className="title-name">{r ? r.job : "Report"}</h1>
+          {r && (
+            <div className="title-sub">
+              {outcome(r)} · {age(r.at_ms, now)} ago · {r.agent} in {r.cwd}
+            </div>
+          )}
+        </div>
+        {session && (
+          <button className="ghost" onClick={openSession} title="The run's session, still open (s)">
+            Session
+          </button>
+        )}
+      </header>
+      <main className="inbox run-report">
+        {!r ? (
+          <EmptyState
+            title="No such report"
+            hint="It may have been cleared: read reports are kept for 30 days."
+            action={{ label: "All reports", run: () => (location.hash = HASH.reports) }}
+          />
+        ) : (
+          <article className={`run-report-body ${r.ok ? "" : "failed"}`}>
+            <div className="run-report-state">
+              <StateIcon state={r.ok ? "review_ready" : "blocked"} /> {outcome(r)}
+            </div>
+            {r.message ? <Markdown text={r.message} /> : <p className="run-report-empty">The run left no message.</p>}
+          </article>
+        )}
+      </main>
+    </div>
+  );
+}

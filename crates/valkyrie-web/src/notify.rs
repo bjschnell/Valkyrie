@@ -15,6 +15,10 @@
 //! What was pushed and then dealt with at the desk is closed on the phone with the
 //! next push (`Note::clear`): a push can't be silent (iOS revokes those), so the
 //! next one carries it.
+//!
+//! An unattended run's report (backlog #450) is another matter: its job said
+//! whether to push (always, on failure, never), so it goes at once, away or
+//! not, as a `valk notify` does. It never counts on the badge.
 
 use crate::App;
 use crate::auth::Subscription;
@@ -27,7 +31,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use valkyrie_proto::client::{Client, DaemonInfo};
 use valkyrie_proto::{
     AgentState, AskKind, ClientBuild, Decision, Item, ItemStatus, LaunchOffer, NoticeSound,
-    QueueItem, ServerMsg, SessionId,
+    QueueItem, RunReport, ServerMsg, SessionId,
 };
 
 /// How long without a keypress before you count as away: long enough to read a
@@ -65,6 +69,9 @@ pub struct Note {
     /// before showing this one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub clear: Vec<String>,
+    /// Where a tap opens, when it isn't `session`'s page (a report's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl Note {
@@ -120,6 +127,11 @@ pub struct Watch {
     decisions_shown: bool,
     /// Tags to close with the next push.
     closing: Vec<String>,
+    /// Reports seen, by id: each is news once (backlog #450).
+    reports_known: std::collections::HashSet<u64>,
+    /// Reports pushed and not read yet: read, they're closed on the phone.
+    reports_shown: std::collections::HashSet<u64>,
+    reports_started: bool,
 }
 
 impl Watch {
@@ -141,6 +153,7 @@ impl Watch {
             },
             from_screen: false,
             clear: std::mem::take(&mut self.closing),
+            url: None,
         }
     }
 
@@ -198,6 +211,38 @@ impl Watch {
             }
         }
         self.started = true;
+    }
+
+    /// The reports of unattended runs (backlog #450): a new unread one pushes at
+    /// once if its job's policy says so. One read since its push is closed with
+    /// the next push. What was there when the server started isn't news.
+    pub fn reports(&mut self, items: &[RunReport]) -> Vec<Note> {
+        let closing = &mut self.closing;
+        self.reports_shown.retain(|id| {
+            let unread = items.iter().any(|r| r.id == *id && !r.read);
+            if !unread {
+                closing.push(format!("report-{id}"));
+            }
+            unread
+        });
+        let mut notes = Vec::new();
+        for r in items.iter().rev() {
+            if !self.reports_known.insert(r.id) || !self.reports_started {
+                continue;
+            }
+            if r.read || !r.push.pushes(r.ok) {
+                continue;
+            }
+            self.reports_shown.insert(r.id);
+            notes.push(report_note(r, self.badge()));
+        }
+        self.reports_known
+            .retain(|id| items.iter().any(|r| r.id == *id));
+        self.reports_started = true;
+        if let Some(first) = notes.first_mut() {
+            first.clear = std::mem::take(&mut self.closing);
+        }
+        notes
     }
 
     /// How many moves the Inbox lists: counted on the badge, never pushed, since
@@ -341,6 +386,7 @@ impl Watch {
                 urgency: Urgency::Normal,
                 from_screen: false,
                 clear: Vec::new(),
+                url: None,
             });
         }
         if !self.decisions_new.is_empty() && now_ms.saturating_sub(self.decisions_since) >= GRACE_MS
@@ -363,6 +409,7 @@ impl Watch {
                 urgency: Urgency::Normal,
                 from_screen: false,
                 clear: Vec::new(),
+                url: None,
             });
         }
         // What was dealt with since the last push rides on each of these: any one
@@ -385,6 +432,28 @@ fn worth_a_push(item: &QueueItem) -> bool {
         AgentState::NeedsInput => !(s.seen && s.ask == Some(AskKind::Bell)),
         AgentState::Blocked => !s.seen,
         _ => false,
+    }
+}
+
+/// A report's push: its job and outcome, then the run's first line. A failure
+/// is urgent; nothing is waiting on an answer either way.
+fn report_note(r: &RunReport, badge: usize) -> Note {
+    let outcome = match (&r.why, r.ok) {
+        (_, true) => "done".to_owned(),
+        (Some(why), false) => why.clone(),
+        (None, false) => "failed".to_owned(),
+    };
+    Note {
+        title: format!("{} · {outcome}", r.job),
+        body: r.headline().to_owned(),
+        session: None,
+        seq: 0,
+        tag: format!("report-{}", r.id),
+        badge,
+        urgency: if r.ok { Urgency::Normal } else { Urgency::High },
+        from_screen: false,
+        clear: Vec::new(),
+        url: Some(format!("/#/report/{}", r.id)),
     }
 }
 
@@ -420,6 +489,7 @@ fn note(item: &QueueItem, badge: usize) -> Note {
             urgency: Urgency::Normal,
             from_screen: false,
             clear: Vec::new(),
+            url: None,
         };
     }
     Note {
@@ -440,6 +510,7 @@ fn note(item: &QueueItem, badge: usize) -> Note {
         },
         from_screen: s.summary.is_none() || matches!(s.ask, Some(AskKind::Bell | AskKind::Screen)),
         clear: Vec::new(),
+        url: None,
     }
 }
 
@@ -512,6 +583,12 @@ async fn watch_daemon(
                 Some(ServerMsg::Items { items, launches }) => {
                     watch.records(&items, launches.len());
                     watch.launches(&launches, app.visible(), now_ms())
+                }
+                Some(ServerMsg::Reports { items }) => {
+                    for note in watch.reports(&items) {
+                        let d = send(app, &note, None).await;
+                        tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed a report");
+                    }
                 }
                 Some(ServerMsg::Notice { text, sound }) => {
                     let note = watch.notice(&text, sound, now_ms());
@@ -625,6 +702,59 @@ mod tests {
             wrap: None,
             work: None,
         }
+    }
+
+    fn run_report(id: u64, ok: bool, push: valkyrie_proto::PushPolicy, read: bool) -> RunReport {
+        RunReport {
+            id,
+            job: "mail".into(),
+            session: 7,
+            started: 0,
+            cwd: "/".into(),
+            agent: "claude".into(),
+            ok,
+            why: (!ok).then(|| "asked a question".into()),
+            message: "\nWhich inbox?\nmore".into(),
+            at_ms: 0,
+            read,
+            push,
+        }
+    }
+
+    #[test]
+    fn a_report_pushes_once_by_its_jobs_policy_and_never_counts() {
+        use valkyrie_proto::PushPolicy::*;
+        let mut w = Watch::default();
+        // What was there at start isn't news.
+        assert!(w.reports(&[run_report(1, false, Always, false)]).is_empty());
+        let list = [
+            run_report(6, true, Never, false),
+            run_report(5, false, Never, false),
+            run_report(4, true, OnFailure, false),
+            run_report(3, false, OnFailure, false),
+            run_report(2, true, Always, false),
+            run_report(1, false, Always, false),
+        ];
+        let notes = w.reports(&list);
+        let tags: Vec<_> = notes.iter().map(|n| n.tag.as_str()).collect();
+        assert_eq!(tags, ["report-2", "report-3"]);
+        assert_eq!(notes[0].title, "mail · done");
+        assert_eq!(notes[1].title, "mail · asked a question");
+        assert_eq!(notes[1].body, "Which inbox?");
+        assert_eq!(notes[1].url.as_deref(), Some("/#/report/3"));
+        assert_eq!(notes[1].urgency, Urgency::High);
+        assert_eq!(notes[0].badge, 0);
+        // Once each.
+        assert!(w.reports(&list).is_empty());
+        // Read at the desk: closed with the next push, whatever it is.
+        let mut read = list.to_vec();
+        read[4].read = true;
+        assert!(w.reports(&read).is_empty());
+        let mut next = vec![run_report(7, false, Always, false)];
+        next.extend(read);
+        let notes = w.reports(&next);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].clear, ["report-2"]);
     }
 
     #[test]

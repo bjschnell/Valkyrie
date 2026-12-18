@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { Backlog, ItemEditor } from "./components/Backlog";
 import { DecisionList } from "./components/DecisionList";
 import { HistoryView } from "./components/History";
+import { ReportsView, ReportView } from "./components/Reports";
 import { WikiView } from "./components/Wiki";
 import { SupervisorView } from "./components/Supervisor";
 import { Watch } from "./components/Watch";
@@ -53,7 +54,9 @@ type Route =
   | { page: "session"; id: number }
   | { page: "review"; id: number }
   | { page: "run" }
-  | { page: "watch" };
+  | { page: "watch" }
+  | { page: "reports" }
+  | { page: "report"; id: number };
 
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
@@ -63,7 +66,7 @@ type Route =
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
  * (`#/history`: past sessions to resume) has `#/history/summary`, `#/history/search` and
- * `#/history/supervisor`. The pages those used to be (`#/docs`, `#/summary`…) redirect (lib/routes.ts).
+ * `#/history/supervisor`, and `#/history/reports` (one is `#/report/7`). The pages those used to be (`#/docs`, `#/summary`…) redirect (lib/routes.ts).
  */
 function route(): Route {
   const to = moved(location.hash);
@@ -86,6 +89,9 @@ function route(): Route {
   if (hash === HASH.history) return { page: "past", find: false };
   if (hash === HASH.search) return { page: "past", find: true };
   if (hash === HASH.supervisor) return { page: "supervisor" };
+  if (hash === HASH.reports) return { page: "reports" };
+  const rep = /^#\/report\/(\d+)$/.exec(hash);
+  if (rep) return { page: "report", id: Number(rep[1]) };
   const d = /^#\/memory\/docs\/([^/]+)$/.exec(hash);
   // A key is digits or `p` and hex, so a hand-typed `%` is just not a doc.
   if (d) return { page: "doc", key: d[1] };
@@ -113,6 +119,8 @@ function navKey(r: Route): NavKey | null {
       return "memory";
     case "past":
     case "supervisor":
+    case "reports":
+    case "report":
       return "history";
     case "settings":
       return "settings";
@@ -124,7 +132,7 @@ function navKey(r: Route): NavKey | null {
 
 /** Pages reached from the nav, where a phone shows its tab bar. Deeper pages
  * (a session, a doc, an item) keep their back arrow and the whole screen. */
-const TOP = new Set<Route["page"]>(["inbox", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "settings"]);
+const TOP = new Set<Route["page"]>(["inbox", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "reports", "settings"]);
 
 /** How deep a page is, so a transition knows forward from back. */
 const depth = (r: Route) => (TOP.has(r.page) ? 0 : r.page === "review" ? 2 : 1);
@@ -440,6 +448,8 @@ export function App() {
       {at.page === "past" && <HistoryView find={at.find} />}
       {at.page === "wiki" && <WikiView />}
       {at.page === "supervisor" && <SupervisorView />}
+      {at.page === "reports" && <ReportsView />}
+      {at.page === "report" && <ReportView key={at.id} id={at.id} />}
       {at.page === "doc" && <DocView key={at.key} docKey={at.key} />}
       {at.page === "item" && <ItemEditor key={at.id ?? "new"} id={at.id} />}
       {at.page === "session" && <SessionView id={at.id} />}

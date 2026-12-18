@@ -931,10 +931,15 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
         .await
         .unwrap()
         .id;
-    // On a profile of its own (backlog #453), which comes back with it.
+    // On a profile of its own (backlog #453), and unattended (backlog #450),
+    // which both come back with it.
     let shell = client
         .spawn(SpawnSpec {
             profile: Some(valkyrie_proto::ContextProfile::None),
+            unattended: Some(valkyrie_proto::Unattended {
+                job: "nightly".into(),
+                push: valkyrie_proto::PushPolicy::Never,
+            }),
             ..spawn(&["sh"], "shell")
         })
         .await
@@ -1032,6 +1037,14 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
             valkyrie_proto::ContextProfile::Full,
             valkyrie_proto::ContextProfile::None
         ]
+    );
+    let jobs: Vec<_> = sessions
+        .iter()
+        .map(|s| s.unattended.as_ref().map(|u| (u.job.as_str(), u.push)))
+        .collect();
+    assert_eq!(
+        jobs,
+        [None, Some(("nightly", valkyrie_proto::PushPolicy::Never))]
     );
     let mut kept = String::new();
     for _ in 0..30 {
@@ -1730,4 +1743,187 @@ async fn hello_names_the_daemons_binary() {
     let info = client.hello_info().await.unwrap();
     assert_eq!(info.binary, valkyrie_proto::binary_id());
     assert!(!info.other_build());
+}
+
+/// Reads pushes until a `Reports` matches `pred`; returns it and the last queue
+/// pushed on the way.
+async fn wait_reports(
+    pushes: &mut Pushes,
+    pred: impl Fn(&[valkyrie_proto::RunReport]) -> bool,
+) -> (Vec<valkyrie_proto::RunReport>, Option<Vec<QueueItem>>) {
+    let mut queue = None;
+    for _ in 0..100 {
+        match tokio::time::timeout(Duration::from_secs(3), pushes.recv()).await {
+            Ok(Some(ServerMsg::Reports { items })) if pred(&items) => return (items, queue),
+            Ok(Some(ServerMsg::Queue { items, .. })) => queue = Some(items),
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("connection closed"),
+            Err(_) => break,
+        }
+    }
+    panic!("reports never matched");
+}
+
+fn unattended(script: &str, job: &str, push: valkyrie_proto::PushPolicy) -> SpawnSpec {
+    SpawnSpec {
+        unattended: Some(valkyrie_proto::Unattended {
+            job: job.into(),
+            push,
+        }),
+        ..sh(script, SIZE)
+    }
+}
+
+#[tokio::test]
+async fn an_unattended_run_files_a_report_and_never_queues() {
+    use valkyrie_proto::PushPolicy;
+    let (client, mut pushes, _dir) = start().await;
+    client.watch_queue().await.unwrap();
+    let (reports, _) = wait_reports(&mut pushes, |_| true).await;
+    assert!(reports.is_empty());
+
+    // A plain command that fails: its screen is the report.
+    let failed = client
+        .spawn(unattended(
+            "echo disk 91% full; exit 3",
+            "disk",
+            PushPolicy::OnFailure,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(failed.unattended.as_ref().unwrap().job, "disk");
+    let (reports, queue) = wait_reports(&mut pushes, |r| r.len() == 1).await;
+    let r = &reports[0];
+    assert_eq!(
+        (r.job.as_str(), r.session, r.ok),
+        ("disk", failed.id, false)
+    );
+    assert_eq!(r.why.as_deref(), Some("exited 3"));
+    assert!(r.message.contains("disk 91% full"), "{}", r.message);
+    assert!(!r.read);
+    assert_eq!(r.push, PushPolicy::OnFailure);
+    assert_eq!(r.started, failed.created_unix);
+    // A failed plain program would be Stuck; an unattended one never queues.
+    assert!(queue.unwrap_or_default().is_empty());
+
+    // An agent run that stops on a permission: a failure report, not Needs you.
+    let id = client
+        .spawn(unattended("sleep 30", "mail", PushPolicy::Always))
+        .await
+        .unwrap()
+        .id;
+    hook_at(
+        &client,
+        id,
+        1,
+        json!({"hook_event_name": "UserPromptSubmit"}),
+    );
+    hook_at(
+        &client,
+        id,
+        2,
+        json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash",
+               "tool_input": {"command": "rm -rf build"}}),
+    );
+    let (reports, queue) = wait_reports(&mut pushes, |r| r.len() == 2).await;
+    let r = &reports[0];
+    assert_eq!((r.session, r.ok), (id, false));
+    assert_eq!(r.why.as_deref(), Some("stopped for a permission"));
+    assert_eq!(r.message, "Permission: Bash rm -rf build");
+    assert!(queue.unwrap_or_default().is_empty());
+    let status = client
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap()
+        .status;
+    assert_eq!(status.state, AgentState::NeedsInput);
+    assert!(!status.seen);
+
+    // Answered at the desk, its turn ends: one report a run, so no second.
+    hook_at(
+        &client,
+        id,
+        3,
+        json!({"hook_event_name": "PostToolUse", "tool_name": "Bash"}),
+    );
+    hook_at(
+        &client,
+        id,
+        4,
+        json!({"hook_event_name": "Stop", "last_assistant_message": "Cleaned."}),
+    );
+    finished_of(&client, id).await;
+
+    // Opening it marks it read, and the run's state seen.
+    let report = reports[0].id;
+    client.mark_report_read(report).await.unwrap();
+    let (reports, _) =
+        wait_reports(&mut pushes, |r| r.iter().any(|r| r.id == report && r.read)).await;
+    assert_eq!(reports.len(), 2);
+    let status = client
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap()
+        .status;
+    assert!(status.seen);
+    assert!(client.mark_report_read(999).await.is_err());
+    client.kill(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unattended_turn_end_reports_the_whole_last_reply() {
+    let (client, mut pushes, _dir) = start().await;
+    client.watch_queue().await.unwrap();
+    let id = client
+        .spawn(unattended(
+            "sleep 30",
+            "brief",
+            valkyrie_proto::PushPolicy::Never,
+        ))
+        .await
+        .unwrap()
+        .id;
+    hook_at(
+        &client,
+        id,
+        1,
+        json!({"hook_event_name": "UserPromptSubmit"}),
+    );
+    let long = format!("Morning brief.\n{}", "- item\n".repeat(50));
+    hook_at(
+        &client,
+        id,
+        2,
+        json!({"hook_event_name": "Stop", "last_assistant_message": long}),
+    );
+    let (reports, _) = wait_reports(&mut pushes, |r| r.len() == 1).await;
+    assert!(reports[0].ok);
+    assert_eq!(reports[0].message, long.trim());
+    assert_eq!(reports[0].headline(), "Morning brief.");
+    client.kill(id).await.unwrap();
+}
+
+/// Session `id`'s status once its turn has ended.
+async fn finished_of(client: &Client, id: u32) -> valkyrie_proto::AgentStatus {
+    for _ in 0..300 {
+        let status = client
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .status;
+        if status.state == AgentState::ReviewReady {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the turn never ended");
 }

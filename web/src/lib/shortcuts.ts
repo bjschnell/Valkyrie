@@ -35,7 +35,9 @@ export type PageKey =
   | "session"
   | "review"
   | "run"
-  | "watch";
+  | "watch"
+  | "reports"
+  | "report";
 
 /** Whether a key press toggles the sheet: a bare `?`, never while you're typing. */
 export function shortcutsKey(e: KeyLike, target: Element | null): boolean {
@@ -158,6 +160,15 @@ export const PAGE_KEYS = {
   },
   wiki: { q: "Go back (from a page, to the list)", Escape: "Go back (from a page, to the list)" },
   supervisor: { q: "Go back", Escape: "Go back", c: "Open the supervisor session" },
+  reports: {
+    j: "Pick the next, previous report",
+    k: "Pick the next, previous report",
+    Enter: "Open it",
+    o: "Open it",
+    Escape: "Unpick it, or go back",
+    q: "Go back",
+  },
+  report: { q: "Go back", Escape: "Go back", s: "Open the run's session, while it's there" },
 } as const satisfies Partial<Record<PageKey, Record<string, string>>>;
 
 /** The pages whose plain keys are in PAGE_KEYS. */
@@ -180,6 +191,8 @@ const TITLE: Record<PageKey, string> = {
   review: "Review",
   run: "Review run",
   watch: "Watch",
+  reports: "Reports",
+  report: "Report",
 };
 
 /** How a key reads on a keycap. */
