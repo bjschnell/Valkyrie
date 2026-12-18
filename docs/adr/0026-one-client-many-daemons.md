@@ -1,0 +1,199 @@
+# ADR-0026: One client drives many daemons, over the tailnet
+
+Status: proposed (2026-12-18), backlog #455, a piece of #449
+
+Builds on ADR-0009 (add a device), ADR-0010 (the dev token), ADR-0020 (the
+desktop app) and ADR-0023 (the daemon owns the web server).
+
+## Context
+
+Valkyrie is about to run on an always-on box as well as on the machines the
+user codes on (#449, decision #101). The user wants one web app, on the phone
+and the desktop, that shows and drives all of them. Today each machine's web
+app is its own origin with its own pairing, and the only cross-machine path is
+SSH (`valk --remote`, `valk remote web`, the desktop app's host switcher,
+#179). SSH means a key with a full shell on the other machine, and a browser on
+a phone can't use it.
+
+The user settled the following on 2026-12-16:
+
+- One client drives many daemons. Daemons never drive each other.
+- Auth borrows Tailscale identity: a tailnet listener checks the caller with
+  WhoIs. No SSH keys with full shell.
+- A version mismatch is a message in a connections screen, not a hard failure.
+
+The daemon listens only on its own socket. The network belongs to the web
+server, the daemon's child (ADR-0023). It binds to localhost unless the user
+sets `web_listen`, and a phone usually reaches it through `tailscale serve`.
+
+One fact shapes most of this ADR. **WhoIs names a machine and its owner, not a
+person.** Every process the user runs on their laptop, agents included, shows
+up to WhoIs as "the user's laptop". Locally the daemon tells a human from an
+agent by the process tree (vouching, ADR-0009). Across the network it can't. So
+the tailnet check can decide who reaches a host at all, but on its own it
+can't make a caller the user.
+
+## Decision
+
+### 1. What listens where
+
+- **The daemon still listens on nothing but its socket.** The new listener
+  belongs to the web server child (`valk web --managed`), for the same reason
+  as ADR-0023: a bug in network code can't take the PTYs down.
+- **A host listener, off by default.** The web server page (TUI and web app)
+  gets a switch: "Let my other machines connect" (`host_listen = true` in
+  `settings.toml`, port `host_port`, default 7879). When it's on, the web
+  server binds the port on this machine's **tailnet addresses only**: the
+  100.x IPv4 and fd7a: IPv6 that `tailscale ip` reports. It never binds
+  0.0.0.0, a LAN address or localhost. It is a second listener beside
+  `web_listen`, which doesn't change.
+- If Tailscale is missing or logged out, nothing binds and the page says why.
+  The keeper checks again when the tailnet address appears or changes, the way
+  it already handles "port taken".
+- It speaks plain HTTP and WebSocket. The tailnet's WireGuard tunnel already
+  encrypts and authenticates the hop, so the host needs no certificate and no
+  `tailscale serve`.
+- We use the `tailscale` CLI as `tailscale.rs` already does (`status`, `ip`,
+  `whois --json`). We don't embed tsnet, which would make every daemon a
+  tailnet node of its own, with its own login and key to manage.
+- A `--dev` daemon never opens a host listener. Its `dev-token` is public
+  (ADR-0010).
+
+### 2. Who gets in: two checks
+
+**The gate (Tailscale).** On every accepted connection, the host listener runs
+`tailscale whois --json <peer ip:port>` (cached per peer for a minute) and
+lets the connection go on only if all of these hold:
+
+- the caller's node is owned by the same Tailscale login as this machine
+  (`UserProfile.LoginName` matches this node's owner, from `status --json`);
+- the caller's node has no tags. Tagged nodes have no user identity;
+- the caller's node isn't shared in from another tailnet.
+
+Anything else is refused before HTTP, and the refusal is logged with the node
+name. The user's tailnet ACLs still apply underneath. This replaces SSH: no key
+on disk opens a shell, and only the user's own machines can see that the
+listener exists.
+
+**The user (a device token, as today).** Passing the gate isn't enough to act
+as the user. The host listener serves the same `/ws` bridge and `/api/pair`
+as `web_listen`, and `/ws` wants a device token of *this* host as before. A
+client gets one through ADR-0009's add-a-device flow, which already has the
+human step built in: on the far host (its web app, TUI `p`, or `valk web
+pair`), Add a device shows a short code. The user types it into the
+connections screen at home. The device is recorded under the caller's WhoIs
+node name ("phone via box"), and `valk web devices` lists and revokes it as
+usual.
+
+The browser keeps that token, in localStorage beside its home token, keyed by
+host. It is never written on the home machine's disk, so an agent on the home
+machine can't read it, the same way it can't read a phone's token today. An
+agent there can pass the gate, but without a token it gets only `/api/pair`,
+which takes nothing unless a code is open (ADR-0009).
+
+**What a connected client may do.** On the far host the bridge is still the
+daemon's own child, pinned by start time (ADR-0023 §3), so a device that comes
+in over the host listener *is the user*, exactly as a paired phone is. The
+same `allowed()` filter applies: no `Upgrade`, `Hook`, `TakeItem`, `ReadDoc`,
+`WriteDoc` and so on. Merge, ship, accept, and adding, changing or running
+jobs (#479) stay the user's. They pass only because a device token stands for
+a human-made pairing, never because of WhoIs alone. The `Origin` check doesn't
+apply on the host listener, because the browser's page isn't this host's (see
+§3). The gate and the token replace it there.
+
+### 3. How the web app fans out from one origin
+
+- **The home server proxies, and the browser holds the keys.** The page comes
+  from one origin: the home web server, the one the phone already pairs with.
+  For each connected host, the browser opens a second WebSocket to the home
+  server, at `/hosts/{name}/ws`. The home server checks the home device token
+  and the same origin as `/ws` does today. Then it opens `ws://<host's tailnet
+  address>:<host_port>/ws` and pipes frames both ways, passing along the far
+  host's token from the browser's subprotocol header without reading or
+  storing it.
+- The home server connects only to a node that `tailscale status` lists as
+  owned by the same login. A typed address or name that isn't one of the user's
+  own tailnet nodes is refused, so the proxy can't be pointed at anything else
+  on the network.
+- **Why not have the browser connect to each host directly?** The phone would
+  need HTTPS on every host (an `https` page can't open `ws://`), an origin
+  allowlist on every host, and a route to every host. Going through the home
+  server keeps one certificate and one origin. And #456 needs a server-side
+  connection anyway (§5).
+- **This isn't a daemon driving a daemon.** The home daemon never sees these
+  frames. The pipe lives in the home web server, which acts for the browser,
+  and every act on the far host comes from the browser with the far host's
+  token. Daemons don't talk to each other.
+- **The store holds one connection per host.** `web/src/store.ts` goes from
+  one `Conn` to a map: `home` plus one per connected host. Sessions are keyed
+  by `(host, id)`, because ids collide across daemons, and each one is drawn
+  with a host tag. A request about a session goes to that session's host.
+  Merged lists (sessions, inbox, and later cross-host search, per #457's note)
+  are tagged by host. Per-host screens (backlog, docs, decisions, settings,
+  jobs) get a host picker that defaults to home.
+- **The connections screen** shows each host's name (its tailnet node name),
+  daemon version, reachability (connected, connecting, unreachable,
+  unpaired, outdated), and when it was last seen. It also has Add (type a
+  code) and Remove (forget the token). The list of host names, which holds no
+  secrets, lives in the home daemon's `settings.toml` (`hosts`), so the TUI
+  and the web app read the same list.
+- **A version mismatch is a row, not a failure.** Each host's `Conn` already
+  compares `PROTOCOL` in `Hello` and has an `outdated` state. Per host, that
+  state now marks the row ("box runs protocol 71, this app speaks 73:
+  upgrade one of them") and leaves that host out of the merged lists. Home and
+  the other hosts carry on. `Hello` gains `version: Option<String>` (the
+  daemon's release), with `#[serde(default)]`. That needs no PROTOCOL bump
+  (#96).
+
+### 4. The TUI (#93)
+
+The TUI gets the same connections screen: the `hosts` list with name,
+version, reachability and last seen, plus pairing and removing. Opening a host
+from it hands over to the existing `valk --remote HOST` over SSH for now.
+Driving many daemons from inside one TUI, and where a TUI would keep a far
+host's token without leaving it readable to agents, are left open (see Not
+now).
+
+### 5. What #456 (push and inbox from every daemon) builds on
+
+Push needs a connection that stays up while no browser is open, so it can't
+use the browser's tokens. #456 adds a **watch link**: at pairing time, next to
+the browser's device token, the far host issues a second token scoped `watch`.
+The home web server keeps that one on disk, 0600, in its state folder. Over
+the host listener, a `watch` token gets only the read-only notice stream:
+sessions, needs-you and reports, the same pushes the home server already turns
+into Web Push. Any request that changes anything is refused. The home server
+then pushes with its own VAPID key and subscriptions, tagged by host.
+
+An agent on the home machine can read that file and see the far host's
+notices. It can't act on anything. The far host's own agents can already read
+all of that locally. #456 owns the scope, the token's storage and the relay.
+This ADR fixes only the shape: watch tokens are read-only, issued by the far
+host at pairing, and held by the home server.
+
+## Consequences
+
+- No new network surface unless the user turns it on, and then only on the
+  tailnet, only for the user's own untagged machines.
+- No SSH key or shell is needed to drive another machine from the phone. The
+  existing SSH paths (`valk --remote`, the desktop app's host switcher, #179)
+  stay as they are.
+- Each far host is paired once, by code, from a browser. A new phone pairs
+  home and then each host. That's one more step per host. In return, WhoIs
+  never gets to stand in for the user.
+- The home server becomes a single point of failure for the far hosts' web
+  access. If home is down, the far hosts are still reachable at their own
+  `web_listen` and through pairing, as today.
+- No PROTOCOL bump. `Hello.version` is additive, and session ids stay as they
+  are on the wire, because the host tag is added on the client.
+
+## Not now
+
+- Taking WhoIs alone as the user (rejected above).
+- Tailscale identity headers from `tailscale serve` as a trust source. They
+  name a person, but anything on the box that reaches the local port can
+  forge them.
+- A daemon-to-daemon link, cross-host session handoff, or a host acting for
+  another host.
+- Driving several daemons from one TUI.
+- Taking a tailnet-less network (LAN, reverse proxy) as a host gate.
