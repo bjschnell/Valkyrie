@@ -1430,6 +1430,7 @@ mod tests {
     /// A run whose session is gone after a restart (backlog #478) files a
     /// failure report with its job's push policy, once; one whose session
     /// filed a report before it went keeps that one.
+    #[cfg(unix)]
     #[test]
     fn a_run_lost_to_a_restart_files_one_failure_report() {
         let (registry, dir) = registry("lost");
