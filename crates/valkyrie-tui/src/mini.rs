@@ -84,6 +84,7 @@ impl App {
                 env: valkyrie_proto::login_env(),
                 worktree: None,
                 hidden: true,
+                ..Default::default()
             };
             match self.client.spawn(spec).await {
                 Ok(info) => {

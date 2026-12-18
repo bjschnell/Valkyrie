@@ -179,6 +179,19 @@ fn run_hook_launched(
     run_agent_hook("claude", dir, repo, active, bin, socket, launch)
 }
 
+thread_local! {
+    /// The `$VALK_PROFILE` the next hooks on this thread run with; unset when `None`.
+    static PROFILE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// `f`, with the hooks it runs on the profile `profile` (backlog #453).
+fn on_profile<T>(profile: &'static str, f: impl FnOnce() -> T) -> T {
+    PROFILE.set(Some(profile));
+    let out = f();
+    PROFILE.set(None);
+    out
+}
+
 /// `run_hook_launched`, as `valk hook <agent>`.
 fn run_agent_hook(
     agent: &str,
@@ -198,6 +211,10 @@ fn run_agent_hook(
     match launch {
         Some(launch) => hook.env("VALK_LAUNCH_DIR", launch),
         None => hook.env_remove("VALK_LAUNCH_DIR"),
+    };
+    match PROFILE.get() {
+        Some(profile) => hook.env("VALK_PROFILE", profile),
+        None => hook.env_remove("VALK_PROFILE"),
     };
     let mut child = hook
         .args(["hook", agent])
@@ -284,6 +301,12 @@ fn a_ship_policy_keeps_the_turn_going_until_work_is_where_the_user_ships_it() {
         reason.contains("Run `true`.") && reason.contains("commit and push"),
         "{reason}"
     );
+
+    // A session on a profile short of full gets no policy (backlog #453).
+    for profile in ["lean", "none"] {
+        assert_eq!(on_profile(profile, || stop(&dir.0, &repo, false)), "");
+    }
+    assert!(on_profile("full", || stop(&dir.0, &repo, false)).contains("\"block\""));
 
     // Once per turn: the stop after a block goes through.
     assert_eq!(stop(&dir.0, &repo, true), "");

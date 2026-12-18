@@ -105,6 +105,11 @@ enum Cmd {
         /// one is checked out; without BRANCH, one named after --name).
         #[arg(short, long, value_name = "BRANCH", num_args = 0..=1, default_missing_value = "")]
         worktree: Option<String>,
+        /// How much of Valkyrie's steering its agent gets: full, lean (a short
+        /// start, nothing after) or none (raw agent; the merge guard still holds).
+        /// Without it, the folder's default from the repositories list, else full.
+        #[arg(long, value_parser = parse_profile)]
+        profile: Option<valkyrie_proto::ContextProfile>,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
@@ -852,6 +857,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             name,
             attach,
             worktree,
+            profile,
             command,
         }) => {
             // Check before spawning so a failed attach can't leave a stray session behind.
@@ -901,6 +907,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     },
                     worktree,
                     hidden: false,
+                    profile,
                 })
                 .await?;
             if attach {
@@ -1233,6 +1240,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     env: valkyrie_proto::login_env(),
                     worktree: None,
                     hidden: false,
+                    ..Default::default()
                 })
                 .await?;
             if attach {
@@ -2096,6 +2104,10 @@ fn local_time(at: u64) -> String {
 }
 
 /// A `--stage` as typed: `in-pr`, `your-review`.
+fn parse_profile(s: &str) -> Result<valkyrie_proto::ContextProfile, String> {
+    valkyrie_proto::ContextProfile::parse(s).ok_or_else(|| "one of full, lean, none".into())
+}
+
 fn parse_stage(s: &str) -> Result<valkyrie_proto::Stage, String> {
     valkyrie_proto::Stage::parse_str(s).ok_or_else(|| {
         let names: Vec<&str> = valkyrie_proto::Stage::ALL

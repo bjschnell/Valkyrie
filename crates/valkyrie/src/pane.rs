@@ -211,6 +211,7 @@ pub async fn run(client: &Client, cmd: PaneCmd) -> Result<()> {
                 env: valkyrie_proto::login_env(),
                 worktree: None,
                 hidden: false,
+                ..Default::default()
             };
             let info = client.split(at, direction.into(), spec).await?;
             println!("{}", info.id);

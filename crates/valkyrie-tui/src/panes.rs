@@ -435,6 +435,7 @@ impl App {
             env: valkyrie_proto::login_env(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         match self.client.split(at, side, spec).await {
             Ok(info) => {

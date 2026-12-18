@@ -90,6 +90,7 @@ impl Registry {
             env,
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let reply = crate::spawn(self, spec)?;
         let Reply::Session { info } = &reply else {
@@ -316,6 +317,7 @@ mod tests {
                 env: Vec::new(),
                 worktree: None,
                 hidden: false,
+                ..Default::default()
             };
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");

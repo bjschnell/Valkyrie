@@ -123,6 +123,7 @@ mod tests {
                     ],
                     worktree: Some("fix".into()),
                     hidden: false,
+                    ..Default::default()
                 },
             },
             ClientMsg::Input {

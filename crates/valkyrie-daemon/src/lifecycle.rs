@@ -222,6 +222,7 @@ mod tests {
             env: Vec::new(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let session = Session::spawn(5, spec, &registry.host).unwrap();
         let item = {

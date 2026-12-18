@@ -58,6 +58,8 @@ pub(crate) enum Composed {
     Repo,
     /// shift-tab: the next agent.
     Agent,
+    /// ^t: the next steering profile for the folder it starts in (backlog #453).
+    Steering,
     /// Esc: the keys go back to the Inbox, the draft kept.
     Done,
 }
@@ -65,6 +67,10 @@ pub(crate) enum Composed {
 /// ^f: files the draft to the backlog. Plain ^F passes through every terminal
 /// and multiplexer untouched (unlike ^S/^Q, flow control, or ^B, tmux's prefix).
 pub(crate) const FILE_KEY: u8 = 0x06;
+
+/// ^t: steps the folder's steering profile (backlog #453); no other screen
+/// takes it.
+pub(crate) const STEERING_KEY: u8 = 0x14;
 
 impl Composer {
     /// Starts typing, `with` added to the draft (`#` from the Inbox).
@@ -109,6 +115,7 @@ impl Composer {
             b"\t" if self.pasting => self.push(" "),
             b"\r" | b"\n" => return Some(Composed::Start),
             [FILE_KEY] => return Some(Composed::File),
+            [STEERING_KEY] => return Some(Composed::Steering),
             b"\t" => return Some(Composed::Repo),
             b"\x1b[Z" => return Some(Composed::Agent),
             b"\x1b[A" | b"\x1bOA" => self.pick = self.pick.saturating_sub(1),
@@ -279,11 +286,12 @@ pub(crate) fn spawn_spec(
     SpawnSpec {
         command: command(d, task),
         worktree: (d.repo.is_some() && d.agent != "shell").then(String::new),
-        cwd: Some(d.repo.clone().unwrap_or_else(valkyrie_proto::home_dir)),
+        cwd: Some(folder(d)),
         name: None,
         size,
         env,
         hidden: false,
+        ..Default::default()
     }
 }
 
@@ -409,8 +417,18 @@ pub(crate) fn label(item: &Item) -> String {
     format!("{repo}#{}", item.number)
 }
 
-/// `valkyrie · claude · opus`, faint words (rule 4), the one tab changes first.
-pub(crate) fn defaults_line(d: &Defaults, t: &Theme) -> Vec<Span<'static>> {
+/// The folder ↩ starts in: the repository, else the home folder.
+pub(crate) fn folder(d: &Defaults) -> PathBuf {
+    d.repo.clone().unwrap_or_else(valkyrie_proto::home_dir)
+}
+
+/// `valkyrie · claude · opus`, faint words (rule 4), the one tab changes first;
+/// then the folder's steering profile when it isn't `full`.
+pub(crate) fn defaults_line(
+    d: &Defaults,
+    profile: valkyrie_proto::ContextProfile,
+    t: &Theme,
+) -> Vec<Span<'static>> {
     let repo = d
         .repo
         .as_deref()
@@ -425,6 +443,12 @@ pub(crate) fn defaults_line(d: &Defaults, t: &Theme) -> Vec<Span<'static>> {
     ];
     if !d.model.is_empty() {
         spans.extend([" · ".fg(t.muted), d.model.fg(t.secondary())]);
+    }
+    if profile != valkyrie_proto::ContextProfile::Full {
+        spans.extend([
+            " · ".fg(t.muted),
+            format!("{} steering", profile.as_str()).fg(t.secondary()),
+        ]);
     }
     spans
 }

@@ -6,8 +6,8 @@ import { TutorButton } from "./Tutor";
 import { MicButton } from "./Mic";
 import { QuotaMeter } from "./Quota";
 import { useRepos } from "./Repos";
-import { isKnown, isScanned } from "../lib/repos";
-import type { RepoEdit, RepoList } from "../proto";
+import { isKnown, isScanned, PROFILES, profileFor } from "../lib/repos";
+import type { ContextProfile, RepoEdit, RepoList } from "../proto";
 
 type Agent = "claude" | "codex" | "pi" | "copilot" | "shell";
 
@@ -211,6 +211,30 @@ export function Launcher() {
             </button>
             <RepoSources list={repos} onEdit={(e) => void edit(e)} />
           </div>
+        )}
+
+        {places && folder.trim() && (
+          <label className="field">
+            <span className="field-label">Steering</span>
+            <select
+              aria-label="Steering for this folder"
+              value={profileFor(repos, expand(folder, places.home))}
+              onChange={(e) =>
+                void edit({
+                  do: "profile",
+                  path: expand(folder, places.home),
+                  profile: e.target.value as ContextProfile,
+                })
+              }
+            >
+              {PROFILES.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}: {p.about}
+                </option>
+              ))}
+            </select>
+            <span className="field-about">Every new session here and in the folders under it</span>
+          </label>
         )}
 
         <label className="field">

@@ -1173,6 +1173,7 @@ impl Registry {
             env,
             worktree: new_worktree.clone(),
             hidden: false,
+            ..Default::default()
         };
         let registry = Arc::clone(self);
         let reply = crate::in_worktree(spec, move |spec| crate::spawn(&registry, spec)).await?;
@@ -1602,6 +1603,7 @@ mod tests {
                 env: Vec::new(),
                 worktree: None,
                 hidden: false,
+                ..Default::default()
             };
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");
@@ -1852,6 +1854,7 @@ mod tests {
             env: Vec::new(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
             panic!("no session");
@@ -1950,6 +1953,7 @@ mod tests {
                 env: Vec::new(),
                 worktree: None,
                 hidden: false,
+                ..Default::default()
             };
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");
@@ -2160,6 +2164,7 @@ mod tests {
                 env: Vec::new(),
                 worktree: None,
                 hidden: false,
+                ..Default::default()
             };
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");

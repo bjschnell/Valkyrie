@@ -277,6 +277,7 @@ impl Registry {
             env,
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let reply = spawn_with(self, spec, run.conversation.clone())?;
         if let Reply::Session { info } = &reply
@@ -624,6 +625,7 @@ mod tests {
             env: Vec::new(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let Reply::Session { info } = spawn_with(&registry, spec, None).unwrap() else {
             panic!("not spawned");

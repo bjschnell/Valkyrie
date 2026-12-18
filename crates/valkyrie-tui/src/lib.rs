@@ -2037,6 +2037,36 @@ impl App {
         (repos, d)
     }
 
+    /// The steering profile new sessions in `dir` get (backlog #453).
+    fn folder_profile(&self, dir: &Path) -> valkyrie_proto::ContextProfile {
+        valkyrie_proto::repos::profile_for(&self.repo_list.profiles, dir)
+    }
+
+    /// ^t in the composer: the next steering profile for the folder it starts
+    /// in, kept by the daemon as that folder's default.
+    async fn step_steering(&mut self) {
+        let (_, d) = self.compose_defaults();
+        let dir = compose::folder(&d);
+        let next = self.folder_profile(&dir).next();
+        let edit = valkyrie_proto::RepoEdit::Profile {
+            path: dir.clone(),
+            profile: Some(next),
+        };
+        match self.client.repo_edit(edit).await {
+            Ok(list) => {
+                self.repo_list = list;
+                let place = valkyrie_context::repos::label(&dir, &valkyrie_proto::home_dir());
+                let what = match next {
+                    valkyrie_proto::ContextProfile::Full => "full: decisions, backlog and policies",
+                    valkyrie_proto::ContextProfile::Lean => "lean: a short start, nothing after",
+                    valkyrie_proto::ContextProfile::None => "none: the raw agent",
+                };
+                self.say(format!("New sessions in {place}: {what}"));
+            }
+            Err(e) => self.say(format!("{e:#}")),
+        }
+    }
+
     /// The `#` search's matches.
     fn compose_found(&self) -> Vec<compose::Found> {
         match self.composer.item_query() {
@@ -2059,6 +2089,7 @@ impl App {
                     let (_, d) = self.compose_defaults();
                     self.composer.agent = Some(compose::step_agent(&d));
                 }
+                compose::Composed::Steering => self.step_steering().await,
                 compose::Composed::Start if self.composer.item_query().is_some() => {
                     self.compose_pick().await
                 }
@@ -2287,6 +2318,7 @@ impl App {
             env: spawn_env(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let mut got = self.client.spawn(spec.clone()).await;
         if got.is_err() && !local && spec.cwd.is_some() {
@@ -5782,6 +5814,7 @@ impl App {
             env: spawn_env(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         match self.client.spawn(spec).await {
             Ok(info) => {
@@ -7109,7 +7142,7 @@ impl App {
         // to go, since it leads to the rest.
         let left = at(&spans) as usize;
         let around: &[&str] = if typing {
-            &["shift-tab agent "]
+            &["shift-tab agent · ^t steering ", "shift-tab agent "]
         } else if self.row() == Some(InboxRow::Compose) {
             // `/ type` and `n shell` are already the first hints.
             &[
@@ -7170,12 +7203,24 @@ impl App {
         }
         let (_, d) = self.compose_defaults();
         let mut spans = vec!["   ".into()];
-        spans.extend(compose::defaults_line(&d, t));
-        spans.push(if self.composing() {
-            "   tab repo · shift-tab agent".fg(t.muted)
+        let profile = self.folder_profile(&compose::folder(&d));
+        spans.extend(compose::defaults_line(&d, profile, t));
+        let used: usize = spans.iter().map(|s| s.width()).sum();
+        // As much of what changes them as fits, `^t` first to go.
+        let keys = if self.composing() {
+            [
+                "   tab repo · shift-tab agent · ^t steering",
+                "   tab repo · shift-tab agent",
+                "   tab change",
+            ]
+            .into_iter()
+            .find(|k| used + k.chars().count() < width)
         } else {
-            "   tab change".fg(t.muted)
-        });
+            Some("   tab change")
+        };
+        if let Some(keys) = keys {
+            spans.push(keys.fg(t.muted));
+        }
         vec![Line::from(spans)]
     }
 
@@ -11124,6 +11169,7 @@ mod tests {
             goal: None,
             supervisor: false,
             board: None,
+            profile: Default::default(),
         }
     }
 
@@ -16170,6 +16216,7 @@ mod tests {
                                     .to_vec(),
                                 folders: vec![],
                                 hidden: vec![],
+                                profiles: vec![],
                             },
                         },
                     },
@@ -16364,6 +16411,7 @@ mod tests {
                                     .to_vec(),
                                 folders: vec![],
                                 hidden: vec![],
+                                profiles: vec![],
                             },
                         },
                     },

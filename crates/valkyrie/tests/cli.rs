@@ -80,6 +80,7 @@ fn valk(socket: &Path, state: &Path) -> Command {
         .env("XDG_CONFIG_HOME", state.join("config"))
         .env_remove("VALK_SESSION")
         .env_remove("VALK_SESSION_HOOKS")
+        .env_remove("VALK_PROFILE")
         .env_remove("VALK_PROJECT_CONTEXT");
     cmd
 }
@@ -1656,6 +1657,126 @@ fn context_hook_gives_decisions_at_session_start_only() {
     assert_silent_success(&run("copilot", true, start("Stop")));
     assert_silent_success(&run("codex", true, start("Stop")));
     assert_silent_success(&run("aider", true, start("SessionStart")));
+    remove_test_dir(&dir);
+}
+
+/// Backlog #453: a session's profile reaches its context hook as `$VALK_PROFILE`;
+/// `lean` gets a short start and nothing after, `none` nothing at all.
+#[test]
+fn context_hook_follows_the_session_s_profile() {
+    let dir = temp("context-profile");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let run = |agent: &str, profile: &str, event: &str| {
+        let mut cmd = valk(&dir.join("run/none.sock"), &dir);
+        let mut child = cmd
+            .env("VALK_CONTEXT", dir.join("context"))
+            .env("VALK_SESSION", "1")
+            .env("VALK_PROFILE", profile)
+            .args(["context-hook", agent])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let payload = format!(
+            r#"{{"hook_event_name":"{event}","cwd":"{}","session_id":"s1","prompt":"fix it","tool_name":"Read","tool_input":{{"file_path":"{}/a.rs"}}}}"#,
+            repo.display(),
+            repo.display()
+        );
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for agent in ["claude", "codex", "pi", "copilot"] {
+        for event in ["SessionStart", "UserPromptSubmit", "PreToolUse"] {
+            assert_silent_success(&run(agent, "none", event));
+        }
+        for event in ["UserPromptSubmit", "PreToolUse"] {
+            assert_silent_success(&run(agent, "lean", event));
+        }
+    }
+    let out = run("claude", "lean", "SessionStart");
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.starts_with("This session runs in Valkyrie"), "{text}");
+    assert!(text.contains("decisions search"), "{text}");
+    assert!(
+        !text.contains("decide --kind") && !text.contains("todo add"),
+        "{text}"
+    );
+    // An unknown profile is full.
+    let out = run("claude", "weird", "SessionStart");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = v["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("decide --kind"), "{text}");
+    remove_test_dir(&dir);
+}
+
+/// Backlog #453: the daemon gives each session its profile in `$VALK_PROFILE`:
+/// the one `valk new --profile` names, else its folder's from `repos.json`,
+/// else full.
+#[test]
+fn sessions_start_with_their_profile_or_their_folder_s() {
+    let dir = temp("profile-spawn");
+    let socket = dir.join("run/p.sock");
+    let quiet = dir.join("assistant");
+    std::fs::create_dir_all(quiet.join("deep")).unwrap();
+    let config = dir.join("config/valkyrie");
+    std::fs::create_dir_all(&config).unwrap();
+    let quiet_key = std::fs::canonicalize(&quiet).unwrap();
+    std::fs::write(
+        config.join("repos.json"),
+        serde_json::json!({"profiles": [[quiet_key, "none"]]}).to_string(),
+    )
+    .unwrap();
+    let mut daemon = start_daemon(valk(&socket, &dir), &socket);
+    let spawn = |cwd: &Path, profile: Option<&str>, out: &str| {
+        let mut cmd = valk(&socket, &dir);
+        cmd.args(["new", "--cwd"]).arg(cwd);
+        if let Some(profile) = profile {
+            cmd.args(["--profile", profile]);
+        }
+        let script = format!("echo \"$VALK_PROFILE\" > {}", dir.join(out).display());
+        let ok = cmd.args(["--", "sh", "-c", &script]).status().unwrap();
+        assert!(ok.success());
+    };
+    spawn(&dir, None, "plain");
+    spawn(&quiet.join("deep"), None, "folder");
+    spawn(&quiet, Some("lean"), "named");
+    let read = |out: &str| {
+        let path = dir.join(out);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && text.ends_with('\n')
+            {
+                return text.trim().to_owned();
+            }
+            assert!(Instant::now() < deadline, "{out} never written");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(read("plain"), "full");
+    assert_eq!(read("folder"), "none");
+    assert_eq!(read("named"), "lean");
+    let bad = valk(&socket, &dir)
+        .args(["new", "--profile", "raw", "--", "true"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    let _ = daemon.0.kill();
+    daemon.0.wait().unwrap();
     remove_test_dir(&dir);
 }
 

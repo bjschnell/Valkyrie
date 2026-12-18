@@ -439,6 +439,7 @@ mod tests {
             goal: Some("add a re-entry card".into()),
             supervisor: false,
             board: None,
+            profile: Default::default(),
         }
     }
 

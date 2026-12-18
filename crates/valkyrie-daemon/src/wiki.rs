@@ -96,6 +96,7 @@ impl Registry {
             env,
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let registry = Arc::clone(self);
         let reply = crate::in_worktree(spec, move |spec| crate::spawn(&registry, spec)).await?;

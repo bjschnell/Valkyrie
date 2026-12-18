@@ -1,6 +1,6 @@
 // The daemon's one list of repositories (backlog #240), as pickers show it.
 
-import type { RepoList } from "../proto";
+import type { ContextProfile, RepoList } from "../proto";
 import { base } from "./backlog";
 
 export interface RepoChoice {
@@ -37,3 +37,21 @@ export function addedRepo(before: RepoList | null, after: RepoList, typed: strin
   const fresh = after.repos.find((r) => r.added && !was.has(r.path));
   return (fresh ?? after.repos.find((r) => r.path === typed || r.label === typed))?.path ?? null;
 }
+
+/** The steering new sessions in `dir` get (backlog #453): the deepest folder
+ * with a profile that holds it, else full. As the daemon decides it, less its
+ * worktree lookup. */
+export function profileFor(list: RepoList | null, dir: string): ContextProfile {
+  const under = (folder: string) => dir === folder || dir.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+  const found = (list?.profiles ?? [])
+    .filter((f) => under(f.path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  return found?.profile ?? "full";
+}
+
+/** What each profile gives an agent, in a line. */
+export const PROFILES: { id: ContextProfile; label: string; about: string }[] = [
+  { id: "full", label: "Full", about: "Decisions, backlog and ship policies" },
+  { id: "lean", label: "Lean", about: "A short start, nothing after" },
+  { id: "none", label: "None", about: "The raw agent" },
+];

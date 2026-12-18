@@ -63,6 +63,7 @@ fn sh(script: &str, size: Size) -> SpawnSpec {
         env: Vec::new(),
         worktree: None,
         hidden: false,
+        ..Default::default()
     }
 }
 
@@ -920,6 +921,7 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
         env: Vec::new(),
         worktree: None,
         hidden: false,
+        ..Default::default()
     };
     let agent = client
         .spawn(spawn(
@@ -929,7 +931,15 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
         .await
         .unwrap()
         .id;
-    client.spawn(spawn(&["sh"], "shell")).await.unwrap();
+    // On a profile of its own (backlog #453), which comes back with it.
+    let shell = client
+        .spawn(SpawnSpec {
+            profile: Some(valkyrie_proto::ContextProfile::None),
+            ..spawn(&["sh"], "shell")
+        })
+        .await
+        .unwrap();
+    assert_eq!(shell.profile, valkyrie_proto::ContextProfile::None);
     client
         .spawn(spawn(&["sleep", "100"], "sleeper"))
         .await
@@ -1015,6 +1025,14 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
     // Through symlinks: macOS's temp dir is under /var, a link to /private/var.
     let same = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
     assert!(sessions.iter().all(|s| same(&s.cwd) == same(&dir)));
+    let profiles: Vec<_> = sessions.iter().map(|s| s.profile).collect();
+    assert_eq!(
+        profiles,
+        [
+            valkyrie_proto::ContextProfile::Full,
+            valkyrie_proto::ContextProfile::None
+        ]
+    );
     let mut kept = String::new();
     for _ in 0..30 {
         kept = std::fs::read_to_string(&next_list).unwrap_or_default();
@@ -1210,6 +1228,7 @@ async fn splits_come_back_after_a_restart() {
         env: Vec::new(),
         worktree: None,
         hidden: false,
+        ..Default::default()
     };
     let a = client.spawn(shell("left")).await.unwrap().id;
     client.spawn(shell("alone")).await.unwrap();
