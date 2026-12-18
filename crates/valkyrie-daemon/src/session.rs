@@ -1152,7 +1152,7 @@ impl Session {
         // This thread starts before the reader does: a program that exits at
         // once may find none yet.
         if self.unattended.is_some() {
-            let until = std::time::Instant::now() + Duration::from_millis(500);
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
             while std::time::Instant::now() < until
                 && self
                     .reader
@@ -1160,7 +1160,7 @@ impl Session {
                     .as_ref()
                     .is_none_or(|r| !r.is_finished())
             {
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
         let now = now_ms();
