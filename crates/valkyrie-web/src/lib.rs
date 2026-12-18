@@ -1428,6 +1428,15 @@ mod tests {
             session: None,
         }));
         assert!(allowed(&ClientMsg::DocsSeen { req: 1, at: 0 }));
+        // Jobs (backlog #479): the daemon takes changes from a human only, and
+        // a paired device, through the bridge, is the user.
+        assert!(allowed(&ClientMsg::Jobs {
+            req: 1,
+            action: valkyrie_proto::JobAction::Run {
+                name: "mail".into(),
+                retry: false,
+            },
+        }));
         // A session's files (ADR-0021 item 9): a device already sees the Review page.
         assert!(allowed(&ClientMsg::SessionFiles {
             req: 1,

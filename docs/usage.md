@@ -519,6 +519,10 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
   the daemon, so merging, shipping and accepting are refused, whatever it
   runs. (A script that calls `gh pr merge` itself goes around Valkyrie, so
   don't schedule one.)
+- **Yours to add and run.** Adding, editing, removing, pausing, resuming,
+  running and retrying a job is for you, from your own terminal or a paired
+  device: an agent, or a job's own run, is refused, so nothing schedules work
+  for itself. Anyone can list jobs and read their history.
 - A finished run's session stays for an hour for you to look at, then closes.
   Its report stays.
 

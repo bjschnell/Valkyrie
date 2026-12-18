@@ -1768,7 +1768,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::MarkReportRead { req, id } => (req, registry.read_report(id)),
             ClientMsg::Jobs { req, action } => {
                 let r = registry.clone();
-                let result = tokio::task::spawn_blocking(move || r.jobs_request(action))
+                let result = tokio::task::spawn_blocking(move || r.jobs_request(action, peer))
                     .await
                     .unwrap_or_else(|e| Err(anyhow::anyhow!("jobs: {e}")));
                 (req, result)
