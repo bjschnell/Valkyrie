@@ -22,6 +22,9 @@
 //! left by the daemon, is claimed and printed as the call's context, once; with
 //! the merge guard's answer when that comes too.
 //!
+//! None of those but the merge guard for a session whose profile is short of
+//! `Full` (`$VALK_PROFILE`, backlog #453): it reports its state, and that's all.
+//!
 //! And a second look (backlog #352): after Claude's or Codex's tool call, a suggestion the
 //! daemon left for this session is claimed and printed as the call's context,
 //! once, and the payload says so, so the daemon takes the next call of that tool
@@ -117,12 +120,23 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
         copilot_failure(&mut payload);
     }
     let mut payload = slim(payload);
-    let block = polices(agent).then(|| policy_block(&mut payload)).flatten();
-    let block = wrap_nudge(agent, &mut payload, block, my_turn);
-    let look = matches!(agent, "claude" | "codex" | "pi" | "copilot")
+    // The policies, the wrap-up nudge, a second look and a peer's fix are
+    // steering, which a session on a profile short of `Full` goes without
+    // (backlog #453). The merge guard above holds whatever the profile.
+    let steered =
+        valkyrie_proto::ContextProfile::from_env() == valkyrie_proto::ContextProfile::Full;
+    let block = (steered && polices(agent))
+        .then(|| policy_block(&mut payload))
+        .flatten();
+    let block = if steered {
+        wrap_nudge(agent, &mut payload, block, my_turn)
+    } else {
+        block
+    };
+    let look = (steered && matches!(agent, "claude" | "codex" | "pi" | "copilot"))
         .then(|| second_look(agent, &mut payload, &event, socket, session))
         .flatten();
-    let fix = (agent == "claude")
+    let fix = (steered && agent == "claude")
         .then(|| peer_fix(&mut payload, socket, session))
         .flatten();
     let guard = pre_answer(guard, fix);

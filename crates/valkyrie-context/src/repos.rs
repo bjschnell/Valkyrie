@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
-use valkyrie_proto::{KnownRepo, RepoEdit, RepoList, ScanFolder};
+use valkyrie_proto::{ContextProfile, FolderProfile, KnownRepo, RepoEdit, RepoList, ScanFolder};
 
 /// Where people keep repositories, under the home directory: scanned until the
 /// user changes which folders are.
@@ -36,6 +36,11 @@ pub struct Config {
     /// Repositories never offered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<PathBuf>,
+    /// Folders whose sessions start with a profile other than `Full` when their
+    /// spawn names none (backlog #453), as canonical paths. Any folder, a
+    /// repository or not: an assistant's home folder is one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<(PathBuf, ContextProfile)>,
 }
 
 /// `repos.json` in the config directory.
@@ -61,6 +66,27 @@ impl Config {
         std::fs::write(&tmp, serde_json::to_string_pretty(self)? + "\n")?;
         std::fs::rename(&tmp, path)?;
         Ok(())
+    }
+
+    /// The profile a session started in `cwd` gets when its spawn names none:
+    /// that of the deepest folder with one that holds `cwd`, or, for a linked
+    /// worktree, its main checkout; else `Full`.
+    pub fn profile_for(&self, cwd: &Path) -> ContextProfile {
+        if self.profiles.is_empty() {
+            return ContextProfile::Full;
+        }
+        let mut places = vec![key(cwd)];
+        if project::in_git(cwd) {
+            let main = key(&project::root(cwd));
+            if !places.contains(&main) {
+                places.push(main);
+            }
+        }
+        self.profiles
+            .iter()
+            .filter(|(folder, _)| places.iter().any(|p| p.starts_with(folder)))
+            .max_by_key(|(folder, _)| folder.components().count())
+            .map_or(ContextProfile::Full, |(_, profile)| *profile)
     }
 
     /// The folders scanned: the user's, else the defaults that exist.
@@ -200,6 +226,15 @@ pub fn known(config: &Config, home: &Path, sessions: &[PathBuf], folders: &[Path
         repos: repos.into_iter().map(|(_, r)| r).collect(),
         folders: scanned.iter().map(folder).collect(),
         hidden: config.hidden.iter().map(folder).collect(),
+        profiles: config
+            .profiles
+            .iter()
+            .map(|(path, profile)| FolderProfile {
+                label: label(path, home),
+                path: path.clone(),
+                profile: *profile,
+            })
+            .collect(),
     }
 }
 
@@ -256,6 +291,26 @@ pub fn edit(config: &mut Config, home: &Path, edit: &RepoEdit) -> Result<()> {
             folders.retain(|f| !same(f, &path));
             config.folders = Some(folders);
         }
+        RepoEdit::Profile { path, profile } => {
+            // Off again works for a folder that's gone; setting one needs it there.
+            let path = match profile {
+                Some(_) => existing(path)?,
+                None => key(&expand(path, home)),
+            };
+            if profile.is_some() && !path.is_dir() {
+                bail!("{} isn't a folder", path.display());
+            }
+            config.profiles.retain(|(f, _)| !same(f, &path));
+            // `Full` on a folder under one with another profile says so; on its
+            // own it's what no setting means.
+            match profile {
+                Some(ContextProfile::Full)
+                    if !config.profiles.iter().any(|(f, _)| path.starts_with(f)) => {}
+                Some(profile) => config.profiles.push((path, *profile)),
+                None => {}
+            }
+            config.profiles.sort_by(|a, b| a.0.cmp(&b.0));
+        }
     }
     Ok(())
 }
@@ -304,6 +359,68 @@ mod tests {
             format!("gitdir: {}\n", private.display()),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_folder_profile_holds_under_it_and_in_its_worktrees() {
+        let home = tmp("profile");
+        let home = &home.0;
+        repo(&home.join("repos/app"));
+        worktree(&home.join("repos/app"), &home.join("trees/app-x"), "x");
+        std::fs::create_dir_all(home.join("assistant/notes/deep")).unwrap();
+        let mut config = Config::default();
+        let set = |config: &mut Config, path: &str, profile| {
+            edit(
+                config,
+                home,
+                &RepoEdit::Profile {
+                    path: path.into(),
+                    profile,
+                },
+            )
+        };
+        assert_eq!(config.profile_for(home), ContextProfile::Full);
+        set(&mut config, "~/assistant", Some(ContextProfile::None)).unwrap();
+        set(&mut config, "~/repos/app", Some(ContextProfile::Lean)).unwrap();
+        assert_eq!(
+            config.profile_for(&home.join("assistant/notes/deep")),
+            ContextProfile::None
+        );
+        assert_eq!(
+            config.profile_for(&home.join("repos/app")),
+            ContextProfile::Lean
+        );
+        // A worktree elsewhere takes its main checkout's.
+        assert_eq!(
+            config.profile_for(&home.join("trees/app-x")),
+            ContextProfile::Lean
+        );
+        assert_eq!(
+            config.profile_for(&home.join("repos")),
+            ContextProfile::Full
+        );
+        // The deepest folder wins: `Full` under `None` is kept, and means it.
+        set(&mut config, "~/assistant/notes", Some(ContextProfile::Full)).unwrap();
+        assert_eq!(
+            config.profile_for(&home.join("assistant/notes/deep")),
+            ContextProfile::Full
+        );
+        // `Full` on its own is no setting at all.
+        set(&mut config, "~/repos/app", Some(ContextProfile::Full)).unwrap();
+        assert_eq!(config.profiles.len(), 2);
+        set(&mut config, "~/assistant", None).unwrap();
+        set(&mut config, "~/assistant/notes", None).unwrap();
+        assert!(config.profiles.is_empty());
+        assert!(set(&mut config, "~/missing", Some(ContextProfile::Lean)).is_err());
+        // Round trip, and listed with a label.
+        set(&mut config, "~/assistant", Some(ContextProfile::None)).unwrap();
+        let at = home.join("repos.json");
+        config.save(&at).unwrap();
+        let back = Config::load(&at);
+        assert_eq!(back, config);
+        let list = known(&back, home, &[], &[]);
+        assert_eq!(list.profiles[0].label, "~/assistant");
+        assert_eq!(list.profiles[0].profile, ContextProfile::None);
     }
 
     fn labels(list: &RepoList) -> Vec<&str> {

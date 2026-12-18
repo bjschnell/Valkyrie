@@ -72,6 +72,7 @@ fn cmd(args: &[&str]) -> SpawnSpec {
         env: Vec::new(),
         worktree: None,
         hidden: false,
+        ..Default::default()
     }
 }
 

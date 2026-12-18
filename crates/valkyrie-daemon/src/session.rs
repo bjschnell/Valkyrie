@@ -37,7 +37,8 @@ use tokio::sync::{Notify, broadcast};
 use valkyrie_agents::{Adapter, AgentEvent, Screen, Tracker};
 use valkyrie_proto::AgentStatus;
 use valkyrie_proto::{
-    AgentState, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo, Size, SpawnSpec,
+    AgentState, ContextProfile, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo, Size,
+    SpawnSpec,
 };
 use valkyrie_term::{Signal, VtScreen, graphics};
 
@@ -190,6 +191,9 @@ pub struct SavedSession {
     /// On the board since (backlog #378).
     #[serde(default)]
     board: Option<u64>,
+    /// How much steering it gets (backlog #453); its agent has it in its env.
+    #[serde(default)]
+    profile: ContextProfile,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -208,6 +212,14 @@ pub struct RestoreEntry {
     /// It was on the board (backlog #378), and comes back on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<u64>,
+    /// Its profile (backlog #453): it comes back with the one it started
+    /// with, whatever its folder's default is by then.
+    #[serde(default, skip_serializing_if = "is_full")]
+    pub profile: ContextProfile,
+}
+
+fn is_full(p: &ContextProfile) -> bool {
+    *p == ContextProfile::Full
 }
 
 /// When the session was created (Unix seconds), as its programs are told.
@@ -226,6 +238,8 @@ pub struct Session {
     pub clients: AtomicU32,
     /// Left out of lists and the restore file (`SpawnSpec::hidden`).
     hidden: bool,
+    /// How much steering it gets (backlog #453), settled at its start.
+    profile: ContextProfile,
     /// The supervisor session (ADR-0019 §10): it sees every agent session and may
     /// prompt the idle ones.
     supervisor: AtomicBool,
@@ -260,6 +274,7 @@ struct Meta {
     transcript: PathBuf,
     events: PathBuf,
     hidden: bool,
+    profile: ContextProfile,
 }
 
 /// Everything shared threads mutate. Diffs and `Exited` are broadcast while this lock
@@ -504,6 +519,13 @@ impl Session {
         if hooked {
             cmd.env("VALK_SESSION_HOOKS", "1");
         }
+        // Its own, else its folder's (backlog #453). Set for every program, so an
+        // agent started from a shell session gets the shell's.
+        let profile = spec.profile.unwrap_or_else(|| {
+            valkyrie_context::repos::Config::load(&valkyrie_context::repos::path())
+                .profile_for(&cwd)
+        });
+        cmd.env(valkyrie_proto::PROFILE_ENV, profile.as_str());
         #[cfg(windows)]
         crate::pty::resolve_agent_shim(&mut cmd, adapter.name())?;
 
@@ -618,6 +640,7 @@ impl Session {
                 transcript: transcript_path,
                 events: events_path,
                 hidden: spec.hidden,
+                profile,
             },
             adapter,
             state,
@@ -726,6 +749,7 @@ impl Session {
                 transcript: saved.transcript,
                 events: saved.events,
                 hidden: saved.hidden,
+                profile: saved.profile,
             },
             adapter,
             state,
@@ -761,6 +785,7 @@ impl Session {
             created_unix: meta.created_unix,
             clients: AtomicU32::new(0),
             hidden: meta.hidden,
+            profile: meta.profile,
             supervisor: AtomicBool::new(false),
             board: AtomicU64::new(0),
             last_input_ms: AtomicU64::new(0),
@@ -913,6 +938,7 @@ impl Session {
             wrap: state.wrap.clone(),
             goal: state.goal.clone(),
             board: self.board(),
+            profile: self.profile,
             input: self
                 .input
                 .state
@@ -1177,10 +1203,17 @@ impl Session {
             }
             state.guard.hook(&payload);
             read = state.pairing.hook(agent, &payload, &self.cwd);
+            // A peer's fix and a second look are steering: a session on a
+            // profile short of `Full` gets neither (backlog #453).
+            let steered = self.profile == ContextProfile::Full;
             failed = crate::peerfix::failed(&payload)
-                .filter(|f| !state.told_fixes.contains(&f.signature));
+                .filter(|f| steered && !state.told_fixes.contains(&f.signature));
             let line = state.ghost.line();
-            ghost = state.ghost.note(&payload, now, crate::ghost::calls());
+            ghost = if steered {
+                state.ghost.note(&payload, now, crate::ghost::calls())
+            } else {
+                Default::default()
+            };
             if state.ghost.line() != line {
                 self.changed.notify_one();
             }
@@ -2048,6 +2081,7 @@ impl Session {
             topic: state.topic.clone(),
             supervisor: self.is_supervisor(),
             board: self.board(),
+            profile: self.profile,
         })
     }
 
@@ -2084,6 +2118,7 @@ impl Session {
             goal: state.goal.clone(),
             supervisor: self.is_supervisor(),
             board: self.board(),
+            profile: self.profile,
         }
     }
 
@@ -2910,6 +2945,7 @@ mod tests {
             env: Vec::new(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let session = super::Session::spawn(1, spec, &host).unwrap();
         let held = session.clone();
@@ -2956,6 +2992,7 @@ mod tests {
             env: Vec::new(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let session = super::Session::spawn(1, spec, &host).unwrap();
         let cwd = std::env::temp_dir().display().to_string();
@@ -3028,6 +3065,7 @@ mod tests {
             env: Vec::new(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let session = super::Session::spawn(1, spec, &host).unwrap();
         let tool = |name: &str, input: serde_json::Value| json!({"hook_event_name": "PostToolUse", "tool_name": name, "tool_input": input});

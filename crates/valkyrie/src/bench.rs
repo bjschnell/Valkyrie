@@ -48,6 +48,7 @@ async fn latency(socket: &Path, n: usize) -> Result<()> {
         env: Vec::new(),
         worktree: None,
         hidden: false,
+        ..Default::default()
     };
     let session = client.spawn(spec).await?.id;
     client.attach(session, size).await?;

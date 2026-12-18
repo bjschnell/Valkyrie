@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RepoList } from "../proto";
-import { addedRepo, isKnown, isScanned, repoChoices } from "./repos";
+import { addedRepo, isKnown, isScanned, profileFor, repoChoices } from "./repos";
 
 const list = (...paths: string[]): RepoList => ({
   repos: paths.map((path) => ({ path, label: path })),
@@ -41,5 +41,26 @@ describe("addedRepo", () => {
     // Added already: it reads as typed.
     expect(addedRepo(after, after, "~/main")).toBe("/r/main");
     expect(addedRepo(after, after, "~/nope")).toBeNull();
+  });
+});
+
+describe("profileFor", () => {
+  const withProfiles: RepoList = {
+    ...list(),
+    profiles: [
+      { path: "/h/assistant", label: "~/assistant", profile: "none" },
+      { path: "/h/assistant/notes", label: "~/assistant/notes", profile: "full" },
+      { path: "/h/repos/app", label: "~/repos/app", profile: "lean" },
+    ],
+  };
+
+  it("takes the deepest folder that holds it, else full", () => {
+    expect(profileFor(withProfiles, "/h/assistant")).toBe("none");
+    expect(profileFor(withProfiles, "/h/assistant/x")).toBe("none");
+    expect(profileFor(withProfiles, "/h/assistant/notes/y")).toBe("full");
+    expect(profileFor(withProfiles, "/h/repos/app")).toBe("lean");
+    expect(profileFor(withProfiles, "/h/repos/application")).toBe("full");
+    expect(profileFor(list(), "/h/assistant")).toBe("full");
+    expect(profileFor(null, "/h")).toBe("full");
   });
 });

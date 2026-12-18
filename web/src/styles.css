@@ -2485,6 +2485,11 @@ html.with-tabs .offline-banner {
   color: var(--soft);
 }
 
+.field-about {
+  font-size: var(--text-sm);
+  color: var(--soft);
+}
+
 .folders {
   flex: none;
   display: flex;

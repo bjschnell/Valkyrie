@@ -293,6 +293,14 @@ export type ConnectedClient = { client: ClientBuild,
  */
 current: boolean, };
 
+/**
+ * How much of Valkyrie's steering a session gets (backlog #453): what the
+ * context hook and the ship policies put in front of its agent. The hooks
+ * that report its state run whatever the profile: it cuts steering, not
+ * observation.
+ */
+export type ContextProfile = "full" | "lean" | "none";
+
 export type Cursor = { x: number, y: number, visible: boolean, shape: CursorShape, };
 
 export type CursorShape = "block" | "underline" | "beam";
@@ -596,6 +604,12 @@ working?: boolean,
  * is `reassign`, its alternative `combine`, and `leave` lets both run.
  */
 conflict?: Conflict | null, };
+
+/**
+ * A folder whose sessions get a profile other than `Full` unless their spawn
+ * names one (backlog #453).
+ */
+export type FolderProfile = { path: string, label: string, profile: ContextProfile, };
 
 /**
  * Whether the daemon updates itself (backlog #377, #473), and how it's going.
@@ -1516,7 +1530,8 @@ export type RepoEdit = { "do": "add", path: string, }
   | { "do": "hide", path: string, }
   | { "do": "unhide", path: string, }
   | { "do": "scan", path: string, }
-  | { "do": "unscan", path: string, };
+  | { "do": "unscan", path: string, }
+  | { "do": "profile", path: string, profile: ContextProfile | null, };
 
 /**
  * What `Repos` replies.
@@ -1533,7 +1548,11 @@ folders: Array<ScanFolder>,
 /**
  * Repositories the user hid, to offer back.
  */
-hidden: Array<ScanFolder>, };
+hidden: Array<ScanFolder>, 
+/**
+ * The folders with a default profile, and theirs (backlog #453).
+ */
+profiles?: Array<FolderProfile>, };
 
 /**
  * What a human does to a decision.
@@ -1797,7 +1816,12 @@ supervisor?: boolean,
  * work side by side (backlog #378, #381). Since when, in ms since the epoch,
  * which orders it. Every client watches the same sessions.
  */
-board?: number | null, };
+board?: number | null, 
+/**
+ * How much steering it gets, once settled at its start (backlog #453):
+ * left out when it's `Full`.
+ */
+profile?: ContextProfile, };
 
 /**
  * An item `ShipMerged` shipped.
@@ -1834,6 +1858,10 @@ export type Size = { cols: number, rows: number, };
 
 export type Span = { x: number, text: string, style?: Style, };
 
+/**
+ * What to start. New fields take `#[serde(default)]`, and code that builds
+ * one ends with `..Default::default()`, so adding one touches no caller.
+ */
 export type SpawnSpec = { command: Array<string>, cwd: string | null, name: string | null, size: Size, 
 /**
  * The spawning client's login environment (`login_env`); `None` unsets a
@@ -1850,7 +1878,12 @@ worktree?: string | null,
  * restore file, and killed when the connection that spawned it closes. The
  * TUI's mini terminal is one.
  */
-hidden?: boolean, };
+hidden?: boolean, 
+/**
+ * How much steering it gets (backlog #453); `None`: its folder's default,
+ * else `Full`.
+ */
+profile?: ContextProfile | null, };
 
 /**
  * Where a piece of work is in its life (doc 14).

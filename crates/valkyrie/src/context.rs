@@ -970,6 +970,9 @@ pub(crate) fn valk_command() -> String {
 /// prints nothing. It prints nothing either when the Context setting is off, or
 /// with `ambient` (the copy in the user's own settings) where the session's own
 /// settings already carry the hook.
+///
+/// The session's profile (`$VALK_PROFILE`, backlog #453) cuts it down: `lean`
+/// gets a short start and nothing after, `none` nothing at all.
 pub fn hook(agent: &str, ambient: bool) {
     let ours = matches!(agent, "claude" | "codex" | "pi" | "copilot")
         && std::env::var_os("VALK_SESSION").is_some()
@@ -979,7 +982,12 @@ pub fn hook(agent: &str, ambient: bool) {
     // Drain whatever is past the limit (a huge paste), so the agent never hits
     // EPIPE writing it.
     let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
-    if read.is_err() || !ours || !valkyrie_tui::context_enabled() {
+    let profile = valkyrie_proto::ContextProfile::from_env();
+    if read.is_err()
+        || !ours
+        || profile == valkyrie_proto::ContextProfile::None
+        || !valkyrie_tui::context_enabled()
+    {
         return;
     }
     // Answer only an event it names: a payload cut short or garbled gets nothing.
@@ -996,10 +1004,24 @@ pub fn hook(agent: &str, ambient: bool) {
     let Some(event) = payload["hook_event_name"].as_str() else {
         return;
     };
-    let text = match event {
+    let text = match (profile, event) {
+        // Lean: a short start, nothing served from the log's point of view, and
+        // nothing with prompts or files after it.
+        (valkyrie_proto::ContextProfile::Lean, "SessionStart") => {
+            let root = valkyrie_context::project::root(&cwd);
+            let store = valkyrie_context::Store::new(store_base());
+            valkyrie_context::inject::lean(
+                &root,
+                &store.load(&valkyrie_context::project::user()),
+                &store.load(&root),
+                valkyrie_context::inject::BUDGET,
+                &valk_command(),
+            )
+        }
+        (valkyrie_proto::ContextProfile::Lean, _) => return,
         // pi gets Claude's start after the pointer to its `valkyrie` skill
         // (backlog #389), and from then on what Claude gets (#460).
-        "SessionStart" => {
+        (_, "SessionStart") => {
             let root = valkyrie_context::project::root(&cwd);
             let store = valkyrie_context::Store::new(store_base());
             let valk = valk_command();
@@ -1030,7 +1052,7 @@ pub fn hook(agent: &str, ambient: bool) {
             }
             text
         }
-        "UserPromptSubmit" => {
+        (_, "UserPromptSubmit") => {
             let prompt = payload["prompt"].as_str().unwrap_or("");
             let root = valkyrie_context::project::root(&cwd);
             let store = valkyrie_context::Store::new(store_base());
@@ -1081,7 +1103,7 @@ pub fn hook(agent: &str, ambient: bool) {
             }
             text
         }
-        "PreToolUse" => {
+        (_, "PreToolUse") => {
             let parts: Vec<String> = [edit_warning(&payload, &cwd), file_decisions(&payload, &cwd)]
                 .into_iter()
                 .flatten()

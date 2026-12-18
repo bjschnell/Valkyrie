@@ -236,6 +236,67 @@ pub fn laid_out(root: &Path, decisions: &[Decision], budget: usize, valk: &str) 
     (out, seen)
 }
 
+/// The session-start block for a `Lean` profile (backlog #453): that Valkyrie
+/// is there and merging is the user's, the user's habits, what holds everywhere
+/// in `root` (its constraints and what the user pinned, in full, up to
+/// `budget`), and how to search for the rest. No titles of the other
+/// decisions, no backlog or wrap-up instructions, no skills index: what an
+/// assistant needs, without being steered as a coding agent is.
+pub fn lean(
+    root: &Path,
+    user: &[Decision],
+    decisions: &[Decision],
+    budget: usize,
+    valk: &str,
+) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut out = String::from(
+        "This session runs in Valkyrie. Never ship, accept or merge on your own, and don't \
+         push to the default branch: those are the user's.\n\n",
+    );
+    out.push_str(&habits(user, valk));
+    let mut held: Vec<&Decision> = decisions
+        .iter()
+        .filter(|d| d.status == DecisionStatus::Active && everywhere(d))
+        .collect();
+    held.sort_by(|a, b| {
+        rank(a.kind)
+            .cmp(&rank(b.kind))
+            .then(b.updated.cmp(&a.updated))
+            .then(b.id.cmp(&a.id))
+    });
+    let footer = format!(
+        "What else the user confirmed is searchable when it bears on what you're asked: \
+         `{valk} decisions search <words>`, and past sessions with `{valk} sessions search \
+         <words>`.\n"
+    );
+    if !held.is_empty() {
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.display().to_string());
+        out.push_str(&format!("What holds in {name}, confirmed by the user:\n"));
+        let mut left = 0;
+        for d in &held {
+            let line = entry(d, now, true);
+            if out.len() + line.len() + footer.len() > budget {
+                left += 1;
+                continue;
+            }
+            out.push_str(&line);
+        }
+        if left > 0 {
+            out.push_str(&format!("({left} more: `{valk} decisions`.)\n"));
+        }
+        out.push('\n');
+    }
+    out.push_str(&footer);
+    out
+}
+
 /// Whether a decision's body goes in every block: a constraint, or pinned.
 fn everywhere(d: &Decision) -> bool {
     match d.kind {
@@ -392,6 +453,40 @@ mod tests {
         assert!(skill.starts_with("---\nname: valkyrie\n"));
         assert!(skill.contains("`valk decisions show <id>`"));
         assert!(skill.contains("todo add -k"));
+    }
+
+    #[test]
+    fn lean_keeps_the_boundary_habits_and_what_holds_everywhere_only() {
+        use DecisionKind::*;
+        use DecisionStatus::*;
+        let mut pinned = d(3, Gotcha, Active, 5);
+        pinned.pinned = true;
+        let project = [
+            d(1, Decision, Active, 10),
+            d(2, Constraint, Active, 1),
+            pinned,
+            d(4, Skill, Active, 9),
+            d(5, Constraint, Proposed, 99),
+        ];
+        let mut habit = d(7, Policy, Active, 1);
+        habit.title = "Ship finished work as a pull request".into();
+        let text = lean(Path::new("/r/app"), &[habit], &project, BUDGET, "valk");
+        assert!(text.contains("Never ship, accept or merge"), "{text}");
+        assert!(text.contains("#7 [policy] Ship finished work"), "{text}");
+        assert!(text.contains("- #2 [constraint] Title 2: Body 2"), "{text}");
+        assert!(text.contains("- #3 [gotcha] Title 3: Body 3"), "{text}");
+        // No title index, no skills, nothing proposed, no backlog or wrap-up text.
+        for gone in ["#1 ", "#4 ", "#5 ", "todo add", "valk wrap", "doc write"] {
+            assert!(!text.contains(gone), "{gone:?} in {text}");
+        }
+        assert!(text.contains("`valk decisions search <words>`"), "{text}");
+        // Nothing recorded anywhere: the boundary and how to search, still.
+        let bare = lean(Path::new("/home/u/assistant"), &[], &[], BUDGET, "valk");
+        assert!(bare.contains("Never ship") && bare.contains("decisions search"));
+        assert!(!bare.contains("What holds"), "{bare}");
+        // Over budget, the rest is counted rather than cut mid-way.
+        let tight = lean(Path::new("/r/app"), &[], &project, 330, "valk");
+        assert!(tight.contains("more: `valk decisions`"), "{tight}");
     }
 
     #[test]

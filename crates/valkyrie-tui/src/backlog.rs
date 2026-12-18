@@ -2258,6 +2258,7 @@ mod tests {
             goal: None,
             supervisor: false,
             board: None,
+            profile: Default::default(),
         }
     }
 

@@ -55,7 +55,9 @@ pub use docs::{
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use quota::{PlanQuota, Quota, QuotaLimit};
-pub use repos::{KnownRepo, RepoEdit, RepoList, ScanFolder};
+pub use repos::{
+    ContextProfile, FolderProfile, KnownRepo, PROFILE_ENV, RepoEdit, RepoList, ScanFolder,
+};
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
 pub use search::{SearchField, SearchHit, SearchResults};
 pub use supervisor::{PrReview, PrState, SupervisorEntry, WatchedPr};
@@ -105,7 +107,7 @@ pub struct TermColors {
     pub ansi: Vec<[u8; 3]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Size {
     pub cols: u16,
@@ -122,7 +124,9 @@ impl Size {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What to start. New fields take `#[serde(default)]`, and code that builds
+/// one ends with `..Default::default()`, so adding one touches no caller.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SpawnSpec {
     pub command: Vec<String>,
@@ -142,6 +146,10 @@ pub struct SpawnSpec {
     /// TUI's mini terminal is one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// How much steering it gets (backlog #453); `None`: its folder's default,
+    /// else `Full`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ContextProfile>,
 }
 
 /// Variables tied to one login rather than the user: the daemon outlives the login
@@ -309,6 +317,14 @@ pub struct SessionInfo {
     /// which orders it. Every client watches the same sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<u64>,
+    /// How much steering it gets, once settled at its start (backlog #453):
+    /// left out when it's `Full`.
+    #[serde(default, skip_serializing_if = "is_full")]
+    pub profile: ContextProfile,
+}
+
+fn is_full(p: &ContextProfile) -> bool {
+    *p == ContextProfile::Full
 }
 
 /// How many sessions the board (Watch) holds at once.

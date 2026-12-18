@@ -398,6 +398,7 @@ mod tests {
                 env: Vec::new(),
                 worktree: None,
                 hidden: false,
+                ..Default::default()
             };
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");
@@ -534,6 +535,7 @@ mod tests {
                 env: Vec::new(),
                 worktree: None,
                 hidden: false,
+                ..Default::default()
             };
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");
@@ -649,6 +651,7 @@ mod tests {
             env: Vec::new(),
             worktree: None,
             hidden: false,
+            ..Default::default()
         };
         let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
             panic!("no session");
