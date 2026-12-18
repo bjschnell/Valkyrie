@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use valkyrie_proto::{
-    Job, JobAction, JobEnv, JobRun, JobRunRecord, JobView, Reply, RunUsage, Size, SpawnSpec,
-    Trigger, Unattended,
+    Job, JobAction, JobEnv, JobRun, JobRunRecord, JobView, PushPolicy, Reply, RunUsage, Size,
+    SpawnSpec, Trigger, Unattended,
 };
 
 /// Between looks at the jobs and their runs.
@@ -46,7 +46,8 @@ const SIZE: Size = Size {
     rows: 40,
 };
 /// An open run: its id, session, start and its job's timeout.
-type OpenRun = (u64, (u32, u64), u64, Option<u32>);
+/// An open run: its id, session, start, job name, and that job if it's still kept.
+type OpenRun = (u64, (u32, u64), u64, String, Option<Job>);
 
 /// A finished run's session stays this long to look at, then closes.
 const CLOSE_AFTER_MS: u64 = 3_600_000;
@@ -553,12 +554,12 @@ impl Registry {
                 .iter()
                 .filter(|r| r.ended_ms.is_none())
                 .filter_map(|r| {
-                    let timeout = book
+                    let job = book
                         .jobs
                         .iter()
                         .find(|e| e.job.name == r.job)
-                        .map(|e| e.job.timeout_secs());
-                    Some((r.id, r.session?, r.started_ms, timeout))
+                        .map(|e| e.job.clone());
+                    Some((r.id, r.session?, r.started_ms, r.job.clone(), job))
                 })
                 .collect()
         };
@@ -568,7 +569,7 @@ impl Registry {
         }
         let reports = self.host.reports.subscribe().borrow().clone();
         let mut done = Vec::new();
-        for (id, (sid, created), started, timeout) in open {
+        for (id, (sid, created), started, name, job) in open {
             let session = self
                 .get(sid)
                 .ok()
@@ -577,13 +578,32 @@ impl Registry {
                 .iter()
                 .find(|r| r.session == sid && r.started == created);
             let Some(session) = session else {
-                done.push((
-                    id,
-                    None,
-                    report.cloned(),
-                    None,
-                    Some("lost: its session is gone".to_owned()),
-                ));
+                let why = "lost: its session is gone";
+                // Nobody saw it end: unless it filed one before it went, the
+                // loss is its report, pushed as its job says (#478).
+                let report = report.cloned().or_else(|| {
+                    let (cwd, agent, push) = match &job {
+                        Some(j) => (j.folder.clone(), agent_of(j), j.push),
+                        None => (PathBuf::new(), "", PushPolicy::default()),
+                    };
+                    Some(
+                        self.host.reports.file(
+                            (sid, created),
+                            cwd,
+                            agent,
+                            &Unattended { job: name, push },
+                            crate::reports::Ending {
+                                ok: false,
+                                why: Some(why.to_owned()),
+                                message:
+                                    "The daemon restarted and the run's session didn't come back."
+                                        .to_owned(),
+                            },
+                            now,
+                        ),
+                    )
+                });
+                done.push((id, None, report, None, Some(why.to_owned())));
                 continue;
             };
             match session.exit_status() {
@@ -592,8 +612,10 @@ impl Registry {
                     done.push((id, exit, report.cloned(), usage, None));
                 }
                 None => {
-                    let limit =
-                        u64::from(timeout.unwrap_or(valkyrie_proto::job::DEFAULT_TIMEOUT_SECS));
+                    let limit = u64::from(
+                        job.as_ref()
+                            .map_or(valkyrie_proto::job::DEFAULT_TIMEOUT_SECS, Job::timeout_secs),
+                    );
                     if now.saturating_sub(started) > limit * 1000 {
                         let why = format!("timed out after {}", human_secs(limit));
                         tracing::warn!(session = sid, "{why}: killing the run");
@@ -830,7 +852,6 @@ mod tests {
     #[cfg(unix)]
     use crate::context::{AS_CALLER, Caller};
     use jiff::tz::TimeZone;
-    use valkyrie_proto::PushPolicy;
 
     fn job(run: JobRun) -> Job {
         Job {
@@ -1402,6 +1423,82 @@ mod tests {
         registry
             .jobs_request(JobAction::Remove { name: name() }, None)
             .unwrap();
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run whose session is gone after a restart (backlog #478) files a
+    /// failure report with its job's push policy, once; one whose session
+    /// filed a report before it went keeps that one.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_lost_to_a_restart_files_one_failure_report() {
+        let (registry, dir) = registry("lost");
+        as_caller(None, false);
+        registry
+            .jobs_request(
+                JobAction::Put {
+                    job: Box::new(Job {
+                        push: PushPolicy::Always,
+                        ..command_job("nightly", "true")
+                    }),
+                    replace: false,
+                },
+                None,
+            )
+            .unwrap();
+        let open = |id: u64, session: (valkyrie_proto::SessionId, u64)| JobRunRecord {
+            id,
+            job: "nightly".into(),
+            trigger: Trigger::Schedule,
+            started_ms: 1,
+            ended_ms: None,
+            session: Some(session),
+            exit: None,
+            ok: None,
+            why: None,
+            report: None,
+            usage: None,
+        };
+        // Run 1's session filed a report before the restart; run 2's didn't.
+        let earlier = registry.host.reports.file(
+            (9001, 7),
+            dir.clone(),
+            "command",
+            &Unattended {
+                job: "nightly".into(),
+                push: PushPolicy::Always,
+            },
+            crate::reports::Ending {
+                ok: true,
+                why: None,
+                message: "done".into(),
+            },
+            2,
+        );
+        {
+            let mut book = registry.jobs.book.locked();
+            book.runs.push(open(101, (9001, 7)));
+            book.runs.push(open(102, (9002, 8)));
+        }
+        registry.settle_runs(now_ms());
+        registry.settle_runs(now_ms());
+        let reports = registry.host.reports.list();
+        assert_eq!(reports.len(), 2, "{reports:?}");
+        let lost = &reports[0];
+        assert_eq!(
+            (lost.job.as_str(), lost.ok, lost.push, lost.session),
+            ("nightly", false, PushPolicy::Always, 9002)
+        );
+        assert_eq!(lost.why.as_deref(), Some("lost: its session is gone"));
+        let book = registry.jobs.book.locked();
+        let run = |id| book.runs.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(
+            (run(101).ok, run(101).report),
+            (Some(true), Some(earlier.id))
+        );
+        assert_eq!((run(102).ok, run(102).report), (Some(false), Some(lost.id)));
+        drop(book);
         AS_CALLER.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }
