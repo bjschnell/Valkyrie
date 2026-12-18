@@ -562,6 +562,9 @@ pub async fn run(socket: &Path, state_dir: &Path, hook_exe: &Path, dev: bool) ->
     let socket = &std::path::absolute(socket)?;
     let dir = socket.parent().context("socket path has no parent")?;
     valkyrie_proto::ensure_private_dir(dir)?;
+    // The per-daemon stores save through ensure_private_dir(state_dir).
+    valkyrie_proto::tighten_private_dir(state_dir)
+        .with_context(|| format!("make {} private", state_dir.display()))?;
     let listener = bind(socket).await?;
     tracing::info!("listening on {}", socket.display());
     let boot = std::time::SystemTime::now()

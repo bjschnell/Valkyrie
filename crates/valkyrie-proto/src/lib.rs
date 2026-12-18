@@ -1730,7 +1730,7 @@ impl NoWindow for tokio::process::Command {
 pub fn ensure_private_dir(dir: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)?;
+        private_dir_all(parent)?;
     }
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {}
@@ -1785,6 +1785,25 @@ pub fn private_dir_all(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)
+}
+
+/// `private_dir_all`, and on unix also takes group/other access off `dir` when it
+/// already exists as a real directory we own: a state folder an older build made
+/// 0755, which `ensure_private_dir` would refuse. Someone else's directory, or a
+/// symlink, is left as it is.
+pub fn tighten_private_dir(dir: &Path) -> std::io::Result<()> {
+    private_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = std::fs::symlink_metadata(dir)?;
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        if meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
 }
 
 /// `$XDG_STATE_HOME/valkyrie`, falling back to `~/.local/state/valkyrie`; on

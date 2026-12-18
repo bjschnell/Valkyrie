@@ -1944,7 +1944,7 @@ async fn start_or_connect(socket: &Path) -> Result<(Client, Pushes)> {
         }
     }
     let log_dir = valkyrie_proto::state_dir();
-    std::fs::create_dir_all(&log_dir)?;
+    valkyrie_proto::private_dir_all(&log_dir)?;
     // The log records full command lines, so keep it private like the transcripts.
     let log = valkyrie_proto::private_file()
         .create(true)
