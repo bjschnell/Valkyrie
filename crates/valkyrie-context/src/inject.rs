@@ -270,8 +270,8 @@ pub fn lean(
     });
     let footer = format!(
         "What else the user confirmed is searchable when it bears on what you're asked: \
-         `{valk} decisions search <words>`, and past sessions with `{valk} sessions search \
-         <words>`.\n"
+         `{valk} decisions search <words>`. To recall a past conversation (what the user \
+         asked and what the agent answered, in any folder): `{valk} search <words>`.\n"
     );
     if !held.is_empty() {
         let name = root
@@ -480,6 +480,9 @@ mod tests {
             assert!(!text.contains(gone), "{gone:?} in {text}");
         }
         assert!(text.contains("`valk decisions search <words>`"), "{text}");
+        // Recall is the search over every folder's sessions, not one repo's failures (#480).
+        assert!(text.contains("`valk search <words>`"), "{text}");
+        assert!(!text.contains("sessions search"), "{text}");
         // Nothing recorded anywhere: the boundary and how to search, still.
         let bare = lean(Path::new("/home/u/assistant"), &[], &[], BUDGET, "valk");
         assert!(bare.contains("Never ship") && bare.contains("decisions search"));

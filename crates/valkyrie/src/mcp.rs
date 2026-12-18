@@ -101,6 +101,14 @@ fn tools() -> Value {
             }, "required": ["query"]}
         },
         {
+            "name": "search_history",
+            "description": "Recall a past conversation: the agent sessions, in every folder Valkyrie kept, whose history holds every word: what the user asked, the agent's closing replies, the files it wrote, and its backlog item, branch or pull request. Newest first, one hit per session, with how to get back to it.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "Words that were said; \"quote\" a phrase"},
+                "limit": {"type": "integer", "description": "Most sessions to return (default 20)"}
+            }, "required": ["query"]}
+        },
+        {
             "name": "search_notes",
             "description": "The old name of search_sessions, which does the same: use that.",
             "inputSchema": {"type": "object", "properties": {
@@ -347,6 +355,15 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
             })
         }
         // `search_notes`: its old name, kept for a release (ADR-0025 §3).
+        "search_history" => {
+            let query = args["query"].as_str().unwrap_or("").to_owned();
+            let limit = args["limit"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let results = client.search(query, None, None, limit).await?;
+            Ok(valkyrie_context::search::render(
+                &results,
+                &jiff::tz::TimeZone::system(),
+            ))
+        }
         "search_sessions" | "search_notes" => {
             let query = args["query"].as_str().unwrap_or("");
             Ok(crate::sessions::search(cwd, query))
