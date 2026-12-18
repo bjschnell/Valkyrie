@@ -656,13 +656,33 @@ impl Registry {
     }
 
     /// Answers `ClientMsg::Jobs`.
-    pub(crate) fn jobs_request(&self, action: JobAction) -> Result<Reply> {
+    pub(crate) fn jobs_request(
+        &self,
+        action: JobAction,
+        peer: Option<crate::context::Peer>,
+    ) -> Result<Reply> {
         let jobs = self.host_jobs();
         let now = now_ms();
         let tz = jiff::tz::TimeZone::system();
         let list = |book: &Book| Reply::Jobs {
             jobs: jobs.views(book, now, &tz),
         };
+        // A job is lasting and runs later with nobody watching, on the user's
+        // login and tools: adding, changing or starting one is the user's, as
+        // merging is (backlog #479). Reading them is anyone's.
+        let what = match &action {
+            JobAction::List | JobAction::History { .. } => None,
+            JobAction::Put { replace: false, .. } => Some("adding a job"),
+            JobAction::Put { replace: true, .. } => Some("editing a job"),
+            JobAction::Remove { .. } => Some("removing a job"),
+            JobAction::Pause { paused: true, .. } => Some("pausing a job"),
+            JobAction::Pause { paused: false, .. } => Some("resuming a job"),
+            JobAction::Run { retry: false, .. } => Some("running a job"),
+            JobAction::Run { retry: true, .. } => Some("retrying a job"),
+        };
+        if let Some(what) = what {
+            self.caller(peer).vouch(what)?;
+        }
         match action {
             JobAction::List => Ok(list(&jobs.book.locked())),
             JobAction::Put { job, replace } => {
@@ -807,6 +827,8 @@ pub(crate) fn usage(path: &Path) -> Option<RunUsage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::context::{AS_CALLER, Caller};
     use jiff::tz::TimeZone;
     use valkyrie_proto::PushPolicy;
 
@@ -1052,6 +1074,7 @@ mod tests {
     #[test]
     fn the_tick_fires_a_missed_run_once_skips_while_running_and_passes_paused_jobs() {
         let (registry, dir) = registry("tick");
+        as_caller(None, false);
         for j in [
             command_job("long", "sleep 30"),
             Job {
@@ -1060,10 +1083,13 @@ mod tests {
             },
         ] {
             registry
-                .jobs_request(JobAction::Put {
-                    job: Box::new(j),
-                    replace: false,
-                })
+                .jobs_request(
+                    JobAction::Put {
+                        job: Box::new(j),
+                        replace: false,
+                    },
+                    None,
+                )
                 .unwrap();
         }
         let now = now_ms();
@@ -1101,10 +1127,13 @@ mod tests {
         );
         // A run by hand while it runs is refused, not skipped.
         let err = registry
-            .jobs_request(JobAction::Run {
-                name: "long".into(),
-                retry: false,
-            })
+            .jobs_request(
+                JobAction::Run {
+                    name: "long".into(),
+                    retry: false,
+                },
+                None,
+            )
             .unwrap_err();
         assert!(err.to_string().contains("still running"), "{err}");
         // The paused job's state moved on with the clock: resuming owes nothing.
@@ -1119,6 +1148,261 @@ mod tests {
             .since_ms;
         assert_eq!(off, next_hour);
         registry.kill_session(sid).unwrap();
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The runs of `name`, newest first, once `pred` holds, settling open
+    /// runs as the daemon's tick does.
+    #[cfg(unix)]
+    fn wait_runs(
+        registry: &Registry,
+        name: &str,
+        pred: impl Fn(&[JobRunRecord]) -> bool,
+    ) -> Vec<JobRunRecord> {
+        let mut runs = Vec::new();
+        for _ in 0..300 {
+            registry.settle_runs(now_ms());
+            let Reply::JobRuns { runs: got } = registry
+                .jobs_request(
+                    JobAction::History {
+                        name: Some(name.into()),
+                    },
+                    None,
+                )
+                .unwrap()
+            else {
+                panic!("expected runs");
+            };
+            runs = got;
+            if pred(&runs) {
+                return runs;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("runs never matched; last: {runs:?}");
+    }
+
+    /// A job's run (backlog #451), started by hand by the user: an unattended
+    /// session whose end settles the run with its exit and report. One past
+    /// its timeout is killed and reported as timed out, and only a failed run
+    /// retries. A name is unique, an env file anyone can read is refused, and
+    /// a removed job's history stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_runs_now_settles_with_its_report_and_a_stuck_run_times_out() {
+        let (registry, dir) = registry("run-now");
+        as_caller(None, false);
+        let job = |name: &str, script: &str, timeout_secs: Option<u32>| Job {
+            push: PushPolicy::Never,
+            timeout_secs,
+            ..command_job(name, script)
+        };
+        let put = |j: Job| {
+            registry.jobs_request(
+                JobAction::Put {
+                    job: Box::new(j),
+                    replace: false,
+                },
+                None,
+            )
+        };
+        put(job("backup", "echo backed up 3 files", None)).unwrap();
+        put(job("stuck", "echo waiting; sleep 30", Some(1))).unwrap();
+        let Reply::Jobs { jobs } = registry.jobs_request(JobAction::List, None).unwrap() else {
+            panic!("expected jobs");
+        };
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().all(|j| j.next_ms.is_some() && j.last.is_none()));
+        assert!(
+            put(job("backup", "true", None)).is_err(),
+            "a name is unique"
+        );
+
+        let run = |name: &str, retry: bool| {
+            registry.jobs_request(
+                JobAction::Run {
+                    name: name.into(),
+                    retry,
+                },
+                None,
+            )
+        };
+        assert!(
+            run("backup", true).is_err(),
+            "nothing to retry before a failure"
+        );
+        run("backup", false).unwrap();
+        let runs = wait_runs(&registry, "backup", |r| r[0].ended_ms.is_some());
+        let r = &runs[0];
+        assert_eq!(
+            (r.trigger, r.ok, r.exit),
+            (Trigger::Now, Some(true), Some(0))
+        );
+        let reports = registry.host.reports.list();
+        assert_eq!(r.report, Some(reports[0].id));
+        assert_eq!(reports[0].job, "backup");
+        assert!(
+            reports[0].message.contains("backed up 3 files"),
+            "{:?}",
+            reports[0]
+        );
+
+        let Reply::JobRuns { runs } = run("stuck", false).unwrap() else {
+            panic!("expected runs");
+        };
+        let (sid, _) = runs[0].session.unwrap();
+        // Past its timeout, the tick kills it.
+        registry.settle_runs(now_ms() + 2_000);
+        let runs = wait_runs(&registry, "stuck", |r| r[0].ended_ms.is_some());
+        assert_eq!(runs[0].ok, Some(false));
+        assert_eq!(runs[0].why.as_deref(), Some("timed out after 1 s"));
+        let reports = registry.host.reports.list();
+        assert_eq!(reports[0].why.as_deref(), Some("timed out after 1 s"));
+        let _ = registry.kill_session(sid);
+        // A failed run retries.
+        let Reply::JobRuns { runs } = run("stuck", true).unwrap() else {
+            panic!("expected runs");
+        };
+        assert_eq!(runs[0].trigger, Trigger::Retry);
+        let (sid, _) = runs[0].session.unwrap();
+        registry.kill_session(sid).unwrap();
+
+        // An agent job with an env file anyone can read is refused.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let env = dir.join("api.env");
+            std::fs::write(&env, "ANTHROPIC_API_KEY=sk\n").unwrap();
+            std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let mut run = agent("claude", &[]);
+            if let JobRun::Agent { env: e, .. } = &mut run {
+                *e = JobEnv::File(env.clone());
+            }
+            let err = put(Job {
+                name: "mail".into(),
+                ..self::job(run)
+            })
+            .unwrap_err();
+            assert!(err.to_string().contains("chmod 600"), "{err:#}");
+        }
+
+        // Removed, it's gone from the list; its history stays.
+        registry
+            .jobs_request(
+                JobAction::Remove {
+                    name: "backup".into(),
+                },
+                None,
+            )
+            .unwrap();
+        let Reply::Jobs { jobs } = registry.jobs_request(JobAction::List, None).unwrap() else {
+            panic!("expected jobs");
+        };
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(wait_runs(&registry, "backup", |_| true).len(), 1);
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn as_caller(agent: Option<&'static str>, bridge: bool) {
+        AS_CALLER.with(|c| {
+            *c.borrow_mut() = Some(Box::new(move || Caller {
+                agent: agent.map(str::to_owned),
+                session: None,
+                bridge,
+                desktop: false,
+            }))
+        });
+    }
+
+    /// Adding, changing and starting jobs is the user's, as merging is
+    /// (backlog #479): a job runs later with nobody watching, on the user's
+    /// login. An agent, or an unattended run's own processes, can only list
+    /// jobs and read their history. The web app's paired device is the user.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_adds_changes_or_starts_a_job() {
+        let (registry, dir) = registry("vouch");
+        let put = |replace| JobAction::Put {
+            job: Box::new(command_job("mail", "true")),
+            replace,
+        };
+        let name = || "mail".to_owned();
+        let changes = || {
+            [
+                ("adding a job", put(false)),
+                ("editing a job", put(true)),
+                (
+                    "pausing a job",
+                    JobAction::Pause {
+                        name: name(),
+                        paused: true,
+                    },
+                ),
+                (
+                    "resuming a job",
+                    JobAction::Pause {
+                        name: name(),
+                        paused: false,
+                    },
+                ),
+                (
+                    "running a job",
+                    JobAction::Run {
+                        name: name(),
+                        retry: false,
+                    },
+                ),
+                (
+                    "retrying a job",
+                    JobAction::Run {
+                        name: name(),
+                        retry: true,
+                    },
+                ),
+                ("removing a job", JobAction::Remove { name: name() }),
+            ]
+        };
+        // The user, at a terminal, adds the job the rest is tried on.
+        as_caller(None, false);
+        registry.jobs_request(put(false), None).unwrap();
+        for agent in ["claude", "an unattended run"] {
+            as_caller(Some(agent), false);
+            for (what, action) in changes() {
+                let err = registry.jobs_request(action, None).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!("{what} is for the user, not {agent}: run it from your own terminal"),
+                );
+            }
+            assert!(registry.jobs_request(JobAction::List, None).is_ok());
+            assert!(
+                registry
+                    .jobs_request(JobAction::History { name: None }, None)
+                    .is_ok()
+            );
+        }
+        let book = registry.jobs.book.locked();
+        assert_eq!(book.jobs.len(), 1, "nothing an agent sent went through");
+        assert!(!book.jobs[0].job.paused);
+        assert!(book.runs.is_empty(), "nor did any run start");
+        drop(book);
+        // The web app's paired device, through the bridge, is the user.
+        as_caller(None, true);
+        registry
+            .jobs_request(
+                JobAction::Pause {
+                    name: name(),
+                    paused: true,
+                },
+                None,
+            )
+            .unwrap();
+        registry
+            .jobs_request(JobAction::Remove { name: name() }, None)
+            .unwrap();
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
