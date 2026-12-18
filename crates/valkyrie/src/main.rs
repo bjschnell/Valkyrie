@@ -110,6 +110,15 @@ enum Cmd {
         /// Without it, the folder's default from the repositories list, else full.
         #[arg(long, value_parser = parse_profile)]
         profile: Option<valkyrie_proto::ContextProfile>,
+        /// Start it as a run of JOB with nobody watching: its end, or a question
+        /// it asks, files a report in the inbox instead of waiting on you, and it
+        /// never counts toward needs-you or the tray.
+        #[arg(long, value_name = "JOB")]
+        unattended: Option<String>,
+        /// When an unattended run's report pushes to your phone: always,
+        /// failure (the default) or never.
+        #[arg(long, value_parser = parse_push, requires = "unattended")]
+        push: Option<valkyrie_proto::PushPolicy>,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
@@ -858,8 +867,14 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             attach,
             worktree,
             profile,
+            unattended,
+            push,
             command,
         }) => {
+            let unattended = unattended.map(|job| valkyrie_proto::Unattended {
+                job,
+                push: push.unwrap_or_default(),
+            });
             // Check before spawning so a failed attach can't leave a stray session behind.
             if attach {
                 require_tty()?;
@@ -908,6 +923,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     worktree,
                     hidden: false,
                     profile,
+                    unattended,
                 })
                 .await?;
             if attach {
@@ -2104,6 +2120,10 @@ fn local_time(at: u64) -> String {
 }
 
 /// A `--stage` as typed: `in-pr`, `your-review`.
+fn parse_push(s: &str) -> Result<valkyrie_proto::PushPolicy, String> {
+    valkyrie_proto::PushPolicy::parse(s).ok_or_else(|| "one of always, failure, never".into())
+}
+
 fn parse_profile(s: &str) -> Result<valkyrie_proto::ContextProfile, String> {
     valkyrie_proto::ContextProfile::parse(s).ok_or_else(|| "one of full, lean, none".into())
 }

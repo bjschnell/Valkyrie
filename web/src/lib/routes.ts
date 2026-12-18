@@ -18,6 +18,8 @@ export const HASH = {
   history: "#/history",
   search: "#/history/search",
   supervisor: "#/history/supervisor",
+  /** Every unattended run's report (#450), read or not. One is `#/report/<id>`. */
+  reports: "#/history/reports",
   settings: "#/settings",
   /** Watch (#378, #381): the sessions you watch, side by side; a tab of the Inbox. */
   watch: "#/watch",

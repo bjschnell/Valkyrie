@@ -38,7 +38,7 @@ describe("shortcutsKey", () => {
 describe("sections", () => {
   const pages: PageKey[] = [
     "inbox", "new", "settings", "backlog", "decisions", "docs", "past",
-    "wiki", "supervisor", "doc", "item", "session", "review",
+    "wiki", "supervisor", "doc", "item", "session", "review", "reports", "report",
   ];
   it("puts the page's keys first and the global ones last, for every page", () => {
     for (const p of pages) {

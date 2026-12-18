@@ -38,7 +38,7 @@ use valkyrie_agents::{Adapter, AgentEvent, Screen, Tracker};
 use valkyrie_proto::AgentStatus;
 use valkyrie_proto::{
     AgentState, ContextProfile, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo, Size,
-    SpawnSpec,
+    SpawnSpec, Unattended,
 };
 use valkyrie_term::{Signal, VtScreen, graphics};
 
@@ -103,6 +103,8 @@ pub struct Host {
     pub context_dir: PathBuf,
     /// Files agents load by path, a directory per agent (pi's extension and skill).
     pub agents_dir: PathBuf,
+    /// Where unattended runs file their reports (backlog #450).
+    pub reports: Arc<crate::reports::Reports>,
 }
 
 /// Input waiting for the PTY. The writer takes from the front; when a handoff stops
@@ -194,6 +196,12 @@ pub struct SavedSession {
     /// How much steering it gets (backlog #453); its agent has it in its env.
     #[serde(default)]
     profile: ContextProfile,
+    /// An unattended run (backlog #450), and how far it got: a report filed
+    /// before the upgrade isn't filed again.
+    #[serde(default)]
+    unattended: Option<Unattended>,
+    #[serde(default)]
+    run: crate::reports::Run,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -216,6 +224,10 @@ pub struct RestoreEntry {
     /// with, whatever its folder's default is by then.
     #[serde(default, skip_serializing_if = "is_full")]
     pub profile: ContextProfile,
+    /// An unattended run (backlog #450) comes back unattended: a restart never
+    /// turns it into one that waits on the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unattended: Option<Unattended>,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -240,6 +252,10 @@ pub struct Session {
     hidden: bool,
     /// How much steering it gets (backlog #453), settled at its start.
     profile: ContextProfile,
+    /// Nobody watches it (backlog #450): it files a report instead of waiting
+    /// on the user.
+    unattended: Option<Unattended>,
+    reports: Arc<crate::reports::Reports>,
     /// The supervisor session (ADR-0019 §10): it sees every agent session and may
     /// prompt the idle ones.
     supervisor: AtomicBool,
@@ -275,6 +291,7 @@ struct Meta {
     events: PathBuf,
     hidden: bool,
     profile: ContextProfile,
+    unattended: Option<Unattended>,
 }
 
 /// Everything shared threads mutate. Diffs and `Exited` are broadcast while this lock
@@ -301,6 +318,8 @@ struct State {
     /// The current turn changed files, committed, pushed or worked a pull
     /// request (backlog #357): one that should end on a wrap-up.
     worked: bool,
+    /// An unattended run's progress toward its report (backlog #450).
+    run: crate::reports::Run,
     /// The agent's own transcript, for the web app's Chat view (DESIGN §8.7).
     chat: Option<PathBuf>,
     /// When the program exited (ms), if it did while this image ran.
@@ -436,6 +455,17 @@ impl State {
     }
 }
 
+/// The screen's last lines with words on them, for a report of a program
+/// that said nothing else (backlog #450).
+fn screen_tail(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| l.chars().any(char::is_alphanumeric))
+        .collect();
+    lines[lines.len().saturating_sub(20)..].join("\n")
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -563,6 +593,7 @@ impl Session {
             driven_by: None,
             activity: Default::default(),
             worked: false,
+            run: Default::default(),
             chat: None,
             exited_ms: None,
             graphics: graphics::Log::new(GRAPHICS_LIMIT),
@@ -641,6 +672,7 @@ impl Session {
                 events: events_path,
                 hidden: spec.hidden,
                 profile,
+                unattended: spec.unattended,
             },
             adapter,
             state,
@@ -701,6 +733,7 @@ impl Session {
             driven_by: saved.driven_by,
             activity: Default::default(),
             worked: false,
+            run: saved.run,
             chat: saved.chat,
             // Exited under the old image: long enough ago to drop from the restore list.
             exited_ms: saved.exited.map(|_| 0),
@@ -750,6 +783,7 @@ impl Session {
                 events: saved.events,
                 hidden: saved.hidden,
                 profile: saved.profile,
+                unattended: saved.unattended,
             },
             adapter,
             state,
@@ -786,6 +820,8 @@ impl Session {
             clients: AtomicU32::new(0),
             hidden: meta.hidden,
             profile: meta.profile,
+            unattended: meta.unattended,
+            reports: host.reports.clone(),
             supervisor: AtomicBool::new(false),
             board: AtomicU64::new(0),
             last_input_ms: AtomicU64::new(0),
@@ -939,6 +975,8 @@ impl Session {
             goal: state.goal.clone(),
             board: self.board(),
             profile: self.profile,
+            unattended: self.unattended.clone(),
+            run: state.run.clone(),
             input: self
                 .input
                 .state
@@ -1105,6 +1143,8 @@ impl Session {
         {
             self.after_change(&mut state, now);
         }
+        // Whether or not the tracker moved: the exit ends an unattended run.
+        self.settle_run(&mut state, now);
         drop(state);
         #[cfg(windows)]
         {
@@ -1304,6 +1344,19 @@ impl Session {
                     state.said.pop_front();
                 }
                 state.said.push_back((n, quoted));
+            }
+        }
+        // An unattended run's report quotes the agent's whole last reply, which
+        // every hooked agent's Stop carries; the tracker keeps one line of it.
+        if ours
+            && self.unattended.is_some()
+            && events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnEnded { .. }))
+        {
+            state.run.turned = true;
+            if let Some(message) = payload["last_assistant_message"].as_str() {
+                state.run.last_message = Some(message.to_owned());
             }
         }
         if ours && state.tracker.hook(&events, sent_us, now, self.watching()) {
@@ -1637,10 +1690,51 @@ impl Session {
         }
     }
 
+    /// Files an unattended run's report once it has ended (backlog #450): its
+    /// first turn end, question, error or exit. Once per run.
+    fn settle_run(&self, state: &mut State, now: u64) {
+        let Some(run) = &self.unattended else {
+            return;
+        };
+        if state.run.reported {
+            return;
+        }
+        if state.tracker.status().state == AgentState::Working {
+            state.run.turned = true;
+        }
+        let State {
+            tracker,
+            exited,
+            run: progress,
+            screen,
+            ..
+        } = &*state;
+        let Some(ending) = crate::reports::ending(tracker.status(), *exited, progress, || {
+            screen_tail(&screen.text())
+        }) else {
+            return;
+        };
+        state.run.reported = true;
+        let report = self.reports.file(
+            (self.id, self.created_unix),
+            self.cwd.clone(),
+            self.adapter.name(),
+            run,
+            ending,
+            now,
+        );
+        state.log(
+            now,
+            "report",
+            json!({"id": report.id, "ok": report.ok, "why": report.why}),
+        );
+    }
+
     fn after_change(self: &Arc<Self>, state: &mut State, now: u64) {
         let status = state.tracker.status().clone();
         state.log(now, "state", json!({"status": status}));
         self.changed.notify_one();
+        self.settle_run(state, now);
         if status.state == AgentState::ReviewReady && !status.seen {
             let session = self.clone();
             std::thread::spawn(move || {
@@ -2082,6 +2176,7 @@ impl Session {
             supervisor: self.is_supervisor(),
             board: self.board(),
             profile: self.profile,
+            unattended: self.unattended.clone(),
         })
     }
 
@@ -2092,6 +2187,12 @@ impl Session {
             history,
             rows,
         }
+    }
+
+    /// An unattended run (backlog #450): never in the queue, the moves or the
+    /// tray; its end files a report.
+    pub fn unattended(&self) -> bool {
+        self.unattended.is_some()
     }
 
     pub fn info(&self) -> SessionInfo {
@@ -2119,6 +2220,7 @@ impl Session {
             supervisor: self.is_supervisor(),
             board: self.board(),
             profile: self.profile,
+            unattended: self.unattended.clone(),
         }
     }
 
@@ -2936,6 +3038,7 @@ mod tests {
             colors: Mutex::default(),
             context_dir: dir.join("context"),
             agents_dir: dir.join("agents"),
+            reports: Arc::new(crate::reports::Reports::load(dir.join("reports.json"))),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
@@ -2983,6 +3086,7 @@ mod tests {
             colors: Mutex::default(),
             context_dir: dir.join("context"),
             agents_dir: dir.join("agents"),
+            reports: Arc::new(crate::reports::Reports::load(dir.join("reports.json"))),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
@@ -3056,6 +3160,7 @@ mod tests {
             colors: Mutex::default(),
             context_dir: dir.join("context"),
             agents_dir: dir.join("agents"),
+            reports: Arc::new(crate::reports::Reports::load(dir.join("reports.json"))),
         };
         let spec = valkyrie_proto::SpawnSpec {
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],

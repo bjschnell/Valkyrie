@@ -19,6 +19,7 @@ pub mod layout;
 pub mod pastes;
 pub mod quota;
 pub mod remote;
+pub mod report;
 pub mod repos;
 pub mod screen;
 pub mod search;
@@ -55,6 +56,7 @@ pub use docs::{
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use quota::{PlanQuota, Quota, QuotaLimit};
+pub use report::{PushPolicy, RunReport, Unattended};
 pub use repos::{
     ContextProfile, FolderProfile, KnownRepo, PROFILE_ENV, RepoEdit, RepoList, ScanFolder,
 };
@@ -150,6 +152,11 @@ pub struct SpawnSpec {
     /// else `Full`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ContextProfile>,
+    /// Nobody watches it (backlog #450): its end, or a question it asks, files
+    /// a report instead of waiting on the user, and it never counts toward the
+    /// queue or the tray. Kept across restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unattended: Option<Unattended>,
 }
 
 /// Variables tied to one login rather than the user: the daemon outlives the login
@@ -321,6 +328,9 @@ pub struct SessionInfo {
     /// left out when it's `Full`.
     #[serde(default, skip_serializing_if = "is_full")]
     pub profile: ContextProfile,
+    /// An unattended run's job and push policy (backlog #450).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unattended: Option<Unattended>,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -471,6 +481,13 @@ pub enum ClientMsg {
         text: String,
         #[serde(default)]
         sound: Option<NoticeSound>,
+    },
+    /// Mark a report read (backlog #450): it leaves the inbox for history, and
+    /// its session's current state counts as seen. Replies `Done`; an unknown
+    /// id is an error.
+    MarkReportRead {
+        req: ReqId,
+        id: u64,
     },
     /// Mark a session's current state seen (DESIGN §14.4). Ignored if the session has
     /// moved past `seq` since the client looked.
@@ -1168,6 +1185,12 @@ pub enum ServerMsg {
     /// watchers after the first `Queue` and whenever it changes (protocol 53).
     Disk {
         low: Vec<LowDisk>,
+    },
+    /// Every kept report of an unattended run, newest first (backlog #450);
+    /// pushed to queue watchers after the first `Queue` and whenever one is
+    /// filed or read. Older clients ignore it.
+    Reports {
+        items: Vec<RunReport>,
     },
     /// The attached session's program copied `text` (OSC 52); the client puts it on
     /// its own clipboard.

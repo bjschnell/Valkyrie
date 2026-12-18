@@ -440,6 +440,7 @@ mod tests {
             supervisor: false,
             board: None,
             profile: Default::default(),
+            unattended: None,
         }
     }
 

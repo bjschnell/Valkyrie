@@ -60,6 +60,7 @@ export const MEMORY_TABS: Tab[] = [
 export const HISTORY_TABS: Tab[] = [
   { label: "Timeline", hash: HASH.history, warm: DESTS.history.warm },
   { label: "Supervisor", hash: HASH.supervisor, warm: () => prefetch("supervisor-log", supervisorLog) },
+  { label: "Reports", hash: HASH.reports },
 ];
 
 /** Every page, for the command palette. */

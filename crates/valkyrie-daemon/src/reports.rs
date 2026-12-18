@@ -1,0 +1,426 @@
+//! The reports unattended runs leave (backlog #450). A session spawned with
+//! `SpawnSpec::unattended` never waits on the user. Its first turn end,
+//! question, failure or exit files one report here, kept in a file per daemon
+//! so it outlives the session and a restart. Queue watchers get the list as
+//! `Reports`. Reading one marks it read, and read ones drop off the inbox for
+//! history.
+
+use crate::lock::Locked;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
+#[cfg(test)]
+use valkyrie_proto::PushPolicy;
+use valkyrie_proto::{AgentState, AgentStatus, AskKind, RunReport, SessionId, Unattended};
+
+/// The most reports kept. Twelve runs a day is under three weeks of them.
+const KEEP: usize = 200;
+/// Read reports older than this are dropped.
+const KEEP_READ_MS: u64 = 30 * 24 * 3600 * 1000;
+/// The longest message kept, in characters: a run's report, not its transcript.
+pub(crate) const MESSAGE_MAX: usize = 16_000;
+
+/// What the list pushes: newest first.
+pub(crate) type Held = Arc<Vec<RunReport>>;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Book {
+    next: u64,
+    /// Oldest first.
+    reports: Vec<RunReport>,
+}
+
+/// How an unattended run ended, as its session saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ending {
+    pub ok: bool,
+    pub why: Option<String>,
+    pub message: String,
+}
+
+pub struct Reports {
+    book: Mutex<Book>,
+    path: PathBuf,
+    tx: watch::Sender<Held>,
+}
+
+impl Reports {
+    pub fn load(path: PathBuf) -> Self {
+        let book: Book = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let tx = watch::Sender::new(Arc::new(newest_first(&book.reports)));
+        Self {
+            book: Mutex::new(book),
+            path,
+            tx,
+        }
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Held> {
+        self.tx.subscribe()
+    }
+
+    /// Every kept report, newest first.
+    #[cfg(test)]
+    pub fn list(&self) -> Held {
+        self.tx.borrow().clone()
+    }
+
+    /// Files a run's report and pushes the list.
+    pub(crate) fn file(
+        &self,
+        (session, started): (SessionId, u64),
+        cwd: PathBuf,
+        agent: &str,
+        run: &Unattended,
+        ending: Ending,
+        now_ms: u64,
+    ) -> RunReport {
+        let mut book = self.book.locked();
+        book.next += 1;
+        let report = RunReport {
+            id: book.next,
+            job: run.job.clone(),
+            session,
+            started,
+            cwd,
+            agent: agent.to_owned(),
+            ok: ending.ok,
+            why: ending.why,
+            message: cut(ending.message.trim()),
+            at_ms: now_ms,
+            read: false,
+            push: run.push,
+        };
+        tracing::info!(id = report.id, session, job = %report.job, ok = report.ok, "filed a report");
+        book.reports.push(report.clone());
+        prune(&mut book.reports, now_ms);
+        self.publish(&book);
+        report
+    }
+
+    /// Marks report `id` read: its session and when that started, to mark it
+    /// seen too.
+    pub(crate) fn read(&self, id: u64) -> Result<(SessionId, u64)> {
+        let mut book = self.book.locked();
+        let Some(r) = book.reports.iter_mut().find(|r| r.id == id) else {
+            anyhow::bail!("no report {id}");
+        };
+        let session = (r.session, r.started);
+        if !r.read {
+            r.read = true;
+            self.publish(&book);
+        }
+        Ok(session)
+    }
+
+    fn publish(&self, book: &Book) {
+        let write = || -> Result<()> {
+            if let Some(dir) = self.path.parent() {
+                valkyrie_proto::ensure_private_dir(dir)?;
+            }
+            let tmp = self.path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_string(book)?)?;
+            std::fs::rename(&tmp, &self.path)?;
+            Ok(())
+        };
+        if let Err(e) = write() {
+            tracing::warn!("couldn't save reports: {e:#}");
+        }
+        self.tx.send_replace(Arc::new(newest_first(&book.reports)));
+    }
+}
+
+/// Where an unattended run is, as its session tracks it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Run {
+    /// A turn began (or a turn end said what it did): an idle prompt from now
+    /// on is the run's end, not its start.
+    #[serde(default)]
+    pub turned: bool,
+    /// The agent's last reply, from its Stop hook.
+    #[serde(default)]
+    pub last_message: Option<String>,
+    /// Its report is filed: one per run.
+    #[serde(default)]
+    pub reported: bool,
+}
+
+/// How a run has ended, if it has: its program exited (`exited`), a turn
+/// ended, or it stopped on a question, a permission or an error that nobody is
+/// there to answer. `tail` is the screen's last lines, for a program that said
+/// nothing else. A rate limit's pause isn't an end: the agent carries on.
+pub(crate) fn ending<F: FnOnce() -> String>(
+    status: &AgentStatus,
+    exited: Option<Option<i32>>,
+    run: &Run,
+    tail: F,
+) -> Option<Ending> {
+    let reply = run.last_message.clone().filter(|m| !m.trim().is_empty());
+    let mut tail = Some(tail);
+    let mut screen =
+        || Some(tail.take().map(|f| f()).unwrap_or_default()).filter(|t| !t.trim().is_empty());
+    let (ok, why) = match exited {
+        Some(Some(0)) => (true, None),
+        Some(Some(code)) => (false, Some(format!("exited {code}"))),
+        Some(None) => (false, Some("ended without an exit code".to_owned())),
+        None => match status.state {
+            AgentState::NeedsInput => {
+                let why = match status.ask {
+                    Some(AskKind::Permission) => "stopped for a permission",
+                    Some(AskKind::Question) => "asked a question",
+                    _ => "waits for input",
+                };
+                // What it asks says more than its last reply.
+                let message = status.summary.clone().or_else(screen).unwrap_or_default();
+                return Some(Ending {
+                    ok: false,
+                    why: Some(why.to_owned()),
+                    message,
+                });
+            }
+            AgentState::Blocked => (false, Some("stopped on an error".to_owned())),
+            AgentState::ReviewReady | AgentState::Idle if run.turned => (true, None),
+            _ => return None,
+        },
+    };
+    // An exit quotes the screen over the tracker's "exited with code 3": a
+    // plain command's output is its report.
+    let message = if exited.is_some() {
+        reply
+            .or_else(&mut screen)
+            .or_else(|| status.summary.clone())
+    } else {
+        reply.or_else(|| status.summary.clone()).or_else(screen)
+    };
+    Some(Ending {
+        ok,
+        why,
+        message: message.unwrap_or_default(),
+    })
+}
+
+fn newest_first(reports: &[RunReport]) -> Vec<RunReport> {
+    reports.iter().rev().cloned().collect()
+}
+
+/// Drops read reports past `KEEP_READ_MS`, then the oldest past `KEEP`, read
+/// ones before unread ones.
+fn prune(reports: &mut Vec<RunReport>, now_ms: u64) {
+    reports.retain(|r| !r.read || now_ms.saturating_sub(r.at_ms) < KEEP_READ_MS);
+    while reports.len() > KEEP {
+        let at = reports.iter().position(|r| r.read).unwrap_or(0);
+        reports.remove(at);
+    }
+}
+
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(MESSAGE_MAX) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run() -> Unattended {
+        Unattended {
+            job: "mail".into(),
+            push: PushPolicy::Always,
+        }
+    }
+
+    fn ended(ok: bool, message: &str) -> Ending {
+        Ending {
+            ok,
+            why: (!ok).then(|| "exited 1".into()),
+            message: message.into(),
+        }
+    }
+
+    fn status(state: AgentState, ask: Option<AskKind>, summary: Option<&str>) -> AgentStatus {
+        AgentStatus {
+            state,
+            ask,
+            summary: summary.map(str::to_owned),
+            ..AgentStatus::new("claude", 0)
+        }
+    }
+
+    #[test]
+    fn a_run_ends_at_its_turn_end_question_failure_or_exit() {
+        let fresh = Run::default();
+        let turned = Run {
+            turned: true,
+            last_message: Some("Three new mails, none urgent.".into()),
+            reported: false,
+        };
+        let tail = || "$ ".to_owned();
+        // An idle prompt before any turn is its start.
+        assert_eq!(
+            ending(&status(AgentState::Idle, None, None), None, &fresh, tail),
+            None
+        );
+        assert_eq!(
+            ending(
+                &status(AgentState::Working, None, None),
+                None,
+                &turned,
+                tail
+            ),
+            None
+        );
+        assert_eq!(
+            ending(&status(AgentState::Paused, None, None), None, &turned, tail),
+            None
+        );
+        let done = ending(
+            &status(AgentState::ReviewReady, None, Some("short")),
+            None,
+            &turned,
+            tail,
+        )
+        .unwrap();
+        assert!(done.ok);
+        assert_eq!(done.message, "Three new mails, none urgent.");
+        let asked = ending(
+            &status(
+                AgentState::NeedsInput,
+                Some(AskKind::Question),
+                Some("Which inbox?"),
+            ),
+            None,
+            &turned,
+            tail,
+        )
+        .unwrap();
+        assert_eq!(
+            (asked.ok, asked.why.as_deref(), asked.message.as_str()),
+            (false, Some("asked a question"), "Which inbox?")
+        );
+        let perm = ending(
+            &status(AgentState::NeedsInput, Some(AskKind::Permission), None),
+            None,
+            &fresh,
+            tail,
+        )
+        .unwrap();
+        assert_eq!(perm.why.as_deref(), Some("stopped for a permission"));
+        let blocked = ending(
+            &status(AgentState::Blocked, None, Some("API error")),
+            None,
+            &fresh,
+            tail,
+        )
+        .unwrap();
+        assert!(!blocked.ok);
+        assert_eq!(blocked.message, "API error");
+        // A plain command: its exit and the screen's last lines.
+        let exited = ending(
+            &status(AgentState::Exited, None, None),
+            Some(Some(2)),
+            &fresh,
+            || "disk 91% full".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            (exited.ok, exited.why.as_deref(), exited.message.as_str()),
+            (false, Some("exited 2"), "disk 91% full")
+        );
+        assert!(
+            ending(
+                &status(AgentState::Exited, None, None),
+                Some(Some(0)),
+                &fresh,
+                tail
+            )
+            .unwrap()
+            .ok
+        );
+    }
+
+    #[test]
+    fn filed_reports_persist_newest_first_and_read_once() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-reports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("reports.json");
+        let store = Reports::load(path.clone());
+        let rx = store.subscribe();
+        let a = store.file(
+            (1, 5),
+            "/tmp".into(),
+            "claude",
+            &run(),
+            ended(true, " Done.\n"),
+            10,
+        );
+        let b = store.file(
+            (2, 5),
+            "/tmp".into(),
+            "claude",
+            &run(),
+            ended(false, "oops"),
+            20,
+        );
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(a.message, "Done.");
+        assert_eq!((a.id, b.id), (1, 2));
+        let list = store.list();
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(store.read(1).unwrap(), (1, 5));
+        assert!(store.read(9).is_err());
+
+        let again = Reports::load(path);
+        let list = again.list();
+        assert!(list.iter().find(|r| r.id == 1).unwrap().read);
+        assert!(!list.iter().find(|r| r.id == 2).unwrap().read);
+        // Ids carry on: never reused.
+        assert_eq!(
+            again
+                .file((3, 5), "/".into(), "pi", &run(), ended(true, "x"), 30)
+                .id,
+            3
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pruning_drops_old_read_ones_first() {
+        let mk = |id: u64, read: bool, at_ms: u64| RunReport {
+            id,
+            job: "j".into(),
+            session: 1,
+            started: 0,
+            cwd: "/".into(),
+            agent: "claude".into(),
+            ok: true,
+            why: None,
+            message: String::new(),
+            at_ms,
+            read,
+            push: PushPolicy::Never,
+        };
+        let now = KEEP_READ_MS + 100;
+        let mut list = vec![mk(1, true, 0), mk(2, false, 0), mk(3, true, now)];
+        prune(&mut list, now);
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), [2, 3]);
+
+        let mut many: Vec<_> = (0..KEEP as u64).map(|i| mk(i, false, now)).collect();
+        many.insert(5, mk(999, true, now));
+        prune(&mut many, now);
+        assert_eq!(many.len(), KEEP);
+        assert!(many.iter().all(|r| r.id != 999));
+    }
+
+    #[test]
+    fn a_long_message_is_cut() {
+        let long = "x".repeat(MESSAGE_MAX + 10);
+        assert_eq!(cut(&long).chars().count(), MESSAGE_MAX + 1);
+    }
+}

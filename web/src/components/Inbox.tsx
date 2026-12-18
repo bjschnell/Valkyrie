@@ -30,6 +30,8 @@ import { Backdrop } from "./Backdrop";
 import { Mark, Wordmark } from "./Logo";
 import { usePageKeys } from "../lib/pageKeys";
 import { TutorButton } from "./Tutor";
+import { ReportRow } from "./Reports";
+import { reportHash, unreadReports } from "../lib/reports";
 
 const go = (id: number) => {
   location.hash = `#/s/${id}`;
@@ -73,9 +75,17 @@ export function Inbox({
   const records = needs.filter(isRecord);
   const moves = needs.filter(isMove);
   const rows = sessionRows(sessions);
+  // Unattended runs' reports (#450): beside Needs you, never in it or its count.
+  const reports = unreadReports(useApp((s) => s.reports));
   // What j/k move through, in the order they're drawn: `new` for New session,
-  // keys (`s<id>` for a waiting session's card), `r<id>` for a row under Sessions.
-  const order = [...(wide ? ["new"] : []), ...needs.map((a) => a.key), ...rows.map(({ s }) => `r${s.id}`)];
+  // keys (`s<id>` for a waiting session's card), `p<id>` for a report, `r<id>`
+  // for a row under Sessions.
+  const order = [
+    ...(wide ? ["new"] : []),
+    ...needs.map((a) => a.key),
+    ...reports.map((r) => `p${r.id}`),
+    ...rows.map(({ s }) => `r${s.id}`),
+  ];
   const selected = order[sel] ?? null;
 
   // n starts a session; j/k pick a card or row, Enter opens it (or a record's
@@ -93,6 +103,7 @@ export function Inbox({
     if (id !== null) return go(id);
     const move = moves.find((m) => m.key === selected);
     if (move) return openMove(move.move);
+    if (selected?.startsWith("p")) return void (location.hash = reportHash(Number(selected.slice(1))));
     const rec = records.find((r) => r.key === selected);
     if (rec?.kind === "filed") triage(rec);
     else if (rec) setOpened(rec.key);
@@ -257,6 +268,19 @@ export function Inbox({
             </>
           )}
         </section>
+
+        {reports.length > 0 && (
+          <section>
+            <h2 className="section-title">
+              Reports <span className="count">{reports.length}</span>
+            </h2>
+            <div className="list">
+              {reports.map((r) => (
+                <ReportRow key={r.id} r={r} picked={selected === `p${r.id}`} />
+              ))}
+            </div>
+          </section>
+        )}
 
         {phoneHome && <ReadyList compact />}
 

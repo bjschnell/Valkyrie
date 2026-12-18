@@ -40,6 +40,7 @@ import type {
   PlanQuota,
   Quota,
   LowDisk,
+  RunReport,
   QueueItem,
   ReviewAction,
   Row,
@@ -125,6 +126,9 @@ interface State {
   /** The disks running low on space (#300), pushed with the queue, and when this
    * app first saw one low (ms). */
   disk: { low: LowDisk[]; since: number };
+  /** Unattended runs' reports (#450), newest first, pushed with the queue. Apart
+   * from Needs you: they never count on the badge. */
+  reports: RunReport[];
   /** The daemon's `boot`: an item's session ids only mean something on the same one. */
   boot: number;
   /** The session on screen, its screen, and its exit once it has one. */
@@ -175,6 +179,7 @@ export const useApp = create<State>(() => ({
   quota: null,
   plans: [],
   disk: { low: [], since: 0 },
+  reports: [],
   boot: 0,
   openId: null,
   screen: null,
@@ -449,6 +454,9 @@ function onPush(msg: ServerMsg): void {
       break;
     case "quota":
       set({ quota: msg.quota, plans: msg.plans ?? [] });
+      break;
+    case "reports":
+      set({ reports: msg.items });
       break;
     case "disk": {
       const was = get().disk;
@@ -1546,6 +1554,19 @@ export async function shipMerged(only: number[]): Promise<void> {
       only,
     });
     if (reply.t === "shipped") toast(shippedSummary(reply.shipped, reply.kept));
+  } catch (e) {
+    toast((e as Error).message);
+  }
+}
+
+/** Marks a report read (#450): it leaves the Inbox for History's Reports. Shown
+ * read at once; the daemon's push confirms it. */
+export async function readReport(id: number): Promise<void> {
+  const reports = get().reports;
+  if (!conn || !reports.some((r) => r.id === id && !r.read)) return;
+  set({ reports: reports.map((r) => (r.id === id ? { ...r, read: true } : r)) });
+  try {
+    await conn.request({ t: "mark_report_read", id });
   } catch (e) {
     toast((e as Error).message);
   }

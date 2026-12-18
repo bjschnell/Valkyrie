@@ -446,6 +446,39 @@ focused. A session that has ended resumes with `R`. The other windows (today,
 3 days and longer) keep the by-day timeline with the supervisor's steps, and
 `y` or Copy copies the markdown.
 
+## Reports from unattended runs
+
+A run nobody watches, such as a scheduled job, shouldn't put a line in Needs you
+every time it ends. Start it unattended and it files a **report** instead:
+
+```sh
+valk new --unattended mail --push failure -- claude -p "triage my inbox"
+valk new --unattended disk --push never -- sh -c 'df -h /'
+```
+
+The report records how the run ended and what it said. It's filed once per run,
+at whichever comes first:
+
+- a turn ends: done, with the agent's whole last reply
+- it asks a question or for a permission: failed, with what it asked, since
+  nobody is there to answer
+- a failed turn, or the program exits non-zero: failed. An exit quotes the
+  screen's last lines, so a plain command's output is its report.
+
+A report never counts toward Needs you, the badge or the tray. Unread ones are
+listed under **Reports** in the Inbox, next to Needs you. Opening one marks it
+read and moves it to History: History → Reports in the web app, `u` in the TUI.
+It stays there for 30 days.
+
+`--push` sets when a report goes to your phone: `always`, `failure` (the
+default) or `never`. A push goes out as soon as the report is filed, whether or
+not you're at the desk. Tapping it opens the report.
+
+Each run is a session of its own, so its output never lands in a conversation
+you're having. A run that stopped on a question stays open: open it from the
+report (`s` in the TUI, Session in the web app) to answer. The session keeps its
+unattended mark across a daemon restart.
+
 ## Merging the ready PRs in one pass
 
 When several pull requests are ready, the Inbox lists a `merge PR #N` row for
