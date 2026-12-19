@@ -41,6 +41,10 @@ import type {
   Quota,
   LowDisk,
   RunReport,
+  Job,
+  JobAction,
+  JobRunRecord,
+  JobView,
   QueueItem,
   ReviewAction,
   Row,
@@ -129,6 +133,9 @@ interface State {
   /** Unattended runs' reports (#450), newest first, pushed with the queue. Apart
    * from Needs you: they never count on the badge. */
   reports: RunReport[];
+  /** Scheduled jobs (#477), pushed with the queue and on every change; null
+   * until the first push, so a page can tell none from not yet. */
+  jobs: JobView[] | null;
   /** The daemon's `boot`: an item's session ids only mean something on the same one. */
   boot: number;
   /** The session on screen, its screen, and its exit once it has one. */
@@ -180,6 +187,7 @@ export const useApp = create<State>(() => ({
   plans: [],
   disk: { low: [], since: 0 },
   reports: [],
+  jobs: null,
   boot: 0,
   openId: null,
   screen: null,
@@ -457,6 +465,9 @@ function onPush(msg: ServerMsg): void {
       break;
     case "reports":
       set({ reports: msg.items });
+      break;
+    case "jobs":
+      set({ jobs: msg.jobs });
       break;
     case "disk": {
       const was = get().disk;
@@ -1570,6 +1581,45 @@ export async function readReport(id: number): Promise<void> {
   } catch (e) {
     toast((e as Error).message);
   }
+}
+
+/** Asks the daemon about or changes its scheduled jobs (#477). Changes are the
+ * user's, which a paired device is; the push brings the new list. Throws the
+ * daemon's error, word for word: its checks are `valk jobs add`'s. */
+async function jobs(action: JobAction) {
+  if (!conn) throw new Error("not connected");
+  return conn.request({ t: "jobs", action });
+}
+
+/** Adds a job, or replaces the one of its name. The daemon's refusal, or null. */
+export async function putJob(job: Job, replace: boolean): Promise<string | null> {
+  try {
+    await jobs({ do: "put", job, replace });
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** Removes, pauses or resumes, or runs a job; a refusal is a toast. True when it took. */
+export async function jobAct(
+  action: Extract<JobAction, { do: "remove" | "pause" | "run" }>,
+  done?: string,
+): Promise<boolean> {
+  try {
+    await jobs(action);
+    if (done) toast(done);
+    return true;
+  } catch (e) {
+    toast((e as Error).message);
+    return false;
+  }
+}
+
+/** A job's runs, newest first. */
+export async function jobRuns(name: string): Promise<JobRunRecord[]> {
+  const reply = await jobs({ do: "history", name });
+  return reply.t === "job_runs" ? reply.runs : [];
 }
 
 /** Deletes every worktree's idle cargo build output (#300), toasting what it freed. */

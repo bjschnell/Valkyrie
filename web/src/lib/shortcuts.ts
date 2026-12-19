@@ -37,7 +37,10 @@ export type PageKey =
   | "run"
   | "watch"
   | "reports"
-  | "report";
+  | "report"
+  | "jobs"
+  | "job"
+  | "job-form";
 
 /** Whether a key press toggles the sheet: a bare `?`, never while you're typing. */
 export function shortcutsKey(e: KeyLike, target: Element | null): boolean {
@@ -59,7 +62,7 @@ function everywhere(mac: boolean): Section {
       { keys: [[alt, "P"]], does: "Back to the last session" },
       { keys: [[alt, "H"]], does: "Home" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
-      { keys: [["g", "i"], ["g", "b"], ["g", "m"], ["g", "h"]], does: "Inbox, Backlog, Memory, History (not in a session)" },
+      { keys: [["g", "i"], ["g", "b"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Inbox, Backlog, Jobs, Memory, History (not in a session)" },
     ],
   };
 }
@@ -169,6 +172,25 @@ export const PAGE_KEYS = {
     q: "Go back",
   },
   report: { q: "Go back", Escape: "Go back", s: "Open the run's session, while it's there" },
+  jobs: {
+    j: "Pick the next, previous job",
+    k: "Pick the next, previous job",
+    Enter: "Open it",
+    o: "Open it",
+    a: "Add a job",
+    Escape: "Unpick it, or go back",
+  },
+  job: {
+    j: "Pick the next, previous run",
+    k: "Pick the next, previous run",
+    Enter: "Open the run's report, or its session",
+    r: "Run it now",
+    R: "Retry the failed run",
+    p: "Pause or resume it",
+    e: "Edit it",
+    Escape: "Unpick it, or go back",
+    q: "Go back",
+  },
 } as const satisfies Partial<Record<PageKey, Record<string, string>>>;
 
 /** The pages whose plain keys are in PAGE_KEYS. */
@@ -193,10 +215,13 @@ const TITLE: Record<PageKey, string> = {
   watch: "Watch",
   reports: "Reports",
   report: "Report",
+  jobs: "Jobs",
+  job: "Job",
+  "job-form": "Job",
 };
 
 /** How a key reads on a keycap. */
-const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"] };
+const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"], R: ["Shift", "R"] };
 
 /** What the keys do on `page`, and then what they do everywhere. */
 export function sections(page: PageKey, mac: boolean): Section[] {
