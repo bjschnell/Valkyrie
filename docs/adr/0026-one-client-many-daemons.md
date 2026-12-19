@@ -1,6 +1,6 @@
 # ADR-0026: One client drives many daemons, over the tailnet
 
-Status: proposed (2026-12-18), backlog #455, a piece of #449
+Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485
 
 Builds on ADR-0009 (add a device), ADR-0010 (the dev token), ADR-0020 (the
 desktop app) and ADR-0023 (the daemon owns the web server).

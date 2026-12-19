@@ -141,7 +141,16 @@ take?: boolean, branch?: string | null, pr?: string | null, }
 /**
  * An address like `127.0.0.1:8790` or `0.0.0.0:8790`.
  */
-listen?: string | null, url?: string | null, }
+listen?: string | null, url?: string | null, 
+/**
+ * `host_listen` (ADR-0026 §1): the host listener for the user's other
+ * machines, on this machine's tailnet addresses only. Off by default.
+ */
+host_listen?: boolean | null, 
+/**
+ * `host_port`: the host listener's port, 7879 unless set.
+ */
+host_port?: number | null, }
   | { "t": "follow_main", req: number, on?: boolean | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
@@ -656,6 +665,29 @@ anchors?: Array<string>,
  * never stored.
  */
 review?: string | null, };
+
+/**
+ * The host listener for the user's other machines (ADR-0026 §1): `host_listen`
+ * and `host_port`, and where it listens or why it doesn't.
+ */
+export type HostListenState = { 
+/**
+ * `host_listen` in `settings.toml`, off by default.
+ */
+on: boolean, 
+/**
+ * `host_port`, 7879 unless set.
+ */
+port: number, 
+/**
+ * The tailnet addresses it binds, as `ip:port`; empty when it doesn't.
+ */
+addrs: Array<string>, 
+/**
+ * Why it isn't listening while on: Tailscale missing or logged out, the
+ * web server off, a development daemon.
+ */
+note?: string | null, };
 
 export type Item = { 
 /**
@@ -1570,7 +1602,12 @@ exe?: string | null,
  * there no longer means the same build. `None` from a daemon before it, or
  * where that's unknown (Windows).
  */
-binary?: [number, number] | null, }
+binary?: [number, number] | null, 
+/**
+ * The daemon's release, `CARGO_PKG_VERSION` (ADR-0026 §3): what a
+ * connections screen shows for a host. `None` from a daemon before it.
+ */
+version?: string | null, }
   | { "t": "clients", clients: Array<ConnectedClient>, }
   | { "t": "presence", last_ms: number, }
   | { "t": "session", info: SessionInfo, }
@@ -2230,7 +2267,11 @@ url?: string | null,
  * What phones open without `web_url`: the tailnet name when Tailscale runs
  * here, else the listen address.
  */
-default_url: string, run: WebRun, };
+default_url: string, run: WebRun, 
+/**
+ * The host listener (ADR-0026 §1). Off from a daemon before it.
+ */
+host: HostListenState, };
 
 /**
  * A repository's pages, as `Wiki` replies.
