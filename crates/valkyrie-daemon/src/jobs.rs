@@ -209,6 +209,16 @@ pub(crate) fn check(job: &Job) -> Result<()> {
                 "unknown agent {agent:?}: claude, codex or pi"
             );
             ensure!(!model.trim().is_empty(), "an agent job pins its model");
+            if let JobRun::Agent {
+                fallback_model: Some(fallback),
+                ..
+            } = &job.run
+            {
+                ensure!(
+                    !fallback.trim().is_empty() && fallback != model,
+                    "a fallback model is another model than the job's"
+                );
+            }
             ensure!(!prompt.trim().is_empty(), "an agent job needs a prompt");
             if let JobEnv::File(path) = env {
                 read_env_file(path)?;
@@ -388,6 +398,23 @@ fn agent_of(job: &Job) -> &str {
     }
 }
 
+/// `job` on its fallback model, if it has one: what runs after its model
+/// server couldn't be reached (#454). It has no fallback of its own.
+fn on_fallback(job: &Job) -> Option<(Job, String)> {
+    let mut job = job.clone();
+    let JobRun::Agent {
+        model,
+        fallback_model,
+        ..
+    } = &mut job.run
+    else {
+        return None;
+    };
+    let fallback = fallback_model.take()?;
+    *model = fallback.clone();
+    Some((job, fallback))
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -489,16 +516,24 @@ impl Registry {
             jobs.save(&book);
             return Ok(run);
         }
+        // A fallback run's report and tab say so (#454): its job's own name stays
+        // on the run, for its history.
+        let label = match (&job.run, trigger) {
+            (JobRun::Agent { model, .. }, Trigger::Fallback) => {
+                format!("{} (fallback {model})", job.name)
+            }
+            _ => job.name.clone(),
+        };
         let started = command(job, &job.folder).and_then(|command| {
             let spec = SpawnSpec {
                 command,
                 cwd: Some(job.folder.clone()),
-                name: Some(format!("job: {}", job.name)),
+                name: Some(format!("job: {label}")),
                 size: SIZE,
                 env: run_env(job)?,
                 profile: job.profile,
                 unattended: Some(Unattended {
-                    job: job.name.clone(),
+                    job: label.clone(),
                     push: job.push,
                 }),
                 ..Default::default()
@@ -522,7 +557,7 @@ impl Registry {
                     job.folder.clone(),
                     agent_of(job),
                     &Unattended {
-                        job: job.name.clone(),
+                        job: label.clone(),
                         push: job.push,
                     },
                     crate::reports::Ending {
@@ -628,8 +663,12 @@ impl Registry {
             return;
         }
         let mut book = jobs.book.locked();
+        let mut fallbacks = Vec::new();
+        let Book {
+            jobs: kept, runs, ..
+        } = &mut *book;
         for (id, exit, report, usage, lost) in done {
-            let Some(run) = book.runs.iter_mut().find(|r| r.id == id) else {
+            let Some(run) = runs.iter_mut().find(|r| r.id == id) else {
                 continue;
             };
             run.ended_ms = Some(now);
@@ -645,10 +684,30 @@ impl Registry {
                     None => (false, Some("ended without an exit code".to_owned())),
                 },
             };
+            // Its model server was down: the unreachable report stands, and the
+            // job's fallback model runs once, at once (#454).
+            let unreachable = why.as_deref() == Some(valkyrie_proto::report::UNREACHABLE);
+            let fallback = kept
+                .iter()
+                .find(|e| e.job.name == run.job)
+                .filter(|_| unreachable && run.trigger != Trigger::Fallback)
+                .and_then(|e| on_fallback(&e.job));
             run.ok = Some(ok);
-            run.why = why;
+            run.why = match &fallback {
+                Some((_, model)) => {
+                    Some(format!("{}; fell back to {model}", why.unwrap_or_default()))
+                }
+                None => why,
+            };
+            fallbacks.extend(fallback.map(|(job, _)| job));
         }
         jobs.save(&book);
+        drop(book);
+        for job in fallbacks {
+            if let Err(e) = self.fire(&job, Trigger::Fallback, now) {
+                tracing::warn!(job = %job.name, "fallback didn't fire: {e:#}");
+            }
+        }
     }
 
     /// Closes the sessions of runs that ended `CLOSE_AFTER` ago, so a day of
@@ -870,6 +929,7 @@ mod tests {
         JobRun::Agent {
             agent: agent.into(),
             model: "m".into(),
+            fallback_model: None,
             prompt: "triage the inbox".into(),
             env: JobEnv::Inherit,
             permission: None,
@@ -1423,6 +1483,134 @@ mod tests {
         registry
             .jobs_request(JobAction::Remove { name: name() }, None)
             .unwrap();
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pi on a local model whose server is down (backlog #454): the run files
+    /// a "model server unreachable" report naming the job and model, then the
+    /// job's fallback model runs once and files its own. A fallback run that
+    /// can't reach its server either doesn't fall back again.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreachable_local_model_reports_and_falls_back_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let (registry, dir) = registry("fallback");
+        as_caller(None, false);
+        // A stand-in pi: the local model's server refuses, the fallback answers
+        // unless the folder says it is down too.
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let pi = bin.join("pi");
+        std::fs::write(
+            &pi,
+            "#!/bin/sh\ncase \"$*\" in\n*lan/qwen*|*down/*) echo 'Connection error.: connect ECONNREFUSED 100.64.0.7:8080'; exit 1;;\nesac\necho 'triaged 4 mails'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = dir.join("pi.env");
+        std::fs::write(&env, format!("PATH={}:/usr/bin:/bin\n", bin.display())).unwrap();
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let pi_job = |name: &str, model: &str, fallback: Option<&str>| Job {
+            name: name.into(),
+            folder: dir.clone(),
+            push: PushPolicy::Never,
+            run: JobRun::Agent {
+                agent: "pi".into(),
+                model: model.into(),
+                fallback_model: fallback.map(str::to_owned),
+                prompt: "triage the inbox".into(),
+                env: JobEnv::File(env.clone()),
+                permission: None,
+                allowed_tools: Vec::new(),
+                mcp_config: None,
+            },
+            ..job(agent("pi", &[]))
+        };
+        let put = |j: Job| {
+            registry
+                .jobs_request(
+                    JobAction::Put {
+                        job: Box::new(j),
+                        replace: false,
+                    },
+                    None,
+                )
+                .unwrap()
+        };
+        let run = |name: &str| {
+            registry
+                .jobs_request(
+                    JobAction::Run {
+                        name: name.into(),
+                        retry: false,
+                    },
+                    None,
+                )
+                .unwrap()
+        };
+        put(pi_job("mail", "lan/qwen", Some("anthropic/haiku")));
+        run("mail");
+        let runs = wait_runs(&registry, "mail", |r| {
+            r.len() == 2 && r.iter().all(|r| r.ended_ms.is_some())
+        });
+        let (fallback, first) = (&runs[0], &runs[1]);
+        assert_eq!(first.trigger, Trigger::Now);
+        assert_eq!(first.ok, Some(false));
+        assert_eq!(
+            first.why.as_deref(),
+            Some("model server unreachable; fell back to anthropic/haiku")
+        );
+        assert_eq!(fallback.trigger, Trigger::Fallback);
+        assert_eq!(fallback.ok, Some(true), "{fallback:?}");
+        let reports = registry.host.reports.list();
+        let of = |id| reports.iter().find(|r| Some(r.id) == id).unwrap();
+        let down = of(first.report);
+        assert_eq!(down.job, "mail");
+        assert_eq!(
+            down.why.as_deref(),
+            Some(valkyrie_proto::report::UNREACHABLE)
+        );
+        assert!(
+            down.message
+                .starts_with("mail: the model server for lan/qwen is unreachable."),
+            "{down:?}"
+        );
+        let after = of(fallback.report);
+        assert_eq!(after.job, "mail (fallback anthropic/haiku)");
+        assert!(
+            after.ok && after.message.contains("triaged 4 mails"),
+            "{after:?}"
+        );
+
+        // Both down: two unreachable reports, and no third run.
+        put(pi_job("both", "lan/qwen", Some("down/qwen")));
+        run("both");
+        let runs = wait_runs(&registry, "both", |r| {
+            r.len() == 2 && r.iter().all(|r| r.ended_ms.is_some())
+        });
+        assert_eq!(runs[0].trigger, Trigger::Fallback);
+        assert_eq!(
+            runs[0].why.as_deref(),
+            Some(valkyrie_proto::report::UNREACHABLE)
+        );
+        registry.settle_runs(now_ms());
+        assert_eq!(wait_runs(&registry, "both", |_| true).len(), 2);
+
+        // No fallback: the unreachable report is the run's end.
+        put(pi_job("solo", "lan/qwen", None));
+        run("solo");
+        let runs = wait_runs(&registry, "solo", |r| r[0].ended_ms.is_some());
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].why.as_deref(),
+            Some(valkyrie_proto::report::UNREACHABLE)
+        );
+        for r in runs.iter().chain(&wait_runs(&registry, "mail", |_| true)) {
+            if let Some((sid, _)) = r.session {
+                let _ = registry.kill_session(sid);
+            }
+        }
         AS_CALLER.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }

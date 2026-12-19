@@ -1749,6 +1749,13 @@ impl Session {
         }) else {
             return;
         };
+        // An agent's run that never reached its model server says so (#454);
+        // a plain command's output is its own.
+        let ending = if self.adapter.name() == "generic" {
+            ending
+        } else {
+            crate::reports::unreachable(ending, &state.run, &run.job, &self.command)
+        };
         state.run.reported = true;
         let report = self.reports.file(
             (self.id, self.created_unix),

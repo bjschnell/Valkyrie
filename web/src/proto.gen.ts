@@ -911,9 +911,16 @@ export type JobRun = { "kind": "agent",
  */
 agent: string, 
 /**
- * Pinned per job: the agent's own model name.
+ * Pinned per job: the agent's own model name. For pi on a local
+ * server, `provider/id` from pi's own `models.json`.
  */
 model: string, 
+/**
+ * Run once more on this model, at once, when a run fails because its
+ * model server can't be reached (backlog #454). That run files its own
+ * report, beside the unreachable one; it never falls back again.
+ */
+fallback_model?: string | null, 
 /**
  * The prompt, or `@path` (relative to the folder) to read it from
  * that file when the job fires.
@@ -2153,7 +2160,7 @@ export type TermColors = { fg: [number, number, number], bg: [number, number, nu
 /**
  * What set a run off.
  */
-export type Trigger = "schedule" | "missed" | "now" | "retry" | "unknown";
+export type Trigger = "schedule" | "missed" | "now" | "retry" | "fallback" | "unknown";
 
 /**
  * A session started with nobody watching it (`SpawnSpec::unattended`): a

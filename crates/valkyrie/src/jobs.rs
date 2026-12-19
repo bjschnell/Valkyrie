@@ -83,9 +83,15 @@ pub struct Spec {
     /// The agent: claude, codex or pi.
     #[arg(long, conflicts_with = "command")]
     agent: Option<String>,
-    /// The agent's model, pinned for every run.
+    /// The agent's model, pinned for every run. For pi on a local server,
+    /// `provider/id` from pi's models.json, e.g. `lan/qwen4:35b-a3b`.
     #[arg(long)]
     model: Option<String>,
+    /// Run once more on this model when a run can't reach its model server
+    /// (a local model's box is down); `none` clears it. The unreachable run
+    /// still files its report, and the fallback run files its own.
+    #[arg(long, value_name = "MODEL|none")]
+    fallback_model: Option<String>,
     /// What to ask, or @FILE (relative to the folder) to read it at each run.
     #[arg(long)]
     prompt: Option<String>,
@@ -163,6 +169,7 @@ impl Spec {
             JobRun::Agent {
                 agent,
                 model: self.model.clone().context("an agent job pins its --model")?,
+                fallback_model: self.fallback_model.clone().filter(|m| m != "none"),
                 prompt: self.prompt.clone().context("an agent job needs a --prompt")?,
                 env: env_of(self.env.as_deref().context(
                     "an agent job names its account: --env FILE, or --env inherit for the daemon's login",
@@ -173,13 +180,14 @@ impl Spec {
             }
         } else {
             if self.model.is_some()
+                || self.fallback_model.is_some()
                 || self.prompt.is_some()
                 || self.permission.is_some()
                 || !self.allow.is_empty()
                 || self.mcp_config.is_some()
             {
                 bail!(
-                    "--model, --prompt, --permission, --allow and --mcp-config are for agent jobs"
+                    "--model, --fallback-model, --prompt, --permission, --allow and --mcp-config are for agent jobs"
                 );
             }
             JobRun::Command {
@@ -225,6 +233,7 @@ impl Spec {
             JobRun::Agent {
                 agent,
                 model,
+                fallback_model,
                 prompt,
                 env,
                 permission,
@@ -239,6 +248,9 @@ impl Spec {
                 }
                 if let Some(m) = self.model {
                     *model = m;
+                }
+                if let Some(m) = self.fallback_model {
+                    *fallback_model = (m != "none").then_some(m);
                 }
                 if let Some(p) = self.prompt {
                     *prompt = p;
@@ -257,7 +269,11 @@ impl Spec {
                 }
             }
             JobRun::Command { argv, env } => {
-                if self.agent.is_some() || self.model.is_some() || self.prompt.is_some() {
+                if self.agent.is_some()
+                    || self.model.is_some()
+                    || self.fallback_model.is_some()
+                    || self.prompt.is_some()
+                {
                     bail!("a command job can't become an agent job; remove it and add it again");
                 }
                 if !self.command.is_empty() {
@@ -374,8 +390,18 @@ fn print_jobs(jobs: &[JobView]) {
         let j = &v.job;
         let what = match &j.run {
             JobRun::Agent {
-                agent, model, env, ..
-            } => format!("{agent} {model} as {}", env.describe()),
+                agent,
+                model,
+                fallback_model,
+                env,
+                ..
+            } => {
+                let fallback = fallback_model
+                    .as_ref()
+                    .map(|m| format!(" (fallback {m})"))
+                    .unwrap_or_default();
+                format!("{agent} {model}{fallback} as {}", env.describe())
+            }
             JobRun::Command { argv, .. } => argv.join(" "),
         };
         let next = if j.paused {
@@ -423,6 +449,7 @@ fn run_line(r: &JobRunRecord) -> String {
         Trigger::Missed => "missed while down",
         Trigger::Now => "by hand",
         Trigger::Retry => "retry",
+        Trigger::Fallback => "on the fallback model",
         Trigger::Unknown => "?",
     };
     format!(
