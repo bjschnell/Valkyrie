@@ -5,7 +5,9 @@
 
 pub mod auth;
 pub mod chat;
+pub mod gate;
 mod host;
+mod hostlisten;
 pub mod notify;
 pub mod places;
 pub mod proof;
@@ -57,6 +59,10 @@ pub struct Options {
     /// Started by the daemon (backlog #316): no pairing code, and it stops by
     /// itself once the `web_server` setting goes off or the daemon goes away.
     pub managed: bool,
+    /// Also listen on this port on this machine's tailnet addresses, for the
+    /// user's other machines (`host_listen`, ADR-0026). The daemon passes it only
+    /// to the server it keeps from the settings, never a `--dev` one's.
+    pub host_port: Option<u16>,
 }
 
 /// How often a managed server looks at its setting and its daemon.
@@ -267,6 +273,9 @@ pub async fn run(opts: Options) -> Result<()> {
         hosts,
     });
     tokio::spawn(notify::run(app.clone()));
+    if let Some(port) = opts.host_port {
+        tokio::spawn(hostlisten::keep(app.clone(), port));
+    }
     let watch = app.clone();
     let managed = opts.managed.then(|| app.socket.clone());
     let router = router(app);
@@ -311,6 +320,39 @@ fn router(app: Arc<App>) -> Router {
             known_host,
         ))
         .with_state(app)
+}
+
+/// The host listener's routes (ADR-0026 §1-2): only the bridge and pairing. No
+/// Host or Origin check: the gate let in only the user's own machines, and the
+/// page a browser shows from there is another host's (the home server's).
+pub(crate) fn host_router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/api/pair", post(host_pair))
+        .route("/ws", get(host_ws))
+        .with_state(app)
+}
+
+/// `/api/pair` over the host listener: the device is named for the machine it
+/// came through as well ("phone via box").
+async fn host_pair(
+    State(app): State<Arc<App>>,
+    axum::extract::ConnectInfo(node): axum::extract::ConnectInfo<hostlisten::Node>,
+    Json(mut req): Json<PairRequest>,
+) -> Response {
+    req.name = format!("{} via {}", req.name.trim(), node.name);
+    pair(State(app), Json(req)).await
+}
+
+/// `/ws` over the host listener: a device token of this host, never the
+/// development token.
+async fn host_ws(
+    State(app): State<Arc<App>>,
+    axum::extract::ConnectInfo(node): axum::extract::ConnectInfo<hostlisten::Node>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    tracing::debug!(node = node.name, peer = %node.addr, "host listener /ws");
+    bridge_for(app, &headers, upgrade, false)
 }
 
 /// Refuses a request whose Host isn't a name this server is known by (`host`).
@@ -750,6 +792,27 @@ async fn ws(
     if !same_origin(&headers) {
         return (StatusCode::FORBIDDEN, "cross-origin").into_response();
     }
+    bridge_for(app, &headers, upgrade, true)
+}
+
+/// The device `token` stands for. `dev_ok`: the development token counts on a
+/// development daemon (never on the host listener, where it's public).
+fn token_device(app: &App, token: &str, dev_ok: bool) -> Option<auth::Device> {
+    if token == auth::DEV_TOKEN && !dev_ok {
+        return None;
+    }
+    app.check(token)
+}
+
+/// The bridge for the device whose token the subprotocol header carries; a
+/// refusal closes with 4401. `dev_ok`: the development token counts (never on
+/// the host listener).
+fn bridge_for(
+    app: Arc<App>,
+    headers: &HeaderMap,
+    upgrade: WebSocketUpgrade,
+    dev_ok: bool,
+) -> Response {
     let token = headers
         .get(header::SEC_WEBSOCKET_PROTOCOL)
         .and_then(|v| v.to_str().ok())
@@ -758,7 +821,7 @@ async fn ws(
         .find_map(|p| p.trim().strip_prefix("bearer."))
         .unwrap_or("")
         .to_string();
-    let Some(device) = app.check(&token) else {
+    let Some(device) = token_device(&app, &token, dev_ok) else {
         // Upgraded only to close with 4401: a refused handshake looks like a
         // network drop to the browser, and the app must tell "pair again" apart.
         return upgrade
@@ -1286,6 +1349,83 @@ mod tests {
             "never written as a device"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The host listener never takes the development token, even on a
+    /// development daemon (which never opens one anyway); paired devices pass.
+    #[test]
+    fn the_host_listener_refuses_the_dev_token() {
+        let app = test_app("hostdev");
+        let paired = app
+            .store
+            .pair(&app.store.new_code().unwrap(), "phone")
+            .unwrap();
+        app.set_dev(true);
+        assert!(token_device(&app, auth::DEV_TOKEN, true).is_some());
+        assert!(token_device(&app, auth::DEV_TOKEN, false).is_none());
+        assert!(token_device(&app, &paired, false).is_some());
+        assert!(token_device(&app, "nonsense", false).is_none());
+    }
+
+    /// Over the host listener only `/ws` and `/api/pair` answer, `/ws` without
+    /// an Origin check, and a device paired there is named for the machine it
+    /// came through.
+    #[tokio::test]
+    async fn the_host_listener_serves_the_bridge_and_pairing_only() {
+        use axum::extract::connect_info::MockConnectInfo;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let app = Arc::new(test_app("hostroutes"));
+        let code = app.store.new_code().unwrap();
+        let node = hostlisten::Node {
+            addr: "100.64.0.9:41000".parse().unwrap(),
+            name: "box".into(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = host_router(app.clone()).layer(MockConnectInfo(node));
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        let ask = |req: String| async move {
+            let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            tcp.write_all(req.as_bytes()).await.unwrap();
+            let mut out = vec![0; 4096];
+            let n = tcp.read(&mut out).await.unwrap();
+            String::from_utf8_lossy(&out[..n]).into_owned()
+        };
+        let body = format!(r#"{{"code":"{code}","name":" phone "}}"#);
+        let paired = ask(format!(
+            "POST /api/pair HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        assert!(paired.starts_with("HTTP/1.1 200"), "{paired}");
+        assert!(
+            app.store
+                .devices()
+                .iter()
+                .any(|d| d.name == "phone via box")
+        );
+        // The page isn't this host's, so no Origin check: the handshake goes on
+        // (and a missing token closes it with 4401, not a refusal).
+        let ws = ask(
+            "GET /ws HTTP/1.1\r\nHost: x\r\nOrigin: http://home.example\r\n\
+             Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(ws.starts_with("HTTP/1.1 101"), "{ws}");
+        // Nothing else: not the app, not the API.
+        for path in ["/", "/api/code"] {
+            let r = ask(format!(
+                "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(
+                r.starts_with("HTTP/1.1 404") || r.starts_with("HTTP/1.1 405"),
+                "{path}: {r}"
+            );
+        }
     }
 
     /// A served router on a free port, and its address.

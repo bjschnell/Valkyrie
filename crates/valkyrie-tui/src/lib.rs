@@ -3004,6 +3004,21 @@ impl App {
             self.client.web_server_config(on, listen, url),
         )
         .await;
+        self.web_loaded(asked);
+    }
+
+    /// Turns the host listener (ADR-0026 §1) on or off, for the web server page.
+    async fn load_web_host(&mut self, on: bool) {
+        let asked = tokio::time::timeout(PREVIEW_WAIT * 4, self.client.web_server_host(on)).await;
+        self.web_loaded(asked);
+    }
+
+    /// What the daemon said about its web server, onto the page and the settings
+    /// panel's Web server row.
+    fn web_loaded(
+        &mut self,
+        asked: Result<anyhow::Result<valkyrie_proto::WebServerState>, tokio::time::error::Elapsed>,
+    ) {
         let state = match asked {
             Ok(Ok(state)) => Ok(state),
             Ok(Err(e)) => Err(format!("{e:#}")),
@@ -3044,6 +3059,7 @@ impl App {
                     return;
                 }
                 webserver::Do::Set { on, listen, url } => self.load_web(on, listen, url).await,
+                webserver::Do::Host(on) => self.load_web_host(on).await,
             }
         }
     }
@@ -11592,6 +11608,7 @@ mod tests {
                             url: None,
                             default_url: "http://127.0.0.1:8790".into(),
                             run: valkyrie_proto::WebRun::Running,
+                            host: Default::default(),
                         },
                     },
                     ClientMsg::FollowMain { on, .. } => Reply::FollowMain {
@@ -14948,6 +14965,7 @@ mod tests {
                 url: None,
                 default_url: "https://thor.tail1.ts.net".into(),
                 run: valkyrie_proto::WebRun::Taken,
+                host: Default::default(),
             }));
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal

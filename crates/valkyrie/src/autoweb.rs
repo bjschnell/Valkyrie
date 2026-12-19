@@ -17,7 +17,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 use valkyrie_daemon::web::{self, Report};
 use valkyrie_proto::NoWindow as _;
-use valkyrie_proto::{WebRun, WebServerState};
+use valkyrie_proto::{HostListenState, WebRun, WebServerState};
 
 /// The setting, and the environment variable that overrides it for one run.
 pub const KEY: &str = "web_server";
@@ -43,14 +43,22 @@ pub struct Place {
     /// `web_url`: the name phones open (a proxy, a tunnel, a MagicDNS alias).
     /// None leaves it to `valk web`: the tailnet name, else the listen address.
     pub url: Option<String>,
+    /// `host_port` while `host_listen` is on (ADR-0026 §1): the host listener on
+    /// this machine's tailnet addresses. Only the server kept from the settings
+    /// has one; a pinned or `--dev` daemon's never does.
+    pub host: Option<u16>,
 }
 
 impl Place {
     pub fn now() -> Place {
-        Place::from(
-            valkyrie_proto::setting(web::LISTEN).as_deref(),
-            valkyrie_proto::setting(web::URL).as_deref(),
-        )
+        let (host_on, port) = web::host_now();
+        Place {
+            host: host_on.then_some(port),
+            ..Place::from(
+                valkyrie_proto::setting(web::LISTEN).as_deref(),
+                valkyrie_proto::setting(web::URL).as_deref(),
+            )
+        }
     }
 
     fn from(listen: Option<&str>, url: Option<&str>) -> Place {
@@ -67,7 +75,11 @@ impl Place {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(str::to_string);
-        Place { listen, url }
+        Place {
+            listen,
+            url,
+            host: None,
+        }
     }
 
     /// `valk web`'s arguments after `web`.
@@ -79,6 +91,9 @@ impl Place {
         ];
         if let Some(url) = &self.url {
             args.extend(["--url".into(), url.clone()]);
+        }
+        if let Some(port) = self.host {
+            args.extend(["--host-port".into(), port.to_string()]);
         }
         args
     }
@@ -102,6 +117,7 @@ pub fn mode(socket: &Path, dev: bool, web: Option<SocketAddr>) -> Option<Mode> {
         Some(listen) => Some(Mode::Pinned(Place {
             listen,
             url: Some(format!("http://{listen}")),
+            host: None,
         })),
         None if !dev && socket == valkyrie_proto::default_socket_path() => Some(Mode::Settings),
         None => None,
@@ -111,6 +127,36 @@ pub fn mode(socket: &Path, dev: bool, web: Option<SocketAddr>) -> Option<Mode> {
 /// How long the default phone URL (the tailnet name) is trusted before
 /// `tailscale status` is asked again.
 const DEFAULT_URL_EVERY: Duration = Duration::from_secs(60);
+
+/// How long the tailnet addresses the host listener binds are trusted: the
+/// server itself looks again this often.
+const HOST_EVERY: Duration = Duration::from_secs(30);
+
+/// The host listener as the page shows it, for a server started with `place`:
+/// where it binds (this machine's tailnet addresses, as the server finds them)
+/// or why it doesn't.
+fn host_report(place: &Place, me: Option<&valkyrie_web::gate::Me>) -> HostListenState {
+    let Some(port) = place.host else {
+        return HostListenState::default();
+    };
+    let addrs: Vec<String> = me
+        .map(|me| {
+            me.ips
+                .iter()
+                .map(|ip| SocketAddr::new(*ip, port).to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let note = addrs
+        .is_empty()
+        .then(|| "Tailscale isn't running or is logged out here".to_string());
+    HostListenState {
+        on: true,
+        port,
+        addrs,
+        note,
+    }
+}
 
 /// Says the server is starting, before the daemon answers anyone: `valk web up`
 /// asked in the moment before `keep`'s first look would otherwise read a daemon
@@ -126,6 +172,7 @@ pub fn starting(mode: &Mode) {
         url: place.url.clone(),
         default_url: pinned.then(|| place.url.clone()).flatten(),
         pinned,
+        host: HostListenState::default(),
     });
 }
 
@@ -139,6 +186,8 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
     let mut child: Option<(Kid, Place)> = Kid::adopt();
     web::server(child.as_ref().and_then(|(c, _)| c.pid()));
     let mut default_url: Option<(SocketAddr, String, Instant)> = None;
+    // This machine on its tailnet, for the host listener's line on the page.
+    let mut tailnet: Option<(Option<valkyrie_web::gate::Me>, Instant)> = None;
     let mut retired = false;
     // What the last look found, so a taken port is logged once, not every look.
     let mut last: Option<WebRun> = None;
@@ -164,7 +213,9 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
                 Kid::forget();
                 child = None;
             } else if *started != place {
-                tracing::info!("web_listen or web_url changed; restarting valk web");
+                tracing::info!(
+                    "web_listen, web_url or the host listener changed; restarting valk web"
+                );
                 c.kill().await;
                 Kid::forget();
                 child = None;
@@ -219,6 +270,17 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
                 default_url = Some((listen, url, Instant::now()));
             }
         }
+        let host_fresh = tailnet
+            .as_ref()
+            .is_some_and(|(_, when)| when.elapsed() < HOST_EVERY);
+        if place.host.is_some()
+            && run == WebRun::Running
+            && !host_fresh
+            && let Ok(me) = tokio::task::spawn_blocking(valkyrie_web::gate::me).await
+        {
+            tailnet = Some((me, Instant::now()));
+        }
+        let host = host_report(&place, tailnet.as_ref().and_then(|(me, _)| me.as_ref()));
         last = Some(run);
         web::report(Report {
             run,
@@ -229,6 +291,7 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
                 false => default_url.as_ref().map(|(_, url, _)| url.clone()),
             },
             pinned,
+            host,
         });
     }
 }
@@ -392,10 +455,11 @@ impl Kid {
     fn record(child: &tokio::process::Child, place: &Place) {
         let Some(pid) = child.id() else { return };
         let text = format!(
-            "{}\n{pid}\n{}\n{}\n",
+            "{}\n{pid}\n{}\n{}\n{}\n",
             std::process::id(),
             place.listen,
-            place.url.as_deref().unwrap_or("")
+            place.url.as_deref().unwrap_or(""),
+            place.host.map(|p| p.to_string()).unwrap_or_default()
         );
         if let Err(e) = std::fs::write(record_file(), text) {
             tracing::warn!("couldn't record the web server's pid: {e}");
@@ -434,7 +498,9 @@ impl Kid {
             return None;
         }
         let _pid: i64 = lines.next()?.trim().parse().ok()?;
-        let place = Place::from(lines.next(), lines.next());
+        let mut place = Place::from(lines.next(), lines.next());
+        // A record from before the host listener has no fifth line.
+        place.host = lines.next().and_then(|p| p.trim().parse().ok());
         #[cfg(unix)]
         return Some((Kid::Adopted(_pid as libc::pid_t), place));
         #[cfg(not(unix))]
@@ -535,6 +601,72 @@ mod tests {
         #[cfg(not(unix))]
         assert!(adopted.is_none(), "no handoff on Windows");
         assert!(Kid::parse("garbage", 4242).is_none());
+        // With the host listener's port on the fifth line.
+        #[cfg(unix)]
+        {
+            let (_, place) = Kid::parse(&format!("{text}7879\n"), 4242).expect("ours");
+            assert_eq!(place.host, Some(7879));
+            assert_eq!(place.url.as_deref(), Some("https://valk.example.com"));
+        }
+    }
+
+    #[test]
+    fn only_the_settings_server_gets_a_host_listener() {
+        // Off by default: no --host-port.
+        assert_eq!(Place::from(None, None).host, None);
+        let on = Place {
+            host: Some(7879),
+            ..Place::from(None, None)
+        };
+        assert_eq!(
+            on.args(),
+            [
+                "--managed",
+                "--listen",
+                "127.0.0.1:8790",
+                "--host-port",
+                "7879"
+            ]
+        );
+        // A `--web ADDR` daemon's never has one, nor does a --dev one (no mode).
+        let pinned = mode(
+            Path::new("/x.sock"),
+            false,
+            Some("127.0.0.1:9999".parse().unwrap()),
+        );
+        assert!(matches!(
+            pinned,
+            Some(Mode::Pinned(Place { host: None, .. }))
+        ));
+        assert_eq!(
+            mode(&valkyrie_proto::default_socket_path(), true, None),
+            None
+        );
+    }
+
+    #[test]
+    fn the_host_listener_line_names_the_tailnet_addresses_or_why_not() {
+        let on = Place {
+            host: Some(7879),
+            ..Place::from(None, None)
+        };
+        let me = valkyrie_web::gate::Me {
+            login: "u@example.com".into(),
+            ips: vec![
+                "100.64.0.7".parse().unwrap(),
+                "fd7a:115c:a1e0::7".parse().unwrap(),
+            ],
+        };
+        let h = host_report(&on, Some(&me));
+        assert_eq!(h.addrs, ["100.64.0.7:7879", "[fd7a:115c:a1e0::7]:7879"]);
+        assert_eq!(h.note, None);
+        let out = host_report(&on, None);
+        assert!(out.on && out.addrs.is_empty());
+        assert!(out.note.unwrap().contains("Tailscale"));
+        assert_eq!(
+            host_report(&Place::from(None, None), Some(&me)),
+            HostListenState::default()
+        );
     }
 
     #[test]

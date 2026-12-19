@@ -708,6 +708,13 @@ pub enum ClientMsg {
         listen: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
+        /// `host_listen` (ADR-0026 §1): the host listener for the user's other
+        /// machines, on this machine's tailnet addresses only. Off by default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_listen: Option<bool>,
+        /// `host_port`: the host listener's port, 7879 unless set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_port: Option<u16>,
     },
     /// Whether the daemon updates itself (backlog #377, #473): `follow_main` in
     /// `settings.toml`, off by default, shown as "Automatically update". On, a
@@ -1246,6 +1253,10 @@ pub enum Reply {
         /// where that's unknown (Windows).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         binary: Option<(u64, u64)>,
+        /// The daemon's release, `CARGO_PKG_VERSION` (ADR-0026 §3): what a
+        /// connections screen shows for a host. `None` from a daemon before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
     },
     Clients {
         clients: Vec<ConnectedClient>,
@@ -1463,7 +1474,31 @@ pub struct WebServerState {
     /// here, else the listen address.
     pub default_url: String,
     pub run: WebRun,
+    /// The host listener (ADR-0026 §1). Off from a daemon before it.
+    #[serde(default)]
+    pub host: HostListenState,
 }
+
+/// The host listener for the user's other machines (ADR-0026 §1): `host_listen`
+/// and `host_port`, and where it listens or why it doesn't.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HostListenState {
+    /// `host_listen` in `settings.toml`, off by default.
+    pub on: bool,
+    /// `host_port`, 7879 unless set.
+    pub port: u16,
+    /// The tailnet addresses it binds, as `ip:port`; empty when it doesn't.
+    #[serde(default)]
+    pub addrs: Vec<String>,
+    /// Why it isn't listening while on: Tailscale missing or logged out, the
+    /// web server off, a development daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `host_port`'s default (ADR-0026 §1).
+pub const HOST_PORT: u16 = 7879;
 
 /// Whether the daemon updates itself (backlog #377, #473), and how it's going.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
