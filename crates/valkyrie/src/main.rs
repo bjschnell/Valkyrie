@@ -356,6 +356,10 @@ enum Cmd {
         /// and it stops once the setting goes off or the daemon goes away.
         #[arg(long, hide = true)]
         managed: bool,
+        /// With --managed: also listen on this port on this machine's tailnet
+        /// addresses, for your other machines (`host_listen`, ADR-0026).
+        #[arg(long, hide = true, requires = "managed")]
+        host_port: Option<u16>,
         #[command(subcommand)]
         action: Option<WebCmd>,
     },
@@ -985,6 +989,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             listen,
             url,
             managed,
+            host_port,
             action,
         }) => match action {
             None if !managed => {
@@ -1015,6 +1020,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     url,
                     restarted,
                     managed,
+                    host_port,
                 })
                 .await;
                 // Upgraded: carry on as the daemon's binary (else this one's
