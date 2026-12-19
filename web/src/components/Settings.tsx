@@ -154,7 +154,7 @@ function WebServerSettings() {
     setUrl(state.url ?? "");
     setShown(state);
   }, [state, shown]);
-  const change = (c: { on?: boolean; listen?: string; url?: string }) => {
+  const change = (c: { on?: boolean; listen?: string; url?: string; host_listen?: boolean }) => {
     setArming(null);
     void apply(webServerConfig(c));
   };
@@ -287,8 +287,33 @@ function WebServerSettings() {
           />
         </label>
       </div>
+      <h2 className="section-title">Other machines</h2>
+      <div className="list">
+        <button
+          className="row"
+          role="switch"
+          aria-checked={state?.host.on ?? false}
+          disabled={!state}
+          onClick={() => state && change({ host_listen: !state.host.on })}
+        >
+          <span className="row-main">
+            <span className="row-name">Let my other machines connect</span>
+            <span className="row-sub">{state ? hostText(state) : ""}</span>
+          </span>
+          <span className="look-check">{state?.host.on && <Check />}</span>
+        </button>
+      </div>
     </section>
   );
+}
+
+/** The host listener's line (ADR-0026 §1): where your other machines reach this
+ * one, or why they can't. */
+function hostText(s: WebServerState): string {
+  const h = s.host;
+  if (!h.on) return `Your tailnet machines reach port ${h.port}, each paired with a code`;
+  if (h.note) return `Not listening: ${h.note}`;
+  return `On ${h.addrs.join(", ")}, your own machines only`;
 }
 
 /** Whether the daemon keeps this install up to date (backlog #377, #473): the
