@@ -2298,6 +2298,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     let mut plans = registry.plans.subscribe();
     let mut disk = registry.disk.subscribe();
     let mut reports = registry.host.reports.subscribe();
+    let mut jobs = registry.jobs.subscribe();
     drop(registry);
     let send = async |msg| out.send(Arc::new(msg)).await.is_ok();
     let held = |mut items: Vec<valkyrie_proto::Decision>| {
@@ -2347,6 +2348,12 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     if !send(filed(&mut reports)).await {
         return;
     }
+    let scheduled = |jobs: &mut watch::Receiver<jobs::Held>| ServerMsg::Jobs {
+        jobs: (**jobs.borrow_and_update()).clone(),
+    };
+    if !send(scheduled(&mut jobs)).await {
+        return;
+    }
     loop {
         let msg = tokio::select! {
             changed = rx.changed() => match changed {
@@ -2379,6 +2386,10 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
             },
             changed = reports.changed() => match changed {
                 Ok(()) => filed(&mut reports),
+                Err(_) => return,
+            },
+            changed = jobs.changed() => match changed {
+                Ok(()) => scheduled(&mut jobs),
                 Err(_) => return,
             },
         };

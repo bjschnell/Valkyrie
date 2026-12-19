@@ -72,9 +72,13 @@ struct Entry {
     since_ms: u64,
 }
 
+/// The jobs as clients see them, pushed to queue watchers on each change.
+pub(crate) type Held = Arc<Vec<JobView>>;
+
 pub struct Jobs {
     book: Mutex<Book>,
     path: PathBuf,
+    tx: tokio::sync::watch::Sender<Held>,
 }
 
 impl Jobs {
@@ -83,10 +87,29 @@ impl Jobs {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        let held = Arc::new(Self::views(&book, now_ms(), &jiff::tz::TimeZone::system()));
         Self {
             book: Mutex::new(book),
             path,
+            tx: tokio::sync::watch::Sender::new(held),
         }
+    }
+
+    /// The jobs' views, now and on every change (backlog #477).
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<Held> {
+        self.tx.subscribe()
+    }
+
+    /// Tells watchers about `book`, if what they'd see changed.
+    fn publish(&self, book: &Book) {
+        let views = Self::views(book, now_ms(), &jiff::tz::TimeZone::system());
+        self.tx.send_if_modified(|held| {
+            if **held == views {
+                return false;
+            }
+            *held = Arc::new(views);
+            true
+        });
     }
 
     fn save(&self, book: &Book) {
@@ -107,9 +130,10 @@ impl Jobs {
         if let Err(e) = write() {
             tracing::warn!("couldn't save jobs: {e:#}");
         }
+        self.publish(book);
     }
 
-    fn views(&self, book: &Book, now: u64, tz: &jiff::tz::TimeZone) -> Vec<JobView> {
+    fn views(book: &Book, now: u64, tz: &jiff::tz::TimeZone) -> Vec<JobView> {
         book.jobs
             .iter()
             .map(|e| JobView {
@@ -687,7 +711,7 @@ impl Registry {
         let now = now_ms();
         let tz = jiff::tz::TimeZone::system();
         let list = |book: &Book| Reply::Jobs {
-            jobs: jobs.views(book, now, &tz),
+            jobs: Jobs::views(book, now, &tz),
         };
         // A job is lasting and runs later with nobody watching, on the user's
         // login and tools: adding, changing or starting one is the user's, as
@@ -1086,6 +1110,45 @@ mod tests {
             },
             ..job(agent("claude", &[]))
         }
+    }
+
+    /// Queue watchers hear of each change to the jobs (backlog #477), and of
+    /// nothing when nothing changed, so the screens stay live without polling.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_to_the_jobs_reaches_watchers_and_a_read_does_not() {
+        let (registry, dir) = registry("push");
+        as_caller(None, false);
+        let mut rx = registry.jobs.subscribe();
+        assert!(rx.borrow_and_update().is_empty());
+        registry
+            .jobs_request(
+                JobAction::Put {
+                    job: Box::new(command_job("mail", "true")),
+                    replace: false,
+                },
+                None,
+            )
+            .unwrap();
+        assert!(rx.has_changed().unwrap());
+        let seen = rx.borrow_and_update().clone();
+        assert_eq!(seen.len(), 1);
+        assert!(!seen[0].job.paused && seen[0].next_ms.is_some());
+        registry.jobs_request(JobAction::List, None).unwrap();
+        assert!(!rx.has_changed().unwrap());
+        registry
+            .jobs_request(
+                JobAction::Pause {
+                    name: "mail".into(),
+                    paused: true,
+                },
+                None,
+            )
+            .unwrap();
+        assert!(rx.has_changed().unwrap());
+        let seen = rx.borrow_and_update().clone();
+        assert!(seen[0].job.paused && seen[0].next_ms.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The tick: a line due since the daemon went down fires once, marked

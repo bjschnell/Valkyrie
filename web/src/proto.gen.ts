@@ -1928,6 +1928,7 @@ launches?: Array<LaunchOffer>, }
 plans?: Array<PlanQuota>, }
   | { "t": "disk", low: Array<LowDisk>, }
   | { "t": "reports", items: Array<RunReport>, }
+  | { "t": "jobs", jobs: Array<JobView>, }
   | { "t": "clipboard", session: number, text: string, }
   | { "t": "graphics", session: number, x: number, y: number, data: string, };
 
