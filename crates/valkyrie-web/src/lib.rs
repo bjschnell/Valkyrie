@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod chat;
+pub mod gate;
 mod host;
 pub mod notify;
 pub mod places;
