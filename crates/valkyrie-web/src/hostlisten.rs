@@ -13,12 +13,15 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, mpsc};
 
 /// How often the tailnet addresses are looked at again: Tailscale may come up,
 /// log out, or move this node after the server started.
 const RECHECK: Duration = Duration::from_secs(30);
-/// How long one WhoIs may hold the accept loop.
+/// How long one caller's WhoIs may take before it's refused.
 const WHOIS_WAIT: Duration = Duration::from_secs(3);
+/// Callers looked up at once, per address.
+const LOOKING: usize = 32;
 
 /// A caller that passed the gate: its address and its node's name.
 #[derive(Clone, Debug)]
@@ -28,12 +31,89 @@ pub(crate) struct Node {
 }
 
 /// One tailnet address's listener, which hands axum only connections the gate
-/// lets in.
+/// let in. Each one is looked up on its own task, so a slow WhoIs holds up only
+/// its own caller.
 struct Gated {
-    listener: TcpListener,
-    app: Arc<App>,
-    gate: Arc<Gate>,
-    me: Me,
+    passed: mpsc::Receiver<(TcpStream, Node)>,
+    local: SocketAddr,
+    /// Accepts and looks up callers; stops (freeing the port) with this.
+    acceptor: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Gated {
+    fn drop(&mut self) {
+        self.acceptor.abort();
+    }
+}
+
+impl Gated {
+    fn new(
+        listener: TcpListener,
+        app: Arc<App>,
+        gate: Arc<Gate>,
+        me: Me,
+    ) -> std::io::Result<Gated> {
+        let local = listener.local_addr()?;
+        let (tx, passed) = mpsc::channel(LOOKING);
+        let looking = Arc::new(Semaphore::new(LOOKING));
+        let acceptor = tokio::spawn(async move {
+            loop {
+                let (stream, peer) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        tracing::debug!("host listener accept: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
+                if app.dev.load(Ordering::Relaxed) {
+                    tracing::warn!(%peer, "refused: a development daemon has no host listener");
+                    continue;
+                }
+                // Too many lookups at once: drop the caller rather than queue it.
+                let Ok(permit) = looking.clone().try_acquire_owned() else {
+                    tracing::warn!(%peer, "host listener refused: too many callers at once");
+                    continue;
+                };
+                let (gate, me, tx) = (gate.clone(), me.clone(), tx.clone());
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    if let Some(node) = admit(gate, me, peer).await {
+                        let _ = tx
+                            .send((
+                                stream,
+                                Node {
+                                    addr: peer,
+                                    name: node,
+                                },
+                            ))
+                            .await;
+                    }
+                });
+            }
+        });
+        Ok(Gated {
+            passed,
+            local,
+            acceptor,
+        })
+    }
+}
+
+/// The gate's verdict on `peer`: its node's name when it may go on.
+async fn admit(gate: Arc<Gate>, me: Me, peer: SocketAddr) -> Option<String> {
+    let look = tokio::task::spawn_blocking(move || gate.check(peer, &me, gate::whois));
+    match tokio::time::timeout(WHOIS_WAIT, look).await {
+        Ok(Ok(Verdict::In { node })) => Some(node),
+        Ok(Ok(Verdict::Out(why))) => {
+            tracing::warn!(%peer, "host listener refused {why}");
+            None
+        }
+        _ => {
+            tracing::warn!(%peer, "host listener refused: tailscale whois didn't answer");
+            None
+        }
+    }
 }
 
 impl Listener for Gated {
@@ -41,42 +121,16 @@ impl Listener for Gated {
     type Addr = Node;
 
     async fn accept(&mut self) -> (TcpStream, Node) {
-        loop {
-            let (stream, peer) = match self.listener.accept().await {
-                Ok(pair) => pair,
-                Err(e) => {
-                    tracing::debug!("host listener accept: {e}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-            };
-            if self.app.dev.load(Ordering::Relaxed) {
-                tracing::warn!(%peer, "refused: a development daemon has no host listener");
-                continue;
-            }
-            let (gate, me) = (self.gate.clone(), self.me.clone());
-            let look = tokio::task::spawn_blocking(move || gate.check(peer, &me, gate::whois));
-            match tokio::time::timeout(WHOIS_WAIT, look).await {
-                Ok(Ok(Verdict::In { node })) => {
-                    return (
-                        stream,
-                        Node {
-                            addr: peer,
-                            name: node,
-                        },
-                    );
-                }
-                Ok(Ok(Verdict::Out(why))) => {
-                    tracing::warn!(%peer, "host listener refused {why}");
-                }
-                _ => tracing::warn!(%peer, "host listener refused: tailscale whois didn't answer"),
-            }
+        match self.passed.recv().await {
+            Some(pair) => pair,
+            // The acceptor is gone: nothing more will come.
+            None => std::future::pending().await,
         }
     }
 
     fn local_addr(&self) -> std::io::Result<Node> {
         Ok(Node {
-            addr: self.listener.local_addr()?,
+            addr: self.local,
             name: String::new(),
         })
     }
@@ -112,13 +166,19 @@ pub(crate) async fn keep(app: Arc<App>, port: u16) {
                         let at = SocketAddr::new(*ip, port);
                         match TcpListener::bind(at).await {
                             Ok(listener) => {
-                                on.push(at.to_string());
-                                let gated = Gated {
+                                let gated = match Gated::new(
                                     listener,
-                                    app: app.clone(),
-                                    gate: gate.clone(),
-                                    me: me.clone(),
+                                    app.clone(),
+                                    gate.clone(),
+                                    me.clone(),
+                                ) {
+                                    Ok(gated) => gated,
+                                    Err(e) => {
+                                        tracing::warn!("host listener on {at}: {e}");
+                                        continue;
+                                    }
                                 };
+                                on.push(at.to_string());
                                 let router = crate::host_router(app.clone())
                                     .into_make_service_with_connect_info::<Node>();
                                 tasks.push(tokio::spawn(async move {

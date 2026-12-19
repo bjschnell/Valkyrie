@@ -86,6 +86,8 @@ pub struct DaemonInfo {
     pub exe: Option<PathBuf>,
     /// That binary's `binary_id`, when it says.
     pub binary: Option<(u64, u64)>,
+    /// Its release (`CARGO_PKG_VERSION`), when it says.
+    pub version: Option<String>,
 }
 
 impl DaemonInfo {
@@ -256,6 +258,7 @@ impl Client {
                 dev,
                 exe,
                 binary,
+                version,
             } => Ok(DaemonInfo {
                 protocol,
                 generation,
@@ -265,6 +268,7 @@ impl Client {
                 exe: exe.filter(|_| self.same_user),
                 // Another machine's (device, inode) says nothing about this one.
                 binary: binary.filter(|_| self.same_user),
+                version,
             }),
             other => bail!("unexpected reply: {other:?}"),
         }
@@ -1137,6 +1141,23 @@ impl Client {
 
     /// The daemon's web server: sets what's `Some`, then says what it's doing
     /// (see `ClientMsg::WebServerConfig`).
+    /// Turns the host listener (ADR-0026 §1) on or off, then says what the web
+    /// server is doing. For the user only.
+    pub async fn web_server_host(&self, on: bool) -> Result<crate::WebServerState> {
+        let msg = |req| ClientMsg::WebServerConfig {
+            req,
+            on: None,
+            listen: None,
+            url: None,
+            host_listen: Some(on),
+            host_port: None,
+        };
+        match self.request(msg).await? {
+            Reply::WebServerState { state } => Ok(state),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     pub async fn web_server_config(
         &self,
         on: Option<bool>,
@@ -1148,6 +1169,8 @@ impl Client {
             on,
             listen,
             url,
+            host_listen: None,
+            host_port: None,
         };
         match self.request(msg).await? {
             Reply::WebServerState { state } => Ok(state),
@@ -1545,6 +1568,7 @@ mod tests {
             dev: false,
             exe: None,
             binary: None,
+            version: None,
         };
         assert!(at(7, 1).upgraded_from(&at(7, 0)));
         assert!(!at(7, 1).upgraded_from(&at(7, 1)));
@@ -1562,6 +1586,7 @@ mod tests {
             dev: false,
             exe: None,
             binary,
+            version: None,
         };
         assert!(!daemon(crate::binary_id()).other_build());
         assert!(daemon(Some((0, 0))).other_build());
@@ -1579,6 +1604,7 @@ mod tests {
             dev: false,
             exe,
             binary: None,
+            version: None,
         };
         let here = std::env::current_exe().unwrap();
         assert_eq!(daemon(Some(here.clone())).follow(own.clone()), Some(here));

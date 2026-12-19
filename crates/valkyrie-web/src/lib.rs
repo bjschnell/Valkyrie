@@ -795,6 +795,15 @@ async fn ws(
     bridge_for(app, &headers, upgrade, true)
 }
 
+/// The device `token` stands for. `dev_ok`: the development token counts on a
+/// development daemon (never on the host listener, where it's public).
+fn token_device(app: &App, token: &str, dev_ok: bool) -> Option<auth::Device> {
+    if token == auth::DEV_TOKEN && !dev_ok {
+        return None;
+    }
+    app.check(token)
+}
+
 /// The bridge for the device whose token the subprotocol header carries; a
 /// refusal closes with 4401. `dev_ok`: the development token counts (never on
 /// the host listener).
@@ -812,11 +821,7 @@ fn bridge_for(
         .find_map(|p| p.trim().strip_prefix("bearer."))
         .unwrap_or("")
         .to_string();
-    let device = match token == auth::DEV_TOKEN && !dev_ok {
-        true => None,
-        false => app.check(&token),
-    };
-    let Some(device) = device else {
+    let Some(device) = token_device(&app, &token, dev_ok) else {
         // Upgraded only to close with 4401: a refused handshake looks like a
         // network drop to the browser, and the app must tell "pair again" apart.
         return upgrade
@@ -1344,6 +1349,83 @@ mod tests {
             "never written as a device"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The host listener never takes the development token, even on a
+    /// development daemon (which never opens one anyway); paired devices pass.
+    #[test]
+    fn the_host_listener_refuses_the_dev_token() {
+        let app = test_app("hostdev");
+        let paired = app
+            .store
+            .pair(&app.store.new_code().unwrap(), "phone")
+            .unwrap();
+        app.set_dev(true);
+        assert!(token_device(&app, auth::DEV_TOKEN, true).is_some());
+        assert!(token_device(&app, auth::DEV_TOKEN, false).is_none());
+        assert!(token_device(&app, &paired, false).is_some());
+        assert!(token_device(&app, "nonsense", false).is_none());
+    }
+
+    /// Over the host listener only `/ws` and `/api/pair` answer, `/ws` without
+    /// an Origin check, and a device paired there is named for the machine it
+    /// came through.
+    #[tokio::test]
+    async fn the_host_listener_serves_the_bridge_and_pairing_only() {
+        use axum::extract::connect_info::MockConnectInfo;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let app = Arc::new(test_app("hostroutes"));
+        let code = app.store.new_code().unwrap();
+        let node = hostlisten::Node {
+            addr: "100.64.0.9:41000".parse().unwrap(),
+            name: "box".into(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = host_router(app.clone()).layer(MockConnectInfo(node));
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        let ask = |req: String| async move {
+            let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            tcp.write_all(req.as_bytes()).await.unwrap();
+            let mut out = vec![0; 4096];
+            let n = tcp.read(&mut out).await.unwrap();
+            String::from_utf8_lossy(&out[..n]).into_owned()
+        };
+        let body = format!(r#"{{"code":"{code}","name":" phone "}}"#);
+        let paired = ask(format!(
+            "POST /api/pair HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        assert!(paired.starts_with("HTTP/1.1 200"), "{paired}");
+        assert!(
+            app.store
+                .devices()
+                .iter()
+                .any(|d| d.name == "phone via box")
+        );
+        // The page isn't this host's, so no Origin check: the handshake goes on
+        // (and a missing token closes it with 4401, not a refusal).
+        let ws = ask(
+            "GET /ws HTTP/1.1\r\nHost: x\r\nOrigin: http://home.example\r\n\
+             Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                .into(),
+        )
+        .await;
+        assert!(ws.starts_with("HTTP/1.1 101"), "{ws}");
+        // Nothing else: not the app, not the API.
+        for path in ["/", "/api/code"] {
+            let r = ask(format!(
+                "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(
+                r.starts_with("HTTP/1.1 404") || r.starts_with("HTTP/1.1 405"),
+                "{path}: {r}"
+            );
+        }
     }
 
     /// A served router on a free port, and its address.

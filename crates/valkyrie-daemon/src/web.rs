@@ -1,5 +1,6 @@
 //! The daemon's web server page (backlog #321): `ClientMsg::WebServerConfig`
-//! reads and writes `web_server`, `web_listen` and `web_url` in `settings.toml`,
+//! reads and writes `web_server`, `web_listen`, `web_url`, and the host
+//! listener's `host_listen` and `host_port` (ADR-0026 §1) in `settings.toml`,
 //! and says what the server is doing. The server itself is kept by `valk
 //! daemon` (`autoweb` in the `valkyrie` crate), which reports here with
 //! [`report`] as it starts, stands aside or finds the port taken.
@@ -14,13 +15,17 @@ use crate::context::Peer;
 use anyhow::{Context, Result, bail};
 use std::net::SocketAddr;
 use std::sync::Mutex;
-use valkyrie_proto::{Reply, WebRun, WebServerState};
+use valkyrie_proto::{HostListenState, Reply, WebRun, WebServerState};
 
 /// The settings, and the environment variable that overrides `web_server`.
 pub const ON: &str = "web_server";
 pub const ON_ENV: &str = "VALK_WEB_SERVER";
 pub const LISTEN: &str = "web_listen";
 pub const URL: &str = "web_url";
+/// The host listener for the user's other machines (ADR-0026 §1): off by
+/// default, on `host_port` (7879) when on.
+pub const HOST_ON: &str = "host_listen";
+pub const HOST_PORT: &str = "host_port";
 
 /// What the keeper last said: what it's doing, for which address and URL, and
 /// the URL phones open by default.
@@ -33,6 +38,9 @@ pub struct Report {
     /// A `valk daemon --web ADDR` server: on, where it was told, whatever
     /// `settings.toml` says.
     pub pinned: bool,
+    /// The host listener as the keeper started it: on and its port, and the
+    /// tailnet addresses it binds or why it doesn't.
+    pub host: HostListenState,
 }
 
 static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
@@ -81,6 +89,18 @@ pub fn url_now() -> Option<String> {
         .filter(|u| !u.is_empty())
 }
 
+/// `host_listen` and `host_port` as the keeper reads them: off unless the file
+/// says `on` or `true`, and 7879 unless the port is a number.
+pub fn host_now() -> (bool, u16) {
+    let yes = |v: &str| matches!(v.trim().trim_matches('"'), "true" | "on");
+    let on = valkyrie_proto::setting(HOST_ON).is_some_and(|v| yes(&v));
+    let port = valkyrie_proto::setting(HOST_PORT)
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .filter(|&p| p != 0)
+        .unwrap_or(valkyrie_proto::HOST_PORT);
+    (on, port)
+}
+
 /// A `web_url` the file can keep and a phone can open: `http(s)://` and no
 /// spaces, quotes or `#` (which starts a comment in `settings.toml`).
 fn check_url(url: &str) -> Result<()> {
@@ -113,12 +133,17 @@ fn state(reported: Option<Report>) -> WebServerState {
                 .clone()
                 .unwrap_or_else(|| format!("http://{}", r.listen)),
             run: r.run,
+            host: HostListenState {
+                note: Some("a server started with --web has none".into()),
+                ..r.host.clone()
+            },
         };
     }
     decide(
         valkyrie_proto::setting_on(ON_ENV, ON),
         listen_now(),
         url_now(),
+        host_now(),
         reported,
     )
 }
@@ -129,6 +154,7 @@ fn decide(
     on: bool,
     listen: SocketAddr,
     url: Option<String>,
+    (host_on, host_port): (bool, u16),
     reported: Option<Report>,
 ) -> WebServerState {
     let run = match &reported {
@@ -138,6 +164,7 @@ fn decide(
         Some(r) if r.listen != listen || r.url != url => WebRun::Starting,
         Some(r) => r.run,
     };
+    let host = host_state(host_on, host_port, run, reported.as_ref().map(|r| &r.host));
     let default_url = reported
         .and_then(|r| r.default_url)
         .unwrap_or_else(|| format!("http://{listen}"));
@@ -147,19 +174,67 @@ fn decide(
         url,
         default_url,
         run,
+        host,
     }
+}
+
+/// The host listener as the file asks for it (`on`, `port`), and where it
+/// listens as the keeper last said, or why it doesn't.
+fn host_state(
+    on: bool,
+    port: u16,
+    run: WebRun,
+    reported: Option<&HostListenState>,
+) -> HostListenState {
+    let off = |note: &str| HostListenState {
+        on,
+        port,
+        addrs: Vec::new(),
+        note: on.then(|| note.to_string()),
+    };
+    match run {
+        _ if !on => off(""),
+        WebRun::Unmanaged => off("this daemon keeps no web server (a --dev one never listens)"),
+        WebRun::Off => off("the web server is off"),
+        WebRun::Service | WebRun::Taken => off("the web server isn't running"),
+        WebRun::Starting => off("starting"),
+        WebRun::Running => match reported {
+            Some(r) if r.on && r.port == port => HostListenState {
+                on,
+                port,
+                ..r.clone()
+            },
+            _ => off("starting"),
+        },
+    }
+}
+
+/// What a `ClientMsg::WebServerConfig` sets: each field when `Some`.
+#[derive(Debug, Default)]
+pub(crate) struct WebChange {
+    pub on: Option<bool>,
+    pub listen: Option<String>,
+    pub url: Option<String>,
+    pub host_on: Option<bool>,
+    pub host_port: Option<u16>,
 }
 
 impl Registry {
     /// `ClientMsg::WebServerConfig`.
-    pub(crate) fn web_server_config(
-        &self,
-        on: Option<bool>,
-        listen: Option<String>,
-        url: Option<String>,
-        peer: Option<Peer>,
-    ) -> Result<Reply> {
-        if on.is_some() || listen.is_some() || url.is_some() {
+    pub(crate) fn web_server_config(&self, change: WebChange, peer: Option<Peer>) -> Result<Reply> {
+        let WebChange {
+            on,
+            listen,
+            url,
+            host_on,
+            host_port,
+        } = change;
+        if on.is_some()
+            || listen.is_some()
+            || url.is_some()
+            || host_on.is_some()
+            || host_port.is_some()
+        {
             self.caller(peer).vouch("changing the web server")?;
             let mut pairs: Vec<(&str, String)> = Vec::new();
             if let Some(on) = on {
@@ -177,6 +252,15 @@ impl Registry {
                     check_url(url)?;
                 }
                 pairs.push((URL, format!("\"{url}\"")));
+            }
+            if let Some(on) = host_on {
+                pairs.push((HOST_ON, if on { "on" } else { "off" }.into()));
+            }
+            if let Some(port) = host_port {
+                if port == 0 {
+                    bail!("the host listener's port is a number from 1 to 65535");
+                }
+                pairs.push((HOST_PORT, port.to_string()));
             }
             let pairs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
             valkyrie_proto::set_settings(&pairs)
@@ -204,8 +288,10 @@ mod tests {
                 url: None,
                 default_url: Some("https://thor.tail1.ts.net".into()),
                 pinned: false,
+                host: HostListenState::default(),
             })
         };
+        let decide = |on, listen, url, reported| decide(on, listen, url, (false, 7879), reported);
         let now = decide(true, local, None, reported(WebRun::Running, local));
         assert_eq!(now.run, WebRun::Running);
         assert_eq!(now.listen, "127.0.0.1:8790");
@@ -238,6 +324,46 @@ mod tests {
         assert_eq!(none.default_url, "http://127.0.0.1:8790");
     }
 
+    #[test]
+    fn the_host_listener_says_where_it_listens_or_why_not() {
+        let bound = HostListenState {
+            on: true,
+            port: 7879,
+            addrs: vec!["100.64.0.7:7879".into()],
+            note: None,
+        };
+        // Off: no note, whatever the keeper said.
+        let off = host_state(false, 7879, WebRun::Running, Some(&bound));
+        assert!(!off.on && off.addrs.is_empty() && off.note.is_none());
+        // On, and the keeper runs it there.
+        assert_eq!(host_state(true, 7879, WebRun::Running, Some(&bound)), bound);
+        // Just turned on, or moved: starting until the keeper restarts the server.
+        let unseen = HostListenState::default();
+        let note = |h: HostListenState| h.note.unwrap_or_default();
+        assert_eq!(
+            note(host_state(true, 7879, WebRun::Running, Some(&unseen))),
+            "starting"
+        );
+        assert_eq!(
+            note(host_state(true, 7000, WebRun::Running, Some(&bound))),
+            "starting"
+        );
+        // The keeper's own reason (Tailscale logged out) comes through.
+        let out = HostListenState {
+            on: true,
+            port: 7879,
+            addrs: vec![],
+            note: Some("Tailscale isn't running or is logged out".into()),
+        };
+        assert_eq!(host_state(true, 7879, WebRun::Running, Some(&out)), out);
+        // No server, no host listener; a --dev daemon keeps none.
+        assert_eq!(
+            note(host_state(true, 7879, WebRun::Off, None)),
+            "the web server is off"
+        );
+        assert!(note(host_state(true, 7879, WebRun::Unmanaged, None)).contains("--dev"));
+    }
+
     #[tokio::test]
     async fn only_the_user_changes_the_web_server() {
         use crate::context::{AS_CALLER, Caller};
@@ -263,19 +389,34 @@ mod tests {
             }))
         });
         // Refused before anything is written, so this machine's file is safe.
-        for (on, listen, url) in [
-            (Some(false), None, None),
-            (None, Some("0.0.0.0:8790".to_string()), None),
-            (None, None, Some(String::new())),
+        for change in [
+            WebChange {
+                on: Some(false),
+                ..WebChange::default()
+            },
+            WebChange {
+                listen: Some("0.0.0.0:8790".to_string()),
+                ..WebChange::default()
+            },
+            WebChange {
+                url: Some(String::new()),
+                ..WebChange::default()
+            },
+            WebChange {
+                host_on: Some(true),
+                ..WebChange::default()
+            },
+            WebChange {
+                host_port: Some(7000),
+                ..WebChange::default()
+            },
         ] {
-            let e = registry
-                .web_server_config(on, listen, url, None)
-                .unwrap_err();
+            let e = registry.web_server_config(change, None).unwrap_err();
             assert!(format!("{e:#}").contains("is for the user"), "{e:#}");
         }
         // Asking is anyone's.
         assert!(matches!(
-            registry.web_server_config(None, None, None, None),
+            registry.web_server_config(WebChange::default(), None),
             Ok(Reply::WebServerState { .. })
         ));
         AS_CALLER.with(|cell| *cell.borrow_mut() = None);
