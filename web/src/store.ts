@@ -998,6 +998,9 @@ export function sendMessage(text: string, paths: string[] = []): boolean {
 export async function sendFile(file: File): Promise<string> {
   const token = get().token;
   if (!token) throw new Error("pair this device first");
+  // The upload lands on the home machine: a path there means nothing to an
+  // agent on another host.
+  if (get().openHost !== HOME) throw new Error(`files go to this machine, not ${get().openHost}, yet`);
   return upload(token, await shrinkImage(file));
 }
 
