@@ -80,6 +80,9 @@ pub struct SearchHit {
     /// days), so it can't be resumed (#382).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forgotten: bool,
+    /// It was a chat (backlog #452).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

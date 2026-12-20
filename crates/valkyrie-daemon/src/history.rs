@@ -269,6 +269,15 @@ impl Registry {
                 plan.dir.display()
             );
         }
+        // A chat comes back a chat (backlog #452), on its account: one that
+        // can't be read now refuses the resume rather than run on another.
+        let mut env = env;
+        let kind = if run.chat {
+            env.extend(crate::chats::account_env(&self.chats.get())?);
+            valkyrie_proto::SessionKind::Chat
+        } else {
+            valkyrie_proto::SessionKind::Work
+        };
         let spec = SpawnSpec {
             command: plan.command,
             cwd: Some(plan.dir),
@@ -277,6 +286,7 @@ impl Registry {
             env,
             worktree: None,
             hidden: false,
+            kind,
             ..Default::default()
         };
         let reply = spawn_with(self, spec, run.conversation.clone())?;

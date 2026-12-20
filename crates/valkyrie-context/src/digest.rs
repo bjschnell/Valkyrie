@@ -137,6 +137,8 @@ pub struct Run {
     /// What was said and written in the window, for search (`read_said`); the
     /// digest leaves it empty.
     pub said: Vec<Said>,
+    /// It started as a chat (backlog #452).
+    pub chat: bool,
 }
 
 /// One line of a session's history: a prompt, a closing reply, a file written.
@@ -242,6 +244,7 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
             let path = |k: &str| v[k].as_str().filter(|p| !p.is_empty()).map(PathBuf::from);
             run.repo = path("repo");
             run.worktree = path("worktree");
+            run.chat = v["chat"].as_bool().unwrap_or(false);
         }
         "conversation" => {
             run.conversation = text(&v["id"]);
@@ -765,6 +768,7 @@ pub fn build(runs: &[Run], known: &Known, now: u64) -> (Vec<DigestEntry>, Vec<Mo
                     ended_ms: run.exited_ms,
                     work,
                     lane,
+                    chat: run.chat,
                 },
                 item,
                 busy,
@@ -1475,6 +1479,7 @@ mod tests {
             ended_ms: None,
             work: None,
             lane: valkyrie_proto::Lane::WaitingOnCi,
+            chat: false,
         };
         let mut digest = Digest {
             since_ms: NOON - 26 * H,

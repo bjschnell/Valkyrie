@@ -163,6 +163,7 @@ pub fn hits(runs: &[Run], known: &Known, query: &Query, repo: Option<&str>) -> V
                 ended_ms: run.exited_ms,
                 resume: None,
                 forgotten: false,
+                chat: run.chat,
             })
         })
         .collect();

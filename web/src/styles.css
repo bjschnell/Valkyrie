@@ -7382,3 +7382,49 @@ html.with-tabs .composer-phone {
   color: var(--blocked);
   font-size: var(--text-md);
 }
+
+/* Chat (#452): its own section. The list beside the open chat (or the
+   composer) on a desktop, the composer pinned over the tab bar on a phone. An
+   unread reply is bold, as an unread report is; read ones are soft. */
+.chat-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 var(--space-3) var(--space-2);
+  padding: var(--space-15) var(--space-25);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: var(--radius-md, 10px);
+  color: var(--muted);
+}
+
+.chat-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+
+.chat-search:focus-within {
+  border-color: var(--accent);
+}
+
+.chat-row .row-name {
+  color: var(--soft);
+  font-weight: normal;
+}
+
+.chat-row.unread .row-name {
+  color: var(--fg);
+  font-weight: var(--weight-semibold);
+}
+
+.chat-row.current {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.chat-new kbd {
+  margin-left: var(--space-1);
+}

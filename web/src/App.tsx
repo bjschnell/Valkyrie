@@ -5,6 +5,7 @@ import { DecisionList } from "./components/DecisionList";
 import { HistoryView } from "./components/History";
 import { ReportsView, ReportView } from "./components/Reports";
 import { JobForm, JobPage, JobsView } from "./components/Jobs";
+import { ChatSection } from "./components/Chats";
 import { WikiView } from "./components/Wiki";
 import { SupervisorView } from "./components/Supervisor";
 import { Watch } from "./components/Watch";
@@ -41,6 +42,8 @@ import { pageTransition } from "./lib/glide";
 
 type Route =
   | { page: "inbox" }
+  | { page: "chat" }
+  | { page: "chat-session"; id: number }
   | { page: "new" }
   | { page: "start" }
   | { page: "settings" }
@@ -80,6 +83,9 @@ function route(): Route {
   const m = /^#\/s\/(\d+)(\/review)?$/.exec(hash);
   if (m) return { page: m[2] ? "review" : "session", id: Number(m[1]) };
   if (hash === "#/new") return { page: "new" };
+  if (hash === HASH.chat) return { page: "chat" };
+  const chat = /^#\/chat\/(\d+)$/.exec(hash);
+  if (chat) return { page: "chat-session", id: Number(chat[1]) };
   if (hash === HASH.start) return { page: "start" };
   if (hash === HASH.run) return { page: "run" };
   if (hash === HASH.settings) return { page: "settings" };
@@ -125,6 +131,9 @@ function navKey(r: Route): NavKey | null {
     case "run":
     case "watch":
       return "inbox";
+    case "chat":
+    case "chat-session":
+      return "chat";
     case "backlog":
     case "item":
       return "backlog";
@@ -152,7 +161,7 @@ function navKey(r: Route): NavKey | null {
 
 /** Pages reached from the nav, where a phone shows its tab bar. Deeper pages
  * (a session, a doc, an item) keep their back arrow and the whole screen. */
-const TOP = new Set<Route["page"]>(["inbox", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings"]);
+const TOP = new Set<Route["page"]>(["inbox", "chat", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings"]);
 
 /** How deep a page is, so a transition knows forward from back. */
 const depth = (r: Route) => (TOP.has(r.page) ? 0 : r.page === "review" ? 2 : 1);
@@ -409,7 +418,7 @@ export function App() {
       {rail && <Rail at={navKey(at)} />}
       {tabs && <TabBar at={navKey(at)} />}
       {palette && <Palette onClose={closePalette} onShortcuts={openSheet} />}
-      {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page} onClose={closeSheet} />}
+      {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page} onClose={closeSheet} />}
       <OfflineBanner />
       <Toast />
     </>
@@ -462,6 +471,8 @@ export function App() {
       {at.page === "start" && <StartAgents />}
       {at.page === "new" && <Launcher />}
       {at.page === "settings" && <Settings />}
+      {at.page === "chat" && <ChatSection open={null} />}
+      {at.page === "chat-session" && <ChatSection open={at.id} />}
       {at.page === "backlog" && <Backlog features={at.features} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}
       {at.page === "docs" && <DocsList />}

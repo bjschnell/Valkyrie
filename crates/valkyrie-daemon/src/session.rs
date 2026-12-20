@@ -664,6 +664,8 @@ impl Session {
                 "name": spec.name,
                 "repo": repo,
                 "worktree": worktree,
+                // A chat (#452), so its history, search and resume know it.
+                "chat": spec.kind.is_chat(),
             }),
         );
 

@@ -1,5 +1,5 @@
-// One place to move between the app's five sections (#104, #249, #477): Inbox,
-// Backlog, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
+// One place to move between the app's six sections (#104, #249, #477, #452):
+// Inbox, Chat, Backlog, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
 // desktop as a rail with New at its head and Settings at its foot. The pages
 // inside a section are tabs at the top of it (SectionTabs).
 
@@ -10,9 +10,10 @@ import { allDocs, pastSessions, supervisorLog, useApp } from "../store";
 import { fetchMemory } from "./DecisionList";
 import { HostButton } from "./Hosts";
 import { useAttention } from "./Attention";
-import { Clock, Gear, List, Pin, Plus, Rewind, Tray } from "./icons";
+import { Bubble, Clock, Gear, List, Pin, Plus, Rewind, Tray } from "./icons";
+import { focusComposer } from "./Composer";
 
-export type NavKey = "inbox" | "backlog" | "jobs" | "memory" | "history" | "settings";
+export type NavKey = "inbox" | "chat" | "backlog" | "jobs" | "memory" | "history" | "settings";
 
 interface Dest {
   key: NavKey;
@@ -25,6 +26,7 @@ interface Dest {
 
 const DESTS: Record<NavKey, Dest> = {
   inbox: { key: "inbox", hash: HASH.inbox, label: "Inbox", icon: Tray },
+  chat: { key: "chat", hash: HASH.chat, label: "Chat", icon: Bubble },
   backlog: { key: "backlog", hash: HASH.backlog, label: "Backlog", icon: List },
   jobs: { key: "jobs", hash: HASH.jobs, label: "Jobs", icon: Clock },
   memory: { key: "memory", hash: HASH.memory, label: "Memory", icon: Pin, warm: () => prefetch("memory", fetchMemory) },
@@ -32,9 +34,10 @@ const DESTS: Record<NavKey, Dest> = {
   settings: { key: "settings", hash: HASH.settings, label: "Settings", icon: Gear },
 };
 
-/** The five sections, down the rail and along the phone's tab bar. Jobs (#477)
- * are schedules you manage going forward, where History looks back. */
-export const SECTIONS: NavKey[] = ["inbox", "backlog", "jobs", "memory", "history"];
+/** The six sections, down the rail and along the phone's tab bar. Jobs (#477)
+ * are schedules you manage going forward, where History looks back. Chat
+ * (#452) is the assistant's, apart from the Inbox's work. */
+export const SECTIONS: NavKey[] = ["inbox", "chat", "backlog", "jobs", "memory", "history"];
 
 /** A section's tabs: what each one is called and where it lives. */
 export interface Tab {
@@ -69,6 +72,7 @@ export const HISTORY_TABS: Tab[] = [
 export const PAGES = [
   { label: "Inbox", hash: HASH.inbox },
   { label: "Inbox: Watch", hash: HASH.watch },
+  { label: "Chat", hash: HASH.chat },
   { label: "Backlog", hash: HASH.backlog },
   { label: "Jobs", hash: HASH.jobs },
   { label: "Jobs: New job", hash: HASH.newJob },
@@ -112,12 +116,24 @@ function NavButton({ d, at, badge, className }: { d: Dest; at: NavKey | null; ba
   );
 }
 
-/** The desktop's rail: the five sections, New at the top, Settings at the foot. */
+/** The desktop's rail: the six sections, New at the top, Settings at the foot.
+ * New opens the one composer: in Chat its place is Chat (#452). */
 export function Rail({ at }: { at: NavKey | null }) {
   const badges = useBadges();
+  const chat = at === "chat";
+  const label = chat ? "New chat" : "New session";
   return (
     <nav className="rail" aria-label="Sections">
-      <button className="rail-new" aria-label="New session" title="New session" onClick={() => (location.hash = "#/new")}>
+      <button
+        className="rail-new"
+        aria-label={label}
+        title={label}
+        onClick={() => {
+          if (!chat) location.hash = "#/new";
+          else if (location.hash !== HASH.chat) location.hash = HASH.chat;
+          focusComposer();
+        }}
+      >
         <Plus />
       </button>
       {SECTIONS.map((k) => (
@@ -130,7 +146,7 @@ export function Rail({ at }: { at: NavKey | null }) {
   );
 }
 
-/** The phone's tab bar: exactly the five sections. Settings is a gear on the Inbox. */
+/** The phone's tab bar: exactly the six sections. Settings is a gear on the Inbox. */
 export function TabBar({ at }: { at: NavKey | null }) {
   const badges = useBadges();
   return (

@@ -479,7 +479,11 @@ work?: Work | null,
 /**
  * Which of the digest's groups it's under (backlog #358).
  */
-lane: Lane, };
+lane: Lane, 
+/**
+ * It was a chat (backlog #452).
+ */
+chat?: boolean, };
 
 /**
  * How the digest is grouped.
@@ -1425,7 +1429,11 @@ work?: Work | null,
 /**
  * Which of the digest's groups it's under (backlog #358).
  */
-lane: Lane, };
+lane: Lane, 
+/**
+ * It was a chat (backlog #452).
+ */
+chat?: boolean, };
 
 /**
  * Another agent's plan, apart from Claude's (backlog #468): `copilot` for the
@@ -1930,7 +1938,11 @@ resume?: Array<string> | null,
  * Its agent deleted the conversation (Claude Code keeps them about 30
  * days), so it can't be resumed (#382).
  */
-forgotten?: boolean, };
+forgotten?: boolean, 
+/**
+ * It was a chat (backlog #452).
+ */
+chat?: boolean, };
 
 export type SearchResults = { query: string, 
 /**

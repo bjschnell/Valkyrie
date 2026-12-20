@@ -21,6 +21,7 @@ export interface Section {
 /** The pages a route can be (App's `Route["page"]`). */
 export type PageKey =
   | "inbox"
+  | "chat"
   | "new"
   | "start"
   | "settings"
@@ -62,7 +63,7 @@ function everywhere(mac: boolean): Section {
       { keys: [[alt, "P"]], does: "Back to the last session" },
       { keys: [[alt, "H"]], does: "Home" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
-      { keys: [["g", "i"], ["g", "b"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Inbox, Backlog, Jobs, Memory, History (not in a session)" },
+      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Inbox, Chat, Backlog, Jobs, Memory, History (not in a session)" },
     ],
   };
 }
@@ -172,6 +173,14 @@ export const PAGE_KEYS = {
     q: "Go back",
   },
   report: { q: "Go back", Escape: "Go back", s: "Open the run's session, while it's there" },
+  chat: {
+    j: "Pick the next, previous chat",
+    k: "Pick the next, previous chat",
+    Enter: "Open it",
+    "/": "Search your chats",
+    n: "Start a new chat",
+    Escape: "Clear the search, or unpick",
+  },
   jobs: {
     j: "Pick the next, previous job",
     k: "Pick the next, previous job",
@@ -198,6 +207,7 @@ export type KeyedPage = keyof typeof PAGE_KEYS;
 
 const TITLE: Record<PageKey, string> = {
   inbox: "Inbox",
+  chat: "Chat",
   new: "New session",
   start: "Start agents",
   settings: "Settings",

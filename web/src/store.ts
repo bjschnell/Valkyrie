@@ -7,6 +7,7 @@ import type { Mismatch } from "./lib/protocol";
 import { termColors } from "./lib/theme";
 import { glide, moved } from "./lib/glide";
 import type {
+  ChatSettings,
   CloseAct,
   Decision,
   Lesson,
@@ -1411,6 +1412,33 @@ function homeDir(): Promise<string> {
  */
 export async function startTask(command: string[], repo: string | null, name: string): Promise<SessionId> {
   return repo ? spawn(command, repo, name, "") : spawn(command, await homeDir(), name, null);
+}
+
+/** Where chats run and on what (#452). */
+export async function chatSettings(): Promise<ChatSettings> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "chat_settings" });
+  if (reply.t !== "chat_settings") throw new Error("unexpected reply");
+  return reply.settings;
+}
+
+/** Changes the chat settings; the daemon's refusal is thrown. */
+export async function setChatSettings(set: ChatSettings): Promise<ChatSettings> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "chat_settings", set });
+  if (reply.t !== "chat_settings") throw new Error("unexpected reply");
+  return reply.settings;
+}
+
+/** Starts a chat (#452) in the home folder, opening on `text`; `model` for this
+ * chat only. Its session. */
+export async function startChat(text: string, model: string | null): Promise<SessionId> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "start_chat", text, model, size: SPAWN_SIZE, env: [] });
+  if (reply.t !== "session") throw new Error("unexpected reply");
+  void refresh();
+  reportColors(reply.info.id);
+  return reply.info.id;
 }
 
 /** Writes down a backlog item; its id. */

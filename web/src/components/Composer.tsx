@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { HASH } from "../lib/routes";
+import { HASH, chatHash } from "../lib/routes";
+import { chatRanLabel } from "../lib/chats";
 import { base, itemRef, priority, startAgent, MODEL_CHOICES } from "../lib/backlog";
 import {
   command,
@@ -16,11 +17,11 @@ import {
 } from "../lib/compose";
 import { repoChoices } from "../lib/repos";
 import { age } from "../lib/time";
-import { addItem, launchItem, startTask, supervisorLog, supervisorWatch, toast, useApp } from "../store";
+import { addItem, chatSettings, launchItem, startChat, startTask, supervisorLog, supervisorWatch, toast, useApp } from "../store";
 import { useCached } from "../cache";
 import { useRepos } from "./Repos";
 import { MAC } from "./Terminal";
-import type { Item } from "../proto";
+import type { ChatSettings, Item } from "../proto";
 import { useAttention } from "./Attention";
 
 const DRAFT_KEY = "valk.compose.draft";
@@ -90,9 +91,11 @@ export function useOffered(): Set<number> {
  * yours. A line and Enter starts a session, in its own worktree when it has a
  * repo (named in the line or picked; none otherwise, backlog #292); ⌘/Ctrl+Enter
  * files it to the backlog; `#` finds an item; several lines go to Start agents.
- * `phone` is the slim one pinned over the tab bar.
+ * `phone` is the slim one pinned over the tab bar. `chat` starts its place on
+ * Chat (#452): the line starts a chat in the home folder, nothing guesses a
+ * repo, and it changes only when you change the place chip.
  */
-export function Composer({ phone = false }: { phone?: boolean }) {
+export function Composer({ phone = false, chat = false }: { phone?: boolean; chat?: boolean }) {
   const items = useApp((s) => s.items);
   const sessions = useApp((s) => s.sessions);
   const boot = useApp((s) => s.boot);
@@ -105,6 +108,11 @@ export function Composer({ phone = false }: { phone?: boolean }) {
   // picked as "" is none.
   const [pickedRepo, setPickedRepo] = useState<string | null>(null);
   const [pickedRan, setPickedRan] = useState<Ran | null>(null);
+  // The place is Chat: from the Chat section, or picked on the chip.
+  const [inChat, setInChat] = useState(chat);
+  // This chat's model, picked on the chip; null: the settings'.
+  const [chatModel, setChatModel] = useState<string | null>(null);
+  const { data: settings } = useCached("chat-settings", chatSettings);
   const [busy, setBusy] = useState(false);
   const [hi, setHi] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -114,8 +122,10 @@ export function Composer({ phone = false }: { phone?: boolean }) {
     if (text === "") {
       setPickedRepo(null);
       setPickedRan(null);
+      setInChat(chat);
+      setChatModel(null);
     }
-  }, [text]);
+  }, [text, chat]);
   useEffect(() => {
     if (wanted) focusComposer();
     const given = (e: Event) => setText((e as CustomEvent<string>).detail);
@@ -129,8 +139,9 @@ export function Composer({ phone = false }: { phone?: boolean }) {
     el.style.height = `${Math.min(el.scrollHeight, phone ? 140 : 240)}px`;
   }, [text, phone]);
 
-  const what = intent(text);
-  const repo = pickedRepo === null ? guessRepo(what.kind === "task" ? what.text : text, repos) : pickedRepo || null;
+  // A chat takes the whole draft as its first message: no `#` find, no batch.
+  const what = inChat ? (text.trim() ? ({ kind: "task", text: text.trim() } as const) : ({ kind: "empty" } as const)) : intent(text);
+  const repo = inChat ? null : pickedRepo === null ? guessRepo(what.kind === "task" ? what.text : text, repos) : pickedRepo || null;
   const ran = pickedRan ?? lastRan(repo, rememberedRan(), items, sessions);
   const found: Found[] = what.kind === "find" ? findItems(what.query, items, sessions, boot) : [];
   useEffect(() => setHi(0), [what.kind === "find" ? what.query : null]);
@@ -153,6 +164,17 @@ export function Composer({ phone = false }: { phone?: boolean }) {
   const start = () =>
     run(async () => {
       if (what.kind !== "task") return;
+      if (inChat) {
+        try {
+          const id = await startChat(what.text, chatModel);
+          done();
+          navigator.vibrate?.(10);
+          location.hash = chatHash(id);
+        } catch (e) {
+          toast(`Couldn't start the chat: ${(e as Error).message}`);
+        }
+        return;
+      }
       try {
         const id = await startTask(command(ran, what.text), repo, slug(what.text));
         if (repo) rememberStart(repo, ran);
@@ -218,7 +240,7 @@ export function Composer({ phone = false }: { phone?: boolean }) {
     }
     if (e.key !== "Enter" || e.shiftKey) return;
     e.preventDefault();
-    if (e.ctrlKey || e.metaKey) return void file();
+    if (e.ctrlKey || e.metaKey) return void (inChat ? start() : file());
     if (what.kind === "task") void start();
     else if (what.kind === "find") pick(found[hi]);
     else if (what.kind === "batch") batch();
@@ -230,10 +252,19 @@ export function Composer({ phone = false }: { phone?: boolean }) {
   const go = () => (what.kind === "batch" ? batch() : void start());
   const mod = MAC ? "⌘" : "Ctrl";
 
+  const pickPlace = (r: string) => {
+    if (r === CHAT_PLACE) return setInChat(true);
+    setInChat(false);
+    setPickedRepo(r);
+  };
   const chips = (
     <div className="composer-chips">
-      <RepoChip repo={repo} list={list} onPick={setPickedRepo} />
-      <AgentChip ran={ran} onPick={setPickedRan} />
+      <RepoChip repo={repo} list={list} onPick={pickPlace} chat={inChat} />
+      {inChat ? (
+        <ChatModelChip settings={settings} model={chatModel} onPick={setChatModel} />
+      ) : (
+        <AgentChip ran={ran} onPick={setPickedRan} />
+      )}
     </div>
   );
 
@@ -272,7 +303,7 @@ export function Composer({ phone = false }: { phone?: boolean }) {
       value={text}
       onChange={(e) => setText(e.target.value)}
       onKeyDown={onKey}
-      placeholder={phone ? "Start an agent…" : "Describe a task, or type # for a backlog item"}
+      placeholder={inChat ? "Ask anything" : phone ? "Start an agent…" : "Describe a task, or type # for a backlog item"}
       aria-label="What's next"
       enterKeyHint="go"
       spellCheck
@@ -311,7 +342,7 @@ export function Composer({ phone = false }: { phone?: boolean }) {
               chips
             )}
             <span className="composer-gap" />
-            {what.kind !== "empty" && (
+            {what.kind !== "empty" && !inChat && (
               <button className="ghost composer-file" disabled={busy || offline} onClick={() => void file()} title={`${mod}+Enter`}>
                 File to backlog <kbd>{mod}↵</kbd>
               </button>
@@ -341,14 +372,28 @@ function Arrow() {
   );
 }
 
-/** The repo a task starts in; `onPick` gets "" for none. */
-export function RepoChip({ repo, list, onPick }: { repo: string | null; list: ReturnType<typeof useRepos>["list"]; onPick: (r: string) => void }) {
+/** The place chip's value for Chat (#452); no path looks like it. */
+export const CHAT_PLACE = "\u0000chat";
+
+/** Where a task starts: a repo, none, or Chat. `onPick` gets "" for none and
+ * `CHAT_PLACE` for Chat. */
+export function RepoChip({
+  repo,
+  list,
+  onPick,
+  chat = false,
+}: {
+  repo: string | null;
+  list: ReturnType<typeof useRepos>["list"];
+  onPick: (r: string) => void;
+  chat?: boolean;
+}) {
   const choices = repoChoices(list, repo);
-  if (choices.length === 0) return <span className="composer-chip none">no repo</span>;
   return (
     <label className="composer-chip">
-      <span className="sr-only">Repository</span>
-      <select value={repo ?? ""} onChange={(e) => onPick(e.target.value)}>
+      <span className="sr-only">Where it runs</span>
+      <select value={chat ? CHAT_PLACE : (repo ?? "")} onChange={(e) => onPick(e.target.value)}>
+        <option value={CHAT_PLACE}>Chat</option>
         <option value="">no repo</option>
         {choices.map((c) => (
           <option key={c.repo} value={c.repo}>
@@ -356,7 +401,36 @@ export function RepoChip({ repo, list, onPick }: { repo: string | null; list: Re
           </option>
         ))}
       </select>
-      <span aria-hidden="true">{repo ? base(repo) : "no repo"} ▾</span>
+      <span aria-hidden="true">{chat ? "Chat" : repo ? base(repo) : "no repo"} ▾</span>
+    </label>
+  );
+}
+
+/** A chat's agent and model: the settings' agent, and its model for this chat. */
+export function ChatModelChip({
+  settings,
+  model,
+  onPick,
+}: {
+  settings: ChatSettings | null;
+  model: string | null;
+  onPick: (m: string | null) => void;
+}) {
+  if (!settings) return <span className="composer-chip none">chat</span>;
+  const known = (MODEL_CHOICES as Record<string, string[]>)[settings.agent] ?? [];
+  const options = [...new Set([settings.model, ...known, ...(model ? [model] : [])].filter(Boolean))];
+  if (options.length <= 1) return <span className="composer-chip none">{chatRanLabel(settings, model)}</span>;
+  return (
+    <label className="composer-chip">
+      <span className="sr-only">Model for this chat</span>
+      <select value={model ?? settings.model} onChange={(e) => onPick(e.target.value === settings.model ? null : e.target.value)}>
+        {options.map((m) => (
+          <option key={m} value={m}>
+            {chatRanLabel(settings, m)}
+          </option>
+        ))}
+      </select>
+      <span aria-hidden="true">{chatRanLabel(settings, model)} ▾</span>
     </label>
   );
 }
