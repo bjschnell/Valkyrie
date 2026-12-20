@@ -1084,7 +1084,7 @@ export async function supervisorLog(): Promise<{ entries: SupervisorEntry[]; on:
 /** The daemon's web server page (backlog #321): sets what's given, then says
  * what the server is doing. Throws with the daemon's reason. */
 export async function webServerConfig(
-  change: { on?: boolean; listen?: string; url?: string } = {},
+  change: { on?: boolean; listen?: string; url?: string; host_listen?: boolean } = {},
 ): Promise<WebServerState> {
   if (!conn) throw new Error("not connected");
   const reply = await conn.request({ t: "web_server_config", ...change });

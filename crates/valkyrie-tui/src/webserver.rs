@@ -1,8 +1,9 @@
 //! The web server page (backlog #321): Enter on the settings panel's Web server
 //! row. A dialog, as the keys page is: whether the daemon keeps the web app
 //! running, where it listens (this machine, or every interface after a second
-//! press), its port, the address phones open, and what it's doing. The daemon
-//! keeps these in `settings.toml` (`ClientMsg::WebServerConfig`).
+//! press), its port, the address phones open, whether the user's other
+//! machines may connect (the host listener, ADR-0026 §1), and what it's doing.
+//! The daemon keeps these in `settings.toml` (`ClientMsg::WebServerConfig`).
 
 use crate::theme::Theme;
 use ratatui::layout::Rect;
@@ -20,10 +21,12 @@ pub(crate) enum Row {
     Listen,
     Port,
     Url,
+    /// "Let my other machines connect": `host_listen`.
+    Host,
 }
 
 impl Row {
-    pub(crate) const ALL: [Row; 4] = [Row::Start, Row::Listen, Row::Port, Row::Url];
+    pub(crate) const ALL: [Row; 5] = [Row::Start, Row::Listen, Row::Port, Row::Url, Row::Host];
 
     fn label(self) -> &'static str {
         match self {
@@ -31,6 +34,7 @@ impl Row {
             Row::Listen => "Listen on",
             Row::Port => "Port",
             Row::Url => "Phone URL",
+            Row::Host => "Other machines",
         }
     }
 
@@ -72,6 +76,8 @@ pub(crate) enum Do {
         listen: Option<String>,
         url: Option<String>,
     },
+    /// Turn the host listener on or off.
+    Host(bool),
 }
 
 /// `127.0.0.1:8790` → (`127.0.0.1`, `8790`); `[::1]:9000` → (`::1`, `9000`).
@@ -200,6 +206,14 @@ impl Page {
                     }
                 }
             }
+            Row::Host => {
+                let to = toward.unwrap_or(!state.host.on);
+                if to == state.host.on {
+                    Do::Nothing
+                } else {
+                    Do::Host(to)
+                }
+            }
             Row::Port | Row::Url => Do::Nothing,
         }
     }
@@ -268,7 +282,28 @@ impl Page {
                 Some(url) => url.clone(),
                 None => format!("{} (default)", s.default_url),
             },
+            Row::Host if s.host.on => "can connect".into(),
+            Row::Host => "can't connect".into(),
         }
+    }
+
+    /// The host listener's line: where it listens for the user's other machines,
+    /// or why it doesn't. Shown while it's on, or on its row.
+    fn host_line(&self) -> Option<String> {
+        let s = self.state.as_ref()?;
+        let h = &s.host;
+        if !h.on {
+            return (self.row() == Row::Host).then(|| {
+                format!(
+                    "on: your tailnet machines reach port {}, each paired with a code",
+                    h.port
+                )
+            });
+        }
+        Some(match &h.note {
+            Some(why) => format!("not listening: {why}"),
+            None => format!("on {}, your own machines only", h.addrs.join(", ")),
+        })
     }
 
     /// The line under the rows: why a change was refused, the pairing warning,
@@ -344,6 +379,11 @@ impl Page {
             });
         }
         lines.push(Line::default());
+        if let Some(host) = self.host_line() {
+            lines.push(Line::from(
+                format!("  {}", crate::fit(&host, inner.saturating_sub(2))).fg(t.muted),
+            ));
+        }
         if let Some(note) = self.note() {
             let color = if self.error.is_some() {
                 t.blocked
@@ -404,6 +444,10 @@ mod tests {
                 url: None,
                 default_url: "https://thor.tail1.ts.net".into(),
                 run: WebRun::Running,
+                host: valkyrie_proto::HostListenState {
+                    port: 7879,
+                    ..Default::default()
+                },
             }),
             ..Page::default()
         }
@@ -496,6 +540,42 @@ mod tests {
                 url: Some("https://v.example".into())
             }
         );
+    }
+
+    #[test]
+    fn other_machines_turn_on_and_say_where_they_connect() {
+        let mut p = page("127.0.0.1:8790", true);
+        p.cursor = 4;
+        assert_eq!(p.value(Row::Host), "can't connect");
+        assert!(p.host_line().unwrap().contains("port 7879"));
+        // ← is already off; → or Enter turns it on, at once.
+        assert_eq!(p.key(b"h", true), Do::Nothing);
+        assert_eq!(p.key(b"l", true), Do::Host(true));
+        assert_eq!(p.key(b"\r", true), Do::Host(true));
+        // Off and not on its row: no line.
+        p.cursor = 0;
+        assert_eq!(p.host_line(), None);
+        let host = &mut p.state.as_mut().unwrap().host;
+        host.on = true;
+        host.addrs = vec!["100.64.0.7:7879".into()];
+        assert_eq!(
+            p.host_line().as_deref(),
+            Some("on 100.64.0.7:7879, your own machines only")
+        );
+        p.state.as_mut().unwrap().host = valkyrie_proto::HostListenState {
+            on: true,
+            port: 7879,
+            addrs: vec![],
+            note: Some("Tailscale isn't running or is logged out here".into()),
+        };
+        assert!(
+            p.host_line()
+                .unwrap()
+                .starts_with("not listening: Tailscale")
+        );
+        p.cursor = 4;
+        assert_eq!(p.value(Row::Host), "can connect");
+        assert_eq!(p.key(b"\r", true), Do::Host(false));
     }
 
     #[test]

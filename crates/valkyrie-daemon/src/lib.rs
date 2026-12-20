@@ -1460,6 +1460,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         dev: registry.dev,
                         exe: Some(registry.host.hook_exe.clone()),
                         binary: valkyrie_proto::binary_id(),
+                        version: Some(env!("CARGO_PKG_VERSION").to_string()),
                     }),
                 )
             }
@@ -1951,7 +1952,21 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 on,
                 listen,
                 url,
-            } => (req, registry.web_server_config(on, listen, url, peer)),
+                host_listen,
+                host_port,
+            } => (
+                req,
+                registry.web_server_config(
+                    web::WebChange {
+                        on,
+                        listen,
+                        url,
+                        host_on: host_listen,
+                        host_port,
+                    },
+                    peer,
+                ),
+            ),
             ClientMsg::SupervisorSession {
                 req,
                 cwd,
