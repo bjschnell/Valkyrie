@@ -29,6 +29,10 @@ similar = "3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
+# /hosts/{name}/ws: the pipe's far end (ADR-0026 §3). The versions axum's ws uses.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+
 [dev-dependencies]
 tokio.workspace = true
 # web/src/web.gen.ts is generated from the types only valk web speaks by a test (src/ts.rs).
