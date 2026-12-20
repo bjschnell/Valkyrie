@@ -49,6 +49,7 @@ export const triggerLabel: Record<JobRunRecord["trigger"], string> = {
   missed: "missed while down",
   now: "by hand",
   retry: "retry",
+  fallback: "fallback model",
   unknown: "",
 };
 
