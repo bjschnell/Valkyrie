@@ -131,6 +131,7 @@ fn trigger(t: Trigger) -> &'static str {
         Trigger::Missed => "missed while down",
         Trigger::Now => "by hand",
         Trigger::Retry => "retry",
+        Trigger::Fallback => "fallback model",
         Trigger::Unknown => "",
     }
 }
@@ -755,6 +756,7 @@ impl Form {
                 permission,
                 allowed_tools,
                 mcp_config,
+                ..
             } => {
                 f.agent = AGENTS.iter().position(|a| a == agent).unwrap_or(0);
                 f.model = LineEdit::new(model.clone());
@@ -943,6 +945,11 @@ impl Form {
             JobRun::Agent {
                 agent: AGENTS[self.agent].into(),
                 model: s(&self.model),
+                // Not shown in the dialog yet (#491): an edit keeps it.
+                fallback_model: match self.editing.as_ref().map(|j| &j.run) {
+                    Some(JobRun::Agent { fallback_model, .. }) => fallback_model.clone(),
+                    _ => None,
+                },
                 prompt,
                 env: env_of(env),
                 permission: opt(s(&self.permission)),
@@ -1288,6 +1295,7 @@ mod tests {
         job.run = JobRun::Agent {
             agent: "pi".into(),
             model: "qwen".into(),
+            fallback_model: Some("claude-haiku-5-5".into()),
             prompt: "one\ntwo".into(),
             env: JobEnv::File("/h/.env".into()),
             permission: None,

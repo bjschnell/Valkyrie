@@ -61,6 +61,15 @@ describe("jobs", () => {
     });
   });
 
+  it("keeps a job's fallback model through an edit, though the form doesn't show it", () => {
+    const pi: Job = { ...agentJob, run: { ...agentJob.run, agent: "pi", model: "qwen", fallback_model: "claude-haiku-5-5" } };
+    const saved = fromDraft(toDraft(pi), pi);
+    expect(typeof saved !== "string" && saved.run.kind === "agent" && saved.run.fallback_model).toBe("claude-haiku-5-5");
+    // A new job has none.
+    const fresh = fromDraft(toDraft(pi));
+    expect(typeof fresh !== "string" && fresh.run.kind === "agent" && fresh.run.fallback_model).toBeFalsy();
+  });
+
   it("won't build an agent job that names no account, and leaves the rest to the daemon", () => {
     const d = { ...emptyDraft(), name: "x", cron: "not a cron", folder: "rel", model: "", prompt: "" };
     expect(fromDraft(d)).toMatch(/account/);
