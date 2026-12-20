@@ -1,4 +1,4 @@
-// Where the four sections live (#249): Inbox, Backlog, Memory, History. Docs and
+// Where the five sections live (#249, #477): Inbox, Backlog, Jobs, Memory, History. Docs and
 // Wiki are tabs in Memory; Summary, Search and Supervisor are tabs in History.
 // The pages they used to be at redirect, so old links and bookmarks still land.
 
@@ -15,6 +15,9 @@ export const HASH = {
   lessons: "#/memory/lessons",
   docs: "#/memory/docs",
   wiki: "#/memory/wiki",
+  /** Scheduled jobs (#477), a section of their own. One is `#/job/<name>`. */
+  jobs: "#/jobs",
+  newJob: "#/jobs/new",
   history: "#/history",
   search: "#/history/search",
   supervisor: "#/history/supervisor",
@@ -73,10 +76,11 @@ export function moved(hash: string): string | null {
   return doc ? `${HASH.docs}/${doc[1]}` : null;
 }
 
-/** The four sections, by the second key of their `g` chord. */
+/** The five sections, by the second key of their `g` chord. */
 export const SECTION_KEYS: Record<string, string> = {
   i: HASH.inbox,
   b: HASH.backlog,
+  j: HASH.jobs,
   m: HASH.memory,
   h: HASH.history,
 };

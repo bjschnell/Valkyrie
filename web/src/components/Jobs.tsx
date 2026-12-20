@@ -1,0 +1,437 @@
+// Jobs (#477): the daemon's scheduled runs (#451), a section of their own: the
+// schedules you manage going forward, where History looks back. The list shows
+// each job's line, next fire, what it runs and its last run; a job's page shows
+// its runs, each linking to its report (which stays in History's Reports, #450)
+// and its session while that's open. Run now is the page's one primary button.
+// Adding and editing go to the daemon, so its checks are `valk jobs add`'s.
+import { useEffect, useState } from "react";
+import type { AgentState, Job, JobRunRecord, JobView } from "../proto";
+import {
+  canRetry,
+  describeRun,
+  emptyDraft,
+  fromDraft,
+  jobEditHash,
+  jobHash,
+  nextLine,
+  runLength,
+  runOutcome,
+  runSession,
+  runState,
+  toDraft,
+  triggerLabel,
+  usageLine,
+  when,
+  type Draft,
+  type RunState,
+} from "../lib/jobs";
+import { reportHash } from "../lib/reports";
+import { age } from "../lib/time";
+import { usePageKeys } from "../lib/pageKeys";
+import { HASH } from "../lib/routes";
+import { jobAct, jobRuns, putJob, useApp } from "../store";
+import { StateIcon } from "./bits";
+import { Back } from "./icons";
+import { EmptyState } from "./states";
+
+/** Color is state: a run going, done, failed; a job never run or paused is idle. */
+const DOT: Record<RunState, AgentState> = { running: "working", ok: "review_ready", failed: "blocked" };
+const dot = (r: JobRunRecord | null | undefined): AgentState => (r ? DOT[runState(r)] : "idle");
+
+const pickRow = (i: number) =>
+  document.querySelectorAll<HTMLElement>("[data-pick]")[i]?.scrollIntoView({ block: "nearest" });
+
+function JobRow({ v, picked }: { v: JobView; picked: boolean }) {
+  const now = useApp((s) => s.now);
+  const j = v.job;
+  return (
+    <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
+      <button className={`row job-row ${picked ? "picked" : ""} ${j.paused ? "paused" : ""}`} onClick={() => (location.hash = jobHash(j.name))}>
+        <StateIcon state={j.paused ? "idle" : dot(v.last)} />
+        <span className="row-main">
+          <span className="row-name">
+            {j.name} <span className="job-cron">{j.cron}</span> <span className="job-next">· {nextLine(v)}</span>
+          </span>
+          <span className="row-sub">
+            {describeRun(j)}
+            {v.last && ` · last ${runOutcome(v.last)}`}
+          </span>
+        </span>
+        <span className="row-age">{v.last ? age(v.last.started_ms, now) : ""}</span>
+      </button>
+    </div>
+  );
+}
+
+/** The Jobs section: every job, in the order they were added. */
+export function JobsView() {
+  const jobs = useApp((s) => s.jobs);
+  const list = jobs ?? [];
+  const [sel, setSel] = useState(-1);
+  const pick = (i: number) => {
+    const next = Math.max(0, Math.min(list.length - 1, i));
+    setSel(next);
+    pickRow(next);
+  };
+  const open = () => {
+    const v = list[sel];
+    if (v) location.hash = jobHash(v.job.name);
+  };
+  const home = () => (location.hash = HASH.inbox);
+  const add = () => (location.hash = HASH.newJob);
+  usePageKeys("jobs", {
+    j: () => pick(sel + 1),
+    k: () => pick(sel - 1),
+    Enter: open,
+    o: open,
+    a: add,
+    Escape: () => (sel >= 0 ? setSel(-1) : home()),
+  });
+  return (
+    <div className="page">
+      <header className="topbar">
+        <div className="title">
+          <h1 className="title-name">Jobs</h1>
+          <div className="title-sub">runs the daemon starts on a schedule</div>
+        </div>
+        <button className="ghost" onClick={add} title="Add a job (a)">
+          New job
+        </button>
+      </header>
+      <main className="inbox">
+        <section>
+          <h2 className="section-title">
+            Jobs <span className="count">{list.length}</span>
+          </h2>
+          <div className="list">
+            {list.map((v, i) => (
+              <JobRow key={v.job.name} v={v} picked={i === sel} />
+            ))}
+            {jobs !== null && list.length === 0 && (
+              <EmptyState
+                title="No jobs yet"
+                hint="A job runs an agent or a command on a cron line, and files a report when it ends."
+                action={{ label: "New job", run: add }}
+              />
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function RunRow({ r, picked }: { r: JobRunRecord; picked: boolean }) {
+  const now = useApp((s) => s.now);
+  const sessions = useApp((s) => s.sessions);
+  const session = runSession(r, sessions);
+  const usage = usageLine(r.usage);
+  return (
+    <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
+      <div className={`row job-run ${picked ? "picked" : ""}`}>
+        <StateIcon state={dot(r)} />
+        <span className="row-main">
+          <span className="row-name">
+            {when(r.started_ms)} <span className="job-run-outcome">· {runOutcome(r)}</span>
+          </span>
+          <span className="row-sub">
+            {[triggerLabel[r.trigger], runLength(r, now), usage].filter(Boolean).join(" · ")}
+          </span>
+        </span>
+        <span className="job-run-links">
+          {r.report != null && (
+            <a href={reportHash(r.report)} className="ghost">
+              Report
+            </a>
+          )}
+          {session && (
+            <a href={`#/s/${session.id}`} className="ghost">
+              Session
+            </a>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const toJobs = () => (location.hash = HASH.jobs);
+
+/** One job: what it runs, its runs newest first, and what you can do with it. */
+export function JobPage({ name }: { name: string }) {
+  const v = useApp((s) => s.jobs?.find((x) => x.job.name === name));
+  const loaded = useApp((s) => s.jobs !== null);
+  const status = useApp((s) => s.status);
+  const sessions = useApp((s) => s.sessions);
+  const [runs, setRuns] = useState<JobRunRecord[] | null>(null);
+  const [sel, setSel] = useState(-1);
+  const [removing, setRemoving] = useState(false);
+  // The pushed list moves when a run starts or ends: read the history again then.
+  const last = v?.last;
+  const lastKey = last ? `${last.id}:${last.ended_ms ?? ""}` : "";
+  useEffect(() => {
+    if (status !== "open") return;
+    let live = true;
+    jobRuns(name)
+      .then((r) => live && setRuns(r))
+      .catch(() => live && setRuns([]));
+    return () => {
+      live = false;
+    };
+  }, [name, status, lastKey]);
+
+  const list = runs ?? [];
+  const pick = (i: number) => {
+    const next = Math.max(0, Math.min(list.length - 1, i));
+    setSel(next);
+    pickRow(next);
+  };
+  const open = () => {
+    const r = list[sel];
+    if (!r) return;
+    const s = runSession(r, sessions);
+    if (r.report != null) location.hash = reportHash(r.report);
+    else if (s) location.hash = `#/s/${s.id}`;
+  };
+  const runNow = () => v && void jobAct({ do: "run", name, retry: false }, `${name} started`);
+  const retry = () => v && canRetry(v) && void jobAct({ do: "run", name, retry: true }, `${name} started again`);
+  const pause = () => v && void jobAct({ do: "pause", name, paused: !v.job.paused });
+  const edit = () => v && (location.hash = jobEditHash(name));
+  const remove = async () => {
+    if (await jobAct({ do: "remove", name }, `${name} removed; its runs stay`)) location.replace(HASH.jobs);
+  };
+  usePageKeys("job", {
+    j: () => pick(sel + 1),
+    k: () => pick(sel - 1),
+    Enter: open,
+    r: runNow,
+    R: retry,
+    p: pause,
+    e: edit,
+    Escape: () => (removing ? setRemoving(false) : sel >= 0 ? setSel(-1) : toJobs()),
+    q: toJobs,
+  });
+
+  if (!v) {
+    return (
+      <div className="page">
+        <header className="topbar">
+          <button className="icon-btn" aria-label="Back" onClick={toJobs}>
+            <Back />
+          </button>
+          <div className="title">
+            <h1 className="title-name">{name}</h1>
+          </div>
+        </header>
+        <main className="inbox">
+          {loaded && <EmptyState title="No such job" hint="It may have been removed." action={{ label: "All jobs", run: toJobs }} />}
+        </main>
+      </div>
+    );
+  }
+  const j = v.job;
+  const r = j.run;
+  return (
+    <div className="page">
+      <header className="topbar">
+        <button className="icon-btn" aria-label="Back" onClick={toJobs}>
+          <Back />
+        </button>
+        <div className="title">
+          <h1 className="title-name">{j.name}</h1>
+          <div className="title-sub">
+            {j.cron} · {nextLine(v)}
+          </div>
+        </div>
+      </header>
+      <main className="inbox job-page">
+        <dl className="job-facts">
+          {r.kind === "agent" ? (
+            <>
+              <dt>Agent</dt>
+              <dd>
+                {r.agent} {r.model}
+              </dd>
+              <dt>Runs as</dt>
+              <dd>{r.env === "inherit" ? "the daemon's login (inherit)" : r.env.file}</dd>
+              <dt>Prompt</dt>
+              <dd className="job-prompt">{r.prompt}</dd>
+              {(r.permission || (r.allowed_tools ?? []).length > 0) && (
+                <>
+                  <dt>May use</dt>
+                  <dd>{[r.permission, ...(r.allowed_tools ?? [])].filter(Boolean).join(", ")}</dd>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <dt>Command</dt>
+              <dd className="job-prompt">{describeRun(j)}</dd>
+              {r.env !== "inherit" && (
+                <>
+                  <dt>Env file</dt>
+                  <dd>{r.env.file}</dd>
+                </>
+              )}
+            </>
+          )}
+          <dt>In</dt>
+          <dd>{j.folder}</dd>
+        </dl>
+        <div className="job-actions">
+          <button className="primary" onClick={runNow} title="Start a run now (r)">
+            Run now
+          </button>
+          {canRetry(v) && (
+            <button className="ghost" onClick={retry} title="Run again after the failed run (R)">
+              Retry
+            </button>
+          )}
+          <button className="ghost" onClick={pause} title={j.paused ? "Resume its schedule (p)" : "Let its fires pass (p)"}>
+            {j.paused ? "Resume" : "Pause"}
+          </button>
+          <button className="ghost" onClick={edit} title="Edit (e)">
+            Edit
+          </button>
+          {removing ? (
+            <button className="ghost no" onClick={() => void remove()}>
+              Remove {j.name}?
+            </button>
+          ) : (
+            <button className="ghost no" onClick={() => setRemoving(true)}>
+              Remove
+            </button>
+          )}
+        </div>
+        <section>
+          <h2 className="section-title">
+            Runs <span className="count">{list.length}</span>
+          </h2>
+          <div className="list">
+            {list.map((x, i) => (
+              <RunRow key={x.id} r={x} picked={i === sel} />
+            ))}
+            {runs !== null && list.length === 0 && <EmptyState title="No runs yet" hint="Run now starts one." />}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+/** Adds a job (`name` null) or edits one. What it says is the daemon's to check. */
+export function JobForm({ name }: { name: string | null }) {
+  const editing = useApp((s) => (name === null ? undefined : s.jobs?.find((x) => x.job.name === name)?.job));
+  const [d, setD] = useState<Draft>(() => (editing ? toDraft(editing) : emptyDraft()));
+  const [seeded, setSeeded] = useState<Job | undefined>(editing);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The list may arrive after the page opens on an edit.
+  if (editing && !seeded) {
+    setSeeded(editing);
+    setD(toDraft(editing));
+  }
+  const set = <K extends keyof Draft>(k: K, value: Draft[K]) => setD((x) => ({ ...x, [k]: value }));
+  const back = () => (name === null ? toJobs() : (location.hash = jobHash(name)));
+  const save = async () => {
+    const job = fromDraft(d, editing);
+    if (typeof job === "string") return setErr(job);
+    setBusy(true);
+    const refused = await putJob(job, name !== null);
+    setBusy(false);
+    if (refused) return setErr(refused);
+    location.replace(jobHash(job.name));
+  };
+  const field = (label: string, k: keyof Draft, placeholder = "", about = "") => (
+    <label className="field">
+      <span className="field-label">{label}</span>
+      <input value={d[k] as string} placeholder={placeholder} onChange={(e) => set(k, e.target.value as never)} />
+      {about && <span className="field-about">{about}</span>}
+    </label>
+  );
+  return (
+    <div
+      className="page launcher-page"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          void save();
+        } else if (e.key === "Escape") back();
+      }}
+    >
+      <header className="topbar">
+        <button className="icon-btn" aria-label="Back" onClick={back}>
+          <Back />
+        </button>
+        <div className="title">
+          <h1 className="title-name">{name === null ? "New job" : `Edit ${name}`}</h1>
+        </div>
+      </header>
+      <main className="launcher job-form">
+        {name === null && (
+          <label className="field">
+            <span className="field-label">Name</span>
+            <input autoFocus value={d.name} onChange={(e) => set("name", e.target.value)} />
+          </label>
+        )}
+        {field("When", "cron", "0 7 * * 1-5", "Five fields (minute hour day month weekday, local time) or @hourly, @daily, @weekly.")}
+        {field("Folder", "folder", "/home/you/project", "Where it runs: an absolute path.")}
+        <div className="seg" role="radiogroup" aria-label="Runs">
+          {(["agent", "command"] as const).map((k) => (
+            <button key={k} role="radio" aria-checked={d.kind === k} className={`seg-item ${d.kind === k ? "on" : ""}`} onClick={() => set("kind", k)}>
+              {k === "agent" ? "an agent" : "a command"}
+            </button>
+          ))}
+        </div>
+        {d.kind === "agent" ? (
+          <>
+            <div className="seg" role="radiogroup" aria-label="Agent">
+              {["claude", "codex", "pi"].map((a) => (
+                <button key={a} role="radio" aria-checked={d.agent === a} className={`seg-item ${d.agent === a ? "on" : ""}`} onClick={() => set("agent", a)}>
+                  {a}
+                </button>
+              ))}
+            </div>
+            {field("Model", "model", "haiku", "Pinned for every run.")}
+            <label className="field">
+              <span className="field-label">Prompt</span>
+              <textarea rows={4} value={d.prompt} placeholder="What to ask, or @file.md to read it at each run" onChange={(e) => set("prompt", e.target.value)} />
+            </label>
+            {field(
+              "Runs as",
+              "env",
+              "/home/you/.config/haiku.env, or inherit",
+              "An env file of KEY=VALUE lines only you can read (chmod 600), read at each run; or inherit for the daemon's own login. Required.",
+            )}
+            {field("Permission", "permission", d.agent === "codex" ? "read-only" : "", "Claude's --permission-mode, or Codex's --sandbox.")}
+            {field("Tools", "tools", "Read, Bash(gh:*)", "What it may use, comma-separated. None: the agent's read-only defaults.")}
+            {d.agent === "claude" && field("MCP config", "mcpConfig", "", "Claude's --mcp-config.")}
+          </>
+        ) : (
+          <>
+            {field("Command", "command", "backup --quiet", "A program and its arguments, quoted as in a shell.")}
+            {field("Env file", "env", "inherit", "An env file (chmod 600) for its environment; empty inherits the daemon's.")}
+          </>
+        )}
+        {field("Timeout", "timeoutMin", "30", "Minutes before a run is killed and reported as failed.")}
+        <div className="seg" role="radiogroup" aria-label="Push its report">
+          {(["on_failure", "always", "never"] as const).map((p) => (
+            <button key={p} role="radio" aria-checked={d.push === p} className={`seg-item ${d.push === p ? "on" : ""}`} onClick={() => set("push", p)}>
+              {p === "on_failure" ? "push on failure" : p === "always" ? "push always" : "never push"}
+            </button>
+          ))}
+        </div>
+        {err && (
+          <p className="job-form-err" role="alert">
+            {err}
+          </p>
+        )}
+      </main>
+      <footer className="dock item-dock">
+        <button className="primary save" disabled={busy} onClick={() => void save()}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+      </footer>
+    </div>
+  );
+}

@@ -1207,6 +1207,13 @@ pub enum ServerMsg {
     Reports {
         items: Vec<RunReport>,
     },
+    /// The scheduled jobs (backlog #477), as `JobAction::List` replies them;
+    /// pushed to queue watchers after the first `Queue` and whenever one is
+    /// added, changed, paused, removed, or a run starts or ends. Older clients
+    /// ignore it.
+    Jobs {
+        jobs: Vec<JobView>,
+    },
     /// The attached session's program copied `text` (OSC 52); the client puts it on
     /// its own clipboard.
     Clipboard {

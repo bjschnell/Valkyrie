@@ -1,0 +1,218 @@
+// Scheduled jobs (#451, #477): what the Jobs section shows of a job and its
+// runs, and the add/edit form's fields. The form checks nothing the daemon
+// checks: a put goes to the daemon, whose refusals are `valk jobs add`'s word
+// for word. It only needs enough to build a job at all (an agent job names its
+// account: there is no default).
+import type { Job, JobEnv, JobRunRecord, JobView, PushPolicy, RunUsage, SessionInfo } from "../proto";
+
+/** What a job runs, in a line: "claude haiku as inherit", or its command. */
+export function describeRun(job: Job): string {
+  const r = job.run;
+  return r.kind === "agent" ? `${r.agent} ${r.model} as ${envLabel(r.env)}` : joinArgv(r.argv);
+}
+
+export const envLabel = (env: JobEnv) => (env === "inherit" ? "inherit" : env.file);
+
+/** A run's state for its dot (color is state): running, ok or failed. */
+export type RunState = "running" | "ok" | "failed";
+export const runState = (r: JobRunRecord): RunState =>
+  r.ended_ms == null ? "running" : r.ok ? "ok" : "failed";
+
+/** A run's outcome in a word or a few: "running", "ok", or why it failed. */
+export function runOutcome(r: JobRunRecord): string {
+  const s = runState(r);
+  return s === "failed" ? (r.why ?? "failed") : s;
+}
+
+/** How long a run took (or has taken): "45s", "3m 05s", "1h 02m". */
+export function runLength(r: JobRunRecord, now: number): string {
+  const secs = Math.max(0, Math.round(((r.ended_ms ?? now) - r.started_ms) / 1000));
+  if (secs < 60) return `${secs}s`;
+  const m = Math.floor(secs / 60);
+  if (m < 60) return `${m}m ${String(secs % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+const count = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : `${n}`);
+
+/** Tokens in and out, and the cost where the agent says: "12.3k in · 800 out · $0.041". */
+export function usageLine(u: RunUsage | null | undefined): string {
+  if (!u) return "";
+  const input = u.input_tokens + u.cache_read_tokens + u.cache_write_tokens;
+  const cost = u.cost_usd != null ? ` · $${u.cost_usd.toFixed(3)}` : "";
+  return `${count(input)} in · ${count(u.output_tokens)} out${cost}`;
+}
+
+/** What set a run off, in words. */
+export const triggerLabel: Record<JobRunRecord["trigger"], string> = {
+  schedule: "scheduled",
+  missed: "missed while down",
+  now: "by hand",
+  retry: "retry",
+  unknown: "",
+};
+
+/** A local time, as `valk jobs list` says it: "Thu 18 Dec 07:00". */
+export function when(ms: number): string {
+  const d = new Date(ms);
+  const day = d.toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short" }).replace(",", "");
+  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${day} ${time}`;
+}
+
+/** When it fires next: "next Thu 18 Dec 07:00", "paused" or "never". */
+export const nextLine = (v: JobView) => (v.job.paused ? "paused" : v.next_ms != null ? `next ${when(v.next_ms)}` : "never");
+
+/** Retry is for a job whose last finished run failed. */
+export const canRetry = (v: JobView) => v.last != null && runState(v.last) === "failed";
+
+/** The run's session, while it's still there: the same id, started when the run did. */
+export const runSession = (r: JobRunRecord, sessions: SessionInfo[]) =>
+  r.session ? (sessions.find((s) => s.id === r.session![0] && s.created_unix === r.session![1]) ?? null) : null;
+
+/** A job's own page, and its edit form, by name. */
+export const jobHash = (name: string) => `#/job/${encodeURIComponent(name)}`;
+export const jobEditHash = (name: string) => `${jobHash(name)}/edit`;
+
+/** Splits a command line as a shell would, quotes and backslashes only. */
+export function splitArgv(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let any = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"' && i + 1 < line.length) cur += line[++i];
+      else cur += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      any = true;
+    } else if (c === "\\" && i + 1 < line.length) {
+      cur += line[++i];
+      any = true;
+    } else if (/\s/.test(c)) {
+      if (any || cur) out.push(cur);
+      cur = "";
+      any = false;
+    } else {
+      cur += c;
+    }
+  }
+  if (any || cur) out.push(cur);
+  return out;
+}
+
+/** The argv back as a line `splitArgv` reads the same. */
+export const joinArgv = (argv: string[]) =>
+  argv.map((a) => (a === "" || /[\s"'\\$`]/.test(a) ? `'${a.replace(/'/g, `'\\''`)}'` : a)).join(" ");
+
+/** The form's fields, as typed. */
+export interface Draft {
+  name: string;
+  cron: string;
+  folder: string;
+  kind: "agent" | "command";
+  agent: string;
+  model: string;
+  prompt: string;
+  /** "inherit", a path, or "" for not chosen yet: an agent job must choose. */
+  env: string;
+  permission: string;
+  /** Comma-separated. */
+  tools: string;
+  mcpConfig: string;
+  command: string;
+  /** Minutes; "" for the default. */
+  timeoutMin: string;
+  push: PushPolicy;
+  paused: boolean;
+}
+
+export const emptyDraft = (): Draft => ({
+  name: "",
+  cron: "",
+  folder: "",
+  kind: "agent",
+  agent: "claude",
+  model: "",
+  prompt: "",
+  env: "",
+  permission: "",
+  tools: "",
+  mcpConfig: "",
+  command: "",
+  timeoutMin: "",
+  push: "on_failure",
+  paused: false,
+});
+
+export function toDraft(job: Job): Draft {
+  const d = emptyDraft();
+  d.name = job.name;
+  d.cron = job.cron;
+  d.folder = job.folder;
+  d.push = job.push === "unknown" ? "on_failure" : job.push;
+  d.paused = !!job.paused;
+  d.timeoutMin = job.timeout_secs != null ? String(Math.round((job.timeout_secs / 60) * 100) / 100) : "";
+  if (job.run.kind === "agent") {
+    d.agent = job.run.agent;
+    d.model = job.run.model;
+    d.prompt = job.run.prompt;
+    d.env = envLabel(job.run.env);
+    d.permission = job.run.permission ?? "";
+    d.tools = (job.run.allowed_tools ?? []).join(", ");
+    d.mcpConfig = job.run.mcp_config ?? "";
+  } else {
+    d.kind = "command";
+    d.command = joinArgv(job.run.argv);
+    d.env = job.run.env === "inherit" ? "" : envLabel(job.run.env);
+  }
+  return d;
+}
+
+const parseEnv = (s: string): JobEnv => (s.trim() === "inherit" ? "inherit" : { file: s.trim() });
+
+/** The job a draft says, or what it still lacks before it can say one. What it
+ * says is the daemon's to check. `keep` is the job being edited: what the form
+ * doesn't show (its steering) carries over. */
+export function fromDraft(d: Draft, keep?: Job): Job | string {
+  let timeout: number | null = null;
+  if (d.timeoutMin.trim()) {
+    const m = Number(d.timeoutMin);
+    if (!Number.isFinite(m)) return "the timeout is minutes, like 30";
+    timeout = Math.round(m * 60);
+  }
+  const base = {
+    name: d.name,
+    cron: d.cron.trim(),
+    folder: d.folder.trim(),
+    profile: keep?.profile ?? null,
+    push: d.push,
+    timeout_secs: timeout,
+    paused: d.paused,
+  };
+  if (d.kind === "command") {
+    const env = d.env.trim() ? parseEnv(d.env) : "inherit";
+    return { ...base, run: { kind: "command", argv: splitArgv(d.command), env } };
+  }
+  if (!d.env.trim()) return "an agent job names the account it runs as: an env file (chmod 600) or inherit";
+  const tools = d.tools
+    .split(",")
+    .map((t) => t.trim())
+    .filter(Boolean);
+  return {
+    ...base,
+    run: {
+      kind: "agent",
+      agent: d.agent,
+      model: d.model.trim(),
+      prompt: d.prompt,
+      env: parseEnv(d.env),
+      permission: d.permission.trim() || null,
+      allowed_tools: tools,
+      mcp_config: d.mcpConfig.trim() || null,
+    },
+  };
+}

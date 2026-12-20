@@ -4,6 +4,7 @@ import { Backlog, ItemEditor } from "./components/Backlog";
 import { DecisionList } from "./components/DecisionList";
 import { HistoryView } from "./components/History";
 import { ReportsView, ReportView } from "./components/Reports";
+import { JobForm, JobPage, JobsView } from "./components/Jobs";
 import { WikiView } from "./components/Wiki";
 import { SupervisorView } from "./components/Supervisor";
 import { Watch } from "./components/Watch";
@@ -56,7 +57,10 @@ type Route =
   | { page: "run" }
   | { page: "watch" }
   | { page: "reports" }
-  | { page: "report"; id: number };
+  | { page: "report"; id: number }
+  | { page: "jobs" }
+  | { page: "job"; name: string }
+  | { page: "job-form"; name: string | null };
 
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
@@ -90,6 +94,18 @@ function route(): Route {
   if (hash === HASH.search) return { page: "past", find: true };
   if (hash === HASH.supervisor) return { page: "supervisor" };
   if (hash === HASH.reports) return { page: "reports" };
+  if (hash === HASH.jobs) return { page: "jobs" };
+  if (hash === HASH.newJob) return { page: "job-form", name: null };
+  const job = /^#\/job\/([^/]+)(\/edit)?$/.exec(hash);
+  if (job) {
+    let name: string;
+    try {
+      name = decodeURIComponent(job[1]);
+    } catch {
+      return { page: "jobs" };
+    }
+    return job[2] ? { page: "job-form", name } : { page: "job", name };
+  }
   const rep = /^#\/report\/(\d+)$/.exec(hash);
   if (rep) return { page: "report", id: Number(rep[1]) };
   const d = /^#\/memory\/docs\/([^/]+)$/.exec(hash);
@@ -100,7 +116,7 @@ function route(): Route {
   return { page: "inbox" };
 }
 
-/** Which of the four sections a page is in. */
+/** Which of the five sections a page is in. */
 function navKey(r: Route): NavKey | null {
   switch (r.page) {
     case "inbox":
@@ -117,6 +133,10 @@ function navKey(r: Route): NavKey | null {
     case "doc":
     case "wiki":
       return "memory";
+    case "jobs":
+    case "job":
+    case "job-form":
+      return "jobs";
     case "past":
     case "supervisor":
     case "reports":
@@ -132,7 +152,7 @@ function navKey(r: Route): NavKey | null {
 
 /** Pages reached from the nav, where a phone shows its tab bar. Deeper pages
  * (a session, a doc, an item) keep their back arrow and the whole screen. */
-const TOP = new Set<Route["page"]>(["inbox", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "reports", "settings"]);
+const TOP = new Set<Route["page"]>(["inbox", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings"]);
 
 /** How deep a page is, so a transition knows forward from back. */
 const depth = (r: Route) => (TOP.has(r.page) ? 0 : r.page === "review" ? 2 : 1);
@@ -296,7 +316,7 @@ export function App() {
     if (!desktop || !paired) setPalette(false);
   }, [desktop, paired]);
 
-  // g then i, b, m or h goes to a section (#249), when you aren't typing. Not on
+  // g then i, b, j, m or h goes to a section (#249), when you aren't typing. Not on
   // a session or its review, where g is the page's own (top of the screen).
   const page = at.page;
   useEffect(() => {
@@ -449,6 +469,9 @@ export function App() {
       {at.page === "wiki" && <WikiView />}
       {at.page === "supervisor" && <SupervisorView />}
       {at.page === "reports" && <ReportsView />}
+      {at.page === "jobs" && <JobsView />}
+      {at.page === "job" && <JobPage key={at.name} name={at.name} />}
+      {at.page === "job-form" && <JobForm key={at.name ?? ""} name={at.name} />}
       {at.page === "report" && <ReportView key={at.id} id={at.id} />}
       {at.page === "doc" && <DocView key={at.key} docKey={at.key} />}
       {at.page === "item" && <ItemEditor key={at.id ?? "new"} id={at.id} />}
