@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 /// names another (`host_port`'s default).
 pub const HOST_PORT: u16 = 7879;
 /// The `settings.toml` key that lists the hosts.
-pub const HOSTS: &str = "hosts";
+pub const HOSTS: &str = valkyrie_proto::HOSTS_KEY;
 /// The subprotocol prefix the far host's token rides under.
 const FAR_PREFIX: &str = "host.";
 /// How long to wait for the far host's handshake.
@@ -94,17 +94,15 @@ fn tailscale_status() -> Option<serde_json::Value> {
 /// `hosts` as `settings.toml` holds it: names, each with an optional `:port`,
 /// as a TOML array (`["box", "laptop:7900"]`) or one comma-separated string.
 pub fn parse_hosts(value: &str) -> Vec<HostEntry> {
-    let value = value.trim().trim_start_matches('[').trim_end_matches(']');
-    value
-        .split(',')
+    valkyrie_proto::split_hosts(value)
+        .into_iter()
         .filter_map(|entry| {
-            let entry = entry.trim().trim_matches('"').trim_matches('\'').trim();
             let (name, port) = match entry.rsplit_once(':') {
                 Some((name, port)) => (name, port.parse().ok()?),
-                None => (entry, HOST_PORT),
+                None => (entry.as_str(), HOST_PORT),
             };
             valid_name(name).then(|| HostEntry {
-                name: name.to_ascii_lowercase(),
+                name: name.to_owned(),
                 port,
             })
         })

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { Doc, SessionFile, SessionId } from "../proto";
 import { allDocs, openDoc, readSessionFile } from "../store";
+import { HOME } from "../lib/fleet";
 import { isText, linked } from "../lib/files";
 import { body, resolver, validKey } from "../lib/docs";
 import { clock } from "../lib/chat";
@@ -27,6 +28,7 @@ type Entry = { doc: Doc } | { file: SessionFile };
  */
 export function SessionDocs({
   session,
+  host = HOME,
   docs,
   files,
   failed,
@@ -36,6 +38,8 @@ export function SessionDocs({
   onChanges,
 }: {
   session: SessionId;
+  /** The session's machine (ADR-0026 §3): its docs and files are read there. */
+  host?: string;
   /** The session's docs, null while they load. */
   docs: Doc[] | null;
   /** Its markdown and text files, null while they load. */
@@ -104,6 +108,7 @@ export function SessionDocs({
       {reading !== null && "doc" in reading ? (
         <Reader
           docKey={reading.doc}
+          host={host}
           onBack={back}
           backLabel={hasList ? "Back to this session's docs" : "Close"}
           onRead={(key) => onRead({ doc: key })}
@@ -111,6 +116,7 @@ export function SessionDocs({
       ) : reading !== null ? (
         <FileReader
           session={session}
+          host={host}
           path={reading.file}
           onBack={back}
           backLabel={hasList ? "Back to this session's docs" : "Close"}
@@ -198,12 +204,14 @@ function same(a: Reading | null, b: Reading | null): boolean {
  */
 function FileReader({
   session,
+  host,
   path,
   onBack,
   backLabel,
   onRead,
 }: {
   session: SessionId;
+  host: string;
   path: string;
   onBack: () => void;
   backLabel: string;
@@ -217,7 +225,7 @@ function FileReader({
     let live = true;
     setText(null);
     setError(null);
-    readSessionFile(session, path).then(
+    readSessionFile(session, path, host).then(
       (got) => {
         if (!live) return;
         setText(got.text);
@@ -228,7 +236,7 @@ function FileReader({
     return () => {
       live = false;
     };
-  }, [session, path]);
+  }, [session, host, path]);
 
   const rel = useMemo(() => (href: string) => linked(path, href), [path]);
   const onClick = (e: MouseEvent) => {
@@ -271,11 +279,13 @@ function FileReader({
 /** One doc, read-only. A `[[wikilink]]` in it opens its doc here too. */
 function Reader({
   docKey,
+  host,
   onBack,
   backLabel,
   onRead,
 }: {
   docKey: string;
+  host: string;
   onBack: () => void;
   backLabel: string;
   onRead: (key: string) => void;
@@ -293,7 +303,7 @@ function Reader({
       setError("That isn't a doc.");
       return;
     }
-    openDoc(docKey).then(
+    openDoc(docKey, host).then(
       (d) => {
         if (!live) return;
         setDoc(d);
@@ -304,15 +314,15 @@ function Reader({
     return () => {
       live = false;
     };
-  }, [docKey]);
+  }, [docKey, host]);
   // Wikilinks resolve against every doc, as on the Docs page; fetched once.
   useEffect(() => {
     let live = true;
-    void allDocs().then((got) => live && got && setAll(got.docs));
+    void allDocs(host).then((got) => live && got && setAll(got.docs));
     return () => {
       live = false;
     };
-  }, []);
+  }, [host]);
 
   const wiki = useMemo(() => resolver(all), [all]);
   const text = useMemo(() => (doc?.text ? body(doc.text) : ""), [doc]);

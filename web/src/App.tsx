@@ -25,6 +25,7 @@ import { isRecord, RecordCard, useAttention } from "./components/Attention";
 import { waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
 import { HASH, memoryShelf, moved, SECTION_KEYS, type MemoryShelf } from "./lib/routes";
+import { HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
 import { shortcutsKey } from "./lib/shortcuts";
 import { Palette } from "./components/Palette";
@@ -44,6 +45,7 @@ type Route =
   | { page: "new" }
   | { page: "start" }
   | { page: "settings" }
+  | { page: "connections" }
   | { page: "backlog"; features?: boolean }
   | { page: "decisions"; shelf: MemoryShelf | null }
   | { page: "docs" }
@@ -52,8 +54,8 @@ type Route =
   | { page: "supervisor" }
   | { page: "doc"; key: string }
   | { page: "item"; id: number | null }
-  | { page: "session"; id: number }
-  | { page: "review"; id: number }
+  | { page: "session"; id: number; host: string }
+  | { page: "review"; id: number; host: string }
   | { page: "run" }
   | { page: "watch" }
   | { page: "reports" }
@@ -77,12 +79,14 @@ function route(): Route {
   // In place, so Back doesn't land on the old address and bounce.
   if (to) history.replaceState(history.state, "", to);
   const hash = location.hash;
-  const m = /^#\/s\/(\d+)(\/review)?$/.exec(hash);
-  if (m) return { page: m[2] ? "review" : "session", id: Number(m[1]) };
+  const m = parseSessionHash(hash);
+  // Another host's changes aren't read through the home server yet: its session.
+  if (m) return { page: m.review && m.host === HOME ? "review" : "session", id: m.id, host: m.host };
   if (hash === "#/new") return { page: "new" };
   if (hash === HASH.start) return { page: "start" };
   if (hash === HASH.run) return { page: "run" };
   if (hash === HASH.settings) return { page: "settings" };
+  if (hash === HASH.connections) return { page: "connections" };
   if (hash === HASH.watch) return { page: "watch" };
   if (hash === HASH.backlog) return { page: "backlog" };
   if (hash === HASH.features) return { page: "backlog", features: true };
@@ -143,6 +147,7 @@ function navKey(r: Route): NavKey | null {
     case "report":
       return "history";
     case "settings":
+    case "connections":
       return "settings";
     case "new":
     case "start":
@@ -152,7 +157,7 @@ function navKey(r: Route): NavKey | null {
 
 /** Pages reached from the nav, where a phone shows its tab bar. Deeper pages
  * (a session, a doc, an item) keep their back arrow and the whole screen. */
-const TOP = new Set<Route["page"]>(["inbox", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings"]);
+const TOP = new Set<Route["page"]>(["inbox", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings", "connections"]);
 
 /** How deep a page is, so a transition knows forward from back. */
 const depth = (r: Route) => (TOP.has(r.page) ? 0 : r.page === "review" ? 2 : 1);
@@ -226,11 +231,16 @@ export function App() {
   }, [token, status]);
 
   // A session's page and its review both keep it open (its screen has the prompt).
-  const openId = at.page === "session" || at.page === "review" ? at.id : null;
+  const shown = at.page === "session" || at.page === "review" ? at : null;
+  const shownId = shown?.id ?? null;
+  const shownHost = shown?.host ?? HOME;
   useEffect(() => {
-    if (openId === null) void close();
-    else void open(openId);
-  }, [openId]);
+    if (shownId === null) void close();
+    else void open(shownId, shownHost);
+  }, [shownId, shownHost]);
+  // The chords and following the queue go by home's sessions: another host's
+  // open session is none of theirs.
+  const openId = shownHost === HOME ? shownId : null;
 
   // On a desktop keyboard the TUI's Alt chords move between sessions, from
   // anywhere: the terminal leaves them alone even while it has the keyboard.
@@ -382,6 +392,7 @@ export function App() {
   const topRecord = attn.find(isRecord);
   useEffect(() => {
     if (!wide || !paired || (at.page !== "inbox" && at.page !== "session")) return;
+    if (shownHost !== HOME) return;
     const open = at.page === "session" ? at.id : null;
     const queue = waiting ? waiting.split(",").map(Number) : [];
     const to = follow({
@@ -424,9 +435,9 @@ export function App() {
     return (
       <>
         <div className="split">
-          <Inbox beside={openId} run={at.page === "run"} home={home} pane={at.page === "inbox" && !waiting ? topRecord?.key : null} />
+          <Inbox beside={shownId === null ? null : sessionKey(shownId, shownHost)} run={at.page === "run"} home={home} pane={at.page === "inbox" && !waiting ? topRecord?.key : null} />
           <div className="split-pane">
-            {at.page === "session" && <SessionView id={at.id} />}
+            {at.page === "session" && <SessionView id={at.id} host={at.host} />}
             {at.page === "review" && <ReviewView key={at.id} id={at.id} />}
             {at.page === "run" && <ReviewRun />}
             {at.page === "inbox" && !waiting && topRecord && (
@@ -462,6 +473,7 @@ export function App() {
       {at.page === "start" && <StartAgents />}
       {at.page === "new" && <Launcher />}
       {at.page === "settings" && <Settings />}
+      {at.page === "connections" && <Settings connections />}
       {at.page === "backlog" && <Backlog features={at.features} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}
       {at.page === "docs" && <DocsList />}
@@ -475,7 +487,7 @@ export function App() {
       {at.page === "report" && <ReportView key={at.id} id={at.id} />}
       {at.page === "doc" && <DocView key={at.key} docKey={at.key} />}
       {at.page === "item" && <ItemEditor key={at.id ?? "new"} id={at.id} />}
-      {at.page === "session" && <SessionView id={at.id} />}
+      {at.page === "session" && <SessionView id={at.id} host={at.host} />}
       {at.page === "review" && <ReviewView id={at.id} />}
       {at.page === "run" && <ReviewRun />}
       {at.page === "watch" && <Watch />}

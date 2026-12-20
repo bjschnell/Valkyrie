@@ -33,6 +33,13 @@ describe("sessionKind", () => {
 });
 
 describe("attention", () => {
+  it("tags another host's waiting sessions, whose ids may be home's too (ADR-0026 §3)", () => {
+    const got = list({ queue: [q(1, "needs_input", 5)], far: [{ host: "box", queue: [q(1, "needs_input", 2)] }] });
+    expect(got.map((a) => a.key)).toEqual(["s1@box", "s1"]);
+    expect(got.map((a) => (a.kind === "ask" ? a.host : null))).toEqual(["box", ""]);
+    // Alt+N and following the queue go by home's sessions alone.
+    expect(waitingSessions(got)).toEqual([1]);
+  });
   it("orders Ask, Stuck, Done, Decide, Filed, oldest first within each", () => {
     const got = list({
       queue: [q(1, "review_ready", 5), q(2, "needs_input", 9), q(3, "blocked", 1), q(4, "needs_input", 3)],

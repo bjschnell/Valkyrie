@@ -6,7 +6,6 @@ import {
   program,
   type Conflict,
   type QueueItem,
-  type SessionId,
   type SessionInfo,
 } from "../proto";
 import { isNegative, plainYes, weakSummary, type Choice } from "../lib/choices";
@@ -32,9 +31,11 @@ import { usePageKeys } from "../lib/pageKeys";
 import { TutorButton } from "./Tutor";
 import { ReportRow } from "./Reports";
 import { reportHash, unreadReports } from "../lib/reports";
+import { HOME, sessionHash, sessionKey } from "../lib/fleet";
+import { HostTag } from "./Connections";
 
-const go = (id: number) => {
-  location.hash = `#/s/${id}`;
+const go = (id: number, host: string = HOME) => {
+  location.hash = sessionHash(id, host);
 };
 
 /** Home: who needs you, with the answers right on the card, then every session.
@@ -44,8 +45,15 @@ export function Inbox({
   pane,
   home = false,
   run = false,
-}: { beside?: number | null; pane?: string | null; home?: boolean; run?: boolean } = {}) {
+}: {
+  /** The session open beside the list, by `sessionKey`: another host's too. */
+  beside?: string | null;
+  pane?: string | null;
+  home?: boolean;
+  run?: boolean;
+} = {}) {
   const sessions = useApp((s) => s.sessions);
+  const hosts = useApp((s) => s.hosts);
   const status = useApp((s) => s.status);
   useEffect(() => {
     if (status !== "open") return;
@@ -64,7 +72,7 @@ export function Inbox({
   // The record tapped open in Needs you; a picked one is open too.
   const [opened, setOpened] = useState<string | null>(null);
   // The one row swiped open to show its Close button.
-  const [swiped, setSwiped] = useState<SessionId | null>(null);
+  const [swiped, setSwiped] = useState<string | null>(null);
   // Everything waiting on you, drawn in its own order (#402): a low disk, then
   // sessions (Ask, Stuck) as cards, the moves a finished session's work leaves
   // (#359), then records (Decide, Filed). Sessions lists every session in tab
@@ -74,7 +82,13 @@ export function Inbox({
   const needs = useAttention();
   const records = needs.filter(isRecord);
   const moves = needs.filter(isMove);
-  const rows = sessionRows(sessions);
+  // Other hosts' sessions follow home's, each tagged (ADR-0026 §3).
+  const rows = sessionRows(
+    sessions,
+    Object.entries(hosts)
+      .filter(([, h]) => h.status === "open")
+      .map(([host, h]) => ({ host, sessions: h.sessions })),
+  );
   // Unattended runs' reports (#450): beside Needs you, never in it or its count.
   const reports = unreadReports(useApp((s) => s.reports));
   // What j/k move through, in the order they're drawn: `new` for New session,
@@ -84,7 +98,7 @@ export function Inbox({
     ...(wide ? ["new"] : []),
     ...needs.map((a) => a.key),
     ...reports.map((r) => `p${r.id}`),
-    ...rows.map(({ s }) => `r${s.id}`),
+    ...rows.map(({ s, host }) => `r${sessionKey(s.id, host)}`),
   ];
   const selected = order[sel] ?? null;
 
@@ -96,11 +110,15 @@ export function Inbox({
     setSel(next);
     document.querySelectorAll<HTMLElement>("[data-pick]")[next]?.scrollIntoView({ block: "nearest" });
   };
-  const sessionOf = (key: string | null) => (key && /^[sr]\d+$/.test(key) ? Number(key.slice(1)) : null);
+  // `s12`, `r12@box`: a session and its host.
+  const sessionOf = (key: string | null) => {
+    const m = key ? /^[sr](\d+)(?:@(.+))?$/.exec(key) : null;
+    return m ? { id: Number(m[1]), host: m[2] ?? HOME } : null;
+  };
   const open = () => {
     if (selected === "new") return void (location.hash = "#/new");
-    const id = sessionOf(selected);
-    if (id !== null) return go(id);
+    const at = sessionOf(selected);
+    if (at !== null) return go(at.id, at.host);
     const move = moves.find((m) => m.key === selected);
     if (move) return openMove(move.move);
     if (selected?.startsWith("p")) return void (location.hash = reportHash(Number(selected.slice(1))));
@@ -143,10 +161,14 @@ export function Inbox({
       Enter: open,
       o: open,
       Escape: close,
-      r: () => sessionOf(selected) !== null && (location.hash = `#/s/${sessionOf(selected)}/review`),
+      r: () => {
+        const at = sessionOf(selected);
+        if (at?.host === HOME) location.hash = sessionHash(at.id, HOME, true);
+      },
       f: () => {
-        const id = sessionOf(selected);
-        const s = sessions.find((x) => x.id === id);
+        const at = sessionOf(selected);
+        // Watch is home's.
+        const s = at?.host === HOME ? sessions.find((x) => x.id === at.id) : undefined;
         if (s) void setWatch(s.id, s.board == null);
       },
       F: to(HASH.watch),
@@ -155,17 +177,21 @@ export function Inbox({
     { off: beside != null || run },
   );
 
-  const row = ({ s, n }: { s: SessionInfo; n: number }) => (
-    <SessionRow
-      key={s.id}
-      s={s}
-      n={n}
-      picked={selected === `r${s.id}`}
-      current={beside === s.id}
-      swiped={swiped === s.id}
-      onSwipe={(open) => setSwiped((was) => (open ? s.id : was === s.id ? null : was))}
-    />
-  );
+  const row = ({ s, n, host }: { s: SessionInfo; n: number; host: string }) => {
+    const key = sessionKey(s.id, host);
+    return (
+      <SessionRow
+        key={key}
+        s={s}
+        n={n}
+        host={host}
+        picked={selected === `r${key}`}
+        current={beside === key}
+        swiped={swiped === key}
+        onSwipe={(open) => setSwiped((was) => (open ? key : was === key ? null : was))}
+      />
+    );
+  };
 
   return (
     <div className="page">
@@ -234,13 +260,14 @@ export function Inbox({
               {needsBlocks(needs).map((b) =>
                 b.kind === "cards" ? (
                   <div className="cards" key={`cards-${b.list[0].key}`}>
-                    {b.list.map(({ item }) => (
+                    {b.list.map(({ item, host, key }) => (
                       <QueueCard
-                        key={item.session}
+                        key={key}
                         item={item}
-                        info={sessions.find((s) => s.id === item.session)}
-                        picked={selected === `s${item.session}`}
-                        current={beside === item.session}
+                        host={host}
+                        info={(host === HOME ? sessions : hosts[host]?.sessions)?.find((s) => s.id === item.session)}
+                        picked={selected === key}
+                        current={beside === sessionKey(item.session, host)}
                       />
                     ))}
                   </div>
@@ -405,19 +432,23 @@ function AllowAll() {
 
 function QueueCard({
   item,
+  host,
   info,
   picked,
   current,
 }: {
   item: QueueItem;
+  /** The session's machine (ADR-0026 §3). */
+  host: string;
   info?: SessionInfo;
   picked: boolean;
   /** Open in the pane beside the list. */
   current: boolean;
 }) {
   const now = useApp((s) => s.now);
-  const prompt = useApp((s) => s.prompts[item.session]);
-  const sent = useApp((s) => answeringLabel(s.answering[item.session], prompt?.choices ?? [], item.status.seq));
+  const key = sessionKey(item.session, host);
+  const prompt = useApp((s) => s.prompts[key]);
+  const sent = useApp((s) => answeringLabel(s.answering[key], prompt?.choices ?? [], item.status.seq));
   const s = item.status;
   // A flagged PR is Stuck whatever the turn did: its dot says so.
   const state = sessionKind(item) === "stuck" && s.state !== "stale" && s.state !== "interrupted" ? "blocked" : s.state;
@@ -427,12 +458,13 @@ function QueueCard({
       className={`card-slot ${picked ? "picked" : ""}`}
       data-pick
       data-glide
-      style={{ "--vtn": `card-${item.session}` } as CSSProperties}
+      style={{ "--vtn": `card-${key.replace("@", "-")}` } as CSSProperties}
     >
       <article className={`card state-${state} ${current ? "current" : ""}`}>
-        <button className="card-head" aria-current={current || undefined} onClick={() => go(item.session)}>
+        <button className="card-head" aria-current={current || undefined} onClick={() => go(item.session, host)}>
           <StateIcon state={state} />
           <span className="card-name">{item.name}</span>
+          <HostTag host={host} />
           <span className="card-prog">{info ? program(info) : s.agent}</span>
           <span className="card-age">{age(s.since_ms, now)}</span>
         </button>
@@ -447,7 +479,7 @@ function QueueCard({
         ) : (
           s.summary && <p className="card-summary">{s.summary}</p>
         )}
-        {item.flag && <StepOffer item={item} />}
+        {item.flag && host === HOME && <StepOffer item={item} />}
         {choices.length > 0 && (
           <div className={`choices ${sent !== null ? "answering" : ""}`} aria-busy={sent !== null}>
             {choices.map((c, i) => (
@@ -455,7 +487,7 @@ function QueueCard({
                 key={i}
                 className={`choice ${isNegative(c.label) ? "no" : i === 0 ? "yes" : ""} ${sent === c.label ? "sent" : ""}`}
                 disabled={sent !== null}
-                onClick={() => void answer(item.session, choices, c)}
+                onClick={() => void answer(item.session, choices, c, host)}
               >
                 {c.n !== undefined && <span className="choice-n">{c.n}</span>}
                 {c.label}
@@ -464,10 +496,10 @@ function QueueCard({
           </div>
         )}
         <div className="card-actions">
-          <button className="ghost" onClick={() => go(item.session)}>
+          <button className="ghost" onClick={() => go(item.session, host)}>
             Open
           </button>
-          {s.state === "review_ready" && (
+          {s.state === "review_ready" && host === HOME && (
             <button
               className="ghost"
               onClick={() => (location.hash = `#/s/${item.session}/review`)}
@@ -559,9 +591,12 @@ function SessionRow({
   current,
   swiped,
   onSwipe,
+  host,
 }: {
   s: SessionInfo;
   n: number;
+  /** The session's machine (ADR-0026 §3). */
+  host: string;
   picked: boolean;
   /** Open in the pane beside the list. */
   current: boolean;
@@ -569,7 +604,7 @@ function SessionRow({
   onSwipe: (open: boolean) => void;
 }) {
   const now = useApp((st) => st.now);
-  const queued = useApp((st) => st.queue.some((q) => q.session === s.id));
+  const queued = useApp((st) => (host === HOME ? st.queue : (st.hosts[host]?.queue ?? [])).some((q) => q.session === s.id));
   const state = s.exited !== null ? "exited" : s.status.state;
   const resets = resetsAt(s.status, now);
   // Where the row is while a finger drags it; null when it rests.
@@ -601,14 +636,14 @@ function SessionRow({
       className="row-slot"
       data-pick
       data-glide
-      style={{ "--vtn": `row-${s.id}` } as CSSProperties}
+      style={{ "--vtn": `row-${sessionKey(s.id, host).replace("@", "-")}` } as CSSProperties}
     >
       <button
         className="row-close"
         tabIndex={swiped ? 0 : -1}
         aria-hidden={!swiped}
         // With a close-out, its shipped items' clean worktrees go too (#362).
-        onClick={() => void (offered(s.status.state, s.work) ? closeOut(s.id, "close") : kill(s.id))}
+        onClick={() => void (offered(s.status.state, s.work) ? closeOut(s.id, "close", host) : kill(s.id, host))}
       >
         {state === "exited" ? "Remove" : "Close"}
       </button>
@@ -643,10 +678,10 @@ function SessionRow({
         onClick={() => {
           if (swallow.current) return void (swallow.current = false);
           if (swiped) return onSwipe(false);
-          go(s.id);
+          go(s.id, host);
         }}
       >
-        <span className="row-n">{n}</span>
+        <span className="row-n">{n || ""}</span>
         <StateIcon state={state} />
         <span className="row-main">
           <span
@@ -655,6 +690,7 @@ function SessionRow({
             {s.name}
           </span>
           <span className="row-sub">
+            <HostTag host={host} />
             {program(s)} ·{" "}
             {state === "exited"
               ? `exited ${s.exited ?? ""}`

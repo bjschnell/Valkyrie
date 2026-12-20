@@ -56,6 +56,7 @@ import type {
   StepAction,
 } from "./proto";
 import { applyChat, type Chat } from "./lib/chat";
+import { HOME, hostName, SEEN_KEY, sessionKey, tokenKey } from "./lib/fleet";
 import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choices";
 import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
@@ -96,6 +97,23 @@ const KEY_GAP_MS = 70;
 const ANSWERED_DIM_MS = 4000;
 /** Between a message and its Enter: long enough that the two can't arrive as one read. */
 const ENTER_GAP_MS = 150;
+
+/** One of the user's other machines (ADR-0026 §3), as its own connection has it. */
+export interface FarHost {
+  /** Its `hosts` entry: the machine name, maybe with `:port`. */
+  entry: string;
+  /** Whether this browser holds a token for it. */
+  paired: boolean;
+  /** `null` while there's no connection to it (no token). */
+  status: Status | null;
+  mismatch: Mismatch | null;
+  /** Its daemon's release, from `hello`. */
+  version: string | null;
+  /** When it last answered (ms, this browser's clock); kept across visits. */
+  seen: number | null;
+  sessions: SessionInfo[];
+  queue: QueueItem[];
+}
 
 export interface Prompt {
   seq: number;
@@ -138,18 +156,27 @@ interface State {
   jobs: JobView[] | null;
   /** The daemon's `boot`: an item's session ids only mean something on the same one. */
   boot: number;
-  /** The session on screen, its screen, and its exit once it has one. */
+  /** The home daemon's release and the protocol this app speaks, from `hello`. */
+  version: string | null;
+  appProtocol: number | null;
+  /** `hosts` in the home daemon's settings.toml; `null` until it says. */
+  hostList: string[] | null;
+  /** The other hosts by machine name (ADR-0026 §3). */
+  hosts: Record<string, FarHost>;
+  /** The session on screen (on `openHost`), its screen, and its exit once it has one. */
   openId: SessionId | null;
+  openHost: string;
   screen: Screen | null;
   exited: { code: number | null } | null;
   /** The open session's agent conversation, from its transcript; `null` until it loads. */
   chat: Chat | null;
   /** The conversations Watch shows, by session, while it shows (#378). */
   watchChats: Record<SessionId, Chat>;
-  /** Choices on the screens of queued sessions, by session, for the inbox. */
-  prompts: Record<SessionId, Prompt>;
-  /** Answers sent and not yet confirmed, or confirmed while the screen catches up. */
-  answering: Record<SessionId, Answering>;
+  /** Choices on the screens of queued sessions, by `sessionKey`, for the inbox. */
+  prompts: Record<string, Prompt>;
+  /** Answers sent and not yet confirmed, or confirmed while the screen catches
+   * up, by `sessionKey`. */
+  answering: Record<string, Answering>;
   /** `action`: a button on it, such as Undo; the toast stays longer. A backlog
    * proposal's (#194) has `actions` (Accept, Decline), `open` for a tap on its
    * text, and its own `ms`. */
@@ -189,7 +216,12 @@ export const useApp = create<State>(() => ({
   reports: [],
   jobs: null,
   boot: 0,
+  version: null,
+  appProtocol: null,
+  hostList: null,
+  hosts: {},
   openId: null,
+  openHost: HOME,
   screen: null,
   exited: null,
   chat: null,
@@ -208,6 +240,13 @@ const set = useApp.setState;
 const get = useApp.getState;
 type Action = { label: string; run: () => void };
 let conn: Conn | null = null;
+/** One connection per other host, through the home server (ADR-0026 §3). */
+const farConns = new Map<string, Conn>();
+
+/** The connection to `host`: home's, or a far one's. */
+function connOf(host: string): Conn | null {
+  return host === HOME ? conn : (farConns.get(host) ?? null);
+}
 /** The page-leaving listeners are added, once. */
 let leaving = false;
 let listTimer: number | null = null;
@@ -372,6 +411,8 @@ export function forgetToken(): void {
   localStorage.removeItem(TOKEN_KEY);
   conn?.stop();
   conn = null;
+  for (const c of farConns.values()) c.stop();
+  farConns.clear();
   set({ token: null, status: "unpaired" });
 }
 
@@ -403,12 +444,14 @@ export function connect(): void {
       if (status === "updated") reloadWhenSafe();
     },
     onPush,
+    onHello: (hello) => set({ version: hello.version ?? null, appProtocol: hello.app_protocol ?? null }),
     onReady: (boot) => {
       set({ boot });
+      void loadHosts();
       reportVisible();
       void conn?.request({ t: "watch_queue" }).catch(() => {});
       void refresh();
-      const open = get().openId;
+      const open = get().openHost === HOME ? get().openId : null;
       if (open !== null) void attach(open);
       // The server forgets what a dropped connection followed.
       if (open !== null) conn?.send({ t: "chat", session: open });
@@ -476,20 +519,15 @@ function onPush(msg: ServerMsg): void {
       break;
     }
     case "screen":
-      if (msg.session === get().openId) showScreen(apply(latest(), msg.update));
-      break;
     case "chat":
-      if (msg.session === get().openId)
-        set({ chat: applyChat(get().chat, msg) });
+    case "exited":
+      onSessionPush(HOME, msg);
       break;
     case "board_chat":
       if (watchFollowed.includes(msg.session)) {
         const chats = get().watchChats;
         set({ watchChats: { ...chats, [msg.session]: applyChat(chats[msg.session] ?? null, msg) } });
       }
-      break;
-    case "exited":
-      if (msg.session === get().openId) set({ exited: { code: msg.code } });
       break;
     case "clipboard":
       void navigator.clipboard?.writeText(msg.text).then(
@@ -498,6 +536,193 @@ function onPush(msg: ServerMsg): void {
       );
       break;
   }
+}
+
+/** A push about one session: only the open one's, on its own host, is drawn. */
+function onSessionPush(host: string, msg: Extract<ServerMsg, { t: "screen" | "chat" | "exited" }>): void {
+  const s = get();
+  if (s.openHost !== host || msg.session !== s.openId) return;
+  if (msg.t === "screen") showScreen(apply(latest(), msg.update));
+  else if (msg.t === "chat") set({ chat: applyChat(s.chat, msg) });
+  else set({ exited: { code: msg.code } });
+}
+
+// ---- Other hosts (ADR-0026 §3) ----
+
+function readSeen(): Record<string, number> {
+  try {
+    const said = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}");
+    return said && typeof said === "object" ? (said as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function patchHost(name: string, change: Partial<FarHost>): void {
+  const was = get().hosts[name];
+  if (!was) return;
+  set({ hosts: { ...get().hosts, [name]: { ...was, ...change } } });
+}
+
+/** Asks the home daemon for `hosts`, then holds one connection per paired one. */
+export async function loadHosts(): Promise<void> {
+  try {
+    const reply = await conn?.request({ t: "hosts" });
+    if (reply?.t === "hosts") syncHosts(reply.hosts);
+  } catch {
+    /* an older daemon, or none yet: no other hosts */
+  }
+}
+
+/** Brings the far connections in line with `list`: new ones start, gone ones stop. */
+function syncHosts(list: string[]): void {
+  const seen = readSeen();
+  const hosts: Record<string, FarHost> = {};
+  for (const entry of list) {
+    const name = hostName(entry);
+    const token = localStorage.getItem(tokenKey(name));
+    const was = get().hosts[name];
+    hosts[name] = was && was.entry === entry && was.paired === !!token
+      ? was
+      : { entry, paired: !!token, status: null, mismatch: null, version: was?.version ?? null, seen: seen[name] ?? null, sessions: [], queue: [] };
+  }
+  for (const [name, c] of farConns) {
+    if (hosts[name]?.paired) continue;
+    c.stop();
+    farConns.delete(name);
+  }
+  set({ hostList: list, hosts });
+  for (const name of Object.keys(hosts)) startHost(name);
+}
+
+function startHost(name: string): void {
+  const token = get().token;
+  const far = localStorage.getItem(tokenKey(name));
+  if (!token || !far || farConns.has(name)) return;
+  const c: Conn = new Conn({
+    token,
+    far: { name, token: far, appProtocol: () => get().appProtocol },
+    onStatus: (status, mismatch) => {
+      const live = status === "open";
+      patchHost(name, {
+        status,
+        mismatch: mismatch ?? null,
+        // Out of the merged lists the moment it's not connected.
+        ...(live ? {} : { sessions: [], queue: [] }),
+      });
+      if (!live) dropPrompts(name);
+    },
+    onHello: (hello) => {
+      const at = Date.now();
+      const seen = { ...readSeen(), [name]: at };
+      try {
+        localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+      } catch {
+        /* private mode: kept for this visit only */
+      }
+      patchHost(name, { version: hello.version ?? null, seen: at });
+    },
+    onPush: (msg) => onFarPush(name, msg),
+    onReady: () => {
+      void c.request({ t: "watch_queue" }).catch(() => {});
+      void refreshHost(name);
+      const s = get();
+      if (s.openHost === name && s.openId !== null) {
+        void attach(s.openId);
+        c.send({ t: "chat", session: s.openId });
+      }
+    },
+  });
+  farConns.set(name, c);
+  c.start();
+}
+
+function onFarPush(name: string, msg: ServerMsg): void {
+  switch (msg.t) {
+    case "queue":
+      patchHost(name, { queue: msg.items });
+      void refreshPrompts(msg.items, name);
+      void refreshHost(name);
+      break;
+    case "screen":
+    case "chat":
+    case "exited":
+      onSessionPush(name, msg);
+      break;
+  }
+}
+
+/** A far host's session list; it has no push of its own, as home's hasn't. */
+async function refreshHost(name: string): Promise<void> {
+  try {
+    const reply = await farConns.get(name)?.request({ t: "list" });
+    if (reply?.t === "sessions") patchHost(name, { sessions: reply.sessions });
+  } catch {
+    /* the connection reports itself */
+  }
+}
+
+/** Forgets a host's prompts, so its cards don't keep stale buttons. */
+function dropPrompts(name: string): void {
+  const suffix = `@${name}`;
+  const prompts = Object.fromEntries(Object.entries(get().prompts).filter(([k]) => !k.endsWith(suffix)));
+  if (Object.keys(prompts).length !== Object.keys(get().prompts).length) set({ prompts });
+}
+
+/** Writes `hosts` in the home daemon's settings.toml; the list it now holds. */
+async function writeHosts(list: string[]): Promise<void> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "hosts", set: list });
+  if (reply.t !== "hosts") throw new Error("unexpected reply");
+  syncHosts(reply.hosts);
+}
+
+/**
+ * Adds `entry` (a machine name, maybe `:port`) and pairs with it by the code it
+ * showed (ADR-0026 §2). The name goes into `hosts` first: the home server
+ * only reaches a listed host. The far token comes back through the home server
+ * (#490) and is kept in this browser only.
+ */
+export async function addHost(entry: string, code: string, device: string): Promise<void> {
+  const token = get().token;
+  if (!token) throw new Error("pair this device first");
+  entry = entry.trim().toLowerCase();
+  const name = hostName(entry);
+  const list = get().hostList ?? [];
+  if (!list.includes(entry)) await writeHosts([...list.filter((e) => hostName(e) !== name), entry]);
+  const res = await fetch(`/hosts/${encodeURIComponent(name)}/api/pair`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ code, name: device }),
+  });
+  if (res.status === 404 || res.status === 405)
+    throw new Error("this valk web can't pair a host yet: that needs #490");
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+  const { token: far } = (await res.json()) as { token?: unknown };
+  if (typeof far !== "string" || !far) throw new Error("the host sent no token");
+  localStorage.setItem(tokenKey(name), far);
+  farConns.get(name)?.stop();
+  farConns.delete(name);
+  syncHosts(get().hostList ?? []);
+}
+
+/** Forgets a host: its token here, and its name in `hosts`. */
+export async function removeHost(name: string): Promise<void> {
+  localStorage.removeItem(tokenKey(name));
+  farConns.get(name)?.stop();
+  farConns.delete(name);
+  dropPrompts(name);
+  if (get().openHost === name) location.hash = "#/";
+  await writeHosts((get().hostList ?? []).filter((e) => hostName(e) !== name));
+}
+
+/** Tries a host again now: after a fix on its side, or a token refused. */
+export function retryHost(name: string): void {
+  const c = farConns.get(name);
+  if (c && c.status !== "outdated" && c.status !== "unreachable" && c.status !== "unpaired") return c.retryNow();
+  c?.stop();
+  farConns.delete(name);
+  startHost(name);
 }
 
 // The open session's screen is shown once a frame: a burst of output (a build log,
@@ -603,6 +828,7 @@ export async function install(): Promise<void> {
 }
 
 export async function refresh(): Promise<void> {
+  for (const name of farConns.keys()) if (farConns.get(name)?.status === "open") void refreshHost(name);
   try {
     const reply = await conn?.request({ t: "list" });
     if (reply?.t === "sessions") {
@@ -618,20 +844,21 @@ export async function refresh(): Promise<void> {
 }
 
 /** Reads the choices off each waiting session's screen, when its turn changed. */
-async function refreshPrompts(items: QueueItem[]): Promise<void> {
-  const prompts: Record<SessionId, Prompt> = {};
+async function refreshPrompts(items: QueueItem[], host: string = HOME): Promise<void> {
+  const prompts: Record<string, Prompt> = {};
   for (const item of items) {
     if (item.status.state !== "needs_input") continue;
-    const known = get().prompts[item.session];
+    const key = sessionKey(item.session, host);
+    const known = get().prompts[key];
     if (known && known.seq === item.status.seq && known.choices.length) {
-      prompts[item.session] = known;
+      prompts[key] = known;
       continue;
     }
     try {
-      const reply = await conn?.request({ t: "dump", session: item.session });
+      const reply = await connOf(host)?.request({ t: "dump", session: item.session });
       if (reply?.t !== "text") continue;
       const lines = reply.text.split("\n");
-      prompts[item.session] = {
+      prompts[key] = {
         seq: item.status.seq,
         choices: findChoices(lines),
         context: promptContext(lines),
@@ -640,24 +867,35 @@ async function refreshPrompts(items: QueueItem[]): Promise<void> {
       /* shown without buttons */
     }
   }
-  set({ prompts });
+  // Each host's push replaces only its own prompts.
+  const mine = (k: string) => (host === HOME ? !k.includes("@") : k.endsWith(`@${host}`));
+  const others = Object.entries(get().prompts).filter(([k]) => !mine(k));
+  set({ prompts: { ...Object.fromEntries(others), ...prompts } });
 }
 
-export async function open(id: SessionId): Promise<void> {
-  if (get().openId === id) return;
+/** Opens session `id` on `host`. */
+export async function open(id: SessionId, host: string = HOME): Promise<void> {
+  const was = get();
+  if (was.openId === id && was.openHost === host) return;
+  // Another host's session: the one before is left on its own host.
+  if (was.openId !== null && was.openHost !== host) {
+    connOf(was.openHost)?.send({ t: "chat", session: null });
+    void connOf(was.openHost)?.request({ t: "detach" }).catch(() => {});
+  }
   clearScreen();
-  set({ openId: id, screen: null, exited: null, chat: null });
+  set({ openId: id, openHost: host, screen: null, exited: null, chat: null });
   // Followed whichever view shows, so switching to Chat is instant.
-  conn?.send({ t: "chat", session: id });
+  connOf(host)?.send({ t: "chat", session: id });
   await attach(id);
 }
 
 async function attach(id: SessionId): Promise<void> {
+  const c = connOf(get().openHost);
   // Not connected yet: the handshake attaches the open session when it's done.
-  if (conn?.status !== "open") return;
+  if (c?.status !== "open") return;
   try {
     // No size: watching from a phone must not resize the desktop's session.
-    await conn?.request({ t: "attach", session: id, size: null });
+    await c.request({ t: "attach", session: id, size: null });
   } catch (e) {
     toast(`can't open: ${(e as Error).message}`);
   }
@@ -665,14 +903,16 @@ async function attach(id: SessionId): Promise<void> {
 
 export async function close(): Promise<void> {
   if (get().openId === null) return;
+  const c = connOf(get().openHost);
   clearScreen();
-  set({ openId: null, screen: null, exited: null, chat: null });
-  conn?.send({ t: "chat", session: null });
-  await conn?.request({ t: "detach" }).catch(() => {});
+  set({ openId: null, openHost: HOME, screen: null, exited: null, chat: null });
+  c?.send({ t: "chat", session: null });
+  await c?.request({ t: "detach" }).catch(() => {});
 }
 
-function input(session: SessionId, data: number[]): boolean {
-  const ok = conn?.send({ t: "input", session, data }) ?? false;
+/** Bytes for `session` on `host`; the open session's host unless said. */
+function input(session: SessionId, data: number[], host: string = get().openHost): boolean {
+  const ok = connOf(host)?.send({ t: "input", session, data }) ?? false;
   if (!ok) toast("not connected; nothing was sent");
   return ok;
 }
@@ -684,8 +924,8 @@ export function sendBytes(data: number[]): boolean {
 }
 
 /** Bytes for one session, whichever is open: what's owed to the one you just left. */
-export function sendBytesTo(session: SessionId, data: number[]): void {
-  conn?.send({ t: "input", session, data });
+export function sendBytesTo(session: SessionId, data: number[], host: string = HOME): void {
+  connOf(host)?.send({ t: "input", session, data });
 }
 
 /** The modes of the open session's program as last heard, ahead of the frame that shows them. */
@@ -699,7 +939,7 @@ export function openModes(): Modes | undefined {
  */
 export function resizeOpen(size: Size): void {
   const id = get().openId;
-  if (id !== null) conn?.send({ t: "resize", session: id, size });
+  if (id !== null) connOf(get().openHost)?.send({ t: "resize", session: id, size });
 }
 
 /** A screenful of the open session's history, or `null` when it can't be had. */
@@ -707,9 +947,10 @@ export async function scrollback(
   anchor: ScrollAnchor,
 ): Promise<{ from_top: number; history: number; rows: Row[] } | null> {
   const id = get().openId;
-  if (id === null || !conn) return null;
+  const c = connOf(get().openHost);
+  if (id === null || !c) return null;
   try {
-    const reply = await conn.request({ t: "scrollback", session: id, anchor });
+    const reply = await c.request({ t: "scrollback", session: id, anchor });
     return reply.t === "scrollback" && get().openId === id ? reply : null;
   } catch {
     return null;
@@ -731,14 +972,15 @@ function message(
   text: string,
   modes?: Modes,
   paths: string[] = [],
+  host: string = get().openHost,
 ): boolean {
   const parts = paths.flatMap((p) => [pathBytes(p, modes), textBytes(" ")]);
   if (text.trim()) parts.push(messageBytes(text, modes));
   parts.push(keyBytes("enter", modes));
   const [first, ...rest] = parts;
-  if (!input(session, first)) return false;
+  if (!input(session, first, host)) return false;
   rest.forEach((part, i) =>
-    setTimeout(() => input(session, part), ENTER_GAP_MS * (i + 1)),
+    setTimeout(() => input(session, part, host), ENTER_GAP_MS * (i + 1)),
   );
   return true;
 }
@@ -756,34 +998,39 @@ export function sendMessage(text: string, paths: string[] = []): boolean {
 export async function sendFile(file: File): Promise<string> {
   const token = get().token;
   if (!token) throw new Error("pair this device first");
+  // The upload lands on the home machine: a path there means nothing to an
+  // agent on another host.
+  if (get().openHost !== HOME) throw new Error(`files go to this machine, not ${get().openHost}, yet`);
   return upload(token, await shrinkImage(file));
 }
 
 /** Marks an answer under way, its buttons dim at once; false if this prompt
  * has one already. A new prompt on the screen takes a tap straight away. */
-function startAnswer(session: SessionId, choices: Choice[], choice: Choice): boolean {
-  const seq = statusSeq(session);
-  if (answeringLabel(get().answering[session], choices, seq) !== null) return false;
+function startAnswer(session: SessionId, choices: Choice[], choice: Choice, host: string): boolean {
+  const seq = statusSeq(session, host);
+  const key = sessionKey(session, host);
+  if (answeringLabel(get().answering[key], choices, seq) !== null) return false;
   const a: Answering = { of: choicesKey(choices), label: choice.label, done: false, seq };
-  set({ answering: { ...get().answering, [session]: a } });
+  set({ answering: { ...get().answering, [key]: a } });
   return true;
 }
 
 /** The session's status `seq`, which moves on with each prompt. */
-export function statusSeq(session: SessionId): number | null {
+export function statusSeq(session: SessionId, host: string = HOME): number | null {
   const s = get();
+  const on = host === HOME ? s : s.hosts[host];
   return (
-    s.sessions.find((x) => x.id === session)?.status.seq ??
-    s.queue.find((q) => q.session === session)?.status.seq ??
+    on?.sessions.find((x) => x.id === session)?.status.seq ??
+    on?.queue.find((q) => q.session === session)?.status.seq ??
     null
   );
 }
 
 /** Ends `a` if it's still the session's answer: a later one keeps its own. */
-function endAnswer(session: SessionId, a: Answering | undefined): void {
-  if (!a || get().answering[session] !== a) return;
+function endAnswer(key: string, a: Answering | undefined): void {
+  if (!a || get().answering[key] !== a) return;
   const answering = { ...get().answering };
-  delete answering[session];
+  delete answering[key];
   set({ answering });
 }
 
@@ -793,9 +1040,10 @@ export async function answer(
   session: SessionId,
   choices: Choice[],
   choice: Choice,
+  host: string = HOME,
 ): Promise<void> {
-  if (!startAnswer(session, choices, choice)) return;
-  await sendAnswer(session, choices, choice);
+  if (!startAnswer(session, choices, choice, host)) return;
+  await sendAnswer(session, choices, choice, host);
 }
 
 /** Sends an answer `startAnswer` marked, then confirms or takes it back. */
@@ -803,33 +1051,36 @@ async function sendAnswer(
   session: SessionId,
   choices: Choice[],
   choice: Choice,
+  host: string,
   quiet = false,
 ): Promise<boolean> {
-  const mine = get().answering[session];
+  const key = sessionKey(session, host);
+  const mine = get().answering[key];
   const failed = () => {
-    endAnswer(session, mine);
+    endAnswer(key, mine);
     if (!quiet) toast("Didn't go through; try again");
     return false;
   };
   const keys = choiceKeys(choices, choice);
-  const modes = get().openId === session ? get().screen?.modes : undefined;
+  const modes = isOpen(session, host) ? get().screen?.modes : undefined;
   navigator.vibrate?.(10);
   if (keys === null) {
     // No cursor to move: the number picks it.
     const n = choice.n ?? choices.indexOf(choice) + 1;
-    if (!input(session, [...new TextEncoder().encode(String(n))])) return failed();
+    if (!input(session, [...new TextEncoder().encode(String(n))], host)) return failed();
   } else {
-    for (const [i, key] of keys.entries()) {
+    for (const [i, k] of keys.entries()) {
       if (i) await new Promise((r) => setTimeout(r, KEY_GAP_MS));
-      if (!input(session, keyBytes(key, modes))) return failed();
+      if (!input(session, keyBytes(k, modes), host)) return failed();
     }
   }
   // Keystrokes are fire-and-forget, and a phone just back from sleep can hold a
   // socket that says it's open but is dead. The daemon handles a connection's
   // messages in order, so a reply to this means the keys reached the program.
   try {
-    if (!conn) throw new Error("not connected");
-    await conn.request({ t: "hello" });
+    const c = connOf(host);
+    if (!c) throw new Error("not connected");
+    await c.request({ t: "hello" });
   } catch {
     return failed();
   }
@@ -837,11 +1088,11 @@ async function sendAnswer(
   // open session's dock reads the live screen, so its old buttons stay dim
   // until the program redraws them, or a few seconds pass.
   const prompts = { ...get().prompts };
-  delete prompts[session];
-  if (mine && get().answering[session] === mine) {
+  delete prompts[key];
+  if (mine && get().answering[key] === mine) {
     const done = { ...mine, done: true };
-    set({ prompts, answering: { ...get().answering, [session]: done } });
-    window.setTimeout(() => endAnswer(session, done), ANSWERED_DIM_MS);
+    set({ prompts, answering: { ...get().answering, [key]: done } });
+    window.setTimeout(() => endAnswer(key, done), ANSWERED_DIM_MS);
   } else {
     set({ prompts });
   }
@@ -850,7 +1101,8 @@ async function sendAnswer(
 }
 
 /** Takes a finished session off the queue at once; the daemon hears right away. */
-export async function markSeen(item: QueueItem): Promise<void> {
+export async function markSeen(item: QueueItem, host: string = HOME): Promise<void> {
+  if (host !== HOME) return markSeenFar(item, host);
   const key = ++pendingKey;
   shownOver.set(key, { change: { t: "seen", session: item.session, seq: item.status.seq }, sent: null });
   show();
@@ -867,11 +1119,25 @@ export async function markSeen(item: QueueItem): Promise<void> {
   show();
 }
 
+/** `markSeen` on another host: off its list at once, back if it didn't go. */
+async function markSeenFar(item: QueueItem, host: string): Promise<void> {
+  const was = get().hosts[host]?.queue ?? [];
+  patchHost(host, { queue: was.filter((q) => q.session !== item.session) });
+  try {
+    const c = connOf(host);
+    if (!c) throw new Error("not connected");
+    await c.request({ t: "mark_seen", session: item.session, seq: item.status.seq });
+  } catch {
+    patchHost(host, { queue: was });
+  }
+}
+
 export async function rename(
   id: SessionId,
   name: string | null,
+  host: string = HOME,
 ): Promise<void> {
-  await conn
+  await connOf(host)
     ?.request({ t: "rename", session: id, name })
     .catch((e) => toast(String(e.message)));
   void refresh();
@@ -904,9 +1170,9 @@ export async function setWatch(id: SessionId, on: boolean): Promise<void> {
 /** Acts on a session's close-out (backlog #362): close it (its shipped items'
  *  clean worktrees go too), go on to the next piece, or return its item. Says
  *  what happened; false when it didn't. */
-export async function closeOut(id: SessionId, act: CloseAct): Promise<boolean> {
+export async function closeOut(id: SessionId, act: CloseAct, host: string = HOME): Promise<boolean> {
   try {
-    const reply = await conn?.request({ t: "close_out", session: id, act });
+    const reply = await connOf(host)?.request({ t: "close_out", session: id, act });
     if (reply?.t === "text" && reply.text) toast(reply.text.charAt(0).toUpperCase() + reply.text.slice(1));
     return true;
   } catch (e) {
@@ -917,8 +1183,8 @@ export async function closeOut(id: SessionId, act: CloseAct): Promise<boolean> {
   }
 }
 
-export async function kill(id: SessionId): Promise<void> {
-  await conn
+export async function kill(id: SessionId, host: string = HOME): Promise<void> {
+  await connOf(host)
     ?.request({ t: "kill", session: id })
     .catch((e) => toast(String(e.message)));
   void refresh();
@@ -1025,10 +1291,11 @@ export async function forgetLesson(l: Lesson): Promise<boolean> {
 
 /** Every doc, newest first, and how many an agent wrote since the list was last
  * opened (ADR-0021 §5); null when it can't be asked. */
-export async function allDocs(): Promise<{ docs: Doc[]; unread: number; at: number } | null> {
+export async function allDocs(host: string = HOME): Promise<{ docs: Doc[]; unread: number; at: number } | null> {
   try {
-    if (!conn) throw new Error("not connected");
-    const reply = await conn.request({ t: "docs" });
+    const c = connOf(host);
+    if (!c) throw new Error("not connected");
+    const reply = await c.request({ t: "docs" });
     return reply.t === "docs" ? { docs: reply.docs, unread: reply.unread ?? 0, at: reply.at ?? 0 } : null;
   } catch {
     return null;
@@ -1036,9 +1303,10 @@ export async function allDocs(): Promise<{ docs: Doc[]; unread: number; at: numb
 }
 
 /** The docs session `id` wrote, newest first (backlog #311). Throws with the daemon's reason. */
-export async function sessionDocs(id: SessionId): Promise<Doc[]> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "docs", session: id });
+export async function sessionDocs(id: SessionId, host: string = HOME): Promise<Doc[]> {
+  const c = connOf(host);
+  if (!c) throw new Error("not connected");
+  const reply = await c.request({ t: "docs", session: id });
   if (reply.t !== "docs") throw new Error("unexpected reply");
   return reply.docs;
 }
@@ -1048,17 +1316,24 @@ export async function sessionDocs(id: SessionId): Promise<Doc[]> {
 export async function sessionFiles(
   id: SessionId,
   check: string[] = [],
+  host: string = HOME,
 ): Promise<{ files: SessionFile[]; passing: FileMention[] }> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "session_files", session: id, check });
+  const c = connOf(host);
+  if (!c) throw new Error("not connected");
+  const reply = await c.request({ t: "session_files", session: id, check });
   if (reply.t !== "session_files") throw new Error("unexpected reply");
   return { files: reply.files, passing: reply.passing };
 }
 
 /** One of session `id`'s files, checked and cleaned by the daemon. Throws with its reason. */
-export async function readSessionFile(id: SessionId, path: string): Promise<{ file: SessionFile; text: string }> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "read_session_file", session: id, path });
+export async function readSessionFile(
+  id: SessionId,
+  path: string,
+  host: string = HOME,
+): Promise<{ file: SessionFile; text: string }> {
+  const c = connOf(host);
+  if (!c) throw new Error("not connected");
+  const reply = await c.request({ t: "read_session_file", session: id, path });
   if (reply.t !== "session_file_text") throw new Error("unexpected reply");
   return { file: reply.file, text: reply.text };
 }
@@ -1234,9 +1509,10 @@ export async function searchHistory(query: string, sinceMs: number | null, limit
 }
 
 /** One doc's text, by the key its list entry carries. Throws with the daemon's reason. */
-export async function openDoc(key: string): Promise<Doc> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "open_doc", key });
+export async function openDoc(key: string, host: string = HOME): Promise<Doc> {
+  const c = connOf(host);
+  if (!c) throw new Error("not connected");
+  const reply = await c.request({ t: "open_doc", key });
   if (reply.t !== "doc") throw new Error("unexpected reply");
   return reply.doc;
 }
@@ -1427,6 +1703,7 @@ export async function addItem(item: NewItem): Promise<number> {
  * prompt. The user only: the daemon refuses an agent.
  */
 export async function adoptSession(session: SessionId): Promise<void> {
+  // Home's backlog only: another host's sessions aren't adopted from here.
   if (!conn) return;
   try {
     const reply = await conn.request({ t: "adopt_session", session, title: null, kind: "feature" });
@@ -1699,25 +1976,36 @@ export async function launchItem(
 }
 
 /** Types a message into a session that may not be the open one. */
-export function sendTo(session: SessionId, text: string): boolean {
+export function sendTo(session: SessionId, text: string, host: string = HOME): boolean {
   if (!text.trim()) return false;
-  const modes = get().openId === session ? get().screen?.modes : undefined;
-  return message(session, text, modes);
+  const modes = isOpen(session, host) ? get().screen?.modes : undefined;
+  return message(session, text, modes, [], host);
+}
+
+/** Session `id` on `host`, as its daemon last listed it. */
+export function findSession(s: State, id: SessionId, host: string = HOME): SessionInfo | undefined {
+  return (host === HOME ? s.sessions : s.hosts[host]?.sessions)?.find((x) => x.id === id);
+}
+
+/** Whether `session` on `host` is the one on screen. */
+function isOpen(session: SessionId, host: string): boolean {
+  return get().openId === session && get().openHost === host;
 }
 
 /** Answers several prompts, one after another, each with its own choice. */
 export async function answerAll(
-  answers: { session: SessionId; choices: Choice[]; choice: Choice }[],
+  answers: { session: SessionId; choices: Choice[]; choice: Choice; host?: string }[],
 ): Promise<void> {
   // Every card shows sent at once; the keys still go one prompt at a time.
   // One answered on its own says so itself. Ones already on their way from
   // another tap aren't this batch's to count.
-  const started = answers.filter((a) => startAnswer(a.session, a.choices, a.choice));
+  const started = answers.filter((a) => startAnswer(a.session, a.choices, a.choice, a.host ?? HOME));
   const quiet = started.length > 1;
   const missed: Missed[] = [];
   for (const a of started) {
-    const seq = statusSeq(a.session);
-    if (!(await sendAnswer(a.session, a.choices, a.choice, quiet))) missed.push({ ...a, seq });
+    const host = a.host ?? HOME;
+    const seq = statusSeq(a.session, host);
+    if (!(await sendAnswer(a.session, a.choices, a.choice, host, quiet))) missed.push({ ...a, host, seq });
   }
   if (!quiet) return;
   toast(
@@ -1727,18 +2015,18 @@ export async function answerAll(
 }
 
 /** An Allow all answer that didn't go through, with the status `seq` it was sent at. */
-type Missed = { session: SessionId; choices: Choice[]; choice: Choice; seq: number | null };
+type Missed = { session: SessionId; choices: Choice[]; choice: Choice; host: string; seq: number | null };
 
 /** Tries again the ones still showing the prompt they missed. One that moved
  * on isn't sent the old answer's keys: another prompt, even with the same
  * choices, or the keys landed after all and only the confirm was lost. */
 function retryAll(missed: Missed[]): void {
   const still = missed.filter((a) => {
-    const now = get().prompts[a.session]?.choices;
+    const now = get().prompts[sessionKey(a.session, a.host)]?.choices;
     return (
       now !== undefined &&
       choicesKey(now) === choicesKey(a.choices) &&
-      statusSeq(a.session) === a.seq
+      statusSeq(a.session, a.host) === a.seq
     );
   });
   if (!still.length) return toast("Those prompts have moved on");

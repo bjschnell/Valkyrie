@@ -1061,6 +1061,33 @@ impl Registry {
         })
     }
 
+    /// `ClientMsg::Hosts` (ADR-0026 §3): asks or sets `hosts`, the user's other
+    /// machines. Setting checks every entry before anything is written.
+    pub(crate) fn hosts(&self, set: Option<Vec<String>>, peer: Option<Peer>) -> Result<Reply> {
+        if let Some(set) = set {
+            self.caller(peer).vouch("changing the hosts list")?;
+            let mut hosts: Vec<String> = Vec::new();
+            for entry in set {
+                let entry = entry.trim().to_ascii_lowercase();
+                if !valkyrie_proto::valid_host_entry(&entry) {
+                    anyhow::bail!("{entry:?} isn't a machine name (with an optional :port)");
+                }
+                if !hosts.contains(&entry) {
+                    hosts.push(entry);
+                }
+            }
+            valkyrie_proto::set_setting(
+                valkyrie_proto::HOSTS_KEY,
+                &valkyrie_proto::format_hosts(&hosts),
+            )
+            .context("couldn't save the setting in settings.toml")?;
+        }
+        let hosts = valkyrie_proto::setting(valkyrie_proto::HOSTS_KEY)
+            .map(|v| valkyrie_proto::split_hosts(&v))
+            .unwrap_or_default();
+        Ok(Reply::Hosts { hosts })
+    }
+
     /// `ClientMsg::Context` (backlog #317): asks or sets Context on this machine,
     /// then keeps Claude Code's hook in step with it.
     pub(crate) fn context(&self, on: Option<bool>, peer: Option<Peer>) -> Result<Reply> {
@@ -1655,6 +1682,110 @@ mod tests {
         assert_eq!(HOOK.load(Ordering::SeqCst), 1, "the hook comes out");
         assert_eq!(text(registry.context(Some(true), None)), "on");
         assert_eq!(HOOK.load(Ordering::SeqCst), 2, "and goes back in");
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+    }
+
+    /// ADR-0026 §3: `ClientMsg::Hosts` reads `hosts` for anyone and writes it for
+    /// the user only, refusing an entry that isn't a machine name.
+    #[cfg(unix)]
+    #[test]
+    fn hosts_are_read_by_anyone_and_set_by_the_user() {
+        use crate::context::{AS_CALLER, Caller};
+        const CHILD: &str = "VALK_TEST_HOSTS_CHILD";
+        let name = "supervise::tests::hosts_are_read_by_anyone_and_set_by_the_user";
+        let dir = match std::env::var_os(CHILD) {
+            Some(_) => PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()),
+            None => std::env::temp_dir().join(format!("valk-487-{}", std::process::id())),
+        };
+        if std::env::var_os(CHILD).is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("valkyrie")).unwrap();
+            std::fs::write(
+                dir.join("valkyrie/settings.toml"),
+                "theme = \"nord\"\nhosts = \"Box\"\n",
+            )
+            .unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .env("XDG_CONFIG_HOME", &dir)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{said}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                said.contains("1 passed"),
+                "the child didn't run the test: {said}"
+            );
+            return;
+        }
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let hosts = |r: Result<Reply>| match r.unwrap() {
+            Reply::Hosts { hosts } => hosts,
+            other => panic!("{other:?}"),
+        };
+        let as_caller = |agent: Option<&str>| {
+            let agent = agent.map(str::to_string);
+            AS_CALLER.with(|c| {
+                *c.borrow_mut() = Some(Box::new(move || Caller {
+                    agent: agent.clone(),
+                    session: None,
+                    bridge: false,
+                    desktop: false,
+                }))
+            });
+        };
+        let file = || std::fs::read_to_string(dir.join("valkyrie/settings.toml")).unwrap();
+
+        as_caller(Some("claude"));
+        assert_eq!(
+            hosts(registry.hosts(None, None)),
+            ["box"],
+            "asking is for anyone"
+        );
+        let refused = registry.hosts(Some(vec!["x".into()]), None).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("for the user"),
+            "{refused:#}"
+        );
+
+        as_caller(None);
+        let set = vec!["box".into(), "Laptop:7900".into(), "box".into()];
+        assert_eq!(
+            hosts(registry.hosts(Some(set), None)),
+            ["box", "laptop:7900"]
+        );
+        assert!(
+            file().contains(r#"hosts = ["box", "laptop:7900"]"#),
+            "{}",
+            file()
+        );
+        assert!(file().contains("nord"), "{}", file());
+        let bad = registry.hosts(Some(vec!["evil.example.com".into()]), None);
+        assert!(bad.is_err(), "a dotted name isn't a machine name");
+        assert_eq!(
+            hosts(registry.hosts(None, None)),
+            ["box", "laptop:7900"],
+            "nothing written"
+        );
+        assert_eq!(
+            hosts(registry.hosts(Some(vec![]), None)),
+            Vec::<String>::new()
+        );
         AS_CALLER.with(|c| *c.borrow_mut() = None);
     }
 

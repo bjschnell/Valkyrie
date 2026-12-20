@@ -6,7 +6,9 @@ import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
-import { adoptSession, answer, closeOut, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
+import { HostTag } from "./Connections";
+import { HOME, sessionHash } from "../lib/fleet";
+import { adoptSession, answer, findSession, closeOut, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -52,9 +54,13 @@ function defaultView(): "reflow" | "grid" {
   return window.innerWidth < 760 ? "reflow" : "grid";
 }
 
-export function SessionView({ id }: { id: number }) {
-  const info = useApp((s) => s.sessions.find((x) => x.id === id));
-  const canAdopt = useApp((s) => !!info && adoptable(info, s.items, s.boot));
+/** `host`: the session's machine (ADR-0026 §3); home unless said. Another
+ * host's session has its screen, chat, docs and answers; its changes, Watch
+ * and the backlog are home's alone for now. */
+export function SessionView({ id, host = HOME }: { id: number; host?: string }) {
+  const info = useApp((s) => findSession(s, id, host));
+  const far = host !== HOME;
+  const canAdopt = useApp((s) => !far && !!info && adoptable(info, s.items, s.boot));
   const screen = useApp((s) => s.screen);
   const exited = useApp((s) => s.exited);
   const now = useApp((s) => s.now);
@@ -131,7 +137,7 @@ export function SessionView({ id }: { id: number }) {
   useEffect(() => {
     if (status !== "open") return;
     let fresh = true;
-    sessionDocs(id).then(
+    sessionDocs(id, host).then(
       (ds) => {
         if (!fresh) return;
         setDocs(ds);
@@ -140,14 +146,14 @@ export function SessionView({ id }: { id: number }) {
       // A list it had stays; with none, the pane says why.
       (e: Error) => fresh && setDocsFailed(e.message),
     );
-    sessionFiles(id).then(
+    sessionFiles(id, [], host).then(
       (got) => fresh && setFiles(got.files),
       (e: Error) => fresh && setDocsFailed(e.message),
     );
     return () => {
       fresh = false;
     };
-  }, [id, status, turn, paneOpen]);
+  }, [id, host, status, turn, paneOpen]);
   const askFiles = useCallback(
     (paths: string[]) => {
       const fresh = paths.filter((p) => !asked.current.has(p));
@@ -162,7 +168,7 @@ export function SessionView({ id }: { id: number }) {
         // The daemon checks at most 100 a request.
         for (let at = 0; at < all.length; at += 100) {
           const check = all.slice(at, at + 100);
-          sessionFiles(forId, check).then(
+          sessionFiles(forId, check, host).then(
             (got) =>
               setPassing((old) => {
                 if (forId !== idRef.current) return old;
@@ -244,7 +250,7 @@ export function SessionView({ id }: { id: number }) {
       // Where the terminal has the whole pane, it is where you type.
       i: () => (dock.composer ? composer.current?.focus() : live && setTyping(true)),
       t: () => hasChat && choose(mode === "chat" ? "terminal" : "chat"),
-      r: () => (location.hash = `#/s/${id}/review`),
+      r: () => !far && (location.hash = sessionHash(id, host, true)),
       D: toggleDocs,
       C: toggleChanges,
       q: () => (location.hash = "#/"),
@@ -298,7 +304,7 @@ export function SessionView({ id }: { id: number }) {
               onBlur={() => {
                 // A name typed for another session isn't this one's.
                 if (namingFor.current !== id) return setNaming(null);
-                if (!cancelled.current && naming !== (info?.name ?? "")) void rename(id, naming.trim() || null);
+                if (!cancelled.current && naming !== (info?.name ?? "")) void rename(id, naming.trim() || null, host);
                 setNaming(null);
               }}
               onKeyDown={(e) => {
@@ -312,6 +318,7 @@ export function SessionView({ id }: { id: number }) {
           )}
           <div className="title-sub">
             <StateIcon state={state} />
+            <HostTag host={host} />
             {info ? program(info) : ""} · {stateLabel(state)}
             {info && <span className="muted"> · {age(info.status.since_ms, now)}</span>}
           </div>
@@ -331,7 +338,7 @@ export function SessionView({ id }: { id: number }) {
         )}
         {/* Beside the session only where there's room for both; a phone has
             the Review page in the menu, which this pane would only repeat. */}
-        {(wide || changes) && (
+        {!far && (wide || changes) && (
           <button
             className={`icon-btn ${changes ? "lit" : ""}`}
             aria-label="Changes in this session"
@@ -353,6 +360,7 @@ export function SessionView({ id }: { id: number }) {
         {menu && (
           <SessionMenu
             id={id}
+            host={host}
             agent={info ? program(info) : ""}
             watched={info?.board != null}
             canAdopt={canAdopt}
@@ -362,7 +370,7 @@ export function SessionView({ id }: { id: number }) {
         )}
       </header>
 
-      <SessionWork session={id} />
+      {!far && <SessionWork session={id} />}
 
       {hasChat && (
         <div className="modes" role="tablist">
@@ -385,6 +393,7 @@ export function SessionView({ id }: { id: number }) {
           {pane && (
             <SessionDocs
               session={id}
+              host={host}
               docs={docs}
               files={files}
               failed={docsFailed}
@@ -394,10 +403,10 @@ export function SessionView({ id }: { id: number }) {
               onChanges={changesInstead}
             />
           )}
-          {changes && !pane && <SessionDiff session={id} turn={turn} onClose={() => setChanges(false)} onDocs={docsInstead} />}
+          {!far && changes && !pane && <SessionDiff session={id} turn={turn} onClose={() => setChanges(false)} onDocs={docsInstead} />}
           {/* Over the top of the screen, never pushing it down: a session
               sized to its pane would be resized just to show it. */}
-          <ReentryCard id={id} />
+          {!far && <ReentryCard id={id} />}
         </div>
       </FileOpener.Provider>
       </DocOpener.Provider>
@@ -417,7 +426,7 @@ export function SessionView({ id }: { id: number }) {
                   key={i}
                   className={`choice ${isNegative(c.label) ? "no" : i === 0 ? "yes" : ""} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
                   disabled={sent !== null}
-                  onClick={() => void answer(id, choices, c)}
+                  onClick={() => void answer(id, choices, c, host)}
                 >
                   {c.n !== undefined && <span className="choice-n">{c.n}</span>}
                   {c.label}
@@ -606,6 +615,7 @@ function Composer({ id, area }: { id: number; area: RefObject<HTMLTextAreaElemen
 
 function SessionMenu({
   id,
+  host,
   agent,
   watched,
   canAdopt,
@@ -613,6 +623,7 @@ function SessionMenu({
   onClose,
 }: {
   id: number;
+  host: string;
   agent: string;
   /** You watch it (#378). */
   watched: boolean;
@@ -635,24 +646,28 @@ function SessionMenu({
         >
           Rename
         </button>
-        <button
-          role="menuitem"
-          onClick={() => {
-            onClose();
-            location.hash = `#/s/${id}/review`;
-          }}
-        >
-          Review changes
-        </button>
-        <button
-          role="menuitem"
-          onClick={() => {
-            onClose();
-            void setWatch(id, !watched);
-          }}
-        >
-          {watched ? "Stop watching" : "Watch"}
-        </button>
+        {host === HOME && (
+          <>
+            <button
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                location.hash = sessionHash(id, host, true);
+              }}
+            >
+              Review changes
+            </button>
+            <button
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                void setWatch(id, !watched);
+              }}
+            >
+              {watched ? "Stop watching" : "Watch"}
+            </button>
+          </>
+        )}
         {canAdopt && (
           <button
             role="menuitem"
@@ -671,8 +686,8 @@ function SessionMenu({
             if (!confirm) return setConfirm(true);
             onClose();
             // With a close-out, its shipped items' clean worktrees go too (#362).
-            const s = useApp.getState().sessions.find((x) => x.id === id);
-            void (s && offered(s.status.state, s.work) ? closeOut(id, "close") : kill(id));
+            const s = findSession(useApp.getState(), id, host);
+            void (s && offered(s.status.state, s.work) ? closeOut(id, "close", host) : kill(id, host));
             location.hash = "#/";
           }}
         >

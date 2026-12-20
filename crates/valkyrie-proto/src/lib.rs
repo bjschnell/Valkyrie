@@ -716,6 +716,16 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_port: Option<u16>,
     },
+    /// The user's other machines (ADR-0026 §3): `hosts` in `settings.toml`, the
+    /// list `valk web`'s `/hosts/{name}/ws` proxy and the connections screens
+    /// read. Names only, never tokens. `None` only asks; setting it is for the
+    /// user only, and each entry must be a tailnet machine name with an optional
+    /// `:port`. Replies `Hosts`.
+    Hosts {
+        req: ReqId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<Vec<String>>,
+    },
     /// Whether the daemon updates itself (backlog #377, #473): `follow_main` in
     /// `settings.toml`, off by default, shown as "Automatically update". On, a
     /// stable or edge install downloads its channel's new release, and a source
@@ -1281,6 +1291,10 @@ pub enum Reply {
         /// The tabs with more than one pane; every other session is a tab of its own.
         #[serde(default)]
         layouts: Vec<Pane>,
+    },
+    /// `hosts` in `settings.toml`, as `ClientMsg::Hosts` reads it.
+    Hosts {
+        hosts: Vec<String>,
     },
     Text {
         text: String,
@@ -1914,6 +1928,46 @@ pub fn set_settings(pairs: &[(&str, &str)]) -> std::io::Result<()> {
     std::fs::rename(&new, &path)
 }
 
+/// The `settings.toml` key that lists the user's other machines (ADR-0026 §3).
+pub const HOSTS_KEY: &str = "hosts";
+
+/// The entries of `hosts` as `settings.toml` holds it, a TOML array
+/// (`["box", "laptop:7900"]`) or one comma-separated string, each trimmed of
+/// quotes and lowercased. Empty entries are dropped; nothing else is checked.
+pub fn split_hosts(value: &str) -> Vec<String> {
+    let value = value.trim().trim_start_matches('[').trim_end_matches(']');
+    value
+        .split(',')
+        .map(|e| {
+            e.trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .filter(|e| !e.is_empty())
+        .collect()
+}
+
+/// Whether `entry` is a host as `hosts` takes one: a tailnet machine name (a
+/// DNS label), with an optional `:port`.
+pub fn valid_host_entry(entry: &str) -> bool {
+    let (name, port) = match entry.rsplit_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (entry, None),
+    };
+    let name_ok = !name.is_empty()
+        && name.len() <= 63
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    name_ok && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p != 0))
+}
+
+/// `hosts` written back as the TOML array `settings.toml` keeps.
+pub fn format_hosts(hosts: &[String]) -> String {
+    let quoted: Vec<String> = hosts.iter().map(|h| format!("\"{h}\"")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
 /// Where the daemon's web server listens unless `web_listen` names another
 /// address.
 pub const WEB_LISTEN: std::net::SocketAddr =
@@ -2116,6 +2170,24 @@ fn passwd_home() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    /// ADR-0026 §3: `hosts` reads as an array or a comma list, and writes back
+    /// as the array `parse_hosts` and `split_hosts` both take.
+    #[test]
+    fn hosts_split_check_and_format() {
+        assert_eq!(
+            super::split_hosts(r#"["Box", "laptop:7900"]"#),
+            ["box", "laptop:7900"]
+        );
+        assert_eq!(super::split_hosts("box, laptop"), ["box", "laptop"]);
+        assert!(super::split_hosts("[]").is_empty());
+        assert!(super::valid_host_entry("laptop:7900"));
+        assert!(!super::valid_host_entry("box:0"));
+        assert!(!super::valid_host_entry("a.b"));
+        assert!(!super::valid_host_entry(""));
+        let hosts = vec!["box".to_string(), "laptop:7900".to_string()];
+        assert_eq!(super::split_hosts(&super::format_hosts(&hosts)), hosts);
+    }
+
     #[test]
     fn setting_one_key_leaves_the_rest_of_the_file_alone() {
         let text = "theme = \"nord\"  # mine\nweb_server = on\n# web_server = off\nweb_server = on\nmax_running = 3\n";
