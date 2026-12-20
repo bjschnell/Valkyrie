@@ -558,7 +558,8 @@ any key live in pi's own config, and Valkyrie never reads them.
    `docs/llama-cpp.md`.
 2. Check it by hand: `pi -p --model lan/qwen4:35b-a3b --no-tools "say hi"`.
    `pi --list-models` shows the names `--model` and `--fallback-model` take.
-3. Add the job, optionally with a fallback:
+3. Add the job. This one, a news digest, holds nothing private, so it can fall
+   back to a cloud model:
 
    ```sh
    valk jobs add digest --cron "0 6 * * *" --agent pi \
@@ -577,6 +578,13 @@ that the local server was down, and what the fallback did. A fallback run that
 can't reach its server either doesn't fall back again. `--fallback-model none`
 removes the fallback. The fallback model needs its own credentials, so put its
 key in the same env file or in pi's login.
+
+**A cloud fallback leaves the fleet.** Whenever the local server is down, a
+fallback to a cloud model sends the job's prompt to that provider, along with
+anything the run reads on your machines. For a private job, leave out
+`--fallback-model` (the unreachable report still tells you the run didn't
+happen), or fall back to another local model, e.g. a second llama.cpp box
+under its own provider in `models.json`.
 
 **How long a down box takes to fail.** A server that refuses the connection
 fails in about 15 seconds. A box that's switched off or off the tailnet
