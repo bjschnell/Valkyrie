@@ -320,6 +320,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/themes/{key}/{name}/{*rest}", get(theme_file))
         .route("/ws", get(ws))
         .route("/hosts/{name}/ws", get(host_proxy))
+        .route("/hosts/{name}/api/pair", post(host_proxy_pair))
         .fallback(get(asset))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -824,24 +825,73 @@ async fn host_proxy(
     upgrade
         .protocols([SUBPROTOCOL])
         .on_upgrade(move |ws| async move {
-            let at = if hostproxy::valid_name(&name) {
-                let (app, name) = (app.clone(), name.clone());
-                tokio::task::spawn_blocking(move || (app.far)(&name))
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(hostproxy::Refused {
-                            code: hostproxy::CLOSE_UNREACHABLE,
-                            why: "the lookup failed".into(),
-                        })
-                    })
-            } else {
-                Err(hostproxy::Refused {
-                    code: hostproxy::CLOSE_NOT_LISTED,
-                    why: "not a machine name".into(),
-                })
-            };
+            let at = far_host(&app, &name).await;
             hostproxy::pipe(ws, name, at, far).await;
         })
+}
+
+/// Where host `name`'s listener is, by `App::far` (`hostproxy::locate`), off the
+/// async threads: the lookup runs `tailscale status`.
+async fn far_host(app: &Arc<App>, name: &str) -> Result<SocketAddr, hostproxy::Refused> {
+    if !hostproxy::valid_name(name) {
+        return Err(hostproxy::Refused {
+            code: hostproxy::CLOSE_NOT_LISTED,
+            why: "not a machine name".into(),
+        });
+    }
+    let (app, name) = (app.clone(), name.to_owned());
+    tokio::task::spawn_blocking(move || (app.far)(&name))
+        .await
+        .unwrap_or_else(|_| {
+            Err(hostproxy::Refused {
+                code: hostproxy::CLOSE_UNREACHABLE,
+                why: "the lookup failed".into(),
+            })
+        })
+}
+
+/// `/hosts/{name}/api/pair` (ADR-0026 §2): the browser pairs with a far host it
+/// can't reach itself (an https page can't call its plain-http listener). The
+/// checks are `/hosts/{name}/ws`'s; then the body goes to that host's
+/// `/api/pair` as it came, and its answer, the far token included, comes back
+/// as it came: never stored or logged here.
+async fn host_proxy_pair(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin").into_response();
+    }
+    if device(&app, &headers).is_none() {
+        return unpaired();
+    }
+    let at = match far_host(&app, &name).await {
+        Ok(at) => at,
+        Err(r) => {
+            tracing::warn!(host = name, "host pairing refused: {}", r.why);
+            let status = match r.code {
+                hostproxy::CLOSE_NOT_LISTED => StatusCode::NOT_FOUND,
+                hostproxy::CLOSE_NOT_YOURS => StatusCode::FORBIDDEN,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            return (status, r.why).into_response();
+        }
+    };
+    match hostproxy::pair(at, body).await {
+        Ok((status, content_type, answer)) => {
+            let mut res = (status, answer).into_response();
+            if let Some(t) = content_type {
+                res.headers_mut().insert(header::CONTENT_TYPE, t);
+            }
+            res
+        }
+        Err(why) => {
+            tracing::debug!(host = name, %at, "host pairing: {why}");
+            (StatusCode::BAD_GATEWAY, format!("can't reach {name}")).into_response()
+        }
+    }
 }
 
 /// The device the subprotocol header's `bearer.<token>` stands for.
@@ -1663,6 +1713,124 @@ mod tests {
         assert_eq!(next_frame(&mut ws).await, Err(hostproxy::CLOSE_NOT_YOURS));
         let mut ws = browser(addr, "/hosts/nobody/ws", &protocols).await;
         assert_eq!(next_frame(&mut ws).await, Err(hostproxy::CLOSE_NOT_LISTED));
+    }
+
+    /// A far host's `/api/pair` for the proxy-pairing tests: answers code
+    /// "far-code" with a token, anything else with a 403, as `pair` does.
+    async fn fake_far_pair() -> SocketAddr {
+        async fn far_pair(Json(req): Json<PairRequest>) -> Response {
+            if req.code != "far-code" {
+                return (StatusCode::FORBIDDEN, "no such code").into_response();
+            }
+            let token = format!("far-token-for-{}", req.name);
+            Json(serde_json::json!({ "token": token })).into_response()
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Router::new().route("/api/pair", post(far_pair));
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        addr
+    }
+
+    /// A POST of `body` to the home server's `path`, as a browser on it sends
+    /// one, with `extra` headers; the status and body that come back.
+    async fn post_json(addr: SocketAddr, path: &str, extra: &str, body: &str) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n\
+             {extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        tcp.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        tcp.read_to_end(&mut out).await.unwrap();
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let code = out[9..12].parse().unwrap();
+        let body = out.split_once("\r\n\r\n").map_or("", |(_, b)| b).to_owned();
+        (code, body)
+    }
+
+    /// `/hosts/{name}/api/pair` posts the browser's body to the far host's
+    /// `/api/pair` and hands its answer back untouched, a refusal as well.
+    #[tokio::test]
+    async fn the_host_proxy_pairs_with_the_far_host() {
+        let far = fake_far_pair().await;
+        let (app, home) = proxy_app(
+            "proxypair",
+            Box::new(move |name| {
+                assert_eq!(name, "box");
+                Ok(far)
+            }),
+        );
+        let addr = serve(app).await;
+        let bearer = format!("Authorization: Bearer {home}\r\n");
+        let (code, body) = post_json(
+            addr,
+            "/hosts/box/api/pair",
+            &bearer,
+            r#"{"code":"far-code","name":"phone"}"#,
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body, r#"{"token":"far-token-for-phone"}"#);
+        let (code, body) = post_json(
+            addr,
+            "/hosts/box/api/pair",
+            &bearer,
+            r#"{"code":"wrong","name":"phone"}"#,
+        )
+        .await;
+        assert_eq!((code, body.as_str()), (403, "no such code"));
+    }
+
+    /// No home token, a bad one or a cross-origin page: refused before any far
+    /// host is looked up.
+    #[tokio::test]
+    async fn the_host_proxy_pairing_wants_a_home_token() {
+        let (app, home) = proxy_app(
+            "proxypairtoken",
+            Box::new(|_| panic!("looked up a host for a refused device")),
+        );
+        let addr = serve(app).await;
+        let body = r#"{"code":"far-code","name":"phone"}"#;
+        for (extra, want) in [
+            (String::new(), 401),
+            ("Authorization: Bearer nonsense\r\n".into(), 401),
+            (
+                format!("Authorization: Bearer {home}\r\nOrigin: http://evil.example\r\n"),
+                403,
+            ),
+        ] {
+            let (code, _) = post_json(addr, "/hosts/box/api/pair", &extra, body).await;
+            assert_eq!(code, want, "{extra}");
+        }
+    }
+
+    /// A host that isn't the user's own, or isn't listed, gets no POST.
+    #[tokio::test]
+    async fn the_host_proxy_pairing_refuses_a_foreign_node() {
+        let (app, home) = proxy_app(
+            "proxypairforeign",
+            Box::new(|name| {
+                let hosts = hostproxy::parse_hosts("theirs");
+                let status = serde_json::json!({
+                    "Self": {"UserID": 1, "TailscaleIPs": ["100.64.0.1"]},
+                    "User": {"1": {"LoginName": "me@example.com"},
+                             "2": {"LoginName": "them@example.com"}},
+                    "Peer": {"k": {"DNSName": "theirs.tail1.ts.net.", "UserID": 2,
+                                   "TailscaleIPs": ["100.64.0.6"]}},
+                });
+                hostproxy::locate(&hosts, &status, name)
+            }),
+        );
+        let addr = serve(app).await;
+        let bearer = format!("Authorization: Bearer {home}\r\n");
+        let body = r#"{"code":"far-code","name":"phone"}"#;
+        let (code, _) = post_json(addr, "/hosts/theirs/api/pair", &bearer, body).await;
+        assert_eq!(code, 403);
+        let (code, _) = post_json(addr, "/hosts/nobody/api/pair", &bearer, body).await;
+        assert_eq!(code, 404);
     }
 
     /// A served router on a free port, and its address.
