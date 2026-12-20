@@ -17,6 +17,7 @@ mod digest;
 mod docs;
 mod edit;
 mod history;
+mod jobs;
 mod keys;
 mod links;
 mod markdown;
@@ -352,6 +353,10 @@ struct App {
     /// The reports page is open (`u` on the home screen, or ↩ on a report in
     /// the Inbox; backlog #450).
     reports_page: Option<reports::Page>,
+    /// Jobs is open (`J` on the home screen, or `g j`; backlog #477).
+    jobs_page: Option<jobs::Page>,
+    /// The scheduled jobs, as the daemon last pushed them; `None` until then.
+    jobs: Option<Vec<valkyrie_proto::JobView>>,
     /// Watch is open (`F` on the home screen, backlog #378, #381).
     watch: Option<watch::Page>,
     /// The Docs page is open (`D` on the home screen).
@@ -585,6 +590,8 @@ impl App {
             digest: None,
             supervisor: None,
             reports_page: None,
+            jobs_page: None,
+            jobs: None,
             reports: Vec::new(),
             watch: None,
             docs: None,
@@ -706,6 +713,7 @@ impl App {
                         self.view.iter().chain(&self.others).any(|v| v.id == id && v.exited.is_some())
                     });
                     self.mini_reap().await;
+                    self.jobs_follow().await;
                     if let Some(id) = ended {
                         self.on_ended(id).await;
                     } else if queue_changed {
@@ -994,6 +1002,9 @@ impl App {
         if self.reports_page.is_some() {
             return self.reports_keys(&bytes).await;
         }
+        if self.jobs_page.is_some() {
+            return self.jobs_keys(&bytes).await;
+        }
         if self.watch.is_some() {
             return self.watch_keys(&bytes).await;
         }
@@ -1141,6 +1152,9 @@ impl App {
         if self.reports_page.is_some() {
             return self.reports_keys(&bytes).await;
         }
+        if self.jobs_page.is_some() {
+            return self.jobs_keys(&bytes).await;
+        }
         if self.watch.is_some() {
             return self.watch_keys(&bytes).await;
         }
@@ -1223,6 +1237,7 @@ impl App {
             || self.digest.is_some()
             || self.supervisor.is_some()
             || self.reports_page.is_some()
+            || self.jobs_page.is_some()
             || self.wiki.is_some()
             || self.memory.is_some()
             || self.prs.is_some()
@@ -1954,6 +1969,7 @@ impl App {
             || self.prs.is_some()
             || self.supervisor.is_some()
             || self.reports_page.is_some()
+            || self.jobs_page.is_some()
             || self.watch.is_some()
     }
 
@@ -3396,7 +3412,9 @@ impl App {
 
     /// The section on screen: the one whose page is open, else the Inbox.
     fn section(&self) -> Section {
-        if self.backlog.is_some() || self.prs.is_some() {
+        if self.jobs_page.is_some() {
+            Section::Jobs
+        } else if self.backlog.is_some() || self.prs.is_some() {
             Section::Backlog
         } else if self.docs_shown() || self.wiki.is_some() || self.memory.is_some() {
             Section::Memory
@@ -3421,6 +3439,7 @@ impl App {
             && self.supervisor.is_none()
             && self.reports_page.is_none()
             && self.watch.is_none()
+            && self.jobs_page.as_ref().is_none_or(jobs::Page::at_list)
             && self.backlog.as_ref().is_none_or(backlog::Page::at_list)
             && self.docs.as_ref().is_none_or(docs::Page::at_list)
             && self.wiki.as_ref().is_none_or(wiki::Page::at_list)
@@ -3456,7 +3475,7 @@ impl App {
                 }
             } else if key == b"g" {
                 self.g_pending = true;
-                self.status = "g: i inbox · b backlog · m memory · h history".into();
+                self.status = "g: i inbox · b backlog · j jobs · m memory · h history".into();
             } else if (key == b"[" || key == b"]")
                 && matches!(self.section(), Section::Memory | Section::Backlog)
             {
@@ -3503,8 +3522,8 @@ impl App {
             ("# · ^f", "a backlog item to start · file what you typed"),
             ("/ · [ ]", "search · cycle a section's tabs or filter"),
             (
-                "g i · g b · g m · g h",
-                "Inbox · Backlog · Memory · History",
+                "g i · b · j · m · h",
+                "Inbox · Backlog · Jobs (or J) · Memory · History",
             ),
             (", · ?", "settings (. there: the keys) · this sheet"),
             ("alt h · ctrl ]", "home, from a session"),
@@ -3615,9 +3634,11 @@ impl App {
         self.memory = None;
         self.digest = None;
         self.watch = None;
+        self.jobs_page = None;
         match section {
             Section::Inbox => {}
             Section::Backlog => self.open_backlog().await,
+            Section::Jobs => self.jobs_page = Some(jobs::Page::list()),
             Section::Memory => self.open_memory(memory::Tab::Decisions).await,
             Section::History => self.open_digest().await,
         }
@@ -5011,6 +5032,7 @@ impl App {
             }
             HomeKey::Supervisor => self.open_supervisor().await,
             HomeKey::Reports => self.reports_page = Some(reports::Page::list()),
+            HomeKey::Jobs => self.go_section(Section::Jobs).await,
             // `h`, as it was: History, which now holds the past sessions too.
             HomeKey::Past => self.open_digest().await,
             HomeKey::Docs => self.open_docs().await,
@@ -5294,6 +5316,160 @@ impl App {
                     return;
                 }
             }
+        }
+    }
+
+    /// A job run's session, while it's there: the same id, started when the run did.
+    fn job_run_session(&self, r: &valkyrie_proto::JobRunRecord) -> Option<SessionId> {
+        let (id, created) = r.session?;
+        self.sessions
+            .iter()
+            .find(|s| s.id == id && s.created_unix == created)
+            .map(|s| s.id)
+    }
+
+    /// After a push: the open job's runs again, if its last run moved.
+    async fn jobs_follow(&mut self) {
+        let (Some(page), Some(jobs)) = (&mut self.jobs_page, &self.jobs) else {
+            return;
+        };
+        if let Some(act) = page.jobs_moved(jobs) {
+            self.jobs_do(act).await;
+        }
+    }
+
+    /// Keys while Jobs is open (backlog #477).
+    async fn jobs_keys(&mut self, bytes: &[u8]) {
+        let jobs = self.jobs.clone().unwrap_or_default();
+        let live: Vec<(SessionId, u64)> = self
+            .sessions
+            .iter()
+            .map(|s| (s.id, s.created_unix))
+            .collect();
+        let Some(page) = &mut self.jobs_page else {
+            return;
+        };
+        let session = |r: &valkyrie_proto::JobRunRecord| {
+            r.session.filter(|run| live.contains(run)).map(|(id, _)| id)
+        };
+        for act in page.keys(bytes, &jobs, session) {
+            if !self.jobs_do(act).await {
+                return;
+            }
+        }
+    }
+
+    /// Does what the Jobs page asked. False when it left the page.
+    async fn jobs_do(&mut self, act: jobs::Do) -> bool {
+        use valkyrie_proto::{JobAction, Reply};
+        match act {
+            jobs::Do::Close => {
+                self.jobs_page = None;
+                return false;
+            }
+            jobs::Do::Say(text) => self.say(text),
+            jobs::Do::Runs(name) => {
+                match self
+                    .client
+                    .jobs(JobAction::History {
+                        name: Some(name.clone()),
+                    })
+                    .await
+                {
+                    Ok(Reply::JobRuns { runs }) => {
+                        if let Some(page) = &mut self.jobs_page {
+                            page.runs_read(&name, runs);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.say(format!("couldn't read {name}'s runs: {e:#}")),
+                }
+            }
+            jobs::Do::Report(id) => {
+                self.jobs_page = None;
+                self.open_report(id).await;
+                return false;
+            }
+            jobs::Do::Attach(id) => {
+                self.jobs_page = None;
+                self.attach(id).await;
+                return false;
+            }
+            jobs::Do::Run { name, retry } => {
+                match self
+                    .client
+                    .jobs(JobAction::Run {
+                        name: name.clone(),
+                        retry,
+                    })
+                    .await
+                {
+                    Ok(_) => self.say(format!(
+                        "{name} started{}",
+                        if retry { " again" } else { "" }
+                    )),
+                    Err(e) => self.say(format!("{e:#}")),
+                }
+            }
+            jobs::Do::Pause { name, paused } => {
+                match self
+                    .client
+                    .jobs(JobAction::Pause {
+                        name: name.clone(),
+                        paused,
+                    })
+                    .await
+                {
+                    Ok(reply) => {
+                        self.take_jobs(reply);
+                        self.say(format!(
+                            "{name} {}",
+                            if paused { "paused" } else { "resumed" }
+                        ));
+                    }
+                    Err(e) => self.say(format!("{e:#}")),
+                }
+            }
+            jobs::Do::Remove(name) => {
+                match self
+                    .client
+                    .jobs(JobAction::Remove { name: name.clone() })
+                    .await
+                {
+                    Ok(reply) => {
+                        self.take_jobs(reply);
+                        self.say(format!("{name} removed; its runs and reports stay"));
+                    }
+                    Err(e) => self.say(format!("{e:#}")),
+                }
+            }
+            jobs::Do::Put { job, replace } => {
+                let name = job.name.clone();
+                match self.client.jobs(JobAction::Put { job, replace }).await {
+                    Ok(reply) => {
+                        self.take_jobs(reply);
+                        let jobs = self.jobs.clone().unwrap_or_default();
+                        let next = self.jobs_page.as_mut().and_then(|p| p.saved(&name, &jobs));
+                        self.say(format!("{name} saved"));
+                        if let Some(next) = next {
+                            Box::pin(self.jobs_do(next)).await;
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(page) = &mut self.jobs_page {
+                            page.refused(format!("{e:#}"));
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// A `Jobs` reply is the list as it stands: shown at once, as the push will.
+    fn take_jobs(&mut self, reply: valkyrie_proto::Reply) {
+        if let valkyrie_proto::Reply::Jobs { jobs } = reply {
+            self.jobs = Some(jobs);
         }
     }
 
@@ -6462,6 +6638,10 @@ impl App {
             self.restore(anchor);
             return Ok(true);
         }
+        if let ServerMsg::Jobs { jobs } = msg {
+            self.jobs = Some(jobs);
+            return Ok(true);
+        }
         if let ServerMsg::Disk { low } = msg {
             let anchor = self.anchor();
             self.disk = low;
@@ -6587,6 +6767,7 @@ impl App {
                         && self.digest.is_none()
                         && self.supervisor.is_none()
                         && self.reports_page.is_none()
+                        && self.jobs_page.is_none()
                         && self.wiki.is_none()
                         && !self.docs_shown()
                         && self.backlog.is_none()
@@ -6642,6 +6823,15 @@ impl App {
                     frame,
                     &self.reports,
                     |r| self.report_session(r).is_some(),
+                    now_ms(),
+                    self.settings.theme,
+                );
+            }
+            if let Some(page) = &self.jobs_page {
+                page.draw(
+                    frame,
+                    self.jobs.as_deref(),
+                    |r| self.job_run_session(r).is_some(),
                     now_ms(),
                     self.settings.theme,
                 );
@@ -10622,14 +10812,16 @@ enum Hit {
 enum Section {
     Inbox,
     Backlog,
+    Jobs,
     Memory,
     History,
 }
 
 impl Section {
-    const ALL: [Section; 4] = [
+    const ALL: [Section; 5] = [
         Section::Inbox,
         Section::Backlog,
+        Section::Jobs,
         Section::Memory,
         Section::History,
     ];
@@ -10638,6 +10830,7 @@ impl Section {
         match self {
             Section::Inbox => "Inbox",
             Section::Backlog => "Backlog",
+            Section::Jobs => "Jobs",
             Section::Memory => "Memory",
             Section::History => "History",
         }
@@ -10648,6 +10841,7 @@ impl Section {
         match self {
             Section::Inbox => b"i",
             Section::Backlog => b"b",
+            Section::Jobs => b"j",
             Section::Memory => b"m",
             Section::History => b"h",
         }
@@ -10722,6 +10916,8 @@ enum HomeKey {
     Supervisor,
     /// `u`: every unattended run's report, read ones too (backlog #450).
     Reports,
+    /// `J`: Jobs (backlog #477).
+    Jobs,
     /// Open past sessions, to resume one.
     Past,
     /// Open the Docs page.
@@ -10807,6 +11003,7 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             b'w' => Some(HomeKey::Digest),
             b's' => Some(HomeKey::Supervisor),
             b'u' => Some(HomeKey::Reports),
+            b'J' => Some(HomeKey::Jobs),
             b'h' => Some(HomeKey::Past),
             b'D' => Some(HomeKey::Docs),
             b'W' => Some(HomeKey::Wiki),
@@ -12062,6 +12259,97 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Jobs (backlog #477): `J` opens the section, the pushed list shows each
+    /// job's line and what it runs, ↩ reads a job's runs, and `r` and `p` go to
+    /// the daemon as `valk jobs run` and `pause` do. Esc goes back, then home.
+    #[tokio::test]
+    async fn jobs_open_with_j_list_what_was_pushed_and_send_their_actions() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use valkyrie_proto::{ClientMsg, Job, JobAction, JobEnv, JobRun, JobView};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-jobs-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        let job = Job {
+            name: "mail".into(),
+            cron: "0 7 * * *".into(),
+            folder: "/home/u".into(),
+            profile: None,
+            push: Default::default(),
+            timeout_secs: None,
+            paused: false,
+            run: JobRun::Agent {
+                agent: "claude".into(),
+                model: "haiku".into(),
+                prompt: "hi".into(),
+                env: JobEnv::Inherit,
+                permission: None,
+                allowed_tools: Vec::new(),
+                mcp_config: None,
+            },
+        };
+        app.on_push(ServerMsg::Jobs {
+            jobs: vec![JobView {
+                job,
+                next_ms: None,
+                last: None,
+            }],
+        })
+        .unwrap();
+        assert_eq!(home_keys(b"J", &Keymap::default()), [HomeKey::Jobs]);
+        app.on_home_key(HomeKey::Jobs).await;
+        assert_eq!(app.section(), Section::Jobs);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                let page = app.jobs_page.as_ref().unwrap();
+                page.draw(frame, app.jobs.as_deref(), |_| false, 0, app.settings.theme);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: Vec<String> = (0..20)
+            .map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let all = text.join("\n");
+        assert!(
+            all.contains("mail  0 7 * * *") && all.contains("never"),
+            "{all}"
+        );
+        assert!(all.contains("claude haiku as inherit"), "{all}");
+        assert!(all.contains("n new job"), "{all}");
+
+        app.on_input(b"\rrp".to_vec()).await;
+        let asked: Vec<JobAction> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                ClientMsg::Jobs { action, .. } => Some(action.clone()),
+                _ => None,
+            })
+            .collect();
+        let mail = || "mail".to_owned();
+        assert_eq!(
+            asked,
+            [
+                JobAction::History { name: Some(mail()) },
+                JobAction::Run {
+                    name: mail(),
+                    retry: false
+                },
+                JobAction::Pause {
+                    name: mail(),
+                    paused: true
+                },
+            ]
+        );
+        app.on_input(b"\x1b".to_vec()).await;
+        assert_eq!(app.section(), Section::Jobs);
+        app.on_input(b"\x1b".to_vec()).await;
+        assert_eq!(app.section(), Section::Inbox);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Unattended runs' reports (backlog #450): unread ones are listed under
     /// Reports, between Needs you and Sessions, and never count as needing you.
     /// ↩ opens one and marks it read, which takes it off the Inbox; `u` lists
@@ -12394,7 +12682,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The strip names the four sections, the one on screen marked, and `g` then
+    /// The strip names the five sections, the one on screen marked, and `g` then
     /// a letter goes to one from home or any section's list; `g g` is still the
     /// page's own top, and a page taking text keeps `g` as a letter.
     #[tokio::test]
@@ -12409,7 +12697,7 @@ mod tests {
         let wide = strip(&app, 120);
         assert!(wide.contains("ᛒ") && wide.contains("Inbox 1"), "{wide}");
         assert!(
-            wide.contains("VALKYRIE   Inbox 1    Backlog    Memory    History"),
+            wide.contains("VALKYRIE   Inbox 1    Backlog    Jobs    Memory    History"),
             "{wide}"
         );
         assert!(
@@ -12419,7 +12707,7 @@ mod tests {
         );
         // Narrow, the others are a letter; the one on screen keeps its name.
         let narrow = strip(&app, 80);
-        assert!(narrow.contains("Inbox 1   B   M   H"), "{narrow}");
+        assert!(narrow.contains("Inbox 1   B   J   M   H"), "{narrow}");
         assert!(
             !narrow.contains("VALKYRIE"),
             "no room for the name: {narrow}"
@@ -12437,6 +12725,12 @@ mod tests {
             (app.section(), app.backlog.as_ref().unwrap().cursor),
             (Section::Backlog, 0)
         );
+        // `g j`: Jobs (backlog #477), a section of its own; `g b` goes back.
+        app.on_input(b"gj".to_vec()).await;
+        assert_eq!(app.section(), Section::Jobs);
+        assert!(app.backlog.is_none());
+        app.on_input(b"gb".to_vec()).await;
+        assert_eq!(app.section(), Section::Backlog);
         // Across reads: `g`, then `i`, goes home.
         app.on_input(b"g".to_vec()).await;
         assert!(app.g_pending);
