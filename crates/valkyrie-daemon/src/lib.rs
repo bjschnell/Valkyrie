@@ -6,6 +6,7 @@ mod backlog;
 mod branches;
 mod chain;
 mod chat;
+mod chats;
 mod closeout;
 mod context;
 mod contract;
@@ -205,6 +206,8 @@ struct Registry {
     frozen: AtomicBool,
     /// Scheduled jobs and their runs (backlog #451).
     jobs: Arc<jobs::Jobs>,
+    /// Where chats run and on what (backlog #452).
+    chats: chats::Chats,
     /// Spawns hold it shared from the `frozen` check to the insert; a handoff takes
     /// it exclusively, so no child is forked that the snapshot would miss.
     gate: std::sync::RwLock<()>,
@@ -451,6 +454,9 @@ impl Registry {
             // (backlog #450).
             .filter(|s| !s.unattended())
             .map(|s| (s.info(), s))
+            // A chat's ended turn is a reply to read in Chat, not something
+            // that needs you: only a question or a prompt does (backlog #452).
+            .filter(|(info, s)| !s.is_chat() || chat_waits(&info.status))
             .filter_map(|(info, s)| {
                 let flag = self.flag_of(s, info.id);
                 // A supervisor step waits on the user's answer, not their look:
@@ -484,7 +490,7 @@ impl Registry {
         let running: Vec<Running> = self
             .listed()
             .iter()
-            .filter(|s| !s.exited() && !s.unattended())
+            .filter(|s| !s.exited() && !s.unattended() && !s.is_chat())
             .map(|s| {
                 let info = s.info();
                 let item = self.item_of(info.id);
@@ -718,6 +724,7 @@ fn new_registry(
             &own_socket,
             "jobs",
         ))),
+        chats: chats::Chats::load(restore::per_daemon(state_dir, &own_socket, "chat")),
         gate: std::sync::RwLock::new(()),
         dying: Mutex::default(),
         upgrades,
@@ -1774,6 +1781,24 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                     .unwrap_or_else(|e| Err(anyhow::anyhow!("jobs: {e}")));
                 (req, result)
             }
+            ClientMsg::ChatSettings { req, set } => {
+                let r = registry.clone();
+                let result = tokio::task::spawn_blocking(move || r.chat_settings(set, peer))
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("chat settings: {e}")));
+                (req, result)
+            }
+            ClientMsg::StartChat {
+                req,
+                text,
+                model,
+                size,
+                env,
+            } => {
+                let result = registry.start_chat(&text, model.as_deref(), size, env, peer);
+                mark_driven(&registry, &result, &mut driver, peer);
+                (req, result)
+            }
             ClientMsg::MarkSeen { req, session, seq } => (
                 req,
                 registry.get(session).map(|s| {
@@ -2213,6 +2238,14 @@ async fn in_worktree(
         tokio::task::spawn_blocking(move || made.undo());
     }
     reply
+}
+
+/// A chat waits on the user only with a question or a permission prompt.
+fn chat_waits(status: &valkyrie_proto::AgentStatus) -> bool {
+    matches!(
+        status.state,
+        valkyrie_proto::AgentState::NeedsInput | valkyrie_proto::AgentState::Blocked
+    )
 }
 
 fn spawn(registry: &Registry, spec: valkyrie_proto::SpawnSpec) -> Result<Reply> {

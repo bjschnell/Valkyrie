@@ -11500,6 +11500,7 @@ mod tests {
             board: None,
             profile: Default::default(),
             unattended: None,
+            kind: Default::default(),
         }
     }
 

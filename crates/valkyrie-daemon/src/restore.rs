@@ -184,17 +184,32 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
             tracing::info!(name = entry.name, command = ?entry.command, "not restored");
             continue;
         };
-        // The daemon's own environment: per-spawn variables are not saved.
+        // The daemon's own environment: per-spawn variables are not saved. A
+        // chat's account is read again from its env file (backlog #452); one
+        // that can't be read now keeps the chat down rather than bringing it
+        // back on another account.
+        let env = if entry.kind.is_chat() {
+            match crate::chats::account_env(&registry.chats.get()) {
+                Ok(env) => env,
+                Err(e) => {
+                    tracing::warn!(name = entry.name, "chat not restored: {e:#}");
+                    continue;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let spec = SpawnSpec {
             command: command.clone(),
             cwd: Some(entry.cwd.clone()),
             name: Some(entry.name.clone()),
             size: SIZE,
-            env: Vec::new(),
+            env,
             worktree: None,
             hidden: false,
             profile: Some(entry.profile),
             unattended: entry.unattended.clone(),
+            kind: entry.kind,
         };
         match spawn_with(registry, spec, entry.conversation.clone()) {
             Ok(Reply::Session { info }) => {

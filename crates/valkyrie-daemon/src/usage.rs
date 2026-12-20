@@ -11,6 +11,8 @@ use valkyrie_proto::ClientMsg;
 pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
     Some(match msg {
         ClientMsg::Spawn { .. } => "spawn",
+        ClientMsg::StartChat { .. } => "start_chat",
+        ClientMsg::ChatSettings { set: Some(_), .. } => "chat_settings",
         ClientMsg::Kill { .. } => "kill",
         ClientMsg::CloseOut { .. } => "close_out",
         ClientMsg::MergePr { .. } => "merge_pr",

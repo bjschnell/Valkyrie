@@ -37,8 +37,8 @@ use tokio::sync::{Notify, broadcast};
 use valkyrie_agents::{Adapter, AgentEvent, Screen, Tracker};
 use valkyrie_proto::AgentStatus;
 use valkyrie_proto::{
-    AgentState, ContextProfile, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo, Size,
-    SpawnSpec, Unattended,
+    AgentState, ContextProfile, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo,
+    SessionKind, Size, SpawnSpec, Unattended,
 };
 use valkyrie_term::{Signal, VtScreen, graphics};
 
@@ -200,6 +200,9 @@ pub struct SavedSession {
     /// before the upgrade isn't filed again.
     #[serde(default)]
     unattended: Option<Unattended>,
+    /// A chat (backlog #452).
+    #[serde(default)]
+    kind: SessionKind,
     #[serde(default)]
     run: crate::reports::Run,
 }
@@ -228,6 +231,10 @@ pub struct RestoreEntry {
     /// turns it into one that waits on the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<Unattended>,
+    /// A chat (backlog #452) comes back a chat. Its account never goes in
+    /// this file: the chat settings' env file is read again.
+    #[serde(default, skip_serializing_if = "SessionKind::is_work")]
+    pub kind: SessionKind,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -255,6 +262,8 @@ pub struct Session {
     /// Nobody watches it (backlog #450): it files a report instead of waiting
     /// on the user.
     unattended: Option<Unattended>,
+    /// A chat (backlog #452): it waits on the user only with a question.
+    kind: SessionKind,
     reports: Arc<crate::reports::Reports>,
     /// The supervisor session (ADR-0019 §10): it sees every agent session and may
     /// prompt the idle ones.
@@ -292,6 +301,7 @@ struct Meta {
     hidden: bool,
     profile: ContextProfile,
     unattended: Option<Unattended>,
+    kind: SessionKind,
 }
 
 /// Everything shared threads mutate. Diffs and `Exited` are broadcast while this lock
@@ -673,6 +683,7 @@ impl Session {
                 hidden: spec.hidden,
                 profile,
                 unattended: spec.unattended,
+                kind: spec.kind,
             },
             adapter,
             state,
@@ -784,6 +795,7 @@ impl Session {
                 hidden: saved.hidden,
                 profile: saved.profile,
                 unattended: saved.unattended,
+                kind: saved.kind,
             },
             adapter,
             state,
@@ -821,6 +833,7 @@ impl Session {
             hidden: meta.hidden,
             profile: meta.profile,
             unattended: meta.unattended,
+            kind: meta.kind,
             reports: host.reports.clone(),
             supervisor: AtomicBool::new(false),
             board: AtomicU64::new(0),
@@ -993,6 +1006,7 @@ impl Session {
             board: self.board(),
             profile: self.profile,
             unattended: self.unattended.clone(),
+            kind: self.kind,
             run: state.run.clone(),
             input: self
                 .input
@@ -2219,6 +2233,7 @@ impl Session {
             board: self.board(),
             profile: self.profile,
             unattended: self.unattended.clone(),
+            kind: self.kind,
         })
     }
 
@@ -2235,6 +2250,12 @@ impl Session {
     /// tray; its end files a report.
     pub fn unattended(&self) -> bool {
         self.unattended.is_some()
+    }
+
+    /// A chat (backlog #452): in the queue only with a question, never in the
+    /// moves.
+    pub fn is_chat(&self) -> bool {
+        self.kind.is_chat()
     }
 
     pub fn info(&self) -> SessionInfo {
@@ -2263,6 +2284,7 @@ impl Session {
             board: self.board(),
             profile: self.profile,
             unattended: self.unattended.clone(),
+            kind: self.kind,
         }
     }
 
