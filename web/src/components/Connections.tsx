@@ -9,16 +9,24 @@ import { parseCode } from "../lib/pair";
 import { deviceName } from "../lib/device";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
-import type { AgentState } from "../proto";
+import type { CSSProperties } from "react";
 
 /** Color is state: the dot borrows the session states' colors. */
-const DOT: Record<Reach, AgentState> = {
-  connected: "review_ready",
-  connecting: "working",
-  unreachable: "blocked",
-  unpaired: "needs_input",
-  outdated: "stale",
+const DOT: Record<Reach, string> = {
+  connected: "var(--done)",
+  connecting: "var(--working)",
+  unreachable: "var(--blocked)",
+  unpaired: "var(--needs)",
+  outdated: "var(--blocked)",
 };
+
+function ReachTag({ r }: { r: Reach }) {
+  return (
+    <span className="state-tag" style={{ "--state": DOT[r] } as CSSProperties}>
+      {r}
+    </span>
+  );
+}
 
 /** Whether this browser holds any other host: then every session carries its host. */
 export const useFleet = () => useApp((s) => Object.values(s.hosts).some((h) => h.paired));
@@ -86,7 +94,7 @@ export function Connections() {
               <span className="row-name">home</span>
               <span className="row-sub">The Valkyrie this page comes from{version ? ` · ${version}` : ""}</span>
             </span>
-            <span className={`state-tag state-text-${DOT.connected}`}>connected</span>
+            <ReachTag r="connected" />
           </div>
         </div>
       </section>
@@ -124,11 +132,11 @@ export function Connections() {
                       </span>
                       <span className="row-sub">{detail(name, h, r)}</span>
                       <span className="row-sub">
-                        <span className="tag">{h.version ?? "version unknown"}</span>
+                        <span className="tag">{h.version ?? "version unknown"}</span>{" "}
                         <span className="tag">seen {seenLine(h.seen, now)}</span>
                       </span>
                     </span>
-                    <span className={`state-tag state-text-${DOT[r]}`}>{r}</span>
+                    <ReachTag r={r} />
                   </button>
                   {open && (
                     <div className="panel-actions host-actions">
