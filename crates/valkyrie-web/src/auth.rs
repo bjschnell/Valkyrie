@@ -6,6 +6,12 @@
 //! no one who can read the file, since its six characters are quick to try, but
 //! such a process could write `devices.json` anyway. A device may also leave a push
 //! subscription, which goes when the device is revoked.
+//!
+//! A device may instead be a **watch link** (ADR-0026 §5, backlog #456): another
+//! of the user's machines, whose web server follows this host's notices to push
+//! them to the phone. Its token passes no check but `check_watch`, so it opens
+//! nothing a device can, only the read-only notice stream on the host listener.
+//! The home side keeps the watch tokens it was given in `watch.json`, by host.
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -39,6 +45,26 @@ pub struct Device {
     /// The paired device that added this one; `None` for this machine.
     #[serde(default)]
     pub added_by: Option<String>,
+    /// What its token may do; a device from before scopes is `Full`.
+    #[serde(default, skip_serializing_if = "Scope::is_full")]
+    pub scope: Scope,
+}
+
+/// What a device's token opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// Everything a paired browser may do.
+    #[default]
+    Full,
+    /// Only the read-only notice stream, over the host listener (ADR-0026 §5).
+    Watch,
+}
+
+impl Scope {
+    fn is_full(&self) -> bool {
+        *self == Scope::Full
+    }
 }
 
 impl Device {
@@ -50,6 +76,7 @@ impl Device {
             token_sha256: sha256(DEV_TOKEN),
             created_unix: 0,
             added_by: None,
+            scope: Scope::Full,
         }
     }
 
@@ -247,16 +274,70 @@ impl Store {
             token_sha256: sha256(&token),
             created_unix: now,
             added_by,
+            scope: Scope::Full,
         });
         self.write("devices.json", &devices)?;
         Ok(token)
     }
 
-    /// The device a token belongs to.
+    /// A watch link for another of the user's machines (ADR-0026 §5), made at
+    /// `by`'s word (a full device, which the caller has checked). `name` names the
+    /// machine; an older link of that name goes, so asking again replaces it.
+    pub fn new_watch(&self, name: &str, by: &Device) -> Result<String> {
+        anyhow::ensure!(by.scope == Scope::Full, "a watch link can't make another");
+        let _guard = self.lock()?;
+        let name = format!(
+            "watch for {}",
+            name.trim().chars().take(50).collect::<String>()
+        );
+        let token = random_token()?;
+        let mut devices: Vec<Device> = self.read("devices.json");
+        devices.retain(|d| !(d.scope == Scope::Watch && d.name == name));
+        devices.push(Device {
+            name,
+            token_sha256: sha256(&token),
+            created_unix: now_unix(),
+            added_by: Some(by.name.clone()),
+            scope: Scope::Watch,
+        });
+        self.write("devices.json", &devices)?;
+        Ok(token)
+    }
+
+    /// The device a token belongs to: never a watch link's, which opens nothing a
+    /// device can (see `check_watch`).
     pub fn check(&self, token: &str) -> Option<Device> {
+        self.find(token).filter(|d| d.scope == Scope::Full)
+    }
+
+    /// The watch link a token belongs to.
+    pub fn check_watch(&self, token: &str) -> Option<Device> {
+        self.find(token).filter(|d| d.scope == Scope::Watch)
+    }
+
+    fn find(&self, token: &str) -> Option<Device> {
         let hash = sha256(token);
         let devices: Vec<Device> = self.read("devices.json");
         devices.into_iter().find(|d| d.token_sha256 == hash)
+    }
+
+    /// The watch tokens other hosts gave this one, by host name.
+    pub fn watch_tokens(&self) -> std::collections::BTreeMap<String, String> {
+        std::fs::read(self.dir.join("watch.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keeps (`Some`) or forgets (`None`) host `name`'s watch token.
+    pub fn set_watch_token(&self, name: &str, token: Option<&str>) -> Result<()> {
+        let _guard = self.lock()?;
+        let mut all = self.watch_tokens();
+        match token {
+            Some(t) => all.insert(name.to_owned(), t.to_owned()),
+            None => all.remove(name),
+        };
+        self.write("watch.json", &all)
     }
 
     pub fn devices(&self) -> Vec<Device> {
@@ -445,6 +526,43 @@ mod tests {
         assert_eq!(store.revoke("phone").unwrap(), 1);
         assert!(store.check(&token).is_none());
         assert!(store.subscriptions().is_empty(), "revoking drops its push");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A watch link is no device: it checks only as one, can't make another,
+    /// goes with `revoke` by name, and the home side's kept links come and go.
+    #[test]
+    fn a_watch_link_checks_only_as_one() {
+        let (store, dir) = store("watch");
+        let full = store.pair(&store.new_code().unwrap(), "phone").unwrap();
+        let device = store.check(&full).unwrap();
+        let watch = store.new_watch("home", &device).unwrap();
+        assert!(store.check(&watch).is_none());
+        assert_eq!(store.check_watch(&watch).unwrap().name, "watch for home");
+        assert!(store.check_watch(&full).is_none());
+        let link = store.check_watch(&watch).unwrap();
+        assert!(store.new_watch("home", &link).is_err());
+        let sub = Subscription {
+            device: String::new(),
+            endpoint: "https://push.example/w".into(),
+            p256dh: "k".into(),
+            auth: "a".into(),
+        };
+        // Older stores' devices read as full.
+        let disk = std::fs::read_to_string(dir.join("devices.json")).unwrap();
+        assert_eq!(disk.matches("\"scope\"").count(), 1, "{disk}");
+        store.subscribe(&device, sub).unwrap();
+        assert_eq!(store.revoke("watch for home").unwrap(), 1);
+        assert!(store.check_watch(&watch).is_none());
+        assert!(store.check(&full).is_some());
+        assert_eq!(store.subscriptions().len(), 1, "the phone's push stays");
+        store.set_watch_token("box", Some("t1")).unwrap();
+        store.set_watch_token("lap", Some("t2")).unwrap();
+        store.set_watch_token("box", None).unwrap();
+        assert_eq!(
+            store.watch_tokens().into_iter().collect::<Vec<_>>(),
+            [("lap".to_owned(), "t2".to_owned())]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
