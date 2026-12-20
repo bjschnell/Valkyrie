@@ -8,6 +8,7 @@ pub mod chat;
 pub mod gate;
 mod host;
 mod hostlisten;
+mod hostproxy;
 pub mod notify;
 pub mod places;
 pub mod proof;
@@ -162,6 +163,9 @@ pub(crate) struct App {
     dev: AtomicBool,
     /// The Host names it answers to (`host`).
     hosts: host::Allowed,
+    /// Where `/hosts/{name}/ws` goes for each of the user's other machines
+    /// (`hostproxy`, ADR-0026 §3).
+    far: hostproxy::Locate,
 }
 
 impl App {
@@ -271,6 +275,7 @@ pub async fn run(opts: Options) -> Result<()> {
         upgraded_to: std::sync::Mutex::default(),
         dev: AtomicBool::new(false),
         hosts,
+        far: hostproxy::locate_live(),
     });
     tokio::spawn(notify::run(app.clone()));
     if let Some(port) = opts.host_port {
@@ -314,6 +319,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/themes", get(themes_route))
         .route("/themes/{key}/{name}/{*rest}", get(theme_file))
         .route("/ws", get(ws))
+        .route("/hosts/{name}/ws", get(host_proxy))
         .fallback(get(asset))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -795,6 +801,72 @@ async fn ws(
     bridge_for(app, &headers, upgrade, true)
 }
 
+/// `/hosts/{name}/ws` (ADR-0026 §3): the home token and Origin are checked as
+/// for `/ws`, then the frames go to and from host `name`'s own `/ws`, with the
+/// far token (`host.<token>`) passed on unread.
+async fn host_proxy(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin").into_response();
+    }
+    let protocols = headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if bearer_device(&app, protocols, true).is_none() {
+        return close_unpaired(upgrade);
+    }
+    let far = hostproxy::far_token(protocols);
+    upgrade
+        .protocols([SUBPROTOCOL])
+        .on_upgrade(move |ws| async move {
+            let at = if hostproxy::valid_name(&name) {
+                let (app, name) = (app.clone(), name.clone());
+                tokio::task::spawn_blocking(move || (app.far)(&name))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(hostproxy::Refused {
+                            code: hostproxy::CLOSE_UNREACHABLE,
+                            why: "the lookup failed".into(),
+                        })
+                    })
+            } else {
+                Err(hostproxy::Refused {
+                    code: hostproxy::CLOSE_NOT_LISTED,
+                    why: "not a machine name".into(),
+                })
+            };
+            hostproxy::pipe(ws, name, at, far).await;
+        })
+}
+
+/// The device the subprotocol header's `bearer.<token>` stands for.
+fn bearer_device(app: &App, protocols: &str, dev_ok: bool) -> Option<auth::Device> {
+    let token = protocols
+        .split(',')
+        .find_map(|p| p.trim().strip_prefix("bearer."))
+        .unwrap_or("");
+    token_device(app, token, dev_ok)
+}
+
+/// Upgraded only to close with 4401: a refused handshake looks like a network
+/// drop to the browser, and the app must tell "pair again" apart.
+fn close_unpaired(upgrade: WebSocketUpgrade) -> Response {
+    upgrade
+        .protocols([SUBPROTOCOL])
+        .on_upgrade(|mut ws| async move {
+            let close = axum::extract::ws::CloseFrame {
+                code: CLOSE_UNPAIRED,
+                reason: "pair this device first".into(),
+            };
+            let _ = ws.send(Message::Close(Some(close))).await;
+        })
+}
+
 /// The device `token` stands for. `dev_ok`: the development token counts on a
 /// development daemon (never on the host listener, where it's public).
 fn token_device(app: &App, token: &str, dev_ok: bool) -> Option<auth::Device> {
@@ -813,26 +885,12 @@ fn bridge_for(
     upgrade: WebSocketUpgrade,
     dev_ok: bool,
 ) -> Response {
-    let token = headers
+    let protocols = headers
         .get(header::SEC_WEBSOCKET_PROTOCOL)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(',')
-        .find_map(|p| p.trim().strip_prefix("bearer."))
-        .unwrap_or("")
-        .to_string();
-    let Some(device) = token_device(&app, &token, dev_ok) else {
-        // Upgraded only to close with 4401: a refused handshake looks like a
-        // network drop to the browser, and the app must tell "pair again" apart.
-        return upgrade
-            .protocols([SUBPROTOCOL])
-            .on_upgrade(|mut ws| async move {
-                let close = axum::extract::ws::CloseFrame {
-                    code: CLOSE_UNPAIRED,
-                    reason: "pair this device first".into(),
-                };
-                let _ = ws.send(Message::Close(Some(close))).await;
-            });
+        .unwrap_or("");
+    let Some(device) = bearer_device(&app, protocols, dev_ok) else {
+        return close_unpaired(upgrade);
     };
     upgrade
         .protocols([SUBPROTOCOL])
@@ -1329,6 +1387,7 @@ mod tests {
             upgraded_to: std::sync::Mutex::default(),
             dev: AtomicBool::new(false),
             hosts: host::Allowed::new(None, None),
+            far: Box::new(|_| unreachable!("no hosts in this test")),
         };
         assert!(
             app.check(auth::DEV_TOKEN).is_none(),
@@ -1428,6 +1487,184 @@ mod tests {
         }
     }
 
+    /// A far host's `/ws` for the proxy tests: refuses (4401) unless the
+    /// handshake carries `bearer.far-token`, then says hello and echoes back
+    /// each text frame with "far: " in front.
+    async fn fake_far_host() -> SocketAddr {
+        async fn far_ws(headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+            let protocols = headers
+                .get(header::SEC_WEBSOCKET_PROTOCOL)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            upgrade
+                .protocols([SUBPROTOCOL])
+                .on_upgrade(move |mut ws| async move {
+                    if !protocols.split(',').any(|p| p.trim() == "bearer.far-token") {
+                        let close = axum::extract::ws::CloseFrame {
+                            code: CLOSE_UNPAIRED,
+                            reason: "pair this device first".into(),
+                        };
+                        let _ = ws.send(Message::Close(Some(close))).await;
+                        return;
+                    }
+                    let _ = ws.send(Message::Text("hello from far".into())).await;
+                    while let Some(Ok(Message::Text(t))) = ws.recv().await {
+                        let _ = ws.send(Message::Text(format!("far: {t}").into())).await;
+                    }
+                })
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Router::new().route("/ws", get(far_ws));
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        addr
+    }
+
+    /// A browser's WebSocket to the home server's `path`, with these subprotocols.
+    async fn browser(
+        home: SocketAddr,
+        path: &str,
+        protocols: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut req = format!("ws://{home}{path}").into_client_request().unwrap();
+        req.headers_mut()
+            .insert(header::SEC_WEBSOCKET_PROTOCOL, protocols.parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    }
+
+    /// The next text frame, or the close code.
+    async fn next_frame(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> Result<String, u16> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message as T;
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("a frame in time");
+            match msg {
+                Some(Ok(T::Text(t))) => return Ok(t.as_str().to_owned()),
+                Some(Ok(T::Close(c))) => return Err(c.map_or(1005, |c| c.code.into())),
+                Some(Ok(_)) => continue,
+                other => panic!("ended without a close: {other:?}"),
+            }
+        }
+    }
+
+    fn proxy_app(name: &str, far: hostproxy::Locate) -> (App, String) {
+        let mut app = test_app(name);
+        let token = app
+            .store
+            .pair(&app.store.new_code().unwrap(), "phone")
+            .unwrap();
+        app.far = far;
+        (app, token)
+    }
+
+    /// `/hosts/{name}/ws` pipes frames both ways to the far host's `/ws`, with
+    /// the far token passed on as that host's bearer; a far refusal comes back
+    /// as 4411, not home's 4401.
+    #[tokio::test]
+    async fn the_host_proxy_pipes_frames_both_ways() {
+        use futures_util::SinkExt;
+        let far = fake_far_host().await;
+        let (app, home) = proxy_app(
+            "proxypipe",
+            Box::new(move |name| {
+                assert_eq!(name, "box");
+                Ok(far)
+            }),
+        );
+        let addr = serve(app).await;
+        let mut ws = browser(
+            addr,
+            "/hosts/box/ws",
+            &format!("valk.v1, bearer.{home}, host.far-token"),
+        )
+        .await;
+        assert_eq!(next_frame(&mut ws).await.unwrap(), "hello from far");
+        ws.send("ping one".into()).await.unwrap();
+        assert_eq!(next_frame(&mut ws).await.unwrap(), "far: ping one");
+        ws.send("ping two".into()).await.unwrap();
+        assert_eq!(next_frame(&mut ws).await.unwrap(), "far: ping two");
+
+        let mut wrong = browser(
+            addr,
+            "/hosts/box/ws",
+            &format!("valk.v1, bearer.{home}, host.someone-elses"),
+        )
+        .await;
+        assert_eq!(
+            next_frame(&mut wrong).await,
+            Err(hostproxy::CLOSE_FAR_UNPAIRED)
+        );
+    }
+
+    /// A bad home token is refused with 4401 before any far host is looked up,
+    /// and a cross-origin page gets no handshake at all.
+    #[tokio::test]
+    async fn the_host_proxy_refuses_a_bad_home_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (app, _) = proxy_app(
+            "proxytoken",
+            Box::new(|_| panic!("looked up a host for a refused device")),
+        );
+        let addr = serve(app).await;
+        for protocols in [
+            "valk.v1, bearer.nonsense, host.far-token",
+            "valk.v1, host.far-token",
+        ] {
+            let mut ws = browser(addr, "/hosts/box/ws", protocols).await;
+            assert_eq!(
+                next_frame(&mut ws).await,
+                Err(CLOSE_UNPAIRED),
+                "{protocols}"
+            );
+        }
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /hosts/box/ws HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://evil.example\r\n\
+             Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        tcp.write_all(req.as_bytes()).await.unwrap();
+        let mut out = vec![0; 1024];
+        let n = tcp.read(&mut out).await.unwrap();
+        let head = String::from_utf8_lossy(&out[..n]);
+        assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+    }
+
+    /// A host that isn't one of the user's own machines closes with the
+    /// lookup's code, and the pipe never opens.
+    #[tokio::test]
+    async fn the_host_proxy_refuses_a_foreign_node() {
+        let (app, home) = proxy_app(
+            "proxyforeign",
+            Box::new(|name| {
+                let hosts = hostproxy::parse_hosts("theirs");
+                let status = serde_json::json!({
+                    "Self": {"UserID": 1, "TailscaleIPs": ["100.64.0.1"]},
+                    "User": {"1": {"LoginName": "me@example.com"},
+                             "2": {"LoginName": "them@example.com"}},
+                    "Peer": {"k": {"DNSName": "theirs.tail1.ts.net.", "UserID": 2,
+                                   "TailscaleIPs": ["100.64.0.6"]}},
+                });
+                hostproxy::locate(&hosts, &status, name)
+            }),
+        );
+        let addr = serve(app).await;
+        let protocols = format!("valk.v1, bearer.{home}, host.far-token");
+        let mut ws = browser(addr, "/hosts/theirs/ws", &protocols).await;
+        assert_eq!(next_frame(&mut ws).await, Err(hostproxy::CLOSE_NOT_YOURS));
+        let mut ws = browser(addr, "/hosts/nobody/ws", &protocols).await;
+        assert_eq!(next_frame(&mut ws).await, Err(hostproxy::CLOSE_NOT_LISTED));
+    }
+
     /// A served router on a free port, and its address.
     async fn serve(app: App) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1449,6 +1686,7 @@ mod tests {
             upgraded_to: std::sync::Mutex::default(),
             dev: AtomicBool::new(false),
             hosts: host::Allowed::new(None, None),
+            far: Box::new(|_| unreachable!("no hosts in this test")),
         }
     }
 

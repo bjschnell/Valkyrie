@@ -1,6 +1,6 @@
 # ADR-0026: One client drives many daemons, over the tailnet
 
-Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485
+Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485, §3's proxy in #486
 
 Builds on ADR-0009 (add a device), ADR-0010 (the dev token), ADR-0020 (the
 desktop app) and ADR-0023 (the daemon owns the web server).
@@ -115,6 +115,14 @@ apply on the host listener, because the browser's page isn't this host's (see
   owned by the same login. A typed address or name that isn't one of the user's
   own tailnet nodes is refused, so the proxy can't be pointed at anything else
   on the network.
+- As built (#486): the browser offers the subprotocols `valk.v1`,
+  `bearer.<home token>` and `host.<far token>`; the far handshake gets
+  `valk.v1, bearer.<far token>`. `hosts` holds machine names, each with an
+  optional `:port` (default 7879): `hosts = ["box", "laptop:7900"]`. The
+  pipe closes with 4401 (home token refused), 4404 (not in `hosts`), 4403
+  (not one of the user's own untagged, unshared nodes), 4502 (unreachable)
+  or 4411 (the far host refused its token); any other far close code passes
+  through.
 - **Why not have the browser connect to each host directly?** The phone would
   need HTTPS on every host (an `https` page can't open `ws://`), an origin
   allowlist on every host, and a route to every host. Going through the home
