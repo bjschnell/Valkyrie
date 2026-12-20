@@ -14,6 +14,7 @@ const LABEL = {
   unpaired: "unpaired",
   outdated: "update valk",
   updated: "reload",
+  unreachable: "unreachable",
 } as const;
 
 export function ConnectionPill() {

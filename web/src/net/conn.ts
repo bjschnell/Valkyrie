@@ -6,11 +6,23 @@
 // (Shape borrowed from Alice's socket.ts.)
 
 import { type Notice, type Reply, type Request, type ServerMsg } from "../proto";
+import { closeStatus } from "../lib/fleet";
 import { pageBuild } from "../lib/build";
 import { mismatch, type Mismatch } from "../lib/protocol";
 
-/** `updated`: the server now has a newer build of this app (after an upgrade). */
-export type Status = "connecting" | "open" | "reconnecting" | "offline" | "unpaired" | "outdated" | "updated";
+/** `updated`: the server now has a newer build of this app (after an upgrade).
+ * `unreachable`: another host (ADR-0026 §3) the home server can't get to. */
+export type Status =
+  | "connecting"
+  | "open"
+  | "reconnecting"
+  | "offline"
+  | "unpaired"
+  | "outdated"
+  | "updated"
+  | "unreachable";
+
+type Hello = Extract<Reply, { t: "hello" }>;
 
 const SUBPROTOCOL = "valk.v1";
 const CLOSE_UNPAIRED = 4401;
@@ -29,6 +41,15 @@ export interface ConnOptions {
   /** Called on every (re)connect once the daemon answered: resubscribe here. */
   /** `boot` names the daemon: a restarted one numbers its sessions afresh. */
   onReady: (boot: number) => void;
+  /** Every `hello` the daemon answers, outdated or not: its version, its protocol. */
+  onHello?: (hello: Hello) => void;
+  /**
+   * Another host, through the home server (ADR-0026 §3): its `/hosts/{name}/ws`
+   * and token. Its `valk web` isn't the one that served this page, so its
+   * build never reloads the page, and its daemon is held to `appProtocol`, the
+   * protocol this app speaks (null until the home server said).
+   */
+  far?: { name: string; token: string; appProtocol: () => number | null };
 }
 
 const RELOADED_KEY = "valk.reloaded";
@@ -114,10 +135,14 @@ export class Conn {
       return;
     }
     this.setStatus(this.attempt === 0 ? "connecting" : "reconnecting");
-    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+    const far = this.opts.far;
+    const path = far ? `/hosts/${encodeURIComponent(far.name)}/ws` : "/ws";
+    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${path}`;
+    const protocols = [SUBPROTOCOL, `bearer.${this.opts.token}`];
+    if (far) protocols.push(`host.${far.token}`);
     let ws: WebSocket;
     try {
-      ws = new WebSocket(url, [SUBPROTOCOL, `bearer.${this.opts.token}`]);
+      ws = new WebSocket(url, protocols);
     } catch {
       this.setStatus("unpaired");
       return;
@@ -156,30 +181,51 @@ export class Conn {
         this.setStatus("unpaired");
         return;
       }
+      const said = this.opts.far ? closeStatus(ev.code) : null;
+      if (said) {
+        // Not listed or not the user's own machine: nothing a retry changes.
+        if (!said.retry) this.stopped = true;
+        this.setStatus(said.status);
+        if (said.retry) this.scheduleRetry(said.status);
+        return;
+      }
       this.scheduleRetry();
     };
   }
 
   private async handshake(): Promise<void> {
-    let boot = 0;
+    let ready: Hello;
     try {
       const hello = await this.request({ t: "hello" });
+      const far = this.opts.far;
+      if (hello.t === "hello") this.opts.onHello?.(hello);
+      if (far && hello.t === "hello") {
+        // Held to this app's protocol, not the far `valk web`'s.
+        const app = far.appProtocol();
+        const differ = app !== null && app !== hello.protocol ? { daemon: hello.protocol, app } : null;
+        if (differ) {
+          this.stopped = true;
+          this.setStatus("outdated", differ);
+          this.ws?.close(1000);
+          return;
+        }
+      }
       // Before the protocol: a newer app is the cure for a newer daemon.
       const build = pageBuild();
-      if (hello.t === "hello" && hello.web && build && hello.web !== build && firstTry(hello.web)) {
+      if (!far && hello.t === "hello" && hello.web && build && hello.web !== build && firstTry(hello.web)) {
         this.stopped = true;
         this.setStatus("updated");
         this.ws?.close(1000);
         return;
       }
-      const differ = hello.t === "hello" ? mismatch(hello) : null;
+      const differ = hello.t === "hello" && !far ? mismatch(hello) : null;
       if (hello.t !== "hello" || differ) {
         this.stopped = true;
         this.setStatus("outdated", differ ?? undefined);
         this.ws?.close(1000);
         return;
       }
-      boot = hello.boot;
+      ready = hello;
     } catch {
       this.ws?.close(4000);
       return;
@@ -189,17 +235,20 @@ export class Conn {
     this.keepalive = window.setInterval(() => {
       // No reply in time means the socket died without telling us (a phone that
       // slept); closing it starts a reconnect.
-      this.request({ t: "hello" }).catch(() => this.ws?.close(4000));
+      this.request({ t: "hello" })
+        .then((h) => h.t === "hello" && this.opts.onHello?.(h))
+        .catch(() => this.ws?.close(4000));
     }, KEEPALIVE_MS);
-    this.opts.onReady(boot);
+    this.opts.onReady(ready.boot);
   }
 
-  private scheduleRetry(): void {
+  /** `keep`: a status that says more than `reconnecting` while it waits. */
+  private scheduleRetry(keep?: Status): void {
     if (this.stopped) return;
     const base = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
     const delay = base * (1 - JITTER + Math.random() * 2 * JITTER);
     this.attempt++;
-    this.setStatus(navigator.onLine ? "reconnecting" : "offline");
+    this.setStatus(!navigator.onLine ? "offline" : (keep ?? "reconnecting"));
     this.timer = window.setTimeout(() => this.connect(), delay);
   }
 

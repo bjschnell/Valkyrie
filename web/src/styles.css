@@ -315,6 +315,7 @@ h1[tabindex="-1"]:focus {
   animation: pulse 1.2s ease-in-out infinite;
 }
 .conn-offline .pill-dot,
+.conn-unreachable .pill-dot,
 .conn-outdated .pill-dot {
   background: var(--blocked);
 }
