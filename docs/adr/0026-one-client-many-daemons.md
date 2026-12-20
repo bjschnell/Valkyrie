@@ -123,6 +123,13 @@ apply on the host listener, because the browser's page isn't this host's (see
   (not one of the user's own untagged, unshared nodes), 4502 (unreachable)
   or 4411 (the far host refused its token); any other far close code passes
   through.
+- Pairing goes the same way (#490): `POST /hosts/{name}/api/pair` takes the
+  home token as `Authorization: Bearer`, makes the same checks, and posts the
+  body (`{"code", "name"}`, as `/api/pair`) to the far host's `/api/pair`. The
+  far host's answer, `{"token"}` or its refusal, comes back untouched and is
+  never stored or logged at home. A refusal before the far host is asked is
+  401 (home token), 403 (cross-origin, or not one of the user's own nodes),
+  404 (not in `hosts`) or 502 (unreachable).
 - **Why not have the browser connect to each host directly?** The phone would
   need HTTPS on every host (an `https` page can't open `ws://`), an origin
   allowlist on every host, and a route to every host. Going through the home

@@ -1,5 +1,6 @@
 //! `/hosts/{name}/ws` (ADR-0026 §3): the home web server's pipe to another of
-//! the user's machines. The browser opens it with its home device token and the
+//! the user's machines. `/hosts/{name}/api/pair` (§2) goes the same way, with
+//! the same checks, so the browser can pair with a host it can't reach itself. The browser opens it with its home device token and the
 //! far host's; this server checks the home one (and the Origin, as `/ws` does),
 //! then opens `ws://<the host's tailnet address>:<its host_port>/ws` and pipes
 //! frames both ways. The far host's token goes on in the far handshake's
@@ -296,6 +297,39 @@ async fn connect(at: SocketAddr, token: Option<&str>) -> anyhow::Result<Far> {
         .await
         .map_err(|_| anyhow::anyhow!("timed out"))??;
     Ok(far)
+}
+
+/// Posts `body` to the far host's `/api/pair` at `at`, and gives back its status,
+/// content type and body untouched: the far token is the browser's, not ours.
+pub(crate) async fn pair(
+    at: SocketAddr,
+    body: axum::body::Bytes,
+) -> anyhow::Result<(
+    axum::http::StatusCode,
+    Option<axum::http::HeaderValue>,
+    axum::body::Bytes,
+)> {
+    // reqwest is built without a default TLS provider (see `push`); this one
+    // posts plain http over the tailnet, but the client wants one all the same.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let http = reqwest::Client::builder()
+        .timeout(CONNECT_WAIT)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let res = http
+        .post(format!("http://{at}/api/pair"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await?;
+    let status = axum::http::StatusCode::from_u16(res.status().as_u16())?;
+    let content_type = res
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| axum::http::HeaderValue::from_bytes(v.as_bytes()).ok());
+    Ok((status, content_type, res.bytes().await?))
 }
 
 fn to_tungstenite(msg: Message) -> tungstenite::Message {
