@@ -3412,7 +3412,7 @@ impl App {
 
     /// The section on screen: the one whose page is open, else the Inbox.
     fn section(&self) -> Section {
-        if self.jobs_page.is_some() {
+        if self.jobs_page.is_some() && self.reports_page.is_none() {
             Section::Jobs
         } else if self.backlog.is_some() || self.prs.is_some() {
             Section::Backlog
@@ -5385,8 +5385,8 @@ impl App {
                     Err(e) => self.say(format!("couldn't read {name}'s runs: {e:#}")),
                 }
             }
+            // Over the job, which Esc on the report comes back to.
             jobs::Do::Report(id) => {
-                self.jobs_page = None;
                 self.open_report(id).await;
                 return false;
             }
@@ -6818,15 +6818,6 @@ impl App {
             if let Some(page) = &self.supervisor {
                 page.draw(frame, &self.waiting(), now_ms(), self.settings.theme);
             }
-            if let Some(page) = &self.reports_page {
-                page.draw(
-                    frame,
-                    &self.reports,
-                    |r| self.report_session(r).is_some(),
-                    now_ms(),
-                    self.settings.theme,
-                );
-            }
             if let Some(page) = &self.jobs_page {
                 page.draw(
                     frame,
@@ -6836,6 +6827,16 @@ impl App {
                     self.settings.theme,
                 );
             }
+            if let Some(page) = &self.reports_page {
+                page.draw(
+                    frame,
+                    &self.reports,
+                    |r| self.report_session(r).is_some(),
+                    now_ms(),
+                    self.settings.theme,
+                );
+            }
+
             if let Some(page) = self.watch.as_ref().filter(|_| self.view.is_none()) {
                 self.draw_watch(frame, page);
             }

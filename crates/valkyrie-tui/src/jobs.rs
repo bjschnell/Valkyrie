@@ -985,7 +985,8 @@ impl Form {
         crate::dim(frame, over, t);
         let fields = self.fields();
         let width = over.width.saturating_sub(4).min(78);
-        let height = (fields.len() as u16 + 6).min(over.height);
+        // The fields, a blank row, and two for the note or the daemon's refusal.
+        let height = (fields.len() as u16 + 5).min(over.height);
         let rect = Rect::new(
             over.x + (over.width.saturating_sub(width)) / 2,
             over.y + over.height.saturating_sub(height) / 2,
@@ -1013,7 +1014,7 @@ impl Form {
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let room = inner.width.saturating_sub(15) as usize;
-        let mut lines: Vec<Line> = fields
+        let lines: Vec<Line> = fields
             .iter()
             .map(|&field| {
                 let here = field == self.field;
@@ -1088,16 +1089,24 @@ impl Form {
                 Line::from(spans)
             })
             .collect();
-        lines.push(Line::default());
-        match &self.error {
-            Some(e) => lines.push(Line::from(
-                format!("   {}", fit(e, inner.width.saturating_sub(4) as usize)).fg(t.blocked),
-            )),
-            None => lines.push(Line::from(
-                format!("   {}", note(self.field, self.agent_job)).fg(t.muted),
-            )),
-        }
+        let rows = lines.len() as u16;
         frame.render_widget(Paragraph::new(lines), inner);
+        // Below them, wrapped: a refusal says what to fix, all of it.
+        let below = Rect::new(
+            inner.x + 3,
+            inner.y + rows + 1,
+            inner.width.saturating_sub(4),
+            inner.height.saturating_sub(rows + 1),
+        )
+        .intersection(inner);
+        let said = match &self.error {
+            Some(e) => e.clone().fg(t.blocked),
+            None => note(self.field, self.agent_job).fg(t.muted),
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(said)).wrap(ratatui::widgets::Wrap { trim: true }),
+            below,
+        );
     }
 }
 
