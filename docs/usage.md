@@ -496,7 +496,7 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
 - **When.** Five fields (minute hour day month weekday) in the daemon's local
   time, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`.
 - **Agent runs** use `claude -p`, `codex exec` or `pi -p`, with the model
-  pinned per job. `--prompt @FILE` reads the prompt from a file in the folder
+  pinned per job (pi can run on a local model, below). `--prompt @FILE` reads the prompt from a file in the folder
   at each run.
 - **Account.** An agent job must name the account it runs as. `--env FILE` is
   a `KEY=VALUE` file that only you can read (`chmod 600`). It's read at each
@@ -527,6 +527,83 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
   Its report stays.
 
 Jobs are managed from the CLI for now.
+
+### pi on a local model
+
+A job can run pi against an OpenAI-compatible server you host, such as
+llama.cpp serving Qwen on another box on your tailnet. That way private or bulk
+work stays on your machines and doesn't depend on one vendor's account.
+Valkyrie only starts `pi -p --model PROVIDER/ID`. The provider, its address and
+any key live in pi's own config, and Valkyrie never reads them.
+
+1. Add the server to pi's `~/.pi/agent/models.json` on the machine the daemon
+   runs on:
+
+   ```json
+   {
+     "providers": {
+       "lan": {
+         "baseUrl": "http://qwen-box:8080/v1",
+         "api": "openai-completions",
+         "apiKey": "$LAN_LLM_KEY",
+         "models": [{ "id": "qwen4:35b-a3b", "contextWindow": 100000 }]
+       }
+     }
+   }
+   ```
+
+   A server with no key still needs a placeholder `apiKey` such as `"none"`.
+   `$NAME` reads the key from the environment, so it can come from the job's
+   `--env` file, the same as any other account. See pi's `docs/models.md` and
+   `docs/llama-cpp.md`.
+2. Check it by hand: `pi -p --model lan/qwen4:35b-a3b --no-tools "say hi"`.
+   `pi --list-models` shows the names `--model` and `--fallback-model` take.
+3. Add the job. This one, a news digest, holds nothing private, so it can fall
+   back to a cloud model:
+
+   ```sh
+   valk jobs add digest --cron "0 6 * * *" --agent pi \
+     --model lan/qwen4:35b-a3b --fallback-model anthropic/claude-haiku-5-5 \
+     --env ~/.config/valk/pi.env --prompt @prompts/digest.md
+   ```
+
+**When the server is down.** A run whose error says it never reached its
+model server (connection refused, timed out, no route) files a report that
+says **model server unreachable**, with the job and the model. That report is
+filed whether or not a fallback follows, and it pushes as the job's `--push`
+says. With `--fallback-model`, the job then runs once more at once on that
+model (`history` shows it as "on the fallback model"). That run files its own
+report, named `digest (fallback anthropic/claude-haiku-5-5)`, so you see both:
+that the local server was down, and what the fallback did. A fallback run that
+can't reach its server either doesn't fall back again. `--fallback-model none`
+removes the fallback. The fallback model needs its own credentials, so put its
+key in the same env file or in pi's login.
+
+**A cloud fallback leaves the fleet.** Whenever the local server is down, a
+fallback to a cloud model sends the job's prompt to that provider, along with
+anything the run reads on your machines. For a private job, leave out
+`--fallback-model` (the unreachable report still tells you the run didn't
+happen), or fall back to another local model, e.g. a second llama.cpp box
+under its own provider in `models.json`.
+
+**How long a down box takes to fail.** A server that refuses the connection
+fails in about 15 seconds. A box that's switched off or off the tailnet
+doesn't answer at all, so each attempt waits out pi's 10-second connect
+timeout. pi retries 3 times by default, which comes to about a minute. To fail
+sooner, lower pi's retries in `~/.pi/agent/settings.json`:
+
+```json
+{ "retry": { "maxRetries": 1 } }
+```
+
+That brings it to about 20 seconds. Use the agent-directory file: pi running
+headless ignores a project's `.pi/settings.json` in a folder it hasn't been
+told to trust. Don't lower `retry.provider.timeoutMs` for this. It's pi's
+request timeout, and a slow local model can need longer than a short timeout
+allows. Either way, a run that still hangs is killed at the job's `--timeout`.
+
+The same model names work for a pi session you start yourself, e.g.
+`valk new -- pi --model lan/qwen4:35b-a3b`.
 
 Each run is a session of its own, so its output never lands in a conversation
 you're having. A run that stopped on a question stays open: open it from the

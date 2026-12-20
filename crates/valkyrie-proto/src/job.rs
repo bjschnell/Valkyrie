@@ -53,8 +53,14 @@ pub enum JobRun {
     Agent {
         /// `claude`, `codex` or `pi`.
         agent: String,
-        /// Pinned per job: the agent's own model name.
+        /// Pinned per job: the agent's own model name. For pi on a local
+        /// server, `provider/id` from pi's own `models.json`.
         model: String,
+        /// Run once more on this model, at once, when a run fails because its
+        /// model server can't be reached (backlog #454). That run files its own
+        /// report, beside the unreachable one; it never falls back again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_model: Option<String>,
         /// The prompt, or `@path` (relative to the folder) to read it from
         /// that file when the job fires.
         prompt: String,
@@ -124,6 +130,9 @@ pub enum Trigger {
     Now,
     /// Run again after a failed run, by hand.
     Retry,
+    /// Run on the job's fallback model, after its model server couldn't be
+    /// reached (backlog #454).
+    Fallback,
     /// A trigger from a newer build.
     #[serde(other)]
     Unknown,

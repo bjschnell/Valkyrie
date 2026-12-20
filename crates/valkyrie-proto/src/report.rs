@@ -69,6 +69,10 @@ pub struct Unattended {
     pub push: PushPolicy,
 }
 
+/// A report's `why` when the run failed because its model server couldn't be
+/// reached (backlog #454): a local model's box is down or off the tailnet.
+pub const UNREACHABLE: &str = "model server unreachable";
+
 /// What one unattended run left: one per run, filed at its first turn end,
 /// question, failure or exit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

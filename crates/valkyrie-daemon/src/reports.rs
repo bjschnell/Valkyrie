@@ -208,6 +208,53 @@ pub(crate) fn ending<F: FnOnce() -> String>(
     })
 }
 
+/// Words a failed run's error carries when it never reached its model server:
+/// Node's socket errors and the OpenAI SDK's, as pi prints them ("Connection
+/// error.: connect ECONNREFUSED 100.64.0.7:8080", "Request timed out.").
+const UNREACHABLE_SIGNS: [&str; 9] = [
+    "Connection error",
+    "Request timed out",
+    "ECONNREFUSED",
+    "ETIMEDOUT",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "fetch failed",
+];
+
+/// A failed run that never reached its model server (backlog #454) says so,
+/// naming the job and the model, whatever a fallback does next. A run killed
+/// for its timeout, or one that got an answer, is left as it is.
+pub(crate) fn unreachable(ending: Ending, run: &Run, job: &str, command: &[String]) -> Ending {
+    if ending.ok
+        || run.killed.is_some()
+        || !UNREACHABLE_SIGNS.iter().any(|s| ending.message.contains(s))
+    {
+        return ending;
+    }
+    let model = model_of(command).map_or_else(String::new, |m| format!(" for {m}"));
+    Ending {
+        ok: false,
+        why: Some(valkyrie_proto::report::UNREACHABLE.to_owned()),
+        message: format!(
+            "{job}: the model server{model} is unreachable.\n\n{}",
+            ending.message.trim()
+        ),
+    }
+}
+
+/// The model an agent's command names: `--model M`, `--model=M` or `-m M`.
+fn model_of(command: &[String]) -> Option<&str> {
+    command
+        .iter()
+        .enumerate()
+        .find_map(|(i, a)| match a.as_str() {
+            "--model" | "-m" => command.get(i + 1).map(String::as_str),
+            a => a.strip_prefix("--model="),
+        })
+}
+
 fn newest_first(reports: &[RunReport]) -> Vec<RunReport> {
     reports.iter().rev().cloned().collect()
 }
@@ -441,6 +488,46 @@ mod tests {
         prune(&mut many, now);
         assert_eq!(many.len(), KEEP);
         assert!(many.iter().all(|r| r.id != 999));
+    }
+
+    #[test]
+    fn an_unreachable_model_server_says_so_with_the_job_and_model() {
+        let cmd: Vec<String> = ["pi", "-p", "--model", "lan/qwen", "--no-tools", "hi"]
+            .map(String::from)
+            .into();
+        let run = Run::default();
+        let refused = ended(
+            false,
+            "Connection error.: connect ECONNREFUSED 100.64.0.7:8080",
+        );
+        let e = unreachable(refused, &run, "mail", &cmd);
+        assert!(!e.ok);
+        assert_eq!(e.why.as_deref(), Some(valkyrie_proto::report::UNREACHABLE));
+        assert!(
+            e.message
+                .starts_with("mail: the model server for lan/qwen is unreachable.")
+        );
+        assert!(e.message.contains("ECONNREFUSED"));
+        let timed = ended(false, "Request timed out.: This operation was aborted");
+        assert!(
+            unreachable(timed, &run, "mail", &cmd).why.as_deref()
+                == Some(valkyrie_proto::report::UNREACHABLE)
+        );
+        // Another failure, a finished run, and our own timeout stay as they were.
+        let other = ended(false, "400 model not found");
+        assert_eq!(unreachable(other.clone(), &run, "mail", &cmd), other);
+        let fine = ended(true, "Connection error handling is done.");
+        assert_eq!(unreachable(fine.clone(), &run, "mail", &cmd), fine);
+        let killed = Run {
+            killed: Some("timed out after 30 min".into()),
+            ..Run::default()
+        };
+        let refused = ended(false, "Connection error.");
+        assert_eq!(unreachable(refused.clone(), &killed, "mail", &cmd), refused);
+        assert_eq!(
+            model_of(&["claude".into(), "--model=haiku".into()]),
+            Some("haiku")
+        );
     }
 
     #[test]
