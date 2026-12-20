@@ -49,6 +49,7 @@ export const triggerLabel: Record<JobRunRecord["trigger"], string> = {
   missed: "missed while down",
   now: "by hand",
   retry: "retry",
+  fallback: "fallback model",
   unknown: "",
 };
 
@@ -202,12 +203,15 @@ export function fromDraft(d: Draft, keep?: Job): Job | string {
     .split(",")
     .map((t) => t.trim())
     .filter(Boolean);
+  // Not shown in the form yet (#491): an edit keeps it.
+  const fallback = keep?.run.kind === "agent" ? keep.run.fallback_model : null;
   return {
     ...base,
     run: {
       kind: "agent",
       agent: d.agent,
       model: d.model.trim(),
+      ...(fallback ? { fallback_model: fallback } : {}),
       prompt: d.prompt,
       env: parseEnv(d.env),
       permission: d.permission.trim() || null,
