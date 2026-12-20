@@ -24,6 +24,8 @@ export const HASH = {
   /** Every unattended run's report (#450), read or not. One is `#/report/<id>`. */
   reports: "#/history/reports",
   settings: "#/settings",
+  /** Other machines' Valkyries (ADR-0026 §3): a tab of Settings. */
+  connections: "#/settings/connections",
   /** Watch (#378, #381): the sessions you watch, side by side; a tab of the Inbox. */
   watch: "#/watch",
   /** The review run (#365): the merge-ready PRs one at a time, from the Inbox. */

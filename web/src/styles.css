@@ -7383,3 +7383,13 @@ html.with-tabs .composer-phone {
   color: var(--blocked);
   font-size: var(--text-md);
 }
+
+/* A session's machine (ADR-0026 §3): a word, like any kind. */
+.row-sub .host-tag::after,
+.title-sub .host-tag::after {
+  content: " · ";
+  color: var(--faint);
+}
+.host-actions {
+  padding: 0 var(--space-3) var(--space-3);
+}

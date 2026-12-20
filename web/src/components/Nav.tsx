@@ -76,6 +76,7 @@ export const PAGES = [
   ...HISTORY_TABS.map((t) => ({ label: t.label === "Timeline" ? "History" : `History: ${t.label}`, hash: t.hash })),
   { label: "History: Search", hash: HASH.search },
   { label: "Settings", hash: HASH.settings },
+  { label: "Settings: Connections", hash: HASH.connections },
 ];
 
 /** The rail's one badge: everything waiting on you, on the Inbox (#251). Nothing

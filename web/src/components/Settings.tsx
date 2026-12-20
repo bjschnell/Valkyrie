@@ -5,6 +5,9 @@ import { AddDeviceSettings } from "./AddDevice";
 import { Back, Check } from "./icons";
 import { NotifySettings } from "./Notify";
 import { Backdrop } from "./Backdrop";
+import { Connections } from "./Connections";
+import { SectionTabs, type Tab } from "./Nav";
+import { HASH } from "../lib/routes";
 import { usePageKeys } from "../lib/pageKeys";
 import { followMain, useApp, webServerConfig } from "../store";
 import type { FollowMainState, WebServerState } from "../proto";
@@ -13,14 +16,21 @@ const home = () => {
   location.hash = "#/";
 };
 
-/** The look, notifications and adding a device: what used to be three icons in the inbox's bar. */
-export function Settings() {
+/** Settings' tabs: this app and machine, and the other hosts (ADR-0026 §3). */
+export const SETTINGS_TABS: Tab[] = [
+  { label: "General", hash: HASH.settings },
+  { label: "Connections", hash: HASH.connections },
+];
+
+/** The look, notifications and adding a device: what used to be three icons in
+ * the inbox's bar. `connections`: the Connections tab instead. */
+export function Settings({ connections = false }: { connections?: boolean }) {
   const look = useLook();
   // A pack arriving adds to the list.
   useLooksVersion();
 
-  // q or Esc goes back, when you aren't typing.
-  usePageKeys("settings", { q: home, Escape: home });
+  // q or Esc goes back, when you aren't typing. Connections has its own keys.
+  usePageKeys("settings", { q: home, Escape: home }, { off: connections });
 
   return (
     <div className="page">
@@ -34,6 +44,12 @@ export function Settings() {
         </div>
       </header>
 
+      <SectionTabs tabs={SETTINGS_TABS} label="Settings" />
+      {connections ? (
+        <main className="inbox">
+          <Connections />
+        </main>
+      ) : (
       <main className="inbox">
         <section>
           <h2 className="section-title">Look</h2>
@@ -55,6 +71,7 @@ export function Settings() {
         <FollowMainSettings />
         <AddDeviceSettings />
       </main>
+      )}
     </div>
   );
 }

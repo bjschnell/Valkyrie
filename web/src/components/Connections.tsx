@@ -1,0 +1,244 @@
+// Settings' Connections tab (ADR-0026 §3): the user's other machines, each with
+// its own connection through the home server. A host that's outdated or
+// unreachable is a row that says so; home and the other hosts carry on.
+
+import { useRef, useState } from "react";
+import { addHost, removeHost, retryHost, useApp, type FarHost } from "../store";
+import { HOME, outdatedLine, reach, seenLine, validEntry, type Reach } from "../lib/fleet";
+import { parseCode } from "../lib/pair";
+import { deviceName } from "../lib/device";
+import { usePageKeys } from "../lib/pageKeys";
+import { HASH } from "../lib/routes";
+import type { AgentState } from "../proto";
+
+/** Color is state: the dot borrows the session states' colors. */
+const DOT: Record<Reach, AgentState> = {
+  connected: "review_ready",
+  connecting: "working",
+  unreachable: "blocked",
+  unpaired: "needs_input",
+  outdated: "stale",
+};
+
+/** Whether this browser holds any other host: then every session carries its host. */
+export const useFleet = () => useApp((s) => Object.values(s.hosts).some((h) => h.paired));
+
+/** A session's host, as a word (rule 4): `home`, or the machine's name. Drawn
+ * only once there's another host to tell it from. */
+export function HostTag({ host }: { host: string }) {
+  const fleet = useFleet();
+  if (!fleet) return null;
+  return <span className="tag host-tag">{host === HOME ? "home" : host}</span>;
+}
+
+/** What a row says under its name: why it isn't connected, or its version. */
+function detail(name: string, h: FarHost, r: Reach): string {
+  switch (r) {
+    case "outdated":
+      return outdatedLine(name, h.mismatch);
+    case "unpaired":
+      return h.paired ? `${name} refused this browser's token: pair again with a new code` : "Not paired from this browser yet";
+    case "unreachable":
+      return `The home server can't reach ${name} on the tailnet`;
+    case "connecting":
+      return "Connecting…";
+    case "connected":
+      return "Its sessions show in the Inbox";
+  }
+}
+
+export function Connections() {
+  const hosts = useApp((s) => s.hosts);
+  const listed = useApp((s) => s.hostList);
+  const now = useApp((s) => s.now);
+  const version = useApp((s) => s.version);
+  const names = Object.keys(hosts);
+  const [sel, setSel] = useState(-1);
+  const [opened, setOpened] = useState<string | null>(null);
+  const [pairing, setPairing] = useState<string | null>(null);
+  const add = useRef<HTMLInputElement>(null);
+
+  const pick = (i: number) => {
+    const next = Math.max(0, Math.min(names.length - 1, i));
+    setSel(next);
+    document.querySelectorAll<HTMLElement>("[data-pick]")[next]?.scrollIntoView({ block: "nearest" });
+  };
+  const back = () => (location.hash = HASH.settings);
+  usePageKeys("connections", {
+    j: () => pick(sel + 1),
+    k: () => pick(sel - 1),
+    Enter: () => {
+      const name = names[sel];
+      if (name) setOpened(opened === name ? null : name);
+    },
+    a: () => add.current?.focus(),
+    q: back,
+    Escape: () => (opened ? setOpened(null) : sel >= 0 ? setSel(-1) : back()),
+  });
+
+  return (
+    <>
+      <section>
+        <h2 className="section-title">This machine</h2>
+        <div className="list">
+          <div className="row">
+            <span className="row-main">
+              <span className="row-name">home</span>
+              <span className="row-sub">The Valkyrie this page comes from{version ? ` · ${version}` : ""}</span>
+            </span>
+            <span className={`state-tag state-text-${DOT.connected}`}>connected</span>
+          </div>
+        </div>
+      </section>
+      <section>
+        <h2 className="section-title">Other hosts</h2>
+        {listed === null ? (
+          <p className="panel-text">Asking the home daemon for its hosts…</p>
+        ) : names.length === 0 ? (
+          <p className="panel-text">
+            None yet. Add a machine on your tailnet that runs Valkyrie with its host listener on, by its name and a
+            code from its own Settings.
+          </p>
+        ) : (
+          <div className="list" role="list">
+            {names.map((name, i) => {
+              const h = hosts[name];
+              const r = reach(h.status, h.paired);
+              const open = opened === name;
+              return (
+                <div key={name} className="host-row" role="listitem">
+                  <button
+                    className="row"
+                    data-pick
+                    aria-current={sel === i || undefined}
+                    aria-expanded={open}
+                    onClick={() => {
+                      setSel(i);
+                      setOpened(open ? null : name);
+                    }}
+                  >
+                    <span className="row-main">
+                      <span className="row-name">
+                        {name}
+                        {h.entry !== name && <span className="tag"> {h.entry.slice(name.length + 1)}</span>}
+                      </span>
+                      <span className="row-sub">{detail(name, h, r)}</span>
+                      <span className="row-sub">
+                        <span className="tag">{h.version ?? "version unknown"}</span>
+                        <span className="tag">seen {seenLine(h.seen, now)}</span>
+                      </span>
+                    </span>
+                    <span className={`state-tag state-text-${DOT[r]}`}>{r}</span>
+                  </button>
+                  {open && (
+                    <div className="panel-actions host-actions">
+                      {r !== "connected" && r !== "unpaired" && (
+                        <button className="ghost" onClick={() => retryHost(name)}>
+                          Try again
+                        </button>
+                      )}
+                      {r === "unpaired" && (
+                        <button className="ghost" onClick={() => setPairing(h.entry)}>
+                          Pair with a code
+                        </button>
+                      )}
+                      <button className="ghost danger" onClick={() => void removeHost(name)}>
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+      <AddHost input={add} entry={pairing} onDone={() => setPairing(null)} />
+    </>
+  );
+}
+
+/** Add: a machine name and the code it showed (ADR-0026 §2). One primary button. */
+function AddHost({
+  input,
+  entry,
+  onDone,
+}: {
+  input: React.RefObject<HTMLInputElement | null>;
+  /** A listed host to pair again: its name filled in. */
+  entry: string | null;
+  onDone: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [lastEntry, setLastEntry] = useState<string | null>(null);
+  if (entry !== lastEntry) {
+    setLastEntry(entry);
+    if (entry) setName(entry);
+  }
+  const typed = parseCode(code);
+  const ok = validEntry(name) && typed !== null && !busy;
+  const submit = async () => {
+    if (!ok || typed === null) return;
+    setBusy(true);
+    setError("");
+    try {
+      await addHost(name, typed, deviceName());
+      setName("");
+      setCode("");
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section>
+      <h2 className="section-title">Add a host</h2>
+      <form
+        className="settings-card"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <p className="panel-text">
+          On the other machine, open Valkyrie's Settings, show a code under Add a device, and type it here with the
+          machine's tailnet name.
+        </p>
+        <label className="field">
+          <span className="field-label">Machine name</span>
+          <input
+            ref={input}
+            value={name}
+            placeholder="box, or laptop:7900"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Code</span>
+          <input
+            value={code}
+            placeholder="KQ7-4M2"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
+            onChange={(e) => setCode(e.target.value)}
+          />
+        </label>
+        {error && <p className="panel-text pair-error">{error}</p>}
+        <div className="panel-actions">
+          <button className="primary" type="submit" disabled={!ok}>
+            {busy ? "Adding…" : "Add"}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}

@@ -22,10 +22,14 @@ export function useAttention(): Attn[] {
   const launches = useApp((s) => s.launches);
   const items = useApp((s) => s.items);
   const disk = useApp((s) => s.disk);
-  return useMemo(
-    () => attention({ queue, moves, proposals, launches, items, disk }),
-    [queue, moves, proposals, launches, items, disk],
-  );
+  const hosts = useApp((s) => s.hosts);
+  return useMemo(() => {
+    // Another host waits here only while it's connected (ADR-0026 §3).
+    const far = Object.entries(hosts)
+      .filter(([, h]) => h.status === "open")
+      .map(([host, h]) => ({ host, queue: h.queue }));
+    return attention({ queue, moves, proposals, launches, items, disk, far });
+  }, [queue, moves, proposals, launches, items, disk, hosts]);
 }
 
 export type RecordItem = RecordAttn;

@@ -1288,10 +1288,11 @@ export async function forgetLesson(l: Lesson): Promise<boolean> {
 
 /** Every doc, newest first, and how many an agent wrote since the list was last
  * opened (ADR-0021 §5); null when it can't be asked. */
-export async function allDocs(): Promise<{ docs: Doc[]; unread: number; at: number } | null> {
+export async function allDocs(host: string = HOME): Promise<{ docs: Doc[]; unread: number; at: number } | null> {
   try {
-    if (!conn) throw new Error("not connected");
-    const reply = await conn.request({ t: "docs" });
+    const c = connOf(host);
+    if (!c) throw new Error("not connected");
+    const reply = await c.request({ t: "docs" });
     return reply.t === "docs" ? { docs: reply.docs, unread: reply.unread ?? 0, at: reply.at ?? 0 } : null;
   } catch {
     return null;
@@ -1505,9 +1506,10 @@ export async function searchHistory(query: string, sinceMs: number | null, limit
 }
 
 /** One doc's text, by the key its list entry carries. Throws with the daemon's reason. */
-export async function openDoc(key: string): Promise<Doc> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "open_doc", key });
+export async function openDoc(key: string, host: string = HOME): Promise<Doc> {
+  const c = connOf(host);
+  if (!c) throw new Error("not connected");
+  const reply = await c.request({ t: "open_doc", key });
   if (reply.t !== "doc") throw new Error("unexpected reply");
   return reply.doc;
 }
@@ -1698,6 +1700,7 @@ export async function addItem(item: NewItem): Promise<number> {
  * prompt. The user only: the daemon refuses an agent.
  */
 export async function adoptSession(session: SessionId): Promise<void> {
+  // Home's backlog only: another host's sessions aren't adopted from here.
   if (!conn) return;
   try {
     const reply = await conn.request({ t: "adopt_session", session, title: null, kind: "feature" });
@@ -1974,6 +1977,11 @@ export function sendTo(session: SessionId, text: string, host: string = HOME): b
   if (!text.trim()) return false;
   const modes = isOpen(session, host) ? get().screen?.modes : undefined;
   return message(session, text, modes, [], host);
+}
+
+/** Session `id` on `host`, as its daemon last listed it. */
+export function findSession(s: State, id: SessionId, host: string = HOME): SessionInfo | undefined {
+  return (host === HOME ? s.sessions : s.hosts[host]?.sessions)?.find((x) => x.id === id);
 }
 
 /** Whether `session` on `host` is the one on screen. */

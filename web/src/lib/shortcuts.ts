@@ -24,6 +24,7 @@ export type PageKey =
   | "new"
   | "start"
   | "settings"
+  | "connections"
   | "backlog"
   | "decisions"
   | "docs"
@@ -153,6 +154,14 @@ export const PAGE_KEYS = {
   docs: { q: "Back to the inbox", Escape: "Back to the inbox" },
   doc: { q: "Back to the list", Escape: "Back to the list" },
   settings: { q: "Go back", Escape: "Go back" },
+  connections: {
+    j: "Pick the next, previous host",
+    k: "Pick the next, previous host",
+    Enter: "Show what you can do with it",
+    a: "Add a host",
+    q: "Go back",
+    Escape: "Unpick it, or go back",
+  },
   past: {
     j: "Pick the next, previous one",
     k: "Pick the next, previous one",
@@ -201,6 +210,7 @@ const TITLE: Record<PageKey, string> = {
   new: "New session",
   start: "Start agents",
   settings: "Settings",
+  connections: "Connections",
   backlog: "Backlog",
   decisions: "Memory",
   docs: "Docs",
