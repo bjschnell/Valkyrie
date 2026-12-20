@@ -131,7 +131,7 @@ fn trigger(t: Trigger) -> &'static str {
         Trigger::Missed => "missed while down",
         Trigger::Now => "by hand",
         Trigger::Retry => "retry",
-        Trigger::Fallback => "fallback model",
+        Trigger::Fallback => "on the fallback model",
         Trigger::Unknown => "",
     }
 }
@@ -139,10 +139,25 @@ fn trigger(t: Trigger) -> &'static str {
 /// What a job runs, in a line: "claude haiku as inherit", or its command.
 pub(crate) fn describe(job: &Job) -> String {
     match &job.run {
-        JobRun::Agent {
-            agent, model, env, ..
-        } => format!("{agent} {model} as {}", env.describe()),
+        JobRun::Agent { env, .. } => format!("{} as {}", agent_model(job), env.describe()),
         JobRun::Command { argv, .. } => join_argv(argv),
+    }
+}
+
+/// An agent job's agent and model, and its fallback as `valk jobs list` says
+/// it: "pi lan/qwen (fallback claude-haiku-5-5)". Empty for a command job.
+pub(crate) fn agent_model(job: &Job) -> String {
+    match &job.run {
+        JobRun::Agent {
+            agent,
+            model,
+            fallback_model,
+            ..
+        } => match fallback_model {
+            Some(f) => format!("{agent} {model} (fallback {f})"),
+            None => format!("{agent} {model}"),
+        },
+        JobRun::Command { .. } => String::new(),
     }
 }
 
@@ -388,15 +403,13 @@ impl Page {
                 };
                 match &j.run {
                     JobRun::Agent {
-                        agent,
-                        model,
                         prompt,
                         env,
                         permission,
                         allowed_tools,
                         ..
                     } => {
-                        lines.push(fact("agent", format!("{agent} {model}")));
+                        lines.push(fact("agent", agent_model(j)));
                         lines.push(fact(
                             "runs as",
                             match env {
@@ -663,6 +676,7 @@ enum Field {
     Kind,
     Agent,
     Model,
+    Fallback,
     Prompt,
     Env,
     Permission,
@@ -693,6 +707,7 @@ struct Form {
     agent_job: bool,
     agent: usize,
     model: LineEdit,
+    fallback: LineEdit,
     prompt: LineEdit,
     /// A prompt of several lines shows them joined; unchanged, it's kept as it was.
     prompt_was: Option<(String, String)>,
@@ -719,6 +734,7 @@ impl Form {
             agent_job: true,
             agent: 0,
             model: LineEdit::default(),
+            fallback: LineEdit::default(),
             prompt: LineEdit::default(),
             prompt_was: None,
             env: LineEdit::default(),
@@ -751,15 +767,16 @@ impl Form {
             JobRun::Agent {
                 agent,
                 model,
+                fallback_model,
                 prompt,
                 env,
                 permission,
                 allowed_tools,
                 mcp_config,
-                ..
             } => {
                 f.agent = AGENTS.iter().position(|a| a == agent).unwrap_or(0);
                 f.model = LineEdit::new(model.clone());
+                f.fallback = LineEdit::new(fallback_model.clone().unwrap_or_default());
                 let shown = prompt.replace('\n', " ⏎ ");
                 if shown != *prompt {
                     f.prompt_was = Some((shown.clone(), prompt.clone()));
@@ -798,6 +815,7 @@ impl Form {
             out.extend([
                 Field::Agent,
                 Field::Model,
+                Field::Fallback,
                 Field::Prompt,
                 Field::Env,
                 Field::Permission,
@@ -819,6 +837,7 @@ impl Form {
             Field::Cron => &mut self.cron,
             Field::Folder => &mut self.folder,
             Field::Model => &mut self.model,
+            Field::Fallback => &mut self.fallback,
             Field::Prompt => &mut self.prompt,
             Field::Env => &mut self.env,
             Field::Permission => &mut self.permission,
@@ -945,11 +964,7 @@ impl Form {
             JobRun::Agent {
                 agent: AGENTS[self.agent].into(),
                 model: s(&self.model),
-                // Not shown in the dialog yet (#491): an edit keeps it.
-                fallback_model: match self.editing.as_ref().map(|j| &j.run) {
-                    Some(JobRun::Agent { fallback_model, .. }) => fallback_model.clone(),
-                    _ => None,
-                },
+                fallback_model: opt(s(&self.fallback)),
                 prompt,
                 env: env_of(env),
                 permission: opt(s(&self.permission)),
@@ -1032,6 +1047,7 @@ impl Form {
                     Field::Kind => "runs",
                     Field::Agent => "agent",
                     Field::Model => "model",
+                    Field::Fallback => "fallback",
                     Field::Prompt => "prompt",
                     Field::Env if self.agent_job => "runs as",
                     Field::Env => "env file",
@@ -1076,6 +1092,7 @@ impl Form {
                             Field::Cron => &self.cron,
                             Field::Folder => &self.folder,
                             Field::Model => &self.model,
+                            Field::Fallback => &self.fallback,
                             Field::Prompt => &self.prompt,
                             Field::Env => &self.env,
                             Field::Permission => &self.permission,
@@ -1122,6 +1139,7 @@ fn placeholder(field: Field, agent_job: bool) -> &'static str {
         Field::Cron => "0 7 * * 1-5",
         Field::Folder => "/home/you/project",
         Field::Model => "haiku",
+        Field::Fallback => "none",
         Field::Prompt => "what to ask, or @file.md",
         Field::Env if agent_job => "an env file, or inherit (required)",
         Field::Env => "inherit",
@@ -1138,6 +1156,7 @@ fn note(field: Field, agent_job: bool) -> &'static str {
         Field::Folder => "where it runs: an absolute path",
         Field::Kind | Field::Agent | Field::Push => "space or ←/→ to change",
         Field::Model => "pinned for every run",
+        Field::Fallback => "runs once more on this model if the model's server can't be reached",
         Field::Prompt => "@file reads it from the folder at each run",
         Field::Env if agent_job => "KEY=VALUE file only you can read (chmod 600), or inherit",
         Field::Env => "an env file (chmod 600); empty inherits the daemon's",
@@ -1252,8 +1271,8 @@ mod tests {
         let none: [JobView; 0] = [];
         page.keys(b"n", &none, |_| None);
         assert!(page.typing());
-        // name, when, folder; runs stays an agent; the agent stays claude.
-        let out = page.keys(b"mail\tnot a cron\trel\t\t\thaiku\thi\r", &none, |_| None);
+        // name, when, folder; runs stays an agent; the agent stays claude; no fallback.
+        let out = page.keys(b"mail\tnot a cron\trel\t\t\thaiku\t\thi\r", &none, |_| None);
         assert!(out.is_empty(), "no account named: it says so instead");
         assert!(
             page.form
@@ -1277,7 +1296,7 @@ mod tests {
         assert_eq!(job.name, "mail");
         assert_eq!(job.cron, "not a cron");
         assert!(
-            matches!(&job.run, JobRun::Agent { agent, model, prompt, env: JobEnv::Inherit, .. }
+            matches!(&job.run, JobRun::Agent { agent, model, fallback_model: None, prompt, env: JobEnv::Inherit, .. }
             if agent == "claude" && model == "haiku" && prompt == "hi")
         );
         page.refused("cron line \"not a cron\"".into());
@@ -1304,6 +1323,49 @@ mod tests {
         };
         let f = Form::edit(&job);
         assert_eq!(f.job().unwrap(), job);
+    }
+
+    /// The fallback shows beside the model and the dialog sets it (#491); an
+    /// empty field clears it, and a fallback equal to the model is the
+    /// daemon's to refuse, as `valk jobs add`'s is.
+    #[test]
+    fn the_fallback_model_shows_and_the_dialog_sets_and_clears_it() {
+        let mut job = view("mail", None).job;
+        job.run = JobRun::Agent {
+            agent: "pi".into(),
+            model: "lan/qwen".into(),
+            fallback_model: Some("anthropic/haiku".into()),
+            prompt: "hi".into(),
+            env: JobEnv::Inherit,
+            permission: None,
+            allowed_tools: vec![],
+            mcp_config: None,
+        };
+        assert_eq!(
+            describe(&job),
+            "pi lan/qwen (fallback anthropic/haiku) as inherit"
+        );
+        let mut f = Form::edit(&job);
+        assert_eq!(f.fallback.text(), "anthropic/haiku");
+        f.field = Field::Fallback;
+        f.fallback = LineEdit::default();
+        let cleared = f.job().unwrap();
+        assert!(matches!(
+            &cleared.run,
+            JobRun::Agent {
+                fallback_model: None,
+                ..
+            }
+        ));
+        f.keys(b"lan/qwen");
+        let same = f.job().unwrap();
+        assert!(
+            matches!(&same.run, JobRun::Agent { fallback_model: Some(m), .. } if m == "lan/qwen"),
+            "the dialog sends it; the daemon refuses it"
+        );
+        // A command job has no fallback field.
+        f.agent_job = false;
+        assert!(!f.fields().contains(&Field::Fallback));
     }
 
     #[test]
