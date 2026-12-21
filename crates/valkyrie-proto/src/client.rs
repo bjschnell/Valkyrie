@@ -1021,6 +1021,11 @@ impl Client {
 
     /// Starts the past session `key` again on its own conversation.
     pub async fn resume(&self, key: &str, size: Size) -> Result<SessionInfo> {
+        self.resume_with(key, size, String::new()).await
+    }
+
+    /// Resumes an ended chat on a reply (backlog #498).
+    pub async fn resume_with(&self, key: &str, size: Size, text: String) -> Result<SessionInfo> {
         let key = key.to_owned();
         let env = crate::login_env();
         match self
@@ -1029,10 +1034,20 @@ impl Client {
                 key,
                 size,
                 env,
+                text,
             })
             .await?
         {
             Reply::Session { info } => Ok(*info),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// An ended chat's transcript and folder (backlog #498).
+    pub async fn past_chat(&self, key: &str) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+        let key = key.to_owned();
+        match self.request(|req| ClientMsg::PastChat { req, key }).await? {
+            Reply::PastChat { transcript, cwd } => Ok((transcript, cwd)),
             other => bail!("unexpected reply: {other:?}"),
         }
     }

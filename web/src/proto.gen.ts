@@ -69,7 +69,12 @@ model: string,
  * The account chats run as: the agent's own login unless an env file
  * (readable by its owner only, as for jobs) is named.
  */
-env: JobEnv, };
+env: JobEnv, 
+/**
+ * A chat whose agent has sat idle this long is ended, to be resumed
+ * when it's replied to (backlog #498); 0: never.
+ */
+idle_minutes: number, };
 
 /**
  * A client that stays connected, as its `Hello` names it.
@@ -263,7 +268,13 @@ env: Array<[string, string | null]>, }
 /**
  * As `SpawnSpec::env`.
  */
-env: Array<[string, string | null]>, };
+env: Array<[string, string | null]>, 
+/**
+ * A reply to an ended chat (backlog #498): the agent comes back on it
+ * as its first message. Empty: none.
+ */
+text?: string, }
+  | { "t": "past_chat", req: number, key: string, };
 
 /**
  * What the user does with a close-out (`ClientMsg::CloseOut`).
@@ -1383,6 +1394,14 @@ cannot?: string | null,
  */
 regrow?: string | null, 
 /**
+ * A chat that ended on a reply nobody has opened since (backlog #498).
+ */
+unread?: boolean, 
+/**
+ * A chat Valkyrie ended after it idled (backlog #498): a reply resumes it.
+ */
+idled?: boolean, 
+/**
  * Its event log's name (`<created ns>-<id>`): stable across daemon restarts.
  */
 key: string, 
@@ -1735,6 +1754,11 @@ against: Array<string>, worktrees: Array<Worktree>, }
   | { "t": "wiki_page", page: WikiPage, }
   | { "t": "jobs", jobs: Array<JobView>, }
   | { "t": "chat_settings", settings: ChatSettings, }
+  | { "t": "past_chat", transcript?: string | null, 
+/**
+ * Where it ran, to show paths in it as the live view does.
+ */
+cwd?: string | null, }
   | { "t": "job_runs", runs: Array<JobRunRecord>, }
   | { "t": "scrollback", 
 /**

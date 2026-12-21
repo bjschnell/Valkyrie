@@ -1174,6 +1174,17 @@ pub enum ClientMsg {
         /// As `SpawnSpec::env`.
         #[serde(default)]
         env: Vec<(String, Option<String>)>,
+        /// A reply to an ended chat (backlog #498): the agent comes back on it
+        /// as its first message. Empty: none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+    },
+    /// An ended chat to read (backlog #498): where its agent kept the
+    /// conversation, so the Chat view shows it without starting the agent.
+    /// Opening it clears its unread mark. Replies `PastChat`.
+    PastChat {
+        req: ReqId,
+        key: String,
     },
 }
 
@@ -1500,6 +1511,15 @@ pub enum Reply {
     /// Where chats run and on what (backlog #452).
     ChatSettings {
         settings: ChatSettings,
+    },
+    /// An ended chat's transcript (backlog #498); `None`: its agent never
+    /// said where it keeps it.
+    PastChat {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcript: Option<PathBuf>,
+        /// Where it ran, to show paths in it as the live view does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
     },
     /// Runs of scheduled jobs, newest first (backlog #451).
     JobRuns {

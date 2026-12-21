@@ -14,7 +14,11 @@ export type ChatItem = { "k": "user", id: string, text: string, at?: string, }
  * A reset replaces the chat; otherwise items are added, or replace the item
  * with their id (a tool call that finished). Sent as `WebMsg::Chat`.
  */
-export type ChatUpdate = { session: number, items: Array<ChatItem>, reset?: boolean, 
+export type ChatUpdate = { session: number, 
+/**
+ * An ended chat's key (backlog #498), when this is one: `session` is 0.
+ */
+past?: string, items: Array<ChatItem>, reset?: boolean, 
 /**
  * Older items exist that weren't loaded.
  */
@@ -50,5 +54,5 @@ export type WebMsg = { "t": "chat" } & ChatUpdate | { "t": "board_chat" } & Chat
  * The app's own messages to `valk web`, which never reach the daemon.
  */
 export type WebNotice = { "t": "visible", visible: boolean, }
-  | { "t": "chat", session: number | null, }
+  | { "t": "chat", session: number | null, past?: string, }
   | { "t": "follow_board", sessions: Array<number>, };

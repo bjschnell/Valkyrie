@@ -49,6 +49,18 @@ pub struct ChatSettings {
     /// (readable by its owner only, as for jobs) is named.
     #[serde(default)]
     pub env: JobEnv,
+    /// A chat whose agent has sat idle this long is ended, to be resumed
+    /// when it's replied to (backlog #498); 0: never.
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u32,
+}
+
+/// Claude's prompt cache lasts five minutes, so a chat resumed after longer
+/// costs about what one kept running would; fifteen covers a back-and-forth.
+pub const DEFAULT_IDLE_MINUTES: u32 = 15;
+
+fn default_idle_minutes() -> u32 {
+    DEFAULT_IDLE_MINUTES
 }
 
 /// The agents a chat can run on.
@@ -62,6 +74,7 @@ impl ChatSettings {
             agent: "claude".to_owned(),
             model: "sonnet".to_owned(),
             env: JobEnv::Inherit,
+            idle_minutes: DEFAULT_IDLE_MINUTES,
         }
     }
 }

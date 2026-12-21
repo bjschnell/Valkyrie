@@ -1283,6 +1283,12 @@ html.with-tabs .offline-banner {
   border-top: 1px solid var(--line);
 }
 
+/* An ended chat's line above its reply box (#498). */
+.dock-note {
+  margin: 0;
+  padding: 0 4px 6px;
+  font-size: 13px;
+}
 .dock-choices {
   margin-top: 0;
   max-height: 40dvh;

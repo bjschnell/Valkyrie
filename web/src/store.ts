@@ -176,6 +176,8 @@ interface State {
   chat: Chat | null;
   /** The conversations Watch shows, by session, while it shows (#378). */
   watchChats: Record<SessionId, Chat>;
+  /** An ended chat being read (#498), by its key; its conversation once loaded. */
+  pastChat: { key: string; chat: Chat | null } | null;
   /** Choices on the screens of queued sessions, by `sessionKey`, for the inbox. */
   prompts: Record<string, Prompt>;
   /** Answers sent and not yet confirmed, or confirmed while the screen catches
@@ -231,6 +233,7 @@ export const useApp = create<State>(() => ({
   exited: null,
   chat: null,
   watchChats: {},
+  pastChat: null,
   prompts: {},
   answering: {},
   toast: null,
@@ -460,6 +463,8 @@ export function connect(): void {
       if (open !== null) void attach(open);
       // The server forgets what a dropped connection followed.
       if (open !== null) conn?.send({ t: "chat", session: open });
+      const past = get().pastChat;
+      if (past) conn?.send({ t: "chat", session: null, past: past.key });
       if (watchFollowed.length > 0) conn?.send({ t: "follow_board", sessions: watchFollowed });
     },
   });
@@ -523,8 +528,16 @@ function onPush(msg: ServerMsg): void {
       set({ disk: { low: msg.low, since } });
       break;
     }
-    case "screen":
     case "chat":
+      // An ended chat's transcript (#498) is no session's.
+      if (msg.past != null) {
+        const p = get().pastChat;
+        if (p?.key === msg.past) set({ pastChat: { key: p.key, chat: applyChat(null, msg) } });
+        break;
+      }
+      onSessionPush(HOME, msg);
+      break;
+    case "screen":
     case "exited":
       onSessionPush(HOME, msg);
       break;
@@ -948,6 +961,21 @@ export async function close(): Promise<void> {
   set({ openId: null, openHost: HOME, screen: null, exited: null, chat: null });
   c?.send({ t: "chat", session: null });
   await c?.request({ t: "detach" }).catch(() => {});
+}
+
+/** Reads ended chat `key` (#498): its transcript, without starting its agent.
+ * The daemon clears its unread mark. */
+export function openPast(key: string): void {
+  if (get().pastChat?.key === key) return;
+  void close();
+  set({ pastChat: { key, chat: null } });
+  conn?.send({ t: "chat", session: null, past: key });
+}
+
+export function closePast(): void {
+  if (!get().pastChat) return;
+  set({ pastChat: null });
+  if (get().openId === null) conn?.send({ t: "chat", session: null });
 }
 
 /** Bytes for `session` on `host`; the open session's host unless said. */
@@ -1473,9 +1501,11 @@ export async function pastSessions(): Promise<PastSession[]> {
 
 /** Starts the past session `key` again and returns the session it runs in.
  * Throws with the daemon's reason. */
-export async function resume(key: string): Promise<SessionId> {
+/** Starts past session `key` again; for an ended chat, `text` is the reply it
+ * comes back on (#498). */
+export async function resume(key: string, text = ""): Promise<SessionId> {
   if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "resume", key, size: SPAWN_SIZE, env: [] });
+  const reply = await conn.request({ t: "resume", key, size: SPAWN_SIZE, env: [], text });
   if (reply.t !== "session") throw new Error("unexpected reply");
   void refresh();
   reportColors(reply.info.id);

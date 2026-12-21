@@ -2,7 +2,9 @@
 //! sessions started in the chat folder (`~/assistant` unless the settings say
 //! otherwise) on the chat agent and model, with the short start. The list has
 //! the live ones and the past ones newest first, under their day; one with a
-//! reply you haven't opened is bold. ↩ attaches (a past one resumes first),
+//! reply you haven't opened is bold, an ended one's too. A chat idle past the
+//! settings' minutes is ended by the daemon (backlog #498). ↩ attaches (an
+//! ended one resumes first, on the account it ran on, or says why it can't),
 //! `n` asks the first message and starts one (tab picks its model), `/`
 //! searches what was said in chats, `,` edits the chat settings. Chats stay off
 //! the Inbox's Sessions; a question from one is in its Needs you.
@@ -52,6 +54,10 @@ pub(crate) struct Row {
     pub past: Option<String>,
     /// The model a live chat runs on, when it picked one.
     pub model: Option<String>,
+    /// The daemon ended it after it idled (backlog #498).
+    pub idled: bool,
+    /// Why it can't be started again, such as another account in the settings.
+    pub cannot: Option<String>,
 }
 
 /// The `--model` a chat's command line names.
@@ -89,6 +95,8 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             live: Some((s.id, s.status.state)),
             past: None,
             model: model_of(&s.command),
+            idled: false,
+            cannot: None,
         })
         .collect();
     for p in past {
@@ -106,10 +114,12 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             },
             line: e.summary.clone().unwrap_or_else(|| e.detail.clone()),
             at_ms: e.last_ms,
-            unread: false,
+            unread: p.unread,
             live: None,
             past: Some(e.key.clone()),
             model: None,
+            idled: p.idled,
+            cannot: p.cannot.clone(),
         });
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
@@ -141,6 +151,8 @@ pub(crate) fn hit_rows(hits: &[SearchHit], sessions: &[SessionInfo]) -> Vec<Row>
                 live,
                 past: live.is_none().then(|| h.key.clone()),
                 model: None,
+                idled: false,
+                cannot: None,
             }
         })
         .collect()
@@ -377,6 +389,11 @@ impl Page {
                         ..
                     }) => out.push(Do::Attach(*id)),
                     Some(Row {
+                        cannot: Some(why),
+                        live: None,
+                        ..
+                    }) => out.push(Do::Say(format!("can't start it again: {why}"))),
+                    Some(Row {
                         past: Some(key), ..
                     }) => {
                         self.starting = true;
@@ -524,9 +541,14 @@ impl Page {
     fn detail_line(&self, r: &Row, width: usize, t: &Theme) -> Line<'static> {
         let state = match r.live {
             Some((_, s)) => state_word(s),
+            None if r.idled => "ended · idle",
             None => "ended",
         };
         let mut bits = vec![state.to_owned(), "chat".into()];
+        if let Some(why) = &r.cannot {
+            bits.push(format!("can't start again: {why}"));
+            return Line::from(fit(&format!("     {}", bits.join(" · ")), width).fg(t.muted));
+        }
         if let Some(s) = &self.settings {
             bits.push(ran_label(s, r.model.as_deref()).replace(" · ", " "));
             bits.push("lean".into());
@@ -633,9 +655,16 @@ enum Field {
     Agent,
     Model,
     Env,
+    Idle,
 }
 
-const FIELDS: [Field; 4] = [Field::Folder, Field::Agent, Field::Model, Field::Env];
+const FIELDS: [Field; 5] = [
+    Field::Folder,
+    Field::Agent,
+    Field::Model,
+    Field::Env,
+    Field::Idle,
+];
 
 /// `,`'s dialog: the chat settings, which only you can change.
 #[derive(Debug)]
@@ -645,6 +674,7 @@ struct Form {
     agent: usize,
     model: LineEdit,
     env: LineEdit,
+    idle: LineEdit,
     error: Option<String>,
 }
 
@@ -659,6 +689,7 @@ impl Form {
                 JobEnv::Inherit => String::new(),
                 e => e.describe(),
             }),
+            idle: LineEdit::new(s.idle_minutes.to_string()),
             error: None,
         }
     }
@@ -668,6 +699,7 @@ impl Form {
             Field::Folder => Some(&mut self.folder),
             Field::Model => Some(&mut self.model),
             Field::Env => Some(&mut self.env),
+            Field::Idle => Some(&mut self.idle),
             Field::Agent => None,
         }
     }
@@ -727,6 +759,12 @@ impl Form {
             return Err("a chat runs in a folder: an absolute path, like ~/assistant's".into());
         }
         let env = self.env.text().trim();
+        let idle_minutes = self
+            .idle
+            .text()
+            .trim()
+            .parse()
+            .map_err(|_| "end idle chats after a whole number of minutes; 0 never does")?;
         Ok(ChatSettings {
             folder: PathBuf::from(folder),
             agent: CHAT_AGENTS[self.agent].into(),
@@ -736,6 +774,7 @@ impl Form {
             } else {
                 JobEnv::parse(env)
             },
+            idle_minutes,
         })
     }
 
@@ -775,6 +814,7 @@ impl Form {
                     Field::Agent => "agent",
                     Field::Model => "model",
                     Field::Env => "account",
+                    Field::Idle => "idle ends",
                 };
                 let mark = if here { "›" } else { " " };
                 let label = format!(" {mark} {name:<12}");
@@ -795,6 +835,7 @@ impl Form {
                         let (edit, empty) = match field {
                             Field::Folder => (&self.folder, ""),
                             Field::Model => (&self.model, "the agent's default"),
+                            Field::Idle => (&self.idle, "0: never"),
                             _ => (&self.env, "the agent's own login (inherit)"),
                         };
                         if here {
@@ -823,6 +864,9 @@ impl Form {
             Field::Agent => "space or ←/→ to change; a new chat can pick its model",
             Field::Model => "what a new chat starts on; empty is the agent's default",
             Field::Env => "an env file only you can read (chmod 600) naming the account, or empty",
+            Field::Idle => {
+                "minutes a chat sits idle before its agent ends; a reply resumes it; 0 never"
+            }
         };
         let said = match &self.error {
             Some(e) => e.clone().fg(t.blocked),
@@ -876,6 +920,8 @@ mod tests {
             started_ms: 0,
             cannot: None,
             regrow: None,
+            unread: false,
+            idled: false,
         }
     }
 
@@ -885,6 +931,7 @@ mod tests {
             agent: "claude".into(),
             model: "sonnet".into(),
             env: JobEnv::Inherit,
+            idle_minutes: 15,
         }
     }
 
@@ -907,6 +954,33 @@ mod tests {
             model_of(&["claude".into(), "--model".into(), "opus".into()]).as_deref(),
             Some("opus")
         );
+    }
+
+    /// An ended chat keeps its unread mark and says it idled; one that ran on
+    /// another account says why ↩ can't start it again (backlog #498).
+    #[test]
+    fn an_ended_chat_keeps_its_mark_and_says_why_it_cant_come_back() {
+        let mut idled = past("a", 20, true, None);
+        idled.unread = true;
+        idled.idled = true;
+        let mut barred = past("b", 10, true, None);
+        barred.cannot = Some("it ran on account /k/p.env".into());
+        let mut page = Page {
+            past: Some(vec![idled, barred]),
+            settings: Some(settings()),
+            ..Page::default()
+        };
+        let got = rows(&[], page.past.as_deref().unwrap());
+        assert!(got[0].unread && got[0].idled && got[0].cannot.is_none());
+        assert_eq!(page.keys(b"\r", &[]), [Do::Resume("a".into())]);
+        page.starting = false;
+        assert_eq!(
+            page.keys(b"j\r", &[]),
+            [Do::Say(
+                "can't start it again: it ran on account /k/p.env".into()
+            )]
+        );
+        assert!(!page.starting);
     }
 
     #[test]
@@ -967,7 +1041,7 @@ mod tests {
         assert!(page.keys(b",", &[]).is_empty());
         // To the agent: one to the right; then the model, cleared, then the account.
         let mut keys = b"\t ".to_vec();
-        keys.extend(b"\t\x15gpt-5\t/home/u/.chat.env\r");
+        keys.extend(b"\t\x15gpt-5\t/home/u/.chat.env\t\x150\r");
         let got = page.keys(&keys, &[]);
         assert_eq!(
             got,
@@ -976,6 +1050,7 @@ mod tests {
                 agent: "codex".into(),
                 model: "gpt-5".into(),
                 env: JobEnv::File("/home/u/.chat.env".into()),
+                idle_minutes: 0,
             })]
         );
         page.refused("the chat account's env file can't be used".into());
@@ -983,7 +1058,10 @@ mod tests {
         page.saved(settings());
         assert!(page.at_list());
         assert!(page.form.is_none());
-        let f = Form::new(&settings());
+        let mut f = Form::new(&settings());
         assert_eq!(f.settings().unwrap().env, JobEnv::Inherit);
+        assert_eq!(f.settings().unwrap().idle_minutes, 15);
+        f.idle = LineEdit::new("soon".to_owned());
+        assert!(f.settings().is_err(), "minutes are a number");
     }
 }

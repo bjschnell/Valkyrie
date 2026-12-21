@@ -1953,8 +1953,28 @@ impl Session {
 
     /// The account a chat started on (backlog #452): its env file's path or
     /// inherit, what a restore checks against the settings then.
+    /// Logged too, so a resume from the history checks the same (backlog #498).
     pub fn set_account(&self, account: JobEnv) {
-        self.state.locked().account = Some(account);
+        let mut state = self.state.locked();
+        state.log(now_ms(), "account", json!({ "env": account }));
+        state.account = Some(account);
+    }
+
+    /// When this session was last in use (backlog #498): its turn's end or
+    /// the last key typed into it, whichever is later. Output isn't use: an
+    /// agent's screen can redraw while nobody is there.
+    pub fn quiet_since(&self) -> u64 {
+        let input = self.last_input_ms.load(Ordering::Relaxed);
+        let since = self.state.locked().tracker.status().since_ms;
+        input.max(since)
+    }
+
+    /// Writes into the event log that the chat was ended after idling
+    /// (backlog #498), and whether its last reply was still unread.
+    pub fn log_idled(&self, unread: bool) {
+        self.state
+            .locked()
+            .log(now_ms(), "idled", json!({ "unread": unread }));
     }
 
     /// The agent's own conversation id, once a hook named it.
