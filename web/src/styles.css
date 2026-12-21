@@ -7439,3 +7439,86 @@ html.with-tabs .composer-phone {
 .host-actions {
   padding: 0 var(--space-3) var(--space-3);
 }
+
+/* Move to a project (#497): the '?' sheet's box, holding a repo list, the
+   summary to review, and the start. */
+.keys.move {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(720px, calc(100dvh - 48px));
+}
+
+.move-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.move-body .section-title {
+  margin: var(--space-1) 0 0;
+}
+
+.move-repos {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.move-summary {
+  width: 100%;
+  min-height: 9rem;
+  resize: vertical;
+  font: var(--text-sm) / 1.45 var(--mono);
+}
+
+.move-drafting {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 9rem;
+  color: var(--soft);
+}
+
+.move-chips {
+  flex-wrap: wrap;
+}
+
+.move-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.move-foot .muted {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A chat's moves, under its messages, and a moved session's first message. */
+.chat-moved {
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-05);
+}
+
+.chat-moved .chat-mark a {
+  color: inherit;
+}
+
+.moved-card {
+  align-self: stretch;
+  padding: var(--space-25) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.moved-card-title {
+  font-weight: var(--weight-semibold);
+}
+
+.moved-card-sub {
+  font-size: var(--text-xs);
+  color: var(--soft);
+  overflow-wrap: anywhere;
+}

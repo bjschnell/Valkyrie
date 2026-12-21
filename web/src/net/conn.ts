@@ -97,7 +97,8 @@ export class Conn {
     this.ws?.close(1000);
   }
 
-  request(msg: Request): Promise<Reply> {
+  /** `timeoutMs` for a request the daemon takes long over (a move's summary). */
+  request(msg: Request, timeoutMs = REPLY_TIMEOUT_MS): Promise<Reply> {
     return new Promise((resolve, reject) => {
       const ws = this.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -108,7 +109,7 @@ export class Conn {
       const timer = window.setTimeout(() => {
         this.pending.delete(req);
         reject(new Error("no reply"));
-      }, REPLY_TIMEOUT_MS);
+      }, timeoutMs);
       this.pending.set(req, { resolve, reject, timer });
       ws.send(JSON.stringify({ ...msg, req }));
     });
