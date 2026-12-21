@@ -272,8 +272,9 @@ impl Registry {
         // A chat comes back a chat (backlog #452), on its account: one that
         // can't be read now refuses the resume rather than run on another.
         let mut env = env;
+        let chat_settings = self.chats.get();
         let kind = if run.chat {
-            env.extend(crate::chats::account_env(&self.chats.get())?);
+            env.extend(crate::chats::account_env(&chat_settings)?);
             valkyrie_proto::SessionKind::Chat
         } else {
             valkyrie_proto::SessionKind::Work
@@ -296,6 +297,9 @@ impl Registry {
             && let Ok(session) = self.get(info.id)
         {
             session.set_topic(run.topic.clone());
+        }
+        if run.chat {
+            self.record_account(&reply, &chat_settings);
         }
         Ok((reply, true))
     }

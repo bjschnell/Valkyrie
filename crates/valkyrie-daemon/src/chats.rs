@@ -34,7 +34,7 @@ impl Chats {
         self.settings.locked().clone()
     }
 
-    fn set(&self, settings: ChatSettings) -> Result<()> {
+    pub(crate) fn set(&self, settings: ChatSettings) -> Result<()> {
         if let Some(dir) = self.path.parent() {
             valkyrie_proto::ensure_private_dir(dir)?;
         }
@@ -134,7 +134,37 @@ impl Registry {
             profile: Some(valkyrie_proto::ContextProfile::Lean),
             ..Default::default()
         };
-        crate::spawn(self, spec)
+        let reply = crate::spawn(self, spec)?;
+        self.record_account(&reply, &settings);
+        Ok(reply)
+    }
+
+    /// Keeps the account a chat started on with it, for a restore to check.
+    pub(crate) fn record_account(&self, reply: &Reply, settings: &ChatSettings) {
+        if let Reply::Session { info } = reply
+            && let Ok(session) = self.get(info.id)
+        {
+            session.set_account(settings.env.clone());
+        }
+    }
+}
+
+/// The env a restored chat comes back with (backlog #452): its account's,
+/// read again from the env file, only while that account is still the one
+/// the settings name. One that changed, or that the entry doesn't say, keeps
+/// the chat down rather than bringing it back on another account.
+pub(crate) fn restore_env(
+    started_on: Option<&JobEnv>,
+    settings: &ChatSettings,
+) -> Result<Vec<(String, Option<String>)>> {
+    match started_on {
+        Some(was) if *was == settings.env => account_env(settings),
+        Some(was) => bail!(
+            "it started on account {} and the chat settings now name {}",
+            was.describe(),
+            settings.env.describe()
+        ),
+        None => bail!("its restore entry doesn't say which account it started on"),
     }
 }
 
@@ -224,6 +254,95 @@ mod tests {
             account_env(&s).unwrap(),
             [("ANTHROPIC_API_KEY".to_owned(), Some("sk-test".to_owned()))]
         );
+    }
+
+    /// A restored chat comes back only on the account it started on (backlog
+    /// #452): the restore entry keeps the env file's path, never its contents,
+    /// and a chat whose account the settings no longer name stays down.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chat_comes_back_only_on_the_account_it_started_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Scratch::new("restore");
+        let state = dir.path().join("state");
+        let (registry, _) = crate::new_registry(
+            dir.path().join("v.sock"),
+            &state,
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let private = dir.path().join("private.env");
+        let cloud = dir.path().join("cloud.env");
+        for (f, key) in [(&private, "sk-private"), (&cloud, "sk-cloud")] {
+            std::fs::write(f, format!("ANTHROPIC_API_KEY={key}\n")).unwrap();
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let on = |env: &Path| ChatSettings {
+            env: JobEnv::File(env.to_owned()),
+            ..ChatSettings::default_in(dir.path())
+        };
+        registry.chats.set(on(&private)).unwrap();
+
+        // Started on the private account: the entry names its file, no more.
+        let spec = SpawnSpec {
+            command: vec!["bash".into()],
+            cwd: Some(dir.path().to_owned()),
+            size: Size { cols: 40, rows: 10 },
+            kind: SessionKind::Chat,
+            ..Default::default()
+        };
+        let reply = crate::spawn(&registry, spec).unwrap();
+        registry.record_account(&reply, &registry.chats.get());
+        let Reply::Session { info } = reply else {
+            panic!("no session");
+        };
+        let s = registry.get(info.id).unwrap();
+        let entry = s.restore_entry(0, u64::MAX).unwrap();
+        assert_eq!(entry.account, Some(JobEnv::File(private.clone())));
+        let json = serde_json::to_string(&serde_json::json!({ "sessions": [entry] })).unwrap();
+        assert!(!json.contains("sk-private"), "{json}");
+        s.kill();
+
+        // The decision: same account, its env; another, refused, naming both
+        // files and neither's contents; an entry that doesn't say, refused.
+        assert_eq!(
+            restore_env(Some(&JobEnv::File(private.clone())), &on(&private)).unwrap(),
+            [(
+                "ANTHROPIC_API_KEY".to_owned(),
+                Some("sk-private".to_owned())
+            )]
+        );
+        let e = format!(
+            "{:#}",
+            restore_env(Some(&JobEnv::File(private.clone())), &on(&cloud)).unwrap_err()
+        );
+        assert!(e.contains("private.env") && e.contains("cloud.env"), "{e}");
+        assert!(!e.contains("sk-"), "{e}");
+        assert!(restore_env(None, &on(&private)).is_err());
+        assert!(
+            restore_env(
+                Some(&JobEnv::Inherit),
+                &ChatSettings::default_in(dir.path())
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        // A restart after switching to the cloud account keeps the chat down;
+        // switched back, it comes back.
+        let list = dir.path().join("restore.json");
+        std::fs::write(&list, &json).unwrap();
+        registry.chats.set(on(&cloud)).unwrap();
+        assert_eq!(crate::restore::restore(&registry, &list), 0);
+        registry.chats.set(on(&private)).unwrap();
+        assert_eq!(crate::restore::restore(&registry, &list), 1);
+        for s in registry.sessions.locked().values() {
+            s.kill();
+        }
     }
 
     /// A chat is in Needs you only while it asks; its ended turn and its work

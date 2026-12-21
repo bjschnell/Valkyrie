@@ -186,10 +186,11 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
         };
         // The daemon's own environment: per-spawn variables are not saved. A
         // chat's account is read again from its env file (backlog #452); one
-        // that can't be read now keeps the chat down rather than bringing it
-        // back on another account.
+        // that can't be read now, or isn't the account the chat started on,
+        // keeps the chat down rather than bringing it back on another account.
+        let chat_settings = registry.chats.get();
         let env = if entry.kind.is_chat() {
-            match crate::chats::account_env(&registry.chats.get()) {
+            match crate::chats::restore_env(entry.account.as_ref(), &chat_settings) {
                 Ok(env) => env,
                 Err(e) => {
                     tracing::warn!(name = entry.name, "chat not restored: {e:#}");
@@ -220,6 +221,9 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
                         session.make_supervisor();
                     }
                     session.set_board(entry.board);
+                    if entry.kind.is_chat() {
+                        session.set_account(chat_settings.env.clone());
+                    }
                 }
                 ids.insert(place as SessionId, info.id);
                 restored += 1;

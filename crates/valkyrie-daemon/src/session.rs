@@ -36,6 +36,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, broadcast};
 use valkyrie_agents::{Adapter, AgentEvent, Screen, Tracker};
 use valkyrie_proto::AgentStatus;
+use valkyrie_proto::JobEnv;
 use valkyrie_proto::{
     AgentState, ContextProfile, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo,
     SessionKind, Size, SpawnSpec, Unattended,
@@ -171,6 +172,9 @@ pub struct SavedSession {
     pub input: Vec<u8>,
     #[serde(default)]
     conversation: Option<String>,
+    /// A chat's account (backlog #452): its env file's path, never what's in it.
+    #[serde(default)]
+    account: Option<JobEnv>,
     #[serde(default)]
     chat: Option<PathBuf>,
     /// Its place in the tab order; older images had none (id order).
@@ -231,10 +235,14 @@ pub struct RestoreEntry {
     /// turns it into one that waits on the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<Unattended>,
-    /// A chat (backlog #452) comes back a chat. Its account never goes in
-    /// this file: the chat settings' env file is read again.
+    /// A chat (backlog #452) comes back a chat.
     #[serde(default, skip_serializing_if = "SessionKind::is_work")]
     pub kind: SessionKind,
+    /// The account a chat started on: its env file's path or inherit, never
+    /// what's in the file. A chat whose account isn't the settings' any more
+    /// stays down rather than coming back on another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<JobEnv>,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -320,6 +328,8 @@ struct State {
     scan_due: bool,
     /// The agent's own conversation id, from its hooks, to resume it after a restart.
     conversation: Option<String>,
+    /// The account a chat started on (backlog #452), as the settings named it.
+    account: Option<JobEnv>,
     /// The agent that started this session or typed into it (ADR-0007 §4): what
     /// runs here may be the agent's doing, so it can only propose decisions.
     driven_by: Option<String>,
@@ -600,6 +610,7 @@ impl Session {
             last_scan_ms: 0,
             scan_due: false,
             conversation: None,
+            account: None,
             driven_by: None,
             activity: Default::default(),
             worked: false,
@@ -743,6 +754,7 @@ impl Session {
             last_scan_ms: 0,
             scan_due: false,
             conversation: saved.conversation,
+            account: saved.account,
             driven_by: saved.driven_by,
             activity: Default::default(),
             worked: false,
@@ -998,6 +1010,7 @@ impl Session {
             status: state.tracker.status().clone(),
             exited: state.exited,
             conversation: state.conversation.clone(),
+            account: state.account.clone(),
             driven_by: state.driven_by.clone(),
             hidden: self.hidden,
             topic: state.topic.clone(),
@@ -1938,6 +1951,12 @@ impl Session {
         state.conversation = id;
     }
 
+    /// The account a chat started on (backlog #452): its env file's path or
+    /// inherit, what a restore checks against the settings then.
+    pub fn set_account(&self, account: JobEnv) {
+        self.state.locked().account = Some(account);
+    }
+
     /// The agent's own conversation id, once a hook named it.
     pub fn conversation(&self) -> Option<String> {
         self.state.locked().conversation.clone()
@@ -2236,6 +2255,7 @@ impl Session {
             profile: self.profile,
             unattended: self.unattended.clone(),
             kind: self.kind,
+            account: state.account.clone(),
         })
     }
 
