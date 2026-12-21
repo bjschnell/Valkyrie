@@ -7082,6 +7082,33 @@ html.with-tabs .composer-phone {
   font: var(--type-mono);
 }
 
+.tile-head .host-tag {
+  flex: none;
+}
+
+/* Watched past the four tiles (#507): a line that opens to the rest. */
+.watch-more {
+  flex: none;
+  padding: 0 var(--space-35) var(--space-25);
+}
+.watch-more-head {
+  min-height: 44px;
+  font: var(--type-label);
+  color: var(--muted);
+}
+.watch-more-row .row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--fg);
+}
+.watch-more-row .row-sub {
+  flex: none;
+}
+
 .tile-off {
   margin-left: auto;
   flex: none;

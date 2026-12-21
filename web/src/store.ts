@@ -59,6 +59,7 @@ import type {
 } from "./proto";
 import { applyChat, type Chat } from "./lib/chat";
 import { HOME, hostName, reach, SEEN_KEY, sessionKey, tokenKey } from "./lib/fleet";
+import { watchedAll, watchFull, type Watched } from "./lib/watch";
 import { mergeSearch, skipReason, type HostAnswer, type MergedSearch } from "./lib/search";
 import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choices";
 import { getJson, upload, type Places } from "./lib/api";
@@ -193,8 +194,8 @@ interface State {
   exited: { code: number | null } | null;
   /** The open session's agent conversation, from its transcript; `null` until it loads. */
   chat: Chat | null;
-  /** The conversations Watch shows, by session, while it shows (#378). */
-  watchChats: Record<SessionId, Chat>;
+  /** The conversations Watch shows, by `sessionKey`, while it shows (#378, #507). */
+  watchChats: Record<string, Chat>;
   /** An ended chat being read (#498), by its key; its conversation once loaded. */
   pastChat: { key: string; chat: Chat | null } | null;
   /** Choices on the screens of queued sessions, by `sessionKey`, for the inbox. */
@@ -532,7 +533,7 @@ export function connect(): void {
       if (open !== null) conn?.send({ t: "chat", session: open });
       const past = get().pastChat;
       if (past) conn?.send({ t: "chat", session: null, past: past.key });
-      if (watchFollowed.length > 0) conn?.send({ t: "follow_board", sessions: watchFollowed });
+      refollow(HOME);
     },
   });
   conn.start();
@@ -609,10 +610,7 @@ function onPush(msg: ServerMsg): void {
       onSessionPush(HOME, msg);
       break;
     case "board_chat":
-      if (watchFollowed.includes(msg.session)) {
-        const chats = get().watchChats;
-        set({ watchChats: { ...chats, [msg.session]: applyChat(chats[msg.session] ?? null, msg) } });
-      }
+      onBoardChat(HOME, msg);
       break;
     case "clipboard":
       void navigator.clipboard?.writeText(msg.text).then(
@@ -758,6 +756,7 @@ function startHost(name: string): void {
         void attach(s.openId);
         c.send({ t: "chat", session: s.openId });
       }
+      refollow(name);
     },
   });
   farConns.set(name, c);
@@ -775,6 +774,9 @@ function onFarPush(name: string, msg: ServerMsg): void {
     case "chat":
     case "exited":
       onSessionPush(name, msg);
+      break;
+    case "board_chat":
+      onBoardChat(name, msg);
       break;
     // Its backlog, proposals and jobs, for the per-host screens (#492). No
     // proposal pops up from here: those toasts are home's.
@@ -1299,28 +1301,63 @@ export async function rename(
   void refresh();
 }
 
-/** The sessions whose conversations Watch follows (#378). The wire calls it the board. */
-let watchFollowed: SessionId[] = [];
+/** The sessions whose conversations Watch follows (#378), by host (#507). The
+ * wire calls it the board; each host's daemon is told its own. */
+let watchFollowed = new Map<string, SessionId[]>();
 
-/** Follows these sessions' conversations for Watch; none stops them. */
-export function followWatch(ids: SessionId[]): void {
-  if (ids.join() === watchFollowed.join()) return;
-  watchFollowed = ids;
-  const chats = get().watchChats;
-  set({ watchChats: Object.fromEntries(ids.filter((id) => chats[id]).map((id) => [id, chats[id]])) });
-  conn?.send({ t: "follow_board", sessions: ids });
+/** Tells `host`'s daemon again what Watch follows there: a dropped connection forgets. */
+function refollow(host: string): void {
+  const ids = watchFollowed.get(host);
+  if (ids?.length) connOf(host)?.send({ t: "follow_board", sessions: ids });
 }
 
-/** Watches a session, or stops; Watch holds four. */
-export async function setWatch(id: SessionId, on: boolean): Promise<void> {
-  const name = get().sessions.find((s) => s.id === id)?.name ?? "it";
+function onBoardChat(host: string, msg: Extract<ServerMsg, { t: "board_chat" }>): void {
+  if (!watchFollowed.get(host)?.includes(msg.session)) return;
+  const key = sessionKey(msg.session, host);
+  const chats = get().watchChats;
+  set({ watchChats: { ...chats, [key]: applyChat(chats[key] ?? null, msg) } });
+}
+
+/** Follows these sessions' conversations for Watch, each on its own host; none stops them. */
+export function followWatch(watched: { id: SessionId; host: string }[]): void {
+  const next = new Map<string, SessionId[]>();
+  for (const w of watched) next.set(w.host, [...(next.get(w.host) ?? []), w.id]);
+  const hosts = new Set([...watchFollowed.keys(), ...next.keys()]);
+  const was = watchFollowed;
+  watchFollowed = next;
+  for (const host of hosts) {
+    const ids = next.get(host) ?? [];
+    if (ids.join() !== (was.get(host) ?? []).join()) connOf(host)?.send({ t: "follow_board", sessions: ids });
+  }
+  const keep = new Set(watched.map((w) => sessionKey(w.id, w.host)));
+  const chats = get().watchChats;
+  set({ watchChats: Object.fromEntries(Object.entries(chats).filter(([k]) => keep.has(k))) });
+}
+
+/** Every session watched now, on home and each connected host (#507). */
+export function watchedNow(s: State = get()): Watched[] {
+  return watchedAll(
+    s.sessions,
+    Object.entries(s.hosts).map(([name, h]) => ({ name, sessions: h.sessions })),
+  );
+}
+
+/** Watches a session on `host`, or stops. Watch holds four across every host
+ * (#507); each host's daemon still holds its own four. */
+export async function setWatch(id: SessionId, on: boolean, host: string = HOME): Promise<void> {
+  const name = findSession(get(), id, host)?.name ?? "it";
+  const full = on ? watchFull(watchedNow().filter((w) => !(w.s.id === id && w.host === host)).length) : null;
+  if (full) return toast(full);
   try {
-    await conn?.request({ t: "board", session: id, on });
+    const c = connOf(host);
+    if (!c) throw new Error(`not connected to ${host}`);
+    await c.request({ t: "board", session: id, on });
     toast(on ? `Watching ${name}` : `Stopped watching ${name}`, on ? { label: "Show", run: () => (location.hash = HASH.watch) } : undefined);
   } catch (e) {
     toast((e as Error).message);
   }
-  await refresh();
+  if (host === HOME) await refresh();
+  else await refreshHost(host);
 }
 
 /** Acts on a session's close-out (backlog #362): close it (its shipped items'
@@ -1336,6 +1373,7 @@ export async function closeOut(id: SessionId, act: CloseAct, host: string = HOME
     return false;
   } finally {
     void refresh();
+    if (host !== HOME) void refreshHost(host);
   }
 }
 
@@ -1920,12 +1958,14 @@ export async function addItem(item: NewItem, host: string = HOME): Promise<numbe
  * (`valk todo adopt`, the TUI's A; backlog #463), titled by its name or last
  * prompt. The user only: the daemon refuses an agent.
  */
-export async function adoptSession(session: SessionId): Promise<void> {
-  // Home's backlog only: another host's sessions aren't adopted from here.
-  if (!conn) return;
+export async function adoptSession(session: SessionId, host: string = HOME): Promise<void> {
+  // Into the backlog of the host the session runs on (#507): its daemon decides.
+  const c = connOf(host);
+  if (!c) return;
   try {
-    const reply = await conn.request({ t: "adopt_session", session, title: null, kind: "feature" });
-    if (reply.t === "item") toast(`Adopted as #${reply.item.number} ${reply.item.title}`);
+    const reply = await c.request({ t: "adopt_session", session, title: null, kind: "feature" });
+    const on = host === HOME ? "" : ` on ${host}`;
+    if (reply.t === "item") toast(`Adopted${on} as #${reply.item.number} ${reply.item.title}`);
   } catch (e) {
     toast((e as Error).message);
   }
@@ -2162,10 +2202,12 @@ export async function takeStep(
   session: SessionId,
   seq: number,
   action: StepAction,
+  host: string = HOME,
 ): Promise<boolean> {
-  if (!conn) return false;
+  const c = connOf(host);
+  if (!c) return false;
   try {
-    const reply = await conn.request({ t: "take_step", session, seq, action });
+    const reply = await c.request({ t: "take_step", session, seq, action });
     if (reply.t === "step_taken") toast(reply.said);
     return true;
   } catch (e) {

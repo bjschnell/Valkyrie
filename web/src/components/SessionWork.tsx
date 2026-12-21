@@ -1,5 +1,7 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { closeOut, useApp } from "../store";
+import { bootOn, closeOut, itemsOn, sessionsOn, useApp } from "../store";
+import { HOME } from "../lib/fleet";
+import { itemHash } from "../lib/routes";
 import { sessionWork, workLeft, workState, workTally } from "../lib/backlog";
 import { closeOut as offered } from "../lib/wrap";
 import type { CloseAct, Item, SessionInfo } from "../proto";
@@ -22,16 +24,17 @@ function keepOpen(open: boolean) {
   }
 }
 
-const openItem = (item: Item) => (location.hash = `#/backlog/${item.id}`);
 const done = (i: Item) => i.status === "shipped" || i.status === "dropped";
 
 /** What's left of a session's work, under its title (#346): one line saying the
  * item it's on and how much is left, which opens to the required and related
- * items, each with its state. Nothing when the session has no work to show. */
-export function SessionWork({ session }: { session: number }) {
-  const items = useApp((s) => s.items);
-  const sessions = useApp((s) => s.sessions);
-  const boot = useApp((s) => s.boot);
+ * items, each with its state. Nothing when the session has no work to show.
+ * Another host's session shows its own host's backlog (#507). */
+export function SessionWork({ session, host = HOME }: { session: number; host?: string }) {
+  const items = useApp((s) => itemsOn(s, host));
+  const sessions = useApp((s) => sessionsOn(s, host));
+  const boot = useApp((s) => bootOn(s, host));
+  const openItem = (item: Item) => (location.hash = itemHash(item.id, host));
   const work = useMemo(() => sessionWork(items, boot, session), [items, boot, session]);
   const info = sessions.find((s) => s.id === session);
   const [open, setOpen] = useState(keptOpen);
@@ -77,7 +80,7 @@ export function SessionWork({ session }: { session: number }) {
           {open ? "▾" : "▸"}
         </span>
       </button>
-      {info && <CloseOutBar key={info.id} session={info} />}
+      {info && <CloseOutBar key={info.id} session={info} host={host} />}
       {open && (
         <ul className="work-rows" ref={list} onKeyDown={keys}>
           {work.parent && (
@@ -121,14 +124,14 @@ function pieceCount(parent: Item, items: Item[]): string {
  * you, what closing it leaves. All clear closes in one tap, and its shipped
  * items' clean worktrees go too; with pieces left, go on to the next one,
  * return its item to the backlog, or close anyway (a second tap). */
-function CloseOutBar({ session }: { session: SessionInfo }) {
+function CloseOutBar({ session, host }: { session: SessionInfo; host: string }) {
   const offer = offered(session.status.state, session.work);
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!offer) return null;
   const run = (act: CloseAct) => {
     setBusy(true);
-    void closeOut(session.id, act).then((ok) => {
+    void closeOut(session.id, act, host).then((ok) => {
       setBusy(false);
       if (ok && act !== "continue") location.hash = "#/";
     });

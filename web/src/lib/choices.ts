@@ -6,6 +6,8 @@
 // Submit tab, so that prompt gets a Submit choice that presses Right to reach it.
 
 import type { Key } from "./keys";
+import type { QueueItem } from "../proto";
+import { sessionKey } from "./fleet";
 
 export interface Choice {
   label: string;
@@ -205,4 +207,35 @@ export function promptContext(lines: string[], lookback = 25): string | null {
 /** A summary that says nothing about what is being asked. */
 export function weakSummary(summary: string | null | undefined): boolean {
   return !summary || /^(bell|screen|needs input)$/i.test(summary.trim());
+}
+
+/** A prompt Allow all can answer: its session, host and plain yes. */
+export interface AllowRow {
+  item: QueueItem;
+  host: string;
+  key: string;
+  choices: Choice[];
+  yes: Choice;
+  about: string | null;
+}
+
+/** The prompts waiting for a plain yes on home and every connected host
+ * (#507), home's first. `prompts` is keyed by `sessionKey`; each row is
+ * answered on its own host. */
+export function allowRows(
+  queues: { host: string; queue: QueueItem[] }[],
+  prompts: Record<string, { choices: Choice[]; context: string | null }>,
+): AllowRow[] {
+  return queues.flatMap(({ host, queue }) =>
+    queue
+      .filter((q) => q.status.state === "needs_input")
+      .flatMap((q) => {
+        const key = sessionKey(q.session, host);
+        const choices = prompts[key]?.choices ?? [];
+        const yes = plainYes(choices);
+        if (!yes) return [];
+        const about = weakSummary(q.status.summary) ? (prompts[key]?.context ?? q.status.summary) : q.status.summary;
+        return [{ item: q, host, key, choices, yes, about }];
+      }),
+  );
 }

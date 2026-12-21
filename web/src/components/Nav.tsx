@@ -6,7 +6,7 @@
 import { type ReactNode } from "react";
 import { prefetch } from "../cache";
 import { HASH } from "../lib/routes";
-import { allDocs, pastSessions, supervisorLog, useApp } from "../store";
+import { allDocs, pastSessions, supervisorLog, useApp, watchedNow } from "../store";
 import { fetchMemory } from "./DecisionList";
 import { HostButton } from "./Hosts";
 import { useAttention } from "./Attention";
@@ -216,7 +216,8 @@ export function MemoryTabs() {
 
 /** The Inbox's tabs (#381). `at` is the one showing; Watch counts the sessions on it. */
 export function InboxTabs({ at }: { at: string }) {
-  const watched = useApp((s) => s.sessions.filter((x) => x.board != null).length);
+  // Every connected host's (#507): a host that drops has its list emptied.
+  const watched = useApp((s) => watchedNow(s).length);
   return <SectionTabs tabs={INBOX_TABS} label="Inbox" at={at} counts={{ Watch: watched }} />;
 }
 
