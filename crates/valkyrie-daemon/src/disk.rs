@@ -39,13 +39,18 @@ pub(crate) fn changed(old: &[LowDisk], new: &[LowDisk]) -> bool {
             .any(|(a, b)| a.path != b.path || a.free.abs_diff(b.free) >= 1_000_000_000)
 }
 
-/// Reads the disks every `EVERY`, from the start.
+/// Reads the disks every `EVERY`, from the start. The first reading only learns
+/// which disks are low, for the Inbox: those didn't start running low just now,
+/// and a toast for them would land on whichever clients connected first, or on
+/// none (backlog #506).
 pub(crate) async fn run(registry: Arc<Registry>) {
-    let mut interval = tokio::time::interval(EVERY);
+    registry.read_disks(false).await;
+    let start = tokio::time::Instant::now() + EVERY;
+    let mut interval = tokio::time::interval_at(start, EVERY);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        registry.read_disks().await;
+        registry.read_disks(true).await;
     }
 }
 
@@ -124,14 +129,19 @@ fn space(path: &Path) -> Option<(u64, u64)> {
 
 impl Registry {
     /// Reads the disks under the state folder and the known repositories, and
-    /// pushes those running low when that changed, with a toast for each that
-    /// just started running low.
-    pub(crate) async fn read_disks(&self) {
+    /// pushes those running low when that changed, with a toast, if `toast`, for
+    /// each that just started running low.
+    pub(crate) async fn read_disks(&self, toast: bool) {
         let mut paths = vec![self.state_dir.clone()];
         paths.extend(self.known_repos());
         let Ok(disks) = tokio::task::spawn_blocking(move || read(&paths)).await else {
             return;
         };
+        self.held_disks(disks, toast);
+    }
+
+    /// Holds the disks of a reading that are running low, as `read_disks` does.
+    fn held_disks(&self, disks: Vec<LowDisk>, toast: bool) {
         let now: Vec<LowDisk> = disks.into_iter().filter(|d| low(d.free, d.total)).collect();
         let mut started = Vec::new();
         self.disk.send_if_modified(|held| {
@@ -146,7 +156,7 @@ impl Registry {
             *held = Arc::new(now);
             true
         });
-        for d in started {
+        for d in started.into_iter().filter(|_| toast) {
             let text = format!(
                 "Disk low: {} free of {} under {}",
                 crate::trim::shown(d.free),
@@ -204,5 +214,43 @@ mod tests {
         ]);
         assert_eq!(disks.len(), 1, "{disks:?}");
         assert!(disks[0].total > 0 && disks[0].free <= disks[0].total);
+    }
+
+    #[tokio::test]
+    async fn only_a_disk_that_starts_running_low_raises_a_toast() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let registry = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap()
+        .0;
+        let mut notices = registry.notices.subscribe();
+        let d = |path: &str| LowDisk {
+            path: PathBuf::from(path),
+            free: 1_000_000_000,
+            total: 100_000_000_000,
+        };
+        // The first reading finds /a low already: the Inbox shows it, no toast.
+        registry.held_disks(vec![d("/a")], false);
+        assert_eq!(registry.disk.borrow().len(), 1);
+        // Then /b runs low: a toast for it alone.
+        registry.held_disks(vec![d("/a"), d("/b")], true);
+        assert_eq!(registry.disk.borrow().len(), 2);
+        let Ok(msg) = notices.try_recv() else {
+            panic!("no toast for /b");
+        };
+        let valkyrie_proto::ServerMsg::Notice { text, .. } = &*msg else {
+            panic!("not a notice: {msg:?}");
+        };
+        assert!(text.ends_with("under /b"), "{text}");
+        assert!(notices.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

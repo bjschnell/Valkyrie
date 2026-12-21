@@ -399,7 +399,7 @@ impl Registry {
                 text: "couldn't free anything".to_owned(),
             };
         };
-        self.read_disks().await;
+        self.read_disks(true).await;
         let mut text = if trimmed == 0 {
             "No build output to delete".to_owned()
         } else {
