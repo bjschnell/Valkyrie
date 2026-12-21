@@ -183,6 +183,9 @@ pub enum Field {
     Updates,
     Analytics,
     WebServer,
+    /// The user's other machines (ADR-0026 §4): a page of its own, kept by the
+    /// daemon (`hosts`).
+    Connections,
     FollowMain,
 }
 
@@ -201,6 +204,7 @@ impl Field {
         Field::Updates,
         Field::Analytics,
         Field::WebServer,
+        Field::Connections,
         Field::FollowMain,
     ];
 
@@ -219,6 +223,7 @@ impl Field {
             Field::Updates => "Updates",
             Field::Analytics => "Analytics",
             Field::WebServer => "Web server",
+            Field::Connections => "Connections",
             Field::FollowMain => "Auto-update",
         }
     }
@@ -282,7 +287,7 @@ impl Settings {
             Field::Analytics => kept.analytics = self.analytics,
             Field::WebServer => kept.web_server = self.web_server,
             // The daemon's to write.
-            Field::FollowMain => {}
+            Field::FollowMain | Field::Connections => {}
         });
     }
 
@@ -490,6 +495,7 @@ impl Settings {
             Field::Analytics => on_off(self.analytics),
             Field::WebServer => on_off(self.web_server),
             Field::FollowMain => on_off(self.follow_main),
+            Field::Connections => "other hosts",
         }
     }
 
@@ -526,6 +532,8 @@ impl Settings {
             Field::Analytics => self.analytics = !self.analytics,
             Field::WebServer => self.web_server = !self.web_server,
             Field::FollowMain => self.follow_main = !self.follow_main,
+            // A page, not a value.
+            Field::Connections => {}
         }
     }
 }
@@ -778,6 +786,7 @@ mod tests {
                 | Field::Analytics
                 | Field::WebServer
                 | Field::FollowMain => 2,
+                Field::Connections => 1,
             };
             for _ in 0..n {
                 s.cycle(field, 1);
