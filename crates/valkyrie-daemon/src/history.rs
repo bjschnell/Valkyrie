@@ -286,6 +286,8 @@ impl Registry {
             env,
             worktree: None,
             hidden: false,
+            // A chat resumes as it started: the short start (backlog #452).
+            profile: run.chat.then_some(valkyrie_proto::ContextProfile::Lean),
             kind,
             ..Default::default()
         };

@@ -130,6 +130,8 @@ impl Registry {
             size,
             env,
             kind: SessionKind::Chat,
+            // A chat gets the short start, whatever the folder says.
+            profile: Some(valkyrie_proto::ContextProfile::Lean),
             ..Default::default()
         };
         crate::spawn(self, spec)
