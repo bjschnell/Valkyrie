@@ -2028,7 +2028,7 @@ impl Session {
     }
 
     /// Names its agent's transcript, as a hook would.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn set_chat_path(&self, path: PathBuf) {
         self.state.locked().chat = Some(path);
     }

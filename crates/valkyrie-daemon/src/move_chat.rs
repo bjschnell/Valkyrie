@@ -283,10 +283,26 @@ mod tests {
         .0
     }
 
+    /// A `PATH` whose `claude` is a stand-in that waits, never the real one.
+    fn fake_path(dir: &Path) -> (String, Option<String>) {
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("claude");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        ("PATH".into(), Some(path))
+    }
+
     /// A chat on `command`, its transcript a short Claude conversation.
     fn chat(registry: &Registry, dir: &Path, command: &[&str]) -> std::sync::Arc<Session> {
         let spec = SpawnSpec {
             command: command.iter().map(|s| s.to_string()).collect(),
+            env: vec![fake_path(dir)],
             cwd: Some(dir.to_owned()),
             name: Some("trip plans".into()),
             size: Size { cols: 40, rows: 10 },
@@ -355,17 +371,8 @@ mod tests {
         as_caller(None);
         let s = chat(&registry, &dir.0, &["bash"]);
         let repo = dir.0.join("repo");
-        let bin = dir.0.join("bin");
         std::fs::create_dir_all(&repo).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
-        let fake = bin.join("claude");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 30\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!(
-            "{}:{}",
-            bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
+        let path = fake_path(&dir.0).1.unwrap();
         let to = MoveTo {
             cwd: repo.clone(),
             agent: "claude".into(),
