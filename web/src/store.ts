@@ -1617,17 +1617,15 @@ export async function repoEdit(edit: RepoEdit, host: string = HOME): Promise<Rep
 }
 
 /** The wiki of `cwd`'s repository (backlog #210). Throws with the daemon's reason. */
-export async function wikiListing(cwd: string): Promise<WikiListing> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "wiki", cwd });
+export async function wikiListing(cwd: string, host: string = HOME): Promise<WikiListing> {
+  const reply = await need(host).request({ t: "wiki", cwd });
   if (reply.t !== "wiki") throw new Error("unexpected reply");
   return reply.listing;
 }
 
 /** One wiki page in full. Throws with the daemon's reason. */
-export async function wikiPage(cwd: string, page: string): Promise<WikiPage> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "wiki_page", cwd, page });
+export async function wikiPage(cwd: string, page: string, host: string = HOME): Promise<WikiPage> {
+  const reply = await need(host).request({ t: "wiki_page", cwd, page });
   if (reply.t !== "wiki_page") throw new Error("unexpected reply");
   return reply.page;
 }
@@ -1635,12 +1633,11 @@ export async function wikiPage(cwd: string, page: string): Promise<WikiPage> {
 /** Starts the agent that maps `cwd`'s repository into its wiki (with `stale`,
  * rewrites only the stale pages) and returns its session: the running one, if
  * one is already at it. Throws with the daemon's reason. */
-export async function wikiExplore(cwd: string, stale: boolean): Promise<SessionId> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "wiki_explore", cwd, stale, agent: "claude", size: SPAWN_SIZE, env: [] });
+export async function wikiExplore(cwd: string, stale: boolean, host: string = HOME): Promise<SessionId> {
+  const reply = await need(host).request({ t: "wiki_explore", cwd, stale, agent: "claude", size: SPAWN_SIZE, env: [] });
   if (reply.t !== "session") throw new Error("unexpected reply");
-  void refresh();
-  reportColors(reply.info.id);
+  void (host === HOME ? refresh() : refreshHost(host));
+  reportColors(reply.info.id, host);
   return reply.info.id;
 }
 
