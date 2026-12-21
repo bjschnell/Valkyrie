@@ -269,6 +269,42 @@ mod tests {
             key
         };
         let ours = write(2, Some(json!("inherit")));
+        // It moved twice (#497, read back by #505): one session still runs,
+        // naming chat 2 as its origin; the other is gone.
+        let work = crate::spawn(
+            &registry,
+            SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                cwd: Some(dir.clone()),
+                size,
+                origin: Some(valkyrie_proto::Origin {
+                    session: 2,
+                    kind: valkyrie_proto::OriginKind::Chat,
+                    name: String::new(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let Reply::Session { info: work } = work else {
+            panic!("no session");
+        };
+        {
+            use std::io::Write;
+            let mut log = std::fs::OpenOptions::new()
+                .append(true)
+                .open(state.join(format!("sessions/{ours}.events.jsonl")))
+                .unwrap();
+            for (id, repo) in [(work.id, "app"), (999, "web")] {
+                let line = json!({"k": "moved", "t": now - 40_000, "off": 0, "session": id, "cwd": dir.join(repo)});
+                writeln!(log, "{line}").unwrap();
+            }
+        }
+        let moved = |session, repo: &str| valkyrie_proto::Moved {
+            session,
+            cwd: dir.join(repo),
+        };
+        let carried = [moved(work.id, "app"), moved(0, "web")];
         let other = write(3, Some(json!({"file": "/k/private.env"})));
         let unsaid = write(4, None);
         let history = || async {
@@ -281,6 +317,7 @@ mod tests {
         let row = |k: &str| sessions.iter().find(|p| p.entry.key == k).unwrap().clone();
         assert!(row(&ours).unread && row(&ours).idled && row(&ours).cannot.is_none());
         assert_eq!(row(&ours).entry.detail, "ended after it idled");
+        assert_eq!(row(&ours).moved_to, carried);
         assert!(
             row(&other)
                 .cannot
@@ -330,6 +367,18 @@ mod tests {
             "{:?}",
             info.command
         );
+        // The resumed chat keeps the marks, and the session still running
+        // links back to it under its new id.
+        assert_eq!(info.moved_to, carried);
+        let chat = registry.get(info.id).unwrap();
+        assert_eq!(chat.info().moved_to, carried);
+        assert_eq!(
+            registry.get(work.id).unwrap().origin().unwrap().session,
+            info.id
+        );
+        let log = state.join(format!("sessions/{}.events.jsonl", chat.key()));
+        let again = valkyrie_context::digest::read_run(&log, 0, u64::MAX).unwrap();
+        assert_eq!(again.moved, carried, "logged for the next resume");
         for s in registry.sessions.locked().values() {
             s.kill();
         }

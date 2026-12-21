@@ -451,7 +451,7 @@ mod tests {
     }
 
     /// After a restart, the links point at the ids both ends came back as; a
-    /// move whose session didn't come back is dropped.
+    /// move whose session didn't come back keeps its repo as session 0 (#505).
     #[test]
     fn a_restore_renumbers_the_links() {
         let dir = Scratch::new("relink");
@@ -476,7 +476,7 @@ mod tests {
                 (work.id, Some(origin), Vec::new()),
             ],
         );
-        assert_eq!(chat.info().moved_to, [moved(work.id)]);
+        assert_eq!(chat.info().moved_to, [moved(work.id), moved(0)]);
         assert_eq!(work.info().origin.unwrap().session, chat.id);
         chat.kill();
         work.kill();

@@ -180,6 +180,7 @@ mod tests {
             regrow: regrow.map(Into::into),
             unread: false,
             idled: false,
+            moved_to: Vec::new(),
         }
     }
 

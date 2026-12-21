@@ -161,7 +161,7 @@ pub fn save_now(registry: &Registry) -> Result<()> {
 
 /// Renumbers the links between chats and the sessions moved out of them
 /// (backlog #497) to the ids they came back as. A move whose session didn't
-/// come back is dropped; an origin whose chat didn't keeps its name, with an id
+/// come back is kept as session 0 (#505); an origin whose chat didn't keeps its name, with an id
 /// no chat names back, so it draws no link.
 pub(crate) fn relink(
     registry: &Registry,
@@ -177,11 +177,13 @@ pub(crate) fn relink(
             o.session = was.get(&o.session).copied().unwrap_or(0);
             o
         });
+        // A move whose session didn't come back keeps its repo as session 0,
+        // "gone" (backlog #505): no live session is ever id 0.
         let moved_to = moved_to
             .into_iter()
-            .filter_map(|mut m| {
-                m.session = *was.get(&m.session)?;
-                Some(m)
+            .map(|mut m| {
+                m.session = was.get(&m.session).copied().unwrap_or(0);
+                m
             })
             .collect();
         if let Some(session) = registry.sessions.locked().get(&id) {

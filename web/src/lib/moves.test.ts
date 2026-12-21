@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionInfo } from "../proto";
+import type { PastSession, SessionInfo } from "../proto";
 import { chatRows } from "./chats";
 import { isMoveBrief, moveLine, movedFrom, movesOf } from "./moves";
 
@@ -23,6 +23,17 @@ describe("moves", () => {
   it("marks the chat and its row with where it went", () => {
     expect(moveLine(chat.moved_to![0])).toBe("Moved to valkyrie · session 9");
     expect(chatRows([chat], [])[0].line).toBe("Moved to valkyrie · session 9");
+  });
+
+  it("shows a gone session's move with its repo, no number and no link (#505)", () => {
+    const dead = { session: 0, cwd: "/h/repos/valkyrie" };
+    expect(moveLine(dead)).toBe("Moved to valkyrie");
+    const ended = s(5, { kind: "chat", moved_to: [dead] });
+    const zero = s(0, { origin: { session: 5, kind: "chat", name: "" } });
+    expect(movesOf(ended, [ended, zero])[0].live).toBe(false);
+    const past = { key: "1-5", repo: "", agent: "claude", what: "trip", outcome: "abandoned", detail: "ended", prompts: 1, first_ms: 0, last_ms: 9, lane: "in_flight", chat: true, started_ms: 0 } as unknown as PastSession;
+    expect(chatRows([], [{ ...past, moved_to: [{ session: 14, cwd: "/h/repos/valkyrie" }, dead] }])[0].line).toBe("Moved to valkyrie");
+    expect(chatRows([], [{ ...past, moved_to: [dead, { session: 14, cwd: "/h/repos/app" }] }])[0].line).toBe("Moved to app · session 14");
   });
 
   it("knows a moved session's first message", () => {

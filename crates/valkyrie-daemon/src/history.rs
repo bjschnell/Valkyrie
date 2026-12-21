@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use valkyrie_context::digest::{self, Known, Run};
-use valkyrie_proto::{PastSession, Reply, Size, SpawnSpec};
+use valkyrie_proto::{Moved, Origin, PastSession, Reply, SessionId, Size, SpawnSpec};
 
 /// How far back the history reaches: as far as the digest does.
 pub const REACH_MS: u64 = digest::LONGEST_MS;
@@ -158,6 +158,7 @@ pub(crate) fn past(
                 entry,
                 unread: false,
                 idled: false,
+                moved_to: Vec::new(),
             };
             Some((past, run.conversation.clone()))
         })
@@ -179,7 +180,12 @@ pub(crate) fn past(
 /// A past chat's marks (backlog #498): unread if it ended on a reply nobody
 /// opened, idled if Valkyrie ended it, and why it can't resume when the
 /// settings name another account than the one it ran on.
-fn mark_chats(sessions: &mut [PastSession], runs: &[Run], settings: &valkyrie_proto::ChatSettings) {
+fn mark_chats(
+    sessions: &mut [PastSession],
+    runs: &[Run],
+    settings: &valkyrie_proto::ChatSettings,
+    live: &[(SessionId, Option<Origin>)],
+) {
     let by_key: BTreeMap<&str, &Run> = runs.iter().map(|r| (r.key.as_str(), r)).collect();
     for p in sessions.iter_mut().filter(|p| p.entry.chat) {
         let Some(run) = by_key.get(p.entry.key.as_str()) else {
@@ -187,6 +193,7 @@ fn mark_chats(sessions: &mut [PastSession], runs: &[Run], settings: &valkyrie_pr
         };
         p.unread = run.unread;
         p.idled = run.idled;
+        p.moved_to = moves(run, live);
         // A chat never waits on you once its turn ends: say why it stopped.
         if run.idled {
             p.entry.detail = "ended after it idled".to_owned();
@@ -195,6 +202,40 @@ fn mark_chats(sessions: &mut [PastSession], runs: &[Run], settings: &valkyrie_pr
             p.cannot = crate::chat_life::account_bar(run.account.as_ref(), settings);
         }
     }
+}
+
+/// The sessions running now and the chat each came from, for `moves`.
+pub(crate) type Live = Vec<(SessionId, Option<Origin>)>;
+
+/// A past chat's moves (backlog #505), renumbered for now: a move keeps its
+/// session while that session runs and still names this chat as its origin,
+/// by the chat's id then (`run.key`'s) or, after a restore that couldn't bring
+/// the chat back, by 0 and the chat's name. Any other becomes `session: 0`,
+/// which reads "gone": the repo shows, no session. No live session has id 0:
+/// a fresh daemon counts from 1 and an upgrade handoff carries the count on.
+pub(crate) fn moves(run: &Run, live: &[(SessionId, Option<Origin>)]) -> Vec<Moved> {
+    let was: Option<SessionId> = run.key.split_once('-').and_then(|(_, id)| id.parse().ok());
+    let name = run.name.as_deref().unwrap_or_default();
+    let ours = |o: &Origin| {
+        o.kind == valkyrie_proto::OriginKind::Chat
+            && match o.session {
+                0 => !name.is_empty() && o.name == name,
+                id => Some(id) == was,
+            }
+    };
+    run.moved
+        .iter()
+        .map(|m| {
+            let running = m.session != 0
+                && live
+                    .iter()
+                    .any(|(id, o)| *id == m.session && o.as_ref().is_some_and(ours));
+            Moved {
+                session: if running { m.session } else { 0 },
+                cwd: m.cwd.clone(),
+            }
+        })
+        .collect()
 }
 
 /// A log key as the daemon names them, `<created ns>-<id>`: nothing that leaves
@@ -239,10 +280,11 @@ impl Registry {
         let around = self.around();
         let dir = self.host.transcript_dir.clone();
         let chat_settings = self.chats.get();
+        let live = self.live_origins();
         let sessions = tokio::task::spawn_blocking(move || {
             let runs = read_runs(&dir, now.saturating_sub(REACH_MS), now, digest::read_run);
             let mut sessions = past(&runs, &around.known(), &around.talking, now);
-            mark_chats(&mut sessions, &runs, &chat_settings);
+            mark_chats(&mut sessions, &runs, &chat_settings, &live);
             sessions
         })
         .await?;
@@ -340,13 +382,87 @@ impl Registry {
         if let Some(settings) = &chat_settings {
             self.record_account(&reply, settings);
         }
+        let reply = match run.chat {
+            true => self.carry_moves(reply, &run),
+            false => reply,
+        };
         Ok((reply, true))
+    }
+
+    /// The sessions running now and the chat each came from.
+    fn live_origins(&self) -> Live {
+        self.all()
+            .into_iter()
+            .filter(|s| !s.exited())
+            .map(|s| (s.id, s.origin()))
+            .collect()
+    }
+
+    /// Gives a resumed chat the moves its last run made (backlog #505), in its
+    /// log too so the next resume finds them, and points each session still
+    /// running one at the chat under its new id.
+    /// Answers with the chat as it is then.
+    fn carry_moves(&self, reply: Reply, run: &Run) -> Reply {
+        if run.moved.is_empty() {
+            return reply;
+        }
+        let Reply::Session { info } = &reply else {
+            return reply;
+        };
+        let Ok(chat) = self.get(info.id) else {
+            return reply;
+        };
+        for m in moves(run, &self.live_origins()) {
+            if let Ok(moved) = self.get(m.session)
+                && let Some(mut origin) = moved.origin()
+            {
+                origin.session = chat.id;
+                moved.set_origin(origin);
+            }
+            chat.add_moved(m);
+        }
+        self.host.changed.notify_one();
+        Reply::Session {
+            info: Box::new(chat.info()),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A past chat's move keeps its session only while that session runs and
+    /// names this chat: by its id then, or by name after a restore left it 0.
+    /// Anything else, a reused id included, reads gone as 0 (backlog #505).
+    #[test]
+    fn a_move_keeps_its_session_only_while_that_session_came_from_this_chat() {
+        let m = |session| Moved {
+            session,
+            cwd: "/h/repos/app".into(),
+        };
+        let o = |session, name: &str| {
+            Some(Origin {
+                session,
+                kind: valkyrie_proto::OriginKind::Chat,
+                name: name.into(),
+            })
+        };
+        let run = Run {
+            key: "17-5".into(),
+            name: Some("trip plans".into()),
+            moved: vec![m(9), m(10), m(11), m(12), m(13)],
+            ..Run::default()
+        };
+        let live = vec![
+            (9, o(5, "")),
+            (10, o(0, "trip plans")),
+            (11, o(0, "other")),
+            (12, o(6, "trip plans")),
+            (13, None),
+        ];
+        assert_eq!(moves(&run, &live), [m(9), m(10), m(0), m(0), m(0)]);
+    }
 
     fn v(s: &str) -> Vec<String> {
         s.split(' ').map(String::from).collect()
