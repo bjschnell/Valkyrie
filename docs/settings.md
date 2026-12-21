@@ -11,6 +11,7 @@ Press `,` to open the settings panel. You can change:
   and detail (`full`, or `minimal`: one row per tab; at the side, a rail of numbers
   and state icons that opens over the session under the mouse)
 - key hints (`on`/`off`, off by default): on, the bar under a session also shows `^\ actions` and `alt h home`. Off, it says where every key is instead (`^\ ? keys`); click that, or press the actions key then `?`, for the sheet.
+- open on (`inbox`/`chat`, inbox by default): the section valk starts on. Chat lands you on your chats; the Inbox's count still says what waits on you. The web app has its own choice, per browser, under Settings → Open on, so a phone can open on Chat while a desktop keeps the Inbox. It applies to a launch from the home-screen icon or the bare address; a notification's or a bookmark's link still opens where it points.
   Actions (`^\`) show their keys either way
 - the ping sound (`chime`, `pop`, `wood`, `beep`, 8-bit `coin`, `powerup`, `zap`,
   `1up`, or `none`), desktop notifications for toasts (`on`/`off`), and project context
