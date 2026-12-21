@@ -621,7 +621,12 @@ mod tests {
         };
         assert!(sessions.iter().all(|p| p.entry.key != key), "{sessions:?}");
 
-        assert!(registry.resume("../x-1", size, Vec::new(), "").await.is_err());
+        assert!(
+            registry
+                .resume("../x-1", size, Vec::new(), "")
+                .await
+                .is_err()
+        );
         registry.get(info.id).unwrap().kill();
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -178,6 +178,8 @@ mod tests {
             started_ms: 0,
             cannot: cannot.map(Into::into),
             regrow: regrow.map(Into::into),
+            unread: false,
+            idled: false,
         }
     }
 

@@ -14,6 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use valkyrie_proto::{AgentState, ChatSettings, JobEnv, Reply};
 
+/// Variables for a spawn, as `SpawnSpec::env`.
+type Env = Vec<(String, Option<String>)>;
+
 /// How often live chats are checked for idling.
 pub(crate) const IDLE_EVERY: Duration = Duration::from_secs(60);
 
@@ -115,7 +118,7 @@ impl Registry {
     pub(crate) fn resume_chat_env(
         &self,
         started_on: Option<&JobEnv>,
-    ) -> Result<(Vec<(String, Option<String>)>, ChatSettings)> {
+    ) -> Result<(Env, ChatSettings)> {
         let settings = self.chats.get();
         if let Some(why) = account_bar(started_on, &settings) {
             bail!("can't resume this chat: {why}");
@@ -165,7 +168,10 @@ mod tests {
         };
         assert_eq!(account_bar(Some(&s.env), &s), None);
         let why = account_bar(Some(&JobEnv::Inherit), &s).unwrap();
-        assert!(why.contains("inherit") && why.contains("private.env"), "{why}");
+        assert!(
+            why.contains("inherit") && why.contains("private.env"),
+            "{why}"
+        );
         assert!(account_bar(None, &s).is_some());
     }
 
@@ -215,7 +221,11 @@ mod tests {
             panic!("no session");
         };
         let s = registry.get(info.id).unwrap();
-        s.hook("claude", 1, json!({"hook_event_name": "UserPromptSubmit", "prompt": "hi"}));
+        s.hook(
+            "claude",
+            1,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "hi"}),
+        );
         s.hook("claude", 1, json!({"hook_event_name": "Stop"}));
         let queued = |r: &Registry| r.compute_queue().iter().any(|q| q.session == info.id);
         assert!(!queued(&registry), "an ended turn isn't needs-you");
@@ -270,33 +280,55 @@ mod tests {
         let sessions = history().await;
         let row = |k: &str| sessions.iter().find(|p| p.entry.key == k).unwrap().clone();
         assert!(row(&ours).unread && row(&ours).idled && row(&ours).cannot.is_none());
-        assert!(row(&other).cannot.as_deref().unwrap().contains("private.env"));
+        assert!(
+            row(&other)
+                .cannot
+                .as_deref()
+                .unwrap()
+                .contains("private.env")
+        );
         assert!(row(&unsaid).cannot.is_some());
         for key in [&other, &unsaid] {
-            let e = registry.resume(key, size, Vec::new(), "hi").await.unwrap_err();
+            let e = registry
+                .resume(key, size, Vec::new(), "hi")
+                .await
+                .unwrap_err();
             assert!(e.to_string().contains("can't resume this chat"), "{e}");
         }
 
         // Opening it reads, starts nothing, and clears the mark.
         let live = registry.all().len();
-        let Reply::PastChat { transcript: t, cwd } = registry.past_chat(&ours).await.unwrap() else {
+        let Reply::PastChat { transcript: t, cwd } = registry.past_chat(&ours).await.unwrap()
+        else {
             panic!("not a past chat");
         };
         assert_eq!((t, cwd), (Some(transcript.clone()), Some(dir.clone())));
         assert_eq!(registry.all().len(), live);
         let sessions = history().await;
-        assert!(!sessions.iter().find(|p| p.entry.key == ours).unwrap().unread);
+        assert!(
+            !sessions
+                .iter()
+                .find(|p| p.entry.key == ours)
+                .unwrap()
+                .unread
+        );
         assert!(registry.past_chat("../x-1").await.is_err());
 
         // A reply brings it back on its conversation, the reply its first message.
-        let (Reply::Session { info }, true) =
-            registry.resume(&ours, size, Vec::new(), " and then? ").await.unwrap()
+        let (Reply::Session { info }, true) = registry
+            .resume(&ours, size, Vec::new(), " and then? ")
+            .await
+            .unwrap()
         else {
             panic!("not resumed");
         };
         assert!(info.kind.is_chat());
         assert_eq!(info.command.last().map(String::as_str), Some("and then?"));
-        assert!(info.command.contains(&"conv-2".to_owned()), "{:?}", info.command);
+        assert!(
+            info.command.contains(&"conv-2".to_owned()),
+            "{:?}",
+            info.command
+        );
         for s in registry.sessions.locked().values() {
             s.kill();
         }

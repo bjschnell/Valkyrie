@@ -1969,15 +1969,12 @@ impl Session {
         input.max(since)
     }
 
-    /// The account a chat started on, as `set_account` kept it.
-    pub fn account(&self) -> Option<JobEnv> {
-        self.state.locked().account.clone()
-    }
-
     /// Writes into the event log that the chat was ended after idling
     /// (backlog #498), and whether its last reply was still unread.
     pub fn log_idled(&self, unread: bool) {
-        self.state.locked().log(now_ms(), "idled", json!({ "unread": unread }));
+        self.state
+            .locked()
+            .log(now_ms(), "idled", json!({ "unread": unread }));
     }
 
     /// The agent's own conversation id, once a hook named it.
