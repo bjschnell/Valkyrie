@@ -3,7 +3,29 @@ import { editPatch } from "../lib/optimistic";
 import { GROUPS, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, lane as laneOf, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, allFeatures, featureFinished, featureNext, featureOf, featureProgress, mergeAfter, treeParent, waitingOn, startAgent, startModel, type BriefAgent, type Group, type Feature, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { age } from "../lib/time";
 import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority } from "../proto";
-import { addItem, setStatuses, changeItem, checkMerged, editItem, itemFacts, takeFailedEdit, launchItem, noteItem, removeItem, sendFile, setStatus, shipMerged, toast, useApp } from "../store";
+import {
+  addItem,
+  bootOn,
+  changeItem,
+  checkMerged,
+  editItem,
+  itemFacts,
+  itemsOn,
+  launchItem,
+  noteItem,
+  removeItem,
+  sendFile,
+  sessionsOn,
+  setStatus,
+  setStatuses,
+  shipMerged,
+  takeFailedEdit,
+  toast,
+  useApp,
+} from "../store";
+import { HostGate, HostPicker, usePicked } from "./HostPicker";
+import { HOME, sessionHash } from "../lib/fleet";
+import { itemHash } from "../lib/routes";
 import { RepoSelect } from "./Repos";
 import { Back, Chevron, Clip, KindIcon } from "./icons";
 import { useDesktop, useMedia } from "./Terminal";
@@ -45,7 +67,7 @@ const LANES_SIDE = "(min-width: 900px)";
 const DONE_FEW = 5;
 const DONE_MOST = 30;
 
-const back = () => (history.length > 1 ? history.back() : (location.hash = "#/backlog"));
+const back = () => (history.length > 1 ? history.back() : (location.hash = HASH.backlog));
 
 /** The edge color of a card, as the inbox's cards show a session's state. */
 const EDGE: Record<Lane, string> = {
@@ -63,9 +85,11 @@ const EDGE: Record<Lane, string> = {
  * follows that session, so nothing here is moved by hand.
  */
 export function Backlog({ beside = false, features: featView = false }: { beside?: boolean; features?: boolean } = {}) {
-  const all = useApp((s) => s.items);
-  const sessions = useApp((s) => s.sessions);
-  const boot = useApp((s) => s.boot);
+  // The picked host's backlog (#492); every card below acts on it.
+  const host = usePicked();
+  const all = useApp((s) => itemsOn(s, host));
+  const sessions = useApp((s) => sessionsOn(s, host));
+  const boot = useApp((s) => bootOn(s, host));
   const [showDone, setShowDone] = useState(false);
   const choices = repoChoices(all);
   const [picked, setPicked] = useState<RepoFilter>(() => read(REPO_KEY));
@@ -116,10 +140,10 @@ export function Backlog({ beside = false, features: featView = false }: { beside
     setShipping(true);
     try {
       if (ready) {
-        await shipMerged(ready);
+        await shipMerged(ready, host);
         setReady(null);
       } else {
-        const found = await checkMerged((id) => items.some((i) => i.id === id));
+        const found = await checkMerged((id) => items.some((i) => i.id === id), host);
         if (found.length) setReady(found);
       }
     } finally {
@@ -167,7 +191,9 @@ export function Backlog({ beside = false, features: featView = false }: { beside
   };
   const toggle = (id: number) => setOpened((was) => (was === id ? null : id));
   useEffect(() => setCur(null), [featView]);
-  const newItem = () => (location.hash = "#/backlog/new");
+  const newItem = () => (location.hash = itemHash("new", host));
+  // Another host's board isn't this one: a ship check found here doesn't carry over.
+  useEffect(() => setReady(null), [host]);
   usePageKeys("backlog", {
     n: newItem,
     a: newItem,
@@ -192,6 +218,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
         <div className="title">
           <h1 className="title-name">Backlog</h1>
         </div>
+        <HostPicker />
         {mergeable && (
           <button
             className={`ghost ${ready ? "item-sure" : ""}`}
@@ -208,6 +235,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
         </button>
       </header>
       <main className={`inbox backlog ${side ? "backlog-lanes" : ""}`}>
+        <HostGate host={host}>
         {(choices.length > 1 || repo !== null || inThisRepo.length > 0) && (
           <div className="backlog-filter">
             {(choices.length > 1 || repo !== null) && (
@@ -375,6 +403,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
             </span>
           </p>
         )}
+        </HostGate>
       </main>
     </div>
   );
@@ -386,6 +415,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
  * until opened. A proposal's toast, or Needs you's Filed row, opens it (#435).
  */
 function FiledTray({ items }: { items: Item[] }) {
+  const host = usePicked();
   const desktop = useDesktop();
   const focus = useApp((s) => s.focusItem);
   const [open, setOpen] = useState(desktop);
@@ -402,6 +432,7 @@ function FiledTray({ items }: { items: Item[] }) {
     setStatuses(
       ticked.map((i) => i.id),
       status,
+      host,
     );
     setSkip(new Set());
   };
@@ -437,7 +468,7 @@ function FiledTray({ items }: { items: Item[] }) {
                     {i.kind} · {i.by}
                   </span>
                 </label>
-                <button className="ghost filed-edit" aria-label={`Read or edit ${itemRef(i)}`} onClick={() => (location.hash = `#/backlog/${i.id}`)}>
+                <button className="ghost filed-edit" aria-label={`Read or edit ${itemRef(i)}`} onClick={() => (location.hash = itemHash(i.id, host))}>
                   Edit
                 </button>
               </li>
@@ -481,7 +512,8 @@ function FeatureTrees({
   opened: number | null;
   onToggle: (id: number) => void;
 }) {
-  const items = useApp((s) => s.items);
+  const host = usePicked();
+  const items = useApp((s) => itemsOn(s, host));
   let at = 0;
   return (
     <>
@@ -582,14 +614,15 @@ function ItemCard({
   onToggle: () => void;
 }) {
   const now = useApp((s) => s.now);
-  const items = useApp((s) => s.items);
+  const host = usePicked();
+  const items = useApp((s) => itemsOn(s, host));
   // Its feature (#408): how far it is, on its root; the root, on the rest.
   const feature = featureOf(items, item.id);
   const [done, of] = feature ? featureProgress(feature) : [0, 0];
   const up = item.parent == null ? undefined : items.find((i) => i.id === item.parent);
   const group = !feature ? null : feature.root.id === item.id ? `feature ${done}/${of} done` : `part of #${feature.root.number}`;
-  const sessions = useApp((s) => s.sessions);
-  const boot = useApp((s) => s.boot);
+  const sessions = useApp((s) => sessionsOn(s, host));
+  const boot = useApp((s) => bootOn(s, host));
   const expanded = open;
   const setExpanded = (to: boolean) => to !== open && onToggle();
   // Opened from a proposal's toast: this card, open and in view, once.
@@ -627,16 +660,16 @@ function ItemCard({
     act(async () => {
       try {
         write(AGENT_KEY, agent);
-        const id = await launchItem(item.id, agent, true, typed === null ? undefined : launchModel(typed) ?? "");
+        const id = await launchItem(item.id, agent, true, typed === null ? undefined : launchModel(typed) ?? "", host);
         navigator.vibrate?.(10);
-        location.hash = `#/s/${id}`;
+        location.hash = sessionHash(id, host);
       } catch (e) {
         toast(`Couldn't start: ${(e as Error).message}`);
       }
     });
   // Shown at once with Undo in the toast; the daemon hears when the Undo is gone.
-  const status = (s: Item["status"]) => setStatus(item.id, s);
-  const remove = () => removeItem(item.id);
+  const status = (s: Item["status"]) => setStatus(item.id, s, host);
+  const remove = () => removeItem(item.id, host);
   // Back to the backlog stops the agent on it, so with one running it asks twice too.
   const [back, setBack] = useState(false);
   useEffect(() => {
@@ -645,14 +678,14 @@ function ItemCard({
     return () => clearTimeout(t);
   }, [back]);
   const startedBefore = (item.sessions?.length ?? 0) > 0 && !item.pr;
-  const sendBack = () => (live && !back ? setBack(true) : act(() => changeItem(item.id, { do: "return" })));
+  const sendBack = () => (live && !back ? setBack(true) : act(() => changeItem(item.id, { do: "return" }, host)));
 
   // What its checkout holds, read from git when the card opens and as it changes.
   const [facts, setFacts] = useState<ItemFacts | null>(null);
   useEffect(() => {
     if (!expanded || !item.checkout) return setFacts(null);
     let stale = false;
-    itemFacts(item.id).then(
+    itemFacts(item.id, host).then(
       (f) => stale || setFacts(f),
       () => stale || setFacts(null),
     );
@@ -663,7 +696,7 @@ function ItemCard({
   const [draft, setDraft] = useState("");
   const leave = () =>
     act(async () => {
-      if (await noteItem(item.id, draft)) setDraft("");
+      if (await noteItem(item.id, draft, host)) setDraft("");
     });
   const who = (by: string) => (by === "human" ? "you" : by);
 
@@ -810,7 +843,7 @@ function ItemCard({
           {lane === "proposed" ? (
             <>
               {expanded && (
-                <button className="ghost" disabled={busy} onClick={() => (location.hash = `#/backlog/${item.id}`)}>
+                <button className="ghost" disabled={busy} onClick={() => (location.hash = itemHash(item.id, host))}>
                   Edit
                 </button>
               )}
@@ -835,14 +868,14 @@ function ItemCard({
                 </button>
               )}
               {expanded && (
-                <button className="ghost" disabled={busy} onClick={() => (location.hash = `#/backlog/${item.id}`)}>
+                <button className="ghost" disabled={busy} onClick={() => (location.hash = itemHash(item.id, host))}>
                   Edit
                 </button>
               )}
               {lane === "review" && (
                 <>
                   {live && (
-                    <button className="ghost" onClick={() => (location.hash = `#/s/${live.id}/review`)}>
+                    <button className="ghost" onClick={() => (location.hash = sessionHash(live.id, host, true))}>
                       Review
                     </button>
                   )}
@@ -861,13 +894,13 @@ function ItemCard({
                   );
                 if (a === "open")
                   return (
-                    <button key={a} className={kind} onClick={() => (location.hash = `#/s/${live?.id}`)}>
+                    <button key={a} className={kind} onClick={() => live && (location.hash = sessionHash(live.id, host))}>
                       Open
                     </button>
                   );
                 if (a === "folder")
                   return (
-                    <button key={a} className={kind} onClick={() => (location.hash = `#/backlog/${item.id}`)}>
+                    <button key={a} className={kind} onClick={() => (location.hash = itemHash(item.id, host))}>
                       Pick a folder
                     </button>
                   );
@@ -941,13 +974,14 @@ function parseIds(text: string, items: Item[], folder: string): number[] | null 
   return ids.some((n) => n === undefined) ? null : (ids as number[]);
 }
 
-export function ItemEditor({ id }: { id: number | null }) {
-  const items = useApp((s) => s.items);
-  const sessions = useApp((s) => s.sessions);
-  const boot = useApp((s) => s.boot);
+export function ItemEditor({ id, host }: { id: number | null; host: string }) {
+  // The host its address names (#492), whatever the picker shows.
+  const items = useApp((s) => itemsOn(s, host));
+  const sessions = useApp((s) => sessionsOn(s, host));
+  const boot = useApp((s) => bootOn(s, host));
   const item = id === null ? null : (items.find((i) => i.id === id) ?? null);
   // Back from a refused save: the editor opens with that edit in it.
-  const [retry] = useState(() => (id === null ? null : takeFailedEdit(id)));
+  const [retry] = useState(() => (id === null ? null : takeFailedEdit(id, host)));
   const start = item && retry ? { ...item, ...editPatch(retry) } : item;
   // An agent already on it: saving shouldn't start a second one.
   const running = item !== null && liveSession(item, sessions, boot) !== null;
@@ -999,7 +1033,7 @@ export function ItemEditor({ id }: { id: number | null }) {
     for (const file of picked) {
       const key = ++attachmentKey;
       setFiles((fs) => [...fs, { key, name: file.name || "image.png", path: null }]);
-      sendFile(file).then(
+      sendFile(file, host).then(
         (path) => setFiles((fs) => fs.map((f) => (f.key === key ? { ...f, path } : f))),
         (e: Error) => {
           setFiles((fs) => fs.filter((f) => f.key !== key));
@@ -1024,7 +1058,7 @@ export function ItemEditor({ id }: { id: number | null }) {
     try {
       let saved = id;
       if (id === null) {
-        saved = await addItem({ title: "", body: text, kind, cwd: folder || null, attachments: ready, priority: prio, blocked_by, parent: parent || undefined });
+        saved = await addItem({ title: "", body: text, kind, cwd: folder || null, attachments: ready, priority: prio, blocked_by, parent: parent || undefined }, host);
         write(DRAFT_KEY, null);
         write(FOLDER_KEY, folder || null);
       } else {
@@ -1043,16 +1077,16 @@ export function ItemEditor({ id }: { id: number | null }) {
           toast(change.clash);
           return;
         }
-        if (change && andLaunch && !(await changeItem(id, change))) return;
+        if (change && andLaunch && !(await changeItem(id, change, host))) return;
         // Saved alone, it shows at once with Undo, and the daemon hears when that's gone.
-        if (change && !andLaunch && change.do === "edit") editItem(id, change);
+        if (change && !andLaunch && change.do === "edit") editItem(id, change, host);
       }
       navigator.vibrate?.(10);
       if (andLaunch && saved !== null) {
-        const session = await launchItem(saved, startAgent(item, read(AGENT_KEY)));
-        location.replace(`#/s/${session}`);
+        const session = await launchItem(saved, startAgent(item, read(AGENT_KEY)), true, undefined, host);
+        location.replace(sessionHash(session, host));
       } else {
-        location.replace("#/backlog");
+        location.replace(HASH.backlog);
       }
     } catch (e) {
       toast((e as Error).message);
@@ -1077,9 +1111,11 @@ export function ItemEditor({ id }: { id: number | null }) {
         </button>
         <div className="title">
           <h1 className="title-name">{id === null ? "Write it down" : `Edit #${item?.number ?? id}`}</h1>
+          {host !== HOME && <div className="title-sub">on {host}</div>}
         </div>
       </header>
 
+      <HostGate host={host}>
       <main className="launcher">
         <div className="seg" role="radiogroup" aria-label="Kind">
           {ITEM_KINDS.map((k) => (
@@ -1200,9 +1236,10 @@ export function ItemEditor({ id }: { id: number | null }) {
 
         <label className="field">
           <span className="field-label">Repository</span>
-          <RepoSelect value={folder} onChange={setFolder} none="Not sure yet" disabled={!!item?.checkout} />
+          <RepoSelect value={folder} onChange={setFolder} none="Not sure yet" disabled={!!item?.checkout} host={host} />
         </label>
       </main>
+      </HostGate>
 
       <footer className="dock item-dock">
         <button className="primary save" disabled={busy || sending || empty} onClick={() => void save(false)}>

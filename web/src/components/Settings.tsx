@@ -7,11 +7,13 @@ import { ChatSettingsSection } from "./Chats";
 import { Back, Check } from "./icons";
 import { NotifySettings } from "./Notify";
 import { Backdrop } from "./Backdrop";
-import { Connections } from "./Connections";
+import { Connections, useFleet } from "./Connections";
+import { HostGate, HostPicker, usePicked } from "./HostPicker";
+import { HOME } from "../lib/fleet";
 import { SectionTabs, type Tab } from "./Nav";
 import { HASH } from "../lib/routes";
 import { usePageKeys } from "../lib/pageKeys";
-import { followMain, useApp, webServerConfig } from "../store";
+import { followMain, statusOn, useApp, webServerConfig } from "../store";
 import type { FollowMainState, WebServerState } from "../proto";
 
 const home = () => {
@@ -71,8 +73,7 @@ export function Settings({ connections = false }: { connections?: boolean }) {
         <NotifySettings />
         <ChatSettingsSection />
         <ProposalSettings />
-        <WebServerSettings />
-        <FollowMainSettings />
+        <DaemonSettings />
         <AddDeviceSettings />
       </main>
       )}
@@ -175,16 +176,43 @@ const POLL_MS = 2000;
  * address phones open, and what it's doing. The daemon's settings, shared with
  * valk's settings panel. Turning it off, or opening it to every interface,
  * takes a second tap. */
-function WebServerSettings() {
+/**
+ * The daemon's own settings, on the picked host (#492): its web server and
+ * updates. The rest of the page is this browser's, or home's (chats run there,
+ * and Connections lists home's `hosts`), so the picker sits here alone.
+ */
+function DaemonSettings() {
+  const host = usePicked();
+  const fleet = useFleet();
+  return (
+    <>
+      {fleet && (
+        <div className="settings-host">
+          <h2 className="section-title">Daemon</h2>
+          <HostPicker />
+        </div>
+      )}
+      <HostGate host={host}>
+        <WebServerSettings key={`web${host}`} host={host} />
+        <FollowMainSettings key={`follow${host}`} host={host} />
+      </HostGate>
+    </>
+  );
+}
+
+function WebServerSettings({ host: daemon }: { host: string }) {
   const [state, setState] = useState<WebServerState | null>(null);
-  const [arming, setArming] = useState<"off" | "every" | null>(null);
+  const [arming, setArming] = useState<"off" | "every" | "hosts" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [port, setPort] = useState("");
   const [url, setUrl] = useState("");
   // What the fields were filled from, so a poll doesn't overwrite your typing.
   const [shown, setShown] = useState<WebServerState | null>(null);
   // Asked once the connection is up: a page opened straight on Settings has none yet.
-  const open = useApp((s) => s.status === "open");
+  const open = useApp((s) => statusOn(s, daemon) === "open");
+  // On another host, this page reaches it through its web server's host
+  // listener: turning either off drops it from here.
+  const far = daemon !== HOME;
   const apply = (next: Promise<WebServerState>) =>
     next
       .then((now) => {
@@ -194,10 +222,10 @@ function WebServerSettings() {
       .catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)));
   useEffect(() => {
     if (!open) return;
-    void apply(webServerConfig());
-    const timer = setInterval(() => void apply(webServerConfig()), POLL_MS);
+    void apply(webServerConfig({}, daemon));
+    const timer = setInterval(() => void apply(webServerConfig({}, daemon)), POLL_MS);
     return () => clearInterval(timer);
-  }, [open]);
+  }, [open, daemon]);
   useEffect(() => {
     if (!state) return;
     if (shown && shown.listen === state.listen && shown.url === state.url) return;
@@ -207,7 +235,7 @@ function WebServerSettings() {
   }, [state, shown]);
   const change = (c: { on?: boolean; listen?: string; url?: string; host_listen?: boolean }) => {
     setArming(null);
-    void apply(webServerConfig(c));
+    void apply(webServerConfig(c, daemon));
   };
 
   const on = state?.on ?? false;
@@ -256,7 +284,13 @@ function WebServerSettings() {
           <span className="row-main">
             <span className="row-name">{arming === "off" ? "Tap again to turn it off" : "Start with Valkyrie"}</span>
             <span className="row-sub">
-              {arming === "off" ? "This page stops too if the daemon serves it" : "Keeps this app running on this machine"}
+              {arming === "off"
+                ? far
+                  ? `${daemon} drops off here until it starts again`
+                  : "This page stops too if the daemon serves it"
+                : far
+                  ? `Keeps the app running on ${daemon}`
+                  : "Keeps this app running on this machine"}
             </span>
           </span>
           <span className="look-check">{on && <Check />}</span>
@@ -345,11 +379,16 @@ function WebServerSettings() {
           role="switch"
           aria-checked={state?.host.on ?? false}
           disabled={!state}
-          onClick={() => state && change({ host_listen: !state.host.on })}
+          onClick={() => {
+            if (!state) return;
+            if (far && state.host.on && arming !== "hosts") return setArming("hosts");
+            change({ host_listen: !state.host.on });
+          }}
+          onBlur={() => setArming(null)}
         >
           <span className="row-main">
-            <span className="row-name">Let my other machines connect</span>
-            <span className="row-sub">{state ? hostText(state) : ""}</span>
+            <span className="row-name">{arming === "hosts" ? "Tap again to turn it off" : "Let my other machines connect"}</span>
+            <span className="row-sub">{arming === "hosts" ? `${daemon} drops off here: this page reaches it that way` : state ? hostText(state) : ""}</span>
           </span>
           <span className="look-check">{state?.host.on && <Check />}</span>
         </button>
@@ -370,10 +409,10 @@ function hostText(s: WebServerState): string {
 /** Whether the daemon keeps this install up to date (backlog #377, #473): the
  * daemon's setting, so it holds for every device. Stable follows releases, edge
  * the edge release, a source build main. */
-function FollowMainSettings() {
+function FollowMainSettings({ host }: { host: string }) {
   const [state, setState] = useState<FollowMainState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const open = useApp((s) => s.status === "open");
+  const open = useApp((s) => statusOn(s, host) === "open");
   const apply = (next: Promise<FollowMainState>) =>
     next
       .then((now) => {
@@ -383,10 +422,10 @@ function FollowMainSettings() {
       .catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)));
   useEffect(() => {
     if (!open) return;
-    void apply(followMain());
-    const timer = setInterval(() => void apply(followMain()), POLL_MS);
+    void apply(followMain(undefined, host));
+    const timer = setInterval(() => void apply(followMain(undefined, host)), POLL_MS);
     return () => clearInterval(timer);
-  }, [open]);
+  }, [open, host]);
 
   const on = state?.on ?? false;
   const can = state?.install != null;
@@ -407,7 +446,7 @@ function FollowMainSettings() {
           role="switch"
           aria-checked={on}
           disabled={!state || (!can && !on)}
-          onClick={() => void apply(followMain(!on))}
+          onClick={() => void apply(followMain(!on, host))}
         >
           <span className="row-main">
             <span className="row-name">Automatically update</span>

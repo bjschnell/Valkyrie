@@ -25,7 +25,7 @@ import { showNeeds } from "./lib/badge";
 import { isRecord, RecordCard, useAttention } from "./components/Attention";
 import { waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
-import { HASH, memoryShelf, moved, SECTION_KEYS, type MemoryShelf } from "./lib/routes";
+import { HASH, memoryShelf, moved, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
 import { HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
 import { shortcutsKey } from "./lib/shortcuts";
@@ -35,7 +35,7 @@ import { Settings } from "./components/Settings";
 import { OfflineBanner } from "./components/states";
 import { Toast } from "./components/Toast";
 import { Rail, TabBar, type NavKey } from "./components/Nav";
-import { close, connect, open, useApp } from "./store";
+import { close, connect, open, pickHost, useApp } from "./store";
 import { getJson } from "./lib/api";
 import { keyed } from "./lib/input";
 import { setPacks, type Pack } from "./lib/theme";
@@ -56,17 +56,14 @@ type Route =
   | { page: "past"; find: boolean }
   | { page: "wiki" }
   | { page: "supervisor" }
-  | { page: "doc"; key: string }
-  | { page: "item"; id: number | null }
+  | Thing
   | { page: "session"; id: number; host: string }
   | { page: "review"; id: number; host: string }
   | { page: "run" }
   | { page: "watch" }
   | { page: "reports" }
   | { page: "report"; id: number }
-  | { page: "jobs" }
-  | { page: "job"; name: string }
-  | { page: "job-form"; name: string | null };
+  | { page: "jobs" };
 
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
@@ -108,24 +105,13 @@ function route(): Route {
   if (hash === HASH.supervisor) return { page: "supervisor" };
   if (hash === HASH.reports) return { page: "reports" };
   if (hash === HASH.jobs) return { page: "jobs" };
-  if (hash === HASH.newJob) return { page: "job-form", name: null };
-  const job = /^#\/job\/([^/]+)(\/edit)?$/.exec(hash);
-  if (job) {
-    let name: string;
-    try {
-      name = decodeURIComponent(job[1]);
-    } catch {
-      return { page: "jobs" };
-    }
-    return job[2] ? { page: "job-form", name } : { page: "job", name };
-  }
+  // A thing on another host ends with `@box` (#492): its own host, whatever is picked.
+  const thing = parseThing(hash);
+  if (thing) return thing;
+  // A job whose name doesn't decode is no job.
+  if (hash.startsWith("#/job/")) return { page: "jobs" };
   const rep = /^#\/report\/(\d+)$/.exec(hash);
   if (rep) return { page: "report", id: Number(rep[1]) };
-  const d = /^#\/memory\/docs\/([^/]+)$/.exec(hash);
-  // A key is digits or `p` and hex, so a hand-typed `%` is just not a doc.
-  if (d) return { page: "doc", key: d[1] };
-  const b = /^#\/backlog\/(new|\d+)$/.exec(hash);
-  if (b) return { page: "item", id: b[1] === "new" ? null : Number(b[1]) };
   return { page: "inbox" };
 }
 
@@ -181,6 +167,14 @@ export function App() {
   const [at, setAt] = useState(route);
   const atRef = useRef(at);
   atRef.current = at;
+
+  // A thing on a host is that host's screen too: Back to its list shows the
+  // same host (#492). Waits for the host list on a fresh load.
+  const thingHost = at.page === "item" || at.page === "doc" || at.page === "job" || at.page === "job-form" ? at.host : null;
+  const hostKnown = useApp((s) => thingHost !== null && (thingHost === HOME || !!s.hosts[thingHost]));
+  useEffect(() => {
+    if (thingHost !== null && hostKnown) pickHost(thingHost);
+  }, [thingHost, hostKnown]);
 
   // The session the right pane opened by itself (#248), while it's followed.
   const followed = useRef<{ pending: number | null; id: number | null }>({ pending: null, id: null });
@@ -475,7 +469,7 @@ export function App() {
         <div className="split split-side">
           <Backlog beside />
           <div className="split-pane">
-            <ItemEditor key={at.id ?? "new"} id={at.id} />
+            <ItemEditor key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} />
           </div>
         </div>
         {chrome}
@@ -500,11 +494,11 @@ export function App() {
       {at.page === "supervisor" && <SupervisorView />}
       {at.page === "reports" && <ReportsView />}
       {at.page === "jobs" && <JobsView />}
-      {at.page === "job" && <JobPage key={at.name} name={at.name} />}
-      {at.page === "job-form" && <JobForm key={at.name ?? ""} name={at.name} />}
+      {at.page === "job" && <JobPage key={`${at.name}@${at.host}`} name={at.name} host={at.host} />}
+      {at.page === "job-form" && <JobForm key={`${at.name ?? ""}@${at.host}`} name={at.name} host={at.host} />}
       {at.page === "report" && <ReportView key={at.id} id={at.id} />}
-      {at.page === "doc" && <DocView key={at.key} docKey={at.key} />}
-      {at.page === "item" && <ItemEditor key={at.id ?? "new"} id={at.id} />}
+      {at.page === "doc" && <DocView key={`${at.key}@${at.host}`} docKey={at.key} host={at.host} />}
+      {at.page === "item" && <ItemEditor key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "session" && <SessionView id={at.id} host={at.host} />}
       {at.page === "review" && <ReviewView id={at.id} />}
       {at.page === "run" && <ReviewRun />}

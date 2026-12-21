@@ -343,7 +343,7 @@ function Reader({
           <Back />
         </button>
         <span className="session-docs-title">{doc?.title || "Doc"}</span>
-        <a className="link session-docs-full" href={docHash(docKey)}>
+        <a className="link session-docs-full" href={docHash(docKey, host)}>
           Open in Docs
         </a>
       </header>

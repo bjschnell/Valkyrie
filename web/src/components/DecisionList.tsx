@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { MemoryTabs } from "./Nav";
 import type { Decision, Lesson } from "../proto";
 import { byProject, inFull, layerWords, matches, pinnable, served, shelf as shelfOf } from "../lib/decisions";
-import { HASH, SHELF_HASH, type MemoryShelf } from "../lib/routes";
+import { atHost, HASH, SHELF_HASH, type MemoryShelf } from "../lib/routes";
+import { HOME, sessionHash } from "../lib/fleet";
+import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { USER_SCOPE, scopeName } from "../lib/scope";
 import { age } from "../lib/time";
-import { allDecisions, allLessons, forgetLesson, review, servedTo, useApp } from "../store";
+import { allDecisions, allLessons, forgetLesson, proposalPushesOn, review, servedTo, useApp } from "../store";
 import { DecisionEditor, ToReview } from "./Decisions";
 import { useCached } from "../cache";
 import { Loading } from "./bits";
@@ -17,8 +19,8 @@ import { useDesktop, useWide } from "./Terminal";
 
 /** Every project's decisions and the retro's lessons, either missing when it
  * can't be asked; null when neither can. */
-export async function fetchMemory(): Promise<{ decisions: Decision[] | null; lessons: Lesson[] | null } | null> {
-  const [decisions, lessons] = await Promise.all([allDecisions(), allLessons()]);
+export async function fetchMemory(host: string = HOME): Promise<{ decisions: Decision[] | null; lessons: Lesson[] | null } | null> {
+  const [decisions, lessons] = await Promise.all([allDecisions(host), allLessons(host)]);
   return decisions || lessons ? { decisions, lessons } : null;
 }
 
@@ -57,8 +59,10 @@ const ABOUT: Record<MemoryShelf, string> = {
 /** Read the memory again once the daemon says a proposal was answered (here or
  * anywhere), not when its card leaves: that's before the undo runs out. */
 function useMemory() {
-  const cached = useCached("memory", fetchMemory);
-  const pushes = useApp((s) => s.proposalPushes);
+  // The picked host's (#492).
+  const host = usePicked();
+  const cached = useCached(`memory${atHost(host)}`, () => fetchMemory(host), undefined, host);
+  const pushes = useApp((s) => proposalPushesOn(s, host));
   const seen = useRef(pushes);
   const { reload } = cached;
   useEffect(() => {
@@ -85,7 +89,9 @@ export function DecisionList({ shelf }: { shelf: MemoryShelf | null }) {
  * every agent is told and what's written down. */
 function MemoryHome() {
   const { data: memory } = useMemory();
-  const unread = useApp((s) => s.unreadDocs);
+  const host = usePicked();
+  // The unread count is home's docs.
+  const unread = useApp((s) => (host === HOME ? s.unreadDocs : 0));
   const decisions = memory?.decisions ?? null;
   // Only a phone lands here, so the list keys have nothing to pick.
   const none = () => {};
@@ -112,8 +118,10 @@ function MemoryHome() {
         <div className="title">
           <h1 className="title-name">Memory</h1>
         </div>
+        <HostPicker />
       </header>
       <main className="inbox">
+        <HostGate host={host}>
         <ToReview />
         <h2 className="section-title">Told to every agent</h2>
         <nav className="list" aria-label="Told to every agent">
@@ -125,6 +133,7 @@ function MemoryHome() {
           {link("Wiki", HASH.wiki)}
           {link(NAME.lessons, SHELF_HASH.lessons, lessons, "never told; past-session search shows them")}
         </nav>
+        </HostGate>
       </main>
     </div>
   );
@@ -141,6 +150,7 @@ function lessonsByProject(list: Lesson[]): [string, Lesson[]][] {
 }
 
 function ShelfPage({ tab }: { tab: MemoryShelf }) {
+  const host = usePicked();
   const { data: memory, failed: why, reload: load } = useMemory();
   const decisions = memory?.decisions ?? null;
   const lessons = memory?.lessons ?? null;
@@ -206,10 +216,12 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
         <div className="title">
           <h1 className="title-name">Memory</h1>
         </div>
+        <HostPicker />
       </header>
       <MemoryTabs />
 
       <main className="inbox">
+        <HostGate host={host}>
         {!isLessons && <ToReview />}
         <p className="decisions-about">{ABOUT[tab]}</p>
         <div className="memory-filters">
@@ -292,6 +304,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
             </div>
           </section>
         ))}
+        </HostGate>
       </main>
     </div>
   );
@@ -382,6 +395,7 @@ function Provenance({ d }: { d: Decision }) {
 /** A decision in full: its body, scope, how it's served and where it came from,
  * with Pin, Edit and Retire (or Restore). */
 function DecisionDetail({ d, onChange, inline }: { d: Decision; onChange: () => Promise<void>; inline: boolean }) {
+  const host = usePicked();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   // Retiring asks twice: agents stop getting it from their next session.
@@ -391,7 +405,7 @@ function DecisionDetail({ d, onChange, inline }: { d: Decision; onChange: () => 
   const act = async (action: Parameters<typeof review>[1]) => {
     setBusy(true);
     try {
-      await review(d, action);
+      await review(d, action, host);
       await onChange();
     } finally {
       setBusy(false);
@@ -411,6 +425,7 @@ function DecisionDetail({ d, onChange, inline }: { d: Decision; onChange: () => 
       {editing ? (
         <DecisionEditor
           d={d}
+          host={host}
           busy={busy}
           onDone={() => {
             setEditing(false);
@@ -476,7 +491,8 @@ function DecisionDetail({ d, onChange, inline }: { d: Decision; onChange: () => 
  * so no one project's log has them. */
 function Reached({ d }: { d: Decision }) {
   const now = useApp((s) => s.now);
-  const { data: list, failed, reload } = useCached(`served:${d.project}#${d.id}`, () => servedTo(d));
+  const host = usePicked();
+  const { data: list, failed, reload } = useCached(`served:${d.project}#${d.id}${atHost(host)}`, () => servedTo(d, host), undefined, host);
   return (
     <section className="mem-reached" aria-label="Sessions it reached">
       <h3 className="mem-reached-head">
@@ -492,8 +508,8 @@ function Reached({ d }: { d: Decision }) {
         <ul className="mem-reached-list">
           {list.map((r, i) => (
             <li key={`${r.what}:${r.first}:${i}`}>
-              {r.session !== undefined ? (
-                <a className="mem-reached-what" href={`#/s/${r.session}`}>
+              {r.session != null ? (
+                <a className="mem-reached-what" href={sessionHash(r.session, host)}>
                   {r.what}
                 </a>
               ) : (
@@ -554,12 +570,13 @@ function LessonRow({
 /** A lesson in full: where its moment is, and Forget, which asks once more since
  * it can't be taken back. */
 function LessonDetail({ l, onChange, inline }: { l: Lesson; onChange: () => Promise<void>; inline: boolean }) {
+  const host = usePicked();
   const [busy, setBusy] = useState(false);
   const [sure, setSure] = useState(false);
   const forget = async () => {
     setBusy(true);
     try {
-      if (await forgetLesson(l)) await onChange();
+      if (await forgetLesson(l, host)) await onChange();
     } finally {
       setBusy(false);
       setSure(false);

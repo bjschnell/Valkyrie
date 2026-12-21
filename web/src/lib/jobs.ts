@@ -4,6 +4,8 @@
 // for word. It only needs enough to build a job at all (an agent job names its
 // account: there is no default).
 import type { Job, JobEnv, JobRunRecord, JobView, PushPolicy, RunUsage, SessionInfo } from "../proto";
+import { HOME } from "./fleet";
+import { atHost } from "./routes";
 
 /** What a job runs, in a line: "claude haiku as inherit", or its command. */
 export function describeRun(job: Job): string {
@@ -80,8 +82,10 @@ export const runSession = (r: JobRunRecord, sessions: SessionInfo[]) =>
   r.session ? (sessions.find((s) => s.id === r.session![0] && s.created_unix === r.session![1]) ?? null) : null;
 
 /** A job's own page, and its edit form, by name. */
-export const jobHash = (name: string) => `#/job/${encodeURIComponent(name)}`;
-export const jobEditHash = (name: string) => `${jobHash(name)}/edit`;
+export const jobHash = (name: string, host: string = HOME) => `#/job/${encodeURIComponent(name)}${atHost(host)}`;
+export const jobEditHash = (name: string, host: string = HOME) => `${jobHash(name, host)}/edit`;
+/** The new-job form, on `host`. */
+export const newJobHash = (host: string = HOME) => `#/jobs/new${atHost(host)}`;
 
 /** Splits a command line as a shell would, quotes and backslashes only. */
 export function splitArgv(line: string): string[] {

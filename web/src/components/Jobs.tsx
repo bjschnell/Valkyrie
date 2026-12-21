@@ -14,6 +14,7 @@ import {
   fromDraft,
   jobEditHash,
   jobHash,
+  newJobHash,
   nextLine,
   runLength,
   runOutcome,
@@ -30,7 +31,9 @@ import { reportHash } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
-import { jobAct, jobRuns, putJob, useApp } from "../store";
+import { jobAct, jobRuns, jobsOn, putJob, sessionsOn, statusOn, useApp } from "../store";
+import { HOME, sessionHash } from "../lib/fleet";
+import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { StateIcon } from "./bits";
 import { Back } from "./icons";
 import { EmptyState } from "./states";
@@ -42,12 +45,12 @@ const dot = (r: JobRunRecord | null | undefined): AgentState => (r ? DOT[runStat
 const pickRow = (i: number) =>
   document.querySelectorAll<HTMLElement>("[data-pick]")[i]?.scrollIntoView({ block: "nearest" });
 
-function JobRow({ v, picked }: { v: JobView; picked: boolean }) {
+function JobRow({ v, picked, host }: { v: JobView; picked: boolean; host: string }) {
   const now = useApp((s) => s.now);
   const j = v.job;
   return (
     <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
-      <button className={`row job-row ${picked ? "picked" : ""} ${j.paused ? "paused" : ""}`} onClick={() => (location.hash = jobHash(j.name))}>
+      <button className={`row job-row ${picked ? "picked" : ""} ${j.paused ? "paused" : ""}`} onClick={() => (location.hash = jobHash(j.name, host))}>
         <StateIcon state={j.paused ? "idle" : dot(v.last)} />
         <span className="row-main">
           <span className="row-name">
@@ -66,7 +69,8 @@ function JobRow({ v, picked }: { v: JobView; picked: boolean }) {
 
 /** The Jobs section: every job, in the order they were added. */
 export function JobsView() {
-  const jobs = useApp((s) => s.jobs);
+  const host = usePicked();
+  const jobs = useApp((s) => jobsOn(s, host));
   const list = jobs ?? [];
   const [sel, setSel] = useState(-1);
   const pick = (i: number) => {
@@ -76,10 +80,10 @@ export function JobsView() {
   };
   const open = () => {
     const v = list[sel];
-    if (v) location.hash = jobHash(v.job.name);
+    if (v) location.hash = jobHash(v.job.name, host);
   };
   const home = () => (location.hash = HASH.inbox);
-  const add = () => (location.hash = HASH.newJob);
+  const add = () => (location.hash = newJobHash(host));
   usePageKeys("jobs", {
     j: () => pick(sel + 1),
     k: () => pick(sel - 1),
@@ -95,18 +99,20 @@ export function JobsView() {
           <h1 className="title-name">Jobs</h1>
           <div className="title-sub">runs the daemon starts on a schedule</div>
         </div>
+        <HostPicker />
         <button className="ghost" onClick={add} title="Add a job (a)">
           New job
         </button>
       </header>
       <main className="inbox">
+        <HostGate host={host}>
         <section>
           <h2 className="section-title">
             Jobs <span className="count">{list.length}</span>
           </h2>
           <div className="list">
             {list.map((v, i) => (
-              <JobRow key={v.job.name} v={v} picked={i === sel} />
+              <JobRow key={v.job.name} v={v} picked={i === sel} host={host} />
             ))}
             {jobs !== null && list.length === 0 && (
               <EmptyState
@@ -117,14 +123,15 @@ export function JobsView() {
             )}
           </div>
         </section>
+        </HostGate>
       </main>
     </div>
   );
 }
 
-function RunRow({ r, picked }: { r: JobRunRecord; picked: boolean }) {
+function RunRow({ r, picked, host }: { r: JobRunRecord; picked: boolean; host: string }) {
   const now = useApp((s) => s.now);
-  const sessions = useApp((s) => s.sessions);
+  const sessions = useApp((s) => sessionsOn(s, host));
   const session = runSession(r, sessions);
   const usage = usageLine(r.usage);
   return (
@@ -140,13 +147,14 @@ function RunRow({ r, picked }: { r: JobRunRecord; picked: boolean }) {
           </span>
         </span>
         <span className="job-run-links">
-          {r.report != null && (
+          {/* Reports are home's History (#450): another host's stay there. */}
+          {r.report != null && host === HOME && (
             <a href={reportHash(r.report)} className="ghost">
               Report
             </a>
           )}
           {session && (
-            <a href={`#/s/${session.id}`} className="ghost">
+            <a href={sessionHash(session.id, host)} className="ghost">
               Session
             </a>
           )}
@@ -159,11 +167,11 @@ function RunRow({ r, picked }: { r: JobRunRecord; picked: boolean }) {
 const toJobs = () => (location.hash = HASH.jobs);
 
 /** One job: what it runs, its runs newest first, and what you can do with it. */
-export function JobPage({ name }: { name: string }) {
-  const v = useApp((s) => s.jobs?.find((x) => x.job.name === name));
-  const loaded = useApp((s) => s.jobs !== null);
-  const status = useApp((s) => s.status);
-  const sessions = useApp((s) => s.sessions);
+export function JobPage({ name, host }: { name: string; host: string }) {
+  const v = useApp((s) => jobsOn(s, host)?.find((x) => x.job.name === name));
+  const loaded = useApp((s) => jobsOn(s, host) !== null);
+  const status = useApp((s) => statusOn(s, host));
+  const sessions = useApp((s) => sessionsOn(s, host));
   const [runs, setRuns] = useState<JobRunRecord[] | null>(null);
   const [sel, setSel] = useState(-1);
   const [removing, setRemoving] = useState(false);
@@ -173,13 +181,13 @@ export function JobPage({ name }: { name: string }) {
   useEffect(() => {
     if (status !== "open") return;
     let live = true;
-    jobRuns(name)
+    jobRuns(name, host)
       .then((r) => live && setRuns(r))
       .catch(() => live && setRuns([]));
     return () => {
       live = false;
     };
-  }, [name, status, lastKey]);
+  }, [name, host, status, lastKey]);
 
   const list = runs ?? [];
   const pick = (i: number) => {
@@ -191,15 +199,15 @@ export function JobPage({ name }: { name: string }) {
     const r = list[sel];
     if (!r) return;
     const s = runSession(r, sessions);
-    if (r.report != null) location.hash = reportHash(r.report);
-    else if (s) location.hash = `#/s/${s.id}`;
+    if (r.report != null && host === HOME) location.hash = reportHash(r.report);
+    else if (s) location.hash = sessionHash(s.id, host);
   };
-  const runNow = () => v && void jobAct({ do: "run", name, retry: false }, `${name} started`);
-  const retry = () => v && canRetry(v) && void jobAct({ do: "run", name, retry: true }, `${name} started again`);
-  const pause = () => v && void jobAct({ do: "pause", name, paused: !v.job.paused });
-  const edit = () => v && (location.hash = jobEditHash(name));
+  const runNow = () => v && void jobAct({ do: "run", name, retry: false }, `${name} started`, host);
+  const retry = () => v && canRetry(v) && void jobAct({ do: "run", name, retry: true }, `${name} started again`, host);
+  const pause = () => v && void jobAct({ do: "pause", name, paused: !v.job.paused }, undefined, host);
+  const edit = () => v && (location.hash = jobEditHash(name, host));
   const remove = async () => {
-    if (await jobAct({ do: "remove", name }, `${name} removed; its runs stay`)) location.replace(HASH.jobs);
+    if (await jobAct({ do: "remove", name }, `${name} removed; its runs stay`, host)) location.replace(HASH.jobs);
   };
   usePageKeys("job", {
     j: () => pick(sel + 1),
@@ -225,7 +233,9 @@ export function JobPage({ name }: { name: string }) {
           </div>
         </header>
         <main className="inbox">
-          {loaded && <EmptyState title="No such job" hint="It may have been removed." action={{ label: "All jobs", run: toJobs }} />}
+          <HostGate host={host}>
+            {loaded && <EmptyState title="No such job" hint="It may have been removed." action={{ label: "All jobs", run: toJobs }} />}
+          </HostGate>
         </main>
       </div>
     );
@@ -241,7 +251,7 @@ export function JobPage({ name }: { name: string }) {
         <div className="title">
           <h1 className="title-name">{j.name}</h1>
           <div className="title-sub">
-            {j.cron} · {nextLine(v)}
+            {j.cron} · {nextLine(v)}{host !== HOME && ` · on ${host}`}
           </div>
         </div>
       </header>
@@ -308,7 +318,7 @@ export function JobPage({ name }: { name: string }) {
           </h2>
           <div className="list">
             {list.map((x, i) => (
-              <RunRow key={x.id} r={x} picked={i === sel} />
+              <RunRow key={x.id} r={x} picked={i === sel} host={host} />
             ))}
             {runs !== null && list.length === 0 && <EmptyState title="No runs yet" hint="Run now starts one." />}
           </div>
@@ -319,8 +329,8 @@ export function JobPage({ name }: { name: string }) {
 }
 
 /** Adds a job (`name` null) or edits one. What it says is the daemon's to check. */
-export function JobForm({ name }: { name: string | null }) {
-  const editing = useApp((s) => (name === null ? undefined : s.jobs?.find((x) => x.job.name === name)?.job));
+export function JobForm({ name, host }: { name: string | null; host: string }) {
+  const editing = useApp((s) => (name === null ? undefined : jobsOn(s, host)?.find((x) => x.job.name === name)?.job));
   const [d, setD] = useState<Draft>(() => (editing ? toDraft(editing) : emptyDraft()));
   const [seeded, setSeeded] = useState<Job | undefined>(editing);
   const [err, setErr] = useState<string | null>(null);
@@ -331,15 +341,15 @@ export function JobForm({ name }: { name: string | null }) {
     setD(toDraft(editing));
   }
   const set = <K extends keyof Draft>(k: K, value: Draft[K]) => setD((x) => ({ ...x, [k]: value }));
-  const back = () => (name === null ? toJobs() : (location.hash = jobHash(name)));
+  const back = () => (name === null ? toJobs() : (location.hash = jobHash(name, host)));
   const save = async () => {
     const job = fromDraft(d, editing);
     if (typeof job === "string") return setErr(job);
     setBusy(true);
-    const refused = await putJob(job, name !== null);
+    const refused = await putJob(job, name !== null, host);
     setBusy(false);
     if (refused) return setErr(refused);
-    location.replace(jobHash(job.name));
+    location.replace(jobHash(job.name, host));
   };
   const field = (label: string, k: keyof Draft, placeholder = "", about = "") => (
     <label className="field">
@@ -364,8 +374,10 @@ export function JobForm({ name }: { name: string | null }) {
         </button>
         <div className="title">
           <h1 className="title-name">{name === null ? "New job" : `Edit ${name}`}</h1>
+          {host !== HOME && <div className="title-sub">on {host}</div>}
         </div>
       </header>
+      <HostGate host={host}>
       <main className="launcher job-form">
         {name === null && (
           <label className="field">
@@ -427,6 +439,7 @@ export function JobForm({ name }: { name: string | null }) {
           </p>
         )}
       </main>
+      </HostGate>
       <footer className="dock item-dock">
         <button className="primary save" disabled={busy} onClick={() => void save()}>
           {busy ? "Saving…" : "Save"}

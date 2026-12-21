@@ -2,6 +2,8 @@
 // Wiki are tabs in Memory; Summary, Search and Supervisor are tabs in History.
 // The pages they used to be at redirect, so old links and bookmarks still land.
 
+import { HOME } from "./fleet";
+
 export const HASH = {
   inbox: "#/",
   /** Chats (#452), a section of their own. One open is `#/chat/<session>`. */
@@ -59,8 +61,52 @@ export const chatHash = (session: number) => `${HASH.chat}/${session}`;
 /** An ended chat, read without starting it (#498), by its history key. */
 export const pastChatHash = (key: string) => `${HASH.chat}/p/${key}`;
 
-/** One doc in Memory's Docs tab, by its key (never a path). */
-export const docHash = (key: string) => `${HASH.docs}/${encodeURIComponent(key)}`;
+/** A machine name, as an address names a host (`@box`). */
+export const HOST_RE = "[a-z0-9-]{1,63}";
+/** The `@box` an address on another host ends its thing with (#492); none at home. */
+export const atHost = (host: string) => (host === HOME ? "" : `@${host}`);
+
+/** One doc in Memory's Docs tab, by its key (never a path), on `host`. */
+export const docHash = (key: string, host: string = HOME) => `${HASH.docs}/${encodeURIComponent(key)}${atHost(host)}`;
+/** A backlog item, or `new` for writing one down, on `host`. */
+export const itemHash = (id: number | "new", host: string = HOME) => `${HASH.backlog}/${id}${atHost(host)}`;
+
+/** A thing on one host, as its address names it (#492): a backlog item (`null`
+ * for a new one), a doc by its key, a job (`null` name for a new one; `edit` for
+ * its form). The host is `HOME` when the address has no `@box`. */
+export type Thing =
+  | { page: "item"; id: number | null; host: string }
+  | { page: "doc"; key: string; host: string }
+  | { page: "job"; name: string; host: string }
+  | { page: "job-form"; name: string | null; host: string };
+
+const AT = `(?:@(${HOST_RE}))?`;
+const ITEM = new RegExp(`^#/backlog/(new|\\d+)${AT}$`);
+// A key is digits or `p` and hex, so a hand-typed `%` is just not a doc.
+const DOC = new RegExp(`^#/memory/docs/([^/@]+)${AT}$`);
+const NEW_JOB = new RegExp(`^#/jobs/new${AT}$`);
+const JOB = new RegExp(`^#/job/([^/@]+)${AT}(/edit)?$`);
+
+/** The thing `hash` names, or null for any other address, or a job name that
+ * doesn't decode. */
+export function parseThing(hash: string): Thing | null {
+  const b = ITEM.exec(hash);
+  if (b) return { page: "item", id: b[1] === "new" ? null : Number(b[1]), host: b[2] ?? HOME };
+  const d = DOC.exec(hash);
+  if (d) return { page: "doc", key: d[1], host: d[2] ?? HOME };
+  const n = NEW_JOB.exec(hash);
+  if (n) return { page: "job-form", name: null, host: n[1] ?? HOME };
+  const j = JOB.exec(hash);
+  if (!j) return null;
+  let name: string;
+  try {
+    name = decodeURIComponent(j[1]);
+  } catch {
+    return null;
+  }
+  const host = j[2] ?? HOME;
+  return j[3] ? { page: "job-form", name, host } : { page: "job", name, host };
+}
 
 const MOVED: Record<string, string> = {
   "#/decisions": HASH.memory,

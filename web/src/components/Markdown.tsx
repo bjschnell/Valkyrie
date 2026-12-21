@@ -1,4 +1,5 @@
 import { docHash } from "../lib/routes";
+import { HOME } from "../lib/fleet";
 import { memo, useMemo, type HTMLAttributes, type ReactNode } from "react";
 import { parseInline, parseMarkdown, type MdBlock } from "../lib/chat";
 import { quoteOf } from "../lib/docs";
@@ -10,6 +11,8 @@ export type RelResolver = (href: string) => string | null;
 
 /** Where a `[[wikilink]]` goes: a doc's key, or null when no doc goes by that name. */
 export type WikiResolver = (target: string) => string | null;
+/** A resolver and the host its docs are on. */
+type Wiki = { find: WikiResolver; host: string };
 
 /**
  * Commenting on blocks (ADR-0021 §6): headings, paragraphs, list items and code
@@ -61,19 +64,23 @@ export const Markdown = memo(function Markdown({
   text,
   className,
   wiki,
+  wikiHost = HOME,
   rel,
   comments,
 }: {
   text: string;
   className?: string;
   wiki?: WikiResolver;
+  /** The host `wiki`'s docs are on, which its links open on (#492). */
+  wikiHost?: string;
   rel?: RelResolver;
   comments?: BlockComments;
 }) {
   const parsed = useMemo(() => parseMarkdown(text), [text]);
+  const docs = useMemo(() => (wiki ? { find: wiki, host: wikiHost } : undefined), [wiki, wikiHost]);
   return (
     <div className={className ? `md ${className}` : "md"}>
-      <Blocks blocks={parsed} wiki={wiki} rel={rel} comments={comments} />
+      <Blocks blocks={parsed} wiki={docs} rel={rel} comments={comments} />
     </div>
   );
 });
@@ -89,7 +96,7 @@ function Blocks({
   depth = 0,
 }: {
   blocks: MdBlock[];
-  wiki?: WikiResolver;
+  wiki?: Wiki;
   rel?: RelResolver;
   comments?: BlockComments;
   depth?: number;
@@ -206,14 +213,14 @@ function Blocks({
   );
 }
 
-function inlines(text: string, wiki?: WikiResolver, rel?: RelResolver): ReactNode[] {
+function inlines(text: string, wiki?: Wiki, rel?: RelResolver): ReactNode[] {
   return parseInline(text).map((part, i) => {
     switch (part.t) {
       case "wiki": {
-        const key = wiki?.(part.target) ?? null;
+        const key = wiki?.find(part.target) ?? null;
         if (key === null) return wiki ? <span key={i} className="md-wiki missing" title="No doc goes by that name">{part.v}</span> : `[[${part.v}]]`;
         return (
-          <a key={i} className="md-wiki" href={docHash(key)}>
+          <a key={i} className="md-wiki" href={docHash(key, wiki?.host)}>
             {part.v}
           </a>
         );

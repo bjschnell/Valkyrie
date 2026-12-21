@@ -1,4 +1,6 @@
-import { docHash, HASH } from "../lib/routes";
+import { atHost, docHash, HASH } from "../lib/routes";
+import { HOME } from "../lib/fleet";
+import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MemoryTabs } from "./Nav";
 import type { CommentState, DeletedDoc, Doc, DocComment, DocVersion } from "../proto";
@@ -19,6 +21,8 @@ import {
   saveDoc,
   toast,
   undeleteDoc,
+  itemsOn,
+  statusOn,
   useApp,
 } from "../store";
 import { useCached } from "../cache";
@@ -49,21 +53,28 @@ function byline(d: Doc): string {
  * repository's, newest first. Opening the list marks what's in it read.
  */
 export function DocsList() {
-  const status = useApp((s) => s.status);
+  const host = usePicked();
+  const status = useApp((s) => statusOn(s, host));
   // The marks show what was new before this visit; then it's all read.
-  const { data, failed, reload } = useCached("docs", allDocs, (got) => docsSeen(got.at));
+  const { data, failed, reload } = useCached(
+    `docs${atHost(host)}`,
+    () => allDocs(host),
+    (got) => docsSeen(got.at, host),
+    host,
+  );
   const docs = data?.docs ?? null;
   const [gone, setGone] = useState<DeletedDoc[]>([]);
   useBack("docs", "#/");
 
   useEffect(() => {
+    setGone([]);
     if (status !== "open") return;
     let live = true;
-    void deletedDocs().then((ds) => live && setGone(ds));
+    void deletedDocs(host).then((ds) => live && setGone(ds));
     return () => {
       live = false;
     };
-  }, [status]);
+  }, [status, host]);
 
   const groups = docs ? grouped(docs) : [];
   return (
@@ -75,9 +86,11 @@ export function DocsList() {
         <div className="title">
           <h1 className="title-name">Docs</h1>
         </div>
+        <HostPicker />
       </header>
       <MemoryTabs />
       <main className="inbox">
+        <HostGate host={host}>
         {docs === null && (failed ? <ErrorState what="the docs" why={failed} onRetry={reload} /> : <Loading />)}
         {docs !== null && docs.length === 0 && (
           <EmptyState
@@ -97,7 +110,7 @@ export function DocsList() {
                   key={d.key || d.path}
                   className="row doc-row"
                   disabled={!d.key}
-                  onClick={() => d.key && go(docHash(d.key))}
+                  onClick={() => d.key && go(docHash(d.key, host))}
                 >
                   <span className="tag">{d.kind}</span>
                   <span className="row-main">
@@ -110,7 +123,8 @@ export function DocsList() {
             </div>
           </section>
         ))}
-        {gone.length > 0 && <Deleted gone={gone} />}
+        {gone.length > 0 && <Deleted gone={gone} host={host} />}
+        </HostGate>
       </main>
     </div>
   );
@@ -120,14 +134,14 @@ export function DocsList() {
  * Docs you deleted here, kept for 30 days (the last 50), newest first: folded
  * away, with Put back on each, so a missed Undo isn't the end of it.
  */
-function Deleted({ gone }: { gone: DeletedDoc[] }) {
+function Deleted({ gone, host }: { gone: DeletedDoc[]; host: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const putBack = async (d: DeletedDoc) => {
     setBusy(d.token);
     try {
-      const back = await undeleteDoc(d.token);
+      const back = await undeleteDoc(d.token, host);
       toast(back.path === d.path ? `Put back “${d.title}”.` : `Put back as ${back.path}: a file took its name.`);
-      go(docHash(back.key || ""));
+      go(docHash(back.key || "", host));
     } catch (e) {
       toast(`Couldn't put it back: ${(e as Error).message}`);
       setBusy(null);
@@ -184,9 +198,10 @@ type Mode = "read" | "edit" | "history";
  * session that wrote it hears it at its next prompt. Light editing, history and
  * delete (§7): heavy editing belongs in Obsidian.
  */
-export function DocView({ docKey }: { docKey: string }) {
-  const status = useApp((s) => s.status);
-  const items = useApp((s) => s.items);
+export function DocView({ docKey, host }: { docKey: string; host: string }) {
+  // The host its address names (#492), whatever the picker shows.
+  const status = useApp((s) => statusOn(s, host));
+  const items = useApp((s) => itemsOn(s, host));
   const [doc, setDoc] = useState<Doc | null>(null);
   const [list, setList] = useState<Doc[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -210,23 +225,23 @@ export function DocView({ docKey }: { docKey: string }) {
     setComments([]);
     setDraft(null);
     setMode("read");
-    openDoc(docKey).then(
+    openDoc(docKey, host).then(
       (d) => {
         if (!live) return;
         setDoc(d);
         if (d.id > 0)
-          docComments(docKey).then(
+          docComments(docKey, host).then(
             (cs) => live && setComments(cs),
             () => undefined,
           );
       },
       (e: Error) => live && setError(e.message),
     );
-    void allDocs().then((got) => live && got && setList(got.docs));
+    void allDocs(host).then((got) => live && got && setList(got.docs));
     return () => {
       live = false;
     };
-  }, [status, docKey, retry]);
+  }, [status, docKey, host, retry]);
 
   const wiki = useMemo(() => resolver(list), [list]);
   const text = useMemo(() => (doc?.text ? body(doc.text) : ""), [doc]);
@@ -244,13 +259,13 @@ export function DocView({ docKey }: { docKey: string }) {
   const written = (d: Doc) => {
     setDoc(d);
     setMode("read");
-    if (d.key && d.key !== docKey) location.replace(docHash(d.key));
+    if (d.key && d.key !== docKey) location.replace(docHash(d.key, host));
   };
 
   const remove = async () => {
     if (!doc?.hash) return;
     try {
-      const got = await deleteDoc(docKey, doc.hash);
+      const got = await deleteDoc(docKey, doc.hash, host);
       if ("conflict" in got) {
         setDoc(got.conflict);
         toast("It changed since you opened it. This is the new version: delete again to delete it.");
@@ -261,8 +276,8 @@ export function DocView({ docKey }: { docKey: string }) {
       toast(`Deleted “${title}”.`, {
         label: "Undo",
         run: () =>
-          void undeleteDoc(got.token).then(
-            (d) => go(docHash(d.key || "")),
+          void undeleteDoc(got.token, host).then(
+            (d) => go(docHash(d.key || "", host)),
             (e: Error) => toast(`Couldn't put it back: ${e.message}`),
           ),
       });
@@ -280,10 +295,11 @@ export function DocView({ docKey }: { docKey: string }) {
         </button>
         <div className="title">
           <h1 className="title-name">{doc?.title || "Doc"}</h1>
-          {doc && <div className="title-sub">{byline(doc)}</div>}
+          {doc && <div className="title-sub">{byline(doc)}{host !== HOME && ` · on ${host}`}</div>}
         </div>
       </header>
       <main className="inbox doc-page">
+        <HostGate host={host}>
         {error && (validKey(docKey) ? <ErrorState what="the doc" why={error} onRetry={() => setRetry((n) => n + 1)} /> : <EmptyState title={error} action={{ label: "Back to docs", run: () => go(HASH.docs) }} />)}
         {!doc && !error && <Loading rows={6} />}
         {doc && (
@@ -319,6 +335,7 @@ export function DocView({ docKey }: { docKey: string }) {
               <Editor
                 doc={doc}
                 docKey={docKey}
+                host={host}
                 wiki={wiki}
                 onDone={(d) => (d ? written(d) : setMode("read"))}
               />
@@ -327,6 +344,7 @@ export function DocView({ docKey }: { docKey: string }) {
               <History
                 doc={doc}
                 docKey={docKey}
+                host={host}
                 onRestored={(d) => {
                   written(d);
                   toast("Restored. What it replaced is in its history.");
@@ -343,12 +361,12 @@ export function DocView({ docKey }: { docKey: string }) {
             {canComment && comments.length === 0 && !draft && (
               <div className="doc-hint">Tap a heading, paragraph, list item or code block to comment on it.</div>
             )}
-            <Markdown text={text} className="doc-body" wiki={wiki} comments={blocks} />
+            <Markdown text={text} className="doc-body" wiki={wiki} wikiHost={host} comments={blocks} />
             {comments.length > 0 && (
               <CommentList
                 comments={comments}
                 onResolve={(id) =>
-                  resolveComment(docKey, id).then(setComments, (e: Error) => toast(`Couldn't close it: ${e.message}`))
+                  resolveComment(docKey, id, host).then(setComments, (e: Error) => toast(`Couldn't close it: ${e.message}`))
                 }
               />
             )}
@@ -359,7 +377,7 @@ export function DocView({ docKey }: { docKey: string }) {
                 onCancel={() => setDraft(null)}
                 onSend={async (words) => {
                   try {
-                    const got = await commentDoc(docKey, draft.quote, words);
+                    const got = await commentDoc(docKey, draft.quote, words, host);
                     setComments(got.comments);
                     setDraft(null);
                     toast(
@@ -379,6 +397,7 @@ export function DocView({ docKey }: { docKey: string }) {
             )}
           </>
         )}
+        </HostGate>
       </main>
     </div>
   );
@@ -492,11 +511,13 @@ function Lines({ text, other }: { text: string; other: string }) {
 function Editor({
   doc,
   docKey,
+  host,
   wiki,
   onDone,
 }: {
   doc: Doc;
   docKey: string;
+  host: string;
   wiki: (target: string) => string | null;
   onDone: (written: Doc | null) => void;
 }) {
@@ -514,7 +535,7 @@ function Editor({
     if (busy) return;
     setBusy(true);
     try {
-      const got = await saveDoc(docKey, over, text);
+      const got = await saveDoc(docKey, over, text, host);
       if (got.conflict) {
         setTheirs(got.doc);
         setPreview(false);
@@ -579,7 +600,7 @@ function Editor({
         </button>
       </div>
       {preview ? (
-        <Markdown text={text} className="doc-body doc-preview" wiki={wiki} />
+        <Markdown text={text} className="doc-body doc-preview" wiki={wiki} wikiHost={host} />
       ) : (
         <div className="field">
           <textarea
@@ -630,11 +651,13 @@ function kb(bytes: number): string {
 function History({
   doc,
   docKey,
+  host,
   onRestored,
   onChanged,
 }: {
   doc: Doc;
   docKey: string;
+  host: string;
   onRestored: (d: Doc) => void;
   onChanged: (d: Doc) => void;
 }) {
@@ -647,7 +670,7 @@ function History({
   useEffect(() => {
     let live = true;
     setError(null);
-    docHistory(docKey).then(
+    docHistory(docKey, undefined, host).then(
       (got) => live && setVersions(got.versions),
       (e: Error) => live && setError(e.message),
     );
@@ -658,7 +681,7 @@ function History({
 
   const peek = (version: string) => {
     if (open?.version === version) return setOpen(null);
-    docHistory(docKey, version).then(
+    docHistory(docKey, version, host).then(
       (got) => setOpen({ version, text: body(got.text ?? "") }),
       (e: Error) => toast(`Couldn't open it: ${e.message}`),
     );
@@ -668,7 +691,7 @@ function History({
     if (busy || !doc.hash) return;
     setBusy(true);
     try {
-      const got = await restoreDoc(docKey, doc.hash, version);
+      const got = await restoreDoc(docKey, doc.hash, version, host);
       if (got.conflict) onChanged(got.doc);
       else onRestored(got.doc);
     } catch (e) {
