@@ -11,6 +11,7 @@ mod hostlisten;
 mod hostproxy;
 pub mod notify;
 pub mod places;
+pub mod probe;
 pub mod proof;
 pub mod push;
 mod relay;
@@ -361,8 +362,24 @@ pub(crate) fn host_router(app: Arc<App>) -> Router {
     Router::new()
         .route("/api/pair", post(host_pair))
         .route("/api/watch", post(host_watch))
+        .route("/api/hello", get(host_hello))
         .route("/ws", get(host_ws))
         .with_state(app)
+}
+
+/// `/api/hello` over the host listener (ADR-0026 §4): this host's release and
+/// protocol, for a connections screen that holds no token here (the TUI's).
+/// The gate already let in only the user's own machines, and nothing here
+/// says more than the version.
+async fn host_hello() -> Response {
+    Json(hello()).into_response()
+}
+
+fn hello() -> serde_json::Value {
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "protocol": valkyrie_proto::PROTOCOL,
+    })
 }
 
 /// `/api/pair` over the host listener: the device is named for the machine it

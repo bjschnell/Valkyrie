@@ -79,7 +79,7 @@ pub(crate) fn locate_live() -> Locate {
     })
 }
 
-fn tailscale_status() -> Option<serde_json::Value> {
+pub(crate) fn tailscale_status() -> Option<serde_json::Value> {
     let out = crate::tailscale::command()
         .args(["status", "--json"])
         .stderr(std::process::Stdio::null())

@@ -12,6 +12,7 @@ mod clip;
 mod comments;
 mod compose;
 mod conflict;
+mod connections;
 mod diff;
 mod digest;
 mod docs;
@@ -114,6 +115,21 @@ static ADD_DEVICE: std::sync::OnceLock<fn() -> Result<String, String>> = std::sy
 pub fn on_add_device(f: fn() -> Result<String, String>) {
     let _ = ADD_DEVICE.set(f);
 }
+
+/// How the connections page asks its hosts (`on_probe_hosts`).
+type ProbeHosts = fn(&[String]) -> Vec<valkyrie_proto::HostProbe>;
+
+static PROBE_HOSTS: std::sync::OnceLock<ProbeHosts> = std::sync::OnceLock::new();
+
+/// Sets how the connections page (ADR-0026 §4) asks each of `hosts` what it
+/// runs, without a token: `f` blocks for a few seconds, on its own thread.
+pub fn on_probe_hosts(f: ProbeHosts) {
+    let _ = PROBE_HOSTS.set(f);
+}
+
+/// How often the connections page asks its hosts again while it's open: lists
+/// are live, so it has no reload key.
+const PROBE_EVERY: Duration = Duration::from_secs(15);
 
 static REMOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -343,6 +359,14 @@ struct App {
     keys_page: Option<KeysPage>,
     /// The web server page is open (Enter on the settings panel's Web server row).
     web_page: Option<webserver::Page>,
+    /// The connections page is open (Enter on the settings panel's Connections
+    /// row, ADR-0026 §4).
+    conn_page: Option<connections::Page>,
+    /// When each host last answered, kept from one opening of the page to the next.
+    hosts_seen: std::collections::HashMap<String, u64>,
+    /// The hosts' answers, while a check is out, and when it went.
+    probe_rx: Option<tokio::sync::oneshot::Receiver<Vec<valkyrie_proto::HostProbe>>>,
+    probed_at: Option<Instant>,
     /// What following main last did, as the daemon said when the settings panel
     /// opened (backlog #377); shown under the panel on its row.
     follow_status: Option<String>,
@@ -586,6 +610,10 @@ impl App {
             settings_cursor: None,
             keys_page: None,
             web_page: None,
+            conn_page: None,
+            hosts_seen: Default::default(),
+            probe_rx: None,
+            probed_at: None,
             follow_status: None,
             digest: None,
             supervisor: None,
@@ -745,6 +773,8 @@ impl App {
                     if self.web_page.as_ref().is_some_and(|p| p.editing.is_none()) {
                         self.load_web(None, None, None).await;
                     }
+                    // What the hosts said, and asking again, while their page is open.
+                    self.conn_tick();
                     // An editor that ended while you were elsewhere.
                     self.finish_edit().await;
                     self.update_preview().await;
@@ -990,6 +1020,9 @@ impl App {
         if self.web_page.is_some() {
             return self.web_page_keys(&bytes).await;
         }
+        if self.conn_page.is_some() {
+            return self.conn_page_keys(&bytes).await;
+        }
         if self.keys_page.is_some() {
             return self.keys_page_keys(&bytes);
         }
@@ -1139,6 +1172,9 @@ impl App {
         };
         if self.web_page.is_some() {
             return self.web_page_keys(&bytes).await;
+        }
+        if self.conn_page.is_some() {
+            return self.conn_page_keys(&bytes).await;
         }
         if self.keys_page.is_some() {
             return self.keys_page_keys(&bytes);
@@ -2917,6 +2953,14 @@ impl App {
                     self.change_daemons(Field::ALL[cursor]).await
                 }
                 b"h" | b"\x1b[D" | b"\x1bOD" => self.change(Field::ALL[cursor], -1),
+                // The user's other machines (ADR-0026 §4).
+                b"\r" | b"l" | b"\x1b[C" | b"\x1bOC" | b" "
+                    if Field::ALL[cursor] == Field::Connections =>
+                {
+                    self.settings_cursor = None;
+                    self.open_connections().await;
+                    return;
+                }
                 // The web server has a page of its own (backlog #321).
                 b"\r" if Field::ALL[cursor] == Field::WebServer => {
                     self.settings_cursor = None;
@@ -3076,6 +3120,160 @@ impl App {
                 }
                 webserver::Do::Set { on, listen, url } => self.load_web(on, listen, url).await,
                 webserver::Do::Host(on) => self.load_web_host(on).await,
+            }
+        }
+    }
+
+    /// Opens the connections page: the daemon's `hosts`, where the web app is,
+    /// then a check of each host.
+    async fn open_connections(&mut self) {
+        let mut page = connections::Page {
+            seen: self.hosts_seen.clone(),
+            remote: remote().map(str::to_owned),
+            ..Default::default()
+        };
+        if let Ok(Ok(state)) = tokio::time::timeout(
+            PREVIEW_WAIT,
+            self.client.web_server_config(None, None, None),
+        )
+        .await
+        {
+            page.web_url = Some(state.url.unwrap_or(state.default_url));
+        }
+        self.conn_page = Some(page);
+        self.load_hosts(None).await;
+    }
+
+    /// Sets `hosts` if `Some`, reads it back onto the page, and checks the hosts.
+    async fn load_hosts(&mut self, set: Option<Vec<String>>) {
+        let asked = tokio::time::timeout(PREVIEW_WAIT * 4, self.client.hosts(set)).await;
+        let hosts = match asked {
+            Ok(Ok(hosts)) => Ok(hosts),
+            Ok(Err(e)) => Err(format!("{e:#}")),
+            Err(_) => Err("the daemon didn't answer".into()),
+        };
+        if let Some(page) = &mut self.conn_page {
+            page.listed(hosts);
+        }
+        self.probe_hosts();
+    }
+
+    /// Asks each listed host what it runs, on a thread of its own; `conn_tick`
+    /// picks up the answer. Not under `--remote`: the list is that machine's,
+    /// and this one's tailnet isn't where it looks.
+    fn probe_hosts(&mut self) {
+        let Some(page) = &mut self.conn_page else {
+            return;
+        };
+        let (Some(hosts), None, Some(probe)) = (&page.hosts, &page.remote, PROBE_HOSTS.get())
+        else {
+            return;
+        };
+        if hosts.is_empty() {
+            return;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let hosts = hosts.clone();
+        let probe = *probe;
+        std::thread::spawn(move || {
+            let _ = tx.send(probe(&hosts));
+        });
+        page.checking = true;
+        self.probe_rx = Some(rx);
+        self.probed_at = Some(Instant::now());
+    }
+
+    /// Each second while the connections page is open: the hosts' answers when
+    /// they come, and a new check every `PROBE_EVERY`.
+    fn conn_tick(&mut self) {
+        let Some(page) = &mut self.conn_page else {
+            self.probe_rx = None;
+            return;
+        };
+        if let Some(rx) = &mut self.probe_rx {
+            match rx.try_recv() {
+                Ok(probes) => {
+                    page.probed(probes, now_ms());
+                    self.hosts_seen.clone_from(&page.seen);
+                    self.probe_rx = None;
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                Err(_) => {
+                    page.checking = false;
+                    self.probe_rx = None;
+                }
+            }
+            return;
+        }
+        if self.probed_at.is_none_or(|at| at.elapsed() >= PROBE_EVERY) {
+            self.probe_hosts();
+        }
+    }
+
+    /// Opens host `name`'s sessions: `valk --remote NAME` in a session of its
+    /// own, or the one already open for it.
+    async fn open_host(&mut self, name: String) {
+        let title = format!("on {name}");
+        let running = self
+            .sessions
+            .iter()
+            .find(|s| s.name == title && s.exited.is_none())
+            .map(|s| s.id);
+        if let Some(id) = running {
+            self.conn_page = None;
+            return self.attach(id).await;
+        }
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe.display().to_string(),
+            Err(e) => return self.say(format!("couldn't find this valk: {e}")),
+        };
+        let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
+        let spec = SpawnSpec {
+            command: vec![exe, "--remote".into(), name.clone()],
+            cwd: None,
+            name: Some(title),
+            size,
+            env: spawn_env(),
+            ..Default::default()
+        };
+        match self.client.spawn(spec).await {
+            Ok(info) => {
+                self.conn_page = None;
+                self.refresh().await;
+                self.attach(info.id).await;
+            }
+            Err(e) => self.say(format!("couldn't open {name}: {e:#}")),
+        }
+    }
+
+    /// Keys while the connections page is open; Esc goes back to the settings
+    /// panel, on the Connections row.
+    async fn conn_page_keys(&mut self, mut keys: &[u8]) {
+        while let Some(page) = &mut self.conn_page
+            && !keys.is_empty()
+        {
+            let key = next_key(keys);
+            let whole = key.len() == keys.len();
+            keys = &keys[key.len()..];
+            // Not keys: a legacy mouse report's three bytes, and pasted text.
+            if key == b"\x1b[M" {
+                keys = &keys[keys.len().min(3)..];
+                continue;
+            }
+            if key == b"\x1b[200~" {
+                let end = keys.windows(6).position(|w| w == b"\x1b[201~");
+                keys = &keys[end.map_or(keys.len(), |i| i + 6)..];
+                continue;
+            }
+            match page.key(key, whole) {
+                connections::Do::Nothing => {}
+                connections::Do::Close => {
+                    self.conn_page = None;
+                    self.settings_cursor = Field::ALL.iter().position(|&f| f == Field::Connections);
+                    return;
+                }
+                connections::Do::Set(hosts) => self.load_hosts(Some(hosts)).await,
+                connections::Do::Open(name) => return self.open_host(name).await,
             }
         }
     }
@@ -6901,6 +7099,10 @@ impl App {
                 dim(frame, area, t);
                 page.draw(frame, t);
             }
+            if let Some(page) = &self.conn_page {
+                dim(frame, area, t);
+                page.draw(frame, t, now_ms());
+            }
             self.draw_switcher(frame);
         })?;
         Ok(())
@@ -9463,7 +9665,10 @@ impl App {
             "change ".fg(t.muted),
         ];
         // The web server's address and URL are on a page of their own.
-        if Field::ALL.get(cursor) == Some(&Field::WebServer) {
+        if matches!(
+            Field::ALL.get(cursor),
+            Some(&Field::WebServer | &Field::Connections)
+        ) {
             hints.extend([" ↩ ".fg(t.accent).bold(), "more ".fg(t.muted)]);
         }
         hints.extend([
@@ -11808,6 +12013,9 @@ mod tests {
                             run: valkyrie_proto::WebRun::Running,
                             host: Default::default(),
                         },
+                    },
+                    ClientMsg::Hosts { set, .. } => Reply::Hosts {
+                        hosts: set.unwrap_or_else(|| vec!["box".into()]),
                     },
                     ClientMsg::FollowMain { on, .. } => Reply::FollowMain {
                         state: valkyrie_proto::FollowMainState {
@@ -15290,6 +15498,94 @@ mod tests {
 
         app.on_input(b"\x1b".to_vec()).await;
         assert!(app.web_page.is_none());
+        assert_eq!(app.settings_cursor, Some(row));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_connections_row_opens_its_page_and_esc_comes_back() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use valkyrie_proto::{HostAnswer, HostProbe};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-conn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let socket = dir.join("s.sock");
+        valkyrie_proto::ensure_private_dir(&dir).unwrap();
+        // A daemon that never answers: the page says so and still closes.
+        let _listener = valkyrie_proto::ipc::Listener::bind(&socket).unwrap();
+        let (client, _) = Client::connect(&socket).await.unwrap();
+        let mut app = App::new(client, PathBuf::new());
+        app.settings = Settings::default();
+        app.settings_file = dir.join("valkyrie/settings.toml");
+        app.on_home_key(HomeKey::Settings).await;
+        let row = Field::ALL
+            .iter()
+            .position(|&f| f == Field::Connections)
+            .unwrap();
+        app.on_input(b"j".repeat(row)).await;
+        app.on_input(b"\r".to_vec()).await;
+        assert_eq!(app.settings_cursor, None);
+        let page = app
+            .conn_page
+            .as_mut()
+            .expect("Enter opens the connections page");
+        assert_eq!(page.error.as_deref(), Some("the daemon didn't answer"));
+
+        page.web_url = Some("https://thor.tail1.ts.net".into());
+        page.listed(Ok(vec!["box".into(), "laptop:7900".into()]));
+        page.probed(
+            vec![
+                HostProbe {
+                    entry: "box".into(),
+                    answer: HostAnswer::Hello {
+                        version: "0.9.1".into(),
+                        protocol: valkyrie_proto::PROTOCOL,
+                    },
+                    pushes: true,
+                },
+                HostProbe {
+                    entry: "laptop:7900".into(),
+                    answer: HostAnswer::Hello {
+                        version: "0.8.0".into(),
+                        protocol: valkyrie_proto::PROTOCOL - 1,
+                    },
+                    pushes: false,
+                },
+            ],
+            now_ms(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.conn_page
+                    .as_ref()
+                    .unwrap()
+                    .draw(frame, app.settings.theme, now_ms())
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let screen: String = (0..24)
+            .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect();
+        for want in [
+            "Connections",
+            "This machine",
+            "box",
+            "reachable",
+            "0.9.1 · seen <1m ago · pushes through home",
+            "valk --remote box",
+            "laptop :7900",
+            "outdated",
+            "upgrade one of them",
+            "no pushes from it yet",
+            "https://thor.tail1.ts.net",
+            "open",
+        ] {
+            assert!(screen.contains(want), "{want}: {screen}");
+        }
+
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.conn_page.is_none());
         assert_eq!(app.settings_cursor, Some(row));
         std::fs::remove_dir_all(&dir).unwrap();
     }
