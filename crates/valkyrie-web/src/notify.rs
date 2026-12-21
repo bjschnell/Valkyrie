@@ -19,6 +19,10 @@
 //! An unattended run's report (backlog #450) is another matter: its job said
 //! whether to push (always, on failure, never), so it goes at once, away or
 //! not, as a `valk notify` does. It never counts on the badge.
+//!
+//! The same rules run for each other host this server follows (`relay`, backlog
+//! #456): its notes say which machine (`Note::on_host`), and the badge counts
+//! every host's waiting items.
 
 use crate::App;
 use crate::auth::Subscription;
@@ -75,6 +79,25 @@ pub struct Note {
 }
 
 impl Note {
+    /// This note as one from host `host` (ADR-0026 §5): its title says so, its
+    /// tags (its own and those it closes) are that host's, so they never close or
+    /// replace home's, and a tap opens that host's session. A report or notice
+    /// opens the Inbox: the app has no page for another host's report yet.
+    pub fn on_host(mut self, host: &str) -> Note {
+        self.title = format!("{} · on {host}", self.title);
+        self.tag = format!("{}@{host}", self.tag);
+        for t in &mut self.clear {
+            *t = format!("{t}@{host}");
+        }
+        self.url = Some(match self.session {
+            Some(id) => format!("/#/s/{id}@{host}"),
+            None => "/".into(),
+        });
+        // Nobody reads its screen from here (a watch link can't).
+        self.from_screen = false;
+        self
+    }
+
     pub fn payload(&self) -> Vec<u8> {
         let mut note = self.clone();
         loop {
@@ -316,7 +339,7 @@ impl Watch {
     }
 
     /// The app icon's badge: the attention queue's length, as the open app shows it.
-    fn badge(&self) -> usize {
+    pub(crate) fn badge(&self) -> usize {
         self.queue_len + self.moves_len + self.proposals_len + self.records_len
     }
 
@@ -576,22 +599,27 @@ async fn watch_daemon(
                     watch.queue(&items, app.visible(), now_ms());
                     // A move counts on the badge, never as a push (#359).
                     watch.moves(moves.len());
+                    app.badge_total(None, watch.badge());
                 }
                 Some(ServerMsg::Proposals { items }) => {
-                    watch.proposals(&items, app.visible(), now_ms())
+                    watch.proposals(&items, app.visible(), now_ms());
+                    app.badge_total(None, watch.badge());
                 }
                 Some(ServerMsg::Items { items, launches }) => {
                     watch.records(&items, launches.len());
-                    watch.launches(&launches, app.visible(), now_ms())
+                    watch.launches(&launches, app.visible(), now_ms());
+                    app.badge_total(None, watch.badge());
                 }
                 Some(ServerMsg::Reports { items }) => {
-                    for note in watch.reports(&items) {
+                    for mut note in watch.reports(&items) {
+                        note.badge = app.badge_total(None, watch.badge());
                         let d = send(app, &note, None).await;
                         tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed a report");
                     }
                 }
                 Some(ServerMsg::Notice { text, sound }) => {
-                    let note = watch.notice(&text, sound, now_ms());
+                    let mut note = watch.notice(&text, sound, now_ms());
+                    note.badge = app.badge_total(None, watch.badge());
                     let d = send(app, &note, None).await;
                     tracing::info!(sent = d.sent, of = d.subscribed, "pushed a notice");
                 }
@@ -612,6 +640,7 @@ async fn watch_daemon(
                     {
                         note.body = line;
                     }
+                    note.badge = app.badge_total(None, watch.badge());
                     let d = send(app, &note, None).await;
                     tracing::info!(session = note.session, sent = d.sent, of = d.subscribed, "pushed");
                 }
@@ -755,6 +784,24 @@ mod tests {
         let notes = w.reports(&next);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].clear, ["report-2"]);
+    }
+
+    /// Another host's note says which, keeps its tags apart from home's, and a
+    /// tap opens that host's session (backlog #456).
+    #[test]
+    fn a_far_hosts_note_names_it_and_opens_its_session() {
+        let mut w = Watch::default();
+        w.queue(&[], false, 0);
+        w.queue(&[item(3, AgentState::NeedsInput, 1, false)], false, AWAY_MS);
+        let mut n = w.due(AWAY_MS + GRACE_MS, 0, false).remove(0);
+        n.clear = vec!["s2".into()];
+        n.from_screen = true;
+        let n = n.on_host("box");
+        assert!(n.title.ends_with(" · on box"), "{}", n.title);
+        assert_eq!(n.tag, "s3@box");
+        assert_eq!(n.clear, ["s2@box"]);
+        assert_eq!(n.url.as_deref(), Some("/#/s/3@box"));
+        assert!(!n.from_screen, "nobody reads a far screen");
     }
 
     #[test]

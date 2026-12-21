@@ -3,7 +3,7 @@
 // unreachable is a row that says so; home and the other hosts carry on.
 
 import { useRef, useState } from "react";
-import { addHost, removeHost, retryHost, useApp, type FarHost } from "../store";
+import { addHost, removeHost, retryHost, turnOnPushes, useApp, type FarHost } from "../store";
 import { HOME, outdatedLine, reach, seenLine, validEntry, type Reach } from "../lib/fleet";
 import { parseCode } from "../lib/pair";
 import { deviceName } from "../lib/device";
@@ -39,6 +39,13 @@ export function HostTag({ host }: { host: string }) {
   return <span className="tag host-tag">{host === HOME ? "home" : host}</span>;
 }
 
+/** What a row says about pushes (#456): only once the server says which hosts
+ * it relays, and only for a host this browser is paired with. */
+function pushLine(h: FarHost, watching: string[] | null, name: string): string | null {
+  if (watching === null || !h.paired) return null;
+  return watching.includes(name) ? "Pushes to this phone through home" : "No pushes from it yet";
+}
+
 /** What a row says under its name: why it isn't connected, or its version. */
 function detail(name: string, h: FarHost, r: Reach): string {
   switch (r) {
@@ -60,6 +67,9 @@ export function Connections() {
   const listed = useApp((s) => s.hostList);
   const now = useApp((s) => s.now);
   const version = useApp((s) => s.version);
+  const watching = useApp((s) => s.watching);
+  const [pushError, setPushError] = useState<{ name: string; why: string } | null>(null);
+  const [turning, setTurning] = useState<string | null>(null);
   const names = Object.keys(hosts);
   const [sel, setSel] = useState(-1);
   const [opened, setOpened] = useState<string | null>(null);
@@ -113,6 +123,19 @@ export function Connections() {
               const h = hosts[name];
               const r = reach(h.status, h.paired);
               const open = opened === name;
+              const pushes = pushLine(h, watching, name);
+              const canWatch = watching !== null && h.paired && r === "connected" && !watching.includes(name);
+              const watch = async () => {
+                setTurning(name);
+                setPushError(null);
+                try {
+                  await turnOnPushes(name);
+                } catch (e) {
+                  setPushError({ name, why: (e as Error).message });
+                } finally {
+                  setTurning(null);
+                }
+              };
               return (
                 <div key={name} className="host-row" role="listitem">
                   <button
@@ -131,6 +154,7 @@ export function Connections() {
                         {h.entry !== name && <span className="tag"> {h.entry.slice(name.length + 1)}</span>}
                       </span>
                       <span className="row-sub">{detail(name, h, r)}</span>
+                      {pushes && <span className="row-sub">{pushes}</span>}
                       <span className="row-sub">
                         <span className="tag">{h.version ?? "version unknown"}</span>{" "}
                         <span className="tag">seen {seenLine(h.seen, now)}</span>
@@ -140,6 +164,11 @@ export function Connections() {
                   </button>
                   {open && (
                     <div className="panel-actions host-actions">
+                      {canWatch && (
+                        <button className="ghost" disabled={turning === name} onClick={() => void watch()}>
+                          {turning === name ? "Turning on…" : "Turn on pushes"}
+                        </button>
+                      )}
                       {r !== "connected" && r !== "unpaired" && (
                         <button className="ghost" onClick={() => retryHost(name)}>
                           Try again
@@ -155,6 +184,7 @@ export function Connections() {
                       </button>
                     </div>
                   )}
+                  {open && pushError?.name === name && <p className="panel-text pair-error">{pushError.why}</p>}
                 </div>
               );
             })}

@@ -13,12 +13,14 @@ pub mod notify;
 pub mod places;
 pub mod proof;
 pub mod push;
+mod relay;
 pub mod tailscale;
 pub mod themes;
 #[cfg(test)]
 mod ts;
 
 use anyhow::{Context, Result};
+use auth::Scope;
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Json, Path, Query, State};
@@ -166,6 +168,11 @@ pub(crate) struct App {
     /// Where `/hosts/{name}/ws` goes for each of the user's other machines
     /// (`hostproxy`, ADR-0026 §3).
     far: hostproxy::Locate,
+    /// What waits on you on each host, home's under `None`, for the badge every
+    /// push carries (`badge_total`).
+    badges: std::sync::Mutex<std::collections::HashMap<Option<String>, usize>>,
+    /// Told when a watch link was kept, so the relay follows it now.
+    relay_wake: tokio::sync::Notify,
 }
 
 impl App {
@@ -191,6 +198,19 @@ impl App {
 
     pub(crate) fn visible(&self) -> bool {
         self.visible.load(Ordering::Relaxed) > 0
+    }
+
+    /// Records host `host`'s count of what waits on you (`None`: home's), and
+    /// gives the count across every host, for a push's badge.
+    pub(crate) fn badge_total(&self, host: Option<&str>, own: usize) -> usize {
+        let mut badges = self.badges.lock().unwrap();
+        badges.insert(host.map(str::to_owned), own);
+        badges.values().sum()
+    }
+
+    /// Leaves host `host` out of the badge: no longer followed.
+    pub(crate) fn badge_forget(&self, host: &str) {
+        self.badges.lock().unwrap().remove(&Some(host.to_owned()));
     }
 }
 
@@ -276,8 +296,11 @@ pub async fn run(opts: Options) -> Result<()> {
         dev: AtomicBool::new(false),
         hosts,
         far: hostproxy::locate_live(),
+        badges: Default::default(),
+        relay_wake: tokio::sync::Notify::new(),
     });
     tokio::spawn(notify::run(app.clone()));
+    tokio::spawn(relay::run(app.clone()));
     if let Some(port) = opts.host_port {
         tokio::spawn(hostlisten::keep(app.clone(), port));
     }
@@ -321,6 +344,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/ws", get(ws))
         .route("/hosts/{name}/ws", get(host_proxy))
         .route("/hosts/{name}/api/pair", post(host_proxy_pair))
+        .route("/hosts/{name}/api/watch", post(host_proxy_watch))
+        .route("/api/watching", get(watching_route))
         .fallback(get(asset))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -335,6 +360,7 @@ fn router(app: Arc<App>) -> Router {
 pub(crate) fn host_router(app: Arc<App>) -> Router {
     Router::new()
         .route("/api/pair", post(host_pair))
+        .route("/api/watch", post(host_watch))
         .route("/ws", get(host_ws))
         .with_state(app)
 }
@@ -347,7 +373,49 @@ async fn host_pair(
     Json(mut req): Json<PairRequest>,
 ) -> Response {
     req.name = format!("{} via {}", req.name.trim(), node.name);
-    pair(State(app), Json(req)).await
+    let token = match app.store.pair(&req.code, &req.name) {
+        Ok(token) => token,
+        Err(e) => return (StatusCode::FORBIDDEN, e.to_string()).into_response(),
+    };
+    tracing::info!(device = req.name, "paired");
+    let watch = req
+        .watch
+        .then(|| app.store.check(&token))
+        .flatten()
+        .and_then(|device| match app.store.new_watch(&node.name, &device) {
+            Ok(watch) => Some(watch),
+            Err(e) => {
+                tracing::warn!(node = node.name, "no watch link: {e:#}");
+                None
+            }
+        });
+    Json(serde_json::json!({ "token": token, "watch": watch })).into_response()
+}
+
+/// `/api/watch` over the host listener (ADR-0026 §5): a full device's token
+/// (`Authorization: Bearer`) makes a watch link for the calling machine, which
+/// replaces its older one. A watch link's own token can't make one.
+async fn host_watch(
+    State(app): State<Arc<App>>,
+    axum::extract::ConnectInfo(node): axum::extract::ConnectInfo<hostlisten::Node>,
+    headers: HeaderMap,
+) -> Response {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .trim();
+    let Some(device) = token_device(&app, token, false) else {
+        return unpaired();
+    };
+    match app.store.new_watch(&node.name, &device) {
+        Ok(watch) => {
+            tracing::info!(node = node.name, by = device.name, "made a watch link");
+            Json(serde_json::json!({ "watch": watch })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
 }
 
 /// `/ws` over the host listener: a device token of this host, never the
@@ -359,6 +427,29 @@ async fn host_ws(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     tracing::debug!(node = node.name, peer = %node.addr, "host listener /ws");
+    let protocols = headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let token = protocols
+        .split(',')
+        .find_map(|p| p.trim().strip_prefix("bearer."))
+        .unwrap_or("");
+    if token_device(&app, token, false).is_none()
+        && let Some(link) = app.store.check_watch(token)
+    {
+        return upgrade
+            .protocols([SUBPROTOCOL])
+            .on_upgrade(move |ws| async move {
+                let mut presence = Presence {
+                    app,
+                    visible: false,
+                };
+                if let Err(e) = bridge(ws, &mut presence, Scope::Watch).await {
+                    tracing::debug!(device = link.name, "watch link ended: {e:#}");
+                }
+            });
+    }
     bridge_for(app, &headers, upgrade, false)
 }
 
@@ -471,6 +562,10 @@ pub fn public_url(given: Option<String>, listen: SocketAddr) -> String {
 struct PairRequest {
     code: String,
     name: String,
+    /// Over the host listener: also make a watch link for the calling machine
+    /// (ADR-0026 §5). The home server asks for one on every host pairing.
+    #[serde(default)]
+    watch: bool,
 }
 
 async fn pair(State(app): State<Arc<App>>, Json(req): Json<PairRequest>) -> Response {
@@ -853,34 +948,34 @@ async fn far_host(app: &Arc<App>, name: &str) -> Result<SocketAddr, hostproxy::R
 /// `/hosts/{name}/api/pair` (ADR-0026 §2): the browser pairs with a far host it
 /// can't reach itself (an https page can't call its plain-http listener). The
 /// checks are `/hosts/{name}/ws`'s; then the body goes to that host's
-/// `/api/pair` as it came, and its answer, the far token included, comes back
-/// as it came: never stored or logged here.
+/// `/api/pair`, asking for a watch link as well (§5), and its answer comes back
+/// as it came, but for the watch link: that one is kept here, for the relay
+/// (`relay`), and the browser never sees it. The far token is never stored or
+/// logged here.
 async fn host_proxy_pair(
     State(app): State<Arc<App>>,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if !same_origin(&headers) {
-        return (StatusCode::FORBIDDEN, "cross-origin").into_response();
-    }
-    if device(&app, &headers).is_none() {
-        return unpaired();
-    }
-    let at = match far_host(&app, &name).await {
+    let at = match far_for_browser(&app, &name, &headers).await {
         Ok(at) => at,
-        Err(r) => {
-            tracing::warn!(host = name, "host pairing refused: {}", r.why);
-            let status = match r.code {
-                hostproxy::CLOSE_NOT_LISTED => StatusCode::NOT_FOUND,
-                hostproxy::CLOSE_NOT_YOURS => StatusCode::FORBIDDEN,
-                _ => StatusCode::BAD_GATEWAY,
-            };
-            return (status, r.why).into_response();
-        }
+        Err(res) => return *res,
     };
-    match hostproxy::pair(at, body).await {
+    let body = match serde_json::from_slice::<serde_json::Value>(&body) {
+        Ok(serde_json::Value::Object(mut req)) => {
+            req.insert("watch".into(), true.into());
+            serde_json::to_vec(&req).map(Into::into).unwrap_or(body)
+        }
+        _ => body,
+    };
+    match hostproxy::post(at, "/api/pair", None, body).await {
         Ok((status, content_type, answer)) => {
+            let answer = if status.is_success() {
+                keep_watch(&app, &name, answer)
+            } else {
+                answer
+            };
             let mut res = (status, answer).into_response();
             if let Some(t) = content_type {
                 res.headers_mut().insert(header::CONTENT_TYPE, t);
@@ -892,6 +987,104 @@ async fn host_proxy_pair(
             (StatusCode::BAD_GATEWAY, format!("can't reach {name}")).into_response()
         }
     }
+}
+
+/// The far host's answer without its `watch` token, which is kept for host
+/// `name` (an older host sends none, and that's no failure).
+fn keep_watch(app: &App, name: &str, answer: axum::body::Bytes) -> axum::body::Bytes {
+    let Ok(serde_json::Value::Object(mut reply)) = serde_json::from_slice(&answer) else {
+        return answer;
+    };
+    if let Some(serde_json::Value::String(watch)) = reply.remove("watch") {
+        match app.store.set_watch_token(name, Some(&watch)) {
+            Ok(()) => tracing::info!(host = name, "kept a watch link"),
+            Err(e) => tracing::warn!(host = name, "couldn't keep a watch link: {e:#}"),
+        }
+    }
+    serde_json::to_vec(&reply).map(Into::into).unwrap_or(answer)
+}
+
+/// The far host `name`'s address, for a request from a paired browser here: the
+/// checks `/hosts/{name}/api/pair` makes, with its refusals.
+async fn far_for_browser(
+    app: &Arc<App>,
+    name: &str,
+    headers: &HeaderMap,
+) -> Result<SocketAddr, Box<Response>> {
+    if !same_origin(headers) {
+        return Err(Box::new(
+            (StatusCode::FORBIDDEN, "cross-origin").into_response(),
+        ));
+    }
+    if device(app, headers).is_none() {
+        return Err(Box::new(unpaired()));
+    }
+    far_host(app, name).await.map_err(|r| {
+        tracing::warn!(host = name, "host request refused: {}", r.why);
+        let status = match r.code {
+            hostproxy::CLOSE_NOT_LISTED => StatusCode::NOT_FOUND,
+            hostproxy::CLOSE_NOT_YOURS => StatusCode::FORBIDDEN,
+            _ => StatusCode::BAD_GATEWAY,
+        };
+        Box::new((status, r.why).into_response())
+    })
+}
+
+#[derive(Deserialize)]
+struct WatchRequest {
+    /// This browser's token for the far host: it asks there, and isn't kept.
+    token: String,
+}
+
+/// `/hosts/{name}/api/watch` (ADR-0026 §5, backlog #456): turns on pushes from a
+/// host paired before watch links. The browser's far token asks the far host
+/// for one; it's kept here and the answer says only whether that worked.
+async fn host_proxy_watch(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<WatchRequest>,
+) -> Response {
+    let at = match far_for_browser(&app, &name, &headers).await {
+        Ok(at) => at,
+        Err(res) => return *res,
+    };
+    match hostproxy::post(at, "/api/watch", Some(req.token.trim()), Default::default()).await {
+        Ok((status, _, answer)) if status.is_success() => {
+            let left = keep_watch(&app, &name, answer);
+            if app.store.watch_tokens().contains_key(&name) {
+                relay::wake(&app);
+                Json(serde_json::json!({ "watching": true })).into_response()
+            } else {
+                tracing::debug!(host = name, "no watch link in {left:?}");
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("{name} sent no watch link: upgrade it"),
+                )
+                    .into_response()
+            }
+        }
+        // A far host from before watch links has no such route.
+        Ok((StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED, _, _)) => (
+            StatusCode::BAD_GATEWAY,
+            format!("{name} can't watch yet: upgrade it"),
+        )
+            .into_response(),
+        Ok((status, _, answer)) => (status, answer).into_response(),
+        Err(why) => {
+            tracing::debug!(host = name, %at, "host watch: {why}");
+            (StatusCode::BAD_GATEWAY, format!("can't reach {name}")).into_response()
+        }
+    }
+}
+
+/// `/api/watching`: the hosts whose notices this server relays as pushes.
+async fn watching_route(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if device(&app, &headers).is_none() {
+        return unpaired();
+    }
+    let hosts: Vec<String> = app.store.watch_tokens().into_keys().collect();
+    Json(serde_json::json!({ "hosts": hosts })).into_response()
 }
 
 /// The device the subprotocol header's `bearer.<token>` stands for.
@@ -949,7 +1142,7 @@ fn bridge_for(
                 app,
                 visible: false,
             };
-            if let Err(e) = bridge(ws, &mut presence).await {
+            if let Err(e) = bridge(ws, &mut presence, Scope::Full).await {
                 tracing::debug!(device = device.name, "bridge ended: {e:#}");
             }
         })
@@ -997,6 +1190,20 @@ fn allowed(msg: &ClientMsg) -> bool {
             | ClientMsg::WriteDoc { .. }
             | ClientMsg::EditDoc { .. }
             | ClientMsg::DocsRoot { root: Some(_), .. }
+    )
+}
+
+/// What a watch link may send (ADR-0026 §5): its hello, the queue and notice
+/// streams, without counting as someone who sees a notice, and when you last
+/// typed here, so it pushes only once you're away from this machine too. No
+/// screen, no input, nothing that changes anything.
+fn watch_allowed(msg: &ClientMsg) -> bool {
+    matches!(
+        msg,
+        ClientMsg::Hello { .. }
+            | ClientMsg::WatchQueue { .. }
+            | ClientMsg::WatchNotices { shows: false, .. }
+            | ClientMsg::Presence { .. }
     )
 }
 
@@ -1081,7 +1288,9 @@ fn stamp_hello(frame: &mut serde_json::Value) {
 
 /// One daemon connection per browser connection; frames pass through as JSON,
 /// except the app's own messages (`WebNotice`), which stay here.
-async fn bridge(mut ws: WebSocket, presence: &mut Presence) -> Result<()> {
+/// Bridges one browser (or, with `Scope::Watch`, another host's web server
+/// following this one) to the daemon.
+async fn bridge(mut ws: WebSocket, presence: &mut Presence, scope: Scope) -> Result<()> {
     let socket = presence.app.socket.clone();
     let stream = valkyrie_proto::ipc::connect(&socket)
         .await
@@ -1110,12 +1319,13 @@ async fn bridge(mut ws: WebSocket, presence: &mut Presence) -> Result<()> {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
-                match serde_json::from_value::<WebNotice>(value.clone()) {
-                    Ok(WebNotice::Visible { visible }) => {
+                // A watch link says nothing of a screen and follows no chat.
+                match serde_json::from_value::<WebNotice>(value.clone()).ok().filter(|_| scope == Scope::Full) {
+                    Some(WebNotice::Visible { visible }) => {
                         presence.set(visible);
                         continue;
                     }
-                    Ok(WebNotice::Chat { session }) => {
+                    Some(WebNotice::Chat { session }) => {
                         // The old one stops first, so its messages can't follow the new one's.
                         _chat = None;
                         while chat_rx.try_recv().is_ok() {}
@@ -1125,7 +1335,7 @@ async fn bridge(mut ws: WebSocket, presence: &mut Presence) -> Result<()> {
                         }
                         continue;
                     }
-                    Ok(WebNotice::FollowBoard { sessions }) => {
+                    Some(WebNotice::FollowBoard { sessions }) => {
                         // Those taken off stop; those put on start, each from a
                         // fresh load; the rest carry on.
                         board.retain(|id, _| sessions.contains(id));
@@ -1137,10 +1347,10 @@ async fn bridge(mut ws: WebSocket, presence: &mut Presence) -> Result<()> {
                         }
                         continue;
                     }
-                    Err(_) => {}
+                    None => {}
                 }
                 match serde_json::from_value::<ClientMsg>(value.clone()) {
-                    Ok(msg) if allowed(&msg) => {
+                    Ok(msg) if allowed(&msg) && (scope == Scope::Full || watch_allowed(&msg)) => {
                         let mut value = value;
                         // Only `valk web` itself says which build it is.
                         if let ClientMsg::Hello { .. } = msg
@@ -1438,6 +1648,8 @@ mod tests {
             dev: AtomicBool::new(false),
             hosts: host::Allowed::new(None, None),
             far: Box::new(|_| unreachable!("no hosts in this test")),
+            badges: Default::default(),
+            relay_wake: tokio::sync::Notify::new(),
         };
         assert!(
             app.check(auth::DEV_TOKEN).is_none(),
@@ -1723,7 +1935,9 @@ mod tests {
                 return (StatusCode::FORBIDDEN, "no such code").into_response();
             }
             let token = format!("far-token-for-{}", req.name);
-            Json(serde_json::json!({ "token": token })).into_response()
+            // A host that makes watch links sends one when asked (#456).
+            let watch = req.watch.then_some("far-watch");
+            Json(serde_json::json!({ "token": token, "watch": watch })).into_response()
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1773,7 +1987,14 @@ mod tests {
         )
         .await;
         assert_eq!(code, 200, "{body}");
+        // The watch link it asked for stays here; the browser never sees it.
         assert_eq!(body, r#"{"token":"far-token-for-phone"}"#);
+        let kept = auth::Store::open(
+            &std::env::temp_dir().join(format!("valk-web-proxypair-{}", std::process::id())),
+        )
+        .unwrap()
+        .watch_tokens();
+        assert_eq!(kept.get("box").map(String::as_str), Some("far-watch"));
         let (code, body) = post_json(
             addr,
             "/hosts/box/api/pair",
@@ -1833,6 +2054,190 @@ mod tests {
         assert_eq!(code, 404);
     }
 
+    /// A daemon on `app`'s socket for the host listener's tests: it answers
+    /// `hello`, `presence` and anything else with `done`, sends each connection
+    /// `after_watch` once it asks for the queue, and records every message's `t`.
+    #[cfg(unix)]
+    pub(crate) fn fake_daemon(
+        app: &App,
+        after_watch: Vec<valkyrie_proto::ServerMsg>,
+    ) -> Arc<std::sync::Mutex<Vec<String>>> {
+        use valkyrie_proto::{Reply, ServerMsg};
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = tokio::net::UnixListener::bind(&app.socket).unwrap();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (log, after_watch) = (log.clone(), after_watch.clone());
+                tokio::spawn(async move {
+                    let (mut rd, mut wr) = tokio::io::split(stream);
+                    while let Ok(Some(msg)) = read_frame::<_, serde_json::Value>(&mut rd).await {
+                        let t = msg["t"].as_str().unwrap_or("").to_owned();
+                        log.lock().unwrap().push(t.clone());
+                        let req = msg["req"].as_u64().unwrap_or(0);
+                        let reply = match t.as_str() {
+                            "hello" => Reply::Hello {
+                                protocol: valkyrie_proto::PROTOCOL,
+                                generation: 0,
+                                boot: 1,
+                                dev: false,
+                                exe: None,
+                                binary: None,
+                                version: Some("test".into()),
+                            },
+                            "presence" => Reply::Presence { last_ms: 0 },
+                            _ => Reply::Done,
+                        };
+                        let ok = ServerMsg::Ok { req, reply };
+                        if write_frame(&mut wr, &ok).await.is_err() {
+                            return;
+                        }
+                        if t == "watch_queue" {
+                            for push in &after_watch {
+                                let _ = write_frame(&mut wr, push).await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        seen
+    }
+
+    /// `app`'s host listener routes on a free port, with every caller the node
+    /// `home`; its address.
+    pub(crate) async fn serve_host(app: Arc<App>) -> SocketAddr {
+        use axum::extract::connect_info::MockConnectInfo;
+        let node = hostlisten::Node {
+            addr: "100.64.0.1:41000".parse().unwrap(),
+            name: "home".into(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = host_router(app).layer(MockConnectInfo(node));
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        addr
+    }
+
+    /// Over the host listener, a full device's token makes a watch link for the
+    /// calling machine (replacing its older one); a watch link's own token
+    /// can't make one, and pairing makes one only when asked.
+    #[tokio::test]
+    async fn the_host_listener_makes_watch_links_for_full_devices_only() {
+        let app = Arc::new(test_app("watchmint"));
+        let full = app
+            .store
+            .pair(&app.store.new_code().unwrap(), "phone")
+            .unwrap();
+        let addr = serve_host(app.clone()).await;
+        let bearer = |t: &str| format!("Authorization: Bearer {t}\r\n");
+        let (code, body) = post_json(addr, "/api/watch", &bearer(&full), "").await;
+        assert_eq!(code, 200, "{body}");
+        let watch: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let watch = watch["watch"].as_str().unwrap().to_owned();
+        assert!(app.store.check_watch(&watch).is_some());
+        assert!(
+            app.store.check(&watch).is_none(),
+            "a watch link is no device"
+        );
+        // A watch link can't make another, nor can no token or a wrong one.
+        for extra in [bearer(&watch), String::new(), bearer("nonsense")] {
+            let (code, _) = post_json(addr, "/api/watch", &extra, "").await;
+            assert_eq!(code, 401, "{extra}");
+        }
+        // Asking again replaces the machine's link: one per machine.
+        let (code, _) = post_json(addr, "/api/watch", &bearer(&full), "").await;
+        assert_eq!(code, 200);
+        assert!(
+            app.store.check_watch(&watch).is_none(),
+            "the older link went"
+        );
+        let links: Vec<_> = app
+            .store
+            .devices()
+            .into_iter()
+            .filter(|d| d.scope == Scope::Watch)
+            .collect();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].name, "watch for home");
+        // Pairing over the host listener makes one only when asked.
+        for (ask, want) in [(false, false), (true, true)] {
+            let body = format!(
+                r#"{{"code":"{}","name":"tablet","watch":{ask}}}"#,
+                app.store.new_code().unwrap()
+            );
+            let (code, answer) = post_json(addr, "/api/pair", "", &body).await;
+            assert_eq!(code, 200, "{answer}");
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert!(answer["token"].is_string());
+            assert_eq!(answer["watch"].is_string(), want, "{answer}");
+        }
+    }
+
+    /// A watch link's `/ws` passes its hello, the queue and notice streams and
+    /// `presence` to the daemon, and nothing else: no input, no screen, no
+    /// notice it would count as seeing, no presence of a page on screen.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_watch_link_reads_only_the_notice_stream() {
+        use futures_util::SinkExt;
+        let app = Arc::new(test_app("watchscope"));
+        let seen = fake_daemon(&app, Vec::new());
+        let full = app
+            .store
+            .pair(&app.store.new_code().unwrap(), "phone")
+            .unwrap();
+        let device = app.store.check(&full).unwrap();
+        let watch = app.store.new_watch("home", &device).unwrap();
+        let addr = serve_host(app.clone()).await;
+        let mut ws = browser(addr, "/ws", &format!("valk.v1, bearer.{watch}")).await;
+        use serde_json::json;
+        for (msg, want) in [
+            (json!({"t": "hello", "req": 1}), "ok"),
+            (json!({"t": "watch_queue", "req": 2}), "ok"),
+            (
+                json!({"t": "watch_notices", "req": 3, "shows": false}),
+                "ok",
+            ),
+            (json!({"t": "presence", "req": 4}), "ok"),
+            (
+                json!({"t": "watch_notices", "req": 5, "shows": true}),
+                "err",
+            ),
+            (
+                json!({"t": "input", "req": 6, "session": 1, "data": [13]}),
+                "err",
+            ),
+            (json!({"t": "dump", "req": 7, "session": 1}), "err"),
+            (json!({"t": "list", "req": 8}), "err"),
+            (json!({"t": "kill", "req": 9, "session": 1}), "err"),
+            // Said of a page on screen: refused, so it can't hush this host's
+            // pushes.
+            (json!({"t": "visible", "visible": true}), "err"),
+            (json!({"t": "presence", "req": 10}), "ok"),
+        ] {
+            ws.send(msg.to_string().into()).await.unwrap();
+            let reply: serde_json::Value =
+                serde_json::from_str(&next_frame(&mut ws).await.unwrap()).unwrap();
+            assert_eq!(reply["t"], want, "{msg}");
+            assert_eq!(reply["req"], msg["req"], "{msg}");
+        }
+        assert!(!app.visible());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "hello",
+                "watch_queue",
+                "watch_notices",
+                "presence",
+                "presence"
+            ]
+        );
+        // The same token is no device on the web listener (nor anywhere a
+        // device's token is taken).
+        assert!(token_device(&app, &watch, true).is_none());
+    }
+
     /// A served router on a free port, and its address.
     async fn serve(app: App) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1841,7 +2246,7 @@ mod tests {
         addr
     }
 
-    fn test_app(name: &str) -> App {
+    pub(crate) fn test_app(name: &str) -> App {
         let dir = std::env::temp_dir().join(format!("valk-web-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         App {
@@ -1855,6 +2260,8 @@ mod tests {
             dev: AtomicBool::new(false),
             hosts: host::Allowed::new(None, None),
             far: Box::new(|_| unreachable!("no hosts in this test")),
+            badges: Default::default(),
+            relay_wake: tokio::sync::Notify::new(),
         }
     }
 
