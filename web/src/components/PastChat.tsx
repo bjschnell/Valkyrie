@@ -1,0 +1,117 @@
+// An ended chat (#498): Valkyrie ends a chat's agent once it has idled, and
+// opening its row shows the conversation from the agent's own transcript
+// without starting anything. A reply starts it again on its conversation, on
+// the account it ran on, with what you typed as the first message; then the
+// live chat takes this view's place.
+
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ChatRow } from "../lib/chats";
+import { chatHash, HASH } from "../lib/routes";
+import { age } from "../lib/time";
+import { closePast, openPast, resume, toast, useApp } from "../store";
+import { ChatView } from "./Chat";
+import { MicButton } from "./Mic";
+import { Back, Send } from "./icons";
+import { useWide } from "./Terminal";
+
+export function PastChatView({ chatKey, row }: { chatKey: string; row: ChatRow | undefined }) {
+  const wide = useWide();
+  const now = useApp((s) => s.now);
+  const past = useApp((s) => s.pastChat);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    openPast(chatKey);
+    return () => closePast();
+  }, [chatKey]);
+  const chat = past?.key === chatKey ? past.chat : null;
+  const cannot = row?.cannot ?? null;
+
+  return (
+    <div className="page session">
+      <header className="topbar">
+        {!wide && (
+          <button className="icon-btn" aria-label="Back" onClick={() => (location.hash = HASH.chat)}>
+            <Back />
+          </button>
+        )}
+        <div className="title">
+          <h1 className="title-name">{row?.title ?? "Chat"}</h1>
+          <div className="title-sub">
+            ended{row?.idled ? " · idle" : ""}
+            {row && <span className="muted"> · {age(row.at, now)}</span>}
+          </div>
+        </div>
+      </header>
+      <div className="session-main">
+        {chat?.missing && chat.items.length === 0 ? (
+          <div ref={scroller} className="chat empty">
+            <p>No conversation to show.</p>
+            <p className="muted">Its agent never said where it keeps this one. A reply still starts it again.</p>
+          </div>
+        ) : (
+          <ChatView info={undefined} scroller={scroller} onTerminal={() => {}} chat={chat} />
+        )}
+      </div>
+      <footer className="dock">
+        <p className="dock-note muted" role="status">
+          {cannot ? `Can't start it again: ${cannot}.` : "Its agent has stopped. A reply starts it again."}
+        </p>
+        {!cannot && <Reply chatKey={chatKey} />}
+      </footer>
+    </div>
+  );
+}
+
+function Reply({ chatKey }: { chatKey: string }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const area = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [text]);
+  const send = async () => {
+    const said = text.trim();
+    if (!said || busy) return;
+    setBusy(true);
+    try {
+      location.hash = chatHash(await resume(chatKey, said));
+    } catch (e) {
+      toast(`Couldn't start the chat again: ${(e as Error).message}`);
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className="composer"
+      aria-busy={busy}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <textarea
+        ref={area}
+        rows={1}
+        value={text}
+        disabled={busy}
+        placeholder="Reply"
+        enterKeyHint="send"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer: fine)").matches) {
+            e.preventDefault();
+            void send();
+          }
+          if (e.key === "Escape") area.current?.blur();
+        }}
+      />
+      <MicButton value={text} onChange={setText} />
+      <button className="send" aria-label="Send" disabled={busy || !text.trim()}>
+        {busy ? <span className="spin" /> : <Send />}
+      </button>
+    </form>
+  );
+}

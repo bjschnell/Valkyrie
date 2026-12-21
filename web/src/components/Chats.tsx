@@ -6,35 +6,29 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCached } from "../cache";
-import { chatHits, chatRows, groupChats, type ChatRow } from "../lib/chats";
+import { chatHits, chatRows, groupChats, pastKeyOf, type ChatRow } from "../lib/chats";
 import { usePageKeys } from "../lib/pageKeys";
-import { chatHash, HASH } from "../lib/routes";
+import { chatHash, HASH, pastChatHash } from "../lib/routes";
 import { age } from "../lib/time";
-import type { ChatSettings, SearchHit } from "../proto";
-import { chatSettings, pastSessions, resume, searchHistory, setChatSettings, toast, useApp } from "../store";
+import type { ChatSettings, SearchHit, SessionInfo } from "../proto";
+import { chatSettings, pastSessions, searchHistory, setChatSettings, toast, useApp } from "../store";
 import { StateIcon } from "./bits";
 import { Composer, focusComposer } from "./Composer";
 import { Check, Search } from "./icons";
 import { SessionView } from "./SessionView";
 import { EmptyState } from "./states";
+import { PastChatView } from "./PastChat";
 import { useWide } from "./Terminal";
 
-/** Opens a chat: a live one at once, a past one resumed first. */
-async function openRow(r: { session: { id: number } | null; past: string | null }) {
-  if (r.session) {
-    location.hash = chatHash(r.session.id);
-    return;
-  }
-  if (!r.past) return;
-  try {
-    location.hash = chatHash(await resume(r.past));
-  } catch (e) {
-    toast(`Couldn't open the chat: ${(e as Error).message}`);
-  }
+/** Opens a chat: a live one at once, an ended one to read; a reply there
+ * starts it again (#498). */
+function openRow(r: { session: { id: number } | null; past: string | null }) {
+  if (r.session) location.hash = chatHash(r.session.id);
+  else if (r.past) location.hash = pastChatHash(r.past);
 }
 
-/** The Chat section; `open` is the chat on show, if one is. */
-export function ChatSection({ open }: { open: number | null }) {
+/** The Chat section; `open` is the live chat on show, `past` the ended one. */
+export function ChatSection({ open, past: pastKey = null }: { open: number | null; past?: string | null }) {
   const wide = useWide();
   const sessions = useApp((s) => s.sessions);
   const now = useApp((s) => s.now);
@@ -47,6 +41,16 @@ export function ChatSection({ open }: { open: number | null }) {
     if (status === "open") void reload();
   }, [status, live, reload]);
   const rows = useMemo(() => chatRows(sessions, past ?? []), [sessions, past]);
+  // The open chat ended (it idled, #498): its past row takes its place.
+  const shown = useRef<SessionInfo | null>(null);
+  const openInfo = open === null ? undefined : sessions.find((s) => s.id === open);
+  if (openInfo) shown.current = openInfo;
+  useEffect(() => {
+    const was = shown.current;
+    if (open === null || !was || was.id !== open || (openInfo && openInfo.exited === null)) return;
+    const key = pastKeyOf(was, past ?? []);
+    if (key) location.replace(pastChatHash(key));
+  }, [open, openInfo, past]);
 
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
@@ -80,8 +84,8 @@ export function ChatSection({ open }: { open: number | null }) {
     if (sel < 0) return;
     if (searching) {
       const h = hits[sel];
-      if (h) void openRow({ session: h.session != null ? { id: h.session } : null, past: h.key });
-    } else if (rows[sel]) void openRow(rows[sel]);
+      if (h) openRow({ session: h.session != null && h.ended_ms == null ? { id: h.session } : null, past: h.key });
+    } else if (rows[sel]) openRow(rows[sel]);
   };
   usePageKeys(
     "chat",
@@ -97,7 +101,7 @@ export function ChatSection({ open }: { open: number | null }) {
       Escape: () => {
         if (query) setQuery("");
         else if (sel >= 0) setSel(-1);
-        else if (open !== null) location.hash = HASH.chat;
+        else if (open !== null || pastKey !== null) location.hash = HASH.chat;
       },
     },
     { blurOnEscape: true },
@@ -105,6 +109,8 @@ export function ChatSection({ open }: { open: number | null }) {
 
   // A phone shows the open chat over the list.
   if (!wide && open !== null) return <SessionView id={open} />;
+  const pastRow = pastKey === null ? undefined : rows.find((r) => r.past === pastKey);
+  if (!wide && pastKey !== null) return <PastChatView chatKey={pastKey} row={pastRow} />;
 
   const where = settings ? `${settings.folder.replace(/^\/home\/[^/]+/, "~")}` : "the home folder";
   const list = (
@@ -163,7 +169,13 @@ export function ChatSection({ open }: { open: number | null }) {
               <h2 className="section-title">{g.group}</h2>
               <div className="list">
                 {g.rows.map((r) => (
-                  <ChatRowView key={r.key} r={r} picked={rows.indexOf(r) === sel} current={r.session?.id === open} now={now} />
+                  <ChatRowView
+                    key={r.key}
+                    r={r}
+                    picked={rows.indexOf(r) === sel}
+                    current={(open !== null && r.session?.id === open) || (pastKey !== null && r.past === pastKey)}
+                    now={now}
+                  />
                 ))}
               </div>
             </section>
@@ -180,6 +192,8 @@ export function ChatSection({ open }: { open: number | null }) {
       <div className="split-pane">
         {open !== null ? (
           <SessionView id={open} />
+        ) : pastKey !== null ? (
+          <PastChatView chatKey={pastKey} row={pastRow} />
         ) : (
           <div className="home-pane">
             <div className="home-center">
@@ -204,12 +218,13 @@ function ChatRowView({ r, picked, current, now }: { r: ChatRow; picked: boolean;
       <button
         className={`row chat-row ${picked ? "picked" : ""} ${current ? "current" : ""} ${r.unread ? "unread" : ""}`}
         aria-current={current || undefined}
-        onClick={() => void openRow(r)}
+        onClick={() => openRow(r)}
       >
         {r.session ? <StateIcon state={r.session.status.state} /> : <StateIcon state="exited" />}
         <span className="row-main">
           <span className="row-name">{r.title}</span>
           {r.line && <span className="row-sub">{r.line}</span>}
+          {r.cannot && <span className="row-sub">can't start again: {r.cannot}</span>}
         </span>
         <span className="row-age">{age(r.at, now)}</span>
       </button>
@@ -222,7 +237,7 @@ function HitRow({ h, picked, now }: { h: SearchHit; picked: boolean; now: number
     <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
       <button
         className={`row chat-row ${picked ? "picked" : ""}`}
-        onClick={() => void openRow({ session: h.session != null ? { id: h.session } : null, past: h.key })}
+        onClick={() => openRow({ session: h.session != null && h.ended_ms == null ? { id: h.session } : null, past: h.key })}
       >
         <StateIcon state={h.session != null && h.ended_ms == null ? "idle" : "exited"} />
         <span className="row-main">
@@ -241,7 +256,7 @@ const CHAT_AGENT_CHOICES = ["claude", "codex", "pi", "copilot"];
  * Each field saves when you leave it; the daemon's refusal shows under it. */
 export function ChatSettingsSection() {
   const { data, reload } = useCached("chat-settings", chatSettings);
-  const [draft, setDraft] = useState<{ folder: string; model: string; env: string } | null>(null);
+  const [draft, setDraft] = useState<{ folder: string; model: string; env: string; idle: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (data)
@@ -249,6 +264,7 @@ export function ChatSettingsSection() {
         folder: data.folder,
         model: data.model,
         env: data.env === "inherit" ? "" : "file" in data.env ? data.env.file : "",
+        idle: String(data.idle_minutes),
       });
   }, [data]);
   if (!data || !draft) return null;
@@ -267,6 +283,11 @@ export function ChatSettingsSection() {
   };
   const saveFolder = () => draft.folder.trim() !== data.folder && void save({ folder: draft.folder.trim() });
   const saveModel = () => draft.model.trim() !== data.model && void save({ model: draft.model.trim() });
+  const saveIdle = () => {
+    const n = Number(draft.idle.trim());
+    if (!Number.isInteger(n) || n < 0) return setError("End idle chats after: a whole number of minutes, 0 for never");
+    if (n !== data.idle_minutes) void save({ idle_minutes: n });
+  };
   const env = draft.env.trim();
   const saveEnv = () => {
     const next: ChatSettings["env"] = env ? { file: env } : "inherit";
@@ -322,6 +343,17 @@ export function ChatSettingsSection() {
             onChange={(e) => setDraft({ ...draft, env: e.target.value })}
             onBlur={saveEnv}
             onKeyDown={enter(saveEnv)}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">End idle chats after (minutes)</span>
+          <input
+            inputMode="numeric"
+            placeholder="0: never"
+            value={draft.idle}
+            onChange={(e) => setDraft({ ...draft, idle: e.target.value })}
+            onBlur={saveIdle}
+            onKeyDown={enter(saveIdle)}
           />
         </label>
       </div>
