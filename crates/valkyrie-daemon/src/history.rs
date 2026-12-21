@@ -156,6 +156,8 @@ pub(crate) fn past(
                 cannot,
                 regrow,
                 entry,
+                unread: false,
+                idled: false,
             };
             Some((past, run.conversation.clone()))
         })
@@ -174,9 +176,26 @@ pub(crate) fn past(
         .collect()
 }
 
+/// A past chat's marks (backlog #498): unread if it ended on a reply nobody
+/// opened, idled if Valkyrie ended it, and why it can't resume when the
+/// settings name another account than the one it ran on.
+fn mark_chats(sessions: &mut [PastSession], runs: &[Run], settings: &valkyrie_proto::ChatSettings) {
+    let by_key: BTreeMap<&str, &Run> = runs.iter().map(|r| (r.key.as_str(), r)).collect();
+    for p in sessions.iter_mut().filter(|p| p.entry.chat) {
+        let Some(run) = by_key.get(p.entry.key.as_str()) else {
+            continue;
+        };
+        p.unread = run.unread;
+        p.idled = run.idled;
+        if p.cannot.is_none() {
+            p.cannot = crate::chat_life::account_bar(run.account.as_ref(), settings);
+        }
+    }
+}
+
 /// A log key as the daemon names them, `<created ns>-<id>`: nothing that leaves
 /// the sessions folder.
-fn valid_key(key: &str) -> bool {
+pub(crate) fn valid_key(key: &str) -> bool {
     key.split_once('-').is_some_and(|(ns, id)| {
         !ns.is_empty()
             && !id.is_empty()
@@ -215,9 +234,12 @@ impl Registry {
         let now = now_ms();
         let around = self.around();
         let dir = self.host.transcript_dir.clone();
+        let chat_settings = self.chats.get();
         let sessions = tokio::task::spawn_blocking(move || {
             let runs = read_runs(&dir, now.saturating_sub(REACH_MS), now, digest::read_run);
-            past(&runs, &around.known(), &around.talking, now)
+            let mut sessions = past(&runs, &around.known(), &around.talking, now);
+            mark_chats(&mut sessions, &runs, &chat_settings);
+            sessions
         })
         .await?;
         Ok(Reply::History { sessions })
@@ -231,6 +253,7 @@ impl Registry {
         key: &str,
         size: Size,
         env: Vec<(String, Option<String>)>,
+        text: &str,
     ) -> Result<(Reply, bool)> {
         anyhow::ensure!(valid_key(key), "{key:?} is not a past session");
         // Two clients resuming one session at once would both find it not running.
@@ -249,9 +272,17 @@ impl Registry {
                 .into_iter()
                 .find(|s| !s.exited() && s.conversation().as_ref() == Some(conversation))
         {
+            // A reply to a chat that's back already goes to it as typed.
+            if !text.trim().is_empty() {
+                live.prompt(text.trim());
+            }
             let info = Box::new(live.info());
             return Ok((Reply::Session { info }, false));
         }
+        anyhow::ensure!(
+            text.trim().is_empty() || run.chat,
+            "only a chat resumes on a reply"
+        );
         let plan = match plan {
             Ok(plan) => plan,
             Err(why) => bail!("can't resume it: {why}"),
@@ -269,18 +300,22 @@ impl Registry {
                 plan.dir.display()
             );
         }
-        // A chat comes back a chat (backlog #452), on its account: one that
-        // can't be read now refuses the resume rather than run on another.
+        // A chat comes back a chat (backlog #452), on the account it ran on
+        // (#498): one the settings no longer name, or that can't be read now,
+        // refuses the resume rather than run on another.
         let mut env = env;
-        let chat_settings = self.chats.get();
-        let kind = if run.chat {
-            env.extend(crate::chats::account_env(&chat_settings)?);
-            valkyrie_proto::SessionKind::Chat
+        let mut command = plan.command;
+        let (kind, chat_settings) = if run.chat {
+            let (account, settings) = self.resume_chat_env(run.account.as_ref())?;
+            env.extend(account);
+            let agent = run.agent.as_deref().unwrap_or_default();
+            command = crate::chat_life::with_message(command, agent, text)?;
+            (valkyrie_proto::SessionKind::Chat, Some(settings))
         } else {
-            valkyrie_proto::SessionKind::Work
+            (valkyrie_proto::SessionKind::Work, None)
         };
         let spec = SpawnSpec {
-            command: plan.command,
+            command,
             cwd: Some(plan.dir),
             name: run.name.clone(),
             size,
@@ -298,8 +333,8 @@ impl Registry {
         {
             session.set_topic(run.topic.clone());
         }
-        if run.chat {
-            self.record_account(&reply, &chat_settings);
+        if let Some(settings) = &chat_settings {
+            self.record_account(&reply, settings);
         }
         Ok((reply, true))
     }
@@ -557,7 +592,7 @@ mod tests {
 
         let size = Size { cols: 80, rows: 24 };
         let (Reply::Session { info }, true) =
-            registry.resume(&key, size, Vec::new()).await.unwrap()
+            registry.resume(&key, size, Vec::new(), "").await.unwrap()
         else {
             panic!("not started");
         };
@@ -575,7 +610,7 @@ mod tests {
         assert_eq!(info.cwd, tree);
         // Again: the running one, not a second.
         let (Reply::Session { info: again }, false) =
-            registry.resume(&key, size, Vec::new()).await.unwrap()
+            registry.resume(&key, size, Vec::new(), "").await.unwrap()
         else {
             panic!("started twice");
         };
@@ -586,7 +621,7 @@ mod tests {
         };
         assert!(sessions.iter().all(|p| p.entry.key != key), "{sessions:?}");
 
-        assert!(registry.resume("../x-1", size, Vec::new()).await.is_err());
+        assert!(registry.resume("../x-1", size, Vec::new(), "").await.is_err());
         registry.get(info.id).unwrap().kill();
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -63,6 +63,7 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
         ClientMsg::Tutor { .. } => "tutor",
         ClientMsg::History { .. } => "history",
         ClientMsg::Resume { .. } => "resume",
+        ClientMsg::PastChat { .. } => "past_chat",
         _ => return None,
     })
 }

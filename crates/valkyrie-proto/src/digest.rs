@@ -257,4 +257,10 @@ pub struct PastSession {
     /// Its directory is gone: resuming adds its worktree back on this branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regrow: Option<String>,
+    /// A chat that ended on a reply nobody has opened since (backlog #498).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    /// A chat Valkyrie ended after it idled (backlog #498): a reply resumes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idled: bool,
 }
