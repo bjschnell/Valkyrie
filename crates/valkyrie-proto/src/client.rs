@@ -1251,6 +1251,18 @@ impl Client {
         }
     }
 
+    /// Tells the daemon where this server's host listener bound (see
+    /// `ClientMsg::WebHostBound`).
+    pub async fn web_host_bound(&self, addrs: Vec<String>, note: Option<String>) -> Result<()> {
+        match self
+            .request(|req| ClientMsg::WebHostBound { req, addrs, note })
+            .await?
+        {
+            Reply::Done => Ok(()),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// `hosts` in the daemon's `settings.toml` (ADR-0026 §3); `set` replaces it.
     pub async fn hosts(&self, set: Option<Vec<String>>) -> Result<Vec<String>> {
         match self.request(|req| ClientMsg::Hosts { req, set }).await? {

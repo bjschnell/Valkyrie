@@ -142,13 +142,19 @@ impl axum::extract::connect_info::Connected<IncomingStream<'_, Gated>> for Node 
     }
 }
 
+/// Why nothing listens when Tailscale isn't there, as the page says it.
+const NO_TAILSCALE: &str = "Tailscale isn't running or is logged out here";
+
 /// Keeps the host listener on `port` for as long as the server runs: binds the
 /// tailnet addresses `tailscale status` reports, and binds again when they
-/// change. Without Tailscale nothing binds, and it looks again later.
+/// change. Without Tailscale nothing binds, and it looks again later. Each look
+/// it tells the daemon where it listens, for the web server page (backlog #489).
 pub(crate) async fn keep(app: Arc<App>, port: u16) {
     let gate = Arc::new(Gate::new());
     let mut bound: Option<(Me, Vec<tokio::task::JoinHandle<()>>)> = None;
     let mut said: Option<String> = None;
+    // Where it listens, or why not, as the daemon is told.
+    let mut told: (Vec<String>, Option<String>) = (Vec::new(), Some(NO_TAILSCALE.into()));
     loop {
         let me = tokio::task::spawn_blocking(gate::me).await.ok().flatten();
         if bound.as_ref().map(|(m, _)| m) != me.as_ref() {
@@ -157,6 +163,7 @@ pub(crate) async fn keep(app: Arc<App>, port: u16) {
             }
             let say = match &me {
                 None => {
+                    told = (Vec::new(), Some(NO_TAILSCALE.into()));
                     "host listener: Tailscale is missing or logged out; not listening".to_string()
                 }
                 Some(me) => {
@@ -190,6 +197,10 @@ pub(crate) async fn keep(app: Arc<App>, port: u16) {
                     }
                     // Nothing bound (the port is taken): try again next look.
                     bound = (!tasks.is_empty()).then(|| (me.clone(), tasks));
+                    let why = on.is_empty().then(|| {
+                        format!("couldn't listen on port {port}; web/server.log says why")
+                    });
+                    told = (on.clone(), why);
                     if on.is_empty() {
                         format!("host listener: couldn't listen on port {port}")
                     } else {
@@ -206,6 +217,19 @@ pub(crate) async fn keep(app: Arc<App>, port: u16) {
                 said = Some(say);
             }
         }
+        tell(&app.socket, &told).await;
         tokio::time::sleep(RECHECK).await;
+    }
+}
+
+/// Tells the daemon where the host listener listens. Again next look if it
+/// doesn't answer; a daemon that doesn't run this server refuses it.
+async fn tell(socket: &std::path::Path, (addrs, note): &(Vec<String>, Option<String>)) {
+    let told = async {
+        let (client, _pushes) = valkyrie_proto::client::Client::connect(socket).await?;
+        client.web_host_bound(addrs.clone(), note.clone()).await
+    };
+    if let Err(e) = told.await {
+        tracing::debug!("host listener: couldn't tell the daemon where it listens: {e:#}");
     }
 }

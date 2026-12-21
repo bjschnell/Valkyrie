@@ -67,6 +67,39 @@ pub(crate) fn is_server_pid(pid: i32) -> bool {
     pid > 0 && is_server(pid, crate::foreground::started(pid))
 }
 
+/// Where the server's host listener bound, as the server last said, and the
+/// pid that said it (backlog #489).
+static BOUND: Mutex<Option<(i32, HostBound)>> = Mutex::new(None);
+
+/// What the server says its host listener bound: the addresses it listens on,
+/// or why none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostBound {
+    pub addrs: Vec<String>,
+    pub note: Option<String>,
+}
+
+/// What the server the keeper runs now last said about its host listener; None
+/// until it says, and for anything an earlier server said.
+pub fn host_bound() -> Option<HostBound> {
+    let server = (*SERVER.lock().unwrap())?;
+    BOUND
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(pid, _)| *pid == server.0)
+        .map(|(_, bound)| bound.clone())
+}
+
+/// `ClientMsg::WebHostBound` from `pid`: kept only from the server the keeper runs.
+fn take_bound(pid: i32, bound: HostBound) -> Result<Reply> {
+    if !is_server_pid(pid) {
+        bail!("only the daemon's own web server says where its host listener listens");
+    }
+    *BOUND.lock().unwrap() = Some((pid, bound));
+    Ok(Reply::Done)
+}
+
 /// The keeper says what the server is doing. None reported means this daemon
 /// keeps no server (`--dev`, a socket of its own).
 pub fn report(report: Report) {
@@ -220,6 +253,14 @@ pub(crate) struct WebChange {
 }
 
 impl Registry {
+    /// `ClientMsg::WebHostBound`.
+    pub(crate) fn web_host_bound(&self, bound: HostBound, peer: Option<Peer>) -> Result<Reply> {
+        match peer {
+            Some(peer) => take_bound(peer.pid(), bound),
+            None => bail!("only the daemon's own web server says where its host listener listens"),
+        }
+    }
+
     /// `ClientMsg::WebServerConfig`.
     pub(crate) fn web_server_config(&self, change: WebChange, peer: Option<Peer>) -> Result<Reply> {
         let WebChange {
@@ -441,8 +482,19 @@ mod tests {
         assert!(!is_server(pid, None));
         // Anyone else, whatever its command line says.
         assert!(!is_server_pid(std::process::id() as i32));
+        // Only the server says where its host listener bound (#489), and only
+        // what the server running now said counts.
+        let bound = HostBound {
+            addrs: vec!["100.64.0.1:7879".into()],
+            note: None,
+        };
+        assert!(take_bound(std::process::id() as i32, HostBound::default()).is_err());
+        assert_eq!(host_bound(), None, "not said yet");
+        assert!(matches!(take_bound(pid, bound.clone()), Ok(Reply::Done)));
+        assert_eq!(host_bound(), Some(bound));
         server(None);
         assert!(!is_server_pid(pid));
+        assert_eq!(host_bound(), None, "said by a server that's gone");
         child.kill().unwrap();
         child.wait().unwrap();
     }

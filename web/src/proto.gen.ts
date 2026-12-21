@@ -190,6 +190,15 @@ host_listen?: boolean | null,
  * `host_port`: the host listener's port, 7879 unless set.
  */
 host_port?: number | null, }
+  | { "t": "web_host_bound", req: number, 
+/**
+ * The addresses it listens on, as `ip:port`; empty when none.
+ */
+addrs: Array<string>, 
+/**
+ * Why it doesn't listen, when it doesn't.
+ */
+note?: string | null, }
   | { "t": "hosts", req: number, set?: Array<string> | null, }
   | { "t": "follow_main", req: number, on?: boolean | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }

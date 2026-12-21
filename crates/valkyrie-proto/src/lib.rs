@@ -787,6 +787,19 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_port: Option<u16>,
     },
+    /// The daemon's own `valk web` says where its host listener (ADR-0026 §1)
+    /// bound, so the web server page names only addresses that listen (backlog
+    /// #489). Sent again each time it looks at the tailnet. Taken only from the
+    /// server the daemon runs. Replies `Done`.
+    WebHostBound {
+        req: ReqId,
+        /// The addresses it listens on, as `ip:port`; empty when none.
+        #[serde(default)]
+        addrs: Vec<String>,
+        /// Why it doesn't listen, when it doesn't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
     /// The user's other machines (ADR-0026 §3): `hosts` in `settings.toml`, the
     /// list `valk web`'s `/hosts/{name}/ws` proxy and the connections screens
     /// read. Names only, never tokens. `None` only asks; setting it is for the
