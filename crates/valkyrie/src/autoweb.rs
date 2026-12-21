@@ -128,28 +128,16 @@ pub fn mode(socket: &Path, dev: bool, web: Option<SocketAddr>) -> Option<Mode> {
 /// `tailscale status` is asked again.
 const DEFAULT_URL_EVERY: Duration = Duration::from_secs(60);
 
-/// How long the tailnet addresses the host listener binds are trusted: the
-/// server itself looks again this often.
-const HOST_EVERY: Duration = Duration::from_secs(30);
-
 /// The host listener as the page shows it, for a server started with `place`:
-/// where it binds (this machine's tailnet addresses, as the server finds them)
-/// or why it doesn't.
-fn host_report(place: &Place, me: Option<&valkyrie_web::gate::Me>) -> HostListenState {
+/// where it listens or why it doesn't, as the server last said (backlog #489).
+fn host_report(place: &Place, bound: Option<web::HostBound>) -> HostListenState {
     let Some(port) = place.host else {
         return HostListenState::default();
     };
-    let addrs: Vec<String> = me
-        .map(|me| {
-            me.ips
-                .iter()
-                .map(|ip| SocketAddr::new(*ip, port).to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    let note = addrs
-        .is_empty()
-        .then(|| "Tailscale isn't running or is logged out here".to_string());
+    let web::HostBound { addrs, note } = bound.unwrap_or_else(|| web::HostBound {
+        addrs: Vec::new(),
+        note: Some("starting".into()),
+    });
     HostListenState {
         on: true,
         port,
@@ -186,8 +174,6 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
     let mut child: Option<(Kid, Place)> = Kid::adopt();
     web::server(child.as_ref().and_then(|(c, _)| c.pid()));
     let mut default_url: Option<(SocketAddr, String, Instant)> = None;
-    // This machine on its tailnet, for the host listener's line on the page.
-    let mut tailnet: Option<(Option<valkyrie_web::gate::Me>, Instant)> = None;
     let mut retired = false;
     // What the last look found, so a taken port is logged once, not every look.
     let mut last: Option<WebRun> = None;
@@ -270,17 +256,7 @@ pub async fn keep(exe: PathBuf, socket: PathBuf, mode: Mode) {
                 default_url = Some((listen, url, Instant::now()));
             }
         }
-        let host_fresh = tailnet
-            .as_ref()
-            .is_some_and(|(_, when)| when.elapsed() < HOST_EVERY);
-        if place.host.is_some()
-            && run == WebRun::Running
-            && !host_fresh
-            && let Ok(me) = tokio::task::spawn_blocking(valkyrie_web::gate::me).await
-        {
-            tailnet = Some((me, Instant::now()));
-        }
-        let host = host_report(&place, tailnet.as_ref().and_then(|(me, _)| me.as_ref()));
+        let host = host_report(&place, web::host_bound());
         last = Some(run);
         web::report(Report {
             run,
@@ -645,26 +621,34 @@ mod tests {
     }
 
     #[test]
-    fn the_host_listener_line_names_the_tailnet_addresses_or_why_not() {
+    fn the_host_listener_line_names_what_the_server_bound_or_why_not() {
         let on = Place {
             host: Some(7879),
             ..Place::from(None, None)
         };
-        let me = valkyrie_web::gate::Me {
-            login: "u@example.com".into(),
-            ips: vec![
-                "100.64.0.7".parse().unwrap(),
-                "fd7a:115c:a1e0::7".parse().unwrap(),
-            ],
+        let bound = web::HostBound {
+            addrs: vec!["100.64.0.7:7879".into()],
+            note: None,
         };
-        let h = host_report(&on, Some(&me));
-        assert_eq!(h.addrs, ["100.64.0.7:7879", "[fd7a:115c:a1e0::7]:7879"]);
+        let h = host_report(&on, Some(bound.clone()));
+        assert_eq!(h.addrs, ["100.64.0.7:7879"]);
         assert_eq!(h.note, None);
-        let out = host_report(&on, None);
-        assert!(out.on && out.addrs.is_empty());
-        assert!(out.note.unwrap().contains("Tailscale"));
+        // The server couldn't bind: no addresses, and its reason (#489).
+        let taken = host_report(
+            &on,
+            Some(web::HostBound {
+                addrs: Vec::new(),
+                note: Some("couldn't listen on port 7879".into()),
+            }),
+        );
+        assert!(taken.on && taken.addrs.is_empty());
+        assert!(taken.note.unwrap().contains("couldn't listen"));
+        // Not said yet: no addresses guessed.
+        let unsaid = host_report(&on, None);
+        assert!(unsaid.on && unsaid.addrs.is_empty());
+        assert_eq!(unsaid.note.as_deref(), Some("starting"));
         assert_eq!(
-            host_report(&Place::from(None, None), Some(&me)),
+            host_report(&Place::from(None, None), Some(bound)),
             HostListenState::default()
         );
     }
