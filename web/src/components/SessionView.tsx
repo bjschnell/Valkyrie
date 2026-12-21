@@ -2,7 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { closeOut as offered } from "../lib/wrap";
 import { adoptable } from "../lib/backlog";
-import { HASH } from "../lib/routes";
+import { HASH, chatHash } from "../lib/routes";
+import { movedFrom } from "../lib/moves";
+import { MoveChatDialog } from "./MoveChat";
 import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
@@ -68,6 +70,9 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   const [view, setView] = useState(defaultView);
   const [chosen, setChosen] = useState(savedMode);
   const [menu, setMenu] = useState(false);
+  // Move to a project (#497), open over a chat.
+  const [moving, setMoving] = useState(false);
+  const sessions = useApp((s) => s.sessions);
   // The name while you're editing it; null when you aren't.
   const [naming, setNaming] = useState<string | null>(null);
   const cancelled = useRef(false);
@@ -100,6 +105,8 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   // The keyboard is the session's: you clicked into the terminal at desktop width.
   const [typing, setTyping] = useState(false);
   const live = !exited && info?.exited == null;
+  // A live chat on this host moves to a project (#497).
+  const canMove = isChat && live && !far && hasChat;
   // The docs this session wrote, and the pane they're read in beside it (#311):
   // null when it's shut, else the doc on show by key, or null for the list.
   const [docs, setDocs] = useState<Doc[] | null>(null);
@@ -260,10 +267,11 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       r: () => !far && (location.hash = sessionHash(id, host, true)),
       D: toggleDocs,
       C: toggleChanges,
+      m: () => canMove && setMoving(true),
       q: () => (location.hash = "#/"),
     },
     // The docs or changes pane, when open, has the keys (SessionDocs, SessionDiff).
-    { off: keyboard || paneOpen || changes },
+    { off: keyboard || paneOpen || changes || moving },
   );
   // Ctrl+D and Ctrl+U page through it (listed by hand in lib/shortcuts.ts).
   useEffect(() => {
@@ -278,6 +286,8 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  const from = info ? movedFrom(info, sessions) : null;
 
   const toggleView = () => {
     const next = view === "reflow" ? "grid" : "reflow";
@@ -328,9 +338,20 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
             <HostTag host={host} />
             {info ? program(info) : ""} · {stateLabel(state)}
             {info && <span className="muted"> · {age(info.status.since_ms, now)}</span>}
+            {from && (
+              <span className="muted">
+                {" · from chat "}
+                {from.chat !== null ? <a href={chatHash(from.chat)}>'{from.name}'</a> : `'${from.name}'`}
+              </span>
+            )}
           </div>
         </div>
         <ConnectionPill />
+        {canMove && (
+          <button className="ghost move-btn" title="Start this as work in a repo (m)" onClick={() => setMoving(true)}>
+            {wide ? "Move to a project" : "Move"}
+          </button>
+        )}
         {(paneOpen || nDocs + nFiles > 0) && (
           <button
             className={`icon-btn docs-btn ${paneOpen ? "lit" : ""}`}
@@ -376,6 +397,8 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
           />
         )}
       </header>
+
+      {moving && info && <MoveChatDialog chat={info} onClose={() => setMoving(false)} />}
 
       {!far && <SessionWork session={id} />}
 

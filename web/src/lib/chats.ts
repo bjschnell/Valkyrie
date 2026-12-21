@@ -5,6 +5,7 @@
 // question, which the Inbox's Needs you carries.
 
 import type { ChatSettings, PastSession, SearchHit, SessionInfo } from "../proto";
+import { moveLine } from "./moves";
 
 /** A chat as its list draws it: live (a session) or past (a history entry). */
 export interface ChatRow {
@@ -47,7 +48,8 @@ export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[
   const rows: ChatRow[] = live.map((s) => ({
     key: `s${s.id}`,
     title: s.name || "New chat",
-    line: s.status.summary ?? "",
+    // Moved to a project (#497): where it went says more than its last line.
+    line: s.moved_to?.length ? moveLine(s.moved_to[s.moved_to.length - 1]) : (s.status.summary ?? ""),
     at: s.status.since_ms || s.created_unix * 1000,
     unread: unread(s),
     session: s,

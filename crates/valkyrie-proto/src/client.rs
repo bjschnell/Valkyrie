@@ -575,6 +575,45 @@ impl Client {
         }
     }
 
+    /// The summary a move of chat `session` would take (backlog #497), and
+    /// why it's the last reply when the chat's own agent couldn't write one.
+    pub async fn draft_move(&self, session: SessionId) -> Result<(String, Option<String>)> {
+        match self
+            .request(|req| ClientMsg::DraftMove { req, session })
+            .await?
+        {
+            Reply::MoveDraft { summary, fallback } => Ok((summary, fallback)),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// Moves chat `session` to a project (backlog #497); the session started.
+    pub async fn move_chat(
+        &self,
+        session: SessionId,
+        to: crate::ChatMoveTo,
+    ) -> Result<SessionInfo> {
+        let env = crate::login_env();
+        match self
+            .request(|req| ClientMsg::MoveChat {
+                req,
+                session,
+                cwd: to.cwd,
+                agent: to.agent,
+                model: to.model,
+                profile: to.profile,
+                summary: to.summary,
+                transcript: to.transcript,
+                size: to.size,
+                env,
+            })
+            .await?
+        {
+            Reply::Session { info } => Ok(*info),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// Scheduled jobs (backlog #451): the jobs after `action`, or its runs.
     pub async fn jobs(&self, action: crate::JobAction) -> Result<Reply> {
         self.request(|req| ClientMsg::Jobs { req, action }).await

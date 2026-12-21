@@ -38,8 +38,8 @@ use valkyrie_agents::{Adapter, AgentEvent, Screen, Tracker};
 use valkyrie_proto::AgentStatus;
 use valkyrie_proto::JobEnv;
 use valkyrie_proto::{
-    AgentState, ContextProfile, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo,
-    SessionKind, Size, SpawnSpec, Unattended,
+    AgentState, ContextProfile, Moved, Origin, Reply, ScrollAnchor, ServerMsg, SessionId,
+    SessionInfo, SessionKind, Size, SpawnSpec, Unattended,
 };
 use valkyrie_term::{Signal, VtScreen, graphics};
 
@@ -209,6 +209,11 @@ pub struct SavedSession {
     kind: SessionKind,
     #[serde(default)]
     run: crate::reports::Run,
+    /// The chat it was moved out of, and a chat's moves (backlog #497).
+    #[serde(default)]
+    origin: Option<Origin>,
+    #[serde(default)]
+    moved_to: Vec<Moved>,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -243,6 +248,16 @@ pub struct RestoreEntry {
     /// stays down rather than coming back on another one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<JobEnv>,
+    /// The session it was, so the links between a chat and the sessions
+    /// moved out of it (backlog #497) are renumbered with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<SessionId>,
+    /// The chat it was moved out of (backlog #497).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    /// A chat's moves to a project (backlog #497).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_to: Vec<Moved>,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -330,6 +345,10 @@ struct State {
     conversation: Option<String>,
     /// The account a chat started on (backlog #452), as the settings named it.
     account: Option<JobEnv>,
+    /// The chat it was moved out of (backlog #497); renumbered on restore.
+    origin: Option<Origin>,
+    /// A chat's moves to a project (backlog #497), oldest first.
+    moved_to: Vec<Moved>,
     /// The agent that started this session or typed into it (ADR-0007 §4): what
     /// runs here may be the agent's doing, so it can only propose decisions.
     driven_by: Option<String>,
@@ -611,6 +630,8 @@ impl Session {
             scan_due: false,
             conversation: None,
             account: None,
+            origin: spec.origin.clone(),
+            moved_to: Vec::new(),
             driven_by: None,
             activity: Default::default(),
             worked: false,
@@ -677,6 +698,8 @@ impl Session {
                 "worktree": worktree,
                 // A chat (#452), so its history, search and resume know it.
                 "chat": spec.kind.is_chat(),
+                // Moved out of a chat (#497).
+                "origin": spec.origin,
             }),
         );
 
@@ -755,6 +778,8 @@ impl Session {
             scan_due: false,
             conversation: saved.conversation,
             account: saved.account,
+            origin: saved.origin,
+            moved_to: saved.moved_to,
             driven_by: saved.driven_by,
             activity: Default::default(),
             worked: false,
@@ -1023,6 +1048,8 @@ impl Session {
             unattended: self.unattended.clone(),
             kind: self.kind,
             run: state.run.clone(),
+            origin: state.origin.clone(),
+            moved_to: state.moved_to.clone(),
             input: self
                 .input
                 .state
@@ -1977,6 +2004,42 @@ impl Session {
             .log(now_ms(), "idled", json!({ "unread": unread }));
     }
 
+    /// The account a chat started on (backlog #452), if it says.
+    pub fn account(&self) -> Option<JobEnv> {
+        self.state.locked().account.clone()
+    }
+
+    /// The command it started with.
+    pub fn command(&self) -> &[String] {
+        &self.command
+    }
+
+    /// Records a move out of this chat (backlog #497), in its event log too.
+    pub fn add_moved(&self, moved: Moved) {
+        let mut state = self.state.locked();
+        state.log(
+            now_ms(),
+            "moved",
+            json!({"session": moved.session, "cwd": moved.cwd}),
+        );
+        state.moved_to.push(moved);
+        drop(state);
+        self.changed.notify_one();
+    }
+
+    /// Names its agent's transcript, as a hook would.
+    #[cfg(all(test, unix))]
+    pub fn set_chat_path(&self, path: PathBuf) {
+        self.state.locked().chat = Some(path);
+    }
+
+    /// The links a restore brought back, renumbered (backlog #497).
+    pub fn relink(&self, origin: Option<Origin>, moved_to: Vec<Moved>) {
+        let mut state = self.state.locked();
+        state.origin = origin;
+        state.moved_to = moved_to;
+    }
+
     /// The agent's own conversation id, once a hook named it.
     pub fn conversation(&self) -> Option<String> {
         self.state.locked().conversation.clone()
@@ -2276,6 +2339,9 @@ impl Session {
             unattended: self.unattended.clone(),
             kind: self.kind,
             account: state.account.clone(),
+            id: Some(self.id),
+            origin: state.origin.clone(),
+            moved_to: state.moved_to.clone(),
         })
     }
 
@@ -2327,6 +2393,8 @@ impl Session {
             profile: self.profile,
             unattended: self.unattended.clone(),
             kind: self.kind,
+            origin: state.origin.clone(),
+            moved_to: state.moved_to.clone(),
         }
     }
 

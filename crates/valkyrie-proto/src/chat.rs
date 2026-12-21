@@ -34,6 +34,57 @@ impl SessionKind {
     }
 }
 
+/// Where a session came from (backlog #497): the chat it was moved out of.
+/// Kept across restore; both ends draw the link only while each names the
+/// other, so an id a restart gave to another session never links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Origin {
+    pub session: crate::SessionId,
+    #[serde(default)]
+    pub kind: OriginKind,
+    /// The chat's name when it moved, so the link reads after the chat ends.
+    #[serde(default)]
+    pub name: String,
+}
+
+/// What a session came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OriginKind {
+    /// Moved out of a chat (backlog #497).
+    #[default]
+    Chat,
+    /// A kind from a newer build.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A move out of a chat (backlog #497), as the chat keeps it: the session it
+/// started and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Moved {
+    pub session: crate::SessionId,
+    /// The folder it started in.
+    pub cwd: PathBuf,
+}
+
+/// Where and as what a chat moves (backlog #497), for a client to send.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatMoveTo {
+    pub cwd: PathBuf,
+    pub agent: String,
+    /// Empty: the agent's default.
+    pub model: String,
+    /// `None`: the folder's own.
+    pub profile: Option<crate::ContextProfile>,
+    pub summary: String,
+    pub transcript: bool,
+    pub size: crate::Size,
+}
+
 /// Where chats run and on what. Only the user sets it: it can name an account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -136,6 +187,31 @@ mod tests {
     fn a_chat_refuses_an_unknown_agent_and_a_leading_dash() {
         assert!(chat_command("bash", "", "hi").is_err());
         assert!(chat_command("claude", "sonnet", "-rf").is_err());
+    }
+
+    /// The origin (backlog #497) is an addition (#96): an old spec reads
+    /// without one, a spec without one writes none, and a newer kind reads.
+    #[test]
+    fn an_origin_is_optional_on_the_wire() {
+        let old: crate::SpawnSpec = serde_json::from_str(
+            r#"{"command":["claude"],"cwd":null,"name":null,"size":{"cols":80,"rows":24}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.origin, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("origin"));
+        let spec = crate::SpawnSpec {
+            origin: Some(Origin {
+                session: 7,
+                kind: OriginKind::Chat,
+                name: "trip".into(),
+            }),
+            ..Default::default()
+        };
+        let back: crate::SpawnSpec =
+            serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(back, spec);
+        let newer: Origin = serde_json::from_str(r#"{"session":3,"kind":"board"}"#).unwrap();
+        assert_eq!((newer.kind, newer.name.as_str()), (OriginKind::Unknown, ""));
     }
 
     #[test]

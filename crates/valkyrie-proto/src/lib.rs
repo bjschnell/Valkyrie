@@ -43,7 +43,9 @@ pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,
     NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,
 };
-pub use chat::{CHAT_AGENTS, ChatSettings, SessionKind, chat_command};
+pub use chat::{
+    CHAT_AGENTS, ChatMoveTo, ChatSettings, Moved, Origin, OriginKind, SessionKind, chat_command,
+};
 pub use context::{
     AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Override,
     PolicyOverrides, Provenance, ReviewAction, ServedTo,
@@ -165,6 +167,9 @@ pub struct SpawnSpec {
     /// and stays out of the Inbox's Sessions list. Kept across restore.
     #[serde(default, skip_serializing_if = "SessionKind::is_work")]
     pub kind: SessionKind,
+    /// The chat it was moved out of (backlog #497). Kept across restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// Variables tied to one login rather than the user: the daemon outlives the login
@@ -342,6 +347,12 @@ pub struct SessionInfo {
     /// A chat (backlog #452); left out for work.
     #[serde(default, skip_serializing_if = "SessionKind::is_work")]
     pub kind: SessionKind,
+    /// The chat it was moved out of (backlog #497).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    /// A chat's moves to a project (backlog #497), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_to: Vec<Moved>,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -523,6 +534,35 @@ pub enum ClientMsg {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        size: Size,
+        /// The client's login environment, as `SpawnSpec::env`.
+        #[serde(default)]
+        env: Vec<(String, Option<String>)>,
+    },
+    /// The summary a move of chat `session` to a project would take (backlog
+    /// #497), written by the chat's own agent and model on the account it
+    /// started on, never another; when that can't be done, its last reply,
+    /// and why. The user's only. Replies `MoveDraft`.
+    DraftMove {
+        req: ReqId,
+        session: SessionId,
+    },
+    /// Moves chat `session` to a project (backlog #497): starts `agent` in
+    /// `cwd` on a brief holding `summary` (and, with `transcript`, a file of
+    /// the whole chat), with the chat as its origin. The chat keeps running.
+    /// `profile` `None`: the folder's own. The user's only. Replies `Session`.
+    MoveChat {
+        req: ReqId,
+        session: SessionId,
+        cwd: PathBuf,
+        agent: String,
+        #[serde(default)]
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<ContextProfile>,
+        summary: String,
+        #[serde(default)]
+        transcript: bool,
         size: Size,
         /// The client's login environment, as `SpawnSpec::env`.
         #[serde(default)]
@@ -1520,6 +1560,13 @@ pub enum Reply {
         /// Where it ran, to show paths in it as the live view does.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<PathBuf>,
+    },
+    /// What a move would take along (backlog #497): `summary`, the chat's
+    /// own agent's, or its last reply with `fallback` saying why.
+    MoveDraft {
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<String>,
     },
     /// Runs of scheduled jobs, newest first (backlog #451).
     JobRuns {

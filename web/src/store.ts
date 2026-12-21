@@ -8,6 +8,7 @@ import { termColors } from "./lib/theme";
 import { glide, moved } from "./lib/glide";
 import type {
   ChatSettings,
+  ContextProfile,
   CloseAct,
   Decision,
   Lesson,
@@ -1780,6 +1781,28 @@ export async function setChatSettings(set: ChatSettings): Promise<ChatSettings> 
 export async function startChat(text: string, model: string | null): Promise<SessionId> {
   if (!conn) throw new Error("not connected");
   const reply = await conn.request({ t: "start_chat", text, model, size: SPAWN_SIZE, env: [] });
+  if (reply.t !== "session") throw new Error("unexpected reply");
+  void refresh();
+  reportColors(reply.info.id);
+  return reply.info.id;
+}
+
+/** The summary moving chat `session` would take (#497): its own agent's, or
+ * its last reply with `fallback` saying why. Can take a minute. */
+export async function draftMove(session: SessionId): Promise<{ summary: string; fallback: string | null }> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "draft_move", session }, 180_000);
+  if (reply.t !== "move_draft") throw new Error("unexpected reply");
+  return { summary: reply.summary, fallback: reply.fallback ?? null };
+}
+
+/** Moves chat `session` to the repo at `cwd` (#497); the session it started. */
+export async function moveChat(
+  session: SessionId,
+  to: { cwd: string; agent: string; model: string; profile: ContextProfile | null; summary: string; transcript: boolean },
+): Promise<SessionId> {
+  if (!conn) throw new Error("not connected");
+  const reply = await conn.request({ t: "move_chat", session, ...to, size: SPAWN_SIZE, env: [] });
   if (reply.t !== "session") throw new Error("unexpected reply");
   void refresh();
   reportColors(reply.info.id);

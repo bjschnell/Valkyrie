@@ -264,6 +264,10 @@ enum Cmd {
         /// Attach to the new session (with --to).
         #[arg(short, long, requires = "to")]
         attach: bool,
+        /// Start it in this folder instead of the session's own (with --to). A
+        /// chat moves there, and keeps running (backlog #497).
+        #[arg(long, requires = "to", value_name = "DIR")]
+        cwd: Option<PathBuf>,
         /// Skip the model's summary; use the session's last reply.
         #[arg(long)]
         no_summary: bool,
@@ -938,6 +942,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     profile,
                     unattended,
                     kind: Default::default(),
+                    origin: None,
                 })
                 .await?;
             if attach {
@@ -1248,6 +1253,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             session,
             to,
             attach,
+            cwd,
             no_summary,
         }) => {
             if attach {
@@ -1259,6 +1265,38 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 print!("{text}");
                 return Ok(());
             };
+            let cwd = match cwd {
+                Some(dir) => valkyrie_proto::canonical(&dir)?,
+                None => from.cwd.clone(),
+            };
+            // A chat moves through the daemon (backlog #497): its summary is
+            // its own agent's, on its own account, and both ends get the link.
+            if from.kind.is_chat() {
+                let summary = context::chat_summary(&client, session, !no_summary).await?;
+                let info = client
+                    .move_chat(
+                        session,
+                        valkyrie_proto::ChatMoveTo {
+                            cwd,
+                            agent,
+                            model: String::new(),
+                            profile: None,
+                            summary,
+                            transcript: true,
+                            size: Size {
+                                cols: 120,
+                                rows: 40,
+                            },
+                        },
+                    )
+                    .await?;
+                return if attach {
+                    valkyrie_tui::run(client, pushes, Some(info.id), socket).await
+                } else {
+                    println!("{}", info.id);
+                    Ok(())
+                };
+            }
             // In a private file, not on the command line, where every local user
             // could read it (ps) and the session lists would show it.
             let file = context::save_handoff(&text, session)?;
@@ -1269,7 +1307,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             let info = client
                 .spawn(SpawnSpec {
                     command: valkyrie_proto::agent::brief_command(&agent, "", first),
-                    cwd: Some(from.cwd),
+                    cwd: Some(cwd),
                     name: None,
                     size: Size {
                         cols: 120,

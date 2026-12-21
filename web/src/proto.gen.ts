@@ -133,6 +133,12 @@ sent_us: number, payload: JsonValue, }
  * The client's login environment, as `SpawnSpec::env`.
  */
 env: Array<[string, string | null]>, }
+  | { "t": "draft_move", req: number, session: number, }
+  | { "t": "move_chat", req: number, session: number, cwd: string, agent: string, model: string, profile?: ContextProfile | null, summary: string, transcript: boolean, size: Size, 
+/**
+ * The client's login environment, as `SpawnSpec::env`.
+ */
+env: Array<[string, string | null]>, }
   | { "t": "mark_seen", req: number, session: number, seq: number, }
   | { "t": "move", req: number, session: number, to: number, }
   | { "t": "report", req: number, session: number, text: string | null, ttl_secs: number, }
@@ -1276,6 +1282,16 @@ last_ms: number, };
 export type MoveKind = "answer" | "approve" | "fix_ci" | "merge" | "ship" | "accept" | "other";
 
 /**
+ * A move out of a chat (backlog #497), as the chat keeps it: the session it
+ * started and where.
+ */
+export type Moved = { session: number, 
+/**
+ * The folder it started in.
+ */
+cwd: string, };
+
+/**
  * A decision as asked for by `valk decide`, the TUI or the web app.
  */
 export type NewDecision = { 
@@ -1339,6 +1355,22 @@ attachments?: Array<string>, };
  * something that needs you, `done` for something that finished.
  */
 export type NoticeSound = "request" | "done";
+
+/**
+ * Where a session came from (backlog #497): the chat it was moved out of.
+ * Kept across restore; both ends draw the link only while each names the
+ * other, so an id a restart gave to another session never links.
+ */
+export type Origin = { session: number, kind: OriginKind, 
+/**
+ * The chat's name when it moved, so the link reads after the chat ends.
+ */
+name: string, };
+
+/**
+ * What a session came from.
+ */
+export type OriginKind = "chat" | "unknown";
 
 /**
  * Where a session's work ended up. Declared most urgent first: lists sort by it.
@@ -1759,6 +1791,7 @@ against: Array<string>, worktrees: Array<Worktree>, }
  * Where it ran, to show paths in it as the live view does.
  */
 cwd?: string | null, }
+  | { "t": "move_draft", summary: string, fallback?: string | null, }
   | { "t": "job_runs", runs: Array<JobRunRecord>, }
   | { "t": "scrollback", 
 /**
@@ -2141,7 +2174,15 @@ unattended?: Unattended | null,
 /**
  * A chat (backlog #452); left out for work.
  */
-kind?: SessionKind, };
+kind?: SessionKind, 
+/**
+ * The chat it was moved out of (backlog #497).
+ */
+origin?: Origin | null, 
+/**
+ * A chat's moves to a project (backlog #497), oldest first.
+ */
+moved_to?: Array<Moved>, };
 
 /**
  * What a session is for.
@@ -2219,7 +2260,11 @@ unattended?: Unattended | null,
  * A chat (backlog #452): it never waits on the user but for a question,
  * and stays out of the Inbox's Sessions list. Kept across restore.
  */
-kind?: SessionKind, };
+kind?: SessionKind, 
+/**
+ * The chat it was moved out of (backlog #497). Kept across restore.
+ */
+origin?: Origin | null, };
 
 /**
  * Where a piece of work is in its life (doc 14).

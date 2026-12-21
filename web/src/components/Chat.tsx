@@ -12,6 +12,9 @@ import {
   type ToolItem,
 } from "../lib/chat";
 import { useApp } from "../store";
+import { isMoveBrief, moveLine, movedFrom, movesOf } from "../lib/moves";
+import { sessionHash } from "../lib/fleet";
+import { chatHash } from "../lib/routes";
 import type { Chat } from "../lib/chat";
 import { Markdown } from "./Markdown";
 import { Chevron } from "./icons";
@@ -41,6 +44,9 @@ export function ChatView({
   const open = useApp((s) => s.chat);
   const chat = given === undefined ? open : given;
   const now = useApp((s) => s.now);
+  const sessions = useApp((s) => s.sessions);
+  const from = info && given === undefined ? movedFrom(info, sessions) : null;
+  const moves = info?.kind === "chat" && given === undefined ? movesOf(info, sessions) : [];
   const stick = useRef(true);
   const list = useMemo(() => blocks(chat?.items ?? []), [chat]);
   const working = info?.status.state === "working";
@@ -53,7 +59,7 @@ export function ChatView({
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [chat, working, waiting, scroller]);
+  }, [chat, working, waiting, scroller, moves.length]);
 
   if (!chat) return <div ref={scroller} className="chat loading">Opening…</div>;
   if (chat.missing && chat.items.length === 0) {
@@ -80,7 +86,7 @@ export function ChatView({
           b.k === "tools" ? (
             <ToolGroup key={b.id} tools={b.tools} live={working && i === list.length - 1} />
           ) : (
-            <Entry key={b.item.id} item={b.item} now={now} />
+            <Entry key={b.item.id} item={b.item} now={now} from={from} />
           ),
         )}
         {working && (
@@ -104,14 +110,39 @@ export function ChatView({
             </button>
           </div>
         )}
+        {moves.length > 0 && (
+          <div className="chat-moved">
+            {moves.map((m) => (
+              <div className="chat-mark" key={m.session}>
+                {m.live ? <a href={sessionHash(m.session)}>{moveLine(m)} →</a> : <span>{moveLine(m)}</span>}
+              </div>
+            ))}
+            <div className="muted msg-time">What you say here from now on doesn't reach {moves.length === 1 ? "it" : "them"}.</div>
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-function Entry({ item, now }: { item: ChatItem; now: number }) {
+function Entry({ item, now, from }: { item: ChatItem; now: number; from: ReturnType<typeof movedFrom> }) {
   switch (item.k) {
     case "user":
+      // A session moved from a chat (#497) opens on a pointer to its brief.
+      if (from && isMoveBrief(item.text))
+        return (
+          <div className="moved-card">
+            <div className="moved-card-title">Moved from chat '{from.name}'</div>
+            <div className="moved-card-sub">
+              It starts on the summary you reviewed{from.chat !== null && (
+                <>
+                  {" · "}
+                  <a href={chatHash(from.chat)}>open the chat</a>
+                </>
+              )}
+            </div>
+          </div>
+        );
       return (
         <div className="msg msg-user">
           <div className="bubble">{item.text}</div>
