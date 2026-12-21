@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getJson, type Review } from "../lib/api";
 import type { SessionId } from "../proto";
+import { HOME } from "../lib/fleet";
 import { useApp } from "../store";
 import { Back } from "./icons";
 import { Loading } from "./bits";
@@ -21,11 +22,14 @@ const RELOAD_MS = 5000;
  */
 export function SessionDiff({
   session,
+  host = HOME,
   turn,
   onClose,
   onDocs,
 }: {
   session: SessionId;
+  /** The session's machine (#494): another host's diff comes through home. */
+  host?: string;
   /** The session's state: a new turn reads the diff again at once. */
   turn: string | undefined;
   onClose: () => void;
@@ -42,7 +46,7 @@ export function SessionDiff({
   const load = useCallback(async () => {
     if (!token) return;
     try {
-      const r = await getJson<Review>(token, `/api/review/${session}`);
+      const r = await getJson<Review>(token, `/api/review/${session}`, host);
       setReview(r);
       setError(null);
       setOpen((was) => (was.size ? was : firstOpen(r.files)));
@@ -50,14 +54,14 @@ export function SessionDiff({
       // A diff it had stays; with none, the pane says why.
       setError((e as Error).message);
     }
-  }, [token, session]);
+  }, [token, session, host]);
 
   useEffect(() => {
     setReview(null);
     setError(null);
     setOpen(new Set());
     setPicked(0);
-  }, [session]);
+  }, [session, host]);
   useEffect(() => {
     void load();
     const every = setInterval(() => document.visibilityState === "visible" && void load(), RELOAD_MS);

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getJson, type Change, type FileDiff, type Review } from "../lib/api";
 import { diffRows, splitPath } from "../lib/diff";
-import { markSeen, sendTo, toast, useApp } from "../store";
+import { HOME, sessionHash } from "../lib/fleet";
+import { findSession, markSeen, sendTo, toast, useApp } from "../store";
+import { HostTag } from "./Connections";
 import { Back, Chevron, Send } from "./icons";
 import { MicButton } from "./Mic";
 import { usePageKeys } from "../lib/pageKeys";
@@ -40,9 +42,10 @@ export function firstOpen(files: FileDiff[]): Set<string> {
  * commit, untracked files included, one card per file with line numbers. From
  * here a reply goes straight to the agent: a quick one, or your own.
  */
-export function ReviewView({ id }: { id: number }) {
+export function ReviewView({ id, host = HOME }: { id: number; host?: string }) {
   const token = useApp((s) => s.token);
-  const info = useApp((s) => s.sessions.find((x) => x.id === id));
+  const info = useApp((s) => findSession(s, id, host));
+  const back = sessionHash(id, host);
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -56,14 +59,14 @@ export function ReviewView({ id }: { id: number }) {
     if (!token) return;
     setLoading(true);
     try {
-      const r = await getJson<Review>(token, `/api/review/${id}`);
+      const r = await getJson<Review>(token, `/api/review/${id}`, host);
       setReview(r);
       setError(null);
       // Reading the changes is looking at them: a finished item leaves the queue,
       // as it does when the session is opened.
-      const s = useApp.getState().sessions.find((x) => x.id === id);
+      const s = findSession(useApp.getState(), id, host);
       if (s && s.status.state === "review_ready" && !s.status.seen) {
-        void markSeen({ session: id, name: s.name, cwd: s.cwd, status: s.status });
+        void markSeen({ session: id, name: s.name, cwd: s.cwd, status: s.status }, host);
       }
       setOpen((was) => (was.size ? was : firstOpen(r.files)));
     } catch (e) {
@@ -71,7 +74,7 @@ export function ReviewView({ id }: { id: number }) {
     } finally {
       setLoading(false);
     }
-  }, [token, id]);
+  }, [token, id, host]);
 
   useEffect(() => {
     void load();
@@ -93,11 +96,11 @@ export function ReviewView({ id }: { id: number }) {
     });
 
   const send = (text: string) => {
-    if (!sendTo(id, text)) return;
+    if (!sendTo(id, text, host)) return;
     setReply("");
     navigator.vibrate?.(10);
     toast("Sent ✓");
-    location.hash = `#/s/${id}`;
+    location.hash = back;
   };
 
   // j/k move between files, o opens one, r reads the diff again, q goes back.
@@ -112,7 +115,7 @@ export function ReviewView({ id }: { id: number }) {
     o: () => files[focus.current] && toggle(files[focus.current].path),
     r: () => void load(),
     i: () => area.current?.focus(),
-    q: () => (location.hash = `#/s/${id}`),
+    q: () => (location.hash = back),
   });
 
   const totals = useMemo(() => {
@@ -126,12 +129,13 @@ export function ReviewView({ id }: { id: number }) {
   return (
     <div className="page session review-page">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => (location.hash = `#/s/${id}`)}>
+        <button className="icon-btn" aria-label="Back" onClick={() => (location.hash = back)}>
           <Back />
         </button>
         <div className="title">
           <h1 className="title-name">Changes · {info?.name ?? `#${id}`}</h1>
           <div className="title-sub">
+            <HostTag host={host} />
             {review ? (
               <>
                 {review.branch && <span className="branch">{review.branch}</span>}

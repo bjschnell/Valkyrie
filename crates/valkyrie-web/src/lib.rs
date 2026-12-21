@@ -174,6 +174,8 @@ pub(crate) struct App {
     badges: std::sync::Mutex<std::collections::HashMap<Option<String>, usize>>,
     /// Told when a watch link was kept, so the relay follows it now.
     relay_wake: tokio::sync::Notify,
+    /// Where uploads are saved (`pastes::dir()`; a scratch folder in tests).
+    pastes: PathBuf,
 }
 
 impl App {
@@ -297,6 +299,7 @@ pub async fn run(opts: Options) -> Result<()> {
         dev: AtomicBool::new(false),
         hosts,
         far: hostproxy::locate_live(),
+        pastes: valkyrie_proto::pastes::dir(),
         badges: Default::default(),
         relay_wake: tokio::sync::Notify::new(),
     });
@@ -346,6 +349,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/hosts/{name}/ws", get(host_proxy))
         .route("/hosts/{name}/api/pair", post(host_proxy_pair))
         .route("/hosts/{name}/api/watch", post(host_proxy_watch))
+        .route("/hosts/{name}/api/review/{session}", get(host_proxy_review))
+        .route("/hosts/{name}/api/upload", post(host_proxy_upload))
         .route("/api/watching", get(watching_route))
         .fallback(get(asset))
         .layer(axum::middleware::from_fn_with_state(
@@ -363,6 +368,8 @@ pub(crate) fn host_router(app: Arc<App>) -> Router {
         .route("/api/pair", post(host_pair))
         .route("/api/watch", post(host_watch))
         .route("/api/hello", get(host_hello))
+        .route("/api/review/{session}", get(host_review))
+        .route("/api/upload", post(host_upload))
         .route("/ws", get(host_ws))
         .with_state(app)
 }
@@ -417,13 +424,7 @@ async fn host_watch(
     axum::extract::ConnectInfo(node): axum::extract::ConnectInfo<hostlisten::Node>,
     headers: HeaderMap,
 ) -> Response {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("")
-        .trim();
-    let Some(device) = token_device(&app, token, false) else {
+    let Some(device) = host_device(&app, &headers) else {
         return unpaired();
     };
     match app.store.new_watch(&node.name, &device) {
@@ -433,6 +434,46 @@ async fn host_watch(
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }
+}
+
+/// The full device a host-listener request's `Authorization: Bearer` stands
+/// for: never the development token, never a watch link.
+fn host_device(app: &App, headers: &HeaderMap) -> Option<auth::Device> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .trim();
+    token_device(app, token, false)
+}
+
+/// `/api/review/{session}` over the host listener (backlog #494): a session's
+/// changes for a browser that reaches this host through its home server, with
+/// this host's own token. This host's daemon decides, as `/api/review` does.
+async fn host_review(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(session): Path<valkyrie_proto::SessionId>,
+) -> Response {
+    if host_device(&app, &headers).is_none() {
+        return unpaired();
+    }
+    review_of(&app, session).await
+}
+
+/// `/api/upload` over the host listener (backlog #494): the file lands on this
+/// machine, where its session's agent can read the path.
+async fn host_upload(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<UploadQuery>,
+    body: axum::body::Body,
+) -> Response {
+    if host_device(&app, &headers).is_none() {
+        return unpaired();
+    }
+    save_upload(&app, q.name, body).await
 }
 
 /// `/ws` over the host listener: a device token of this host, never the
@@ -771,7 +812,12 @@ async fn review_route(
     if device(&app, &headers).is_none() {
         return unpaired();
     }
-    let list = match sessions(&app).await {
+    review_of(&app, session).await
+}
+
+/// Session `session`'s changes in its checkout, from this machine's daemon.
+async fn review_of(app: &App, session: valkyrie_proto::SessionId) -> Response {
+    let list = match sessions(app).await {
         Ok(list) => list,
         Err(e) => return failed(StatusCode::BAD_GATEWAY, format!("daemon: {e:#}")),
     };
@@ -802,21 +848,30 @@ async fn upload(
     if device(&app, &headers).is_none() {
         return unpaired();
     }
+    save_upload(&app, q.name, body).await
+}
+
+/// Saves the file in `body` in this machine's pastes folder as `name`; its path.
+async fn save_upload(app: &App, name: String, body: axum::body::Body) -> Response {
     let Ok(bytes) = axum::body::to_bytes(body, UPLOAD_MAX).await else {
-        return failed(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("files are at most {} MB", UPLOAD_MAX >> 20),
-        );
+        return too_large();
     };
-    let saved = tokio::task::spawn_blocking(move || {
-        valkyrie_proto::pastes::save(&valkyrie_proto::pastes::dir(), &q.name, &bytes)
-    })
-    .await;
+    let dir = app.pastes.clone();
+    let saved =
+        tokio::task::spawn_blocking(move || valkyrie_proto::pastes::save(&dir, &name, &bytes))
+            .await;
     match saved {
         Ok(Ok(path)) => Json(serde_json::json!({ "path": path })).into_response(),
         Ok(Err(e)) => failed(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => failed(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+fn too_large() -> Response {
+    failed(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!("files are at most {} MB", UPLOAD_MAX >> 20),
+    )
 }
 
 /// A browser's `PushSubscription`, as `toJSON()` gives it.
@@ -1093,6 +1148,88 @@ async fn host_proxy_watch(
             (StatusCode::BAD_GATEWAY, format!("can't reach {name}")).into_response()
         }
     }
+}
+
+/// The header the browser's token for a far host rides in on the home server's
+/// `/hosts/{name}/api/review` and `/api/upload` (`Authorization` is home's own).
+/// It goes on to that host as its bearer, and is never kept or logged here.
+const FAR_TOKEN_HEADER: &str = "x-valk-host-token";
+
+/// The far token a browser sent in `FAR_TOKEN_HEADER`; empty without one (the
+/// far host refuses that itself).
+fn far_token_header(headers: &HeaderMap) -> String {
+    headers
+        .get(FAR_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_owned()
+}
+
+/// The far host's answer as it came, its status and content type with it; a far
+/// host it can't reach is a 502 that names it.
+fn far_answer(
+    name: &str,
+    at: SocketAddr,
+    answer: anyhow::Result<(StatusCode, Option<HeaderValue>, axum::body::Bytes)>,
+) -> Response {
+    match answer {
+        Ok((status, content_type, body)) => {
+            let mut res = (status, body).into_response();
+            if let Some(t) = content_type {
+                res.headers_mut().insert(header::CONTENT_TYPE, t);
+            }
+            res
+        }
+        Err(why) => {
+            tracing::debug!(host = name, %at, "host request: {why}");
+            (StatusCode::BAD_GATEWAY, format!("can't reach {name}")).into_response()
+        }
+    }
+}
+
+/// `/hosts/{name}/api/review/{session}` (backlog #494): a far session's
+/// changes, for the Changes pane and the Review page. Home's checks are
+/// `/hosts/{name}/api/pair`'s; the far host checks its own token and its daemon
+/// answers.
+async fn host_proxy_review(
+    State(app): State<Arc<App>>,
+    Path((name, session)): Path<(String, valkyrie_proto::SessionId)>,
+    headers: HeaderMap,
+) -> Response {
+    let at = match far_for_browser(&app, &name, &headers).await {
+        Ok(at) => at,
+        Err(res) => return *res,
+    };
+    let token = far_token_header(&headers);
+    let path = format!("/api/review/{session}");
+    far_answer(&name, at, hostproxy::get(at, &path, &token).await)
+}
+
+/// `/hosts/{name}/api/upload` (backlog #494): a file for a far session's
+/// agent, saved on that host, whose path comes back. The far host checks its
+/// own token and keeps its own size limit; this one only stops a body too big
+/// for any host before it goes.
+async fn host_proxy_upload(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<UploadQuery>,
+    body: axum::body::Body,
+) -> Response {
+    let at = match far_for_browser(&app, &name, &headers).await {
+        Ok(at) => at,
+        Err(res) => return *res,
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, UPLOAD_MAX).await else {
+        return too_large();
+    };
+    let token = far_token_header(&headers);
+    far_answer(
+        &name,
+        at,
+        hostproxy::upload(at, &q.name, &token, bytes).await,
+    )
 }
 
 /// `/api/watching`: the hosts whose notices this server relays as pushes.
@@ -1690,6 +1827,7 @@ mod tests {
             far: Box::new(|_| unreachable!("no hosts in this test")),
             badges: Default::default(),
             relay_wake: tokio::sync::Notify::new(),
+            pastes: dir.join("pastes"),
         };
         assert!(
             app.check(auth::DEV_TOKEN).is_none(),
@@ -2159,6 +2297,148 @@ mod tests {
         addr
     }
 
+    /// A GET of the server's `path` with `extra` headers; the status and body.
+    async fn get_req(addr: SocketAddr, path: &str, extra: &str) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req =
+            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{extra}Connection: close\r\n\r\n");
+        tcp.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        tcp.read_to_end(&mut out).await.unwrap();
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let code = out[9..12].parse().unwrap();
+        let body = out.split_once("\r\n\r\n").map_or("", |(_, b)| b).to_owned();
+        (code, body)
+    }
+
+    /// A far app with a paired phone: its full token and a watch link's token.
+    fn far_with_tokens(name: &str) -> (Arc<App>, String, String) {
+        let app = test_app(name);
+        let full = app
+            .store
+            .pair(&app.store.new_code().unwrap(), "phone")
+            .unwrap();
+        let device = app.store.check(&full).unwrap();
+        let watch = app.store.new_watch("home", &device).unwrap();
+        (Arc::new(app), full, watch)
+    }
+
+    /// Over the host listener (#494), `/api/review/{id}` and `/api/upload` take
+    /// a full device's token only: a watch link, the development token or none
+    /// is refused before the daemon or the disk is touched.
+    #[tokio::test]
+    async fn the_host_listener_reviews_and_uploads_for_full_devices_only() {
+        let (app, full, watch) = far_with_tokens("hostreview");
+        let addr = serve_host(app.clone()).await;
+        let bearer = |t: &str| format!("Authorization: Bearer {t}\r\n");
+        for extra in [bearer(&watch), bearer(auth::DEV_TOKEN), String::new()] {
+            let (code, _) = get_req(addr, "/api/review/3", &extra).await;
+            assert_eq!(code, 401, "review with {extra}");
+            let (code, _) = post_json(addr, "/api/upload?name=a.txt", &extra, "hi").await;
+            assert_eq!(code, 401, "upload with {extra}");
+        }
+        assert!(!app.pastes.exists(), "nothing saved for a refused token");
+        // A full device gets to the daemon (none runs here) and the disk.
+        let (code, body) = get_req(addr, "/api/review/3", &bearer(&full)).await;
+        assert_eq!(code, 502, "{body}");
+        assert!(body.starts_with("daemon:"), "{body}");
+        let (code, body) = post_json(addr, "/api/upload?name=a.txt", &bearer(&full), "hi").await;
+        assert_eq!(code, 200, "{body}");
+        let path: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let path = std::path::PathBuf::from(path["path"].as_str().unwrap());
+        assert!(path.starts_with(&app.pastes), "{path:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "hi");
+    }
+
+    /// `/hosts/{name}/api/review/{id}` and `/api/upload` (#494) go to the far
+    /// host's listener with `X-Valk-Host-Token` as its bearer, and its answer
+    /// comes back: the file lands on the far machine, and the far host's
+    /// refusal of a watch link (or no far token) comes back as its 401.
+    #[tokio::test]
+    async fn the_host_proxy_reviews_and_uploads_on_the_far_host() {
+        let (far, full, watch) = far_with_tokens("proxyreviewfar");
+        let at = serve_host(far.clone()).await;
+        let (app, home) = proxy_app(
+            "proxyreview",
+            Box::new(move |name| {
+                assert_eq!(name, "box");
+                Ok(at)
+            }),
+        );
+        let addr = serve(app).await;
+        let with = |t: &str| format!("Authorization: Bearer {home}\r\nX-Valk-Host-Token: {t}\r\n");
+        let (code, body) = post_json(
+            addr,
+            "/hosts/box/api/upload?name=my%20photo.jpg",
+            &with(&full),
+            "jpeg",
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        let path: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let path = std::path::PathBuf::from(path["path"].as_str().unwrap());
+        assert!(
+            path.starts_with(&far.pastes),
+            "saved on the far host: {path:?}"
+        );
+        assert!(path.to_string_lossy().ends_with("my_photo.jpg"), "{path:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "jpeg");
+        // The far daemon answers the review (here: there is none).
+        let (code, body) = get_req(addr, "/hosts/box/api/review/3", &with(&full)).await;
+        assert_eq!(code, 502, "{body}");
+        assert!(body.starts_with("daemon:"), "the far host's answer: {body}");
+        let extras = [
+            with(&watch),
+            with(""),
+            format!("Authorization: Bearer {home}\r\n"),
+        ];
+        for extra in &extras {
+            let (code, _) = get_req(addr, "/hosts/box/api/review/3", extra).await;
+            assert_eq!(code, 401, "review with {extra}");
+            let (code, _) = post_json(addr, "/hosts/box/api/upload?name=b.txt", extra, "no").await;
+            assert_eq!(code, 401, "upload with {extra}");
+        }
+        let saved = std::fs::read_dir(&far.pastes).unwrap().count();
+        assert_eq!(saved, 1, "only the full token's upload landed");
+    }
+
+    /// Without home's token, or from another origin, neither route looks a host
+    /// up; an unlisted host is a 404.
+    #[tokio::test]
+    async fn the_host_proxy_reviews_and_uploads_want_a_home_token() {
+        let (app, home) = proxy_app(
+            "proxyreviewtoken",
+            Box::new(|name| {
+                assert_eq!(name, "nobody", "looked up a host for a refused device");
+                Err(hostproxy::Refused {
+                    code: hostproxy::CLOSE_NOT_LISTED,
+                    why: "not listed".into(),
+                })
+            }),
+        );
+        let addr = serve(app).await;
+        let far = "X-Valk-Host-Token: far\r\n";
+        for (extra, want) in [
+            (far.to_owned(), 401),
+            (format!("Authorization: Bearer nonsense\r\n{far}"), 401),
+            (
+                format!("Authorization: Bearer {home}\r\n{far}Origin: http://evil.example\r\n"),
+                403,
+            ),
+        ] {
+            let (code, _) = get_req(addr, "/hosts/box/api/review/3", &extra).await;
+            assert_eq!(code, want, "review with {extra}");
+            let (code, _) = post_json(addr, "/hosts/box/api/upload?name=a", &extra, "x").await;
+            assert_eq!(code, want, "upload with {extra}");
+        }
+        let ok = format!("Authorization: Bearer {home}\r\n{far}");
+        let (code, _) = get_req(addr, "/hosts/nobody/api/review/3", &ok).await;
+        assert_eq!(code, 404);
+        let (code, _) = post_json(addr, "/hosts/nobody/api/upload?name=a", &ok, "x").await;
+        assert_eq!(code, 404);
+    }
+
     /// Over the host listener, a full device's token makes a watch link for the
     /// calling machine (replacing its older one); a watch link's own token
     /// can't make one, and pairing makes one only when asked.
@@ -2302,6 +2582,7 @@ mod tests {
             far: Box::new(|_| unreachable!("no hosts in this test")),
             badges: Default::default(),
             relay_wake: tokio::sync::Notify::new(),
+            pastes: dir.join("pastes"),
         }
     }
 

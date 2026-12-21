@@ -1,6 +1,8 @@
 //! `/hosts/{name}/ws` (ADR-0026 §3): the home web server's pipe to another of
 //! the user's machines. `/hosts/{name}/api/pair` (§2) goes the same way, with
-//! the same checks, so the browser can pair with a host it can't reach itself. The browser opens it with its home device token and the
+//! the same checks, so the browser can pair with a host it can't reach itself;
+//! so do `/hosts/{name}/api/review/{id}` and `/api/upload` (#494), with the far
+//! token in an `X-Valk-Host-Token` header the far host gets as its bearer. The browser opens it with its home device token and the
 //! far host's; this server checks the home one (and the Origin, as `/ws` does),
 //! then opens `ws://<the host's tailnet address>:<its host_port>/ws` and pipes
 //! frames both ways. The far host's token goes on in the far handshake's
@@ -297,32 +299,32 @@ pub(crate) async fn connect(at: SocketAddr, token: Option<&str>) -> anyhow::Resu
     Ok(far)
 }
 
-/// Posts `body` to the far host's `path` (`/api/pair`, `/api/watch`) at `at`,
-/// with `bearer` as its `Authorization` if given, and gives back its status,
-/// content type and body untouched.
-pub(crate) async fn post(
-    at: SocketAddr,
-    path: &str,
-    bearer: Option<&str>,
-    body: axum::body::Bytes,
-) -> anyhow::Result<(
+/// What a far host answered: its status, content type and body, untouched.
+pub(crate) type Answer = (
     axum::http::StatusCode,
     Option<axum::http::HeaderValue>,
     axum::body::Bytes,
-)> {
+);
+
+/// How long a review or an upload may take on the far host: a diff of a big
+/// checkout, or a photo over a slow link, outlasts `CONNECT_WAIT`.
+const SLOW_WAIT: Duration = Duration::from_secs(60);
+
+/// A plain-http client for the far host's listener, giving up after `wait`.
+fn client(wait: Duration) -> anyhow::Result<reqwest::Client> {
     // reqwest is built without a default TLS provider (see `push`); this one
-    // posts plain http over the tailnet, but the client wants one all the same.
+    // talks plain http over the tailnet, but the client wants one all the same.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let http = reqwest::Client::builder()
-        .timeout(CONNECT_WAIT)
+    Ok(reqwest::Client::builder()
+        .timeout(wait)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let mut req = http
-        .post(format!("http://{at}{path}"))
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body);
+        .build()?)
+}
+
+/// Sends `req`, with `bearer` as its `Authorization` if given.
+async fn answer(mut req: reqwest::RequestBuilder, bearer: Option<&str>) -> anyhow::Result<Answer> {
     if let Some(token) = bearer {
         req = req.bearer_auth(token);
     }
@@ -333,6 +335,46 @@ pub(crate) async fn post(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| axum::http::HeaderValue::from_bytes(v.as_bytes()).ok());
     Ok((status, content_type, res.bytes().await?))
+}
+
+/// Posts `body` to the far host's `path` (`/api/pair`, `/api/watch`) at `at`,
+/// with `bearer` as its `Authorization` if given, and gives back its status,
+/// content type and body untouched.
+pub(crate) async fn post(
+    at: SocketAddr,
+    path: &str,
+    bearer: Option<&str>,
+    body: axum::body::Bytes,
+) -> anyhow::Result<Answer> {
+    let req = client(CONNECT_WAIT)?
+        .post(format!("http://{at}{path}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body);
+    answer(req, bearer).await
+}
+
+/// GETs the far host's `path` (`/api/review/{id}`) with the browser's token for
+/// it as the bearer.
+pub(crate) async fn get(at: SocketAddr, path: &str, bearer: &str) -> anyhow::Result<Answer> {
+    let req = client(SLOW_WAIT)?.get(format!("http://{at}{path}"));
+    answer(req, Some(bearer)).await
+}
+
+/// Posts a file to the far host's `/api/upload` as `name`, with the browser's
+/// token for it as the bearer.
+pub(crate) async fn upload(
+    at: SocketAddr,
+    name: &str,
+    bearer: &str,
+    file: axum::body::Bytes,
+) -> anyhow::Result<Answer> {
+    let mut url = reqwest::Url::parse(&format!("http://{at}/api/upload"))?;
+    url.query_pairs_mut().append_pair("name", name);
+    let req = client(SLOW_WAIT)?
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .body(file);
+    answer(req, Some(bearer)).await
 }
 
 fn to_tungstenite(msg: Message) -> tungstenite::Message {

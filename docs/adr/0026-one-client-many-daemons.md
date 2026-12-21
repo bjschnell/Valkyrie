@@ -77,7 +77,8 @@ listener exists.
 
 **The user (a device token, as today).** Passing the gate isn't enough to act
 as the user. The host listener serves the same `/ws` bridge and `/api/pair`
-as `web_listen`, and `/ws` wants a device token of *this* host as before. A
+as `web_listen` (and, for a far session's changes and uploads, `/api/review`
+and `/api/upload`, #494), and `/ws` wants a device token of *this* host as before. A
 client gets one through ADR-0009's add-a-device flow, which already has the
 human step built in: on the far host (its web app, TUI `p`, or `valk web
 pair`), Add a device shows a short code. The user types it into the
@@ -130,6 +131,16 @@ apply on the host listener, because the browser's page isn't this host's (see
   never stored or logged at home. A refusal before the far host is asked is
   401 (home token), 403 (cross-origin, or not one of the user's own nodes),
   404 (not in `hosts`) or 502 (unreachable).
+- A far session's changes and uploads go the same way (#494):
+  `GET /hosts/{name}/api/review/{id}` and `POST /hosts/{name}/api/upload?name=`
+  take the home token as `Authorization: Bearer` and the far one in
+  `X-Valk-Host-Token`, make the pairing route's checks, and pass the far token
+  on as the far host's bearer, never stored or logged at home. The host
+  listener serves `/api/review/{id}` and `/api/upload` for a full device's
+  token only (no watch link, no development token). The far daemon reads the
+  diff, and the file lands in the far host's pastes folder, where its agent
+  can read the path. The far host's answer, a refusal included, comes back as
+  it came. The TUI opens no far session (§4), so it has nothing to change here.
 - **Why not have the browser connect to each host directly?** The phone would
   need HTTPS on every host (an `https` page can't open `ws://`), an origin
   allowlist on every host, and a route to every host. Going through the home

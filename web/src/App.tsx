@@ -82,7 +82,7 @@ function route(): Route {
   const hash = location.hash;
   const m = parseSessionHash(hash);
   // Another host's changes aren't read through the home server yet: its session.
-  if (m) return { page: m.review && m.host === HOME ? "review" : "session", id: m.id, host: m.host };
+  if (m) return { page: m.review ? "review" : "session", id: m.id, host: m.host };
   if (hash === "#/new") return { page: "new" };
   if (hash === HASH.chat) return { page: "chat" };
   const chat = /^#\/chat\/(\d+)$/.exec(hash);
@@ -447,7 +447,7 @@ export function App() {
           <Inbox beside={shownId === null ? null : sessionKey(shownId, shownHost)} run={at.page === "run"} home={home} pane={at.page === "inbox" && !waiting ? topRecord?.key : null} />
           <div className="split-pane">
             {at.page === "session" && <SessionView id={at.id} host={at.host} />}
-            {at.page === "review" && <ReviewView key={at.id} id={at.id} />}
+            {at.page === "review" && <ReviewView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
             {at.page === "run" && <ReviewRun />}
             {at.page === "inbox" && !waiting && topRecord && (
               <div className="split-record">
@@ -500,7 +500,7 @@ export function App() {
       {at.page === "doc" && <DocView key={`${at.key}@${at.host}`} docKey={at.key} host={at.host} />}
       {at.page === "item" && <ItemEditor key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "session" && <SessionView id={at.id} host={at.host} />}
-      {at.page === "review" && <ReviewView id={at.id} />}
+      {at.page === "review" && <ReviewView id={at.id} host={at.host} />}
       {at.page === "run" && <ReviewRun />}
       {at.page === "watch" && <Watch />}
       {chrome}
