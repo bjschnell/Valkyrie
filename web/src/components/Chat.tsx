@@ -89,16 +89,6 @@ export function ChatView({
             <Entry key={b.item.id} item={b.item} now={now} from={from} />
           ),
         )}
-        {moves.length > 0 && (
-          <div className="chat-moved">
-            {moves.map((m) => (
-              <div className="chat-mark" key={m.session}>
-                {m.live ? <a href={sessionHash(m.session)}>{moveLine(m)} →</a> : <span>{moveLine(m)}</span>}
-              </div>
-            ))}
-            <div className="muted msg-time">What you say here from now on doesn't reach {moves.length === 1 ? "it" : "them"}.</div>
-          </div>
-        )}
         {working && (
           <div className="chat-working">
             <span className="spin" /> Working…
@@ -118,6 +108,16 @@ export function ChatView({
             <button className="link" onClick={onTerminal}>
               Open the terminal
             </button>
+          </div>
+        )}
+        {moves.length > 0 && (
+          <div className="chat-moved">
+            {moves.map((m) => (
+              <div className="chat-mark" key={m.session}>
+                {m.live ? <a href={sessionHash(m.session)}>{moveLine(m)} →</a> : <span>{moveLine(m)}</span>}
+              </div>
+            ))}
+            <div className="muted msg-time">What you say here from now on doesn't reach {moves.length === 1 ? "it" : "them"}.</div>
           </div>
         )}
       </div>

@@ -7522,3 +7522,17 @@ html.with-tabs .composer-phone {
   color: var(--soft);
   overflow-wrap: anywhere;
 }
+
+/* A chat's Move to a project (#497): a boxed ghost, not the view's primary. */
+.ghost.move-btn {
+  flex: none;
+  padding: var(--space-1) var(--space-25);
+  border: 1px solid var(--line);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.ghost.move-btn:hover {
+  color: var(--fg);
+  border-color: var(--soft);
+}

@@ -240,7 +240,9 @@ export function App() {
   }, [token, status]);
 
   // A session's page and its review both keep it open (its screen has the prompt).
-  const shown = at.page === "session" || at.page === "review" ? at : null;
+  // So does a chat opened in the Chat section (#452), always on this host.
+  const shown =
+    at.page === "session" || at.page === "review" ? at : at.page === "chat-session" ? { id: at.id, host: HOME } : null;
   const shownId = shown?.id ?? null;
   const shownHost = shown?.host ?? HOME;
   useEffect(() => {
