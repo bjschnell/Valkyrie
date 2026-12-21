@@ -58,8 +58,8 @@ function defaultView(): "reflow" | "grid" {
 }
 
 /** `host`: the session's machine (ADR-0026 §3); home unless said. Another
- * host's session has its screen, chat, docs and answers; its changes, Watch
- * and the backlog are home's alone for now. */
+ * host's session has its screen, chat, docs, answers, changes and uploads
+ * (#494); Watch, its work card and the backlog are home's alone for now (#507). */
 export function SessionView({ id, host = HOME }: { id: number; host?: string }) {
   const info = useApp((s) => findSession(s, id, host));
   const far = host !== HOME;
@@ -264,7 +264,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       // Where the terminal has the whole pane, it is where you type.
       i: () => (dock.composer ? composer.current?.focus() : live && setTyping(true)),
       t: () => hasChat && choose(mode === "chat" ? "terminal" : "chat"),
-      r: () => !far && (location.hash = sessionHash(id, host, true)),
+      r: () => (location.hash = sessionHash(id, host, true)),
       D: toggleDocs,
       C: toggleChanges,
       m: () => canMove && setMoving(true),
@@ -366,7 +366,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
         )}
         {/* Beside the session only where there's room for both; a phone has
             the Review page in the menu, which this pane would only repeat. */}
-        {!far && (wide || changes) && (
+        {(wide || changes) && (
           <button
             className={`icon-btn ${changes ? "lit" : ""}`}
             aria-label="Changes in this session"
@@ -433,7 +433,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
               onChanges={changesInstead}
             />
           )}
-          {!far && changes && !pane && <SessionDiff session={id} turn={turn} onClose={() => setChanges(false)} onDocs={docsInstead} />}
+          {changes && !pane && <SessionDiff session={id} host={host} turn={turn} onClose={() => setChanges(false)} onDocs={docsInstead} />}
           {/* Over the top of the screen, never pushing it down: a session
               sized to its pane would be resized just to show it. */}
           {!far && <ReentryCard id={id} />}
@@ -676,17 +676,17 @@ function SessionMenu({
         >
           Rename
         </button>
+        <button
+          role="menuitem"
+          onClick={() => {
+            onClose();
+            location.hash = sessionHash(id, host, true);
+          }}
+        >
+          Review changes
+        </button>
         {host === HOME && (
           <>
-            <button
-              role="menuitem"
-              onClick={() => {
-                onClose();
-                location.hash = sessionHash(id, host, true);
-              }}
-            >
-              Review changes
-            </button>
             <button
               role="menuitem"
               onClick={() => {
