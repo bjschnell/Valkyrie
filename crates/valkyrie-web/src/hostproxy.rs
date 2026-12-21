@@ -278,10 +278,10 @@ pub(crate) async fn pipe(
     }
 }
 
-type Far =
+pub(crate) type Far =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(at: SocketAddr, token: Option<&str>) -> anyhow::Result<Far> {
+pub(crate) async fn connect(at: SocketAddr, token: Option<&str>) -> anyhow::Result<Far> {
     let mut req = format!("ws://{at}/ws").into_client_request()?;
     let protocols = match token {
         Some(token) => format!("{}, bearer.{token}", crate::SUBPROTOCOL),
@@ -297,10 +297,13 @@ async fn connect(at: SocketAddr, token: Option<&str>) -> anyhow::Result<Far> {
     Ok(far)
 }
 
-/// Posts `body` to the far host's `/api/pair` at `at`, and gives back its status,
-/// content type and body untouched: the far token is the browser's, not ours.
-pub(crate) async fn pair(
+/// Posts `body` to the far host's `path` (`/api/pair`, `/api/watch`) at `at`,
+/// with `bearer` as its `Authorization` if given, and gives back its status,
+/// content type and body untouched.
+pub(crate) async fn post(
     at: SocketAddr,
+    path: &str,
+    bearer: Option<&str>,
     body: axum::body::Bytes,
 ) -> anyhow::Result<(
     axum::http::StatusCode,
@@ -316,12 +319,14 @@ pub(crate) async fn pair(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let res = http
-        .post(format!("http://{at}/api/pair"))
+    let mut req = http
+        .post(format!("http://{at}{path}"))
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-        .await?;
+        .body(body);
+    if let Some(token) = bearer {
+        req = req.bearer_auth(token);
+    }
+    let res = req.send().await?;
     let status = axum::http::StatusCode::from_u16(res.status().as_u16())?;
     let content_type = res
         .headers()

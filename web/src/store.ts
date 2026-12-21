@@ -163,6 +163,9 @@ interface State {
   hostList: string[] | null;
   /** The other hosts by machine name (ADR-0026 §3). */
   hosts: Record<string, FarHost>;
+  /** Hosts whose notices the home server pushes to this phone (ADR-0026 §5,
+   * #456); `null` until it says, or from a server before it. */
+  watching: string[] | null;
   /** The session on screen (on `openHost`), its screen, and its exit once it has one. */
   openId: SessionId | null;
   openHost: string;
@@ -220,6 +223,7 @@ export const useApp = create<State>(() => ({
   appProtocol: null,
   hostList: null,
   hosts: {},
+  watching: null,
   openId: null,
   openHost: HOME,
   screen: null,
@@ -593,6 +597,41 @@ function syncHosts(list: string[]): void {
   }
   set({ hostList: list, hosts });
   for (const name of Object.keys(hosts)) startHost(name);
+  void loadWatching();
+}
+
+/** Asks the home server which hosts it pushes from (#456). */
+async function loadWatching(): Promise<void> {
+  const token = get().token;
+  if (!token) return;
+  try {
+    const res = await fetch("/api/watching", { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) return;
+    const { hosts } = (await res.json()) as { hosts?: unknown };
+    if (Array.isArray(hosts)) set({ watching: hosts.filter((h): h is string => typeof h === "string") });
+  } catch {
+    /* offline, or a server before #456: say nothing */
+  }
+}
+
+/**
+ * Has host `name` push to this phone through the home server (ADR-0026 §5): this
+ * browser's token for it asks it for a watch link, which the home server keeps.
+ * New pairings get one on their own; this is for a host paired before.
+ */
+export async function turnOnPushes(name: string): Promise<void> {
+  const token = get().token;
+  const far = localStorage.getItem(tokenKey(name));
+  if (!token) throw new Error("pair this device first");
+  if (!far) throw new Error(`pair with ${name} first`);
+  const res = await fetch(`/hosts/${encodeURIComponent(name)}/api/watch`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ token: far }),
+  });
+  if (res.status === 404 || res.status === 405) throw new Error("this valk web can't relay pushes yet: upgrade it");
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+  await loadWatching();
 }
 
 function startHost(name: string): void {
