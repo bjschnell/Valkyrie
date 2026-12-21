@@ -7544,3 +7544,34 @@ html.with-tabs .composer-phone {
     border-color: var(--soft);
   }
 }
+
+/* The per-host screens' host picker (#492): a chip over a native select, as
+ * the composer's chips are. Its words name the host; no color for it (rule 4). */
+.host-pick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 5px var(--space-25);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  color: var(--soft);
+  font: 500 var(--text-sm) var(--mono);
+  white-space: nowrap;
+}
+.host-pick:focus-within {
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+.host-pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.settings-host {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}

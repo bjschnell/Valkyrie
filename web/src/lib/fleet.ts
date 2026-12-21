@@ -107,3 +107,25 @@ export function validEntry(text: string): boolean {
   const m = /^([a-z0-9-]{1,63})(?::(\d{1,5}))?$/.exec(text.trim().toLowerCase());
   return !!m && (m[2] === undefined || (Number(m[2]) > 0 && Number(m[2]) < 65536));
 }
+
+/** One choice in the per-host screens' picker (#492). */
+export interface HostChoice {
+  host: string;
+  label: string;
+  disabled: boolean;
+}
+
+/**
+ * The picker's choices: home first, then each paired host by name. One that
+ * isn't connected says why and can't be picked, unless it's picked already:
+ * it stays, so the screen can say it dropped.
+ */
+export function hostChoices(hosts: Record<string, { paired: boolean; status: Status | null }>, picked: string): HostChoice[] {
+  const far = Object.entries(hosts)
+    .filter(([name, h]) => h.paired || name === picked)
+    .map(([name, h]) => {
+      const r = reach(h.status, h.paired);
+      return { host: name, label: r === "connected" ? name : `${name} (${r})`, disabled: r !== "connected" && name !== picked };
+    });
+  return [{ host: HOME, label: "home", disabled: false }, ...far];
+}

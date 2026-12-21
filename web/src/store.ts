@@ -64,7 +64,7 @@ import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choic
 import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
-import { HASH } from "./lib/routes";
+import { HASH, itemHash } from "./lib/routes";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
 import { editPatch, landed, overlay, statusDone, type Change, type Lists } from "./lib/optimistic";
 import { answeringLabel, batchSummary, choicesKey, type Answering } from "./lib/answering";
@@ -116,7 +116,20 @@ export interface FarHost {
   seen: number | null;
   sessions: SessionInfo[];
   queue: QueueItem[];
+  /** Its backlog, proposals, launch offers and jobs, as on home's state, for
+   * the per-host screens (#492). Empty while it isn't connected. */
+  items: Item[];
+  proposals: Decision[];
+  proposalPushes: number;
+  launches: LaunchOffer[];
+  jobs: JobView[] | null;
+  /** Its daemon's `boot`, which its items' session ids belong to. */
+  boot: number;
 }
+
+type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs">;
+/** A far host's lists as they are before it connects, and after it drops. */
+const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null });
 
 export interface Prompt {
   seq: number;
@@ -166,6 +179,10 @@ interface State {
   hostList: string[] | null;
   /** The other hosts by machine name (ADR-0026 §3). */
   hosts: Record<string, FarHost>;
+  /** The host the per-host screens (backlog, docs, decisions, jobs, the
+   * daemon's own settings) show and send to, ADR-0026 §3; one pick for all
+   * five, `HOME` until another is picked, and again after a reload (#492). */
+  picked: string;
   /** Hosts whose notices the home server pushes to this phone (ADR-0026 §5,
    * #456); `null` until it says, or from a server before it. */
   watching: string[] | null;
@@ -228,6 +245,7 @@ export const useApp = create<State>(() => ({
   appProtocol: null,
   hostList: null,
   hosts: {},
+  picked: HOME,
   watching: null,
   openId: null,
   openHost: HOME,
@@ -257,6 +275,40 @@ const farConns = new Map<string, Conn>();
 function connOf(host: string): Conn | null {
   return host === HOME ? conn : (farConns.get(host) ?? null);
 }
+/** `host`'s connection; throws when there's none. */
+function need(host: string): Conn {
+  const c = connOf(host);
+  if (!c) throw new Error(host === HOME ? "not connected" : `${host} isn't connected`);
+  return c;
+}
+
+/** Picks the host the per-host screens show (#492). */
+export function pickHost(name: string): void {
+  if (name !== HOME && !get().hosts[name]) return;
+  if (get().picked !== name) set({ picked: name });
+}
+
+// What the per-host screens read, on `host`: home's or a far one's. A list
+// screen passes the picked host, a detail page the one its address names.
+// Each returns a list already held, so a component doesn't redraw for nothing.
+const NO_ITEMS: Item[] = [];
+const NO_DECISIONS: Decision[] = [];
+const NO_LAUNCHES: LaunchOffer[] = [];
+const NO_SESSIONS: SessionInfo[] = [];
+export const itemsOn = (s: State, host: string): Item[] => (host === HOME ? s.items : (s.hosts[host]?.items ?? NO_ITEMS));
+export const proposalsOn = (s: State, host: string): Decision[] =>
+  host === HOME ? s.proposals : (s.hosts[host]?.proposals ?? NO_DECISIONS);
+export const proposalPushesOn = (s: State, host: string): number =>
+  host === HOME ? s.proposalPushes : (s.hosts[host]?.proposalPushes ?? 0);
+export const launchesOn = (s: State, host: string): LaunchOffer[] =>
+  host === HOME ? s.launches : (s.hosts[host]?.launches ?? NO_LAUNCHES);
+export const jobsOn = (s: State, host: string): JobView[] | null => (host === HOME ? s.jobs : (s.hosts[host]?.jobs ?? null));
+export const sessionsOn = (s: State, host: string): SessionInfo[] =>
+  host === HOME ? s.sessions : (s.hosts[host]?.sessions ?? NO_SESSIONS);
+export const bootOn = (s: State, host: string): number => (host === HOME ? s.boot : (s.hosts[host]?.boot ?? 0));
+/** `host`'s connection status; a far one with no token is unpaired. */
+export const statusOn = (s: State, host: string): Status => (host === HOME ? s.status : (s.hosts[host]?.status ?? "unpaired"));
+
 /** The page-leaving listeners are added, once. */
 let leaving = false;
 let listTimer: number | null = null;
@@ -314,10 +366,11 @@ function answerProposal(id: number, status: Item["status"]): void {
   setStatus(id, status);
 }
 
-/** The backlog, its card `id` open and in view. */
+/** Home's backlog, its card `id` open and in view: what calls it (a proposal's
+ * toast, the Inbox) is about home's items, whatever host is picked (#492). */
 export function openBacklogAt(id: number): void {
   // The toast goes too: the page change remounts it, which would show it again.
-  set({ focusItem: id, toast: null });
+  set({ focusItem: id, toast: null, picked: HOME });
   location.hash = "#/backlog";
 }
 
@@ -325,8 +378,12 @@ export function openBacklogAt(id: number): void {
 // them; what the store shows is them with the user's pending changes on top.
 // The store's own empty lists, so the first push compares against what's drawn.
 let raw: Lists = { proposals: get().proposals, items: get().items, queue: get().queue };
-/** Changes by key; `sent` once the daemon took it, null while held or in flight. */
-const shownOver = new Map<number, { change: Change; sent: number | null }>();
+/** Another host's backlog and proposals as it pushed them, by name (#492). Its
+ * queue isn't overlaid: changes to it don't go through here. */
+const rawFar = new Map<string, Lists>();
+/** Changes by key, each on its host, since ids collide across daemons; `sent`
+ * once the daemon took it, null while held or in flight. */
+const shownOver = new Map<number, { change: Change; host: string; sent: number | null }>();
 let pendingKey = 0;
 
 /** Redraws the lists, first forgetting sent changes the daemon shows (or that
@@ -334,10 +391,17 @@ let pendingKey = 0;
 function show(): void {
   const now = Date.now();
   for (const [key, p] of shownOver) {
-    if (p.sent !== null && (landed(raw, p.change) || now - p.sent >= LAND_MS)) shownOver.delete(key);
+    const on = p.host === HOME ? raw : rawFar.get(p.host);
+    if (!on || (p.sent !== null && (landed(on, p.change) || now - p.sent >= LAND_MS))) shownOver.delete(key);
   }
-  const shown = overlay(raw, [...shownOver.values()].map((p) => p.change));
+  const over = (host: string) => [...shownOver.values()].filter((p) => p.host === host).map((p) => p.change);
+  const shown = overlay(raw, over(HOME));
   set({ proposals: shown.proposals, items: shown.items, queue: shown.queue });
+  for (const [name, lists] of rawFar) {
+    const far = overlay(lists, over(name));
+    const was = get().hosts[name];
+    if (was && (was.items !== far.items || was.proposals !== far.proposals)) patchHost(name, { items: far.items, proposals: far.proposals });
+  }
 }
 
 type Send = () => Promise<string | null | void>;
@@ -346,7 +410,8 @@ type Send = () => Promise<string | null | void>;
  * it, carrying `retry` when there's a way to try again. */
 async function commit(keys: number[], send: Send, retry?: Action): Promise<void> {
   try {
-    if (!conn) throw new Error("not connected");
+    const host = shownOver.get(keys[0])?.host ?? HOME;
+    if (!connOf(host)) throw new Error(host === HOME ? "not connected" : `${host} isn't connected`);
     const said = await send();
     for (const key of keys) {
       const p = shownOver.get(key);
@@ -383,12 +448,12 @@ function flushHeld(next = false): void {
  * is what lets this cover actions with no inverse: an accept, a delete. Several
  * changes share the one toast and Undo: a batch is answered as one.
  */
-function hold(text: string, change: Change | Change[], send: Send, retry?: Action): void {
+function hold(text: string, change: Change | Change[], send: Send, retry?: Action, host: string = HOME): void {
   // Another Undo takes this one's place, so what it would have undone goes now.
   flushHeld(true);
   const keys = [change].flat().map((c) => {
     const key = ++pendingKey;
-    shownOver.set(key, { change: c, sent: null });
+    shownOver.set(key, { change: c, host, sent: null });
     return key;
   });
   show();
@@ -604,14 +669,17 @@ function syncHosts(list: string[]): void {
     const was = get().hosts[name];
     hosts[name] = was && was.entry === entry && was.paired === !!token
       ? was
-      : { entry, paired: !!token, status: null, mismatch: null, version: was?.version ?? null, seen: seen[name] ?? null, sessions: [], queue: [] };
+      : { entry, paired: !!token, status: null, mismatch: null, version: was?.version ?? null, seen: seen[name] ?? null, ...farLists(), proposalPushes: 0, boot: 0 };
   }
   for (const [name, c] of farConns) {
     if (hosts[name]?.paired) continue;
     c.stop();
     farConns.delete(name);
+    rawFar.delete(name);
   }
-  set({ hostList: list, hosts });
+  // A host taken off the list can't stay picked; one that's only down can.
+  const picked = get().picked;
+  set({ hostList: list, hosts, ...(picked !== HOME && !hosts[picked] ? { picked: HOME } : {}) });
   for (const name of Object.keys(hosts)) startHost(name);
   void loadWatching();
 }
@@ -663,9 +731,12 @@ function startHost(name: string): void {
         status,
         mismatch: mismatch ?? null,
         // Out of the merged lists the moment it's not connected.
-        ...(live ? {} : { sessions: [], queue: [] }),
+        ...(live ? {} : farLists()),
       });
-      if (!live) dropPrompts(name);
+      if (!live) {
+        dropPrompts(name);
+        rawFar.delete(name);
+      }
     },
     onHello: (hello) => {
       const at = Date.now();
@@ -678,7 +749,8 @@ function startHost(name: string): void {
       patchHost(name, { version: hello.version ?? null, seen: at });
     },
     onPush: (msg) => onFarPush(name, msg),
-    onReady: () => {
+    onReady: (boot) => {
+      patchHost(name, { boot });
       void c.request({ t: "watch_queue" }).catch(() => {});
       void refreshHost(name);
       const s = get();
@@ -703,6 +775,21 @@ function onFarPush(name: string, msg: ServerMsg): void {
     case "chat":
     case "exited":
       onSessionPush(name, msg);
+      break;
+    // Its backlog, proposals and jobs, for the per-host screens (#492). No
+    // proposal pops up from here: those toasts are home's.
+    case "items":
+      rawFar.set(name, { ...(rawFar.get(name) ?? { proposals: [], queue: [] }), items: msg.items });
+      patchHost(name, { launches: msg.launches ?? [] });
+      show();
+      break;
+    case "proposals":
+      rawFar.set(name, { ...(rawFar.get(name) ?? { items: [], queue: [] }), proposals: msg.items });
+      patchHost(name, { proposalPushes: (get().hosts[name]?.proposalPushes ?? 0) + 1 });
+      show();
+      break;
+    case "jobs":
+      patchHost(name, { jobs: msg.jobs });
       break;
   }
 }
@@ -1173,7 +1260,7 @@ async function sendAnswer(
 export async function markSeen(item: QueueItem, host: string = HOME): Promise<void> {
   if (host !== HOME) return markSeenFar(item, host);
   const key = ++pendingKey;
-  shownOver.set(key, { change: { t: "seen", session: item.session, seq: item.status.seq }, sent: null });
+  shownOver.set(key, { change: { t: "seen", session: item.session, seq: item.status.seq }, host: HOME, sent: null });
   show();
   try {
     if (!conn) throw new Error("not connected");
@@ -1275,9 +1362,8 @@ const REVIEWED: Record<ReviewAction["a"], string> = {
   decline_scope: "Kept everywhere:",
 };
 
-async function sendReview(d: Decision, action: ReviewAction): Promise<void> {
-  if (!conn) throw new Error("not connected");
-  await conn.request({
+async function sendReview(d: Decision, action: ReviewAction, host: string): Promise<void> {
+  await need(host).request({
     t: "review",
     project: d.project,
     id: d.id,
@@ -1288,20 +1374,27 @@ async function sendReview(d: Decision, action: ReviewAction): Promise<void> {
 
 /** Accepts or rejects a proposal at once, with Undo; the daemon hears when that's
  * gone, then `sent` runs. */
-export function decide(d: Decision, a: "accept" | "reject", sent?: () => void): void {
-  hold(`${REVIEWED[a]} #${d.id}`, { t: "decided", project: d.project, id: d.id }, async () => {
-    await sendReview(d, { a });
-    sent?.();
-  });
+export function decide(d: Decision, a: "accept" | "reject", sent?: () => void, host: string = HOME): void {
+  hold(
+    `${REVIEWED[a]} #${d.id}`,
+    { t: "decided", project: d.project, id: d.id },
+    async () => {
+      await sendReview(d, { a }, host);
+      sent?.();
+    },
+    undefined,
+    host,
+  );
 }
 
 /** Rewords, retires or otherwise reviews a decision; the daemon pushes the new list. */
 export async function review(
   d: Decision,
   action: ReviewAction,
+  host: string = HOME,
 ): Promise<boolean> {
   try {
-    await sendReview(d, action);
+    await sendReview(d, action, host);
     navigator.vibrate?.(10);
     toast(`${REVIEWED[action.a]} #${d.id} ✓`);
     return true;
@@ -1315,17 +1408,15 @@ export async function review(
  * when it can't be asked. Not pushed: a page asks again after it changes one. */
 /** The sessions decision `d` reached lately, the latest first (backlog #256).
  * Throws with the daemon's reason. */
-export async function servedTo(d: Decision): Promise<ServedTo[]> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "served_to", project: d.project, id: d.id });
+export async function servedTo(d: Decision, host: string = HOME): Promise<ServedTo[]> {
+  const reply = await need(host).request({ t: "served_to", project: d.project, id: d.id });
   if (reply.t !== "served_to") throw new Error("unexpected reply");
   return reply.sessions;
 }
 
-export async function allDecisions(): Promise<Decision[] | null> {
+export async function allDecisions(host: string = HOME): Promise<Decision[] | null> {
   try {
-    if (!conn) throw new Error("not connected");
-    const reply = await conn.request({ t: "decisions", cwd: null });
+    const reply = await need(host).request({ t: "decisions", cwd: null });
     return reply.t === "decisions" ? reply.decisions : null;
   } catch {
     return null;
@@ -1334,10 +1425,9 @@ export async function allDecisions(): Promise<Decision[] | null> {
 
 /** The retro's lessons in every project, newest first (#425); null when they
  * can't be asked. */
-export async function allLessons(): Promise<Lesson[] | null> {
+export async function allLessons(host: string = HOME): Promise<Lesson[] | null> {
   try {
-    if (!conn) throw new Error("not connected");
-    const reply = await conn.request({ t: "lessons", cwd: null });
+    const reply = await need(host).request({ t: "lessons", cwd: null });
     return reply.t === "lessons" ? reply.lessons : null;
   } catch {
     return null;
@@ -1346,10 +1436,9 @@ export async function allLessons(): Promise<Lesson[] | null> {
 
 /** Forgets lesson `l`: gone from its moment, and its tombstone keeps the retro
  * from writing it again (ADR-0025 §4). */
-export async function forgetLesson(l: Lesson): Promise<boolean> {
+export async function forgetLesson(l: Lesson, host: string = HOME): Promise<boolean> {
   try {
-    if (!conn) throw new Error("not connected");
-    await conn.request({ t: "forget_label", cwd: l.project, moment: `${l.label.conversation}:${l.label.call}` });
+    await need(host).request({ t: "forget_label", cwd: l.project, moment: `${l.label.conversation}:${l.label.call}` });
     toast("Forgot the lesson ✓");
     return true;
   } catch (e) {
@@ -1429,18 +1518,17 @@ export async function supervisorLog(): Promise<{ entries: SupervisorEntry[]; on:
  * what the server is doing. Throws with the daemon's reason. */
 export async function webServerConfig(
   change: { on?: boolean; listen?: string; url?: string; host_listen?: boolean } = {},
+  host: string = HOME,
 ): Promise<WebServerState> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "web_server_config", ...change });
+  const reply = await need(host).request({ t: "web_server_config", ...change });
   if (reply.t !== "web_server_state") throw new Error("unexpected reply");
   return reply.state;
 }
 
 /** Whether the daemon follows main (backlog #377), after setting it when `on`
  * is given. Throws with the daemon's reason (an agent asking, a versioned release). */
-export async function followMain(on?: boolean): Promise<FollowMainState> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request(on === undefined ? { t: "follow_main" } : { t: "follow_main", on });
+export async function followMain(on?: boolean, host: string = HOME): Promise<FollowMainState> {
+  const reply = await need(host).request(on === undefined ? { t: "follow_main" } : { t: "follow_main", on });
   if (reply.t !== "follow_main") throw new Error("unexpected reply");
   return reply.state;
 }
@@ -1514,18 +1602,16 @@ export async function resume(key: string, text = ""): Promise<SessionId> {
 }
 
 /** The repositories every picker offers (backlog #240). */
-export async function repoList(): Promise<RepoList> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "repos" });
+export async function repoList(host: string = HOME): Promise<RepoList> {
+  const reply = await need(host).request({ t: "repos" });
   if (reply.t !== "repos") throw new Error("unexpected reply");
   return reply.list;
 }
 
 /** Changes which repositories pickers offer; the list as it is after. Throws
  * with the daemon's reason (not a git repository, no such folder). */
-export async function repoEdit(edit: RepoEdit): Promise<RepoList> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "repo_edit", edit });
+export async function repoEdit(edit: RepoEdit, host: string = HOME): Promise<RepoList> {
+  const reply = await need(host).request({ t: "repo_edit", edit });
   if (reply.t !== "repos") throw new Error("unexpected reply");
   return reply.list;
 }
@@ -1608,9 +1694,8 @@ export async function openDoc(key: string, host: string = HOME): Promise<Doc> {
 }
 
 /** A doc's comments (ADR-0021 §6); none on one without a valk-id. Throws with the daemon's reason. */
-export async function docComments(key: string): Promise<DocComment[]> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "doc_comments", key });
+export async function docComments(key: string, host: string = HOME): Promise<DocComment[]> {
+  const reply = await need(host).request({ t: "doc_comments", key });
   if (reply.t !== "doc_comments") throw new Error("unexpected reply");
   return reply.comments;
 }
@@ -1635,17 +1720,16 @@ export async function commentDoc(
   key: string,
   quote: string | null,
   text: string,
+  host: string = HOME,
 ): Promise<{ comments: DocComment[]; to?: string }> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "comment_doc", key, text, ...(quote ? { quote } : {}) });
+  const reply = await need(host).request({ t: "comment_doc", key, text, ...(quote ? { quote } : {}) });
   if (reply.t !== "doc_comments") throw new Error("unexpected reply");
   return { comments: reply.comments, to: reply.to ?? undefined };
 }
 
 /** Closes a comment; returns the doc's comments. */
-export async function resolveComment(key: string, comment: number): Promise<DocComment[]> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "resolve_comment", key, comment });
+export async function resolveComment(key: string, comment: number, host: string = HOME): Promise<DocComment[]> {
+  const reply = await need(host).request({ t: "resolve_comment", key, comment });
   if (reply.t !== "doc_comments") throw new Error("unexpected reply");
   return reply.comments;
 }
@@ -1655,44 +1739,41 @@ export type Saved = { doc: Doc; conflict: boolean };
 
 /** The user's save from the editor (ADR-0021 §7), over the version whose hash
  * `base` is. Throws with the daemon's reason. */
-export async function saveDoc(key: string, base: string, body: string): Promise<Saved> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "save_doc", key, base, body });
+export async function saveDoc(key: string, base: string, body: string, host: string = HOME): Promise<Saved> {
+  const reply = await need(host).request({ t: "save_doc", key, base, body });
   if (reply.t !== "doc_saved") throw new Error("unexpected reply");
   return { doc: reply.doc, conflict: !!reply.conflict };
 }
 
 /** A doc's past versions, newest first, and one's whole text when asked. */
-export async function docHistory(key: string, version?: string): Promise<{ versions: DocVersion[]; text?: string }> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "doc_history", key, ...(version ? { version } : {}) });
+export async function docHistory(key: string, version?: string, host: string = HOME): Promise<{ versions: DocVersion[]; text?: string }> {
+  const reply = await need(host).request({ t: "doc_history", key, ...(version ? { version } : {}) });
   if (reply.t !== "doc_history") throw new Error("unexpected reply");
   return { versions: reply.versions, text: reply.text ?? undefined };
 }
 
 /** Puts a past version back over the version whose hash `base` is. */
-export async function restoreDoc(key: string, base: string, version: string): Promise<Saved> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "restore_doc", key, base, version });
+export async function restoreDoc(key: string, base: string, version: string, host: string = HOME): Promise<Saved> {
+  const reply = await need(host).request({ t: "restore_doc", key, base, version });
   if (reply.t !== "doc_saved") throw new Error("unexpected reply");
   return { doc: reply.doc, conflict: !!reply.conflict };
 }
 
 /** Deletes a doc if `base` is still on disk: the token that puts it back, or
  * the doc as it is now if someone saved since. */
-export async function deleteDoc(key: string, base: string): Promise<{ token: string } | { conflict: Doc }> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "delete_doc", key, base });
+export async function deleteDoc(key: string, base: string, host: string = HOME): Promise<{ token: string } | { conflict: Doc }> {
+  const reply = await need(host).request({ t: "delete_doc", key, base });
   if (reply.t === "doc_deleted") return { token: reply.token };
   if (reply.t === "doc_saved") return { conflict: reply.doc };
   throw new Error("unexpected reply");
 }
 
 /** Deleted docs that can still be put back, newest first; none when it can't be asked. */
-export async function deletedDocs(): Promise<DeletedDoc[]> {
+export async function deletedDocs(host: string = HOME): Promise<DeletedDoc[]> {
   try {
-    if (!conn) return [];
-    const reply = await conn.request({ t: "deleted_docs" });
+    const c = connOf(host);
+    if (!c) return [];
+    const reply = await c.request({ t: "deleted_docs" });
     return reply.t === "deleted_docs" ? reply.docs : [];
   } catch {
     return [];
@@ -1700,18 +1781,18 @@ export async function deletedDocs(): Promise<DeletedDoc[]> {
 }
 
 /** Puts a deleted doc back where it was. */
-export async function undeleteDoc(token: string): Promise<Doc> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "undelete_doc", token });
+export async function undeleteDoc(token: string, host: string = HOME): Promise<Doc> {
+  const reply = await need(host).request({ t: "undelete_doc", token });
   if (reply.t !== "doc") throw new Error("unexpected reply");
   return reply.doc;
 }
 
 /** The Docs list listed `at` is open: clear the Inbox's unread count. What came
  * in after `at` stays unread, since the list didn't show it. */
-export function docsSeen(at: number): void {
-  set({ unreadDocs: 0 });
-  void conn?.request({ t: "docs_seen", at }).catch(() => undefined);
+export function docsSeen(at: number, host: string = HOME): void {
+  // The Inbox's count is home's: another host's docs only clear there.
+  if (host === HOME) set({ unreadDocs: 0 });
+  void connOf(host)?.request({ t: "docs_seen", at }).catch(() => undefined);
 }
 
 /** Asks how many docs are unread, for the Inbox's count: the count alone, not the list. */
@@ -1831,9 +1912,8 @@ export async function moveChat(
 }
 
 /** Writes down a backlog item; its id. */
-export async function addItem(item: NewItem): Promise<number> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "add_item", item });
+export async function addItem(item: NewItem, host: string = HOME): Promise<number> {
+  const reply = await need(host).request({ t: "add_item", item });
   if (reply.t !== "item") throw new Error("unexpected reply");
   return reply.item.id;
 }
@@ -1858,10 +1938,12 @@ export async function adoptSession(session: SessionId): Promise<void> {
 export async function changeItem(
   id: number,
   change: ItemChange,
+  host: string = HOME,
 ): Promise<boolean> {
-  if (!conn) return false;
+  const c = connOf(host);
+  if (!c) return false;
   try {
-    const reply = await conn.request({ t: "change_item", id, change });
+    const reply = await c.request({ t: "change_item", id, change });
     if (reply.t === "item" && reply.note) toast(reply.note);
     return true;
   } catch (e) {
@@ -1870,76 +1952,83 @@ export async function changeItem(
   }
 }
 
-async function sendChange(id: number, change: ItemChange): Promise<string | null> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "change_item", id, change });
+async function sendChange(id: number, change: ItemChange, host: string): Promise<string | null> {
+  const reply = await need(host).request({ t: "change_item", id, change });
   return reply.t === "item" ? (reply.note ?? null) : null;
 }
 
 /** Sets several backlog items' status at once, under one Undo (the filed tray's
  * Keep and Drop, #252): `Kept 6` or `Dropped 6`. */
-export function setStatuses(ids: number[], status: "open" | "dropped"): void {
-  if (ids.length === 1) return setStatus(ids[0], status);
-  const items = get().items;
+export function setStatuses(ids: number[], status: "open" | "dropped", host: string = HOME): void {
+  if (ids.length === 1) return setStatus(ids[0], status, host);
+  const items = itemsOn(get(), host);
   const changes: Change[] = ids.map((id) => {
     const item = items.find((i) => i.id === id);
     return { t: "item", id, patch: { status: status === "open" && item?.unaccepted ? "proposed" : status } };
   });
   hold(`${status === "open" ? "Kept" : "Dropped"} ${ids.length}`, changes, async () => {
     const notes = [];
-    for (const id of ids) notes.push(await sendChange(id, { do: "status", status }));
+    for (const id of ids) notes.push(await sendChange(id, { do: "status", status }, host));
     return notes.filter(Boolean).join(" · ") || null;
-  });
+  }, undefined, host);
 }
 
 /** Sets a backlog item's status at once, with Undo; the daemon hears when that's gone. */
-export function setStatus(id: number, status: Item["status"]): void {
+export function setStatus(id: number, status: Item["status"], host: string = HOME): void {
   // As shown: a change still held counts, such as a ship before this reopen.
-  const item = get().items.find((i) => i.id === id);
+  const item = itemsOn(get(), host).find((i) => i.id === id);
   // Reopening one shipped or dropped before it was accepted proposes it again.
   const shown = status === "open" && item?.unaccepted ? "proposed" : status;
-  hold(statusDone(item?.status, status, item?.number ?? id), { t: "item", id, patch: { status: shown } }, () =>
-    sendChange(id, { do: "status", status }),
+  hold(
+    statusDone(item?.status, status, item?.number ?? id),
+    { t: "item", id, patch: { status: shown } },
+    () => sendChange(id, { do: "status", status }, host),
+    undefined,
+    host,
   );
 }
 
+
+
 /** Edits a backlog item at once, with Undo; the daemon hears when that's gone.
  * Refused, the toast offers the editor again with the edit in it. */
-export function editItem(id: number, change: Extract<ItemChange, { do: "edit" }>): void {
+export function editItem(id: number, change: Extract<ItemChange, { do: "edit" }>, host: string = HOME): void {
   const retry = {
     label: "Edit again",
     run: () => {
-      failedEdits.set(id, change);
-      location.hash = `#/backlog/${id}`;
+      failedEdits.set(failedKey(id, host), change);
+      location.hash = itemHash(id, host);
     },
   };
-  hold(`Saved #${itemNo(get().items, id)}`, { t: "item", id, patch: editPatch(change) }, () => sendChange(id, change), retry);
+  hold(`Saved #${itemNo(itemsOn(get(), host), id)}`, { t: "item", id, patch: editPatch(change) }, () => sendChange(id, change, host), retry, host);
 }
 
+const failedKey = (id: number, host: string) => (host === HOME ? `${id}` : `${id}@${host}`);
+
 /** Edits the daemon refused, by item, for the editor to open with again. */
-const failedEdits = new Map<number, Extract<ItemChange, { do: "edit" }>>();
+const failedEdits = new Map<string, Extract<ItemChange, { do: "edit" }>>();
 
 /** The refused edit of item `id` to start the editor from, once; null without one. */
-export function takeFailedEdit(id: number): Extract<ItemChange, { do: "edit" }> | null {
-  const change = failedEdits.get(id) ?? null;
-  failedEdits.delete(id);
+export function takeFailedEdit(id: number, host: string = HOME): Extract<ItemChange, { do: "edit" }> | null {
+  const change = failedEdits.get(failedKey(id, host)) ?? null;
+  failedEdits.delete(failedKey(id, host));
   return change;
 }
 
 /** Deletes a backlog item at once, with Undo; the daemon hears when that's gone. */
-export function removeItem(id: number): void {
-  hold(`Deleted #${itemNo(get().items, id)}`, { t: "item_gone", id }, async () => {
-    if (!conn) throw new Error("not connected");
-    const reply = await conn.request({ t: "delete_item", id });
+export function removeItem(id: number, host: string = HOME): void {
+  hold(`Deleted #${itemNo(itemsOn(get(), host), id)}`, { t: "item_gone", id }, async () => {
+    const reply = await need(host).request({ t: "delete_item", id });
     return reply.t === "item" ? (reply.note ?? null) : null;
-  });
+  }, undefined, host);
 }
 
 /** Leaves a handoff note on a backlog item. */
-export async function noteItem(id: number, text: string): Promise<boolean> {
-  if (!conn) return false;
+export async function noteItem(id: number, text: string, host: string = HOME): Promise<boolean> {
+  const c = connOf(host);
+  if (!c) return false;
   try {
-    await conn.request({ t: "note_item", id, text });
+    await c.request({ t: "note_item", id, text });
     return true;
   } catch (e) {
     toast((e as Error).message);
@@ -1951,10 +2040,12 @@ export async function noteItem(id: number, text: string): Promise<boolean> {
  * doesn't fetch, nor does `valk web`); with none, says why and returns none. */
 export async function checkMerged(
   shown: (id: number) => boolean = () => true,
+  host: string = HOME,
 ): Promise<number[]> {
-  if (!conn) return [];
+  const c = connOf(host);
+  if (!c) return [];
   try {
-    const reply = await conn.request({
+    const reply = await c.request({
       t: "ship_merged",
       dry_run: true,
       only: null,
@@ -1974,10 +2065,11 @@ export async function checkMerged(
 }
 
 /** Ships the items `checkMerged` found, those still merged, toasting what happened. */
-export async function shipMerged(only: number[]): Promise<void> {
-  if (!conn) return;
+export async function shipMerged(only: number[], host: string = HOME): Promise<void> {
+  const c = connOf(host);
+  if (!c) return;
   try {
-    const reply = await conn.request({
+    const reply = await c.request({
       t: "ship_merged",
       dry_run: false,
       only,
@@ -2004,15 +2096,14 @@ export async function readReport(id: number): Promise<void> {
 /** Asks the daemon about or changes its scheduled jobs (#477). Changes are the
  * user's, which a paired device is; the push brings the new list. Throws the
  * daemon's error, word for word: its checks are `valk jobs add`'s. */
-async function jobs(action: JobAction) {
-  if (!conn) throw new Error("not connected");
-  return conn.request({ t: "jobs", action });
+async function jobs(action: JobAction, host: string) {
+  return need(host).request({ t: "jobs", action });
 }
 
 /** Adds a job, or replaces the one of its name. The daemon's refusal, or null. */
-export async function putJob(job: Job, replace: boolean): Promise<string | null> {
+export async function putJob(job: Job, replace: boolean, host: string = HOME): Promise<string | null> {
   try {
-    await jobs({ do: "put", job, replace });
+    await jobs({ do: "put", job, replace }, host);
     return null;
   } catch (e) {
     return (e as Error).message;
@@ -2023,9 +2114,10 @@ export async function putJob(job: Job, replace: boolean): Promise<string | null>
 export async function jobAct(
   action: Extract<JobAction, { do: "remove" | "pause" | "run" }>,
   done?: string,
+  host: string = HOME,
 ): Promise<boolean> {
   try {
-    await jobs(action);
+    await jobs(action, host);
     if (done) toast(done);
     return true;
   } catch (e) {
@@ -2035,8 +2127,8 @@ export async function jobAct(
 }
 
 /** A job's runs, newest first. */
-export async function jobRuns(name: string): Promise<JobRunRecord[]> {
-  const reply = await jobs({ do: "history", name });
+export async function jobRuns(name: string, host: string = HOME): Promise<JobRunRecord[]> {
+  const reply = await jobs({ do: "history", name }, host);
   return reply.t === "job_runs" ? reply.runs : [];
 }
 
@@ -2086,9 +2178,10 @@ export async function takeStep(
 }
 
 /** What a backlog item's checkout holds now; null without one. */
-export async function itemFacts(id: number): Promise<ItemFacts | null> {
-  if (!conn) return null;
-  const reply = await conn.request({ t: "item_facts", id });
+export async function itemFacts(id: number, host: string = HOME): Promise<ItemFacts | null> {
+  const c = connOf(host);
+  if (!c) return null;
+  const reply = await c.request({ t: "item_facts", id });
   return reply.t === "item_facts" ? reply.facts : null;
 }
 
@@ -2099,9 +2192,9 @@ export async function launchItem(
   agent: BriefAgent,
   worktree = true,
   model?: string,
+  host: string = HOME,
 ): Promise<SessionId> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({
+  const reply = await need(host).request({
     t: "launch_item",
     id,
     agent,
@@ -2111,8 +2204,8 @@ export async function launchItem(
     ...(model === undefined ? {} : { model }),
   });
   if (reply.t !== "session") throw new Error("unexpected reply");
-  void refresh();
-  reportColors(reply.info.id);
+  void (host === HOME ? refresh() : refreshHost(host));
+  reportColors(reply.info.id, host);
   return reply.info.id;
 }
 

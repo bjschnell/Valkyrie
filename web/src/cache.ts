@@ -3,7 +3,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Kept, type Loader } from "./lib/kept";
-import { useApp } from "./store";
+import { statusOn, useApp } from "./store";
+import { HOME } from "./lib/fleet";
 
 const kept = new Kept();
 
@@ -23,9 +24,10 @@ export interface Cached<T> {
 }
 
 /** The data at `key`: what an earlier visit kept at once, then the daemon's.
- * `fresh` runs with each answer the daemon gives. */
-export function useCached<T>(key: string, get: Loader<T>, fresh?: (v: T) => void): Cached<T> {
-  const status = useApp((s) => s.status);
+ * `fresh` runs with each answer the daemon gives. `host` is the daemon asked,
+ * whose connection it waits for; its key should name it (#492). */
+export function useCached<T>(key: string, get: Loader<T>, fresh?: (v: T) => void, host: string = HOME): Cached<T> {
+  const status = useApp((s) => statusOn(s, host));
   const [data, setData] = useState<{ key: string; v: T | null }>(() => ({ key, v: kept.peek<T>(key) }));
   const [failed, setFailed] = useState<string | null>(null);
   const getRef = useRef(get);

@@ -2,14 +2,16 @@ import { useState } from "react";
 import type { RepoEdit, RepoList } from "../proto";
 import { repoEdit, repoList, toast } from "../store";
 import { useCached } from "../cache";
+import { HOME } from "../lib/fleet";
+import { atHost } from "../lib/routes";
 import { addedRepo, repoChoices } from "../lib/repos";
 
 /** The daemon's one list of repositories (backlog #240), and a way to change it. */
-export function useRepos(): { list: RepoList | null; edit: (e: RepoEdit) => Promise<RepoList | null> } {
-  const { data: list, reload } = useCached("repos", repoList);
+export function useRepos(host: string = HOME): { list: RepoList | null; edit: (e: RepoEdit) => Promise<RepoList | null> } {
+  const { data: list, reload } = useCached(`repos${atHost(host)}`, () => repoList(host), undefined, host);
   const edit = async (e: RepoEdit) => {
     try {
-      const after = await repoEdit(e);
+      const after = await repoEdit(e, host);
       await reload();
       return after;
     } catch (err) {
@@ -29,6 +31,7 @@ export function RepoSelect({
   none,
   disabled,
   label = "Repository",
+  host = HOME,
 }: {
   value: string;
   onChange: (repo: string) => void;
@@ -36,8 +39,10 @@ export function RepoSelect({
   none?: string;
   disabled?: boolean;
   label?: string;
+  /** Whose repositories: the daemon the item lives on (#492). */
+  host?: string;
 }) {
-  const { list, edit } = useRepos();
+  const { list, edit } = useRepos(host);
   const [adding, setAdding] = useState(false);
   const [path, setPath] = useState("");
   const choices = repoChoices(list, value || null);

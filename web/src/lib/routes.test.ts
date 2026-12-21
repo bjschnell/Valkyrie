@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { docHash, HASH, memoryShelf, moved } from "./routes";
+import { docHash, HASH, itemHash, memoryShelf, moved, parseThing } from "./routes";
+import { jobEditHash, jobHash, newJobHash } from "./jobs";
+import { HOME } from "./fleet";
 
 describe("moved", () => {
   it("sends the old pages to their section's tab", () => {
@@ -40,5 +42,36 @@ describe("memoryShelf", () => {
     expect(memoryShelf(HASH.lessons)).toBe("lessons");
     expect(memoryShelf(HASH.docs)).toBeUndefined();
     expect(memoryShelf("#/memory/skills/2")).toBeUndefined();
+  });
+});
+
+describe("things on a host (#492)", () => {
+  it("names another host with @, and home with nothing", () => {
+    expect(itemHash(3)).toBe("#/backlog/3");
+    expect(itemHash(3, "box")).toBe("#/backlog/3@box");
+    expect(itemHash("new", "box")).toBe("#/backlog/new@box");
+    expect(docHash("p1a2b", "box")).toBe("#/memory/docs/p1a2b@box");
+    expect(jobHash("daily brief", "box")).toBe("#/job/daily%20brief@box");
+    expect(jobEditHash("daily", "box")).toBe("#/job/daily@box/edit");
+    expect(newJobHash()).toBe("#/jobs/new");
+  });
+
+  it("reads back every address it writes", () => {
+    for (const host of [HOME, "box", "my-laptop"]) {
+      expect(parseThing(itemHash(12, host))).toEqual({ page: "item", id: 12, host });
+      expect(parseThing(itemHash("new", host))).toEqual({ page: "item", id: null, host });
+      expect(parseThing(docHash("p9f", host))).toEqual({ page: "doc", key: "p9f", host });
+      expect(parseThing(jobHash("a@b c", host))).toEqual({ page: "job", name: "a@b c", host });
+      expect(parseThing(jobEditHash("daily", host))).toEqual({ page: "job-form", name: "daily", host });
+      expect(parseThing(newJobHash(host))).toEqual({ page: "job-form", name: null, host });
+    }
+  });
+
+  it("isn't fooled by what isn't a host or a thing", () => {
+    expect(parseThing("#/backlog/3@Box")).toBeNull();
+    expect(parseThing("#/backlog/3@")).toBeNull();
+    expect(parseThing("#/backlog")).toBeNull();
+    expect(parseThing("#/s/3@box")).toBeNull();
+    expect(parseThing("#/job/%E0")).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import {
   CLOSE,
   closeStatus,
   HOME,
+  hostChoices,
   hostName,
   merged,
   outdatedLine,
@@ -90,5 +91,25 @@ describe("rows", () => {
     expect(validEntry("box:0")).toBe(false);
     expect(validEntry("evil.example.com")).toBe(false);
     expect(hostName("laptop:7900")).toBe("laptop");
+  });
+});
+
+describe("hostChoices", () => {
+  const hosts = {
+    box: { paired: true, status: "open" as const },
+    laptop: { paired: true, status: "unreachable" as const },
+    nas: { paired: false, status: null },
+  };
+
+  it("lists home, then paired hosts; one not connected says why and can't be picked", () => {
+    expect(hostChoices(hosts, HOME)).toEqual([
+      { host: HOME, label: "home", disabled: false },
+      { host: "box", label: "box", disabled: false },
+      { host: "laptop", label: "laptop (unreachable)", disabled: true },
+    ]);
+  });
+
+  it("keeps the picked host choosable after it drops, so the screen can say so", () => {
+    expect(hostChoices(hosts, "laptop").find((c) => c.host === "laptop")).toEqual({ host: "laptop", label: "laptop (unreachable)", disabled: false });
   });
 });

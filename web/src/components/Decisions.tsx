@@ -2,7 +2,9 @@ import { useState } from "react";
 import { DECISION_KINDS, type Decision, type DecisionKind, type ReviewAction } from "../proto";
 import { age } from "../lib/time";
 import { USER_SCOPE, scopeName } from "../lib/scope";
-import { decide, review, useApp } from "../store";
+import { decide, proposalsOn, review, useApp } from "../store";
+import { HOME } from "../lib/fleet";
+import { usePicked } from "./HostPicker";
 import { parseScope, scoping } from "../lib/decisions";
 import { Markdown } from "./Markdown";
 
@@ -13,7 +15,9 @@ import { Markdown } from "./Markdown";
  * go to review them, and its shelves only hold what you've accepted.
  */
 export function ToReview() {
-  const proposals = useApp((s) => s.proposals);
+  // The picked host's proposals (#492); the Inbox's cards are home's.
+  const host = usePicked();
+  const proposals = useApp((s) => proposalsOn(s, host));
   if (proposals.length === 0) return null;
   return (
     <section className="to-review" aria-label="Decisions to review">
@@ -22,14 +26,14 @@ export function ToReview() {
       </h2>
       <div className="cards">
         {proposals.map((d) => (
-          <ProposalCard key={`${d.project}#${d.id}`} d={d} />
+          <ProposalCard key={`${d.project}#${d.id}`} d={d} host={host} />
         ))}
       </div>
     </section>
   );
 }
 
-export function ProposalCard({ d }: { d: Decision }) {
+export function ProposalCard({ d, host = HOME }: { d: Decision; host?: string }) {
   const now = useApp((s) => s.now);
   const [editing, setEditing] = useState(false);
   const who = { human: "you", valkyrie: "Valkyrie, from your correction" }[d.provenance.by] ?? d.provenance.by;
@@ -37,8 +41,8 @@ export function ProposalCard({ d }: { d: Decision }) {
     .filter(Boolean)
     .join(" · ");
 
-  if (d.fresh?.review) return <StaleCard d={d} />;
-  if (scoping(d)) return <ScopeCard d={d} />;
+  if (d.fresh?.review) return <StaleCard d={d} host={host} />;
+  if (scoping(d)) return <ScopeCard d={d} host={host} />;
   return (
     <div className="card-slot">
       <article className="card decision-card">
@@ -49,7 +53,7 @@ export function ProposalCard({ d }: { d: Decision }) {
           <span className="card-age">{age(d.created * 1000, now)}</span>
         </div>
         {editing ? (
-          <DecisionEditor d={d} busy={false} onDone={() => setEditing(false)} />
+          <DecisionEditor d={d} host={host} busy={false} onDone={() => setEditing(false)} />
         ) : (
           <>
             <p className="decision-title">{d.title}</p>
@@ -60,13 +64,13 @@ export function ProposalCard({ d }: { d: Decision }) {
               {d.supersedes !== undefined && <> · replaces #{d.supersedes}</>}
             </div>
             <div className="card-actions">
-              <button className="ghost no" onClick={() => decide(d, "reject")}>
+              <button className="ghost no" onClick={() => decide(d, "reject", undefined, host)}>
                 Reject
               </button>
               <button className="ghost" onClick={() => setEditing(true)}>
                 Edit
               </button>
-              <button className="primary" onClick={() => decide(d, "accept")}>
+              <button className="primary" onClick={() => decide(d, "accept", undefined, host)}>
                 Accept
               </button>
             </div>
@@ -79,11 +83,11 @@ export function ProposalCard({ d }: { d: Decision }) {
 
 /** An active decision that may be out of date: its files changed a lot, or it's
  * about something that changes. Agents still get it until it's retired. */
-function StaleCard({ d }: { d: Decision }) {
+function StaleCard({ d, host }: { d: Decision; host: string }) {
   const [busy, setBusy] = useState(false);
   const act = async (action: ReviewAction) => {
     setBusy(true);
-    await review(d, action);
+    await review(d, action, host);
     setBusy(false);
   };
   return (
@@ -113,12 +117,12 @@ function StaleCard({ d }: { d: Decision }) {
 /** An active decision with a scope proposed for it (ADR-0014 §2): once you take
  * it, agents get its body when they first open a file in it. Until then, and if
  * you keep it everywhere, it stays a title in every session's block. */
-function ScopeCard({ d }: { d: Decision }) {
+function ScopeCard({ d, host }: { d: Decision; host: string }) {
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState((d.proposed_scope ?? []).join(" "));
   const act = async (action: ReviewAction) => {
     setBusy(true);
-    await review(d, action);
+    await review(d, action, host);
     setBusy(false);
   };
   const scope = parseScope(text);
@@ -152,7 +156,7 @@ function ScopeCard({ d }: { d: Decision }) {
 
 /** Rewords a decision. A proposal is accepted as it's saved (`revise`), the
  * usual reason to edit one; an active one keeps its status (`edit`). */
-export function DecisionEditor({ d, busy, onDone }: { d: Decision; busy: boolean; onDone: () => void }) {
+export function DecisionEditor({ d, busy, onDone, host = HOME }: { d: Decision; busy: boolean; onDone: () => void; host?: string }) {
   const [title, setTitle] = useState(d.title);
   const [body, setBody] = useState(d.body);
   const [kind, setKind] = useState<DecisionKind>(d.kind);
@@ -162,7 +166,7 @@ export function DecisionEditor({ d, busy, onDone }: { d: Decision; busy: boolean
   const save = async () => {
     setSaving(true);
     const a = d.status === "proposed" ? "revise" : "edit";
-    const ok = await review(d, { a, title, body, kind, ...(habit ? {} : { scope: parseScope(scope) }) });
+    const ok = await review(d, { a, title, body, kind, ...(habit ? {} : { scope: parseScope(scope) }) }, host);
     setSaving(false);
     if (ok) onDone();
   };
