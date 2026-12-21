@@ -186,7 +186,7 @@ export function ChatSection({ open }: { open: number | null }) {
               <div className="home-head">
                 <h1 className="home-title">Ask anything</h1>
                 <p className="home-sub">
-                  A chat runs in {where} with its folder's steering. When it turns into work on a repo, start it there.
+                  A chat runs in {where} with the short start. When it turns into work on a repo, start it there.
                 </p>
               </div>
               <Composer chat />

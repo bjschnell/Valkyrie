@@ -148,6 +148,9 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
 
   const done = () => {
     setText("");
+    // Now, not in the effect: starting navigates, which can unmount the box
+    // (a phone's chat opens over it) before the effect saves the empty draft.
+    write(DRAFT_KEY, "");
     area.current?.blur();
   };
 
