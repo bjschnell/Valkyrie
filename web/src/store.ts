@@ -1062,16 +1062,15 @@ export function sendMessage(text: string, paths: string[] = []): boolean {
 }
 
 /**
- * Sends a file to the session's machine, for a message to hand to the agent; a
- * photo first made small, and a JPEG if the agents can't attach its format.
+ * Sends a file to the open session's machine, for a message to hand to the
+ * agent: another host's goes through the home server to that host (#494), so
+ * the path is one its agent can read. A photo is first made small, and a JPEG
+ * if the agents can't attach its format.
  */
-export async function sendFile(file: File): Promise<string> {
+export async function sendFile(file: File, host: string = get().openHost): Promise<string> {
   const token = get().token;
   if (!token) throw new Error("pair this device first");
-  // The upload lands on the home machine: a path there means nothing to an
-  // agent on another host.
-  if (get().openHost !== HOME) throw new Error(`files go to this machine, not ${get().openHost}, yet`);
-  return upload(token, await shrinkImage(file));
+  return upload(token, await shrinkImage(file), host);
 }
 
 /** Marks an answer under way, its buttons dim at once; false if this prompt
