@@ -1,0 +1,100 @@
+// Chats (#452): sessions started from the Chat section, in the home folder on
+// the default agent and model. The section lists the live ones and the past
+// ones (their history says chat), newest first, grouped by day. A chat with a reply you
+// haven't opened is unread (bold). A chat never waits on you but for a
+// question, which the Inbox's Needs you carries.
+
+import type { ChatSettings, PastSession, SearchHit, SessionInfo } from "../proto";
+
+/** A chat as its list draws it: live (a session) or past (a history entry). */
+export interface ChatRow {
+  /** `s<id>` for a live one, `p<key>` for a past one. */
+  key: string;
+  title: string;
+  /** The last thing said, or what it was about. */
+  line: string;
+  /** Last activity, ms since the epoch. */
+  at: number;
+  unread: boolean;
+  /** The live session, if it's running. */
+  session: SessionInfo | null;
+  /** The past session's key, to resume it. */
+  past: string | null;
+}
+
+export type ChatGroup = "Today" | "Yesterday" | "This week" | "Older";
+
+/** Whether a session is a chat: started as one. */
+export function isChat(s: Pick<SessionInfo, "kind">): boolean {
+  return s.kind === "chat";
+}
+
+/** A live chat has a reply you haven't opened: its turn ended unseen. */
+export function unread(s: SessionInfo): boolean {
+  return s.exited === null && !s.status.seen && s.status.state === "review_ready";
+}
+
+/** The Chat section's rows: live chats, then past ones in the folder that
+ * aren't running, newest first. */
+export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[] {
+  const live = sessions.filter(isChat);
+  const liveIds = new Set(live.map((s) => s.id));
+  const rows: ChatRow[] = live.map((s) => ({
+    key: `s${s.id}`,
+    title: s.name || "New chat",
+    line: s.status.summary ?? "",
+    at: s.status.since_ms || s.created_unix * 1000,
+    unread: unread(s),
+    session: s,
+    past: null,
+  }));
+  for (const p of past) {
+    const e = p;
+    if (!e.chat) continue;
+    if (e.session != null && liveIds.has(e.session) && e.ended_ms == null) continue;
+    rows.push({
+      key: `p${e.key}`,
+      title: e.what || "Chat",
+      line: e.summary ?? e.detail,
+      at: e.last_ms,
+      unread: false,
+      session: null,
+      past: e.key,
+    });
+  }
+  return rows.sort((a, b) => b.at - a.at);
+}
+
+/** Which day group a time falls in, from `now`'s local day. */
+export function chatGroup(at: number, now: number): ChatGroup {
+  const day = (t: number) => {
+    const d = new Date(t);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  };
+  const days = Math.round((day(now) - day(at)) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 7) return "This week";
+  return "Older";
+}
+
+/** Rows under their day headings, in order; empty groups left out. */
+export function groupChats(rows: ChatRow[], now: number): { group: ChatGroup; rows: ChatRow[] }[] {
+  const out: { group: ChatGroup; rows: ChatRow[] }[] = [];
+  for (const r of rows) {
+    const g = chatGroup(r.at, now);
+    const last = out[out.length - 1];
+    if (last?.group === g) last.rows.push(r);
+    else out.push({ group: g, rows: [r] });
+  }
+  return out;
+}
+
+/** Search hits that are chats. */
+export const chatHits = (hits: SearchHit[]) => hits.filter((h) => h.chat);
+
+/** How the agent chip reads for a chat: `claude · sonnet`. */
+export const chatRanLabel = (s: Pick<ChatSettings, "agent" | "model">, model?: string | null) => {
+  const m = model ?? s.model;
+  return m ? `${s.agent} · ${m}` : s.agent;
+};

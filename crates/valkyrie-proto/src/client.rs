@@ -536,6 +536,45 @@ impl Client {
             .map(drop)
     }
 
+    /// The chat settings (backlog #452), after saving `set` if given; only the
+    /// user may save them.
+    pub async fn chat_settings(
+        &self,
+        set: Option<crate::ChatSettings>,
+    ) -> Result<crate::ChatSettings> {
+        match self
+            .request(|req| ClientMsg::ChatSettings { req, set })
+            .await?
+        {
+            Reply::ChatSettings { settings } => Ok(settings),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// Starts a chat in the chat folder (backlog #452), `text` its first
+    /// message, on `model` or the settings' own.
+    pub async fn start_chat(
+        &self,
+        text: String,
+        model: Option<String>,
+        size: Size,
+    ) -> Result<SessionInfo> {
+        let env = crate::login_env();
+        match self
+            .request(|req| ClientMsg::StartChat {
+                req,
+                text,
+                model,
+                size,
+                env,
+            })
+            .await?
+        {
+            Reply::Session { info } => Ok(*info),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// Scheduled jobs (backlog #451): the jobs after `action`, or its runs.
     pub async fn jobs(&self, action: crate::JobAction) -> Result<Reply> {
         self.request(|req| ClientMsg::Jobs { req, action }).await

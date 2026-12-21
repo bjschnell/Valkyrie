@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import type { PastSession, SearchHit, SessionInfo } from "../proto";
+import { chatGroup, chatHits, chatRanLabel, chatRows, groupChats, unread } from "./chats";
+
+const NOW = new Date(2026, 11, 20, 15, 0).getTime();
+const H = 3_600_000;
+
+const live = (id: number, over: Partial<SessionInfo> = {}, status: Partial<SessionInfo["status"]> = {}) =>
+  ({
+    id,
+    name: `chat ${id}`,
+    kind: "chat",
+    exited: null,
+    created_unix: 0,
+    status: { state: "review_ready", seen: false, since_ms: NOW - id * H, summary: "said hi", ...status },
+    ...over,
+  }) as SessionInfo;
+
+const past = (key: string, over: Partial<PastSession> = {}) =>
+  ({ key, chat: true, what: `about ${key}`, detail: "ended", last_ms: NOW - 30 * H, ended_ms: NOW - 30 * H, ...over }) as PastSession;
+
+describe("chats", () => {
+  it("lists live chats and past ones, newest first, leaving work out", () => {
+    const rows = chatRows(
+      [live(1), live(2, { kind: undefined }), live(3, {}, { seen: true })],
+      [past("a"), past("b", { chat: false }), past("c", { session: 1, ended_ms: null })],
+    );
+    expect(rows.map((r) => r.key)).toEqual(["s1", "s3", "pa"]);
+    expect(rows.map((r) => r.unread)).toEqual([true, false, false]);
+    expect(rows[2].past).toBe("a");
+  });
+
+  it("is unread only when its turn ended unseen and it's still running", () => {
+    expect(unread(live(1))).toBe(true);
+    expect(unread(live(1, {}, { state: "working" }))).toBe(false);
+    expect(unread(live(1, { exited: 0 }))).toBe(false);
+  });
+
+  it("groups by local day", () => {
+    expect(chatGroup(NOW - H, NOW)).toBe("Today");
+    expect(chatGroup(NOW - 20 * H, NOW)).toBe("Yesterday");
+    expect(chatGroup(NOW - 4 * 24 * H, NOW)).toBe("This week");
+    expect(chatGroup(NOW - 9 * 24 * H, NOW)).toBe("Older");
+    const groups = groupChats(chatRows([live(1), live(2)], [past("a")]), NOW);
+    expect(groups.map((g) => [g.group, g.rows.length])).toEqual([
+      ["Today", 2],
+      ["Yesterday", 1],
+    ]);
+  });
+
+  it("keeps the search hits that are chats", () => {
+    const hits = [{ key: "a", chat: true }, { key: "b" }] as SearchHit[];
+    expect(chatHits(hits).map((h) => h.key)).toEqual(["a"]);
+  });
+
+  it("labels the chip with this chat's model over the settings'", () => {
+    const s = { agent: "claude", model: "sonnet" };
+    expect(chatRanLabel(s)).toBe("claude · sonnet");
+    expect(chatRanLabel(s, "haiku")).toBe("claude · haiku");
+    expect(chatRanLabel({ agent: "pi", model: "" })).toBe("pi");
+  });
+});

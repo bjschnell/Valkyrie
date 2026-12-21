@@ -269,6 +269,16 @@ impl Registry {
                 plan.dir.display()
             );
         }
+        // A chat comes back a chat (backlog #452), on its account: one that
+        // can't be read now refuses the resume rather than run on another.
+        let mut env = env;
+        let chat_settings = self.chats.get();
+        let kind = if run.chat {
+            env.extend(crate::chats::account_env(&chat_settings)?);
+            valkyrie_proto::SessionKind::Chat
+        } else {
+            valkyrie_proto::SessionKind::Work
+        };
         let spec = SpawnSpec {
             command: plan.command,
             cwd: Some(plan.dir),
@@ -277,6 +287,9 @@ impl Registry {
             env,
             worktree: None,
             hidden: false,
+            // A chat resumes as it started: the short start (backlog #452).
+            profile: run.chat.then_some(valkyrie_proto::ContextProfile::Lean),
+            kind,
             ..Default::default()
         };
         let reply = spawn_with(self, spec, run.conversation.clone())?;
@@ -284,6 +297,9 @@ impl Registry {
             && let Ok(session) = self.get(info.id)
         {
             session.set_topic(run.topic.clone());
+        }
+        if run.chat {
+            self.record_account(&reply, &chat_settings);
         }
         Ok((reply, true))
     }

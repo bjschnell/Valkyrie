@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { closeOut as offered } from "../lib/wrap";
 import { adoptable } from "../lib/backlog";
+import { HASH } from "../lib/routes";
 import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
@@ -89,7 +90,12 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   const sent = useApp((s) => answeringLabel(s.answering[id], choices, info?.status.seq));
   const state = exited || info?.exited != null ? "exited" : (info?.status.state ?? "idle");
   const hasChat = !!info?.chat;
-  const mode: Mode = hasChat ? chosen : "terminal";
+  // A chat (#452) opens in Chat whatever you last chose for work; Terminal is
+  // a tab away, for this visit.
+  const isChat = info?.kind === "chat";
+  const [chatChosen, setChatChosen] = useState<Mode>("chat");
+  useEffect(() => setChatChosen("chat"), [id]);
+  const mode: Mode = hasChat ? (isChat ? chatChosen : chosen) : "terminal";
   const desktop = useDesktop();
   // The keyboard is the session's: you clicked into the terminal at desktop width.
   const [typing, setTyping] = useState(false);
@@ -224,6 +230,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   }, [id, info === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (next: Mode) => {
+    if (isChat) return setChatChosen(next);
     try {
       localStorage.setItem(MODE_KEY, next);
     } catch {
@@ -281,7 +288,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   return (
     <div className="page session">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => (!wide && history.length > 1 ? history.back() : (location.hash = "#/"))}>
+        <button className="icon-btn" aria-label="Back" onClick={() => (!wide && history.length > 1 ? history.back() : (location.hash = isChat ? HASH.chat : "#/"))}>
           <Back />
         </button>
         <div className="title">

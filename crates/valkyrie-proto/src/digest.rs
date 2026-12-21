@@ -114,6 +114,9 @@ pub struct DigestEntry {
     /// Which of the digest's groups it's under (backlog #358).
     #[serde(default)]
     pub lane: Lane,
+    /// It was a chat (backlog #452).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
 }
 
 impl DigestEntry {

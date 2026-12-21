@@ -6,6 +6,7 @@
 
 pub mod agent;
 pub mod backlog;
+pub mod chat;
 pub mod client;
 pub mod codec;
 pub mod context;
@@ -42,6 +43,7 @@ pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,
     NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,
 };
+pub use chat::{CHAT_AGENTS, ChatSettings, SessionKind, chat_command};
 pub use context::{
     AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Override,
     PolicyOverrides, Provenance, ReviewAction, ServedTo,
@@ -159,6 +161,10 @@ pub struct SpawnSpec {
     /// queue or the tray. Kept across restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<Unattended>,
+    /// A chat (backlog #452): it never waits on the user but for a question,
+    /// and stays out of the Inbox's Sessions list. Kept across restore.
+    #[serde(default, skip_serializing_if = "SessionKind::is_work")]
+    pub kind: SessionKind,
 }
 
 /// Variables tied to one login rather than the user: the daemon outlives the login
@@ -333,6 +339,9 @@ pub struct SessionInfo {
     /// An unattended run's job and push policy (backlog #450).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<Unattended>,
+    /// A chat (backlog #452); left out for work.
+    #[serde(default, skip_serializing_if = "SessionKind::is_work")]
+    pub kind: SessionKind,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -496,6 +505,28 @@ pub enum ClientMsg {
     Jobs {
         req: ReqId,
         action: JobAction,
+    },
+    /// Where chats run and on what (backlog #452); `set` changes it first,
+    /// which is the user's only, as it can name an account. Replies
+    /// `ChatSettings`.
+    ChatSettings {
+        req: ReqId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<ChatSettings>,
+    },
+    /// Start a chat (backlog #452) in the home folder on the default agent,
+    /// opening on `text` (empty: none), on `model` if given, else the
+    /// settings'. Replies `Session`.
+    StartChat {
+        req: ReqId,
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        size: Size,
+        /// The client's login environment, as `SpawnSpec::env`.
+        #[serde(default)]
+        env: Vec<(String, Option<String>)>,
     },
     /// Mark a session's current state seen (DESIGN §14.4). Ignored if the session has
     /// moved past `seq` since the client looked.
@@ -1465,6 +1496,10 @@ pub enum Reply {
     /// The scheduled jobs (backlog #451).
     Jobs {
         jobs: Vec<JobView>,
+    },
+    /// Where chats run and on what (backlog #452).
+    ChatSettings {
+        settings: ChatSettings,
     },
     /// Runs of scheduled jobs, newest first (backlog #451).
     JobRuns {

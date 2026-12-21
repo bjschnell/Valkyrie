@@ -1,0 +1,340 @@
+// Chat (#452): a section of its own for the assistant's chats, apart from the
+// Inbox's work. Its list holds the live chats and the past ones, newest first
+// by day, a reply you haven't opened in bold. `/` searches every chat, `n`
+// starts one in the one home composer with its place on Chat. A chat opens in
+// the Chat view beside the list on a desktop, over it on a phone.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useCached } from "../cache";
+import { chatHits, chatRows, groupChats, type ChatRow } from "../lib/chats";
+import { usePageKeys } from "../lib/pageKeys";
+import { chatHash, HASH } from "../lib/routes";
+import { age } from "../lib/time";
+import type { ChatSettings, SearchHit } from "../proto";
+import { chatSettings, pastSessions, resume, searchHistory, setChatSettings, toast, useApp } from "../store";
+import { StateIcon } from "./bits";
+import { Composer, focusComposer } from "./Composer";
+import { Check, Search } from "./icons";
+import { SessionView } from "./SessionView";
+import { EmptyState } from "./states";
+import { useWide } from "./Terminal";
+
+/** Opens a chat: a live one at once, a past one resumed first. */
+async function openRow(r: { session: { id: number } | null; past: string | null }) {
+  if (r.session) {
+    location.hash = chatHash(r.session.id);
+    return;
+  }
+  if (!r.past) return;
+  try {
+    location.hash = chatHash(await resume(r.past));
+  } catch (e) {
+    toast(`Couldn't open the chat: ${(e as Error).message}`);
+  }
+}
+
+/** The Chat section; `open` is the chat on show, if one is. */
+export function ChatSection({ open }: { open: number | null }) {
+  const wide = useWide();
+  const sessions = useApp((s) => s.sessions);
+  const now = useApp((s) => s.now);
+  const status = useApp((s) => s.status);
+  const { data: past, reload } = useCached("past", pastSessions);
+  const { data: settings } = useCached("chat-settings", chatSettings);
+  // A chat that ended since: the list picks it up as a past one.
+  const live = sessions.filter((s) => s.kind === "chat" && s.exited === null).length;
+  useEffect(() => {
+    if (status === "open") void reload();
+  }, [status, live, reload]);
+  const rows = useMemo(() => chatRows(sessions, past ?? []), [sessions, past]);
+
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [sel, setSel] = useState(-1);
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) return setHits(null);
+    let gone = false;
+    const t = setTimeout(() => {
+      // Every session's history is searched; the chats are kept.
+      searchHistory(q, null, 300)
+        .then((r) => !gone && setHits(chatHits(r.hits)))
+        .catch((e) => !gone && toast(`Search failed: ${(e as Error).message}`));
+    }, 200);
+    return () => {
+      gone = true;
+      clearTimeout(t);
+    };
+  }, [query]);
+  useEffect(() => setSel(-1), [query]);
+
+  const searching = hits !== null;
+  const count = searching ? hits.length : rows.length;
+  const pick = (i: number) => {
+    const next = Math.max(0, Math.min(count - 1, i));
+    setSel(next);
+    document.querySelectorAll<HTMLElement>(".chat-list [data-pick]")[next]?.scrollIntoView({ block: "nearest" });
+  };
+  const enter = () => {
+    if (sel < 0) return;
+    if (searching) {
+      const h = hits[sel];
+      if (h) void openRow({ session: h.session != null ? { id: h.session } : null, past: h.key });
+    } else if (rows[sel]) void openRow(rows[sel]);
+  };
+  usePageKeys(
+    "chat",
+    {
+      j: () => pick(sel + 1),
+      k: () => pick(sel - 1),
+      Enter: enter,
+      "/": () => searchBox.current?.focus(),
+      n: () => {
+        if (open !== null) location.hash = HASH.chat;
+        focusComposer();
+      },
+      Escape: () => {
+        if (query) setQuery("");
+        else if (sel >= 0) setSel(-1);
+        else if (open !== null) location.hash = HASH.chat;
+      },
+    },
+    { blurOnEscape: true },
+  );
+
+  // A phone shows the open chat over the list.
+  if (!wide && open !== null) return <SessionView id={open} />;
+
+  const where = settings ? `${settings.folder.replace(/^\/home\/[^/]+/, "~")}` : "the home folder";
+  const list = (
+    <div className={`page chat-page ${wide ? "chat-side" : ""}`}>
+      <header className="topbar">
+        <div className="title">
+          <h1 className="title-name">Chat</h1>
+        </div>
+        <button
+          className="primary chat-new"
+          onClick={() => {
+            if (open !== null) location.hash = HASH.chat;
+            focusComposer();
+          }}
+        >
+          New chat {wide && <kbd>n</kbd>}
+        </button>
+      </header>
+      <div className="chat-search">
+        <Search />
+        <input
+          ref={searchBox}
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+              if (count) pick(0);
+            }
+          }}
+          placeholder="Search chats"
+          aria-label="Search chats"
+        />
+        {!query && wide && <kbd>/</kbd>}
+      </div>
+      <main className={`inbox chat-list ${wide ? "" : "with-composer"}`}>
+        {searching ? (
+          <section>
+            <h2 className="section-title">
+              {hits.length === 1 ? "1 chat" : `${hits.length} chats`}
+            </h2>
+            <div className="list">
+              {hits.map((h, i) => (
+                <HitRow key={h.key} h={h} picked={i === sel} now={now} />
+              ))}
+              {hits.length === 0 && <EmptyState title="No chat matches" hint="Searches every chat on this host, open or ended." />}
+            </div>
+          </section>
+        ) : rows.length === 0 ? (
+          <EmptyState title="No chats yet" hint={`A chat runs in ${where} on ${settings ? `${settings.agent} · ${settings.model || "its default"}` : "the default agent"}. Ask anything below.`} />
+        ) : (
+          groupChats(rows, now).map((g) => (
+            <section key={g.group}>
+              <h2 className="section-title">{g.group}</h2>
+              <div className="list">
+                {g.rows.map((r) => (
+                  <ChatRowView key={r.key} r={r} picked={rows.indexOf(r) === sel} current={r.session?.id === open} now={now} />
+                ))}
+              </div>
+            </section>
+          ))
+        )}
+      </main>
+      {!wide && <Composer phone chat />}
+    </div>
+  );
+  if (!wide) return list;
+  return (
+    <div className="split chat-split">
+      {list}
+      <div className="split-pane">
+        {open !== null ? (
+          <SessionView id={open} />
+        ) : (
+          <div className="home-pane">
+            <div className="home-center">
+              <div className="home-head">
+                <h1 className="home-title">Ask anything</h1>
+                <p className="home-sub">
+                  A chat runs in {where} with the short start. When it turns into work on a repo, start it there.
+                </p>
+              </div>
+              <Composer chat />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ChatRowView({ r, picked, current, now }: { r: ChatRow; picked: boolean; current: boolean; now: number }) {
+  return (
+    <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
+      <button
+        className={`row chat-row ${picked ? "picked" : ""} ${current ? "current" : ""} ${r.unread ? "unread" : ""}`}
+        aria-current={current || undefined}
+        onClick={() => void openRow(r)}
+      >
+        {r.session ? <StateIcon state={r.session.status.state} /> : <StateIcon state="exited" />}
+        <span className="row-main">
+          <span className="row-name">{r.title}</span>
+          {r.line && <span className="row-sub">{r.line}</span>}
+        </span>
+        <span className="row-age">{age(r.at, now)}</span>
+      </button>
+    </div>
+  );
+}
+
+function HitRow({ h, picked, now }: { h: SearchHit; picked: boolean; now: number }) {
+  return (
+    <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
+      <button
+        className={`row chat-row ${picked ? "picked" : ""}`}
+        onClick={() => void openRow({ session: h.session != null ? { id: h.session } : null, past: h.key })}
+      >
+        <StateIcon state={h.session != null && h.ended_ms == null ? "idle" : "exited"} />
+        <span className="row-main">
+          <span className="row-name">{h.what || "Chat"}</span>
+          <span className="row-sub">{h.snippet}</span>
+        </span>
+        <span className="row-age">{age(h.at_ms, now)}</span>
+      </button>
+    </div>
+  );
+}
+
+const CHAT_AGENT_CHOICES = ["claude", "codex", "pi", "copilot"];
+
+/** Settings' Chat group (#452): where chats run, on what, and as which account.
+ * Each field saves when you leave it; the daemon's refusal shows under it. */
+export function ChatSettingsSection() {
+  const { data, reload } = useCached("chat-settings", chatSettings);
+  const [draft, setDraft] = useState<{ folder: string; model: string; env: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (data)
+      setDraft({
+        folder: data.folder,
+        model: data.model,
+        env: data.env === "inherit" ? "" : "file" in data.env ? data.env.file : "",
+      });
+  }, [data]);
+  if (!data || !draft) return null;
+  const save = (next: Partial<ChatSettings>) =>
+    setChatSettings({ ...data, ...next })
+      .then(() => {
+        setError(null);
+        void reload();
+      })
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  const enter = (f: () => void) => (e: React.KeyboardEvent) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      f();
+    }
+  };
+  const saveFolder = () => draft.folder.trim() !== data.folder && void save({ folder: draft.folder.trim() });
+  const saveModel = () => draft.model.trim() !== data.model && void save({ model: draft.model.trim() });
+  const env = draft.env.trim();
+  const saveEnv = () => {
+    const next: ChatSettings["env"] = env ? { file: env } : "inherit";
+    if (JSON.stringify(next) !== JSON.stringify(data.env)) void save({ env: next });
+  };
+  return (
+    <section>
+      <h2 className="section-title">Chat</h2>
+      <div className="list" role="radiogroup" aria-label="Chat agent">
+        {CHAT_AGENT_CHOICES.map((a) => (
+          <button key={a} className="row" role="radio" aria-checked={data.agent === a} onClick={() => data.agent !== a && void save({ agent: a })}>
+            <span className="row-main">
+              <span className="row-name">{a}</span>
+            </span>
+            <span className="look-check">{data.agent === a && <Check />}</span>
+          </button>
+        ))}
+      </div>
+      <div className="web-fields">
+        <label className="field">
+          <span className="field-label">Home folder</span>
+          <input
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            value={draft.folder}
+            onChange={(e) => setDraft({ ...draft, folder: e.target.value })}
+            onBlur={saveFolder}
+            onKeyDown={enter(saveFolder)}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Model</span>
+          <input
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="the agent's default"
+            value={draft.model}
+            onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+            onBlur={saveModel}
+            onKeyDown={enter(saveModel)}
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Account env file</span>
+          <input
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder="none: the agent's own login"
+            value={draft.env}
+            onChange={(e) => setDraft({ ...draft, env: e.target.value })}
+            onBlur={saveEnv}
+            onKeyDown={enter(saveEnv)}
+          />
+        </label>
+      </div>
+      {error && (
+        <div className="list">
+          <div className="row" role="status">
+            <span className="row-main">
+              <span className="row-name">Couldn't change it</span>
+              <span className="row-sub">{error}</span>
+            </span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

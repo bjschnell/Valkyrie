@@ -36,9 +36,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, broadcast};
 use valkyrie_agents::{Adapter, AgentEvent, Screen, Tracker};
 use valkyrie_proto::AgentStatus;
+use valkyrie_proto::JobEnv;
 use valkyrie_proto::{
-    AgentState, ContextProfile, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo, Size,
-    SpawnSpec, Unattended,
+    AgentState, ContextProfile, Reply, ScrollAnchor, ServerMsg, SessionId, SessionInfo,
+    SessionKind, Size, SpawnSpec, Unattended,
 };
 use valkyrie_term::{Signal, VtScreen, graphics};
 
@@ -171,6 +172,9 @@ pub struct SavedSession {
     pub input: Vec<u8>,
     #[serde(default)]
     conversation: Option<String>,
+    /// A chat's account (backlog #452): its env file's path, never what's in it.
+    #[serde(default)]
+    account: Option<JobEnv>,
     #[serde(default)]
     chat: Option<PathBuf>,
     /// Its place in the tab order; older images had none (id order).
@@ -200,6 +204,9 @@ pub struct SavedSession {
     /// before the upgrade isn't filed again.
     #[serde(default)]
     unattended: Option<Unattended>,
+    /// A chat (backlog #452).
+    #[serde(default)]
+    kind: SessionKind,
     #[serde(default)]
     run: crate::reports::Run,
 }
@@ -228,6 +235,14 @@ pub struct RestoreEntry {
     /// turns it into one that waits on the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<Unattended>,
+    /// A chat (backlog #452) comes back a chat.
+    #[serde(default, skip_serializing_if = "SessionKind::is_work")]
+    pub kind: SessionKind,
+    /// The account a chat started on: its env file's path or inherit, never
+    /// what's in the file. A chat whose account isn't the settings' any more
+    /// stays down rather than coming back on another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<JobEnv>,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -255,6 +270,8 @@ pub struct Session {
     /// Nobody watches it (backlog #450): it files a report instead of waiting
     /// on the user.
     unattended: Option<Unattended>,
+    /// A chat (backlog #452): it waits on the user only with a question.
+    kind: SessionKind,
     reports: Arc<crate::reports::Reports>,
     /// The supervisor session (ADR-0019 §10): it sees every agent session and may
     /// prompt the idle ones.
@@ -292,6 +309,7 @@ struct Meta {
     hidden: bool,
     profile: ContextProfile,
     unattended: Option<Unattended>,
+    kind: SessionKind,
 }
 
 /// Everything shared threads mutate. Diffs and `Exited` are broadcast while this lock
@@ -310,6 +328,8 @@ struct State {
     scan_due: bool,
     /// The agent's own conversation id, from its hooks, to resume it after a restart.
     conversation: Option<String>,
+    /// The account a chat started on (backlog #452), as the settings named it.
+    account: Option<JobEnv>,
     /// The agent that started this session or typed into it (ADR-0007 §4): what
     /// runs here may be the agent's doing, so it can only propose decisions.
     driven_by: Option<String>,
@@ -590,6 +610,7 @@ impl Session {
             last_scan_ms: 0,
             scan_due: false,
             conversation: None,
+            account: None,
             driven_by: None,
             activity: Default::default(),
             worked: false,
@@ -654,6 +675,8 @@ impl Session {
                 "name": spec.name,
                 "repo": repo,
                 "worktree": worktree,
+                // A chat (#452), so its history, search and resume know it.
+                "chat": spec.kind.is_chat(),
             }),
         );
 
@@ -673,6 +696,7 @@ impl Session {
                 hidden: spec.hidden,
                 profile,
                 unattended: spec.unattended,
+                kind: spec.kind,
             },
             adapter,
             state,
@@ -730,6 +754,7 @@ impl Session {
             last_scan_ms: 0,
             scan_due: false,
             conversation: saved.conversation,
+            account: saved.account,
             driven_by: saved.driven_by,
             activity: Default::default(),
             worked: false,
@@ -784,6 +809,7 @@ impl Session {
                 hidden: saved.hidden,
                 profile: saved.profile,
                 unattended: saved.unattended,
+                kind: saved.kind,
             },
             adapter,
             state,
@@ -821,6 +847,7 @@ impl Session {
             hidden: meta.hidden,
             profile: meta.profile,
             unattended: meta.unattended,
+            kind: meta.kind,
             reports: host.reports.clone(),
             supervisor: AtomicBool::new(false),
             board: AtomicU64::new(0),
@@ -983,6 +1010,7 @@ impl Session {
             status: state.tracker.status().clone(),
             exited: state.exited,
             conversation: state.conversation.clone(),
+            account: state.account.clone(),
             driven_by: state.driven_by.clone(),
             hidden: self.hidden,
             topic: state.topic.clone(),
@@ -993,6 +1021,7 @@ impl Session {
             board: self.board(),
             profile: self.profile,
             unattended: self.unattended.clone(),
+            kind: self.kind,
             run: state.run.clone(),
             input: self
                 .input
@@ -1922,6 +1951,12 @@ impl Session {
         state.conversation = id;
     }
 
+    /// The account a chat started on (backlog #452): its env file's path or
+    /// inherit, what a restore checks against the settings then.
+    pub fn set_account(&self, account: JobEnv) {
+        self.state.locked().account = Some(account);
+    }
+
     /// The agent's own conversation id, once a hook named it.
     pub fn conversation(&self) -> Option<String> {
         self.state.locked().conversation.clone()
@@ -2219,6 +2254,8 @@ impl Session {
             board: self.board(),
             profile: self.profile,
             unattended: self.unattended.clone(),
+            kind: self.kind,
+            account: state.account.clone(),
         })
     }
 
@@ -2235,6 +2272,12 @@ impl Session {
     /// tray; its end files a report.
     pub fn unattended(&self) -> bool {
         self.unattended.is_some()
+    }
+
+    /// A chat (backlog #452): in the queue only with a question, never in the
+    /// moves.
+    pub fn is_chat(&self) -> bool {
+        self.kind.is_chat()
     }
 
     pub fn info(&self) -> SessionInfo {
@@ -2263,6 +2306,7 @@ impl Session {
             board: self.board(),
             profile: self.profile,
             unattended: self.unattended.clone(),
+            kind: self.kind,
         }
     }
 

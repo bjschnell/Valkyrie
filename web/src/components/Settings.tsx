@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { lookList, lookText, setLook, useLook, useLooksVersion } from "../lib/theme";
 import { proposalPopups, setProposalPopups } from "../lib/proposals";
 import { AddDeviceSettings } from "./AddDevice";
+import { ChatSettingsSection } from "./Chats";
 import { Back, Check } from "./icons";
 import { NotifySettings } from "./Notify";
 import { Backdrop } from "./Backdrop";
@@ -66,6 +67,7 @@ export function Settings({ connections = false }: { connections?: boolean }) {
           </div>
         </section>
         <NotifySettings />
+        <ChatSettingsSection />
         <ProposalSettings />
         <WebServerSettings />
         <FollowMainSettings />

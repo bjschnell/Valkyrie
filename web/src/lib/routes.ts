@@ -1,9 +1,11 @@
-// Where the five sections live (#249, #477): Inbox, Backlog, Jobs, Memory, History. Docs and
+// Where the six sections live (#249, #477, #452): Inbox, Chat, Backlog, Jobs, Memory, History. Docs and
 // Wiki are tabs in Memory; Summary, Search and Supervisor are tabs in History.
 // The pages they used to be at redirect, so old links and bookmarks still land.
 
 export const HASH = {
   inbox: "#/",
+  /** Chats (#452), a section of their own. One open is `#/chat/<session>`. */
+  chat: "#/chat",
   backlog: "#/backlog",
   /** The backlog's Features tab (#408): each multi-item feature as a tree. */
   features: "#/backlog/features",
@@ -52,6 +54,9 @@ export function memoryShelf(hash: string): MemoryShelf | null | undefined {
   return m ? (m[1] as MemoryShelf) : undefined;
 }
 
+/** A chat open in the Chat section (#452). */
+export const chatHash = (session: number) => `${HASH.chat}/${session}`;
+
 /** One doc in Memory's Docs tab, by its key (never a path). */
 export const docHash = (key: string) => `${HASH.docs}/${encodeURIComponent(key)}`;
 
@@ -78,9 +83,10 @@ export function moved(hash: string): string | null {
   return doc ? `${HASH.docs}/${doc[1]}` : null;
 }
 
-/** The five sections, by the second key of their `g` chord. */
+/** The six sections, by the second key of their `g` chord. */
 export const SECTION_KEYS: Record<string, string> = {
   i: HASH.inbox,
+  c: HASH.chat,
   b: HASH.backlog,
   j: HASH.jobs,
   m: HASH.memory,

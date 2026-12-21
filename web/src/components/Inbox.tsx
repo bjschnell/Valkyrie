@@ -1,6 +1,6 @@
 import { closeOut as offered, wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   stateLabel,
   program,
@@ -53,6 +53,8 @@ export function Inbox({
   run?: boolean;
 } = {}) {
   const sessions = useApp((s) => s.sessions);
+  // Chats have a section of their own (#452): never a row here.
+  const work = useMemo(() => sessions.filter((s) => s.kind !== "chat"), [sessions]);
   const hosts = useApp((s) => s.hosts);
   const status = useApp((s) => s.status);
   useEffect(() => {
@@ -65,7 +67,7 @@ export function Inbox({
   const desktop = useDesktop();
   // With a pane beside the list, New session is its top row and opens the composer there.
   const wide = useWide();
-  const working = sessions.filter(
+  const working = work.filter(
     (s) => s.exited === null && s.status.state === "working",
   ).length;
   const [sel, setSel] = useState(-1);
@@ -84,10 +86,10 @@ export function Inbox({
   const moves = needs.filter(isMove);
   // Other hosts' sessions follow home's, each tagged (ADR-0026 §3).
   const rows = sessionRows(
-    sessions,
+    work,
     Object.entries(hosts)
       .filter(([, h]) => h.status === "open")
-      .map(([host, h]) => ({ host, sessions: h.sessions })),
+      .map(([host, h]) => ({ host, sessions: h.sessions.filter((s) => s.kind !== "chat") })),
   );
   // Unattended runs' reports (#450): beside Needs you, never in it or its count.
   const reports = unreadReports(useApp((s) => s.reports));
@@ -249,7 +251,7 @@ export function Inbox({
                   ? `${working} working · nothing needs you`
                   : "Nothing needs you"}
               </div>
-              {sessions.length === 0 && (
+              {work.length === 0 && (
                 <div className="calm-tutor">
                   New here? <TutorButton label="Start the tutor" />
                 </div>
@@ -316,14 +318,14 @@ export function Inbox({
           <NotifyHint />
         </div>
 
-        {(rows.length > 0 || sessions.length === 0) && (
+        {(rows.length > 0 || work.length === 0) && (
           <section>
             <h2 className="section-title">
               Sessions <span className="count">{rows.length}</span>
             </h2>
             <div className="list">
               {rows.map(row)}
-              {sessions.length === 0 && (
+              {work.length === 0 && (
                 <EmptyState
                   title="No sessions yet"
                   hint="Start an agent in a repository and it shows up here."

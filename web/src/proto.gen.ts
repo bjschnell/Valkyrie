@@ -50,6 +50,28 @@ export type Axis = "columns" | "rows";
 export type Change = "modified" | "added" | "deleted" | "renamed" | "untracked";
 
 /**
+ * Where chats run and on what. Only the user sets it: it can name an account.
+ */
+export type ChatSettings = { 
+/**
+ * The home folder chats run in; made when the first chat starts.
+ */
+folder: string, 
+/**
+ * `claude`, `codex`, `pi` or `copilot`.
+ */
+agent: string, 
+/**
+ * The agent's own model name; empty: the agent's default.
+ */
+model: string, 
+/**
+ * The account chats run as: the agent's own login unless an env file
+ * (readable by its owner only, as for jobs) is named.
+ */
+env: JobEnv, };
+
+/**
  * A client that stays connected, as its `Hello` names it.
  */
 export type ClientBuild = { 
@@ -100,6 +122,12 @@ sent_us: number, payload: JsonValue, }
   | { "t": "notify", req: number, text: string, sound: NoticeSound | null, }
   | { "t": "mark_report_read", req: number, id: number, }
   | { "t": "jobs", req: number, action: JobAction, }
+  | { "t": "chat_settings", req: number, set?: ChatSettings | null, }
+  | { "t": "start_chat", req: number, text: string, model?: string | null, size: Size, 
+/**
+ * The client's login environment, as `SpawnSpec::env`.
+ */
+env: Array<[string, string | null]>, }
   | { "t": "mark_seen", req: number, session: number, seq: number, }
   | { "t": "move", req: number, session: number, to: number, }
   | { "t": "report", req: number, session: number, text: string | null, ttl_secs: number, }
@@ -452,7 +480,11 @@ work?: Work | null,
 /**
  * Which of the digest's groups it's under (backlog #358).
  */
-lane: Lane, };
+lane: Lane, 
+/**
+ * It was a chat (backlog #452).
+ */
+chat?: boolean, };
 
 /**
  * How the digest is grouped.
@@ -1398,7 +1430,11 @@ work?: Work | null,
 /**
  * Which of the digest's groups it's under (backlog #358).
  */
-lane: Lane, };
+lane: Lane, 
+/**
+ * It was a chat (backlog #452).
+ */
+chat?: boolean, };
 
 /**
  * Another agent's plan, apart from Claude's (backlog #468): `copilot` for the
@@ -1698,6 +1734,7 @@ against: Array<string>, worktrees: Array<Worktree>, }
   | { "t": "overrides", policies: Array<PolicyOverrides>, }
   | { "t": "wiki_page", page: WikiPage, }
   | { "t": "jobs", jobs: Array<JobView>, }
+  | { "t": "chat_settings", settings: ChatSettings, }
   | { "t": "job_runs", runs: Array<JobRunRecord>, }
   | { "t": "scrollback", 
 /**
@@ -1903,7 +1940,11 @@ resume?: Array<string> | null,
  * Its agent deleted the conversation (Claude Code keeps them about 30
  * days), so it can't be resumed (#382).
  */
-forgotten?: boolean, };
+forgotten?: boolean, 
+/**
+ * It was a chat (backlog #452).
+ */
+chat?: boolean, };
 
 export type SearchResults = { query: string, 
 /**
@@ -2072,7 +2113,16 @@ profile?: ContextProfile,
 /**
  * An unattended run's job and push policy (backlog #450).
  */
-unattended?: Unattended | null, };
+unattended?: Unattended | null, 
+/**
+ * A chat (backlog #452); left out for work.
+ */
+kind?: SessionKind, };
+
+/**
+ * What a session is for.
+ */
+export type SessionKind = "work" | "chat" | "unknown";
 
 /**
  * An item `ShipMerged` shipped.
@@ -2140,7 +2190,12 @@ profile?: ContextProfile | null,
  * a report instead of waiting on the user, and it never counts toward the
  * queue or the tray. Kept across restore.
  */
-unattended?: Unattended | null, };
+unattended?: Unattended | null, 
+/**
+ * A chat (backlog #452): it never waits on the user but for a question,
+ * and stays out of the Inbox's Sessions list. Kept across restore.
+ */
+kind?: SessionKind, };
 
 /**
  * Where a piece of work is in its life (doc 14).
