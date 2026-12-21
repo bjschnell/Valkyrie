@@ -28,6 +28,7 @@ import { follow, typingIn } from "./lib/follow";
 import { HASH, memoryShelf, moved, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
 import { HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
+import { parseReportHash } from "./lib/reports";
 import { shortcutsKey } from "./lib/shortcuts";
 import { Palette } from "./components/Palette";
 import { Shortcuts } from "./components/Shortcuts";
@@ -62,7 +63,7 @@ type Route =
   | { page: "run" }
   | { page: "watch" }
   | { page: "reports" }
-  | { page: "report"; id: number }
+  | { page: "report"; id: number; host: string }
   | { page: "jobs" };
 
 /**
@@ -73,7 +74,7 @@ type Route =
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
  * (`#/history`: past sessions to resume) has `#/history/summary`, `#/history/search` and
- * `#/history/supervisor`, and `#/history/reports` (one is `#/report/7`). The pages those used to be (`#/docs`, `#/summary`…) redirect (lib/routes.ts).
+ * `#/history/supervisor`, and `#/history/reports` (one is `#/report/7`, or `#/report/7@box` on another host). The pages those used to be (`#/docs`, `#/summary`…) redirect (lib/routes.ts).
  */
 function route(): Route {
   const to = moved(location.hash);
@@ -110,8 +111,9 @@ function route(): Route {
   if (thing) return thing;
   // A job whose name doesn't decode is no job.
   if (hash.startsWith("#/job/")) return { page: "jobs" };
-  const rep = /^#\/report\/(\d+)$/.exec(hash);
-  if (rep) return { page: "report", id: Number(rep[1]) };
+  // Another host's report ends with `@box` too (#503).
+  const rep = parseReportHash(hash);
+  if (rep) return { page: "report", ...rep };
   return { page: "inbox" };
 }
 
@@ -496,7 +498,7 @@ export function App() {
       {at.page === "jobs" && <JobsView />}
       {at.page === "job" && <JobPage key={`${at.name}@${at.host}`} name={at.name} host={at.host} />}
       {at.page === "job-form" && <JobForm key={`${at.name ?? ""}@${at.host}`} name={at.name} host={at.host} />}
-      {at.page === "report" && <ReportView key={at.id} id={at.id} />}
+      {at.page === "report" && <ReportView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "doc" && <DocView key={`${at.key}@${at.host}`} docKey={at.key} host={at.host} />}
       {at.page === "item" && <ItemEditor key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "session" && <SessionView id={at.id} host={at.host} />}

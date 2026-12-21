@@ -81,17 +81,18 @@ pub struct Note {
 impl Note {
     /// This note as one from host `host` (ADR-0026 §5): its title says so, its
     /// tags (its own and those it closes) are that host's, so they never close or
-    /// replace home's, and a tap opens that host's session. A report or notice
-    /// opens the Inbox: the app has no page for another host's report yet.
+    /// replace home's, and a tap opens that host's session, or its report's page
+    /// (`#/report/7@box`, backlog #503). A notice opens the Inbox.
     pub fn on_host(mut self, host: &str) -> Note {
         self.title = format!("{} · on {host}", self.title);
         self.tag = format!("{}@{host}", self.tag);
         for t in &mut self.clear {
             *t = format!("{t}@{host}");
         }
-        self.url = Some(match self.session {
-            Some(id) => format!("/#/s/{id}@{host}"),
-            None => "/".into(),
+        self.url = Some(match (self.session, self.url.take()) {
+            (Some(id), _) => format!("/#/s/{id}@{host}"),
+            (None, Some(report)) if report.starts_with("/#/report/") => format!("{report}@{host}"),
+            _ => "/".into(),
         });
         // Nobody reads its screen from here (a watch link can't).
         self.from_screen = false;
@@ -802,6 +803,21 @@ mod tests {
         assert_eq!(n.clear, ["s2@box"]);
         assert_eq!(n.url.as_deref(), Some("/#/s/3@box"));
         assert!(!n.from_screen, "nobody reads a far screen");
+    }
+
+    /// A far host's report opens its own page there (backlog #503), and a far
+    /// notice still opens the Inbox.
+    #[test]
+    fn a_far_hosts_report_opens_its_page_there() {
+        use valkyrie_proto::PushPolicy::Always;
+        let mut w = Watch::default();
+        w.reports(&[]);
+        let n = w.reports(&[run_report(7, false, Always, false)]).remove(0);
+        let n = n.on_host("box");
+        assert_eq!(n.url.as_deref(), Some("/#/report/7@box"));
+        assert_eq!(n.tag, "report-7@box");
+        let notice = w.notice("deploy done", None, 0).on_host("box");
+        assert_eq!(notice.url.as_deref(), Some("/"));
     }
 
     #[test]

@@ -30,7 +30,7 @@ import { Mark, Wordmark } from "./Logo";
 import { usePageKeys } from "../lib/pageKeys";
 import { TutorButton } from "./Tutor";
 import { ReportRow } from "./Reports";
-import { reportHash, unreadReports } from "../lib/reports";
+import { inboxReports, reportHash } from "../lib/reports";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { HostTag } from "./Connections";
 
@@ -92,14 +92,21 @@ export function Inbox({
       .map(([host, h]) => ({ host, sessions: h.sessions.filter((s) => s.kind !== "chat") })),
   );
   // Unattended runs' reports (#450): beside Needs you, never in it or its count.
-  const reports = unreadReports(useApp((s) => s.reports));
+  // Other hosts' follow by age among home's, each tagged (#503).
+  const homeReports = useApp((s) => s.reports);
+  const reports = inboxReports(
+    homeReports,
+    Object.entries(hosts)
+      .filter(([, h]) => h.status === "open")
+      .map(([host, h]) => ({ host, reports: h.reports })),
+  );
   // What j/k move through, in the order they're drawn: `new` for New session,
-  // keys (`s<id>` for a waiting session's card), `p<id>` for a report, `r<id>`
-  // for a row under Sessions.
+  // keys (`s<id>` for a waiting session's card), `p<id>` for a report (`p<id>@box`
+  // for another host's), `r<id>` for a row under Sessions.
   const order = [
     ...(wide ? ["new"] : []),
     ...needs.map((a) => a.key),
-    ...reports.map((r) => `p${r.id}`),
+    ...reports.map(({ r, host }) => `p${sessionKey(r.id, host)}`),
     ...rows.map(({ s, host }) => `r${sessionKey(s.id, host)}`),
   ];
   const selected = order[sel] ?? null;
@@ -123,7 +130,8 @@ export function Inbox({
     if (at !== null) return go(at.id, at.host);
     const move = moves.find((m) => m.key === selected);
     if (move) return openMove(move.move);
-    if (selected?.startsWith("p")) return void (location.hash = reportHash(Number(selected.slice(1))));
+    const report = reports.find(({ r, host }) => selected === `p${sessionKey(r.id, host)}`);
+    if (report) return void (location.hash = reportHash(report.r.id, report.host));
     const rec = records.find((r) => r.key === selected);
     if (rec?.kind === "filed") triage(rec);
     else if (rec) setOpened(rec.key);
@@ -303,9 +311,10 @@ export function Inbox({
               Reports <span className="count">{reports.length}</span>
             </h2>
             <div className="list">
-              {reports.map((r) => (
-                <ReportRow key={r.id} r={r} picked={selected === `p${r.id}`} />
-              ))}
+              {reports.map(({ r, host }) => {
+                const key = `p${sessionKey(r.id, host)}`;
+                return <ReportRow key={key} r={r} host={host} picked={selected === key} />;
+              })}
             </div>
           </section>
         )}

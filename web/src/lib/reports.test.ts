@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunReport, SessionInfo } from "../proto";
-import { headline, outcome, reportHash, reportSession, unreadReports } from "./reports";
+import { headline, inboxReports, outcome, parseReportHash, reportHash, reportSession, unreadReports } from "./reports";
 
 const report = (over: Partial<RunReport> = {}): RunReport => ({
   id: 1,
@@ -27,6 +27,20 @@ describe("reports", () => {
     expect(headline(list[0])).toBe("Three new mails.");
     expect(headline(report({ message: "" }))).toBe("");
     expect(reportHash(7)).toBe("#/report/7");
+  });
+
+  it("names another host's report by its page, and reads the address back (#503)", () => {
+    expect(reportHash(7, "box")).toBe("#/report/7@box");
+    expect(parseReportHash("#/report/7")).toEqual({ id: 7, host: "" });
+    expect(parseReportHash("#/report/7@box")).toEqual({ id: 7, host: "box" });
+    expect(parseReportHash("#/report/7@Box!")).toBeNull();
+    expect(parseReportHash("#/reports")).toBeNull();
+  });
+
+  it("merges home's and other hosts' unread reports newest first, each tagged (#503)", () => {
+    const home = [report({ id: 2, at_ms: 30 }), report({ id: 1, at_ms: 10, read: true })];
+    const far = [{ host: "box", reports: [report({ id: 2, at_ms: 40 }), report({ id: 1, at_ms: 20 })] }];
+    expect(inboxReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["2@box", "2@", "1@box"]);
   });
 
   it("links the run's session only while it's the same one", () => {
