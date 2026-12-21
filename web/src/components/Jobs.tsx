@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import type { AgentState, Job, JobRunRecord, JobView } from "../proto";
 import {
   canRetry,
+  agentModel,
   describeRun,
   emptyDraft,
   fromDraft,
@@ -249,9 +250,7 @@ export function JobPage({ name }: { name: string }) {
           {r.kind === "agent" ? (
             <>
               <dt>Agent</dt>
-              <dd>
-                {r.agent} {r.model}
-              </dd>
+              <dd>{agentModel(j)}</dd>
               <dt>Runs as</dt>
               <dd>{r.env === "inherit" ? "the daemon's login (inherit)" : r.env.file}</dd>
               <dt>Prompt</dt>
@@ -393,6 +392,7 @@ export function JobForm({ name }: { name: string | null }) {
               ))}
             </div>
             {field("Model", "model", "haiku", "Pinned for every run.")}
+            {field("Fallback model", "fallback", "none", "Runs once more on this model if the model's server can't be reached.")}
             <label className="field">
               <span className="field-label">Prompt</span>
               <textarea rows={4} value={d.prompt} placeholder="What to ask, or @file.md to read it at each run" onChange={(e) => set("prompt", e.target.value)} />

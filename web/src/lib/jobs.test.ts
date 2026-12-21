@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Job, JobRunRecord } from "../proto";
-import { emptyDraft, fromDraft, joinArgv, runLength, runOutcome, splitArgv, toDraft, usageLine } from "./jobs";
+import { agentModel, describeRun, emptyDraft, fromDraft, joinArgv, runLength, runOutcome, splitArgv, toDraft, usageLine } from "./jobs";
 
 const run = (over: Partial<JobRunRecord> = {}): JobRunRecord => ({
   id: 1,
@@ -61,13 +61,18 @@ describe("jobs", () => {
     });
   });
 
-  it("keeps a job's fallback model through an edit, though the form doesn't show it", () => {
+  it("shows a job's fallback model beside its model, and the form sets and clears it", () => {
     const pi: Job = { ...agentJob, run: { ...agentJob.run, agent: "pi", model: "qwen", fallback_model: "claude-haiku-5-5" } };
-    const saved = fromDraft(toDraft(pi), pi);
-    expect(typeof saved !== "string" && saved.run.kind === "agent" && saved.run.fallback_model).toBe("claude-haiku-5-5");
-    // A new job has none.
-    const fresh = fromDraft(toDraft(pi));
-    expect(typeof fresh !== "string" && fresh.run.kind === "agent" && fresh.run.fallback_model).toBeFalsy();
+    expect(agentModel(pi)).toBe("pi qwen (fallback claude-haiku-5-5)");
+    expect(describeRun(pi)).toMatch(/^pi qwen \(fallback claude-haiku-5-5\) as /);
+    const d = toDraft(pi);
+    expect(d.fallback).toBe("claude-haiku-5-5");
+    const fb = (j: Job | string) => typeof j !== "string" && j.run.kind === "agent" && j.run.fallback_model;
+    expect(fb(fromDraft(d, pi))).toBe("claude-haiku-5-5");
+    // Cleared, it's gone; typed on a new job, it's sent, even equal to the model:
+    // that's the daemon's to refuse.
+    expect(fb(fromDraft({ ...d, fallback: " " }, pi))).toBeFalsy();
+    expect(fb(fromDraft({ ...d, fallback: "qwen" }))).toBe("qwen");
   });
 
   it("won't build an agent job that names no account, and leaves the rest to the daemon", () => {
