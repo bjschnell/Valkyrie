@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { choiceKeys, findChoices, plainYes, promptContext } from "./choices";
+import { allowRows, choiceKeys, findChoices, plainYes, promptContext } from "./choices";
+import type { QueueItem } from "../proto";
 
 // Real screens recorded from Claude Code and Codex (crates/valkyrie-agents).
 const fixture = (name: string) =>
@@ -161,5 +162,29 @@ describe("Copilot's screens", () => {
     ]);
     expect(choices[0].selected).toBe(true);
     expect(findChoices(fixture("copilot_approval_bash.txt")).map((c) => c.n)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("allowRows", () => {
+  const q = (session: number, state = "needs_input") =>
+    ({ session, name: `s${session}`, status: { state, summary: "Bash(ls)" } }) as unknown as QueueItem;
+  const yes = { choices: [{ n: 1, label: "Yes" }, { n: 2, label: "No" }], context: null } as Parameters<typeof allowRows>[1][string];
+
+  it("reads every host's queue by sessionKey and keeps each row's host", () => {
+    const rows = allowRows(
+      [
+        { host: "", queue: [q(1), q(2, "working")] },
+        { host: "box", queue: [q(1), q(3)] },
+      ],
+      { "1": yes, "1@box": yes },
+    );
+    expect(rows.map((r) => [r.key, r.host])).toEqual([
+      ["1", ""],
+      ["1@box", "box"],
+    ]);
+  });
+  it("leaves out a prompt with no plain yes", () => {
+    const ask = { choices: [{ n: 1, label: "Yes, and don't ask again" }], context: null } as Parameters<typeof allowRows>[1][string];
+    expect(allowRows([{ host: "box", queue: [q(4)] }], { "4@box": ask })).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useApp } from "../store";
+import { bootOn, findSession, itemsOn, useApp } from "../store";
+import { HOME } from "../lib/fleet";
 import { sessionWork, workTally } from "../lib/backlog";
 import { reentry, turnEndedUnseen, turnStillEnded } from "../lib/wrap";
 
@@ -10,10 +11,10 @@ const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock"]);
  *  its turn ended, three lines over the top of its screen say what it was for,
  *  where it got to and what it needs. Plain text in the page's colors, no box
  *  and no button; gone at your first keystroke or once a new turn begins. */
-export function ReentryCard({ id }: { id: number }) {
-  const info = useApp((s) => s.sessions.find((x) => x.id === id));
-  const items = useApp((s) => s.items);
-  const boot = useApp((s) => s.boot);
+export function ReentryCard({ id, host = HOME }: { id: number; host?: string }) {
+  const info = useApp((s) => findSession(s, id, host));
+  const items = useApp((s) => itemsOn(s, host));
+  const boot = useApp((s) => bootOn(s, host));
   // Whether it earned one, decided once per session as you open it: opening
   // it marks the turn seen right after.
   const [earned, setEarned] = useState<number | null>(null);

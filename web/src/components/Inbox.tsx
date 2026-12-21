@@ -8,11 +8,11 @@ import {
   type QueueItem,
   type SessionInfo,
 } from "../proto";
-import { isNegative, plainYes, weakSummary, type Choice } from "../lib/choices";
+import { allowRows, isNegative, weakSummary } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
-import { answer, answerAll, closeOut, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
+import { answer, answerAll, closeOut, findSession, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
 import { Chevron, Gear, Plus } from "./icons";
@@ -165,13 +165,12 @@ export function Inbox({
       Escape: close,
       r: () => {
         const at = sessionOf(selected);
-        if (at?.host === HOME) location.hash = sessionHash(at.id, HOME, true);
+        if (at) location.hash = sessionHash(at.id, at.host, true);
       },
       f: () => {
         const at = sessionOf(selected);
-        // Watch is home's.
-        const s = at?.host === HOME ? sessions.find((x) => x.id === at.id) : undefined;
-        if (s) void setWatch(s.id, s.board == null);
+        const s = at ? findSession(useApp.getState(), at.id, at.host) : undefined;
+        if (at && s) void setWatch(s.id, s.board == null, at.host);
       },
       F: to(HASH.watch),
     },
@@ -348,30 +347,22 @@ export function Inbox({
  */
 function AllowAll() {
   const queue = useApp((s) => s.queue);
+  const hosts = useApp((s) => s.hosts);
   const prompts = useApp((s) => s.prompts);
   const [open, setOpen] = useState(false);
-  const [skip, setSkip] = useState<Set<number>>(new Set());
-  const ready = queue
-    .filter((q) => q.status.state === "needs_input")
-    .map((q) => {
-      const choices = prompts[q.session]?.choices ?? [];
-      const about = weakSummary(q.status.summary)
-        ? (prompts[q.session]?.context ?? q.status.summary)
-        : q.status.summary;
-      return { item: q, choices, yes: plainYes(choices), about };
-    })
-    .filter(
-      (
-        x,
-      ): x is {
-        item: QueueItem;
-        choices: Choice[];
-        yes: Choice;
-        about: string | null;
-      } => x.yes !== null,
-    );
+  const [skip, setSkip] = useState<Set<string>>(new Set());
+  // Every connected host's prompts too, each answered on its own host (#507).
+  const ready = allowRows(
+    [
+      { host: HOME, queue },
+      ...Object.entries(hosts)
+        .filter(([, h]) => h.status === "open")
+        .map(([host, h]) => ({ host, queue: h.queue })),
+    ],
+    prompts,
+  );
   if (ready.length < 2) return null;
-  const chosen = ready.filter((x) => !skip.has(x.item.session));
+  const chosen = ready.filter((x) => !skip.has(x.key));
 
   if (!open) {
     return (
@@ -386,22 +377,25 @@ function AllowAll() {
   return (
     <div className="allow-panel">
       <div className="allow-title">Allow these?</div>
-      {ready.map(({ item, yes, about }) => (
-        <label key={item.session} className="allow-row">
+      {ready.map(({ item, host, key, yes, about }) => (
+        <label key={key} className="allow-row">
           <input
             type="checkbox"
-            checked={!skip.has(item.session)}
+            checked={!skip.has(key)}
             onChange={() =>
               setSkip((was) => {
                 const next = new Set(was);
-                if (next.has(item.session)) next.delete(item.session);
-                else next.add(item.session);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
                 return next;
               })
             }
           />
           <span className="allow-what">
-            <span className="allow-name">{item.name}</span>
+            <span className="allow-name">
+              {item.name}
+              {host !== HOME && <HostTag host={host} />}
+            </span>
             <span className="allow-summary">{about ?? "needs input"}</span>
           </span>
           <span className="allow-choice">{yes.label}</span>
@@ -421,6 +415,7 @@ function AllowAll() {
                 session: x.item.session,
                 choices: x.choices,
                 choice: x.yes,
+                host: x.host,
               })),
             );
           }}
@@ -481,7 +476,7 @@ function QueueCard({
         ) : (
           s.summary && <p className="card-summary">{s.summary}</p>
         )}
-        {item.flag && host === HOME && <StepOffer item={item} />}
+        {item.flag && <StepOffer item={item} host={host} />}
         {choices.length > 0 && (
           <div className={`choices ${sent !== null ? "answering" : ""}`} aria-busy={sent !== null}>
             {choices.map((c, i) => (
@@ -501,10 +496,10 @@ function QueueCard({
           <button className="ghost" onClick={() => go(item.session, host)}>
             Open
           </button>
-          {s.state === "review_ready" && host === HOME && (
+          {s.state === "review_ready" && (
             <button
               className="ghost"
-              onClick={() => (location.hash = `#/s/${item.session}/review`)}
+              onClick={() => (location.hash = sessionHash(item.session, host, true))}
             >
               Review changes
             </button>
@@ -519,7 +514,7 @@ function QueueCard({
  * The supervisor's offer on a flagged session (ADR-0019 §2): why it picked its
  * step, and one tap to take it, the other that would fit, or leave the flag.
  */
-function StepOffer({ item }: { item: QueueItem }) {
+function StepOffer({ item, host }: { item: QueueItem; host: string }) {
   const [busy, setBusy] = useState(false);
   const flag = item.flag!;
   const choices = stepChoices(flag);
@@ -541,7 +536,7 @@ function StepOffer({ item }: { item: QueueItem }) {
             disabled={busy}
             onClick={async () => {
               setBusy(true);
-              await takeStep(item.session, flag.seq, c.action);
+              await takeStep(item.session, flag.seq, c.action, host);
               setBusy(false);
             }}
           >

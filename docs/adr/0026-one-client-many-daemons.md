@@ -141,6 +141,14 @@ apply on the host listener, because the browser's page isn't this host's (see
   diff, and the file lands in the far host's pastes folder, where its agent
   can read the path. The far host's answer, a refusal included, comes back as
   it came. The TUI opens no far session (§4), so it has nothing to change here.
+- The rest of a far session's web features ride its own `/ws` (#507): Watch
+  (`board`, `follow_board`), its backlog card, close-out, Add to the backlog
+  (the item lands in the far host's backlog), the supervisor's step offers and
+  Allow all. Each request goes to the session's host, and that host's daemon
+  decides whether to allow it. Each daemon still holds its own four sessions on
+  Watch. The web app holds four in all across hosts, a screen budget. Past four,
+  for example when each host's TUI has filled its own board, Watch shows the
+  first four by when they went on and lists the rest under them.
 - **Why not have the browser connect to each host directly?** The phone would
   need HTTPS on every host (an `https` page can't open `ws://`), an origin
   allowlist on every host, and a route to every host. Going through the home
