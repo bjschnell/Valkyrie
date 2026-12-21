@@ -58,7 +58,8 @@ import type {
   StepAction,
 } from "./proto";
 import { applyChat, type Chat } from "./lib/chat";
-import { HOME, hostName, SEEN_KEY, sessionKey, tokenKey } from "./lib/fleet";
+import { HOME, hostName, reach, SEEN_KEY, sessionKey, tokenKey } from "./lib/fleet";
+import { mergeSearch, skipReason, type HostAnswer, type MergedSearch } from "./lib/search";
 import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choices";
 import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
@@ -1579,6 +1580,25 @@ export async function searchHistory(query: string, sinceMs: number | null, limit
   return reply.results;
 }
 
+/** `searchHistory` on home and every far host at once (#495), tagged by host.
+ * Throws when home fails; a far host that fails or isn't connected is a line. */
+export async function searchEverywhere(query: string, sinceMs: number | null, limit = 30): Promise<MergedSearch> {
+  const far = Object.entries(get().hosts).map(async ([host, h]): Promise<HostAnswer> => {
+    const skipped = skipReason(reach(h.status, h.paired), h.mismatch);
+    const c = farConns.get(host);
+    if (skipped !== null || !c) return { host, skipped: skipped ?? "still connecting" };
+    try {
+      const reply = await c.request({ t: "search", query, since_ms: sinceMs, limit });
+      if (reply.t !== "search") throw new Error("unexpected reply");
+      return { host, results: reply.results };
+    } catch (e) {
+      return { host, failed: (e as Error).message };
+    }
+  });
+  const [home, ...answers] = await Promise.all([searchHistory(query, sinceMs, limit), ...far]);
+  return mergeSearch(home, answers, limit);
+}
+
 /** One doc's text, by the key its list entry carries. Throws with the daemon's reason. */
 export async function openDoc(key: string, host: string = HOME): Promise<Doc> {
   const c = connOf(host);
@@ -1712,9 +1732,9 @@ export function openChoices(screen: Screen | null): Choice[] {
 }
 
 /** Tells a session we started the colors it is shown in, so its programs can tell a light look from a dark one. */
-function reportColors(session: SessionId): void {
+function reportColors(session: SessionId, host: string = HOME): void {
   const colors = termColors();
-  if (colors) conn?.send({ t: "term_colors", session, colors });
+  if (colors) connOf(host)?.send({ t: "term_colors", session, colors });
 }
 
 /** The size a new session starts at; a TUI that attaches later resizes it. */
@@ -1726,13 +1746,15 @@ export async function spawn(
   cwd: string,
   name: string | null,
   worktree: string | null = null,
+  host: string = HOME,
 ): Promise<SessionId> {
-  if (!conn) throw new Error("not connected");
+  const c = connOf(host);
+  if (!c) throw new Error("not connected");
   const spec = { command, cwd, name, size: SPAWN_SIZE, env: [], worktree };
-  const reply = await conn.request({ t: "spawn", spec });
+  const reply = await c.request({ t: "spawn", spec });
   if (reply.t !== "session") throw new Error("unexpected reply");
-  void refresh();
-  reportColors(reply.info.id);
+  void (host === HOME ? refresh() : refreshHost(host));
+  reportColors(reply.info.id, host);
   return reply.info.id;
 }
 

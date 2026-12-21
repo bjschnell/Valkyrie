@@ -1,7 +1,9 @@
 // Search over session history (backlog #106): the words to mark in a hit's
 // snippet, and the windows to search. The daemon does the matching.
 
-import type { SearchField } from "../proto";
+import type { SearchField, SearchHit, SearchResults } from "../proto";
+import { HOME, type Reach } from "./fleet";
+import type { Mismatch } from "./protocol";
 
 /** Lower case a character at a time, as the daemon folds (a final sigma stays σ). */
 export function fold(text: string): string {
@@ -69,4 +71,62 @@ export function windowStart(w: SearchWindow, now: number): number | null {
 
 export function fieldLabel(f: SearchField): string {
   return f === "you" ? "you said" : f === "agent" ? "agent said" : f === "file" ? "wrote" : "about";
+}
+
+// ---- Every connected host (#495, ADR-0026 §3) ----
+
+/** What one far host made of a search: its results, the reason it failed, or
+ * why it wasn't asked (not connected: down, unpaired, on another protocol). */
+export type HostAnswer =
+  | { host: string; results: SearchResults }
+  | { host: string; failed: string }
+  | { host: string; skipped: string };
+
+/** A search over every host: hits tagged by host, newest first. */
+export interface MergedSearch {
+  query: string;
+  since_ms: number;
+  hits: { hit: SearchHit; host: string }[];
+  /** Sessions that matched on every host searched, before the limit. */
+  total: number;
+  /** One line per far host that didn't answer: a row, not a failure. */
+  missing: { host: string; line: string }[];
+}
+
+/** Home's results and each far host's answer as one list, cut to `limit`. */
+export function mergeSearch(home: SearchResults, far: HostAnswer[], limit: number): MergedSearch {
+  const hits = home.hits.map((hit) => ({ hit, host: HOME }));
+  let total = home.total;
+  const missing: MergedSearch["missing"] = [];
+  for (const a of far) {
+    if ("results" in a) {
+      hits.push(...a.results.hits.map((hit) => ({ hit, host: a.host })));
+      total += a.results.total;
+    } else if ("failed" in a) {
+      missing.push({ host: a.host, line: `The search on ${a.host} failed: ${a.failed}` });
+    } else {
+      missing.push({ host: a.host, line: `${a.host} wasn't searched: ${a.skipped}` });
+    }
+  }
+  // Stable, so a tie keeps home's hits first and each host's own order.
+  hits.sort((a, b) => b.hit.at_ms - a.hit.at_ms);
+  return { query: home.query, since_ms: home.since_ms, hits: hits.slice(0, limit), total, missing };
+}
+
+/** Why a far host isn't asked, in its connection row's words; `null` when it can be. */
+export function skipReason(reach: Reach, m: Mismatch | null): string | null {
+  switch (reach) {
+    case "connected":
+      return null;
+    case "outdated":
+      return !m || m.app === null
+        ? "it speaks another protocol"
+        : `it runs protocol ${m.daemon}, this app speaks ${m.app}`;
+    case "unpaired":
+      return "this browser isn't paired with it";
+    case "unreachable":
+      return "the home server can't reach it";
+    case "connecting":
+      return "still connecting";
+  }
 }
