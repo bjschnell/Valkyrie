@@ -172,6 +172,7 @@ mod tests {
                 last_ms: 0,
                 ended_ms: Some(0),
                 work: None,
+                chat: false,
                 lane: valkyrie_proto::Lane::InFlight,
             },
             started_ms: 0,

@@ -936,6 +936,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     hidden: false,
                     profile,
                     unattended,
+                    kind: Default::default(),
                 })
                 .await?;
             if attach {
