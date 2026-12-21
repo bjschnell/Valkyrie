@@ -315,6 +315,7 @@ h1[tabindex="-1"]:focus {
   animation: pulse 1.2s ease-in-out infinite;
 }
 .conn-offline .pill-dot,
+.conn-unreachable .pill-dot,
 .conn-outdated .pill-dot {
   background: var(--blocked);
 }
@@ -7427,4 +7428,14 @@ html.with-tabs .composer-phone {
 
 .chat-new kbd {
   margin-left: var(--space-1);
+}
+
+/* A session's machine (ADR-0026 §3): a word, like any kind. */
+.row-sub .host-tag::after,
+.title-sub .host-tag::after {
+  content: " · ";
+  color: var(--faint);
+}
+.host-actions {
+  padding: 0 var(--space-3) var(--space-3);
 }

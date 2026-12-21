@@ -179,6 +179,7 @@ host_listen?: boolean | null,
  * `host_port`: the host listener's port, 7879 unless set.
  */
 host_port?: number | null, }
+  | { "t": "hosts", req: number, set?: Array<string> | null, }
   | { "t": "follow_main", req: number, on?: boolean | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
@@ -1652,6 +1653,7 @@ version?: string | null, }
  * The tabs with more than one pane; every other session is a tab of its own.
  */
 layouts: Array<Pane>, }
+  | { "t": "hosts", hosts: Array<string>, }
   | { "t": "text", text: string, }
   | { "t": "pr_review", review: PrReview, }
   | { "t": "notified", watchers: number, }

@@ -1068,7 +1068,13 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             Some(WebCmd::Devices) => {
                 for d in valkyrie_web::store()?.devices() {
                     let by = d.added_by.as_deref().unwrap_or("this machine");
-                    println!("{}  (paired {}, added by {by})", d.name, d.created_unix);
+                    // A watch link only reads this host's notices, for another
+                    // machine's pushes (ADR-0026 §5).
+                    let what = match d.scope {
+                        valkyrie_web::auth::Scope::Watch => "watch link",
+                        valkyrie_web::auth::Scope::Full => "paired",
+                    };
+                    println!("{}  ({what} {}, added by {by})", d.name, d.created_unix);
                 }
                 Ok(())
             }

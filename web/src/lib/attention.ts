@@ -3,6 +3,7 @@
 // Sessions are round dots (Ask, Stuck); moves (#359) are what a finished
 // session's work leaves on you, a verb and its object; records are squares
 // (Disk, Decide, Filed). A turn that ended with nothing on you isn't listed.
+import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
 import type { Decision, Door, Item, LaunchOffer, LowDisk, Move, QueueItem, SessionInfo } from "../proto";
 
@@ -19,7 +20,8 @@ export type Decide =
   | { what: "launch"; offer: LaunchOffer };
 
 export type Attn =
-  | { kind: "ask" | "stuck" | "done"; key: string; since: number; item: QueueItem }
+  /** `host`: the session's machine (ADR-0026 §3), `HOME` for this one. */
+  | { kind: "ask" | "stuck" | "done"; key: string; since: number; item: QueueItem; host: string }
   /** Something only you can do that a session's work leaves (#359), most urgent first. */
   | { kind: "move"; key: string; since: number; move: Move }
   | ({ kind: "decide"; key: string; since: number } & Decide)
@@ -51,15 +53,22 @@ export interface Waiting {
   moves?: Move[];
   /** The disks running low, and since when (ms), as this app first saw it. */
   disk?: { low: LowDisk[]; since: number };
+  /** Other hosts' waiting sessions (ADR-0026 §3), connected ones only. */
+  far?: { host: string; queue: QueueItem[] }[];
 }
 
 /** Everything waiting on the user, in the order it's drawn. Times in ms. */
 export function attention(w: Waiting): Attn[] {
-  const out: Attn[] = w.queue.map((item) => ({
+  const sessions = [
+    ...w.queue.map((item) => ({ item, host: HOME })),
+    ...(w.far ?? []).flatMap((h) => h.queue.map((item) => ({ item, host: h.host }))),
+  ];
+  const out: Attn[] = sessions.map(({ item, host }) => ({
     kind: sessionKind(item),
-    key: `s${item.session}`,
+    key: `s${sessionKey(item.session, host)}`,
     since: item.status.since_ms,
     item,
+    host,
   }));
   for (const move of w.moves ?? [])
     out.push({ kind: "move", key: moveKey(move), since: move.last_ms, move });
@@ -88,9 +97,12 @@ export function attention(w: Waiting): Attn[] {
   return out.sort((a, b) => rank(a) - rank(b) || (a.kind === "move" ? 0 : a.since - b.since));
 }
 
-/** The waiting sessions' ids, in the queue's order. */
+/** The waiting home sessions' ids, in the queue's order: the chords and
+ * following the queue go by these. */
 export const waitingSessions = (list: Attn[]) =>
-  list.flatMap((a) => (a.kind === "ask" || a.kind === "stuck" || a.kind === "done" ? [a.item.session] : []));
+  list.flatMap((a) =>
+    (a.kind === "ask" || a.kind === "stuck" || a.kind === "done") && a.host === HOME ? [a.item.session] : [],
+  );
 
 /** A record in Needs you: a decision, a ready item, filed items or a low disk. */
 export type RecordAttn = Exclude<Attn, { kind: "ask" | "stuck" | "done" | "move" }>;
@@ -176,7 +188,11 @@ export function diskLine(low: LowDisk[]): string {
 /** The Inbox's Sessions rows, each with its tab number (Alt+digit goes to it):
  * every session, the ones waiting on you too, so the count is how many you have
  * going and never drops when one asks (#387). */
-export const sessionRows = (sessions: SessionInfo[]) => sessions.map((s, i) => ({ s, n: i + 1 }));
+export const sessionRows = (sessions: SessionInfo[], far: { host: string; sessions: SessionInfo[] }[] = []) => [
+  ...sessions.map((s, i) => ({ s, n: i + 1, host: HOME })),
+  // Another host's rows have no Alt+digit: those go by home's tab order.
+  ...far.flatMap((h) => h.sessions.map((s) => ({ s, n: 0, host: h.host }))),
+];
 
 /** One block of Needs you as the Inbox draws it: waiting sessions as cards,
  * moves as rows, records as rows. */

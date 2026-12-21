@@ -12299,6 +12299,7 @@ mod tests {
             run: JobRun::Agent {
                 agent: "claude".into(),
                 model: "haiku".into(),
+                fallback_model: None,
                 prompt: "hi".into(),
                 env: JobEnv::Inherit,
                 permission: None,

@@ -1971,6 +1971,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::Supervise { req, on } => (req, registry.supervise(on, peer)),
             ClientMsg::WebServer { req, on } => (req, registry.web_server(on, peer)),
             ClientMsg::Context { req, on } => (req, registry.context(on, peer)),
+            ClientMsg::Hosts { req, set } => (req, registry.hosts(set, peer)),
             ClientMsg::FollowMain { req, on } => (req, registry.follow_main(on, peer)),
             ClientMsg::WebServerConfig {
                 req,

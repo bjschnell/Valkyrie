@@ -1,5 +1,6 @@
 //! `/hosts/{name}/ws` (ADR-0026 §3): the home web server's pipe to another of
-//! the user's machines. The browser opens it with its home device token and the
+//! the user's machines. `/hosts/{name}/api/pair` (§2) goes the same way, with
+//! the same checks, so the browser can pair with a host it can't reach itself. The browser opens it with its home device token and the
 //! far host's; this server checks the home one (and the Origin, as `/ws` does),
 //! then opens `ws://<the host's tailnet address>:<its host_port>/ws` and pipes
 //! frames both ways. The far host's token goes on in the far handshake's
@@ -31,7 +32,7 @@ use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 /// names another (`host_port`'s default).
 pub const HOST_PORT: u16 = 7879;
 /// The `settings.toml` key that lists the hosts.
-pub const HOSTS: &str = "hosts";
+pub const HOSTS: &str = valkyrie_proto::HOSTS_KEY;
 /// The subprotocol prefix the far host's token rides under.
 const FAR_PREFIX: &str = "host.";
 /// How long to wait for the far host's handshake.
@@ -93,17 +94,15 @@ fn tailscale_status() -> Option<serde_json::Value> {
 /// `hosts` as `settings.toml` holds it: names, each with an optional `:port`,
 /// as a TOML array (`["box", "laptop:7900"]`) or one comma-separated string.
 pub fn parse_hosts(value: &str) -> Vec<HostEntry> {
-    let value = value.trim().trim_start_matches('[').trim_end_matches(']');
-    value
-        .split(',')
+    valkyrie_proto::split_hosts(value)
+        .into_iter()
         .filter_map(|entry| {
-            let entry = entry.trim().trim_matches('"').trim_matches('\'').trim();
             let (name, port) = match entry.rsplit_once(':') {
                 Some((name, port)) => (name, port.parse().ok()?),
-                None => (entry, HOST_PORT),
+                None => (entry.as_str(), HOST_PORT),
             };
             valid_name(name).then(|| HostEntry {
-                name: name.to_ascii_lowercase(),
+                name: name.to_owned(),
                 port,
             })
         })
@@ -279,10 +278,10 @@ pub(crate) async fn pipe(
     }
 }
 
-type Far =
+pub(crate) type Far =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(at: SocketAddr, token: Option<&str>) -> anyhow::Result<Far> {
+pub(crate) async fn connect(at: SocketAddr, token: Option<&str>) -> anyhow::Result<Far> {
     let mut req = format!("ws://{at}/ws").into_client_request()?;
     let protocols = match token {
         Some(token) => format!("{}, bearer.{token}", crate::SUBPROTOCOL),
@@ -296,6 +295,44 @@ async fn connect(at: SocketAddr, token: Option<&str>) -> anyhow::Result<Far> {
         .await
         .map_err(|_| anyhow::anyhow!("timed out"))??;
     Ok(far)
+}
+
+/// Posts `body` to the far host's `path` (`/api/pair`, `/api/watch`) at `at`,
+/// with `bearer` as its `Authorization` if given, and gives back its status,
+/// content type and body untouched.
+pub(crate) async fn post(
+    at: SocketAddr,
+    path: &str,
+    bearer: Option<&str>,
+    body: axum::body::Bytes,
+) -> anyhow::Result<(
+    axum::http::StatusCode,
+    Option<axum::http::HeaderValue>,
+    axum::body::Bytes,
+)> {
+    // reqwest is built without a default TLS provider (see `push`); this one
+    // posts plain http over the tailnet, but the client wants one all the same.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let http = reqwest::Client::builder()
+        .timeout(CONNECT_WAIT)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut req = http
+        .post(format!("http://{at}{path}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body);
+    if let Some(token) = bearer {
+        req = req.bearer_auth(token);
+    }
+    let res = req.send().await?;
+    let status = axum::http::StatusCode::from_u16(res.status().as_u16())?;
+    let content_type = res
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| axum::http::HeaderValue::from_bytes(v.as_bytes()).ok());
+    Ok((status, content_type, res.bytes().await?))
 }
 
 fn to_tungstenite(msg: Message) -> tungstenite::Message {

@@ -1,6 +1,6 @@
 # ADR-0026: One client drives many daemons, over the tailnet
 
-Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485, §3's proxy in #486
+Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485, §3's proxy in #486, §5 in #456
 
 Builds on ADR-0009 (add a device), ADR-0010 (the dev token), ADR-0020 (the
 desktop app) and ADR-0023 (the daemon owns the web server).
@@ -123,6 +123,13 @@ apply on the host listener, because the browser's page isn't this host's (see
   (not one of the user's own untagged, unshared nodes), 4502 (unreachable)
   or 4411 (the far host refused its token); any other far close code passes
   through.
+- Pairing goes the same way (#490): `POST /hosts/{name}/api/pair` takes the
+  home token as `Authorization: Bearer`, makes the same checks, and posts the
+  body (`{"code", "name"}`, as `/api/pair`) to the far host's `/api/pair`. The
+  far host's answer, `{"token"}` or its refusal, comes back untouched and is
+  never stored or logged at home. A refusal before the far host is asked is
+  401 (home token), 403 (cross-origin, or not one of the user's own nodes),
+  404 (not in `hosts`) or 502 (unreachable).
 - **Why not have the browser connect to each host directly?** The phone would
   need HTTPS on every host (an `https` page can't open `ws://`), an origin
   allowlist on every host, and a route to every host. Going through the home
@@ -178,6 +185,31 @@ notices. It can't act on anything. The far host's own agents can already read
 all of that locally. #456 owns the scope, the token's storage and the relay.
 This ADR fixes only the shape: watch tokens are read-only, issued by the far
 host at pairing, and held by the home server.
+
+As built (#456):
+
+- **Issuing.** A device in `devices.json` has a `scope`, either `full` (the
+  default, and every device made before #456) or `watch`. A watch link's token
+  passes no device check, so it can't open a page, pair, subscribe to pushes or
+  make another link. It is taken only by the host listener's `/ws`. There,
+  `POST /api/pair` with `"watch": true` also answers `{"watch"}`, and the home
+  proxy always asks for one. `POST /api/watch` with a full device's token
+  (`Authorization: Bearer`) makes a link for a host paired before #456. Both
+  are named `watch for <caller's node>`, and asking again replaces the older
+  link.
+- **Scope.** A watch link's `/ws` passes only `hello`, `watch_queue`,
+  `watch_notices` with `shows: false`, and `presence`. Anything else, `visible`
+  included, gets an `err`.
+- **Home.** The home server strips `watch` from the far answer and keeps it in
+  `watch.json` (0600), by host. `POST /hosts/{name}/api/watch {"token": <far
+  token>}` serves the connections row's "Turn on pushes". `GET /api/watching`
+  lists the hosts it pushes from. A link the far host refuses (4401) is
+  forgotten, and so is one whose host leaves `hosts`.
+- **Relay** (`crates/valkyrie-web/src/relay.rs`). It runs `notify`'s rules per
+  host. A note's title ends `· on <host>`, its tags end `@<host>`, and a tap
+  opens `#/s/{id}@<host>`, or the Inbox for a report or notice (#503 adds a
+  far host's report page). Away means away from both machines: no keypress at
+  home or on that host. The badge counts every host's queue.
 
 ## Consequences
 

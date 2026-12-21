@@ -24,7 +24,7 @@ import { DocOpener, FileOpener } from "./docRefs";
 import { chord as shellChord } from "../lib/chords";
 import { paletteKey } from "../lib/palette";
 import { copiedRows, copiedText, type CopiedRow, encodeKey, fitSize, focusBytes, newLineFor, pasteBytes, wheelBytes } from "../lib/termkeys";
-import { openModes, resizeOpen, scrollback, sendBytes, sendBytesTo, sendFile, toast, useApp } from "../store";
+import { findSession, openModes, resizeOpen, scrollback, sendBytes, sendBytesTo, sendFile, toast, useApp } from "../store";
 
 const DESKTOP = "(min-width: 760px) and (pointer: fine)";
 
@@ -81,7 +81,7 @@ export function ScreenView({
   const openId = useApp((s) => s.openId);
   // What Shift+Enter sends: the agent's new line, or Enter.
   const newLine = useApp((s) => {
-    const info = s.sessions.find((x) => x.id === s.openId);
+    const info = s.openId === null ? undefined : findSession(s, s.openId, s.openHost);
     return info ? newLineFor(program(info)) : undefined;
   });
   const desktop = useDesktop();
@@ -96,7 +96,7 @@ export function ScreenView({
   const wheel = useRef(0);
   // The program's mouse: the button held down and the cell it was last reported
   // at, and the cell a plain move was last reported at.
-  const held = useRef<{ button: number; x: number; y: number; session: number; modes: Modes } | null>(null);
+  const held = useRef<{ button: number; x: number; y: number; session: number; host: string; modes: Modes } | null>(null);
   const over = useRef<{ x: number; y: number } | null>(null);
   // The pointer the last press came from: only a mouse's is the program's.
   const byMouse = useRef(false);
@@ -113,7 +113,7 @@ export function ScreenView({
       { action: "release", button: down.button, x: (at ?? down).x, y: (at ?? down).y, alt: keys?.altKey, ctrl: keys?.ctrlKey },
       down.modes,
     );
-    if (data) sendBytesTo(down.session, data);
+    if (data) sendBytesTo(down.session, data, down.host);
   };
 
   const toLive = () => {
@@ -276,12 +276,13 @@ export function ScreenView({
     // (Alt-J): the one you left hears it lose focus, the next hears it gain it
     // once its screen, and so what it asked for, is here.
     const session = useApp.getState().openId;
+    const host = useApp.getState().openHost;
     const report = (focused: boolean) => {
       if (session === null) return;
-      const open = useApp.getState().openId === session;
+      const open = useApp.getState().openId === session && useApp.getState().openHost === host;
       const modes = open ? openModes() : shown.current?.id === session ? shown.current.modes : undefined;
       const data = focusBytes(focused, modes);
-      if (data) sendBytesTo(session, data);
+      if (data) sendBytesTo(session, data, host);
     };
     const onFocus = () => report(true);
     const onBlur = () => report(false);
@@ -447,7 +448,7 @@ export function ScreenView({
         getSelection()?.removeAllRanges();
         letGo();
         report("press", at, e);
-        held.current = { button: e.button, ...at, session: openId, modes };
+        held.current = { button: e.button, ...at, session: openId, host: useApp.getState().openHost, modes };
         // A drag that leaves the pane still ends here.
         e.currentTarget.setPointerCapture(e.pointerId);
       }}

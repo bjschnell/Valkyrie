@@ -8,7 +8,15 @@ import type { Job, JobEnv, JobRunRecord, JobView, PushPolicy, RunUsage, SessionI
 /** What a job runs, in a line: "claude haiku as inherit", or its command. */
 export function describeRun(job: Job): string {
   const r = job.run;
-  return r.kind === "agent" ? `${r.agent} ${r.model} as ${envLabel(r.env)}` : joinArgv(r.argv);
+  return r.kind === "agent" ? `${agentModel(job)} as ${envLabel(r.env)}` : joinArgv(r.argv);
+}
+
+/** An agent job's agent and model, and its fallback as `valk jobs list` says
+ * it: "pi lan/qwen (fallback claude-haiku-5-5)". Empty for a command job. */
+export function agentModel(job: Job): string {
+  const r = job.run;
+  if (r.kind !== "agent") return "";
+  return r.fallback_model ? `${r.agent} ${r.model} (fallback ${r.fallback_model})` : `${r.agent} ${r.model}`;
 }
 
 export const envLabel = (env: JobEnv) => (env === "inherit" ? "inherit" : env.file);
@@ -49,6 +57,7 @@ export const triggerLabel: Record<JobRunRecord["trigger"], string> = {
   missed: "missed while down",
   now: "by hand",
   retry: "retry",
+  fallback: "on the fallback model",
   unknown: "",
 };
 
@@ -116,6 +125,8 @@ export interface Draft {
   kind: "agent" | "command";
   agent: string;
   model: string;
+  /** "" for none. */
+  fallback: string;
   prompt: string;
   /** "inherit", a path, or "" for not chosen yet: an agent job must choose. */
   env: string;
@@ -137,6 +148,7 @@ export const emptyDraft = (): Draft => ({
   kind: "agent",
   agent: "claude",
   model: "",
+  fallback: "",
   prompt: "",
   env: "",
   permission: "",
@@ -159,6 +171,7 @@ export function toDraft(job: Job): Draft {
   if (job.run.kind === "agent") {
     d.agent = job.run.agent;
     d.model = job.run.model;
+    d.fallback = job.run.fallback_model ?? "";
     d.prompt = job.run.prompt;
     d.env = envLabel(job.run.env);
     d.permission = job.run.permission ?? "";
@@ -202,12 +215,14 @@ export function fromDraft(d: Draft, keep?: Job): Job | string {
     .split(",")
     .map((t) => t.trim())
     .filter(Boolean);
+  const fallback = d.fallback.trim();
   return {
     ...base,
     run: {
       kind: "agent",
       agent: d.agent,
       model: d.model.trim(),
+      ...(fallback ? { fallback_model: fallback } : {}),
       prompt: d.prompt,
       env: parseEnv(d.env),
       permission: d.permission.trim() || null,

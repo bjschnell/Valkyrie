@@ -1,21 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { DEV_TOKEN, parseCode } from "../lib/pair";
+import { deviceName } from "../lib/device";
 import { inDesktopApp } from "../lib/push";
 import { saveToken, useApp } from "../store";
 import { Wordmark } from "./Logo";
-
-/** A name for this device in `valk web devices`: the platform, roughly. */
-function deviceName(): string {
-  if (inDesktopApp()) return "Desktop app";
-  const ua = navigator.userAgent;
-  if (/iPhone/.test(ua)) return "iPhone";
-  if (/iPad/.test(ua)) return "iPad";
-  if (/Android/.test(ua)) return "Android";
-  if (/Mac/.test(ua)) return "Mac";
-  if (/Windows/.test(ua)) return "Windows";
-  if (/Linux/.test(ua)) return "Linux";
-  return "browser";
-}
 
 /** A mouse, not a camera: say how to pair from this computer instead. */
 function onDesktop(): boolean {
