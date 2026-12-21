@@ -38,6 +38,7 @@ export function Palette({ onClose, onShortcuts }: { onClose: () => void; onShort
   const dialog = useRef<HTMLDialogElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const sessions = useApp((s) => s.sessions);
+  const hosts = useApp((s) => s.hosts);
   const queue = useApp((s) => s.queue);
   const proposals = useApp((s) => s.proposals);
   const items = useApp((s) => s.items);
@@ -54,6 +55,8 @@ export function Palette({ onClose, onShortcuts }: { onClose: () => void; onShort
     () =>
       entries({
         sessions,
+        // A far host's list is empty while it isn't connected (#487).
+        far: Object.entries(hosts).map(([host, h]) => ({ host, sessions: h.sessions })),
         needs: queue.map((q) => q.session),
         proposals,
         items,
@@ -62,7 +65,7 @@ export function Palette({ onClose, onShortcuts }: { onClose: () => void; onShort
         looks: lookList().map((key) => ({ key, ...lookText(key) })),
         look,
       }),
-    [sessions, queue, proposals, items, docs, look, looksVersion],
+    [sessions, hosts, queue, proposals, items, docs, look, looksVersion],
   );
   const shown = useMemo(() => rank(all, query).slice(0, SHOWN), [all, query]);
   const pick = Math.max(0, shown.findIndex((e) => e.key === sel));

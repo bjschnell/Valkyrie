@@ -350,4 +350,26 @@ mod tests {
         assert_eq!(with_message(v(&["pi"]), "pi", "").unwrap(), v(&["pi"]));
         assert!(with_message(v(&["claude"]), "claude", "-rf").is_err());
     }
+
+    /// pi 1.10 resumes with `pi --session <id> <text>` and takes the text as
+    /// its next user turn, checked by a real run (backlog #504).
+    #[test]
+    fn a_reply_to_a_pi_chat_is_its_resume_commands_last_word() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let started = v(&["pi", "--model", "anthropic/claude-sonnet-5-5", "hello"]);
+        let resume = valkyrie_agents::adapter_for(&started)
+            .restore(&started, Some("p1"))
+            .unwrap();
+        assert_eq!(
+            with_message(resume, "pi", " what next? ").unwrap(),
+            v(&[
+                "pi",
+                "--session",
+                "p1",
+                "--model",
+                "anthropic/claude-sonnet-5-5",
+                "what next?"
+            ])
+        );
+    }
 }

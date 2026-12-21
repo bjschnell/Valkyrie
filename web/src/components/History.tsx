@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HistoryTabs } from "./Nav";
-import type { DigestEntry, Door, Move, PastSession, SearchHit, SearchResults } from "../proto";
+import type { DigestEntry, Door, Move, PastSession, SearchHit } from "../proto";
 import { base } from "../lib/backlog";
 import { byLane, clockOf, dayLabel, doorWord, entryLine, moveRepo, moveWord, spanOf } from "../lib/digest";
 import { openToReply } from "../lib/reply";
-import { docHash } from "../lib/routes";
+import { docHash, HASH } from "../lib/routes";
+import { sessionHash } from "../lib/fleet";
+import { HostTag } from "./Connections";
 import {
   byDay,
   historyStart,
@@ -20,9 +22,9 @@ import {
   type Tile,
   type TimelineEntry,
 } from "../lib/history";
-import { fieldLabel, marks, terms } from "../lib/search";
+import { fieldLabel, marks, terms, type MergedSearch } from "../lib/search";
 import { age } from "../lib/time";
-import { awayDigest, pastSessions, resume, searchHistory, spawn, supervisorLog, toast, useApp } from "../store";
+import { awayDigest, pastSessions, resume, searchEverywhere, spawn, supervisorLog, toast, useApp } from "../store";
 import { useCached } from "../cache";
 import { Loading } from "./bits";
 import { EmptyState, ErrorState } from "./states";
@@ -472,12 +474,18 @@ function TimelineRow({ t, picked }: { t: TimelineEntry; picked: boolean }) {
   );
 }
 
-type Search = { results: SearchResults | null; busy: boolean; failed: string | null; retry: () => void };
+type Search = { results: MergedSearch | null; busy: boolean; failed: string | null; retry: () => void };
 
-/** Searches session history for `query` from `since`, once typing settles. */
+/** Searches session history on every host for `query` from `since`, once
+ * typing settles, and again when a host connects or drops (#495). */
 function useSearch(query: string, since: number | null): Search {
   const status = useApp((s) => s.status);
-  const [results, setResults] = useState<SearchResults | null>(null);
+  const hosts = useApp((s) =>
+    Object.entries(s.hosts)
+      .map(([name, h]) => `${name}:${h.paired}:${h.status}`)
+      .join(" "),
+  );
+  const [results, setResults] = useState<MergedSearch | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
@@ -491,7 +499,7 @@ function useSearch(query: string, since: number | null): Search {
     const timer = setTimeout(() => {
       setBusy(true);
       setFailed(null);
-      searchHistory(query, since).then(
+      searchEverywhere(query, since).then(
         (r) => {
           if (!live) return;
           setResults(r);
@@ -508,7 +516,7 @@ function useSearch(query: string, since: number | null): Search {
       live = false;
       clearTimeout(timer);
     };
-  }, [status, query, since, tries]);
+  }, [status, hosts, query, since, tries]);
   // Results answer the query they were asked with; a newer one waits for its own.
   const current = results !== null && results.query === query ? results : null;
   return { results: current, busy, failed, retry: () => setTries((n) => n + 1) };
@@ -530,8 +538,19 @@ function SearchResultsList({
   const { results, busy, failed, retry } = search;
   if (failed) return <ErrorState what="the search" why={failed} onRetry={retry} />;
   if (results === null || busy) return <div className="empty">Searching…</div>;
+  // A host that's down or on another protocol is a row, not a failure.
+  const missing = results.missing.map((m) => (
+    <p key={m.host} className="digest-about">
+      {m.line}. <a href={HASH.connections}>Connections</a>
+    </p>
+  ));
   if (results.total === 0)
-    return <EmptyState title="No session in that time holds every word" action={wider ?? undefined} />;
+    return (
+      <>
+        <EmptyState title="No session in that time holds every word" action={wider ?? undefined} />
+        {missing}
+      </>
+    );
   return (
     <>
       <p className="digest-about">
@@ -541,16 +560,17 @@ function SearchResultsList({
         {results.since_ms === 0 ? ", from every log Valkyrie kept." : "."}
       </p>
       <div className="list">
-        {results.hits.map((h) => {
+        {results.hits.map(({ hit, host }) => {
           const i = next();
-          return <HitRow key={h.key} hit={h} words={words} picked={sel === i} />;
+          return <HitRow key={`${host}:${hit.key}`} hit={hit} host={host} words={words} picked={sel === i} />;
         })}
       </div>
+      {missing}
     </>
   );
 }
 
-function HitRow({ hit, words, picked }: { hit: SearchHit; words: string[]; picked: boolean }) {
+function HitRow({ hit, host, words, picked }: { hit: SearchHit; host: string; words: string[]; picked: boolean }) {
   const [starting, setStarting] = useState(false);
   const state = hit.session !== undefined ? "running" : hit.ended_ms !== undefined ? "ended" : "closed";
   const sub = [hit.repo, hit.agent, `${dayLabel(hit.at_ms)} ${clockOf(hit.at_ms)}`, state].join(" · ");
@@ -560,8 +580,8 @@ function HitRow({ hit, words, picked }: { hit: SearchHit; words: string[]; picke
     if (!hit.resume || !hit.cwd) return;
     setStarting(true);
     try {
-      const id = await spawn(hit.resume, hit.cwd, null);
-      location.hash = `#/s/${id}`;
+      const id = await spawn(hit.resume, hit.cwd, null, null, host);
+      location.hash = sessionHash(id, host);
     } catch (e) {
       toast(`Couldn't resume it: ${(e as Error).message}`);
       setStarting(false);
@@ -571,7 +591,10 @@ function HitRow({ hit, words, picked }: { hit: SearchHit; words: string[]; picke
   const body = (
     <span className="row-main">
       <span className="row-name">{hit.what}</span>
-      <span className="row-sub">{sub}</span>
+      <span className="row-sub">
+        <HostTag host={host} />
+        {sub}
+      </span>
       <span className="search-said">
         <span className="search-field">{fieldLabel(hit.field)}</span>{" "}
         {marks(hit.snippet, words).map((m, i) => (m.hit ? <mark key={i}>{m.text}</mark> : <span key={i}>{m.text}</span>))}
@@ -584,9 +607,10 @@ function HitRow({ hit, words, picked }: { hit: SearchHit; words: string[]; picke
       )}
     </span>
   );
-  if (hit.session !== undefined) {
+  const live = hit.session;
+  if (live !== undefined && live !== null) {
     return (
-      <button className={`row digest-row hist-row hist-slot ${picked ? "picked" : ""}`} onClick={() => (location.hash = `#/s/${hit.session}`)}>
+      <button className={`row digest-row hist-row hist-slot ${picked ? "picked" : ""}`} onClick={() => (location.hash = sessionHash(live, host))}>
         {body}
       </button>
     );

@@ -4,6 +4,7 @@
 // so there it takes Ctrl+Shift+K, which works everywhere.
 
 import { docHash } from "./routes";
+import { sessionHash } from "./fleet";
 import type { Decision, Doc, Item, SessionInfo } from "../proto";
 import { byPosition, isAscii, type KeyLike } from "./termkeys";
 
@@ -44,6 +45,8 @@ export interface Page {
 
 export interface Sources {
   sessions: SessionInfo[];
+  /** Each connected far host's sessions (#495, ADR-0026 §3), tagged by host. */
+  far?: { host: string; sessions: SessionInfo[] }[];
   /** Sessions that need you, first first. */
   needs: number[];
   proposals: Decision[];
@@ -107,6 +110,18 @@ export function entries(s: Sources): Entry[] {
       also: x.title ?? undefined,
       do: { go: `#/s/${x.id}` },
     });
+  }
+  for (const { host, sessions } of s.far ?? []) {
+    for (const x of sessions) {
+      out.push({
+        key: `session-${x.id}@${host}`,
+        group: "Sessions",
+        label: x.name,
+        sub: [host, `#${x.id}`, base(x.cwd), x.report].filter(Boolean).join(" · "),
+        also: [x.title, host].filter(Boolean).join(" "),
+        do: { go: sessionHash(x.id, host) },
+      });
+    }
   }
   for (const p of s.pages) {
     out.push({ key: `page-${p.hash}`, group: "Pages", label: p.label, also: "go page", do: { go: p.hash } });
