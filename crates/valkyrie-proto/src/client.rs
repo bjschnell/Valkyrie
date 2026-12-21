@@ -1197,6 +1197,14 @@ impl Client {
         }
     }
 
+    /// `hosts` in the daemon's `settings.toml` (ADR-0026 §3); `set` replaces it.
+    pub async fn hosts(&self, set: Option<Vec<String>>) -> Result<Vec<String>> {
+        match self.request(|req| ClientMsg::Hosts { req, set }).await? {
+            Reply::Hosts { hosts } => Ok(hosts),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     pub async fn web_server_config(
         &self,
         on: Option<bool>,

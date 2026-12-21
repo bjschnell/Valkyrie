@@ -1997,6 +1997,30 @@ pub fn valid_host_entry(entry: &str) -> bool {
     name_ok && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p != 0))
 }
 
+/// What a connections screen learns of one of `hosts` without a token of its
+/// own (ADR-0026 §4): the TUI's, which opens a host over `valk --remote`. Not on
+/// the wire: `valk` fills it in from the tailnet for the TUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostProbe {
+    /// The entry as `hosts` holds it: a name, maybe with `:port`.
+    pub entry: String,
+    pub answer: HostAnswer,
+    /// Whether the home web server relays this host's pushes (a watch link,
+    /// ADR-0026 §5).
+    pub pushes: bool,
+}
+
+/// What the far host's listener said to `GET /api/hello`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostAnswer {
+    /// Its release and the protocol it speaks.
+    Hello { version: String, protocol: u32 },
+    /// It answered, but from a release before `/api/hello`.
+    Older,
+    /// Not reached, and why, in a line.
+    Unreachable(String),
+}
+
 /// `hosts` written back as the TOML array `settings.toml` keeps.
 pub fn format_hosts(hosts: &[String]) -> String {
     let quoted: Vec<String> = hosts.iter().map(|h| format!("\"{h}\"")).collect();
