@@ -219,7 +219,8 @@ mod tests {
 
     #[test]
     fn settings_a_chat_cant_start_on_are_refused() {
-        let ok = ChatSettings::default_in(Path::new("/home/u"));
+        // Absolute on every platform: `/home/u` isn't on Windows.
+        let ok = ChatSettings::default_in(&std::env::temp_dir());
         assert!(check(&ok).is_ok());
         let relative = ChatSettings {
             folder: "assistant".into(),

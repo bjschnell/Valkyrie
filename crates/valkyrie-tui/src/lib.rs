@@ -12304,7 +12304,8 @@ mod tests {
             .collect();
         assert!(all.contains("weekend plans"), "{all}");
         assert!(
-            all.contains("chat · claude sonnet · lean · /home/u/assistant"),
+            // The folder's separator is the platform's.
+            all.contains("chat · claude sonnet · lean · /home/u") && all.contains("assistant"),
             "{all}"
         );
         assert!(all.contains("n new chat"), "{all}");

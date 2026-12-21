@@ -902,7 +902,8 @@ mod tests {
         for s in [job, desk] {
             s.kill();
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        // The killed sessions may still be writing their logs: best effort.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
