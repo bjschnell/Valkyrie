@@ -19,8 +19,12 @@ export interface ChatRow {
   unread: boolean;
   /** The live session, if it's running. */
   session: SessionInfo | null;
-  /** The past session's key, to resume it. */
+  /** The past session's key, to read it and resume it on a reply. */
   past: string | null;
+  /** Valkyrie ended it after it idled (#498): a reply brings it back. */
+  idled: boolean;
+  /** Why it can't come back, such as another account in the settings. */
+  cannot: string | null;
 }
 
 export type ChatGroup = "Today" | "Yesterday" | "This week" | "Older";
@@ -38,7 +42,8 @@ export function unread(s: SessionInfo): boolean {
 /** The Chat section's rows: live chats, then past ones in the folder that
  * aren't running, newest first. */
 export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[] {
-  const live = sessions.filter(isChat);
+  // One that ended is a past chat now: its history row stands for it.
+  const live = sessions.filter((s) => isChat(s) && s.exited === null);
   const liveIds = new Set(live.map((s) => s.id));
   const rows: ChatRow[] = live.map((s) => ({
     key: `s${s.id}`,
@@ -49,6 +54,8 @@ export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[
     unread: unread(s),
     session: s,
     past: null,
+    idled: false,
+    cannot: null,
   }));
   for (const p of past) {
     const e = p;
@@ -59,12 +66,24 @@ export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[
       title: e.what || "Chat",
       line: e.summary ?? e.detail,
       at: e.last_ms,
-      unread: false,
+      unread: !!e.unread,
       session: null,
       past: e.key,
+      idled: !!e.idled,
+      cannot: e.cannot ?? null,
     });
   }
   return rows.sort((a, b) => b.at - a.at);
+}
+
+/** The history key of chat session `s` once it has ended (#498): the past
+ * chat that started in its folder in the same second. A session carries no
+ * key of its own. */
+export function pastKeyOf(s: Pick<SessionInfo, "cwd" | "created_unix">, past: PastSession[]): string | null {
+  const hit = past.find(
+    (p) => p.chat && p.cwd === s.cwd && Math.abs(Math.floor(p.started_ms / 1000) - s.created_unix) <= 1,
+  );
+  return hit?.key ?? null;
 }
 
 /** Which day group a time falls in, from `now`'s local day. */

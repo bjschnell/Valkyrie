@@ -139,6 +139,13 @@ pub struct Run {
     pub said: Vec<Said>,
     /// It started as a chat (backlog #452).
     pub chat: bool,
+    /// The account a chat started on (backlog #498): its env file's path or
+    /// inherit. Logs from before #498 don't say.
+    pub account: Option<valkyrie_proto::JobEnv>,
+    /// Valkyrie ended the chat after it idled (backlog #498).
+    pub idled: bool,
+    /// It ended on a reply nobody had opened, and nobody has since.
+    pub unread: bool,
 }
 
 /// One line of a session's history: a prompt, a closing reply, a file written.
@@ -250,6 +257,13 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
             run.conversation = text(&v["id"]);
             run.conversation_logged = true;
         }
+        "account" => run.account = serde_json::from_value(v["env"].clone()).ok(),
+        "idled" => {
+            run.idled = true;
+            run.unread = v["unread"].as_bool().unwrap_or(false);
+        }
+        // An ended chat opened to read (backlog #498).
+        "chat_seen" => run.unread = false,
         "foreground" => run.agent = agent_name(&v["agent"]).or(run.agent.take()),
         "rename" => run.name = text(&v["name"]),
         "topic" => {

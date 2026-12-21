@@ -56,6 +56,8 @@ export function memoryShelf(hash: string): MemoryShelf | null | undefined {
 
 /** A chat open in the Chat section (#452). */
 export const chatHash = (session: number) => `${HASH.chat}/${session}`;
+/** An ended chat, read without starting it (#498), by its history key. */
+export const pastChatHash = (key: string) => `${HASH.chat}/p/${key}`;
 
 /** One doc in Memory's Docs tab, by its key (never a path). */
 export const docHash = (key: string) => `${HASH.docs}/${encodeURIComponent(key)}`;

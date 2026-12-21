@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { lookList, lookText, setLook, useLook, useLooksVersion } from "../lib/theme";
 import { proposalPopups, setProposalPopups } from "../lib/proposals";
+import { openOn, setOpenOn, type OpenOn } from "../lib/openOn";
 import { AddDeviceSettings } from "./AddDevice";
 import { ChatSettingsSection } from "./Chats";
 import { Back, Check } from "./icons";
@@ -66,6 +67,7 @@ export function Settings({ connections = false }: { connections?: boolean }) {
             ))}
           </div>
         </section>
+        <OpenOnSettings />
         <NotifySettings />
         <ChatSettingsSection />
         <ProposalSettings />
@@ -78,6 +80,36 @@ export function Settings({ connections = false }: { connections?: boolean }) {
   );
 }
 
+const OPEN_ON: { to: OpenOn; name: string; sub: string }[] = [
+  { to: "inbox", name: "Inbox", sub: "What waits on you" },
+  { to: "chat", name: "Chat", sub: "Your chats. The Inbox badge still counts" },
+];
+
+/** Which section the app opens on (#499): this browser's own, so a phone can
+ * open on Chat while a desktop keeps the Inbox. */
+function OpenOnSettings() {
+  const [at, setAt] = useState(openOn);
+  const pick = (to: OpenOn) => {
+    setOpenOn(to);
+    setAt(to);
+  };
+  return (
+    <section>
+      <h2 className="section-title">Open on</h2>
+      <div className="list" role="radiogroup" aria-label="Open on">
+        {OPEN_ON.map((o) => (
+          <button key={o.to} className="row" role="radio" aria-checked={at === o.to} onClick={() => pick(o.to)}>
+            <span className="row-main">
+              <span className="row-name">{o.name}</span>
+              <span className="row-sub">{o.sub}</span>
+            </span>
+            <span className="look-check">{at === o.to && <Check />}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 /** Whether an agent's new backlog proposal pops up here (#194): this browser's own. */
 function ProposalSettings() {

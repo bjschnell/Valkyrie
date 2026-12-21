@@ -1256,8 +1256,14 @@ impl Drop for Presence {
 pub enum WebNotice {
     /// Whether this app is on screen, which holds back notifications.
     Visible { visible: bool },
-    /// Follow this session's agent transcript (`null`: stop; DESIGN §8.7).
-    Chat { session: Option<SessionId> },
+    /// Follow this session's agent transcript (`null`: stop; DESIGN §8.7), or
+    /// with `past`, read an ended chat's once (backlog #498).
+    Chat {
+        session: Option<SessionId>,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional))]
+        past: Option<String>,
+    },
     /// Follow these sessions' transcripts too, for the board (backlog #378): each
     /// comes as `board_chat`, apart from the one `chat` follows. An empty list
     /// stops them.
@@ -1342,12 +1348,15 @@ async fn bridge(mut ws: WebSocket, presence: &mut Presence, scope: Scope) -> Res
                         presence.set(visible);
                         continue;
                     }
-                    Some(WebNotice::Chat { session }) => {
+                    Some(WebNotice::Chat { session, past }) => {
                         // The old one stops first, so its messages can't follow the new one's.
                         _chat = None;
                         while chat_rx.try_recv().is_ok() {}
                         if let Some(session) = session {
                             let task = chat::follow(socket.clone(), session, chat_tx.clone());
+                            _chat = Some(AbortOnDrop(tokio::spawn(task)));
+                        } else if let Some(key) = past {
+                            let task = chat::follow_past(socket.clone(), key, chat_tx.clone());
                             _chat = Some(AbortOnDrop(tokio::spawn(task)));
                         }
                         continue;
@@ -1536,11 +1545,24 @@ mod tests {
         );
         assert_eq!(
             notice(serde_json::json!({"t": "chat", "session": 7})),
-            Some(WebNotice::Chat { session: Some(7) })
+            Some(WebNotice::Chat {
+                session: Some(7),
+                past: None
+            })
+        );
+        assert_eq!(
+            notice(serde_json::json!({"t": "chat", "session": null, "past": "1-2"})),
+            Some(WebNotice::Chat {
+                session: None,
+                past: Some("1-2".into())
+            })
         );
         assert_eq!(
             notice(serde_json::json!({"t": "chat", "session": null})),
-            Some(WebNotice::Chat { session: None })
+            Some(WebNotice::Chat {
+                session: None,
+                past: None
+            })
         );
         assert_eq!(
             notice(serde_json::json!({"t": "follow_board", "sessions": [3, 9]})),
@@ -1552,6 +1574,7 @@ mod tests {
 
         let update = chat::ChatUpdate {
             session: 3,
+            past: None,
             items: Vec::new(),
             reset: true,
             more: false,
@@ -2474,6 +2497,12 @@ mod tests {
             key: "1-1".into(),
             size: valkyrie_proto::Size { cols: 80, rows: 24 },
             env: Vec::new(),
+            text: String::new(),
+        }));
+        // Reading an ended chat starts nothing (#498).
+        assert!(allowed(&ClientMsg::PastChat {
+            req: 1,
+            key: "1-1".into(),
         }));
     }
 

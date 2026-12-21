@@ -6,6 +6,7 @@ mod backlog;
 mod branches;
 mod chain;
 mod chat;
+mod chat_life;
 mod chats;
 mod closeout;
 mod context;
@@ -834,6 +835,7 @@ async fn serve_forever(
     tokio::spawn(lifecycle::on_backlog(registry.clone()));
     tokio::spawn(watch_overlaps(registry.clone()));
     tokio::spawn(watch_closes(registry.clone()));
+    tokio::spawn(chat_life::watch_idle_chats(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
@@ -2060,13 +2062,15 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::SupervisorLog { req } => (req, registry.supervisor_log()),
             ClientMsg::SupervisorWatch { req } => (req, registry.supervisor_watch()),
             ClientMsg::History { req } => (req, registry.history().await),
+            ClientMsg::PastChat { req, key } => (req, registry.past_chat(&key).await),
             ClientMsg::Resume {
                 req,
                 key,
                 size,
                 env,
+                text,
             } => {
-                let result = match registry.resume(&key, size, env).await {
+                let result = match registry.resume(&key, size, env, &text).await {
                     Ok((reply, started)) => {
                         let reply = Ok(reply);
                         if started {

@@ -45,6 +45,7 @@ type Route =
   | { page: "inbox" }
   | { page: "chat" }
   | { page: "chat-session"; id: number }
+  | { page: "chat-past"; key: string }
   | { page: "new" }
   | { page: "start" }
   | { page: "settings" }
@@ -89,6 +90,8 @@ function route(): Route {
   if (hash === HASH.chat) return { page: "chat" };
   const chat = /^#\/chat\/(\d+)$/.exec(hash);
   if (chat) return { page: "chat-session", id: Number(chat[1]) };
+  const past = /^#\/chat\/p\/(\d+-\d+)$/.exec(hash);
+  if (past) return { page: "chat-past", key: past[1] };
   if (hash === HASH.start) return { page: "start" };
   if (hash === HASH.run) return { page: "run" };
   if (hash === HASH.settings) return { page: "settings" };
@@ -137,6 +140,7 @@ function navKey(r: Route): NavKey | null {
       return "inbox";
     case "chat":
     case "chat-session":
+    case "chat-past":
       return "chat";
     case "backlog":
     case "item":
@@ -431,7 +435,7 @@ export function App() {
       {rail && <Rail at={navKey(at)} />}
       {tabs && <TabBar at={navKey(at)} />}
       {palette && <Palette onClose={closePalette} onShortcuts={openSheet} />}
-      {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page} onClose={closeSheet} />}
+      {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page === "chat-past" ? "chat" : at.page} onClose={closeSheet} />}
       <OfflineBanner />
       <Toast />
     </>
@@ -486,6 +490,7 @@ export function App() {
       {at.page === "settings" && <Settings />}
       {at.page === "chat" && <ChatSection open={null} />}
       {at.page === "chat-session" && <ChatSection open={at.id} />}
+      {at.page === "chat-past" && <ChatSection open={null} past={at.key} />}
       {at.page === "connections" && <Settings connections />}
       {at.page === "backlog" && <Backlog features={at.features} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}

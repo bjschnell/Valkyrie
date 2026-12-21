@@ -187,7 +187,7 @@ impl Registry {
         let Some(key) = key else {
             bail!("no session of {label} is running, and none can be resumed");
         };
-        let (reply, _) = self.resume(&key, RESUME_SIZE, Vec::new()).await?;
+        let (reply, _) = self.resume(&key, RESUME_SIZE, Vec::new(), "").await?;
         let Reply::Session { info } = reply else {
             bail!("couldn't resume its session");
         };

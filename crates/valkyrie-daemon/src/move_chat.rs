@@ -175,7 +175,9 @@ fn read_tail(path: &Path, limit: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The summary, by the chat's own agent and model on the account it started on.
+/// The summary, by the chat's own agent and model on the account it started on:
+/// the one `set_account` recorded (backlog #498 logs it as `{"k":"account"}`
+/// too), read again from its env file, never the settings' current one.
 fn summarize(chat: &Session, messages: &[extract::Message], dir: &Path) -> Result<String> {
     let (agent, model) = agent_and_model(chat.command())?;
     let env = match chat.account() {

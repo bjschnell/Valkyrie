@@ -1332,6 +1332,10 @@ enum Look {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ChatUpdate {
     pub session: SessionId,
+    /// An ended chat's key (backlog #498), when this is one: `session` is 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub past: Option<String>,
     pub items: Vec<Item>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>", optional))]
@@ -1354,6 +1358,7 @@ impl ChatUpdate {
     fn added(session: SessionId, items: Vec<Item>) -> ChatUpdate {
         ChatUpdate {
             session,
+            past: None,
             items,
             reset: false,
             more: false,
@@ -1392,6 +1397,53 @@ pub async fn follow(socket: PathBuf, session: SessionId, tx: mpsc::Sender<ChatUp
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+/// Sends an ended chat's transcript once (backlog #498): its agent isn't
+/// running, so nothing more comes. Asking the daemon for it clears its unread
+/// mark.
+pub async fn follow_past(socket: PathBuf, key: String, tx: mpsc::Sender<ChatUpdate>) {
+    let update = match past_once(&socket, &key).await {
+        Ok(update) => update,
+        Err(e) => {
+            tracing::debug!(key, "past chat: {e:#}");
+            ChatUpdate {
+                missing: true,
+                ..ChatUpdate::reset(0, Vec::new())
+            }
+        }
+    };
+    let _ = tx
+        .send(ChatUpdate {
+            past: Some(key),
+            ..update
+        })
+        .await;
+}
+
+async fn past_once(socket: &Path, key: &str) -> Result<ChatUpdate> {
+    let (client, _pushes) = Client::connect(socket).await?;
+    let (transcript, cwd) = client.past_chat(key).await?;
+    let Some(path) = transcript.filter(|p| p.is_file()) else {
+        return Ok(ChatUpdate {
+            missing: true,
+            ..ChatUpdate::reset(0, Vec::new())
+        });
+    };
+    let repo = cwd.unwrap_or_default().to_string_lossy().into_owned();
+    let (t, items) = tokio::task::spawn_blocking(move || {
+        let mut t = Tail::open(&path, &repo)?;
+        let items = t.read_all()?;
+        anyhow::Ok((t, items))
+    })
+    .await??;
+    let mut items = collapse(items);
+    let older = items.len().saturating_sub(INITIAL_ITEMS);
+    items.drain(..older);
+    Ok(ChatUpdate {
+        more: older > 0 || t.start > 0,
+        ..ChatUpdate::reset(0, items)
+    })
 }
 
 async fn follow_once(

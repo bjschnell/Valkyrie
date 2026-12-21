@@ -82,6 +82,9 @@ pub struct Settings {
     /// chip that opens the key sheet. Tab mode, menus and renames show theirs
     /// either way.
     pub hints: bool,
+    /// The TUI starts on the Chat section instead of the Inbox (#499). The
+    /// Inbox's count still carries what waits on you.
+    pub open_on_chat: bool,
     /// Pings make a sound, `noise`; off is `none` in the panel. `noise` stays as
     /// it was, so `sound = on` brings it back.
     pub sound: bool,
@@ -118,6 +121,7 @@ impl PartialEq for Settings {
                 s.tab_side,
                 s.minimal_tabs,
                 s.hints,
+                s.open_on_chat,
             )
         };
         let rest = |s: &Self| {
@@ -153,6 +157,7 @@ impl Default for Settings {
             tab_side: TabSide::Top,
             minimal_tabs: false,
             hints: false,
+            open_on_chat: false,
             sound: true,
             desktop: true,
             proposals: true,
@@ -176,6 +181,7 @@ pub enum Field {
     TabSide,
     TabDetail,
     Hints,
+    OpenOn,
     Sound,
     Desktop,
     Proposals,
@@ -197,6 +203,7 @@ impl Field {
         Field::TabSide,
         Field::TabDetail,
         Field::Hints,
+        Field::OpenOn,
         Field::Sound,
         Field::Desktop,
         Field::Proposals,
@@ -216,6 +223,7 @@ impl Field {
             Field::TabSide => "Tabs on",
             Field::TabDetail => "Tab detail",
             Field::Hints => "Key hints",
+            Field::OpenOn => "Open on",
             Field::Sound => "Sound",
             Field::Desktop => "Desktop",
             Field::Proposals => "Proposals",
@@ -241,6 +249,7 @@ impl Settings {
             ("tab_side", "VALK_TAB_SIDE"),
             ("tab_detail", "VALK_TAB_DETAIL"),
             ("hints", "VALK_HINTS"),
+            ("open_on", "VALK_OPEN_ON"),
             ("sound", "VALK_SOUND"),
             ("desktop", "VALK_DESKTOP"),
             ("proposals", "VALK_PROPOSALS"),
@@ -279,6 +288,7 @@ impl Settings {
             Field::TabSide => kept.tab_side = self.tab_side,
             Field::TabDetail => kept.minimal_tabs = self.minimal_tabs,
             Field::Hints => kept.hints = self.hints,
+            Field::OpenOn => kept.open_on_chat = self.open_on_chat,
             Field::Sound => (kept.sound, kept.noise) = (self.sound, self.noise),
             Field::Desktop => kept.desktop = self.desktop,
             Field::Proposals => kept.proposals = self.proposals,
@@ -323,6 +333,7 @@ impl Settings {
              tab_side = \"{}\"  # {}\n\
              tab_detail = \"{}\"  # full | minimal: a row per tab, its state and name\n\
              hints = {}        # the bar under a session shows its keys\n\
+             open_on = \"{}\"   # inbox | chat: the section valk starts on\n\
              sound = \"{}\"     # none | {}\n\
              desktop = {}      # toasts also go out as desktop notifications (not over SSH)\n\
              proposals = {}    # an agent's new backlog proposal pops up as a toast\n\
@@ -341,6 +352,7 @@ impl Settings {
             names(TabSide::ALL.iter().map(|s| s.name())),
             self.value(Field::TabDetail),
             self.hints,
+            self.value(Field::OpenOn),
             self.value(Field::Sound),
             names(Noise::ALL.iter().map(|n| n.name())),
             self.desktop,
@@ -419,6 +431,11 @@ impl Settings {
                 "false" | "off" => self.hints = false,
                 _ => {}
             },
+            "open_on" => match value {
+                "inbox" => self.open_on_chat = false,
+                "chat" => self.open_on_chat = true,
+                _ => {}
+            },
             "context" => match value {
                 "true" | "on" => self.context = true,
                 "false" | "off" => self.context = false,
@@ -488,6 +505,13 @@ impl Settings {
                 }
             }
             Field::Hints => on_off(self.hints),
+            Field::OpenOn => {
+                if self.open_on_chat {
+                    "chat"
+                } else {
+                    "inbox"
+                }
+            }
             Field::Desktop => on_off(self.desktop),
             Field::Proposals => on_off(self.proposals),
             Field::Context => on_off(self.context),
@@ -514,6 +538,7 @@ impl Settings {
             Field::SessionColors => self.themed_sessions = !self.themed_sessions,
             Field::TabDetail => self.minimal_tabs = !self.minimal_tabs,
             Field::Hints => self.hints = !self.hints,
+            Field::OpenOn => self.open_on_chat = !self.open_on_chat,
             Field::Desktop => self.desktop = !self.desktop,
             Field::Proposals => self.proposals = !self.proposals,
             // None, then each noise.
@@ -570,13 +595,14 @@ fn step<'a, T>(all: &'a [T], current: &str, by: isize, name_of: impl Fn(&T) -> &
 }
 
 /// The keys `to_toml` writes, or drops when they're back on their defaults.
-const OURS: [&str; 13] = [
+const OURS: [&str; 14] = [
     "theme",
     "session_colors",
     "tabs",
     "tab_side",
     "tab_detail",
     "hints",
+    "open_on",
     "sound",
     "desktop",
     "proposals",
@@ -618,6 +644,7 @@ mod tests {
         s.cycle(Field::Updates, 1);
         s.cycle(Field::Proposals, 1);
         s.cycle(Field::Analytics, 1);
+        s.cycle(Field::OpenOn, 1);
         s.keys
             .bind(crate::keys::Action::Home, Some(crate::keys::Key::Alt(b'#')));
         let mut back = Settings::default();
@@ -635,6 +662,19 @@ mod tests {
         assert!(!back.context);
         assert!(!back.updates);
         assert!(back.analytics);
+        assert!(back.open_on_chat);
+    }
+
+    #[test]
+    fn opens_on_the_inbox_unless_chat_is_named() {
+        let mut s = Settings::default();
+        assert_eq!(s.value(Field::OpenOn), "inbox");
+        s.apply("open_on = maybe\n");
+        assert!(!s.open_on_chat);
+        s.apply("open_on = \"chat\"\n");
+        assert!(s.open_on_chat);
+        s.apply("open_on = inbox\n");
+        assert!(!s.open_on_chat);
     }
 
     #[test]
@@ -779,6 +819,7 @@ mod tests {
                 Field::SessionColors
                 | Field::TabDetail
                 | Field::Hints
+                | Field::OpenOn
                 | Field::Desktop
                 | Field::Proposals
                 | Field::Context
