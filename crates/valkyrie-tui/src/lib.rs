@@ -698,6 +698,9 @@ impl App {
         self.load_glance().await;
         if let Some(id) = attach_to {
             self.attach(id).await;
+        } else if self.settings.open_on_chat {
+            // Open on: chat (#499). The Inbox's count still says what waits on you.
+            self.go_section(Section::Chat).await;
         }
         self.look_for_updates();
         let (shipping_tx, mut shipping) = mpsc::unbounded_channel();
