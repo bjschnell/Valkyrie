@@ -280,6 +280,7 @@ mod tests {
         let sessions = history().await;
         let row = |k: &str| sessions.iter().find(|p| p.entry.key == k).unwrap().clone();
         assert!(row(&ours).unread && row(&ours).idled && row(&ours).cannot.is_none());
+        assert_eq!(row(&ours).entry.detail, "ended after it idled");
         assert!(
             row(&other)
                 .cannot

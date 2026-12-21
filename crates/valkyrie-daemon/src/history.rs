@@ -187,6 +187,10 @@ fn mark_chats(sessions: &mut [PastSession], runs: &[Run], settings: &valkyrie_pr
         };
         p.unread = run.unread;
         p.idled = run.idled;
+        // A chat never waits on you once its turn ends: say why it stopped.
+        if run.idled {
+            p.entry.detail = "ended after it idled".to_owned();
+        }
         if p.cannot.is_none() {
             p.cannot = crate::chat_life::account_bar(run.account.as_ref(), settings);
         }

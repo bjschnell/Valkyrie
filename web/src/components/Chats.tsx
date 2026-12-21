@@ -41,6 +41,12 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
     if (status === "open") void reload();
   }, [status, live, reload]);
   const rows = useMemo(() => chatRows(sessions, past ?? []), [sessions, past]);
+  // Reading an ended chat clears its unread mark in the daemon: drawn read
+  // while it's open, and the list read again once you leave it (#498).
+  useEffect(() => {
+    if (pastKey === null) return;
+    return () => void reload();
+  }, [pastKey, reload]);
   // The open chat ended (it idled, #498): its past row takes its place.
   const shown = useRef<SessionInfo | null>(null);
   const openInfo = open === null ? undefined : sessions.find((s) => s.id === open);
@@ -171,7 +177,7 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
                 {g.rows.map((r) => (
                   <ChatRowView
                     key={r.key}
-                    r={r}
+                    r={pastKey !== null && r.past === pastKey ? { ...r, unread: false } : r}
                     picked={rows.indexOf(r) === sel}
                     current={(open !== null && r.session?.id === open) || (pastKey !== null && r.past === pastKey)}
                     now={now}
