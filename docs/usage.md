@@ -446,6 +446,30 @@ focused. A session that has ended resumes with `R`. The other windows (today,
 3 days and longer) keep the by-day timeline with the supervisor's steps, and
 `y` or Copy copies the markdown.
 
+## Chat
+
+Not everything is work in a repository. **Chat** is a section of its own
+(the second tab on the phone, `g c` in either app) for asking an agent
+anything. A chat runs in a home folder, `~/assistant` unless you change it,
+with the short start (the lean profile), on Claude Code pinned to Sonnet.
+
+- **New chat** (`n`, or the rail's + while you're in Chat) opens the usual
+  composer with its place set to Chat. What you type is the first message.
+  The model chip (tab in the TUI) picks another model for this chat only.
+- The list has the live chats and the past ones, newest first, under their
+  day. A reply you haven't opened is bold. `/` searches what was said in them.
+  Opening a past chat picks its conversation back up.
+- Chats stay off the Inbox's Sessions. A chat whose turn ended is never
+  something that needs you; a question or a permission prompt from one is, and
+  shows in Needs you like any other.
+
+The folder, the agent, the model, and the account are under Settings → Chat in
+the web app, and `,` on the Chat page in the TUI. Only you can change them,
+not an agent. By default a chat uses the agent's own login. To use another
+account, name an env file that only you can read (`chmod 600`). If that file
+can't be read, or anyone else can read it, the chat doesn't start. It never
+falls back to your login quietly.
+
 ## Reports from unattended runs
 
 A run nobody watches, such as a scheduled job, shouldn't put a line in Needs you

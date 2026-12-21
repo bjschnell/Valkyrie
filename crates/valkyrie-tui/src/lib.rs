@@ -8,6 +8,7 @@ mod avatar;
 mod backlog;
 mod batch;
 mod blocks;
+mod chats;
 mod clip;
 mod comments;
 mod compose;
@@ -355,6 +356,8 @@ struct App {
     reports_page: Option<reports::Page>,
     /// Jobs is open (`J` on the home screen, or `g j`; backlog #477).
     jobs_page: Option<jobs::Page>,
+    /// Chat is open (`g c`; backlog #452).
+    chats_page: Option<chats::Page>,
     /// The scheduled jobs, as the daemon last pushed them; `None` until then.
     jobs: Option<Vec<valkyrie_proto::JobView>>,
     /// Watch is open (`F` on the home screen, backlog #378, #381).
@@ -591,6 +594,7 @@ impl App {
             supervisor: None,
             reports_page: None,
             jobs_page: None,
+            chats_page: None,
             jobs: None,
             reports: Vec::new(),
             watch: None,
@@ -714,6 +718,7 @@ impl App {
                     });
                     self.mini_reap().await;
                     self.jobs_follow().await;
+                    self.chats_follow().await;
                     if let Some(id) = ended {
                         self.on_ended(id).await;
                     } else if queue_changed {
@@ -1005,6 +1010,9 @@ impl App {
         if self.jobs_page.is_some() {
             return self.jobs_keys(&bytes).await;
         }
+        if self.chats_page.is_some() {
+            return self.chats_keys(&bytes).await;
+        }
         if self.watch.is_some() {
             return self.watch_keys(&bytes).await;
         }
@@ -1155,6 +1163,9 @@ impl App {
         if self.jobs_page.is_some() {
             return self.jobs_keys(&bytes).await;
         }
+        if self.chats_page.is_some() {
+            return self.chats_keys(&bytes).await;
+        }
         if self.watch.is_some() {
             return self.watch_keys(&bytes).await;
         }
@@ -1238,6 +1249,7 @@ impl App {
             || self.supervisor.is_some()
             || self.reports_page.is_some()
             || self.jobs_page.is_some()
+            || self.chats_page.is_some()
             || self.wiki.is_some()
             || self.memory.is_some()
             || self.prs.is_some()
@@ -1970,6 +1982,7 @@ impl App {
             || self.supervisor.is_some()
             || self.reports_page.is_some()
             || self.jobs_page.is_some()
+            || self.chats_page.is_some()
             || self.watch.is_some()
     }
 
@@ -3428,7 +3441,9 @@ impl App {
 
     /// The section on screen: the one whose page is open, else the Inbox.
     fn section(&self) -> Section {
-        if self.jobs_page.is_some() && self.reports_page.is_none() {
+        if self.chats_page.is_some() {
+            Section::Chat
+        } else if self.jobs_page.is_some() && self.reports_page.is_none() {
             Section::Jobs
         } else if self.backlog.is_some() || self.prs.is_some() {
             Section::Backlog
@@ -3456,6 +3471,7 @@ impl App {
             && self.reports_page.is_none()
             && self.watch.is_none()
             && self.jobs_page.as_ref().is_none_or(jobs::Page::at_list)
+            && self.chats_page.as_ref().is_none_or(chats::Page::at_list)
             && self.backlog.as_ref().is_none_or(backlog::Page::at_list)
             && self.docs.as_ref().is_none_or(docs::Page::at_list)
             && self.wiki.as_ref().is_none_or(wiki::Page::at_list)
@@ -3464,7 +3480,7 @@ impl App {
             && self.prs.as_ref().is_none_or(prs::Page::at_list)
     }
 
-    /// `g i/b/m/h` go to a section and `[ ]` cycle the section's tabs, before
+    /// `g i/c/b/j/m/h` go to a section and `[ ]` cycle the section's tabs, before
     /// the page has the keys; `g g` is the page's own `g` (to the top). Returns
     /// the keys left for the page, from the first one that isn't these.
     async fn section_keys(&mut self, bytes: Vec<u8>) -> Option<Vec<u8>> {
@@ -3491,7 +3507,8 @@ impl App {
                 }
             } else if key == b"g" {
                 self.g_pending = true;
-                self.status = "g: i inbox · b backlog · j jobs · m memory · h history".into();
+                self.status =
+                    "g: i inbox · c chat · b backlog · j jobs · m memory · h history".into();
             } else if (key == b"[" || key == b"]")
                 && matches!(self.section(), Section::Memory | Section::Backlog)
             {
@@ -3538,8 +3555,8 @@ impl App {
             ("# · ^f", "a backlog item to start · file what you typed"),
             ("/ · [ ]", "search · cycle a section's tabs or filter"),
             (
-                "g i · b · j · m · h",
-                "Inbox · Backlog · Jobs (or J) · Memory · History",
+                "g i · c · b · j · m · h",
+                "Inbox · Chat · Backlog · Jobs (or J) · Memory · History",
             ),
             (", · ?", "settings (. there: the keys) · this sheet"),
             ("alt h · ctrl ]", "home, from a session"),
@@ -3651,8 +3668,10 @@ impl App {
         self.digest = None;
         self.watch = None;
         self.jobs_page = None;
+        self.chats_page = None;
         match section {
             Section::Inbox => {}
+            Section::Chat => self.open_chats().await,
             Section::Backlog => self.open_backlog().await,
             Section::Jobs => self.jobs_page = Some(jobs::Page::list()),
             Section::Memory => self.open_memory(memory::Tab::Decisions).await,
@@ -4107,6 +4126,9 @@ impl App {
             Some(Parked::Watch(Box::new(p)))
         } else if let Some(p) = self.wiki.take() {
             Some(Parked::Wiki(Box::new(p)))
+        } else if let Some(mut p) = self.chats_page.take() {
+            p.starting = false;
+            Some(Parked::Chats(Box::new(p)))
         } else {
             self.digest.take().map(|p| Parked::Digest(Box::new(p)))
         };
@@ -4128,6 +4150,7 @@ impl App {
         let open = self.backlog.is_some()
             || self.wiki.is_some()
             || self.digest.is_some()
+            || self.chats_page.is_some()
             || self.watch.is_some();
         match self.parked.take() {
             _ if open => {}
@@ -4135,6 +4158,7 @@ impl App {
             Some(Parked::Watch(p)) => self.watch = Some(*p),
             Some(Parked::Wiki(p)) => self.wiki = Some(*p),
             Some(Parked::Digest(p)) => self.digest = Some(*p),
+            Some(Parked::Chats(p)) => self.chats_page = Some(*p),
             None => {}
         }
     }
@@ -4239,6 +4263,15 @@ impl App {
             }
             spans.push("  [ ]".fg(t.accent).bold());
         }
+        // Too long for the width: the name goes before the tabs are cut.
+        let named = !narrow && spans.get(1).is_some_and(|s| s.content == " VALKYRIE");
+        if named && Line::from(spans.clone()).width() > width as usize {
+            let cut = spans.remove(1).width() as u16;
+            for (from, to, _) in &mut places {
+                *from -= cut;
+                *to -= cut;
+            }
+        }
         (Line::from(spans), places)
     }
 
@@ -4339,6 +4372,8 @@ impl App {
             .into_iter()
             .flatten()
             .map(|i| &self.sessions[i])
+            // Chats have a section of their own (backlog #452).
+            .filter(|s| !s.kind.is_chat())
             .collect()
     }
 
@@ -5342,6 +5377,138 @@ impl App {
             .iter()
             .find(|s| s.id == id && s.created_unix == created)
             .map(|s| s.id)
+    }
+
+    /// Opens Chat: its settings and the past chats, read from the daemon.
+    async fn open_chats(&mut self) {
+        self.chats_page = Some(chats::Page::default());
+        self.load_chats().await;
+    }
+
+    async fn load_chats(&mut self) {
+        let settings = self.client.chat_settings(None).await;
+        let past = self.client.history().await;
+        let live = self.live_chats();
+        let Some(page) = &mut self.chats_page else {
+            return;
+        };
+        page.live_at = live;
+        match settings {
+            Ok(s) => page.settings = Some(s),
+            Err(e) => self.status = format!("couldn't read the chat settings: {e:#}"),
+        }
+        match past {
+            Ok(p) => page.past = Some(p),
+            Err(e) => {
+                page.past = Some(Vec::new());
+                self.status = format!("couldn't read the past chats: {e:#}");
+            }
+        }
+    }
+
+    fn live_chats(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| s.kind.is_chat() && s.exited.is_none())
+            .count()
+    }
+
+    /// After a push: a chat started or ended, so the past ones again.
+    async fn chats_follow(&mut self) {
+        let live = self.live_chats();
+        if self.chats_page.as_ref().is_some_and(|p| p.live_at != live) {
+            self.load_chats().await;
+        }
+    }
+
+    /// Keys while Chat is open (backlog #452).
+    async fn chats_keys(&mut self, bytes: &[u8]) {
+        let Some(page) = &mut self.chats_page else {
+            return;
+        };
+        for act in page.keys(bytes, &self.sessions) {
+            if !self.chats_do(act).await {
+                return;
+            }
+        }
+    }
+
+    /// Does what the Chat page asked. False when it left the page.
+    async fn chats_do(&mut self, act: chats::Do) -> bool {
+        match act {
+            chats::Do::Close => {
+                self.chats_page = None;
+                return false;
+            }
+            chats::Do::Say(text) => self.say(text),
+            chats::Do::Attach(id) => {
+                self.park();
+                self.attach(id).await;
+                self.unpark_unless_attached();
+                return false;
+            }
+            chats::Do::Resume(key) => {
+                let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
+                let got = self.client.resume(&key, size).await;
+                return self.chat_started(got, "couldn't resume that chat").await;
+            }
+            chats::Do::Start { text, model } => {
+                let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
+                let got = self.client.start_chat(text, model, size).await;
+                return self.chat_started(got, "couldn't start a chat").await;
+            }
+            chats::Do::Search(query) => {
+                match self
+                    .client
+                    .search(query.clone(), None, None, Some(300))
+                    .await
+                {
+                    Ok(found) => {
+                        if let Some(page) = &mut self.chats_page {
+                            page.hits_read(&query, found.hits);
+                        }
+                    }
+                    Err(e) => self.say(format!("search failed: {e:#}")),
+                }
+            }
+            chats::Do::Save(settings) => match self.client.chat_settings(Some(settings)).await {
+                Ok(s) => {
+                    if let Some(page) = &mut self.chats_page {
+                        page.saved(s);
+                    }
+                    self.say("saved the chat settings; new chats use them".into());
+                }
+                Err(e) => {
+                    if let Some(page) = &mut self.chats_page {
+                        page.refused(format!("{e:#}"));
+                    }
+                }
+            },
+        }
+        true
+    }
+
+    /// A chat started or resumed: attach to it, Chat waiting for the detach.
+    async fn chat_started(&mut self, got: Result<SessionInfo>, failed: &str) -> bool {
+        match got {
+            Ok(info) => {
+                if let Some(page) = &mut self.chats_page {
+                    page.ask_done();
+                }
+                self.park();
+                self.refresh().await;
+                self.attach(info.id).await;
+                self.unpark_unless_attached();
+                false
+            }
+            Err(e) => {
+                if let Some(page) = &mut self.chats_page {
+                    page.not_started();
+                }
+                self.say(format!("{failed}: {e:#}"));
+                true
+            }
+        }
     }
 
     /// After a push: the open job's runs again, if its last run moved.
@@ -6784,6 +6951,7 @@ impl App {
                         && self.supervisor.is_none()
                         && self.reports_page.is_none()
                         && self.jobs_page.is_none()
+                        && self.chats_page.is_none()
                         && self.wiki.is_none()
                         && !self.docs_shown()
                         && self.backlog.is_none()
@@ -6833,6 +7001,15 @@ impl App {
             }
             if let Some(page) = &self.supervisor {
                 page.draw(frame, &self.waiting(), now_ms(), self.settings.theme);
+            }
+            if let Some(page) = &self.chats_page {
+                page.draw(
+                    frame,
+                    &self.sessions,
+                    now_ms(),
+                    &jiff::tz::TimeZone::system(),
+                    self.settings.theme,
+                );
             }
             if let Some(page) = &self.jobs_page {
                 page.draw(
@@ -10828,6 +11005,7 @@ enum Hit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Inbox,
+    Chat,
     Backlog,
     Jobs,
     Memory,
@@ -10835,8 +11013,9 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::Inbox,
+        Section::Chat,
         Section::Backlog,
         Section::Jobs,
         Section::Memory,
@@ -10846,6 +11025,7 @@ impl Section {
     fn name(self) -> &'static str {
         match self {
             Section::Inbox => "Inbox",
+            Section::Chat => "Chat",
             Section::Backlog => "Backlog",
             Section::Jobs => "Jobs",
             Section::Memory => "Memory",
@@ -10857,6 +11037,7 @@ impl Section {
     fn key(self) -> &'static [u8] {
         match self {
             Section::Inbox => b"i",
+            Section::Chat => b"c",
             Section::Backlog => b"b",
             Section::Jobs => b"j",
             Section::Memory => b"m",
@@ -10890,6 +11071,7 @@ enum Parked {
     Watch(Box<watch::Page>),
     Wiki(Box<wiki::Page>),
     Digest(Box<digest::Page>),
+    Chats(Box<chats::Page>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11810,6 +11992,25 @@ mod tests {
                             host: Default::default(),
                         },
                     },
+                    ClientMsg::ChatSettings { set, .. } => Reply::ChatSettings {
+                        settings: set.unwrap_or_else(|| {
+                            valkyrie_proto::ChatSettings::default_in(std::path::Path::new(
+                                "/home/u",
+                            ))
+                        }),
+                    },
+                    // A chat starts as session 7.
+                    ClientMsg::StartChat { .. } => {
+                        let mut chat = info(7);
+                        chat.kind = valkyrie_proto::SessionKind::Chat;
+                        listed.push(chat.clone());
+                        Reply::Session {
+                            info: Box::new(chat),
+                        }
+                    }
+                    ClientMsg::History { .. } => Reply::History {
+                        sessions: Vec::new(),
+                    },
                     ClientMsg::FollowMain { on, .. } => Reply::FollowMain {
                         state: valkyrie_proto::FollowMainState {
                             on: on.unwrap_or(false),
@@ -11844,6 +12045,74 @@ mod tests {
         });
         app.sessions = sessions;
         (app, sent)
+    }
+
+    /// Chat (backlog #452): `g c` opens it; chats aren't the Inbox's Sessions
+    /// rows but are Chat's; `n`, a message and ↩ start one there.
+    #[tokio::test]
+    async fn g_c_opens_chat_which_starts_a_chat_and_keeps_chats_off_the_inbox() {
+        use valkyrie_proto::ClientMsg;
+        let dir = std::env::temp_dir().join(format!("valk-tui-chat-{}", std::process::id()));
+        let mut chat = info(2);
+        chat.kind = valkyrie_proto::SessionKind::Chat;
+        chat.name = "weekend plans".into();
+        let (mut app, sent) = answering_app(&dir, vec![info(1), chat]).await;
+        assert_eq!(app.listed().iter().map(|s| s.id).collect::<Vec<_>>(), [1]);
+
+        app.on_input(b"gc".to_vec()).await;
+        assert_eq!(app.section(), Section::Chat);
+        let page = app.chats_page.as_ref().unwrap();
+        assert_eq!(
+            page.settings.as_ref().unwrap().folder,
+            PathBuf::from("/home/u/assistant")
+        );
+        let rows = page.shown(&app.sessions);
+        assert_eq!(
+            rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["weekend plans"]
+        );
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.chats_page.as_ref().unwrap().draw(
+                    frame,
+                    &app.sessions,
+                    0,
+                    &jiff::tz::TimeZone::UTC,
+                    app.settings.theme,
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let all: String = (0..20)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(all.contains("weekend plans"), "{all}");
+        assert!(
+            all.contains("chat · claude sonnet · lean · /home/u/assistant"),
+            "{all}"
+        );
+        assert!(all.contains("n new chat"), "{all}");
+
+        app.on_input(b"nhello there\r".to_vec()).await;
+        let started: Vec<(String, Option<String>)> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                ClientMsg::StartChat { text, model, .. } => Some((text.clone(), model.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started, [("hello there".to_owned(), None)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A passed mention opens a file of the session's by its path, or the doc a
@@ -12702,7 +12971,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The strip names the five sections, the one on screen marked, and `g` then
+    /// The strip names the six sections, the one on screen marked, and `g` then
     /// a letter goes to one from home or any section's list; `g g` is still the
     /// page's own top, and a page taking text keeps `g` as a letter.
     #[tokio::test]
@@ -12717,7 +12986,7 @@ mod tests {
         let wide = strip(&app, 120);
         assert!(wide.contains("ᛒ") && wide.contains("Inbox 1"), "{wide}");
         assert!(
-            wide.contains("VALKYRIE   Inbox 1    Backlog    Jobs    Memory    History"),
+            wide.contains("VALKYRIE   Inbox 1    Chat    Backlog    Jobs    Memory    History"),
             "{wide}"
         );
         assert!(
@@ -12727,7 +12996,7 @@ mod tests {
         );
         // Narrow, the others are a letter; the one on screen keeps its name.
         let narrow = strip(&app, 80);
-        assert!(narrow.contains("Inbox 1   B   J   M   H"), "{narrow}");
+        assert!(narrow.contains("Inbox 1   C   B   J   M   H"), "{narrow}");
         assert!(
             !narrow.contains("VALKYRIE"),
             "no room for the name: {narrow}"

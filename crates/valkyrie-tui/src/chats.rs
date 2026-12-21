@@ -1,0 +1,989 @@
+//! Chat (backlog #452): a section of its own (`g c`), as on the web. Chats are
+//! sessions started in the chat folder (`~/assistant` unless the settings say
+//! otherwise) on the chat agent and model, with the short start. The list has
+//! the live ones and the past ones newest first, under their day; one with a
+//! reply you haven't opened is bold. ↩ attaches (a past one resumes first),
+//! `n` asks the first message and starts one (tab picks its model), `/`
+//! searches what was said in chats, `,` edits the chat settings. Chats stay off
+//! the Inbox's Sessions; a question from one is in its Needs you.
+
+use crate::edit::LineEdit;
+use crate::theme::{Theme, state_word};
+use crate::{fit, next_key};
+use jiff::tz::TimeZone;
+use ratatui::layout::Rect;
+use ratatui::style::{self, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use std::path::PathBuf;
+use valkyrie_proto::{
+    AgentState, CHAT_AGENTS, ChatSettings, JobEnv, PastSession, SearchHit, SessionId, SessionInfo,
+};
+
+/// What a key on the page asks the app to do.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Do {
+    Close,
+    Say(String),
+    Attach(SessionId),
+    /// Start the past chat with this key again, then attach.
+    Resume(String),
+    /// Search the chats for this.
+    Search(String),
+    Start {
+        text: String,
+        model: Option<String>,
+    },
+    Save(ChatSettings),
+}
+
+/// A chat as the list draws it: live (a session) or past (a history entry).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Row {
+    pub title: String,
+    /// The last thing said, or what it was about.
+    pub line: String,
+    /// Last activity, ms since the epoch.
+    pub at_ms: u64,
+    pub unread: bool,
+    /// The live session's id and state.
+    pub live: Option<(SessionId, AgentState)>,
+    /// The past session's key, to resume it.
+    pub past: Option<String>,
+    /// The model a live chat runs on, when it picked one.
+    pub model: Option<String>,
+}
+
+/// The `--model` a chat's command line names.
+fn model_of(command: &[String]) -> Option<String> {
+    let at = command.iter().position(|a| a == "--model")?;
+    command.get(at + 1).cloned()
+}
+
+/// A live chat has a reply you haven't opened: its turn ended unseen.
+pub(crate) fn unread(s: &SessionInfo) -> bool {
+    s.exited.is_none() && !s.status.seen && s.status.state == AgentState::ReviewReady
+}
+
+/// The section's rows: live chats and the past ones not running, newest first.
+pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
+    let live: Vec<&SessionInfo> = sessions
+        .iter()
+        .filter(|s| s.kind.is_chat() && s.exited.is_none())
+        .collect();
+    let mut rows: Vec<Row> = live
+        .iter()
+        .map(|s| Row {
+            title: if s.name.is_empty() {
+                "New chat".into()
+            } else {
+                s.name.clone()
+            },
+            line: s.status.summary.clone().unwrap_or_default(),
+            at_ms: if s.status.since_ms > 0 {
+                s.status.since_ms
+            } else {
+                s.created_unix * 1000
+            },
+            unread: unread(s),
+            live: Some((s.id, s.status.state)),
+            past: None,
+            model: model_of(&s.command),
+        })
+        .collect();
+    for p in past {
+        let e = &p.entry;
+        let running =
+            e.ended_ms.is_none() && e.session.is_some_and(|id| live.iter().any(|s| s.id == id));
+        if !e.chat || running {
+            continue;
+        }
+        rows.push(Row {
+            title: if e.what.is_empty() {
+                "Chat".into()
+            } else {
+                e.what.clone()
+            },
+            line: e.summary.clone().unwrap_or_else(|| e.detail.clone()),
+            at_ms: e.last_ms,
+            unread: false,
+            live: None,
+            past: Some(e.key.clone()),
+            model: None,
+        });
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+    rows
+}
+
+/// The search's hits that are chats, as rows: a live one attaches.
+pub(crate) fn hit_rows(hits: &[SearchHit], sessions: &[SessionInfo]) -> Vec<Row> {
+    hits.iter()
+        .filter(|h| h.chat)
+        .map(|h| {
+            let live = h.session.and_then(|id| {
+                sessions
+                    .iter()
+                    .find(|s| {
+                        s.id == id && s.kind.is_chat() && s.exited.is_none() && h.ended_ms.is_none()
+                    })
+                    .map(|s| (s.id, s.status.state))
+            });
+            Row {
+                title: if h.what.is_empty() {
+                    "Chat".into()
+                } else {
+                    h.what.clone()
+                },
+                line: h.snippet.replace('\n', " "),
+                at_ms: h.at_ms,
+                unread: false,
+                live,
+                past: live.is_none().then(|| h.key.clone()),
+                model: None,
+            }
+        })
+        .collect()
+}
+
+/// Which day heading a time is under, from `now_ms`'s local day.
+pub(crate) fn group(at_ms: u64, now_ms: u64, tz: &TimeZone) -> &'static str {
+    let day = |ms: u64| {
+        jiff::Timestamp::from_millisecond(ms as i64)
+            .map(|t| t.to_zoned_datetime(tz.clone()).date())
+            .ok()
+    };
+    let days = match (day(now_ms), day(at_ms)) {
+        (Some(now), Some(at)) => (now - at).get_days(),
+        _ => 0,
+    };
+    match days {
+        ..=0 => "Today",
+        1 => "Yesterday",
+        2..=6 => "This week",
+        _ => "Older",
+    }
+}
+
+/// How the agent reads for a chat: `claude · sonnet`.
+pub(crate) fn ran_label(s: &ChatSettings, model: Option<&str>) -> String {
+    match model.unwrap_or(&s.model) {
+        "" => s.agent.clone(),
+        m => format!("{} · {m}", s.agent),
+    }
+}
+
+/// The models a new chat can pick: the settings' first, then the agent's known
+/// ones, as the web's chip has them.
+fn model_choices(s: &ChatSettings) -> Vec<String> {
+    let known: &[&str] = match s.agent.as_str() {
+        "claude" => &["opus", "sonnet", "haiku"],
+        _ => &[],
+    };
+    let mut out = vec![s.model.clone()];
+    for m in known {
+        if !out.iter().any(|o| o == m) {
+            out.push((*m).into());
+        }
+    }
+    out.retain(|m| !m.is_empty());
+    out
+}
+
+/// `/`'s search: typed, then its hits.
+#[derive(Debug, Default)]
+struct Search {
+    query: LineEdit,
+    typing: bool,
+    /// `None` until the daemon answers.
+    hits: Option<Vec<SearchHit>>,
+}
+
+/// `n`'s line: the first message, and the model picked.
+#[derive(Debug, Default)]
+struct Ask {
+    text: LineEdit,
+    /// Into `model_choices`; 0 is the settings' model.
+    model: usize,
+    paste: bool,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Page {
+    cursor: usize,
+    search: Option<Search>,
+    ask: Option<Ask>,
+    form: Option<Form>,
+    /// Past sessions, newest first; `None` until read.
+    pub(crate) past: Option<Vec<PastSession>>,
+    pub(crate) settings: Option<ChatSettings>,
+    /// How many live chats the past was read at: one ending reads it again.
+    pub(crate) live_at: usize,
+    /// A chat is being started or resumed: a second ↩ waits.
+    pub(crate) starting: bool,
+}
+
+impl Page {
+    /// On the list, with nothing typed over it: `g` is the sections'.
+    pub(crate) fn at_list(&self) -> bool {
+        self.ask.is_none() && self.form.is_none() && self.search.as_ref().is_none_or(|s| !s.typing)
+    }
+
+    /// Something is being typed: the keys are its, text included.
+    #[cfg(test)]
+    pub(crate) fn typing(&self) -> bool {
+        !self.at_list()
+    }
+
+    pub(crate) fn hits_read(&mut self, query: &str, hits: Vec<SearchHit>) {
+        if let Some(s) = &mut self.search
+            && s.query.text().trim() == query
+        {
+            s.hits = Some(hits);
+            self.cursor = 0;
+        }
+    }
+
+    /// The daemon refused the settings: say why in the dialog, and keep it open.
+    pub(crate) fn refused(&mut self, why: String) {
+        if let Some(f) = &mut self.form {
+            f.error = Some(why);
+        }
+    }
+
+    /// The settings were saved: close the dialog.
+    pub(crate) fn saved(&mut self, settings: ChatSettings) {
+        self.form = None;
+        self.settings = Some(settings);
+    }
+
+    /// The daemon refused the new chat: the line stays, with what was typed.
+    pub(crate) fn not_started(&mut self) {
+        self.starting = false;
+    }
+
+    /// The chat started: the line goes.
+    pub(crate) fn ask_done(&mut self) {
+        self.starting = false;
+        self.ask = None;
+    }
+
+    /// The rows on screen: the search's hits while it has them, else the list.
+    pub(crate) fn shown(&self, sessions: &[SessionInfo]) -> Vec<Row> {
+        match self.search.as_ref().and_then(|s| s.hits.as_deref()) {
+            Some(hits) => hit_rows(hits, sessions),
+            None => rows(sessions, self.past.as_deref().unwrap_or_default()),
+        }
+    }
+
+    pub(crate) fn keys(&mut self, mut bytes: &[u8], sessions: &[SessionInfo]) -> Vec<Do> {
+        let mut out = Vec::new();
+        while !bytes.is_empty() {
+            if let Some(form) = &mut self.form {
+                let (used, done) = form.keys(bytes);
+                bytes = &bytes[used..];
+                match done {
+                    Some(true) => match form.settings() {
+                        Ok(s) => out.push(Do::Save(s)),
+                        Err(why) => form.error = Some(why),
+                    },
+                    Some(false) => self.form = None,
+                    None => {}
+                }
+                continue;
+            }
+            let key = next_key(bytes);
+            let whole = key.len() == bytes.len();
+            bytes = &bytes[key.len()..];
+            let esc = key == b"\x1b" && whole;
+            if let Some(ask) = &mut self.ask {
+                if ask.paste {
+                    match key {
+                        b"\x1b[201~" => ask.paste = false,
+                        b"\r" | b"\n" | b"\t" => ask.text.insert(" "),
+                        _ => ask.text.insert(&String::from_utf8_lossy(key)),
+                    }
+                    continue;
+                }
+                let choices = self
+                    .settings
+                    .as_ref()
+                    .map(model_choices)
+                    .unwrap_or_default();
+                match key {
+                    b"\x1b[200~" => ask.paste = true,
+                    b"\r" | b"\n" if !self.starting => {
+                        self.starting = true;
+                        let model = (ask.model > 0)
+                            .then(|| choices.get(ask.model).cloned())
+                            .flatten();
+                        out.push(Do::Start {
+                            text: ask.text.text().trim().to_owned(),
+                            model,
+                        });
+                    }
+                    b"\t" if choices.len() > 1 => ask.model = (ask.model + 1) % choices.len(),
+                    b"\x1b[Z" if choices.len() > 1 => {
+                        ask.model = (ask.model + choices.len() - 1) % choices.len()
+                    }
+                    [0x03] => self.ask = None,
+                    _ if esc => self.ask = None,
+                    _ if key.iter().all(|&b| b >= 0x20 && b != 0x7f) => {
+                        ask.text.insert(&String::from_utf8_lossy(key))
+                    }
+                    _ => {
+                        ask.text.key(key);
+                    }
+                }
+                continue;
+            }
+            if let Some(s) = &mut self.search
+                && s.typing
+            {
+                match key {
+                    b"\r" | b"\n" => {
+                        let q = s.query.text().trim().to_owned();
+                        if q.is_empty() {
+                            self.search = None;
+                        } else {
+                            s.typing = false;
+                            s.hits = None;
+                            out.push(Do::Search(q));
+                        }
+                    }
+                    [0x03] => self.search = None,
+                    _ if esc => self.search = None,
+                    _ if key.iter().all(|&b| b >= 0x20 && b != 0x7f) => {
+                        s.query.insert(&String::from_utf8_lossy(key))
+                    }
+                    _ => {
+                        s.query.key(key);
+                    }
+                }
+                continue;
+            }
+            let shown = self.shown(sessions);
+            let n = shown.len();
+            self.cursor = self.cursor.min(n.saturating_sub(1));
+            match key {
+                b"k" | b"\x1b[A" | b"\x1bOA" => self.cursor = self.cursor.saturating_sub(1),
+                b"j" | b"\x1b[B" | b"\x1bOB" => {
+                    self.cursor = (self.cursor + 1).min(n.saturating_sub(1))
+                }
+                b"\r" | b"\n" => match shown.get(self.cursor) {
+                    _ if self.starting => {}
+                    Some(Row {
+                        live: Some((id, _)),
+                        ..
+                    }) => out.push(Do::Attach(*id)),
+                    Some(Row {
+                        past: Some(key), ..
+                    }) => {
+                        self.starting = true;
+                        out.push(Do::Resume(key.clone()));
+                    }
+                    _ => out.push(Do::Say("no chats yet: n starts one".into())),
+                },
+                b"/" => {
+                    let query = self.search.take().map(|s| s.query).unwrap_or_default();
+                    self.search = Some(Search {
+                        query,
+                        typing: true,
+                        hits: None,
+                    });
+                }
+                b"n" => match &self.settings {
+                    Some(_) => self.ask = Some(Ask::default()),
+                    None => out.push(Do::Say("reading the chat settings: a moment".into())),
+                },
+                b"," => match &self.settings {
+                    Some(s) => self.form = Some(Form::new(s)),
+                    None => out.push(Do::Say("reading the chat settings: a moment".into())),
+                },
+                // Esc leaves the hits for the list first, then the page.
+                _ if (esc || key == b"q") && self.search.is_some() => {
+                    self.search = None;
+                    self.cursor = 0;
+                }
+                b"q" | [0x03] => out.push(Do::Close),
+                _ if esc => out.push(Do::Close),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub(crate) fn draw(
+        &self,
+        frame: &mut ratatui::Frame,
+        sessions: &[SessionInfo],
+        now_ms: u64,
+        tz: &TimeZone,
+        t: &Theme,
+    ) {
+        let area = frame.area();
+        let rect = crate::section_rect(area);
+        frame.render_widget(Clear, rect);
+        let inner = rect.width.saturating_sub(4) as usize;
+        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
+        let room = (rect.height as usize).saturating_sub(2);
+        let shown = self.shown(sessions);
+        let cursor = self.cursor.min(shown.len().saturating_sub(1));
+
+        let mut lines = vec![Line::default()];
+        let searching = self.search.as_ref();
+        if let Some(s) = searching {
+            let mut spans = vec![" / ".fg(t.accent).bold()];
+            if s.typing {
+                spans.extend(s.query.spans(inner.saturating_sub(4), t));
+            } else {
+                spans.push(s.query.text().to_owned().fg(t.fg));
+                spans.push(match &s.hits {
+                    None => "  · searching…".fg(t.muted),
+                    Some(_) => format!("  · {}", shown.len()).fg(t.muted),
+                });
+            }
+            lines.push(Line::from(spans));
+            lines.push(Line::default());
+        }
+        let empty = match searching {
+            Some(s) if s.hits.is_some() => Some("   No chat said that."),
+            Some(_) => None,
+            None if self.past.is_some() => {
+                Some("   No chats yet: n starts one, in the chat folder.")
+            }
+            None => Some("   reading…"),
+        };
+        if shown.is_empty()
+            && let Some(e) = empty
+        {
+            lines.push(e.fg(t.muted).into());
+        }
+        let mut at_cursor = 0;
+        let mut heading = "";
+        for (i, r) in shown.iter().enumerate() {
+            if searching.is_none() {
+                let g = group(r.at_ms, now_ms, tz);
+                if g != heading {
+                    if !heading.is_empty() {
+                        lines.push(Line::default());
+                    }
+                    heading = g;
+                    lines.push(Line::from(format!(" {g} ").fg(t.dim()).bold()));
+                }
+            }
+            let here = i == cursor;
+            if here {
+                at_cursor = lines.len();
+            }
+            lines.push(row_line(r, here, inner, t));
+            if here {
+                lines.push(self.detail_line(r, inner, t));
+            }
+        }
+        let skip = (at_cursor + 2).saturating_sub(room);
+        let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
+
+        let mut hints = Vec::new();
+        let around = if searching.is_some_and(|s| s.typing) {
+            hints.extend(hint(" ↩ ", "search "));
+            hints.extend(hint(" esc ", "cancel "));
+            ""
+        } else {
+            if !shown.is_empty() {
+                hints.extend(hint(" ↩ ", "open "));
+            }
+            hints.extend(hint(" n ", "new chat "));
+            hints.extend(hint(" / ", "search "));
+            hints.extend(hint(" , ", "settings "));
+            hints.extend(hint(
+                " esc ",
+                if searching.is_some() {
+                    "all chats "
+                } else {
+                    "close "
+                },
+            ));
+            "j/k move"
+        };
+        let block = crate::section_block(t)
+            .title(" Chat ".fg(t.fg).bold())
+            .title_bottom(
+                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
+            );
+        frame.render_widget(Paragraph::new(lines).block(block), rect);
+        if let Some(ask) = &self.ask {
+            self.draw_ask(ask, frame, rect, t);
+        }
+        if let Some(form) = &self.form {
+            form.draw(frame, rect, t);
+        }
+    }
+
+    /// Under the selected row: `state · chat · agent model · lean · folder`.
+    fn detail_line(&self, r: &Row, width: usize, t: &Theme) -> Line<'static> {
+        let state = match r.live {
+            Some((_, s)) => state_word(s),
+            None => "ended",
+        };
+        let mut bits = vec![state.to_owned(), "chat".into()];
+        if let Some(s) = &self.settings {
+            bits.push(ran_label(s, r.model.as_deref()).replace(" · ", " "));
+            bits.push("lean".into());
+            bits.push(tilde(&s.folder));
+        }
+        Line::from(fit(&format!("     {}", bits.join(" · ")), width).fg(t.muted))
+    }
+
+    fn draw_ask(&self, ask: &Ask, frame: &mut ratatui::Frame, over: Rect, t: &Theme) {
+        crate::dim(frame, over, t);
+        let width = over.width.saturating_sub(4).min(78);
+        let height = 6.min(over.height);
+        let rect = Rect::new(
+            over.x + (over.width.saturating_sub(width)) / 2,
+            over.y + over.height.saturating_sub(height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, rect);
+        let choices = self
+            .settings
+            .as_ref()
+            .map(model_choices)
+            .unwrap_or_default();
+        let mut bottom = vec![" ↩ ".fg(t.accent).bold(), "start ".fg(t.muted)];
+        if choices.len() > 1 {
+            bottom.extend([" tab ".fg(t.accent).bold(), "model ".fg(t.muted)]);
+        }
+        bottom.extend([" esc ".fg(t.accent).bold(), "cancel ".fg(t.muted)]);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(style::Style::new().fg(t.accent))
+            .title(" New chat ".fg(t.fg).bold())
+            .title_bottom(Line::from(bottom))
+            .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        let room = inner.width.saturating_sub(3) as usize;
+        let mut text = vec![" › ".fg(t.accent).bold()];
+        if ask.text.text().is_empty() {
+            text.push("Ask anything".fg(t.muted));
+            text.extend(LineEdit::default().spans(1, t));
+        } else {
+            text.extend(ask.text.spans(room, t));
+        }
+        let ran = match &self.settings {
+            Some(s) => {
+                let model = (ask.model > 0)
+                    .then(|| choices.get(ask.model).map(String::as_str))
+                    .flatten();
+                format!("   {} · lean · {}", ran_label(s, model), tilde(&s.folder))
+            }
+            None => String::new(),
+        };
+        let starting = if self.starting { "   starting…" } else { "" };
+        let lines = vec![
+            Line::from(text),
+            Line::default(),
+            Line::from(fit(&ran, inner.width as usize).fg(t.muted)),
+            Line::from(starting.fg(t.muted)),
+        ];
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
+}
+
+/// `~/assistant` for a folder under home.
+fn tilde(p: &std::path::Path) -> String {
+    let home = valkyrie_proto::home_dir();
+    match p.strip_prefix(&home).ok().map(PathBuf::from) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => p.display().to_string(),
+    }
+}
+
+/// One row: the title (bold while unread), then the last thing said.
+fn row_line(r: &Row, here: bool, width: usize, t: &Theme) -> Line<'static> {
+    let mark = if here { " › " } else { "   " };
+    let title_room = (width / 2).max(12);
+    let title = fit(&r.title, title_room);
+    let used = 3 + unicode_width::UnicodeWidthStr::width(title.as_str());
+    let line = fit(&r.line, width.saturating_sub(used + 3));
+    let mut spans: Vec<Span<'static>> = vec![if here {
+        mark.fg(t.accent).bold()
+    } else {
+        mark.fg(t.muted)
+    }];
+    spans.push(if r.unread {
+        title.fg(t.fg).bold()
+    } else if here {
+        title.fg(t.fg)
+    } else {
+        title.fg(t.secondary())
+    });
+    if !line.is_empty() {
+        spans.push(format!("  {line}").fg(t.muted));
+    }
+    Line::from(spans)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Folder,
+    Agent,
+    Model,
+    Env,
+}
+
+const FIELDS: [Field; 4] = [Field::Folder, Field::Agent, Field::Model, Field::Env];
+
+/// `,`'s dialog: the chat settings, which only you can change.
+#[derive(Debug)]
+struct Form {
+    field: Field,
+    folder: LineEdit,
+    agent: usize,
+    model: LineEdit,
+    env: LineEdit,
+    error: Option<String>,
+}
+
+impl Form {
+    fn new(s: &ChatSettings) -> Self {
+        Self {
+            field: Field::Folder,
+            folder: LineEdit::new(s.folder.display().to_string()),
+            agent: CHAT_AGENTS.iter().position(|a| *a == s.agent).unwrap_or(0),
+            model: LineEdit::new(s.model.clone()),
+            env: LineEdit::new(match &s.env {
+                JobEnv::Inherit => String::new(),
+                e => e.describe(),
+            }),
+            error: None,
+        }
+    }
+
+    fn text(&mut self) -> Option<&mut LineEdit> {
+        match self.field {
+            Field::Folder => Some(&mut self.folder),
+            Field::Model => Some(&mut self.model),
+            Field::Env => Some(&mut self.env),
+            Field::Agent => None,
+        }
+    }
+
+    fn step(&mut self, forward: bool) {
+        let at = FIELDS.iter().position(|f| *f == self.field).unwrap_or(0);
+        let n = FIELDS.len();
+        self.field = FIELDS[if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        }];
+    }
+
+    /// Takes keys until the dialog is done: how many bytes it used, and
+    /// `Some(true)` to save, `Some(false)` to cancel.
+    fn keys(&mut self, bytes: &[u8]) -> (usize, Option<bool>) {
+        let mut used = 0;
+        while used < bytes.len() {
+            let rest = &bytes[used..];
+            let key = next_key(rest);
+            let whole = key.len() == rest.len();
+            used += key.len();
+            let texty = self.field != Field::Agent;
+            match key {
+                b"\r" | b"\n" => return (used, Some(true)),
+                b"\x1b" if whole => return (used, Some(false)),
+                [0x03] => return (used, Some(false)),
+                b"\t" | b"\x1b[B" | b"\x1bOB" => self.step(true),
+                b"\x1b[Z" | b"\x1b[A" | b"\x1bOA" => self.step(false),
+                b" " | b"l" | b"\x1b[C" | b"\x1bOC" if !texty => {
+                    self.agent = (self.agent + 1) % CHAT_AGENTS.len()
+                }
+                b"h" | b"\x1b[D" | b"\x1bOD" if !texty => {
+                    self.agent = (self.agent + CHAT_AGENTS.len() - 1) % CHAT_AGENTS.len()
+                }
+                _ if key.iter().all(|&b| b >= 0x20 && b != 0x7f) => {
+                    if let Some(e) = self.text() {
+                        e.insert(&String::from_utf8_lossy(key));
+                    }
+                }
+                _ => {
+                    if let Some(e) = self.text() {
+                        e.key(key);
+                    }
+                }
+            }
+            self.error = None;
+        }
+        (used, None)
+    }
+
+    /// The settings the dialog says; the daemon checks them.
+    fn settings(&self) -> Result<ChatSettings, String> {
+        let folder = self.folder.text().trim();
+        if folder.is_empty() {
+            return Err("a chat runs in a folder: an absolute path, like ~/assistant's".into());
+        }
+        let env = self.env.text().trim();
+        Ok(ChatSettings {
+            folder: PathBuf::from(folder),
+            agent: CHAT_AGENTS[self.agent].into(),
+            model: self.model.text().trim().to_owned(),
+            env: if env.is_empty() {
+                JobEnv::Inherit
+            } else {
+                JobEnv::parse(env)
+            },
+        })
+    }
+
+    fn draw(&self, frame: &mut ratatui::Frame, over: Rect, t: &Theme) {
+        crate::dim(frame, over, t);
+        let width = over.width.saturating_sub(4).min(78);
+        let height = (FIELDS.len() as u16 + 6).min(over.height);
+        let rect = Rect::new(
+            over.x + (over.width.saturating_sub(width)) / 2,
+            over.y + over.height.saturating_sub(height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, rect);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(style::Style::new().fg(t.accent))
+            .title(" Chat settings ".fg(t.fg).bold())
+            .title_bottom(Line::from(vec![
+                " ↩ ".fg(t.accent).bold(),
+                "save ".fg(t.muted),
+                " tab ".fg(t.accent).bold(),
+                "next ".fg(t.muted),
+                " esc ".fg(t.accent).bold(),
+                "cancel ".fg(t.muted),
+            ]))
+            .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        let room = inner.width.saturating_sub(16) as usize;
+        let lines: Vec<Line> = FIELDS
+            .iter()
+            .map(|&field| {
+                let here = field == self.field;
+                let name = match field {
+                    Field::Folder => "home folder",
+                    Field::Agent => "agent",
+                    Field::Model => "model",
+                    Field::Env => "account",
+                };
+                let mark = if here { "›" } else { " " };
+                let label = format!(" {mark} {name:<12}");
+                let mut spans = vec![if here {
+                    label.fg(t.accent).bold()
+                } else {
+                    label.fg(t.muted)
+                }];
+                match field {
+                    Field::Agent => spans.extend(CHAT_AGENTS.iter().enumerate().map(|(i, a)| {
+                        if i == self.agent {
+                            format!("● {a}  ").fg(t.fg).bold()
+                        } else {
+                            format!("○ {a}  ").fg(t.muted)
+                        }
+                    })),
+                    _ => {
+                        let (edit, empty) = match field {
+                            Field::Folder => (&self.folder, ""),
+                            Field::Model => (&self.model, "the agent's default"),
+                            _ => (&self.env, "the agent's own login (inherit)"),
+                        };
+                        if here {
+                            spans.extend(edit.spans(room, t));
+                        } else if edit.text().is_empty() {
+                            spans.push(empty.fg(t.muted));
+                        } else {
+                            spans.push(fit(edit.text(), room).fg(t.fg));
+                        }
+                    }
+                }
+                Line::from(spans)
+            })
+            .collect();
+        let rows = lines.len() as u16;
+        frame.render_widget(Paragraph::new(lines), inner);
+        let below = Rect::new(
+            inner.x + 3,
+            inner.y + rows + 1,
+            inner.width.saturating_sub(4),
+            inner.height.saturating_sub(rows + 1),
+        )
+        .intersection(inner);
+        let note = match self.field {
+            Field::Folder => "where chats run; made if it isn't there",
+            Field::Agent => "space or ←/→ to change; a new chat can pick its model",
+            Field::Model => "what a new chat starts on; empty is the agent's default",
+            Field::Env => "an env file only you can read (chmod 600) naming the account, or empty",
+        };
+        let said = match &self.error {
+            Some(e) => e.clone().fg(t.blocked),
+            None => note.fg(t.muted),
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(said)).wrap(ratatui::widgets::Wrap { trim: true }),
+            below,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use valkyrie_proto::{DigestEntry, SessionKind};
+
+    fn chat(id: SessionId, since_ms: u64, state: AgentState, seen: bool) -> SessionInfo {
+        let mut s = crate::tests::info(id);
+        s.kind = SessionKind::Chat;
+        s.name = format!("chat {id}");
+        s.status.state = state;
+        s.status.since_ms = since_ms;
+        s.status.seen = seen;
+        s
+    }
+
+    fn past(key: &str, last_ms: u64, chat: bool, session: Option<SessionId>) -> PastSession {
+        PastSession {
+            entry: DigestEntry {
+                key: key.into(),
+                session,
+                repo: String::new(),
+                cwd: None,
+                agent: "claude".into(),
+                what: format!("about {key}"),
+                item: None,
+                branch: None,
+                pr: None,
+                outcome: valkyrie_proto::Outcome::Abandoned,
+                detail: "ended".into(),
+                summary: None,
+                prompts: 1,
+                first_ms: 0,
+                last_ms,
+                ended_ms: Some(last_ms),
+                work: None,
+                lane: valkyrie_proto::Lane::InFlight,
+                chat,
+            },
+            started_ms: 0,
+            cannot: None,
+            regrow: None,
+        }
+    }
+
+    fn settings() -> ChatSettings {
+        ChatSettings {
+            folder: "/home/u/assistant".into(),
+            agent: "claude".into(),
+            model: "sonnet".into(),
+            env: JobEnv::Inherit,
+        }
+    }
+
+    #[test]
+    fn the_list_is_live_and_past_chats_newest_first_and_an_unseen_reply_is_unread() {
+        let mut work = crate::tests::info(9);
+        work.status.since_ms = 99;
+        let sessions = vec![
+            chat(1, 10, AgentState::ReviewReady, false),
+            chat(2, 30, AgentState::ReviewReady, true),
+            work,
+        ];
+        let past = vec![past("a", 20, true, None), past("b", 40, false, None)];
+        let got = rows(&sessions, &past);
+        let titles: Vec<&str> = got.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["chat 2", "about a", "chat 1"]);
+        assert!(got[2].unread && !got[0].unread);
+        assert_eq!(got[1].past.as_deref(), Some("a"));
+        assert_eq!(
+            model_of(&["claude".into(), "--model".into(), "opus".into()]).as_deref(),
+            Some("opus")
+        );
+    }
+
+    #[test]
+    fn days_head_the_rows() {
+        let tz = TimeZone::UTC;
+        let day = 86_400_000;
+        let now = 100 * day + 3_600_000;
+        assert_eq!(group(now - 1000, now, &tz), "Today");
+        assert_eq!(group(now - day, now, &tz), "Yesterday");
+        assert_eq!(group(now - 3 * day, now, &tz), "This week");
+        assert_eq!(group(now - 30 * day, now, &tz), "Older");
+    }
+
+    #[test]
+    fn keys_start_open_resume_and_search() {
+        let mut page = Page {
+            past: Some(vec![past("a", 5, true, None)]),
+            settings: Some(settings()),
+            ..Page::default()
+        };
+        let sessions = vec![chat(1, 10, AgentState::ReviewReady, false)];
+        assert_eq!(page.keys(b"\r", &sessions), [Do::Attach(1)]);
+        assert_eq!(page.keys(b"j\r", &sessions), [Do::Resume("a".into())]);
+        // A second ↩ waits on the first.
+        assert!(page.keys(b"\r", &sessions).is_empty());
+        page.starting = false;
+
+        // `n`: the first message, tab to the next model, ↩ starts.
+        assert!(page.keys(b"n", &sessions).is_empty());
+        assert!(page.typing());
+        assert_eq!(
+            page.keys(b"what's up\t\r", &sessions),
+            [Do::Start {
+                text: "what's up".into(),
+                model: Some("opus".into())
+            }]
+        );
+        page.ask = None;
+        page.starting = false;
+
+        // `/` types a search; ↩ asks for it; esc goes back to the list, then out.
+        assert_eq!(
+            page.keys(b"/mail\r", &sessions),
+            [Do::Search("mail".into())]
+        );
+        assert!(page.at_list());
+        assert!(page.keys(b"\x1b", &sessions).is_empty());
+        assert_eq!(page.keys(b"\x1b", &sessions), [Do::Close]);
+    }
+
+    #[test]
+    fn the_settings_dialog_says_the_settings_and_an_empty_account_inherits() {
+        let mut page = Page {
+            past: Some(Vec::new()),
+            settings: Some(settings()),
+            ..Page::default()
+        };
+        assert!(page.keys(b",", &[]).is_empty());
+        // To the agent: one to the right; then the model, cleared, then the account.
+        let mut keys = b"\t ".to_vec();
+        keys.extend(b"\t\x15gpt-5\t/home/u/.chat.env\r");
+        let got = page.keys(&keys, &[]);
+        assert_eq!(
+            got,
+            [Do::Save(ChatSettings {
+                folder: "/home/u/assistant".into(),
+                agent: "codex".into(),
+                model: "gpt-5".into(),
+                env: JobEnv::File("/home/u/.chat.env".into()),
+            })]
+        );
+        page.refused("the chat account's env file can't be used".into());
+        assert!(page.typing());
+        page.saved(settings());
+        assert!(page.at_list());
+        assert!(page.form.is_none());
+        let f = Form::new(&settings());
+        assert_eq!(f.settings().unwrap().env, JobEnv::Inherit);
+    }
+}
