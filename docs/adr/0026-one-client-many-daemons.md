@@ -169,6 +169,18 @@ Driving many daemons from inside one TUI, and where a TUI would keep a far
 host's token without leaving it readable to agents, are left open (see Not
 now).
 
+As built (#488): the TUI holds no far token. Settings › Connections lists
+`hosts` (add with `n`, remove with `x` twice, both for the user only) and asks
+each host listener's `GET /api/hello`, which needs no token and answers
+`{"version", "protocol"}` to anything past the gate. A row is reachable,
+outdated (the protocol differs), unreachable (with why), or reachable with an
+older release for a host from before the route. Last seen is the TUI's own
+clock, and "pushes through home" comes from the names in the home server's
+`watch.json` (§5). The probe runs in the TUI process, not the web server. It
+only connects out, to addresses `tailscale status` lists as the user's own.
+Enter starts `valk --remote NAME` in a session of its own and attaches.
+Pairing stays the web app's, and the page says where.
+
 ### 5. What #456 (push and inbox from every daemon) builds on
 
 Push needs a connection that stays up while no browser is open, so it can't
