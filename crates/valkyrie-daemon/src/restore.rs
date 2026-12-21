@@ -159,6 +159,37 @@ pub fn save_now(registry: &Registry) -> Result<()> {
     write(&registry.restore_file, &json)
 }
 
+/// Renumbers the links between chats and the sessions moved out of them
+/// (backlog #497) to the ids they came back as. A move whose session didn't
+/// come back is dropped; an origin whose chat didn't keeps its name, with an id
+/// no chat names back, so it draws no link.
+pub(crate) fn relink(
+    registry: &Registry,
+    was: &HashMap<SessionId, SessionId>,
+    links: Vec<(
+        SessionId,
+        Option<valkyrie_proto::Origin>,
+        Vec<valkyrie_proto::Moved>,
+    )>,
+) {
+    for (id, origin, moved_to) in links {
+        let origin = origin.map(|mut o| {
+            o.session = was.get(&o.session).copied().unwrap_or(0);
+            o
+        });
+        let moved_to = moved_to
+            .into_iter()
+            .filter_map(|mut m| {
+                m.session = *was.get(&m.session)?;
+                Some(m)
+            })
+            .collect();
+        if let Some(session) = registry.sessions.locked().get(&id) {
+            session.relink(origin, moved_to);
+        }
+    }
+}
+
 /// Spawns what the last daemon left on the list. Returns how many came back.
 /// `VALK_RESTORE=off` skips it (the list is then rewritten without them).
 pub fn restore(registry: &Registry, path: &Path) -> usize {
@@ -178,6 +209,10 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
     let mut restored = 0;
     // Each entry's place in the list, to the session it came back as.
     let mut ids = HashMap::new();
+    // The session each came back as was, and its links (backlog #497), to
+    // renumber once every one is back.
+    let mut was = HashMap::new();
+    let mut links = Vec::new();
     for (place, entry) in list.sessions.into_iter().enumerate() {
         let adapter = valkyrie_agents::adapter_for(&entry.command);
         let Some(command) = adapter.restore(&entry.command, entry.conversation.as_deref()) else {
@@ -211,6 +246,7 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
             profile: Some(entry.profile),
             unattended: entry.unattended.clone(),
             kind: entry.kind,
+            origin: entry.origin.clone(),
         };
         match spawn_with(registry, spec, entry.conversation.clone()) {
             Ok(Reply::Session { info }) => {
@@ -226,6 +262,12 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
                     }
                 }
                 ids.insert(place as SessionId, info.id);
+                if let Some(old) = entry.id {
+                    was.insert(old, info.id);
+                }
+                if entry.origin.is_some() || !entry.moved_to.is_empty() {
+                    links.push((info.id, entry.origin.clone(), entry.moved_to.clone()));
+                }
                 restored += 1;
             }
             Ok(_) => {}
@@ -235,6 +277,7 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
             }
         }
     }
+    relink(registry, &was, links);
     // Splits whose panes came back; one pane left is a plain tab.
     let layouts: Vec<Pane> = list
         .layouts

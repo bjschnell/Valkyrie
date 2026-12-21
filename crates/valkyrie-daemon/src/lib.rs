@@ -29,6 +29,7 @@ mod lifecycle;
 mod lock;
 mod merge_order;
 mod merged;
+mod move_chat;
 mod overlap;
 mod overseer;
 mod pairing;
@@ -1797,6 +1798,41 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             } => {
                 let result = registry.start_chat(&text, model.as_deref(), size, env, peer);
                 mark_driven(&registry, &result, &mut driver, peer);
+                (req, result)
+            }
+            ClientMsg::DraftMove { req, session } => {
+                let r = registry.clone();
+                let result = tokio::task::spawn_blocking(move || r.draft_move(session, peer))
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("move: {e}")));
+                (req, result)
+            }
+            ClientMsg::MoveChat {
+                req,
+                session,
+                cwd,
+                agent,
+                model,
+                profile,
+                summary,
+                transcript,
+                size,
+                env,
+            } => {
+                let r = registry.clone();
+                let to = move_chat::MoveTo {
+                    cwd,
+                    agent,
+                    model,
+                    profile,
+                    summary,
+                    transcript,
+                    size,
+                    env,
+                };
+                let result = tokio::task::spawn_blocking(move || r.move_chat(session, to, peer))
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("move: {e}")));
                 (req, result)
             }
             ClientMsg::MarkSeen { req, session, seq } => (

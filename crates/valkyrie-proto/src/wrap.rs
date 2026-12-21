@@ -442,6 +442,8 @@ mod tests {
             profile: Default::default(),
             unattended: None,
             kind: Default::default(),
+            origin: None,
+            moved_to: Vec::new(),
         }
     }
 

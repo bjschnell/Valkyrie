@@ -1343,7 +1343,10 @@ pub async fn handoff(
     })?;
     let jsonl =
         std::fs::read_to_string(&chat).with_context(|| format!("read {}", chat.display()))?;
-    let messages = extract::messages(&jsonl);
+    let messages = match info.kind.is_chat() {
+        true => extract::chat_messages(&jsonl),
+        false => extract::messages(&jsonl),
+    };
     let rel = |p: &str| {
         Path::new(p)
             .strip_prefix(&info.cwd)
@@ -1352,7 +1355,14 @@ pub async fn handoff(
     };
     let files: Vec<String> = handoff::files(&jsonl).iter().map(|p| rel(p)).collect();
     let decisions = client.decisions(Some(info.cwd.clone())).await?;
-    let summary = if summarize && !messages.is_empty() {
+    let summary = if info.kind.is_chat() {
+        // A chat's summary is its own agent's, on its own account (#497):
+        // never the small model on this login.
+        match summarize && !messages.is_empty() {
+            true => chat_summary(client, id, true).await.ok(),
+            false => None,
+        }
+    } else if summarize && !messages.is_empty() {
         let prompt = handoff::summary_prompt(&messages);
         let dir = store_base();
         let asked = tokio::task::spawn_blocking(move || {
@@ -1394,6 +1404,36 @@ pub async fn handoff(
         handoff::BUDGET,
     );
     Ok((text, info))
+}
+
+/// A chat's summary for a move (backlog #497): its own agent's, from the
+/// daemon, else its last reply, saying why.
+pub async fn chat_summary(
+    client: &Client,
+    id: valkyrie_proto::SessionId,
+    summarize: bool,
+) -> Result<String> {
+    if summarize {
+        let (summary, fallback) = client.draft_move(id).await?;
+        if let Some(why) = fallback {
+            eprintln!("no summary ({why}); using its last reply instead");
+        }
+        anyhow::ensure!(
+            !summary.trim().is_empty(),
+            "the chat has no reply to take along"
+        );
+        return Ok(summary);
+    }
+    let chat = client
+        .list()
+        .await?
+        .into_iter()
+        .find(|s| s.id == id)
+        .and_then(|s| s.chat)
+        .with_context(|| format!("no transcript for chat {id}"))?;
+    let jsonl = std::fs::read_to_string(&chat)?;
+    valkyrie_context::handoff::last_reply(&valkyrie_context::extract::chat_messages(&jsonl))
+        .context("the chat has no reply to take along")
 }
 
 /// `branch @ commit` of the checkout `dir` is in.

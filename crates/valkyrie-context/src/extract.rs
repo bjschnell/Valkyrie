@@ -43,6 +43,58 @@ pub fn messages(jsonl: &str) -> Vec<Message> {
     out
 }
 
+/// [`messages`] for any agent a chat runs on (backlog #497): pi's and
+/// Copilot's transcripts too, which [`messages`] leaves to the others' readers.
+pub fn chat_messages(jsonl: &str) -> Vec<Message> {
+    let mut out = Vec::new();
+    for line in jsonl.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        out.extend(
+            claude_message(&event)
+                .or_else(|| codex_message(&event))
+                .or_else(|| pi_message(&event))
+                .or_else(|| copilot_message(&event)),
+        );
+    }
+    out
+}
+
+/// pi: `{type: "message", message: {role, content}}`, its content a string or
+/// blocks.
+fn pi_message(event: &Value) -> Option<Message> {
+    if event["type"] != "message" {
+        return None;
+    }
+    let you = match event["message"]["role"].as_str()? {
+        "user" => true,
+        "assistant" => false,
+        _ => return None,
+    };
+    let text = match &event["message"]["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    message(you, &text)
+}
+
+/// Copilot: `user.message` and `assistant.message`, each with `data.content`.
+fn copilot_message(event: &Value) -> Option<Message> {
+    let you = match event["type"].as_str()? {
+        "user.message" => true,
+        "assistant.message" => false,
+        _ => return None,
+    };
+    message(you, event["data"]["content"].as_str()?)
+}
+
 fn claude_message(event: &Value) -> Option<Message> {
     let you = match event["type"].as_str()? {
         "user" => true,
@@ -506,6 +558,34 @@ pub fn words(s: &str) -> std::collections::BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat on pi or Copilot is read too (backlog #497).
+    #[test]
+    fn chat_messages_read_pi_and_copilot() {
+        let lines = [
+            serde_json::json!({"type":"message","message":{"role":"user","content":"plan a trip"}}),
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":[
+                {"type":"thinking","thinking":"hm"},{"type":"text","text":"Where to?"}]}}),
+            serde_json::json!({"type":"message","message":{"role":"toolResult","content":"x"}}),
+            serde_json::json!({"type":"user.message","data":{"content":"Lisbon"}}),
+            serde_json::json!({"type":"assistant.message","data":{"content":"Good pick."}}),
+        ];
+        let jsonl: String = lines.iter().map(|l| l.to_string() + "\n").collect();
+        let got: Vec<(bool, String)> = chat_messages(&jsonl)
+            .into_iter()
+            .map(|m| (m.you, m.text))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (true, "plan a trip".into()),
+                (false, "Where to?".into()),
+                (true, "Lisbon".into()),
+                (false, "Good pick.".into())
+            ]
+        );
+        assert!(messages(&jsonl).is_empty());
+    }
     use serde_json::json;
     use std::path::PathBuf;
     use valkyrie_proto::{DecisionStatus, Provenance};

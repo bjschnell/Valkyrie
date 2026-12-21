@@ -55,6 +55,30 @@ pub fn command_with(model: &str, system: &str) -> Vec<String> {
     })
 }
 
+/// The locked-down one-shot command for `agent` on `model` (`None`: the
+/// agent's own default), `system` its system prompt: what speaks for a chat in
+/// its own agent and model (backlog #497). `None` for an agent it can't run.
+pub fn agent_command(agent: &str, model: Option<&str>, system: &str) -> Option<Vec<String>> {
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    Some(match agent {
+        "claude" => match model {
+            Some(model) => command_with(model, system),
+            None => stand_in().unwrap_or_else(|| {
+                let mut cmd: Vec<String> = LOCKED_DOWN.iter().map(|s| (*s).to_owned()).collect();
+                if let Some(at) = cmd.iter().position(|s| s == "--model") {
+                    cmd.drain(at..at + 2);
+                }
+                cmd.push(system.to_owned());
+                cmd
+            }),
+        },
+        "codex" => codex_command(model, system),
+        "pi" => pi_command(model, system),
+        "copilot" => copilot_command(model, system),
+        _ => return None,
+    })
+}
+
 /// `codex exec` as locked down as [`LOCKED_DOWN`] (backlog #395): no shell tool,
 /// hooks, web search, user config (so no MCP servers), rules or AGENTS.md, a
 /// read-only sandbox, no saved session, low reasoning effort. Prints only the final
@@ -188,8 +212,18 @@ pub fn copilot_command(model: Option<&str>, system: &str) -> Vec<String> {
 /// [`ask`] for a [`copilot_command`]: the prompt goes in [`COPILOT_PROMPT`] in a
 /// new private folder the run starts in, removed after. A stand-in reads stdin.
 pub fn ask_copilot(command: &[String], prompt: &str, timeout: Duration) -> Result<String> {
+    ask_copilot_with(command, prompt, timeout, &[])
+}
+
+/// [`ask_copilot`] with `env` over the caller's own (see [`ask_with`]).
+pub fn ask_copilot_with(
+    command: &[String],
+    prompt: &str,
+    timeout: Duration,
+    env: &[(String, Option<String>)],
+) -> Result<String> {
     if stand_in().is_some() {
-        return ask(command, prompt, &std::env::temp_dir(), timeout);
+        return ask_with(command, prompt, &std::env::temp_dir(), timeout, env);
     }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -204,7 +238,7 @@ pub fn ask_copilot(command: &[String], prompt: &str, timeout: Duration) -> Resul
     let result = (|| {
         let file = dir.join(COPILOT_PROMPT);
         write_private(&file, prompt)?;
-        ask(command, "", &dir, timeout)
+        ask_with(command, "", &dir, timeout, env)
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -236,6 +270,18 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
 /// Runs `command` in `dir` with `prompt` on stdin and returns the answer: `result`
 /// of Claude's JSON output, else stdout as it is. Killed past `timeout`.
 pub fn ask(command: &[String], prompt: &str, dir: &Path, timeout: Duration) -> Result<String> {
+    ask_with(command, prompt, dir, timeout, &[])
+}
+
+/// [`ask`] with `env` set over the caller's own (`None` unsets one): an
+/// account's variables, so the run is on that account (backlog #497).
+pub fn ask_with(
+    command: &[String],
+    prompt: &str,
+    dir: &Path,
+    timeout: Duration,
+    env: &[(String, Option<String>)],
+) -> Result<String> {
     let (program, args) = command.split_first().context("no model command")?;
     let mut command = Command::new(program);
     command
@@ -246,7 +292,14 @@ pub fn ask(command: &[String], prompt: &str, dir: &Path, timeout: Duration) -> R
         .env_remove("VALK_SESSION")
         .env_remove("VALK_SOCKET")
         .env_remove("VALK_CONTEXT")
-        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDECODE");
+    for (key, value) in env {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -319,6 +372,45 @@ fn kill_tree(pid: i32) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A chat's summary runs on the chat's account (backlog #497): its
+    /// variables reach the run, and one set to `None` is taken away.
+    #[test]
+    fn a_run_gets_the_accounts_env() {
+        let cmd: Vec<String> = [
+            "sh",
+            "-c",
+            r#"printf '%s|%s' "$VALK_T_KEY" "${HOME:-unset}""#,
+        ]
+        .map(str::to_owned)
+        .into();
+        let env = [
+            ("VALK_T_KEY".to_owned(), Some("sk-private".to_owned())),
+            ("HOME".to_owned(), None),
+        ];
+        let out = ask_with(
+            &cmd,
+            "",
+            &std::env::temp_dir(),
+            Duration::from_secs(10),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(out, "sk-private|unset");
+    }
+
+    #[test]
+    fn each_chat_agent_has_a_locked_down_command() {
+        if stand_in().is_some() {
+            return;
+        }
+        let claude = agent_command("claude", None, "s").unwrap();
+        assert!(!claude.contains(&"--model".to_owned()) && claude[..2] == ["claude", "-p"]);
+        let sonnet = agent_command("claude", Some("sonnet"), "s").unwrap();
+        assert!(sonnet.windows(2).any(|w| w == ["--model", "sonnet"]));
+        assert_eq!(agent_command("pi", Some("qwen"), "s").unwrap()[0], "pi");
+        assert!(agent_command("bash", None, "s").is_none());
+    }
 
     #[test]
     fn codex_runs_without_tools_hooks_or_config_and_reads_the_prompt_from_stdin() {
