@@ -238,7 +238,7 @@ pub(crate) fn defaults(c: &Composer, repos: &[PathBuf], items: &[Item]) -> Defau
 }
 
 /// The newest launch in `repo`, as one of `AGENTS`.
-fn last_launch(repo: Option<&Path>, items: &[Item]) -> (&'static str, &'static str) {
+pub(crate) fn last_launch(repo: Option<&Path>, items: &[Item]) -> (&'static str, &'static str) {
     let launch = items
         .iter()
         .filter(|i| repo.is_some() && i.project.as_deref() == repo)

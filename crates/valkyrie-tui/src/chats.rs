@@ -35,6 +35,11 @@ pub(crate) enum Do {
         model: Option<String>,
     },
     Save(ChatSettings),
+    /// Open Move to a project on this live chat (backlog #497).
+    OpenMove {
+        chat: SessionId,
+        name: String,
+    },
 }
 
 /// A chat as the list draws it: live (a session) or past (a history entry).
@@ -79,7 +84,13 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             } else {
                 s.name.clone()
             },
-            line: s.status.summary.clone().unwrap_or_default(),
+            // Moved to a project (#497): where it went says more.
+            line: s
+                .moved_to
+                .last()
+                .map(crate::move_chat::moved_line)
+                .or_else(|| s.status.summary.clone())
+                .unwrap_or_default(),
             at_ms: if s.status.since_ms > 0 {
                 s.status.since_ms
             } else {
@@ -221,12 +232,18 @@ pub(crate) struct Page {
     pub(crate) live_at: usize,
     /// A chat is being started or resumed: a second ↩ waits.
     pub(crate) starting: bool,
+    /// Move to a project, open over the list (backlog #497); the app has its
+    /// keys and draws it.
+    pub(crate) moving: Option<crate::move_chat::Dialog>,
 }
 
 impl Page {
     /// On the list, with nothing typed over it: `g` is the sections'.
     pub(crate) fn at_list(&self) -> bool {
-        self.ask.is_none() && self.form.is_none() && self.search.as_ref().is_none_or(|s| !s.typing)
+        self.ask.is_none()
+            && self.form.is_none()
+            && self.moving.is_none()
+            && self.search.as_ref().is_none_or(|s| !s.typing)
     }
 
     /// Something is being typed: the keys are its, text included.
@@ -396,6 +413,18 @@ impl Page {
                     Some(_) => self.ask = Some(Ask::default()),
                     None => out.push(Do::Say("reading the chat settings: a moment".into())),
                 },
+                b"m" => match shown.get(self.cursor) {
+                    Some(Row {
+                        live: Some((id, _)),
+                        title,
+                        ..
+                    }) => out.push(Do::OpenMove {
+                        chat: *id,
+                        name: title.clone(),
+                    }),
+                    Some(_) => out.push(Do::Say("open it first: only a running chat moves".into())),
+                    None => {}
+                },
                 b"," => match &self.settings {
                     Some(s) => self.form = Some(Form::new(s)),
                     None => out.push(Do::Say("reading the chat settings: a moment".into())),
@@ -495,7 +524,13 @@ impl Page {
             }
             hints.extend(hint(" n ", "new chat "));
             hints.extend(hint(" / ", "search "));
-            hints.extend(hint(" , ", "settings "));
+            // Five hints at most (rule 9): a live chat's move over the
+            // settings, which `,` still opens.
+            if shown.get(cursor).is_some_and(|r| r.live.is_some()) {
+                hints.extend(hint(" m ", "move "));
+            } else {
+                hints.extend(hint(" , ", "settings "));
+            }
             hints.extend(hint(
                 " esc ",
                 if searching.is_some() {

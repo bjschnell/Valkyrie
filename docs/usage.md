@@ -463,6 +463,27 @@ with the short start (the lean profile), on Claude Code pinned to Sonnet.
   something that needs you; a question or a permission prompt from one is, and
   shows in Needs you like any other.
 
+### Moving a chat to a project
+
+When a chat turns into work on a repo, **Move to a project** (the button on a
+chat in the web app, `m` on a running chat in the TUI) starts a session in the
+repo on what the chat settled. Pick the repo, read the summary, change it if
+you like (`e` opens it in your editor in the TUI), and choose whether the whole
+chat goes along as a file (on by default; it's kept privately in Valkyrie's
+state folder). The session runs on the repo's usual agent and steering, which
+the chips (`a` and `s`) change. One **Start in <repo>** and it runs.
+
+The summary is written by the chat's own agent and model, on the account the
+chat started on, with no tools. A chat on a private account never has its words
+sent anywhere else. When that agent can't write one, the move takes the chat's
+last reply instead and says why. The chat keeps running. Each end links to the
+other: the new session says "from chat '…'" and opens on a "Moved from chat"
+card, and the chat and its row say "Moved to <repo> · session N". Only you can
+move a chat, not an agent.
+
+`valk handoff 3 --to claude --cwd ~/repos/app` does the same from a shell, and
+`--cwd` starts any handoff in another folder.
+
 The folder, the agent, the model, and the account are under Settings → Chat in
 the web app, and `,` on the Chat page in the TUI. Only you can change them,
 not an agent. By default a chat uses the agent's own login. To use another

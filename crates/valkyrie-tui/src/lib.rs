@@ -26,6 +26,7 @@ mod markdown;
 mod memory;
 mod mini;
 mod mouse;
+mod move_chat;
 mod panes;
 mod ping;
 mod prs;
@@ -196,6 +197,7 @@ pub async fn run(
                 "A proposal was still open in your editor and wasn't accepted"
             }
             Edited::Reword { .. } => "A policy was still open in your editor and wasn't saved",
+            Edited::MoveSummary { .. } => "A chat's move summary was still open in your editor",
         };
         eprintln!("{what}; what you wrote goes to {}", e.path.display());
     }
@@ -780,6 +782,7 @@ impl App {
                     }
                     // What the hosts said, and asking again, while their page is open.
                     self.conn_tick();
+                    self.move_tick();
                     // An editor that ended while you were elsewhere.
                     self.finish_edit().await;
                     self.update_preview().await;
@@ -5621,9 +5624,17 @@ impl App {
 
     /// Keys while Chat is open (backlog #452).
     async fn chats_keys(&mut self, bytes: &[u8]) {
+        let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
         let Some(page) = &mut self.chats_page else {
             return;
         };
+        // Move to a project owns the keys while it's open (backlog #497).
+        if let Some(d) = &mut page.moving {
+            for act in d.keys(bytes, &self.items, &self.repo_list.profiles, size) {
+                self.move_do(act).await;
+            }
+            return;
+        }
         for act in page.keys(bytes, &self.sessions) {
             if !self.chats_do(act).await {
                 return;
@@ -5669,6 +5680,7 @@ impl App {
                     Err(e) => self.say(format!("search failed: {e:#}")),
                 }
             }
+            chats::Do::OpenMove { chat, name } => self.open_chat_move(chat, name).await,
             chats::Do::Save(settings) => match self.client.chat_settings(Some(settings)).await {
                 Ok(s) => {
                     if let Some(page) = &mut self.chats_page {
@@ -5684,6 +5696,85 @@ impl App {
             },
         }
         true
+    }
+
+    /// Opens Move to a project on chat `chat` (backlog #497), and has the
+    /// chat's own agent write the summary, off the key loop.
+    async fn open_chat_move(&mut self, chat: SessionId, name: String) {
+        self.load_repos().await;
+        let (repos, _) = self.compose_defaults();
+        let mut dialog = move_chat::Dialog::new(chat, name, repos);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let got = client.draft_move(chat).await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(got);
+        });
+        dialog.draft = Some(rx);
+        if let Some(page) = &mut self.chats_page {
+            page.moving = Some(dialog);
+        }
+    }
+
+    /// The Move dialog, open on Chat or parked with it while your editor runs.
+    fn move_dialog(&mut self) -> Option<&mut move_chat::Dialog> {
+        match (&mut self.chats_page, &mut self.parked) {
+            (Some(page), _) => page.moving.as_mut(),
+            (None, Some(Parked::Chats(page))) => page.moving.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// Each second: the summary, once the chat's agent wrote it.
+    fn move_tick(&mut self) {
+        if let Some(d) = self.move_dialog() {
+            d.poll();
+        }
+    }
+
+    /// Does what the Move dialog asked (backlog #497).
+    async fn move_do(&mut self, act: move_chat::Do) {
+        match act {
+            move_chat::Do::Cancel => {
+                if let Some(page) = &mut self.chats_page {
+                    page.moving = None;
+                }
+            }
+            move_chat::Do::Say(text) => self.say(text),
+            move_chat::Do::Edit(summary) => {
+                let Some(chat) = self.move_dialog().map(|d| d.chat) else {
+                    return;
+                };
+                self.park();
+                self.start_edit(Edited::MoveSummary { chat }, summary, "move summary".into())
+                    .await;
+                self.unpark_unless_attached();
+            }
+            move_chat::Do::Start(chat, to) => {
+                let repo = to.cwd.clone();
+                match self.client.move_chat(chat, to).await {
+                    Ok(info) => {
+                        if let Some(page) = &mut self.chats_page {
+                            page.moving = None;
+                        }
+                        self.refresh().await;
+                        let place = repo.file_name().map_or_else(
+                            || repo.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
+                        self.say(format!(
+                            "moved to {place}: session {} starts on the summary; the chat keeps running",
+                            info.id
+                        ));
+                    }
+                    Err(e) => {
+                        if let Some(d) = self.move_dialog() {
+                            d.refused(format!("{e:#}"));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A chat started or resumed: attach to it, Chat waiting for the detach.
@@ -6498,7 +6589,7 @@ impl App {
             Ok(text) if text == e.body => {
                 let _ = std::fs::remove_file(&e.path);
                 let still = match e.what {
-                    Edited::Doc { .. } => "",
+                    Edited::Doc { .. } | Edited::MoveSummary { .. } => "",
                     Edited::Proposal { .. } => ", so it's still up for review",
                     Edited::Reword { .. } => ", so it reads as it did",
                 };
@@ -6509,6 +6600,15 @@ impl App {
                 Edited::Doc { key, base } => self.save_doc(key, base, text, Some(e.path)).await,
                 what @ Edited::Proposal { .. } => self.accept_edited(what, text, e.path).await,
                 what @ Edited::Reword { .. } => self.reword(what, text, e.path).await,
+                Edited::MoveSummary { chat } => {
+                    let _ = std::fs::remove_file(&e.path);
+                    match self.move_dialog().filter(|d| d.chat == chat) {
+                        Some(d) => d.edited(text),
+                        None => {
+                            self.say("the move was closed; the summary you wrote is gone".into())
+                        }
+                    }
+                }
             },
             Err(err) => self.say(format!(
                 "couldn't read what you wrote in {}: {err}",
@@ -7208,6 +7308,15 @@ impl App {
                     &jiff::tz::TimeZone::system(),
                     self.settings.theme,
                 );
+                if let Some(d) = &page.moving {
+                    d.draw(
+                        frame,
+                        crate::section_rect(frame.area()),
+                        &self.items,
+                        &self.repo_list.profiles,
+                        self.settings.theme,
+                    );
+                }
             }
             if let Some(page) = &self.jobs_page {
                 page.draw(
@@ -9421,7 +9530,10 @@ impl App {
             };
             let mut bottom = vec![mark.fg(t.accent).bold()];
             bottom.extend(detail_spans(
-                &format!("{panes}{}", s.report.clone().unwrap_or_else(|| program(s))),
+                &format!(
+                    "{panes}{}",
+                    s.report.clone().unwrap_or_else(|| self.program_from(s))
+                ),
                 s.report.is_some(),
                 label,
                 state_icon(state, spin),
@@ -9655,7 +9767,10 @@ impl App {
             };
             let mut bottom = vec![Span::raw(" ")];
             bottom.extend(detail_spans(
-                &format!("{panes}{}", s.report.clone().unwrap_or_else(|| program(s))),
+                &format!(
+                    "{panes}{}",
+                    s.report.clone().unwrap_or_else(|| self.program_from(s))
+                ),
                 s.report.is_some(),
                 label,
                 state_icon(state, spin),
@@ -10045,6 +10160,16 @@ fn detail_spans(
         detail[..split].to_string().fg(lead),
         detail[split..].to_string().fg(color),
     ]
+}
+
+impl App {
+    /// [`program`], and the chat it was moved out of (backlog #497).
+    fn program_from(&self, s: &SessionInfo) -> String {
+        match move_chat::from_line(s, &self.sessions) {
+            Some(from) => format!("{} · {from}", program(s)),
+            None => program(s),
+        }
+    }
 }
 
 /// What runs in a session: its agent, else its program (`fish`).
@@ -11486,6 +11611,9 @@ enum Edited {
         seen: u64,
         habit: bool,
     },
+    /// The summary a chat's move starts on (backlog #497), back into its
+    /// dialog.
+    MoveSummary { chat: SessionId },
 }
 
 /// Your editor as a command, the file to come after it: `$VISUAL`, else
@@ -12218,6 +12346,40 @@ mod tests {
                     ClientMsg::History { .. } => Reply::History {
                         sessions: Vec::new(),
                     },
+                    // Move to a project (#497): one repo, a summary, and the
+                    // move starts session 8 there.
+                    ClientMsg::Repos { .. } => Reply::Repos {
+                        list: valkyrie_proto::RepoList {
+                            repos: vec![valkyrie_proto::KnownRepo {
+                                path: "/r/app".into(),
+                                label: "~/r/app".into(),
+                                added: false,
+                            }],
+                            folders: Vec::new(),
+                            hidden: Vec::new(),
+                            profiles: Vec::new(),
+                        },
+                    },
+                    ClientMsg::DraftMove { .. } => Reply::MoveDraft {
+                        summary: "- wants a trips CLI".into(),
+                        fallback: None,
+                    },
+                    ClientMsg::MoveChat { session, cwd, .. } => {
+                        let mut moved = info(8);
+                        moved.origin = Some(valkyrie_proto::Origin {
+                            session,
+                            kind: valkyrie_proto::OriginKind::Chat,
+                            name: "weekend plans".into(),
+                        });
+                        if let Some(chat) = listed.iter_mut().find(|s| s.id == session) {
+                            chat.moved_to
+                                .push(valkyrie_proto::Moved { session: 8, cwd });
+                        }
+                        listed.push(moved.clone());
+                        Reply::Session {
+                            info: Box::new(moved),
+                        }
+                    }
                     ClientMsg::Hosts { set, .. } => Reply::Hosts {
                         hosts: set.unwrap_or_else(|| vec!["box".into()]),
                     },
@@ -12323,6 +12485,106 @@ mod tests {
             })
             .collect();
         assert_eq!(started, [("hello there".to_owned(), None)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Move to a project (backlog #497): `m` on a live chat opens the dialog
+    /// over Chat, the summary arrives off the key loop, ↩ moves it, and both
+    /// ends say so: the chat's row and the new session's detail line.
+    #[tokio::test]
+    async fn m_moves_a_chat_to_a_project_and_both_ends_show_it() {
+        use valkyrie_proto::ClientMsg;
+        let dir = std::env::temp_dir().join(format!("valk-tui-move-{}", std::process::id()));
+        let mut chat = info(2);
+        chat.kind = valkyrie_proto::SessionKind::Chat;
+        chat.name = "weekend plans".into();
+        let (mut app, sent) = answering_app(&dir, vec![chat]).await;
+        app.on_input(b"gc".to_vec()).await;
+        app.on_input(b"m".to_vec()).await;
+        assert!(!app.sections_listen(), "the dialog owns the keys");
+        // The summary comes back on its own; the tick takes it.
+        let start = std::time::Instant::now();
+        while app.move_dialog().unwrap().summary.is_none() && start.elapsed().as_secs() < 5 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            app.move_tick();
+        }
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                let page = app.chats_page.as_ref().unwrap();
+                page.draw(
+                    frame,
+                    &app.sessions,
+                    0,
+                    &jiff::tz::TimeZone::UTC,
+                    app.settings.theme,
+                );
+                page.moving.as_ref().unwrap().draw(
+                    frame,
+                    crate::section_rect(frame.area()),
+                    &app.items,
+                    &app.repo_list.profiles,
+                    app.settings.theme,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let all: String = (0..30)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(all.contains("Move 'weekend plans' to a project"), "{all}");
+        assert!(
+            all.contains("› app") && all.contains("- wants a trips CLI"),
+            "{all}"
+        );
+        assert!(
+            all.contains("↩ start") && all.contains("esc cancel"),
+            "{all}"
+        );
+        assert!(all.contains("whole chat as a file: on"), "{all}");
+
+        app.on_input(b"\r".to_vec()).await;
+        let moved: Vec<(SessionId, PathBuf, String, bool)> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                ClientMsg::MoveChat {
+                    session,
+                    cwd,
+                    summary,
+                    transcript,
+                    ..
+                } => Some((*session, cwd.clone(), summary.clone(), *transcript)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moved,
+            [(
+                2,
+                PathBuf::from("/r/app"),
+                "- wants a trips CLI".to_owned(),
+                true
+            )]
+        );
+        assert!(app.chats_page.as_ref().unwrap().moving.is_none());
+        let rows = app.chats_page.as_ref().unwrap().shown(&app.sessions);
+        assert_eq!(rows[0].line, "moved to app · session 8");
+        let new = app.sessions.iter().find(|s| s.id == 8).unwrap();
+        assert!(
+            app.program_from(new)
+                .ends_with("from chat 'weekend plans' (#2)"),
+            "{}",
+            app.program_from(new)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
