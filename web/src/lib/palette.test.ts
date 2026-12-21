@@ -67,6 +67,18 @@ describe("entries", () => {
     const groups = entries(sources()).map((e) => e.group);
     expect(groups).toEqual(["Actions", "Actions", "Actions", "Actions", "Sessions", "Sessions", "Pages", "Pages", "Themes", "Themes"]);
   });
+  it("lists far hosts' sessions after home's, tagged and opened on their host (#495)", () => {
+    const list = entries(sources({ far: [{ host: "box", sessions: [session(1, "homelab")] }] }));
+    const far = list.filter((e) => e.group === "Sessions").slice(2);
+    expect(far).toHaveLength(1);
+    expect(far[0].key).toBe("session-1@box");
+    expect(far[0].sub?.startsWith("box · #1")).toBe(true);
+    expect(far[0].do).toEqual({ go: "#/s/1@box" });
+    // Ids collide across daemons: home's #1 keeps its own key and route.
+    expect(list.find((e) => e.key === "session-1")?.do).toEqual({ go: "#/s/1" });
+    // Typing the host's name finds its sessions.
+    expect(rank(list, "box")[0].key).toBe("session-1@box");
+  });
   it("offers to accept proposed decisions and backlog items, and no others", () => {
     const d = (id: number, status: string) =>
       ({ id, project: "/r/valkyrie", title: `d${id}`, kind: "gotcha", status, provenance: { by: "claude" } }) as unknown as Decision;
