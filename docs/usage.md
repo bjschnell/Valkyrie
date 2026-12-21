@@ -458,12 +458,19 @@ with the short start (the lean profile), on Claude Code pinned to Sonnet.
   The model chip (tab in the TUI) picks another model for this chat only.
 - The list has the live chats and the past ones, newest first, under their
   day. A reply you haven't opened is bold. `/` searches what was said in them.
-  Opening a past chat picks its conversation back up.
+- A chat whose agent sits idle for 15 minutes is ended, so a month of chats
+  doesn't keep a month of agents running. Its row stays, still bold if you
+  hadn't read its last reply. In the web app, opening an ended chat shows the
+  conversation without starting anything, and a reply starts it again on its
+  conversation, with what you typed. In the TUI, ↩ starts it again. A chat
+  comes back only on the account it ran on: if the settings name another one
+  now, its row says why it can't. Set the minutes, or 0 for never, with the
+  other chat settings.
 - Chats stay off the Inbox's Sessions. A chat whose turn ended is never
   something that needs you; a question or a permission prompt from one is, and
   shows in Needs you like any other.
 
-The folder, the agent, the model, and the account are under Settings → Chat in
+The folder, the agent, the model, the account, and the idle minutes are under Settings → Chat in
 the web app, and `,` on the Chat page in the TUI. Only you can change them,
 not an agent. By default a chat uses the agent's own login. To use another
 account, name an env file that only you can read (`chmod 600`). If that file
