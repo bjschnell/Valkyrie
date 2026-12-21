@@ -11,6 +11,9 @@ import { EmptyState, ErrorState } from "./states";
 import { Back } from "./icons";
 import { Markdown } from "./Markdown";
 import { usePageKeys } from "../lib/pageKeys";
+import { sessionHash } from "../lib/fleet";
+import { atHost } from "../lib/routes";
+import { HostGate, HostPicker, usePicked } from "./HostPicker";
 
 const REPO_KEY = "valk.wiki.repo";
 
@@ -41,11 +44,15 @@ const home = () => {
  * second tap first, since it starts an agent, then opens its session.
  */
 export function WikiView() {
-  const { list } = useRepos();
+  // The picked host's repositories and wikis (#508), as Memory's other tabs.
+  const host = usePicked();
+  const { list } = useRepos(host);
   const choices = repoChoices(list);
   const [picked, setPicked] = useState<string | null>(readRepo);
   const repo = picked !== null && choices.some((c) => c.repo === picked) ? picked : (choices[0]?.repo ?? null);
   const [reading, setReading] = useState<WikiPage | null>(null);
+  // A page read on one host isn't the other's.
+  useEffect(() => setReading(null), [host]);
 
   const back = () => (reading ? setReading(null) : home());
   usePageKeys("wiki", { q: back, Escape: back });
@@ -66,13 +73,15 @@ export function WikiView() {
           <h1 className="title-name">{reading ? reading.title : "Wiki"}</h1>
           {reading?.summary && <div className="title-sub">{reading.summary}</div>}
         </div>
+        <HostPicker />
       </header>
       <MemoryTabs />
       <main className={`inbox ${reading ? "doc-page" : ""}`}>
+        <HostGate host={host}>
         {repo === null && list !== null && (
           <>
             <div className="backlog-filter">
-              <RepoSelect value="" none="No repository yet" onChange={pick} />
+              <RepoSelect value="" none="No repository yet" onChange={pick} host={host} />
             </div>
             <EmptyState
               title="No repository to show"
@@ -84,8 +93,9 @@ export function WikiView() {
         {repo === null && list === null && <Loading rows={5} />}
         {repo !== null && reading && <Reader page={reading} />}
         {repo !== null && !reading && (
-          <Listing repo={repo} onPick={pick} onRead={setReading} />
+          <Listing repo={repo} host={host} onPick={pick} onRead={setReading} />
         )}
+        </HostGate>
       </main>
     </div>
   );
@@ -93,21 +103,23 @@ export function WikiView() {
 
 function Listing({
   repo,
+  host,
   onPick,
   onRead,
 }: {
   repo: string;
+  host: string;
   onPick: (repo: string) => void;
   onRead: (page: WikiPage) => void;
 }) {
-  const { data: listing, failed, reload } = useCached(`wiki:${repo}`, () => wikiListing(repo));
+  const { data: listing, failed, reload } = useCached(`wiki:${repo}${atHost(host)}`, () => wikiListing(repo, host), undefined, host);
   const [opening, setOpening] = useState<string | null>(null);
 
   const read = async (slug: string) => {
     if (opening !== null) return;
     setOpening(slug);
     try {
-      onRead(await wikiPage(repo, slug));
+      onRead(await wikiPage(repo, slug, host));
     } catch (e) {
       toast(`Couldn't open it: ${(e as Error).message}`);
     } finally {
@@ -118,10 +130,10 @@ function Listing({
   return (
     <>
       <div className="backlog-filter">
-        <RepoSelect value={repo} onChange={onPick} />
+        <RepoSelect value={repo} onChange={onPick} host={host} />
       </div>
       {listing === null && (failed ? <ErrorState what="the wiki" why={failed} onRetry={reload} /> : <Loading rows={5} />)}
-      {listing !== null && <Actions repo={repo} listing={listing} />}
+      {listing !== null && <Actions repo={repo} host={host} listing={listing} />}
       {listing !== null && listing.pages.length === 0 && (
         <EmptyState
           title="No wiki yet"
@@ -146,7 +158,7 @@ function Listing({
 }
 
 /** The two ways to start the agent. Each asks a second tap, then opens it. */
-function Actions({ repo, listing }: { repo: string; listing: WikiListing }) {
+function Actions({ repo, host, listing }: { repo: string; host: string; listing: WikiListing }) {
   const [armed, setArmed] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   // An armed button that isn't tapped again goes back to what it was.
@@ -164,8 +176,8 @@ function Actions({ repo, listing }: { repo: string; listing: WikiListing }) {
     }
     setBusy(true);
     try {
-      const id = await wikiExplore(repo, stale);
-      location.hash = `#/s/${id}`;
+      const id = await wikiExplore(repo, stale, host);
+      location.hash = sessionHash(id, host);
     } catch (e) {
       toast(`Couldn't start the wiki agent: ${(e as Error).message}`);
       setBusy(false);

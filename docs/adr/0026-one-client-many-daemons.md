@@ -157,8 +157,8 @@ apply on the host listener, because the browser's page isn't this host's (see
   Merged lists (sessions, inbox, and later cross-host search, per #457's note)
   are tagged by host. Per-host screens (backlog, docs, decisions, settings,
   jobs) get a host picker that defaults to home.
-- As built (#492): one pick serves Backlog, Memory (decisions and docs), Jobs
-  and the daemon's own settings (web server, updates). It lives in the
+- As built (#492, #508): one pick serves Backlog, Memory (decisions, docs and
+  the wiki), Jobs and the daemon's own settings (web server, updates). It lives in the
   browser's memory, so a reload lands on home. The browser's own settings,
   chats and Connections stay home's. A thing on another host carries it in
   its address, as sessions do: `#/backlog/3@box`, `#/memory/docs/<key>@box`,
