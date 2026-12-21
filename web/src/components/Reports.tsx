@@ -1,34 +1,42 @@
 // Reports (#450): what unattended runs left. The Inbox lists the unread ones in a
 // section of their own beside Needs you, never in it. History's Reports tab holds
-// them all. A report's page shows the run's final message and marks it read.
+// home's all. A report's page shows the run's final message and marks it read.
+// Another host's reports (#503) are in the Inbox too, tagged, with a page at
+// `#/report/7@box`; History's Reports tab stays home's.
 import { useEffect, useState } from "react";
-import type { RunReport } from "../proto";
+import type { RunReport, SessionInfo } from "../proto";
 import { headline, outcome, reportHash, reportSession } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
+import { HOME, sessionHash } from "../lib/fleet";
 import { readReport, useApp } from "../store";
+import { HostTag } from "./Connections";
 import { StateIcon } from "./bits";
 import { Back } from "./icons";
 import { HistoryTabs } from "./Nav";
 import { Markdown } from "./Markdown";
 import { EmptyState } from "./states";
 
-/** One report as a row: its outcome's dot (color is state), job, first line, age. */
-export function ReportRow({ r, picked }: { r: RunReport; picked: boolean }) {
+/** One report as a row: its outcome's dot (color is state), job, first line, age.
+ * Given its `host`, it's tagged with it, as the Inbox's session rows are. */
+export function ReportRow({ r, host, picked }: { r: RunReport; host?: string; picked: boolean }) {
   const now = useApp((s) => s.now);
   return (
     <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
       <button
         className={`row run-report-row ${picked ? "picked" : ""} ${r.read ? "read" : ""}`}
-        onClick={() => (location.hash = reportHash(r.id))}
+        onClick={() => (location.hash = reportHash(r.id, host))}
       >
         <StateIcon state={r.ok ? "review_ready" : "blocked"} />
         <span className="row-main">
           <span className="row-name">
             {r.job} <span className="run-report-outcome">· {outcome(r)}</span>
           </span>
-          <span className="row-sub">{headline(r) || "no message"}</span>
+          <span className="row-sub">
+            {host !== undefined && <HostTag host={host} />}
+            {headline(r) || "no message"}
+          </span>
         </span>
         <span className="row-age">{age(r.at_ms, now)}</span>
       </button>
@@ -97,17 +105,21 @@ export function ReportsView() {
   );
 }
 
-/** One report: the run's final message. Opening it marks it read. */
-export function ReportView({ id }: { id: number }) {
-  const r = useApp((s) => s.reports.find((x) => x.id === id));
-  const sessions = useApp((s) => s.sessions);
+// One list for "none", so the selector's answer stays the same between renders.
+const NO_SESSIONS: SessionInfo[] = [];
+
+/** One report on `host`: the run's final message. Opening it marks it read. */
+export function ReportView({ id, host = HOME }: { id: number; host?: string }) {
+  const far = host !== HOME;
+  const r = useApp((s) => (far ? s.hosts[host]?.reports : s.reports)?.find((x) => x.id === id));
+  const sessions = useApp((s) => (far ? s.hosts[host]?.sessions : s.sessions) ?? NO_SESSIONS);
   const now = useApp((s) => s.now);
-  const status = useApp((s) => s.status);
+  const status = useApp((s) => (far ? (s.hosts[host]?.status ?? null) : s.status));
   useEffect(() => {
-    if (status === "open" && r && !r.read) void readReport(r.id);
-  }, [status, r]);
+    if (status === "open" && r && !r.read) void readReport(r.id, host);
+  }, [status, r, host]);
   const session = r ? reportSession(r, sessions) : null;
-  const openSession = () => session && (location.hash = `#/s/${session.id}`);
+  const openSession = () => session && (location.hash = sessionHash(session.id, host));
   usePageKeys("report", { q: back, Escape: back, s: openSession });
   return (
     <div className="page">
@@ -120,6 +132,7 @@ export function ReportView({ id }: { id: number }) {
           {r && (
             <div className="title-sub">
               {outcome(r)} · {age(r.at_ms, now)} ago · {r.agent} in {r.cwd}
+              {far && ` on ${host}`}
             </div>
           )}
         </div>
@@ -130,7 +143,13 @@ export function ReportView({ id }: { id: number }) {
         )}
       </header>
       <main className="inbox run-report">
-        {!r ? (
+        {!r && far && status !== "open" ? (
+          <EmptyState
+            title={status === null ? `Not paired with ${host}` : `Connecting to ${host}…`}
+            hint="Its reports come from its own connection."
+            action={{ label: "Hosts", run: () => (location.hash = HASH.connections) }}
+          />
+        ) : !r ? (
           <EmptyState
             title="No such report"
             hint="It may have been cleared: read reports are kept for 30 days."

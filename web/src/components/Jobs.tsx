@@ -147,9 +147,9 @@ function RunRow({ r, picked, host }: { r: JobRunRecord; picked: boolean; host: s
           </span>
         </span>
         <span className="job-run-links">
-          {/* Reports are home's History (#450): another host's stay there. */}
-          {r.report != null && host === HOME && (
-            <a href={reportHash(r.report)} className="ghost">
+          {/* Another host's report has its own page too (#503). */}
+          {r.report != null && (
+            <a href={reportHash(r.report, host)} className="ghost">
               Report
             </a>
           )}
@@ -199,7 +199,7 @@ export function JobPage({ name, host }: { name: string; host: string }) {
     const r = list[sel];
     if (!r) return;
     const s = runSession(r, sessions);
-    if (r.report != null && host === HOME) location.hash = reportHash(r.report);
+    if (r.report != null) location.hash = reportHash(r.report, host);
     else if (s) location.hash = sessionHash(s.id, host);
   };
   const runNow = () => v && void jobAct({ do: "run", name, retry: false }, `${name} started`, host);

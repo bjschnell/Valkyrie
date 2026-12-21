@@ -249,8 +249,8 @@ As built (#456):
   forgotten, and so is one whose host leaves `hosts`.
 - **Relay** (`crates/valkyrie-web/src/relay.rs`). It runs `notify`'s rules per
   host. A note's title ends `· on <host>`, its tags end `@<host>`, and a tap
-  opens `#/s/{id}@<host>`, or the Inbox for a report or notice (#503 adds a
-  far host's report page). Away means away from both machines: no keypress at
+  opens `#/s/{id}@<host>`, a report's page `#/report/{id}@<host>` (#503), or
+  the Inbox for a notice. Away means away from both machines: no keypress at
   home or on that host. The badge counts every host's queue.
 
 ## Consequences
