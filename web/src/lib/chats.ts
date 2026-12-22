@@ -4,7 +4,7 @@
 // haven't opened is unread (bold). A chat never waits on you but for a
 // question, which the Inbox's Needs you carries.
 
-import type { ChatSettings, PastSession, SearchHit, SessionInfo } from "../proto";
+import type { ChatSettings, Moved, PastSession, SearchHit, SessionInfo } from "../proto";
 import { moveLine } from "./moves";
 
 /** A chat as its list draws it: live (a session) or past (a history entry). */
@@ -25,6 +25,8 @@ export interface ChatRow {
   idled: boolean;
   /** Why it can't come back, such as another account in the settings. */
   cannot: string | null;
+  /** An ended chat's moves out, oldest first (#505): its read view shows them (#511). */
+  moved: Moved[];
 }
 
 export type ChatGroup = "Today" | "Yesterday" | "This week" | "Older";
@@ -56,6 +58,7 @@ export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[
     past: null,
     idled: false,
     cannot: null,
+    moved: [],
   }));
   for (const p of past) {
     const e = p;
@@ -72,6 +75,7 @@ export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[
       past: e.key,
       idled: !!e.idled,
       cannot: e.cannot ?? null,
+      moved: e.moved_to ?? [],
     });
   }
   return rows.sort((a, b) => b.at - a.at);

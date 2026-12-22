@@ -19,12 +19,16 @@ export function movedFrom(info: SessionInfo, sessions: SessionInfo[]): { name: s
   return { name: o.name || "a chat", chat: chat ? chat.id : null };
 }
 
-/** A chat's moves, newest first, each with whether its session is still the
- * one that came from this chat. */
-export function movesOf(chat: SessionInfo, sessions: SessionInfo[]): (Moved & { live: boolean })[] {
-  return [...(chat.moved_to ?? [])].reverse().map((m) => ({
+/** A chat's moves, newest first, each with whether its session still runs.
+ * For a live chat (`chat` its id) that session must also still name it as its
+ * origin. An ended chat's moves (#511) come renumbered from the daemon, with
+ * session 0 where that session is gone, so running is enough. */
+export function movesOf(moved: Moved[] | undefined, sessions: SessionInfo[], chat?: number): (Moved & { live: boolean })[] {
+  return [...(moved ?? [])].reverse().map((m) => ({
     ...m,
-    live: !gone(m) && sessions.some((s) => s.id === m.session && s.origin?.session === chat.id && s.exited === null),
+    live:
+      !gone(m) &&
+      sessions.some((s) => s.id === m.session && s.exited === null && (chat === undefined || s.origin?.session === chat)),
   }));
 }
 

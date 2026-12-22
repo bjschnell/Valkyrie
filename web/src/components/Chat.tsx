@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { ChatItem, SessionInfo } from "../proto";
+import type { ChatItem, Moved, SessionInfo } from "../proto";
 import {
   blocks,
   cardBody,
@@ -34,19 +34,27 @@ export function ChatView({
   scroller,
   onTerminal,
   chat: given,
+  moved,
 }: {
   info: SessionInfo | undefined;
   scroller: RefObject<HTMLDivElement | null>;
   onTerminal: () => void;
   /** Another conversation than the open session's: a tile's on Watch. */
   chat?: Chat | null;
+  /** An ended chat's moves (#511), when `chat` is one read back. */
+  moved?: Moved[];
 }) {
   const open = useApp((s) => s.chat);
   const chat = given === undefined ? open : given;
   const now = useApp((s) => s.now);
   const sessions = useApp((s) => s.sessions);
   const from = info && given === undefined ? movedFrom(info, sessions) : null;
-  const moves = info?.kind === "chat" && given === undefined ? movesOf(info, sessions) : [];
+  const moves =
+    moved !== undefined
+      ? movesOf(moved, sessions)
+      : info?.kind === "chat" && given === undefined
+        ? movesOf(info.moved_to, sessions, info.id)
+        : [];
   const stick = useRef(true);
   const list = useMemo(() => blocks(chat?.items ?? []), [chat]);
   const working = info?.status.state === "working";
