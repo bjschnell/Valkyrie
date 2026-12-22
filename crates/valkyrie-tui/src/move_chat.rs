@@ -351,13 +351,18 @@ impl Dialog {
     }
 }
 
-/// "moved to valkyrie · session 14", on a chat that moved (backlog #497).
+/// "moved to valkyrie · session 14", on a chat that moved (backlog #497);
+/// "moved to valkyrie" once that session is gone (session 0, #505: no live
+/// session has id 0).
 pub(crate) fn moved_line(m: &valkyrie_proto::Moved) -> String {
     let repo = m.cwd.file_name().map_or_else(
         || m.cwd.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    format!("moved to {repo} · session {}", m.session)
+    match m.session {
+        0 => format!("moved to {repo}"),
+        id => format!("moved to {repo} · session {id}"),
+    }
 }
 
 /// "from chat 'trip plans'", on a session moved out of one, while that chat

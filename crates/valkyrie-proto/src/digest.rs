@@ -263,4 +263,8 @@ pub struct PastSession {
     /// A chat Valkyrie ended after it idled (backlog #498): a reply resumes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idled: bool,
+    /// A chat's moves out (backlog #505), oldest first, renumbered to the
+    /// sessions running them; `session: 0` where that session is gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_to: Vec<crate::Moved>,
 }

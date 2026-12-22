@@ -24,12 +24,16 @@ export function movedFrom(info: SessionInfo, sessions: SessionInfo[]): { name: s
 export function movesOf(chat: SessionInfo, sessions: SessionInfo[]): (Moved & { live: boolean })[] {
   return [...(chat.moved_to ?? [])].reverse().map((m) => ({
     ...m,
-    live: sessions.some((s) => s.id === m.session && s.origin?.session === chat.id && s.exited === null),
+    live: !gone(m) && sessions.some((s) => s.id === m.session && s.origin?.session === chat.id && s.exited === null),
   }));
 }
 
-/** "Moved to valkyrie · session 14". */
-export const moveLine = (m: Moved) => `Moved to ${base(m.cwd)} · session ${m.session}`;
+/** A move whose session is gone (#505): the daemon says so with session 0,
+ * which no live session ever has (ids count from 1, across upgrades too). */
+export const gone = (m: Moved) => m.session === 0;
+
+/** "Moved to valkyrie · session 14"; "Moved to valkyrie" once it's gone. */
+export const moveLine = (m: Moved) => (gone(m) ? `Moved to ${base(m.cwd)}` : `Moved to ${base(m.cwd)} · session ${m.session}`);
 
 /** Whether a user message is a moved session's first: the brief's pointer. */
 export const isMoveBrief = (text: string) => text.startsWith(`${MOVED_FROM} '`);

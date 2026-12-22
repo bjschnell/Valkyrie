@@ -1443,6 +1443,11 @@ unread?: boolean,
  */
 idled?: boolean, 
 /**
+ * A chat's moves out (backlog #505), oldest first, renumbered to the
+ * sessions running them; `session: 0` where that session is gone.
+ */
+moved_to?: Array<Moved>, 
+/**
  * Its event log's name (`<created ns>-<id>`): stable across daemon restarts.
  */
 key: string, 

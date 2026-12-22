@@ -2033,6 +2033,18 @@ impl Session {
         self.state.locked().chat = Some(path);
     }
 
+    /// The chat it was moved out of (backlog #497), if it was.
+    pub fn origin(&self) -> Option<Origin> {
+        self.state.locked().origin.clone()
+    }
+
+    /// Points it at the chat it came from, as that chat runs now (backlog
+    /// #505: a resume brings the chat back under a new id).
+    pub fn set_origin(&self, origin: Origin) {
+        self.state.locked().origin = Some(origin);
+        self.changed.notify_one();
+    }
+
     /// The links a restore brought back, renumbered (backlog #497).
     pub fn relink(&self, origin: Option<Origin>, moved_to: Vec<Moved>) {
         let mut state = self.state.locked();
