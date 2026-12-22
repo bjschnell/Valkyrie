@@ -56,6 +56,8 @@ export interface Place {
   path: string;
   label: string;
   git: boolean;
+  /** For a folder in a linked worktree, its main checkout (backlog #474). */
+  main?: string;
 }
 
 export interface Places {
@@ -69,6 +71,7 @@ export interface Listing {
   label: string;
   parent: string | null;
   git: boolean;
+  main?: string;
   dirs: Place[];
 }
 
