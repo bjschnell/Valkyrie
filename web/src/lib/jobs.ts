@@ -28,9 +28,11 @@ export type RunState = "running" | "ok" | "failed";
 export const runState = (r: JobRunRecord): RunState =>
   r.ended_ms == null ? "running" : r.ok ? "ok" : "failed";
 
-/** A run's outcome in a word or a few: "running", "ok", or why it failed. */
+/** A run's outcome in a word or a few: "running", "ok", "ok · quiet" (it had
+ * nothing to say, so filed no report), or why it failed. */
 export function runOutcome(r: JobRunRecord): string {
   const s = runState(r);
+  if (s === "ok" && r.quiet) return "ok · quiet";
   return s === "failed" ? (r.why ?? "failed") : s;
 }
 
@@ -142,6 +144,8 @@ export interface Draft {
   /** Minutes; "" for the default. */
   timeoutMin: string;
   push: PushPolicy;
+  /** A run that exits 0 with nothing to say files no report. */
+  quiet: boolean;
   paused: boolean;
 }
 
@@ -161,6 +165,7 @@ export const emptyDraft = (): Draft => ({
   command: "",
   timeoutMin: "",
   push: "on_failure",
+  quiet: false,
   paused: false,
 });
 
@@ -171,6 +176,7 @@ export function toDraft(job: Job): Draft {
   d.folder = job.folder;
   d.push = job.push === "unknown" ? "on_failure" : job.push;
   d.paused = !!job.paused;
+  d.quiet = !!job.quiet;
   d.timeoutMin = job.timeout_secs != null ? String(Math.round((job.timeout_secs / 60) * 100) / 100) : "";
   if (job.run.kind === "agent") {
     d.agent = job.run.agent;
@@ -209,6 +215,7 @@ export function fromDraft(d: Draft, keep?: Job): Job | string {
     push: d.push,
     timeout_secs: timeout,
     paused: d.paused,
+    quiet: d.quiet,
   };
   if (d.kind === "command") {
     const env = d.env.trim() ? parseEnv(d.env) : "inherit";

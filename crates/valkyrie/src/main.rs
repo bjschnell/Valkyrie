@@ -889,6 +889,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             let unattended = unattended.map(|job| valkyrie_proto::Unattended {
                 job,
                 push: push.unwrap_or_default(),
+                quiet: false,
             });
             // Check before spawning so a failed attach can't leave a stray session behind.
             if attach {

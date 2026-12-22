@@ -981,6 +981,12 @@ impl Session {
         self.state.locked().exited
     }
 
+    /// An unattended run that ended ok with nothing to say on a quiet job, so
+    /// filed no report (backlog #514).
+    pub fn went_quiet(&self) -> bool {
+        self.state.locked().run.quiet
+    }
+
     /// The agent's own transcript, once a hook has named it.
     pub fn chat_path(&self) -> Option<PathBuf> {
         self.state.locked().chat.clone()
@@ -1807,12 +1813,20 @@ impl Session {
         };
         // An agent's run that never reached its model server says so (#454);
         // a plain command's output is its own.
-        let ending = if self.adapter.name() == "generic" {
-            ending
-        } else {
+        let agent = self.adapter.name() != "generic";
+        let ending = if agent {
             crate::reports::unreachable(ending, &state.run, &run.job, &self.command)
+        } else {
+            ending
         };
         state.run.reported = true;
+        // A quiet job's run with nothing to say files nothing and pushes
+        // nothing; its job's history marks it quiet (#514).
+        if run.quiet && crate::reports::says_nothing(&ending, &state.run, agent) {
+            state.run.quiet = true;
+            state.log(now, "report", json!({"quiet": true}));
+            return;
+        }
         let report = self.reports.file(
             (self.id, self.created_unix),
             self.cwd.clone(),

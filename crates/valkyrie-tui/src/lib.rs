@@ -13041,6 +13041,7 @@ mod tests {
             push: Default::default(),
             timeout_secs: None,
             paused: false,
+            quiet: true,
             run: JobRun::Agent {
                 agent: "claude".into(),
                 model: "haiku".into(),
@@ -13080,7 +13081,7 @@ mod tests {
             all.contains("mail  0 7 * * *") && all.contains("never"),
             "{all}"
         );
-        assert!(all.contains("claude haiku as inherit"), "{all}");
+        assert!(all.contains("claude haiku as inherit · quiet"), "{all}");
         assert!(all.contains("n new job"), "{all}");
 
         app.on_input(b"\rrp".to_vec()).await;

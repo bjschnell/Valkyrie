@@ -87,6 +87,7 @@ pub(crate) fn run_state(r: &JobRunRecord) -> RunState {
 pub(crate) fn outcome(r: &JobRunRecord) -> String {
     match run_state(r) {
         RunState::Running => "running".into(),
+        RunState::Ok if r.quiet => "ok · quiet".into(),
         RunState::Ok => "ok".into(),
         RunState::Failed => r.why.clone().unwrap_or_else(|| "failed".into()),
     }
@@ -435,6 +436,12 @@ impl Page {
                     }
                 }
                 lines.push(fact("in", j.folder.display().to_string()));
+                if j.quiet {
+                    lines.push(fact(
+                        "when ok",
+                        "quiet if it says nothing: no report".into(),
+                    ));
+                }
                 lines.push(Line::default());
                 let runs = o.runs.as_deref();
                 lines.push(Line::from(vec![
@@ -559,6 +566,9 @@ fn job_rows(v: &JobView, here: bool, now_ms: u64, width: usize, t: &Theme) -> [L
         format!("  {when}").fg(t.muted),
     ]);
     let mut sub = describe(j);
+    if j.quiet {
+        sub.push_str(" · quiet");
+    }
     if let Some(r) = &v.last {
         sub.push_str(&format!(" · last {}", outcome(r)));
     }
@@ -685,6 +695,7 @@ enum Field {
     Command,
     Timeout,
     Push,
+    Quiet,
 }
 
 const AGENTS: [&str; 3] = ["claude", "codex", "pi"];
@@ -718,6 +729,7 @@ struct Form {
     command: LineEdit,
     timeout: LineEdit,
     push: usize,
+    quiet: bool,
     error: Option<String>,
     /// Inside a bracketed paste.
     paste: bool,
@@ -744,6 +756,7 @@ impl Form {
             command: LineEdit::default(),
             timeout: LineEdit::default(),
             push: 0,
+            quiet: false,
             error: None,
             paste: false,
         }
@@ -756,6 +769,7 @@ impl Form {
         f.cron = LineEdit::new(job.cron.clone());
         f.folder = LineEdit::new(job.folder.display().to_string());
         f.push = PUSHES.iter().position(|p| *p == job.push).unwrap_or(0);
+        f.quiet = job.quiet;
         if let Some(s) = job.timeout_secs {
             f.timeout = LineEdit::new(if s % 60 == 0 {
                 (s / 60).to_string()
@@ -827,7 +841,7 @@ impl Form {
         } else {
             out.extend([Field::Command, Field::Env]);
         }
-        out.extend([Field::Timeout, Field::Push]);
+        out.extend([Field::Timeout, Field::Push, Field::Quiet]);
         out
     }
 
@@ -845,7 +859,7 @@ impl Form {
             Field::Mcp => &mut self.mcp,
             Field::Command => &mut self.command,
             Field::Timeout => &mut self.timeout,
-            Field::Kind | Field::Agent | Field::Push => return None,
+            Field::Kind | Field::Agent | Field::Push | Field::Quiet => return None,
         })
     }
 
@@ -872,6 +886,7 @@ impl Form {
             Field::Kind => self.agent_job = !self.agent_job,
             Field::Agent => self.agent = turn(self.agent, AGENTS.len()),
             Field::Push => self.push = turn(self.push, PUSHES.len()),
+            Field::Quiet => self.quiet = !self.quiet,
             _ => {}
         }
     }
@@ -999,6 +1014,7 @@ impl Form {
             push: PUSHES[self.push],
             timeout_secs,
             paused: self.editing.as_ref().is_some_and(|j| j.paused),
+            quiet: self.quiet,
             run,
         })
     }
@@ -1057,6 +1073,7 @@ impl Form {
                     Field::Command => "command",
                     Field::Timeout => "timeout",
                     Field::Push => "push",
+                    Field::Quiet => "when ok",
                 };
                 let mark = if here { "›" } else { " " };
                 let label = format!(" {mark} {name:<11}");
@@ -1086,6 +1103,10 @@ impl Form {
                     Field::Push => {
                         spans.extend(pick(&["on failure", "always", "never"], self.push))
                     }
+                    Field::Quiet => spans.extend(pick(
+                        &["always report", "quiet if it says nothing"],
+                        usize::from(self.quiet),
+                    )),
                     _ => {
                         let edit = match field {
                             Field::Name => &self.name,
@@ -1155,6 +1176,7 @@ fn note(field: Field, agent_job: bool) -> &'static str {
         Field::Cron => "five fields (min hour day month weekday, local) or @hourly, @daily…",
         Field::Folder => "where it runs: an absolute path",
         Field::Kind | Field::Agent | Field::Push => "space or ←/→ to change",
+        Field::Quiet => "quiet: a run that exits 0 with no output files no report",
         Field::Model => "pinned for every run",
         Field::Fallback => "runs once more on this model if the model's server can't be reached",
         Field::Prompt => "@file reads it from the folder at each run",
@@ -1182,6 +1204,7 @@ mod tests {
                 push: PushPolicy::OnFailure,
                 timeout_secs: None,
                 paused: false,
+                quiet: false,
                 run: JobRun::Command {
                     argv: vec!["true".into()],
                     env: JobEnv::Inherit,
@@ -1204,6 +1227,7 @@ mod tests {
             ok,
             why: (ok == Some(false)).then(|| "exited 1".into()),
             report,
+            quiet: false,
             usage: None,
         }
     }
@@ -1366,6 +1390,43 @@ mod tests {
         // A command job has no fallback field.
         f.agent_job = false;
         assert!(!f.fields().contains(&Field::Fallback));
+    }
+
+    /// A quiet job (#514): the dialog's last field toggles it, the list says
+    /// so, and a quiet run reads "ok · quiet".
+    #[test]
+    fn the_dialog_toggles_quiet_and_a_quiet_run_says_so() {
+        let mut job = view("mail", None).job;
+        job.quiet = true;
+        let mut f = Form::edit(&job);
+        assert_eq!(f.job().unwrap(), job, "editing keeps it");
+        assert_eq!(f.fields().last(), Some(&Field::Quiet));
+        f.field = Field::Quiet;
+        f.keys(b" ");
+        assert!(!f.job().unwrap().quiet);
+        f.keys(b"l");
+        assert!(f.job().unwrap().quiet);
+        let quiet = JobRunRecord {
+            ok: Some(true),
+            quiet: true,
+            ..run(1, Some(true), None)
+        };
+        assert_eq!(outcome(&quiet), "ok · quiet");
+        assert_eq!(outcome(&run(1, Some(true), None)), "ok");
+        // The dialog shows it as its last row.
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30)).unwrap();
+        terminal
+            .draw(|frame| f.draw(frame, frame.area(), &crate::theme::VALKYRIE))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let all: String = (0..30)
+            .map(|y| (0..90).map(|x| buffer[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect();
+        assert!(
+            all.contains("when ok") && all.contains("● quiet if it says nothing"),
+            "{all}"
+        );
     }
 
     #[test]

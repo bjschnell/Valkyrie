@@ -568,6 +568,15 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
   makes it a failed report. Nothing is bypassed unless you name the bypass.
 - **Timeout.** A run is killed after `--timeout` (30 minutes by default) and
   reported as timed out.
+- **Quiet when there's nothing to say.** `--quiet` (off by default;
+  `valk jobs edit NAME --no-quiet` turns it off) is for checks that print
+  nothing when all is well, such as an urgent-mail check every few hours. A run
+  that exits 0 with no output, trimmed, files no report and pushes nothing;
+  its history row still records it, as `ok · quiet`. For an agent job the
+  output is its final reply, so its prompt should say to reply with nothing
+  when there's nothing to report. A failure, a timeout or any output files a
+  report as usual, and `--push` decides whether it pushes. The jobs screens in
+  the TUI and the web app set it too (**When ok**).
 - **Overlap.** A fire that comes while the last run is still going is skipped,
   and the skip is recorded.
 - **Durable.** Jobs and their history are kept across restarts and upgrades.

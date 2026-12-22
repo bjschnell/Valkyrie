@@ -939,6 +939,7 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
             unattended: Some(valkyrie_proto::Unattended {
                 job: "nightly".into(),
                 push: valkyrie_proto::PushPolicy::Never,
+                quiet: false,
             }),
             ..spawn(&["sh"], "shell")
         })
@@ -1740,6 +1741,7 @@ fn unattended(script: &str, job: &str, push: valkyrie_proto::PushPolicy) -> Spaw
         unattended: Some(valkyrie_proto::Unattended {
             job: job.into(),
             push,
+            quiet: false,
         }),
         ..sh(script, SIZE)
     }
@@ -1943,6 +1945,7 @@ async fn adding_or_running_a_job_over_the_socket_is_the_users() {
             push: PushPolicy::Never,
             timeout_secs: None,
             paused: false,
+            quiet: false,
             run: JobRun::Command {
                 argv: vec!["true".into()],
                 env: JobEnv::Inherit,

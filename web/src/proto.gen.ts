@@ -975,7 +975,14 @@ timeout_secs?: number | null,
 /**
  * Paused: its fires pass without a run, and none is owed on resume.
  */
-paused?: boolean, run: JobRun, };
+paused?: boolean, 
+/**
+ * A run that exits 0 with nothing to say (empty output, trimmed; an
+ * agent's final reply) files no report and pushes nothing (backlog #514).
+ * Its history row still records it, marked quiet. A failure, a timeout or
+ * any output reports as usual.
+ */
+quiet?: boolean, run: JobRun, };
 
 /**
  * What `ClientMsg::Jobs` asks.
@@ -1072,7 +1079,12 @@ why?: string | null,
 /**
  * The report it filed (#450).
  */
-report?: number | null, usage?: RunUsage | null, };
+report?: number | null, 
+/**
+ * It ended ok with nothing to say, on a quiet job, so it filed no report
+ * (backlog #514).
+ */
+quiet?: boolean, usage?: RunUsage | null, };
 
 /**
  * A job with what the scheduler knows about it.
@@ -2348,7 +2360,11 @@ export type Unattended = {
 /**
  * The job it's a run of, as its report names it.
  */
-job: string, push: PushPolicy, };
+job: string, push: PushPolicy, 
+/**
+ * An ok end with nothing to say files no report (backlog #514).
+ */
+quiet?: boolean, };
 
 /**
  * What the PR poll last read of a pull request it watches (backlog #181,
