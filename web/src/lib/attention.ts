@@ -116,13 +116,23 @@ export const moveKey = (m: Move) => `m${m.kind}:${m.text}`;
 /** What a move's one tap does (#359), where the Inbox can do it itself: approve
  * a plan with a comment its agent hears, ship or accept an item. Else `null`:
  * the row opens what it's about (the PR to merge, the session to answer). */
-export type MoveDo = { label: string; to: "approve"; doc: number } | { label: string; to: "ship" | "accept"; item: number };
+export type MoveDo =
+  | { label: string; to: "approve"; doc: number }
+  /** `number`: the item's `#N` as the move names it, for the toast when the
+   * backlog push hasn't brought the item yet (#476). */
+  | { label: string; to: "ship" | "accept"; item: number; number: number | null };
+
+/** The `#N` a move's text names, if it names one. */
+const named = (text: string): number | null => {
+  const m = /#(\d+)/.exec(text);
+  return m ? Number(m[1]) : null;
+};
 
 export function moveDo(m: Move): MoveDo | null {
   const d: Door = m.door;
   if (m.kind === "approve" && d.to === "doc") return { label: "Approve", to: "approve", doc: d.id };
-  if (m.kind === "ship" && d.to === "item") return { label: "Ship", to: "ship", item: d.id };
-  if (m.kind === "accept" && d.to === "item") return { label: "Accept", to: "accept", item: d.id };
+  if (m.kind === "ship" && d.to === "item") return { label: "Ship", to: "ship", item: d.id, number: named(m.text) };
+  if (m.kind === "accept" && d.to === "item") return { label: "Accept", to: "accept", item: d.id, number: named(m.text) };
   return null;
 }
 
