@@ -124,13 +124,16 @@ export interface FarHost {
   proposalPushes: number;
   launches: LaunchOffer[];
   jobs: JobView[] | null;
+  /** Its unattended runs' reports (#503), newest first: the Inbox lists the
+   * unread ones beside home's, tagged by host. Empty while it isn't connected. */
+  reports: RunReport[];
   /** Its daemon's `boot`, which its items' session ids belong to. */
   boot: number;
 }
 
-type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs">;
+type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports">;
 /** A far host's lists as they are before it connects, and after it drops. */
-const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null });
+const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [] });
 
 export interface Prompt {
   seq: number;
@@ -792,6 +795,9 @@ function onFarPush(name: string, msg: ServerMsg): void {
       break;
     case "jobs":
       patchHost(name, { jobs: msg.jobs });
+      break;
+    case "reports":
+      patchHost(name, { reports: msg.items });
       break;
   }
 }
@@ -2117,14 +2123,18 @@ export async function shipMerged(only: number[], host: string = HOME): Promise<v
   }
 }
 
-/** Marks a report read (#450): it leaves the Inbox for History's Reports. Shown
- * read at once; the daemon's push confirms it. */
-export async function readReport(id: number): Promise<void> {
-  const reports = get().reports;
-  if (!conn || !reports.some((r) => r.id === id && !r.read)) return;
-  set({ reports: reports.map((r) => (r.id === id ? { ...r, read: true } : r)) });
+/** Marks a report on `host` read (#450, #503): it leaves the Inbox, for
+ * History's Reports when it's home's. Shown read at once; the daemon's push
+ * confirms it. */
+export async function readReport(id: number, host: string = HOME): Promise<void> {
+  const c = connOf(host);
+  const reports = host === HOME ? get().reports : (get().hosts[host]?.reports ?? []);
+  if (!c || !reports.some((r) => r.id === id && !r.read)) return;
+  const marked = reports.map((r) => (r.id === id ? { ...r, read: true } : r));
+  if (host === HOME) set({ reports: marked });
+  else patchHost(host, { reports: marked });
   try {
-    await conn.request({ t: "mark_report_read", id });
+    await c.request({ t: "mark_report_read", id });
   } catch (e) {
     toast((e as Error).message);
   }

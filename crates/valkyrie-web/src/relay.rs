@@ -392,7 +392,8 @@ mod tests {
         let r = next().await;
         assert_eq!(r.title, "mail · asked a question · on box");
         assert_eq!(r.tag, "report-4@box");
-        assert_eq!(r.url.as_deref(), Some("/"));
+        // Its own page on that host (#503).
+        assert_eq!(r.url.as_deref(), Some("/#/report/4@box"));
         let n = next().await;
         assert_eq!(n.title, "Valkyrie · on box");
         assert_eq!(n.body, "backup done");
