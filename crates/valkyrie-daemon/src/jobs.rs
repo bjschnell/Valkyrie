@@ -262,6 +262,111 @@ pub(crate) fn check(job: &Job) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a command job whose program a fire couldn't start (backlog #517).
+/// It looks where the spawn will: a bare name on the run's PATH, which is the
+/// daemon's unless the job's env file sets one, and a path from the folder. Only
+/// for a job being added or edited: one that breaks later still fails at its fire.
+fn check_program(job: &Job) -> Result<()> {
+    let JobRun::Command { argv, env } = &job.run else {
+        return Ok(());
+    };
+    let name = argv[0].as_str();
+    let program = Path::new(name);
+    if let Some(rest) = name.strip_prefix("~/") {
+        bail!(
+            "~ isn't expanded in a job's program: write it in full, {}",
+            valkyrie_proto::home_dir().join(rest).display()
+        );
+    }
+    use std::path::Component;
+    if program.is_absolute()
+        || matches!(
+            program.components().next(),
+            Some(Component::CurDir | Component::ParentDir)
+        )
+    {
+        let path = job.folder.join(program);
+        ensure!(
+            !path.is_dir(),
+            "{} is a folder, not a program",
+            path.display()
+        );
+        let Some(found) = as_program(&path) else {
+            bail!("no such program: {}", path.display());
+        };
+        ensure!(executable(&found), not_executable(&found));
+        return Ok(());
+    }
+    let of_file = run_env(job)?
+        .into_iter()
+        .rev()
+        .find_map(|(key, value)| (key == "PATH").then_some(value).flatten());
+    let whose = match (env, &of_file) {
+        (JobEnv::File(file), Some(_)) => format!("the PATH in {}", file.display()),
+        _ => "the daemon's PATH, which can differ from your shell's".to_owned(),
+    };
+    let path = of_file
+        .map(Into::into)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let mut blocked = None;
+    for dir in std::env::split_paths(&path) {
+        let Some(found) = as_program(&job.folder.join(dir).join(program)) else {
+            continue;
+        };
+        if executable(&found) {
+            return Ok(());
+        }
+        blocked.get_or_insert(found);
+    }
+    if let Some(found) = blocked {
+        bail!(not_executable(&found));
+    }
+    if program.components().count() > 1 && as_program(&job.folder.join(program)).is_some() {
+        bail!("{name} is looked for on PATH, not in the job's folder: write ./{name}");
+    }
+    bail!("{name} isn't on {whose}: give its full path");
+}
+
+/// `path` if it's a file, or on Windows with one of the extensions a program has.
+fn as_program(path: &Path) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path.to_owned());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    extensions
+        .split(';')
+        .filter_map(|ext| ext.strip_prefix('.'))
+        .map(|ext| path.with_extension(ext))
+        .find(|p| p.is_file())
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        // SAFETY: a NUL-terminated string that outlives the call.
+        .is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::X_OK) } == 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &Path) -> bool {
+    true
+}
+
+fn not_executable(path: &Path) -> String {
+    let shown = path.display();
+    let with = match path.extension().and_then(|e| e.to_str()) {
+        Some("py") => format!(", or run it as python3 {shown}"),
+        Some("sh") => format!(", or run it as sh {shown}"),
+        _ => String::new(),
+    };
+    format!("{shown} isn't executable: chmod +x it{with}")
+}
+
 /// The program a fire runs. A prompt from a file is read now.
 pub(crate) fn command(job: &Job, folder: &Path) -> Result<Vec<String>> {
     let JobRun::Agent {
@@ -813,6 +918,7 @@ impl Registry {
             JobAction::Put { job, replace } => {
                 let job = *job;
                 check(&job)?;
+                check_program(&job)?;
                 let mut book = jobs.book.locked();
                 match book.jobs.iter_mut().find(|e| e.job.name == job.name) {
                     Some(_) if !replace => bail!("there's already a job named {:?}", job.name),
@@ -1202,6 +1308,143 @@ mod tests {
             },
             ..job(agent("claude", &[]))
         }
+    }
+
+    /// A command job whose program couldn't start is refused as it's added or
+    /// edited, saying the fix, not hours later by its first fire (backlog
+    /// #517).
+    #[cfg(unix)]
+    #[test]
+    fn adding_or_editing_a_command_job_checks_its_program_resolves() {
+        use std::os::unix::fs::PermissionsExt;
+        let (registry, dir) = registry("program");
+        as_caller(None, false);
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let script = dir.join("check_urgent.py");
+        std::fs::write(&script, "#!/bin/sh\ntrue\n").unwrap();
+        mode(&script, 0o644);
+        let env = dir.join("job.env");
+        std::fs::write(&env, format!("PATH={}\n", dir.display())).unwrap();
+        mode(&env, 0o600);
+        let put_env = |program: &str, replace, env: JobEnv| {
+            registry
+                .jobs_request(
+                    JobAction::Put {
+                        job: Box::new(Job {
+                            folder: dir.clone(),
+                            run: JobRun::Command {
+                                argv: vec![program.into()],
+                                env,
+                            },
+                            ..command_job("urgent", "")
+                        }),
+                        replace,
+                    },
+                    None,
+                )
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let put = |program: &str, replace| put_env(program, replace, JobEnv::Inherit);
+        let path = script.display().to_string();
+
+        // As in the #513 cutover: a script without its execute bit.
+        assert_eq!(
+            put(&path, false).unwrap_err(),
+            format!("{path} isn't executable: chmod +x it, or run it as python3 {path}")
+        );
+        assert!(
+            put("./check_urgent.py", false)
+                .unwrap_err()
+                .contains("chmod +x")
+        );
+        assert!(registry.jobs.book.locked().jobs.is_empty());
+
+        let missing = dir.join("gone").display().to_string();
+        let err = put(&missing, false).unwrap_err();
+        assert_eq!(err, format!("no such program: {missing}"));
+        let err = put(&dir.display().to_string(), false).unwrap_err();
+        assert!(err.contains("is a folder"), "{err}");
+        let err = put("valk-no-such-program", false).unwrap_err();
+        assert!(err.contains("isn't on the daemon's PATH"), "{err}");
+        // Typed in a form, where no shell expands it.
+        let err = put("~/bin/x", false).unwrap_err();
+        assert!(err.contains("write it in full"), "{err}");
+
+        mode(&script, 0o755);
+        put(&path, false).unwrap();
+        put("./check_urgent.py", true).unwrap();
+        put("sh", true).unwrap();
+        // The spawn looks for this one on PATH, never in the folder.
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::copy(&script, dir.join("bin/x")).unwrap();
+        let err = put("bin/x", true).unwrap_err();
+        assert!(err.contains("write ./bin/x"), "{err}");
+        // An env file's PATH is the run's.
+        assert!(put("check_urgent.py", true).is_err());
+        put_env("check_urgent.py", true, JobEnv::File(env.clone())).unwrap();
+        let err = put_env("sh", true, JobEnv::File(env)).unwrap_err();
+        assert!(err.contains("isn't on the PATH in"), "{err}");
+
+        // An edit is checked too, and a refused one changes nothing.
+        put(&path, true).unwrap();
+        mode(&script, 0o644);
+        assert!(put(&path, true).unwrap_err().contains("chmod +x"));
+        // One that breaks later still fails at its fire, as it did.
+        let Reply::JobRuns { runs } = registry
+            .jobs_request(
+                JobAction::Run {
+                    name: "urgent".into(),
+                    retry: false,
+                },
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected a run");
+        };
+        let why = runs[0].why.as_deref().unwrap();
+        assert!(why.starts_with("couldn't start: spawn "), "{why}");
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent job's env file is checked as the job is added (backlog #517).
+    #[cfg(unix)]
+    #[test]
+    fn adding_an_agent_job_checks_its_env_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (registry, dir) = registry("addenv");
+        as_caller(None, false);
+        let path = dir.join("api.env");
+        let put = || {
+            let mut run = agent("claude", &[]);
+            if let JobRun::Agent { env, .. } = &mut run {
+                *env = JobEnv::File(path.clone());
+            }
+            registry
+                .jobs_request(
+                    JobAction::Put {
+                        job: Box::new(job(run)),
+                        replace: false,
+                    },
+                    None,
+                )
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let err = put().unwrap_err();
+        assert!(err.contains("reading the env file"), "{err}");
+        std::fs::write(&path, "KEY=x\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = put().unwrap_err();
+        assert!(err.contains("chmod 600 it"), "{err}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        put().unwrap();
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Queue watchers hear of each change to the jobs (backlog #477), and of

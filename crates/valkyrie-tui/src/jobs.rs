@@ -1023,8 +1023,10 @@ impl Form {
         crate::dim(frame, over, t);
         let fields = self.fields();
         let width = over.width.saturating_sub(4).min(78);
-        // The fields, a blank row, and two for the note or the daemon's refusal.
-        let height = (fields.len() as u16 + 5).min(over.height);
+        // The fields, a blank row, and two for the note. A refusal gets more: it
+        // can name a path twice and then the fix (backlog #517).
+        let below = if self.error.is_some() { 5 } else { 2 };
+        let height = (fields.len() as u16 + 3 + below).min(over.height);
         let rect = Rect::new(
             over.x + (over.width.saturating_sub(width)) / 2,
             over.y + over.height.saturating_sub(height) / 2,
@@ -1390,6 +1392,29 @@ mod tests {
         // A command job has no fallback field.
         f.agent_job = false;
         assert!(!f.fields().contains(&Field::Fallback));
+    }
+
+    /// The fix ends the daemon's refusal, so all of it shows (backlog #517).
+    #[test]
+    fn a_refusal_that_names_a_long_path_twice_shows_whole() {
+        let mut page = Page::list();
+        page.keys(b"n", &[], |_| None);
+        let path = "/home/someone/.hermes/scripts/check_urgent.py";
+        page.refused(format!(
+            "{path} isn't executable: chmod +x it, or run it as python3 {path}"
+        ));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|f| {
+                page.form
+                    .as_ref()
+                    .unwrap()
+                    .draw(f, f.area(), &crate::theme::VALKYRIE)
+            })
+            .unwrap();
+        let shown = terminal.backend().to_string();
+        assert_eq!(shown.matches("check_urgent.py").count(), 2, "{shown}");
     }
 
     /// A quiet job (#514): the dialog's last field toggles it, the list says
