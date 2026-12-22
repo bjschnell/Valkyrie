@@ -67,7 +67,7 @@ import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlo
 import { shrinkImage } from "./lib/shrink";
 import { HASH, itemHash } from "./lib/routes";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
-import { editPatch, landed, overlay, statusDone, type Change, type Lists } from "./lib/optimistic";
+import { editPatch, landed, overlay, statusToast, type Change, type Lists, type StatusSaid } from "./lib/optimistic";
 import { answeringLabel, batchSummary, choicesKey, type Answering } from "./lib/answering";
 import {
   keyBytes,
@@ -2017,13 +2017,16 @@ export function setStatuses(ids: number[], status: "open" | "dropped", host: str
 }
 
 /** Sets a backlog item's status at once, with Undo; the daemon hears when that's gone. */
-export function setStatus(id: number, status: Item["status"], host: string = HOME): void {
+/** `said`: what the caller knows of it, for the toast when it isn't in the
+ * list yet, as a Needs you move before the backlog push (#476). */
+export function setStatus(id: number, status: Item["status"], host: string = HOME, said?: StatusSaid): void {
   // As shown: a change still held counts, such as a ship before this reopen.
-  const item = itemsOn(get(), host).find((i) => i.id === id);
+  const items = itemsOn(get(), host);
+  const item = items.find((i) => i.id === id);
   // Reopening one shipped or dropped before it was accepted proposes it again.
   const shown = status === "open" && item?.unaccepted ? "proposed" : status;
   hold(
-    statusDone(item?.status, status, item?.number ?? id),
+    statusToast(items, id, status, said),
     { t: "item", id, patch: { status: shown } },
     () => sendChange(id, { do: "status", status }, host),
     undefined,

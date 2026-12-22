@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { editPatch, landed, overlay, statusDone, type Lists } from "./optimistic";
+import { editPatch, landed, overlay, statusDone, statusToast, type Lists } from "./optimistic";
 import type { Decision, Item, QueueItem } from "../proto";
 
 const item = (id: number, over: Partial<Item> = {}): Item => ({
@@ -113,5 +113,25 @@ describe("statusDone", () => {
     expect(statusDone("shipped", "open", 4)).toBe("Reopened #4");
     expect(statusDone("open", "shipped", 4)).toBe("Shipped #4");
     expect(statusDone("open", "dropped", 4)).toBe("Dropped #4");
+  });
+});
+
+describe("statusToast", () => {
+  it("names the item by its number, from the list when it's there", () => {
+    const items = [item(497, { number: 475, status: "proposed" }), item(490, { number: 468, status: "shipped" })];
+    expect(statusToast(items, 497, "open")).toBe("Accepted #475");
+    expect(statusToast(items, 490, "open")).toBe("Reopened #468");
+  });
+
+  // Backlog #476: Accept in Needs you before the item reached the list toasted
+  // "Reopened #497", a global id that reads as another item.
+  it("takes what the move said when the item isn't in the list", () => {
+    expect(statusToast([], 497, "open", { was: "proposed", number: 475 })).toBe("Accepted #475");
+    expect(statusToast([], 41, "shipped", { number: 359 })).toBe("Shipped #359");
+  });
+
+  it("never claims a reopen, nor shows a global id, when it doesn't know", () => {
+    expect(statusToast([], 497, "open")).toBe("Opened ✓");
+    expect(statusToast([], 497, "shipped", { number: null })).toBe("Shipped ✓");
   });
 });

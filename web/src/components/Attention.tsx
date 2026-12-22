@@ -6,6 +6,7 @@
 import { useMemo, useState } from "react";
 import { attention, bytes, filedLine, moveDo, moveOpens, recordLine, type Attn, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
+import { HOME } from "../lib/fleet";
 import { docHash, HASH } from "../lib/routes";
 import { openToReply } from "../lib/reply";
 import { age } from "../lib/time";
@@ -68,7 +69,8 @@ export function doMove(m: Move): boolean {
   const act = moveDo(m);
   if (!act) return false;
   if (act.to === "approve") void approvePlan(act.doc);
-  else setStatus(act.item, act.to === "ship" ? "shipped" : "open");
+  // An accept's item is proposed; the move names its number (#476).
+  else setStatus(act.item, act.to === "ship" ? "shipped" : "open", HOME, { was: act.to === "accept" ? "proposed" : undefined, number: act.number });
   return true;
 }
 
