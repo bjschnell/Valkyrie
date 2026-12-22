@@ -58,7 +58,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Counts from when a runner picks the job up, so a hang fails fast. A job no
     # runner ever takes is cancelled by GitHub after 15 minutes, whatever this says.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 20 || 45 }}
+    # Intel macOS takes about 15 minutes with nothing cached.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 45 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -105,7 +106,7 @@ jobs:
         # Intel macOS for the same reason as the rust job.
         os: [ubuntu-latest, windows-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 20 || 45 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 45 }}
     steps:
       - uses: actions/checkout@v7
         with:
