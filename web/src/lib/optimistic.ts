@@ -79,10 +79,34 @@ export function editPatch(change: Extract<ItemChange, { do: "edit" }>): Partial<
   return patch;
 }
 
-/** What the toast says a status change did. */
-export function statusDone(was: Item["status"] | undefined, to: Item["status"], id: number): string {
-  if (to === "open") return was === "proposed" ? `Accepted #${id}` : `Reopened #${id}`;
-  if (to === "shipped") return `Shipped #${id}`;
-  if (to === "dropped") return `Dropped #${id}`;
-  return `Moved #${id} to ${to}`;
+/** What the toast says a status change did, naming the item by its number. An
+ * unknown `was` (undefined) is no reopen; with no number it says no number. */
+export function statusDone(was: Item["status"] | undefined, to: Item["status"], number: number | null): string {
+  const n = number == null ? "" : ` #${number}`;
+  const done =
+    to === "open"
+      ? `${was === "proposed" ? "Accepted" : was === undefined ? "Opened" : "Reopened"}${n}`
+      : to === "shipped"
+        ? `Shipped${n}`
+        : to === "dropped"
+          ? `Dropped${n}`
+          : `Moved${n} to ${to}`;
+  return number == null ? `${done} ✓` : done;
+}
+
+/** What the caller knows of an item the list may not have yet: a move in Needs
+ * you says "accept #475" before the backlog push reaches the page. */
+export interface StatusSaid {
+  was?: Item["status"];
+  number: number | null;
+}
+
+/**
+ * The toast for setting item `id` to `to`: from the item as shown, else from
+ * what the caller `said` (backlog #476). Never a global id, which reads as
+ * another item (decision #73), and never "Reopened" without knowing it was closed.
+ */
+export function statusToast(items: Item[], id: number, to: Item["status"], said?: StatusSaid): string {
+  const item = items.find((i) => i.id === id);
+  return item ? statusDone(item.status, to, item.number) : statusDone(said?.was, to, said?.number ?? null);
 }
