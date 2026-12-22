@@ -85,8 +85,10 @@ describe("moves (#359)", () => {
 
   it("do in one tap what the Inbox can, and open the rest", () => {
     expect(moveDo(mv("approve", "approve plan (doc 20)", { to: "doc", id: 20 }))).toEqual({ label: "Approve", to: "approve", doc: 20 });
-    expect(moveDo(mv("ship", "ship #359", { to: "item", id: 41 }))).toEqual({ label: "Ship", to: "ship", item: 41 });
-    expect(moveDo(mv("accept", "accept #360", { to: "item", id: 42 }))).toEqual({ label: "Accept", to: "accept", item: 42 });
+    expect(moveDo(mv("ship", "ship #359", { to: "item", id: 41 }))).toEqual({ label: "Ship", to: "ship", item: 41, number: 359 });
+    expect(moveDo(mv("accept", "accept #360", { to: "item", id: 42 }))).toEqual({ label: "Accept", to: "accept", item: 42, number: 360 });
+    // The item's number is the one the move names; none when it names none (#476).
+    expect(moveDo(mv("accept", "accept the docs card", { to: "item", id: 42 }))?.number).toBeNull();
     const merge = mv("merge", "merge PR #12", { to: "pr", url: "u" });
     expect(moveDo(merge)).toBeNull();
     // A merge opens the review run (#365); another PR move, the PR.
