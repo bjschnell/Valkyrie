@@ -796,15 +796,13 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             // Also after an upgrade: the binary the hook runs may be a new one.
             hook::sync_claude(valkyrie_tui::context_enabled());
             // One daemon per machine on a state dir (backlog #297). An upgrade's new
-            // image already has the sessions: it serves them even if the claim fails.
+            // image takes the claim the old one handed over (#509), before anything
+            // below spawns a process that could inherit it; it already has the
+            // sessions, so it serves them even without the claim.
             #[cfg(unix)]
-            let _claim = match valkyrie_daemon::claim(&state, &socket) {
-                Ok(claim) => Some(claim),
-                Err(e) if resume_fd.is_some() => {
-                    tracing::warn!("serving without this machine's claim: {e:#}");
-                    None
-                }
-                Err(e) => return Err(e),
+            let _claim = match resume_fd {
+                Some(fd) => valkyrie_daemon::resume_claim(fd, &state, &socket),
+                None => Some(valkyrie_daemon::claim(&state, &socket)?),
             };
             if let Some(mode) = autoweb::mode(&socket, dev, web) {
                 autoweb::starting(&mode);
