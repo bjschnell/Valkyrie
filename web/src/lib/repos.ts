@@ -39,14 +39,30 @@ export function addedRepo(before: RepoList | null, after: RepoList, typed: strin
 }
 
 /** The steering new sessions in `dir` get (backlog #453): the deepest folder
- * with a profile that holds it, else full. As the daemon decides it, less its
- * worktree lookup. */
+ * with a profile that holds it, else full. Without a worktree's main checkout;
+ * `steeringFor` takes one. */
 export function profileFor(list: RepoList | null, dir: string): ContextProfile {
-  const under = (folder: string) => dir === folder || dir.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+  return steeringFor(list, dir).profile;
+}
+
+/** The steering new sessions in `dir` get, as the daemon decides it: the
+ * deepest folder with a profile that holds `dir` or, for a worktree, its `main`
+ * checkout; else full. `from` names that folder when only `main` reaches it, so
+ * an inherited value reads as one (backlog #474). */
+export function steeringFor(
+  list: RepoList | null,
+  dir: string,
+  main?: string | null,
+): { profile: ContextProfile; from: string | null } {
+  const holds = (path: string, folder: string) =>
+    path === folder || path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+  const depth = (p: string) => p.split("/").filter(Boolean).length;
+  // Ties go to the later path, as the daemon's sorted list and `max_by_key` do.
   const found = (list?.profiles ?? [])
-    .filter((f) => under(f.path))
-    .sort((a, b) => b.path.length - a.path.length)[0];
-  return found?.profile ?? "full";
+    .filter((f) => holds(dir, f.path) || (main != null && holds(main, f.path)))
+    .sort((a, b) => depth(b.path) - depth(a.path) || (a.path < b.path ? 1 : a.path > b.path ? -1 : 0))[0];
+  if (!found) return { profile: "full", from: null };
+  return { profile: found.profile, from: holds(dir, found.path) ? null : found.label };
 }
 
 /** What each profile gives an agent, in a line. */

@@ -76,12 +76,7 @@ impl Config {
             return ContextProfile::Full;
         }
         let mut places = vec![key(cwd)];
-        if project::in_git(cwd) {
-            let main = key(&project::root(cwd));
-            if !places.contains(&main) {
-                places.push(main);
-            }
-        }
+        places.extend(main_of(cwd));
         self.profiles
             .iter()
             .filter(|(folder, _)| places.iter().any(|p| p.starts_with(folder)))
@@ -101,6 +96,18 @@ impl Config {
                 .collect(),
         }
     }
+}
+
+/// The main checkout `dir` inherits a folder profile from beyond its own path:
+/// for a folder in a linked worktree, that repository's main checkout; `None`
+/// for a main checkout, a folder in one, or a folder outside git. Clients that
+/// can't resolve worktrees get it with the folders they offer (backlog #474).
+pub fn main_of(dir: &Path) -> Option<PathBuf> {
+    if !project::in_git(dir) {
+        return None;
+    }
+    let main = key(&project::root(dir));
+    (!key(dir).starts_with(&main)).then_some(main)
 }
 
 /// How two paths are compared (decision #69): git keeps worktree paths resolved,
@@ -359,6 +366,33 @@ mod tests {
             format!("gitdir: {}\n", private.display()),
         )
         .unwrap();
+    }
+
+    /// What a client needs to show the steering the daemon will give a
+    /// worktree (backlog #474): the main checkout it inherits from.
+    #[test]
+    fn a_worktree_names_its_main_checkout() {
+        let home = tmp("main-of");
+        let home = &home.0;
+        repo(&home.join("repos/app"));
+        worktree(&home.join("repos/app"), &home.join("trees/app-x"), "app-x");
+        std::fs::create_dir_all(home.join("repos/app/src")).unwrap();
+        std::fs::create_dir_all(home.join("trees/app-x/src")).unwrap();
+        std::fs::create_dir_all(home.join("plain")).unwrap();
+
+        assert_eq!(
+            main_of(&home.join("trees/app-x")),
+            Some(home.join("repos/app"))
+        );
+        assert_eq!(
+            main_of(&home.join("trees/app-x/src")),
+            Some(home.join("repos/app"))
+        );
+        // A main checkout, a folder in one, or no repository: nothing to inherit
+        // that the folder's own path doesn't already reach.
+        assert_eq!(main_of(&home.join("repos/app")), None);
+        assert_eq!(main_of(&home.join("repos/app/src")), None);
+        assert_eq!(main_of(&home.join("plain")), None);
     }
 
     #[test]

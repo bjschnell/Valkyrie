@@ -6,7 +6,7 @@ import { TutorButton } from "./Tutor";
 import { MicButton } from "./Mic";
 import { QuotaMeter } from "./Quota";
 import { useRepos } from "./Repos";
-import { isKnown, isScanned, PROFILES, profileFor } from "../lib/repos";
+import { isKnown, isScanned, PROFILES, steeringFor } from "../lib/repos";
 import type { ContextProfile, RepoEdit, RepoList } from "../proto";
 
 type Agent = "claude" | "codex" | "pi" | "copilot" | "shell";
@@ -63,6 +63,9 @@ export function Launcher() {
   const [busy, setBusy] = useState(false);
   const { list: repos, edit } = useRepos();
   const area = useRef<HTMLTextAreaElement>(null);
+  // The main checkouts of worktrees seen, by path, so one picked stays known
+  // after its listing closes.
+  const mains = useRef(new Map<string, string>());
 
   useEffect(() => {
     if (!token) return;
@@ -115,6 +118,13 @@ export function Launcher() {
     setBrowsing(null);
   };
   const label = places ? shortLabel(folder, places.home) : folder;
+  const path = places ? expand(folder, places.home) : folder;
+  // A worktree's main checkout, from a folder offered here: its steering is
+  // what the daemon gives the worktree when it has none of its own (#474).
+  const offered = [...(places?.recent ?? []), ...(browsing ? [browsing, ...browsing.dirs] : [])];
+  const main = offered.find((p) => p.path === path)?.main ?? mains.current.get(path) ?? null;
+  if (main) mains.current.set(path, main);
+  const steering = steeringFor(repos, path, main);
   const agentLabel = AGENTS.find((a) => a.id === agent)!.label;
 
   return (
@@ -218,11 +228,11 @@ export function Launcher() {
             <span className="field-label">Steering</span>
             <select
               aria-label="Steering for this folder"
-              value={profileFor(repos, expand(folder, places.home))}
+              value={steering.profile}
               onChange={(e) =>
                 void edit({
                   do: "profile",
-                  path: expand(folder, places.home),
+                  path,
                   profile: e.target.value as ContextProfile,
                 })
               }
@@ -233,7 +243,9 @@ export function Launcher() {
                 </option>
               ))}
             </select>
-            <span className="field-about">Every new session here and in the folders under it</span>
+            <span className="field-about">
+              {steering.from ? `From ${steering.from}, this worktree's repo` : "Every new session here and in the folders under it"}
+            </span>
           </label>
         )}
 
