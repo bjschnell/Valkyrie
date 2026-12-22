@@ -5,7 +5,8 @@
 // (Disk, Decide, Filed). A turn that ended with nothing on you isn't listed.
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
-import type { Decision, Door, Item, LaunchOffer, LowDisk, Move, QueueItem, SessionInfo } from "../proto";
+import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, Move, QueueItem, SessionInfo } from "../proto";
+import { proposer } from "./jobProposals";
 
 export type AttnKind = "disk" | "ask" | "stuck" | "done" | "move" | "decide" | "filed";
 
@@ -13,11 +14,12 @@ export type AttnKind = "disk" | "ask" | "stuck" | "done" | "move" | "decide" | "
  * goes first: with it full, nothing else gets done (#300). */
 export const ATTN_ORDER: AttnKind[] = ["disk", "ask", "stuck", "done", "move", "decide", "filed"];
 
-/** What a Decide row answers: a decision proposal, or a ready item the
- * supervisor offers to start. */
+/** What a Decide row answers: a decision proposal, a ready item the
+ * supervisor offers to start, or a job an agent proposed (#522). */
 export type Decide =
   | { what: "decision"; decision: Decision }
-  | { what: "launch"; offer: LaunchOffer };
+  | { what: "launch"; offer: LaunchOffer }
+  | { what: "job"; proposal: JobProposal };
 
 export type Attn =
   /** `host`: the session's machine (ADR-0026 §3), `HOME` for this one. */
@@ -55,6 +57,8 @@ export interface Waiting {
   disk?: { low: LowDisk[]; since: number };
   /** Other hosts' waiting sessions (ADR-0026 §3), connected ones only. */
   far?: { host: string; queue: QueueItem[] }[];
+  /** Jobs agents proposed (#522), this daemon's. */
+  jobProposals?: JobProposal[];
 }
 
 /** Everything waiting on the user, in the order it's drawn. Times in ms. */
@@ -76,6 +80,8 @@ export function attention(w: Waiting): Attn[] {
     out.push({ kind: "decide", key: `d${decision.project}#${decision.id}`, since: decision.created * 1000, what: "decision", decision });
   for (const offer of w.launches)
     out.push({ kind: "decide", key: `l${offer.project}:${offer.id}`, since: offer.made * 1000, what: "launch", offer });
+  for (const proposal of w.jobProposals ?? [])
+    out.push({ kind: "decide", key: `j${proposal.id}`, since: proposal.made_ms, what: "job", proposal });
   const byRepo = new Map<string, Item[]>();
   for (const item of w.items.filter(filedByAgent)) {
     const repo = item.project ?? "";
@@ -173,6 +179,13 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
         name: a.offer.title,
         where: `${base(a.offer.project)}#${a.offer.number}`,
         ask: a.offer.why ? `start it? · ${a.offer.why}` : "start it?",
+      };
+    case "job":
+      return {
+        word: "Job",
+        name: a.proposal.job.name,
+        where: `from ${proposer(a.proposal)}`,
+        ask: a.proposal.was ? "a change to approve" : "a new job to approve",
       };
   }
 }

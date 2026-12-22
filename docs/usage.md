@@ -595,6 +595,22 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
   running and retrying a job is for you, from your own terminal or a paired
   device: an agent, or a job's own run, is refused, so nothing schedules work
   for itself. Anyone can list jobs and read their history.
+- **An agent proposes; you approve.** Ask an agent to "make me a job that..."
+  and it drafts one with `valk jobs propose add NAME ...` (the same options as
+  `valk jobs add`), or a change with `valk jobs propose edit NAME ...`, or the
+  MCP tool `propose_job`. The proposal is kept but never scheduled. It waits in
+  Needs you on the TUI and the web app, and pushes to your phone. Its card shows
+  the whole spec, or for a change only what changes, with ⚠ on what gives the
+  run more than the defaults: a bypassed permission, allowed tools, an MCP
+  config, an env file, a program to run. An env file shows as its path. A
+  proposal never reads it; your approval does, as your own add would. **Approve**
+  schedules it (`a` in the TUI), **Edit** opens it in the jobs dialog to change
+  first, and saving there approves it (↩ in the TUI), and **Reject** drops it
+  (`d`). From a terminal, use `valk jobs proposals`, `valk jobs approve ID` and
+  `valk jobs reject ID`. A change is refused if the job changed after it was
+  proposed. A newer proposal from the same session replaces that session's
+  older one, and at most 20 wait. Removing, pausing and running have no
+  proposal route.
 - A finished run's session stays for an hour for you to look at, then closes.
   Its report stays.
 

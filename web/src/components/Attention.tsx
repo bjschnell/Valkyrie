@@ -13,6 +13,7 @@ import { age } from "../lib/time";
 import { answerLaunch, approvePlan, freeDisk, openBacklogAt, setStatus, useApp } from "../store";
 import type { Item, LaunchOffer, Move } from "../proto";
 import { ProposalCard } from "./Decisions";
+import { JobProposalCard } from "./JobProposalCard";
 import { Chevron } from "./icons";
 
 /** Everything waiting on you, in the order it's drawn: one list, one count. */
@@ -24,13 +25,14 @@ export function useAttention(): Attn[] {
   const items = useApp((s) => s.items);
   const disk = useApp((s) => s.disk);
   const hosts = useApp((s) => s.hosts);
+  const jobProposals = useApp((s) => s.jobProposals);
   return useMemo(() => {
     // Another host waits here only while it's connected (ADR-0026 §3).
     const far = Object.entries(hosts)
       .filter(([, h]) => h.status === "open")
       .map(([host, h]) => ({ host, queue: h.queue }));
-    return attention({ queue, moves, proposals, launches, items, disk, far });
-  }, [queue, moves, proposals, launches, items, disk, hosts]);
+    return attention({ queue, moves, proposals, launches, items, disk, far, jobProposals });
+  }, [queue, moves, proposals, launches, items, disk, hosts, jobProposals]);
 }
 
 export type RecordItem = RecordAttn;
@@ -164,7 +166,8 @@ export function RecordRow({
 }
 
 /** The card that answers a record: Accept · Edit · Reject for a decision, Start or
- * Leave for a ready item, Accept or drop for filed items. */
+ * Leave for a ready item, Approve · Edit · Reject for a proposed job, Accept or
+ * drop for filed items. */
 export function RecordCard({ a }: { a: RecordItem }) {
   if (a.kind === "filed") return <FiledCard a={a} />;
   if (a.kind === "disk") return <DiskCard a={a} />;
@@ -173,6 +176,8 @@ export function RecordCard({ a }: { a: RecordItem }) {
       return <ProposalCard d={a.decision} />;
     case "launch":
       return <LaunchCard offer={a.offer} />;
+    case "job":
+      return <JobProposalCard p={a.proposal} />;
   }
 }
 

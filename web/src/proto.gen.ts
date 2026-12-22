@@ -992,13 +992,53 @@ export type JobAction = { "do": "list" }
   | { "do": "remove", name: string, }
   | { "do": "pause", name: string, paused: boolean, }
   | { "do": "run", name: string, retry: boolean, }
-  | { "do": "history", name?: string | null, };
+  | { "do": "history", name?: string | null, }
+  | { "do": "propose", job: Job, replace: boolean, }
+  | { "do": "answer", id: number, approve: boolean, job?: Job | null, };
 
 /**
  * Where a run's credentials come from. Valkyrie never keeps them: a file is
  * read when the job fires and its values go only to the run's environment.
  */
 export type JobEnv = "inherit" | { "file": string };
+
+/**
+ * A job an agent drafted (backlog #522): kept, never scheduled, until the
+ * user approves it in Needs you, which is what adds or changes the job.
+ * Adding or changing a job straight away stays the user's (#479).
+ */
+export type JobProposal = { 
+/**
+ * Unique and increasing, never reused.
+ */
+id: number, 
+/**
+ * The job as it would be added, or as the edit would leave it.
+ */
+job: Job, 
+/**
+ * An edit: the job as it stood when this was proposed, to show the
+ * change. Approving is refused once the job is no longer this. `None`: a
+ * new job.
+ */
+was?: Job | null, 
+/**
+ * The agent that proposed it: `claude`, `an unattended run`.
+ */
+by: string, 
+/**
+ * Its session and that session's `created_unix`, when known. A newer
+ * proposal from the same session replaces this one.
+ */
+session?: [number, number] | null, 
+/**
+ * That session's name, as it was then.
+ */
+session_name?: string | null, 
+/**
+ * ms since the epoch.
+ */
+made_ms: number, };
 
 /**
  * What a fire runs.
@@ -1810,7 +1850,12 @@ against: Array<string>, worktrees: Array<Worktree>, }
   | { "t": "served_to", sessions: Array<ServedTo>, }
   | { "t": "overrides", policies: Array<PolicyOverrides>, }
   | { "t": "wiki_page", page: WikiPage, }
-  | { "t": "jobs", jobs: Array<JobView>, }
+  | { "t": "jobs", jobs: Array<JobView>, 
+/**
+ * Jobs agents drafted, waiting on the user (backlog #522), oldest first.
+ */
+proposals?: Array<JobProposal>, }
+  | { "t": "job_proposed", proposal: JobProposal, }
   | { "t": "chat_settings", settings: ChatSettings, }
   | { "t": "past_chat", transcript?: string | null, 
 /**
@@ -2098,7 +2143,11 @@ launches?: Array<LaunchOffer>, }
 plans?: Array<PlanQuota>, }
   | { "t": "disk", low: Array<LowDisk>, }
   | { "t": "reports", items: Array<RunReport>, }
-  | { "t": "jobs", jobs: Array<JobView>, }
+  | { "t": "jobs", jobs: Array<JobView>, 
+/**
+ * Jobs agents drafted, waiting on the user (backlog #522), oldest first.
+ */
+proposals?: Array<JobProposal>, }
   | { "t": "clipboard", session: number, text: string, }
   | { "t": "graphics", session: number, x: number, y: number, data: string, };
 

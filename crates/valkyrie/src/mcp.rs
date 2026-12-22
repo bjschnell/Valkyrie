@@ -205,6 +205,34 @@ fn tools() -> Value {
             }, "required": ["page", "title", "body"]}
         },
         {
+            "name": "list_jobs",
+            "description": "The scheduled jobs on this machine's Valkyrie (cron line, what each runs, its next fire and last run), and the job proposals waiting on the user.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "propose_job",
+            "description": "Draft a scheduled job, or a change to one, for the user to approve: you can't add or edit jobs yourself. It waits in their Needs you with the full spec shown, and is scheduled only once they approve it. A newer proposal from this session replaces your last one. An agent job takes agent, model, prompt and env; a command job takes command instead. Paths are absolute; an env file is named, never read here.",
+            "inputSchema": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "The job's name; with edit, the job to change"},
+                "edit": {"type": "boolean", "description": "Change the job of that name: only the fields given change"},
+                "cron": {"type": "string", "description": "Five fields (minute hour day month weekday, local time) or @hourly, @daily, @weekly, @monthly, @yearly"},
+                "folder": {"type": "string", "description": "Where it runs (default: here)"},
+                "agent": {"type": "string", "enum": ["claude", "codex", "pi"]},
+                "model": {"type": "string", "description": "Pinned for every run"},
+                "fallback_model": {"type": "string", "description": "Run once more on this model when the model server can't be reached; none clears it"},
+                "prompt": {"type": "string", "description": "What to ask, or @FILE relative to the folder"},
+                "env": {"type": "string", "description": "The account: an absolute path to a chmod 600 KEY=VALUE file, or inherit for the daemon's login. Required for an agent job"},
+                "permission": {"type": "string", "description": "Claude's --permission-mode, or Codex's --sandbox (default read-only)"},
+                "allow": {"type": "array", "items": {"type": "string"}, "description": "Tools it may use (Claude's --allowedTools, pi's --tools)"},
+                "mcp_config": {"type": "string", "description": "Claude's --mcp-config"},
+                "command": {"type": "array", "items": {"type": "string"}, "description": "A plain command and its arguments, instead of an agent"},
+                "profile": {"type": "string", "enum": ["full", "lean", "none"]},
+                "push": {"type": "string", "enum": ["always", "failure", "never"], "description": "When its report pushes to the phone (default failure)"},
+                "timeout": {"type": "string", "description": "e.g. 90s, 30m, 2h (default 30m)"},
+                "quiet": {"type": "boolean", "description": "A run that exits 0 with nothing to say files no report"}
+            }, "required": ["name"]}
+        },
+        {
             "name": "project_health",
             "description": "How this project's decisions stand: counts, and which may be out of date.",
             "inputSchema": {"type": "object", "properties": {}}
@@ -216,6 +244,46 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
     let all = || client.decisions(Some(cwd.to_path_buf()));
     match name {
         "list_wiki" | "get_wiki_page" | "write_wiki_page" => wiki(cwd, name, args),
+        "list_jobs" => {
+            let valkyrie_proto::Reply::Jobs { jobs, proposals } =
+                client.jobs(valkyrie_proto::JobAction::List).await?
+            else {
+                anyhow::bail!("unexpected reply");
+            };
+            let mut out = String::new();
+            for v in &jobs {
+                let next = v
+                    .next_ms
+                    .map(|ms| format!(", next {}", crate::jobs::when(ms)))
+                    .unwrap_or_default();
+                let paused = if v.job.paused { ", paused" } else { "" };
+                out += &format!("{} [{}{paused}{next}]\n", v.job.name, v.job.cron);
+                for f in valkyrie_proto::job::spec(&v.job).into_iter().skip(1) {
+                    out += &format!("    {}: {}\n", f.label, f.value);
+                }
+            }
+            if jobs.is_empty() {
+                out += "No jobs.\n";
+            }
+            if !proposals.is_empty() {
+                out += "\nProposed, waiting on the user:\n";
+            }
+            for p in &proposals {
+                out += &crate::jobs::describe(p);
+            }
+            Ok(out)
+        }
+        "propose_job" => {
+            let name = args["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("a job needs a name"))?
+                .to_owned();
+            let spec = crate::jobs::Spec::from_json(args, cwd)?;
+            let edit = args["edit"].as_bool().unwrap_or(false);
+            let p = crate::jobs::propose(client, name, spec, edit).await?;
+            Ok(crate::jobs::proposed(&p))
+        }
         "set_wrap" => {
             let session = std::env::var("VALK_SESSION")
                 .ok()

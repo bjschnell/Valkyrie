@@ -1976,7 +1976,7 @@ async fn adding_or_running_a_job_over_the_socket_is_the_users() {
             );
         }
     }
-    let Reply::Jobs { jobs } = client.jobs(JobAction::List).await.unwrap() else {
+    let Reply::Jobs { jobs, .. } = client.jobs(JobAction::List).await.unwrap() else {
         panic!("expected jobs");
     };
     assert_eq!(jobs.len(), usize::from(at_a_terminal));

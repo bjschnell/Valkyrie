@@ -31,7 +31,8 @@ import { reportHash } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
-import { jobAct, jobRuns, jobsOn, putJob, sessionsOn, statusOn, useApp } from "../store";
+import { answerJob, jobAct, jobRuns, jobsOn, putJob, sessionsOn, statusOn, useApp } from "../store";
+import { proposer } from "../lib/jobProposals";
 import { HOME, sessionHash } from "../lib/fleet";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { StateIcon } from "./bits";
@@ -336,8 +337,11 @@ export function JobPage({ name, host }: { name: string; host: string }) {
 }
 
 /** Adds a job (`name` null) or edits one. What it says is the daemon's to check. */
-export function JobForm({ name, host }: { name: string | null; host: string }) {
-  const editing = useApp((s) => (name === null ? undefined : jobsOn(s, host)?.find((x) => x.job.name === name)?.job));
+export function JobForm({ name, host, proposal }: { name: string | null; host: string; proposal?: number }) {
+  // A proposed job (#522) fills the dialog, and saving approves it as edited.
+  const proposed = useApp((s) => (proposal === undefined ? undefined : s.jobProposals.find((p) => p.id === proposal)));
+  const stored = useApp((s) => (name === null ? undefined : jobsOn(s, host)?.find((x) => x.job.name === name)?.job));
+  const editing = proposed?.job ?? stored;
   const [d, setD] = useState<Draft>(() => (editing ? toDraft(editing) : emptyDraft()));
   const [seeded, setSeeded] = useState<Job | undefined>(editing);
   const [err, setErr] = useState<string | null>(null);
@@ -348,12 +352,12 @@ export function JobForm({ name, host }: { name: string | null; host: string }) {
     setD(toDraft(editing));
   }
   const set = <K extends keyof Draft>(k: K, value: Draft[K]) => setD((x) => ({ ...x, [k]: value }));
-  const back = () => (name === null ? toJobs() : (location.hash = jobHash(name, host)));
+  const back = () => (proposal !== undefined ? (location.hash = HASH.inbox) : name === null ? toJobs() : (location.hash = jobHash(name, host)));
   const save = async () => {
     const job = fromDraft(d, editing);
     if (typeof job === "string") return setErr(job);
     setBusy(true);
-    const refused = await putJob(job, name !== null, host);
+    const refused = proposal !== undefined ? await answerJob(proposal, true, job) : await putJob(job, name !== null, host);
     setBusy(false);
     if (refused) return setErr(refused);
     location.replace(jobHash(job.name, host));
@@ -380,13 +384,17 @@ export function JobForm({ name, host }: { name: string | null; host: string }) {
           <Back />
         </button>
         <div className="title">
-          <h1 className="title-name">{name === null ? "New job" : `Edit ${name}`}</h1>
+          <h1 className="title-name">
+            {proposed ? (proposed.was ? `Approve the change to ${proposed.job.name}` : "Approve a new job") : name === null ? "New job" : `Edit ${name}`}
+          </h1>
+          {proposed && <div className="title-sub">proposed by {proposer(proposed)}</div>}
           {host !== HOME && <div className="title-sub">on {host}</div>}
         </div>
       </header>
       <HostGate host={host}>
       <main className="launcher job-form">
-        {name === null && (
+        {proposal !== undefined && !proposed && <p className="job-form-err">This proposal was answered or replaced.</p>}
+        {(name === null && !proposed?.was) && (
           <label className="field">
             <span className="field-label">Name</span>
             <input autoFocus value={d.name} onChange={(e) => set("name", e.target.value)} />
@@ -460,7 +468,7 @@ export function JobForm({ name, host }: { name: string | null; host: string }) {
       </HostGate>
       <footer className="dock item-dock">
         <button className="primary save" disabled={busy} onClick={() => void save()}>
-          {busy ? "Saving…" : "Save"}
+          {busy ? "Saving…" : proposal !== undefined ? "Approve" : "Save"}
         </button>
       </footer>
     </div>

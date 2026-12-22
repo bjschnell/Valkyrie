@@ -210,6 +210,149 @@ pub struct JobView {
     pub last: Option<JobRunRecord>,
 }
 
+/// A job an agent drafted (backlog #522): kept, never scheduled, until the
+/// user approves it in Needs you, which is what adds or changes the job.
+/// Adding or changing a job straight away stays the user's (#479).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct JobProposal {
+    /// Unique and increasing, never reused.
+    pub id: u64,
+    /// The job as it would be added, or as the edit would leave it.
+    pub job: Job,
+    /// An edit: the job as it stood when this was proposed, to show the
+    /// change. Approving is refused once the job is no longer this. `None`: a
+    /// new job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Box<Job>>,
+    /// The agent that proposed it: `claude`, `an unattended run`.
+    pub by: String,
+    /// Its session and that session's `created_unix`, when known. A newer
+    /// proposal from the same session replaces this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<(SessionId, u64)>,
+    /// That session's name, as it was then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
+    /// ms since the epoch.
+    pub made_ms: u64,
+}
+
+/// One line of a job's spec as a proposal shows it (backlog #522): what it is,
+/// its value, and whether it hands the run more than it gets by default (a
+/// bypassed permission, tools, an env file, a program to run), which the user
+/// should look at before approving. An env file is its path, never its contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecField {
+    pub label: &'static str,
+    pub value: String,
+    pub flag: bool,
+}
+
+/// Permissions that let the run act without asking: Claude's
+/// `bypassPermissions`, Codex's `danger-full-access`.
+pub fn bypasses(permission: &str) -> bool {
+    let p = permission.to_ascii_lowercase();
+    p.contains("bypass") || p.contains("danger") || p.contains("full-access")
+}
+
+/// A job's spec, a line per field that's set, in the order a proposal shows it.
+pub fn spec(job: &Job) -> Vec<SpecField> {
+    let f = |label, value: String, flag| SpecField { label, value, flag };
+    let mut out = vec![
+        f("name", job.name.clone(), false),
+        f("cron", job.cron.clone(), false),
+        f("folder", job.folder.display().to_string(), false),
+    ];
+    let env = match &job.run {
+        JobRun::Agent {
+            agent,
+            model,
+            fallback_model,
+            prompt,
+            env,
+            permission,
+            allowed_tools,
+            mcp_config,
+        } => {
+            out.push(f("agent", agent.clone(), false));
+            out.push(f("model", model.clone(), false));
+            if let Some(m) = fallback_model {
+                out.push(f("fallback", m.clone(), false));
+            }
+            out.push(f("prompt", prompt.clone(), false));
+            if let Some(p) = permission {
+                out.push(f("permission", p.clone(), bypasses(p)));
+            }
+            if !allowed_tools.is_empty() {
+                out.push(f("allow", allowed_tools.join(", "), true));
+            }
+            if let Some(m) = mcp_config {
+                out.push(f("mcp config", m.display().to_string(), true));
+            }
+            env
+        }
+        JobRun::Command { argv, env } => {
+            out.push(f("command", shell_words(argv), true));
+            env
+        }
+    };
+    out.push(f("env", env.describe(), matches!(env, JobEnv::File(_))));
+    if let Some(p) = job.profile {
+        out.push(f("profile", p.as_str().to_owned(), false));
+    }
+    out.push(f("push", job.push.as_str().to_owned(), false));
+    out.push(f(
+        "timeout",
+        format!("{} min", job.timeout_secs().div_ceil(60)),
+        false,
+    ));
+    if job.quiet {
+        out.push(f("quiet", "yes".to_owned(), false));
+    }
+    out
+}
+
+/// What changed from `was` to `job`: each field whose value differs, as (label,
+/// before, after, flag); a field one side lacks is empty there.
+pub fn spec_diff(was: &Job, job: &Job) -> Vec<(&'static str, String, String, bool)> {
+    let (before, after) = (spec(was), spec(job));
+    let mut labels: Vec<&'static str> = after.iter().map(|f| f.label).collect();
+    for f in &before {
+        if !labels.contains(&f.label) {
+            labels.push(f.label);
+        }
+    }
+    labels
+        .into_iter()
+        .filter_map(|label| {
+            let b = before.iter().find(|f| f.label == label);
+            let a = after.iter().find(|f| f.label == label);
+            let value = |f: Option<&SpecField>| f.map(|f| f.value.clone()).unwrap_or_default();
+            let (bv, av) = (value(b), value(a));
+            (bv != av).then(|| (label, bv, av, a.is_some_and(|f| f.flag)))
+        })
+        .collect()
+}
+
+/// A command line as a shell would read it back: words with spaces or quotes
+/// are quoted.
+pub fn shell_words(argv: &[String]) -> String {
+    argv.iter()
+        .map(|w| {
+            if !w.is_empty()
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./=:,@%+~".contains(c))
+            {
+                w.clone()
+            } else {
+                format!("'{}'", w.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// What `ClientMsg::Jobs` asks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -239,11 +382,77 @@ pub enum JobAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Drafts a job for the user to approve (backlog #522): a new one, or with
+    /// `replace` a change to the one of that name. Anyone may; it's checked
+    /// without reading its env file. Replies `JobProposed`.
+    Propose {
+        job: Box<Job>,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Approves or rejects a proposal; the user's only. Approving adds or
+    /// changes the job, as `job` when given (the proposal as the user edited
+    /// it; an edit keeps its name). Replies `Jobs`.
+    Answer {
+        id: u64,
+        approve: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<Box<Job>>,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spec_flags_what_hands_the_run_more_and_a_diff_names_the_change() {
+        let job = |tools: &[&str], permission: Option<&str>| Job {
+            name: "mail".into(),
+            cron: "0 7 * * *".into(),
+            folder: "/h".into(),
+            profile: None,
+            push: PushPolicy::OnFailure,
+            timeout_secs: None,
+            paused: false,
+            quiet: false,
+            run: JobRun::Agent {
+                agent: "claude".into(),
+                model: "haiku".into(),
+                fallback_model: None,
+                prompt: "@mail.md".into(),
+                env: JobEnv::File("/h/.config/valk/api.env".into()),
+                permission: permission.map(str::to_owned),
+                allowed_tools: tools.iter().map(|t| t.to_string()).collect(),
+                mcp_config: None,
+            },
+        };
+        let flagged: Vec<_> = spec(&job(&["Read", "Bash(gh:*)"], Some("bypassPermissions")))
+            .into_iter()
+            .filter(|f| f.flag)
+            .map(|f| (f.label, f.value))
+            .collect();
+        assert_eq!(
+            flagged,
+            [
+                ("permission", "bypassPermissions".to_owned()),
+                ("allow", "Read, Bash(gh:*)".to_owned()),
+                ("env", "/h/.config/valk/api.env".to_owned()),
+            ]
+        );
+        let change = spec_diff(&job(&[], None), &job(&["Read"], Some("acceptEdits")));
+        assert_eq!(
+            change,
+            [
+                ("permission", String::new(), "acceptEdits".into(), false),
+                ("allow", String::new(), "Read".into(), true),
+            ]
+        );
+        assert_eq!(
+            shell_words(&["sh".into(), "-c".into(), "echo it's".into()]),
+            "sh -c 'echo it'\\''s'"
+        );
+    }
 
     #[test]
     fn an_agent_job_without_env_does_not_read() {

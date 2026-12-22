@@ -17,6 +17,12 @@
 //! path, so the daemon's agent markers are stripped from it as from any
 //! session. An unattended session counts as an agent to the daemon (see
 //! `context.rs`), so nothing a job runs can merge, ship or accept.
+//!
+//! Adding, changing, removing, pausing or running a job is the user's (#479).
+//! An agent can draft one (backlog #522): the proposal is kept beside the jobs,
+//! never scheduled, and waits in Needs you until the user approves it, which is
+//! what adds or changes the job. A proposal is checked without reading its env
+//! file: only that the path is a file its owner alone can read.
 
 use crate::Registry;
 use crate::cron::Cron;
@@ -27,8 +33,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use valkyrie_proto::{
-    Job, JobAction, JobEnv, JobRun, JobRunRecord, JobView, PushPolicy, Reply, RunUsage, Size,
-    SpawnSpec, Trigger, Unattended,
+    Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, PushPolicy, Reply,
+    RunUsage, Size, SpawnSpec, Trigger, Unattended,
 };
 
 /// Between looks at the jobs and their runs.
@@ -52,6 +58,8 @@ type OpenRun = (u64, (u32, u64), u64, String, Option<Job>);
 /// A finished run's session stays this long to look at, then closes.
 const CLOSE_AFTER_MS: u64 = 3_600_000;
 pub(crate) const AGENTS: [&str; 3] = ["claude", "codex", "pi"];
+/// Proposals kept waiting at most: a newer one past this drops the oldest.
+const KEEP_PROPOSALS: usize = 20;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Book {
@@ -62,6 +70,11 @@ struct Book {
     /// Oldest first.
     #[serde(default)]
     runs: Vec<JobRunRecord>,
+    /// Jobs agents drafted, waiting on the user (backlog #522), oldest first.
+    #[serde(default)]
+    proposals: Vec<JobProposal>,
+    #[serde(default)]
+    next_proposal: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -72,8 +85,9 @@ struct Entry {
     since_ms: u64,
 }
 
-/// The jobs as clients see them, pushed to queue watchers on each change.
-pub(crate) type Held = Arc<Vec<JobView>>;
+/// The jobs as clients see them, and the proposals waiting on the user,
+/// pushed to queue watchers on each change.
+pub(crate) type Held = Arc<(Vec<JobView>, Vec<JobProposal>)>;
 
 pub struct Jobs {
     book: Mutex<Book>,
@@ -87,7 +101,10 @@ impl Jobs {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let held = Arc::new(Self::views(&book, now_ms(), &jiff::tz::TimeZone::system()));
+        let held = Arc::new((
+            Self::views(&book, now_ms(), &jiff::tz::TimeZone::system()),
+            book.proposals.clone(),
+        ));
         Self {
             book: Mutex::new(book),
             path,
@@ -102,7 +119,10 @@ impl Jobs {
 
     /// Tells watchers about `book`, if what they'd see changed.
     fn publish(&self, book: &Book) {
-        let views = Self::views(book, now_ms(), &jiff::tz::TimeZone::system());
+        let views = (
+            Self::views(book, now_ms(), &jiff::tz::TimeZone::system()),
+            book.proposals.clone(),
+        );
         self.tx.send_if_modified(|held| {
             if **held == views {
                 return false;
@@ -200,8 +220,24 @@ pub(crate) fn due(cron: &Cron, since: u64, now: u64, tz: &jiff::tz::TimeZone) ->
     })
 }
 
+/// How far a check may look at a job's env file.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum EnvFile {
+    /// Read it, as a fire will: the user's add or edit.
+    Read,
+    /// Only that it's a file its owner alone can read: an agent's proposal
+    /// (backlog #522), which never reads what's in it.
+    Stat,
+}
+
 /// Refuses a job that can't run as it stands.
 pub(crate) fn check(job: &Job) -> Result<()> {
+    check_with(job, EnvFile::Read)
+}
+
+/// Refuses a job that can't run as it stands, looking at its env file only as
+/// far as `env_file` allows.
+pub(crate) fn check_with(job: &Job, env_file: EnvFile) -> Result<()> {
     let name = job.name.trim();
     ensure!(!name.is_empty(), "a job needs a name");
     ensure!(
@@ -245,7 +281,7 @@ pub(crate) fn check(job: &Job) -> Result<()> {
             }
             ensure!(!prompt.trim().is_empty(), "an agent job needs a prompt");
             if let JobEnv::File(path) = env {
-                read_env_file(path)?;
+                look_at_env_file(path, env_file)?;
             }
             command(job, &job.folder)?;
         }
@@ -255,18 +291,25 @@ pub(crate) fn check(job: &Job) -> Result<()> {
                 "a command job needs a program"
             );
             if let JobEnv::File(path) = env {
-                read_env_file(path)?;
+                look_at_env_file(path, env_file)?;
             }
         }
     }
     Ok(())
 }
 
+fn look_at_env_file(path: &Path, how: EnvFile) -> Result<()> {
+    match how {
+        EnvFile::Read => read_env_file(path).map(drop),
+        EnvFile::Stat => stat_env_file(path),
+    }
+}
+
 /// Refuses a command job whose program a fire couldn't start (backlog #517).
 /// It looks where the spawn will: a bare name on the run's PATH, which is the
 /// daemon's unless the job's env file sets one, and a path from the folder. Only
 /// for a job being added or edited: one that breaks later still fails at its fire.
-fn check_program(job: &Job) -> Result<()> {
+fn check_program(job: &Job, env_file: EnvFile) -> Result<()> {
     let JobRun::Command { argv, env } = &job.run else {
         return Ok(());
     };
@@ -295,6 +338,11 @@ fn check_program(job: &Job) -> Result<()> {
             bail!("no such program: {}", path.display());
         };
         ensure!(executable(&found), not_executable(&found));
+        return Ok(());
+    }
+    // A bare name is looked for on the run's PATH, which its env file can set:
+    // a proposal can't read that, so the user's approval checks it.
+    if env_file == EnvFile::Stat && matches!(env, JobEnv::File(_)) {
         return Ok(());
     }
     let of_file = run_env(job)?
@@ -456,9 +504,9 @@ pub(crate) fn command(job: &Job, folder: &Path) -> Result<Vec<String>> {
     Ok(argv)
 }
 
-/// An env file's variables. Refused unless only its owner can read it, since
-/// it holds an account's credentials.
-pub(crate) fn read_env_file(path: &Path) -> Result<Vec<(String, Option<String>)>> {
+/// Refuses an env file that isn't an absolute path to a file its owner alone
+/// can read. Its contents are never opened.
+fn stat_env_file(path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute(),
         "the env file must be an absolute path: {}",
@@ -478,6 +526,13 @@ pub(crate) fn read_env_file(path: &Path) -> Result<Vec<(String, Option<String>)>
             mode & 0o777
         );
     }
+    Ok(())
+}
+
+/// An env file's variables. Refused unless only its owner can read it, since
+/// it holds an account's credentials.
+pub(crate) fn read_env_file(path: &Path) -> Result<Vec<(String, Option<String>)>> {
+    stat_env_file(path)?;
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading the env file {}", path.display()))?;
     let mut vars = Vec::new();
@@ -896,12 +951,17 @@ impl Registry {
         let tz = jiff::tz::TimeZone::system();
         let list = |book: &Book| Reply::Jobs {
             jobs: Jobs::views(book, now, &tz),
+            proposals: book.proposals.clone(),
         };
         // A job is lasting and runs later with nobody watching, on the user's
         // login and tools: adding, changing or starting one is the user's, as
-        // merging is (backlog #479). Reading them is anyone's.
+        // merging is (backlog #479). Reading them is anyone's, and so is
+        // drafting one for the user to approve (#522).
+        let caller = self.caller(peer);
         let what = match &action {
-            JobAction::List | JobAction::History { .. } => None,
+            JobAction::List | JobAction::History { .. } | JobAction::Propose { .. } => None,
+            JobAction::Answer { approve: true, .. } => Some("approving a job"),
+            JobAction::Answer { approve: false, .. } => Some("rejecting a job"),
             JobAction::Put { replace: false, .. } => Some("adding a job"),
             JobAction::Put { replace: true, .. } => Some("editing a job"),
             JobAction::Remove { .. } => Some("removing a job"),
@@ -910,30 +970,114 @@ impl Registry {
             JobAction::Run { retry: false, .. } => Some("running a job"),
             JobAction::Run { retry: true, .. } => Some("retrying a job"),
         };
-        if let Some(what) = what {
-            self.caller(peer).vouch(what)?;
+        if let Some(what) = what
+            && let Err(e) = caller.vouch(what)
+        {
+            // An agent asked to make a job has a way that the user approves.
+            return Err(match &action {
+                JobAction::Put { replace, .. } => anyhow::anyhow!(
+                    "{e}, or propose it for the user to approve: valk jobs propose {} (MCP propose_job)",
+                    if *replace { "edit" } else { "add" }
+                ),
+                _ => e,
+            });
         }
         match action {
             JobAction::List => Ok(list(&jobs.book.locked())),
             JobAction::Put { job, replace } => {
                 let job = *job;
                 check(&job)?;
-                check_program(&job)?;
+                check_program(&job, EnvFile::Read)?;
                 let mut book = jobs.book.locked();
-                match book.jobs.iter_mut().find(|e| e.job.name == job.name) {
-                    Some(_) if !replace => bail!("there's already a job named {:?}", job.name),
-                    Some(e) => {
-                        // A new line starts from now: no fire is owed for the old one.
-                        if e.job.cron != job.cron {
-                            e.since_ms = now;
-                        }
-                        e.job = job;
-                    }
-                    None if replace => bail!("no job named {:?}", job.name),
-                    None => book.jobs.push(Entry { job, since_ms: now }),
-                }
+                put(&mut book, job, replace, now)?;
                 jobs.save(&book);
                 Ok(list(&book))
+            }
+            JobAction::Propose { job, replace } => {
+                let job = *job;
+                check_with(&job, EnvFile::Stat)?;
+                check_program(&job, EnvFile::Stat)?;
+                let by = caller.agent.clone().unwrap_or_else(|| "you".to_owned());
+                let (session, session_name) = caller
+                    .session
+                    .as_ref()
+                    .map(|s| {
+                        let info = s.info();
+                        (Some((info.id, info.created_unix)), Some(info.name))
+                    })
+                    .unwrap_or_default();
+                let mut book = jobs.book.locked();
+                let was = match book.jobs.iter().find(|e| e.job.name == job.name) {
+                    Some(_) if !replace => bail!(
+                        "there's already a job named {:?}: propose an edit to it",
+                        job.name
+                    ),
+                    Some(e) if e.job == job => bail!("that's how {:?} already is", job.name),
+                    Some(e) => Some(Box::new(e.job.clone())),
+                    None if replace => bail!("no job named {:?}", job.name),
+                    None => None,
+                };
+                // A newer draft from the same session replaces its last one.
+                if session.is_some() {
+                    book.proposals.retain(|p| p.session != session);
+                }
+                book.next_proposal += 1;
+                let proposal = JobProposal {
+                    id: book.next_proposal,
+                    job,
+                    was,
+                    by,
+                    session,
+                    session_name,
+                    made_ms: now,
+                };
+                book.proposals.push(proposal.clone());
+                let over = book.proposals.len().saturating_sub(KEEP_PROPOSALS);
+                book.proposals.drain(..over);
+                jobs.save(&book);
+                Ok(Reply::JobProposed {
+                    proposal: Box::new(proposal),
+                })
+            }
+            JobAction::Answer { id, approve, job } => {
+                let proposal = {
+                    let book = jobs.book.locked();
+                    let Some(p) = book.proposals.iter().find(|p| p.id == id) else {
+                        bail!("no job proposal {id}: answered already, or replaced");
+                    };
+                    p.clone()
+                };
+                if approve {
+                    let job = job.map_or(proposal.job.clone(), |j| *j);
+                    if proposal.was.is_some() {
+                        ensure!(
+                            job.name == proposal.job.name,
+                            "an edit keeps its job's name, {:?}",
+                            proposal.job.name
+                        );
+                    }
+                    // As the user's own add or edit: the env file is read now.
+                    check(&job)?;
+                    check_program(&job, EnvFile::Read)?;
+                    let mut book = jobs.book.locked();
+                    if let Some(was) = &proposal.was {
+                        let now_is = book.jobs.iter().find(|e| e.job.name == was.name);
+                        ensure!(
+                            now_is.is_some_and(|e| e.job == **was),
+                            "{:?} changed since this was proposed: reject it, or ask for a new one",
+                            was.name
+                        );
+                    }
+                    put(&mut book, job, proposal.was.is_some(), now)?;
+                    book.proposals.retain(|p| p.id != id);
+                    jobs.save(&book);
+                    Ok(list(&book))
+                } else {
+                    let mut book = jobs.book.locked();
+                    book.proposals.retain(|p| p.id != id);
+                    jobs.save(&book);
+                    Ok(list(&book))
+                }
             }
             JobAction::Remove { name } => {
                 let mut book = jobs.book.locked();
@@ -991,6 +1135,23 @@ impl Registry {
             }
         }
     }
+}
+
+/// Adds `job`, or with `replace` changes the one of its name.
+fn put(book: &mut Book, job: Job, replace: bool, now: u64) -> Result<()> {
+    match book.jobs.iter_mut().find(|e| e.job.name == job.name) {
+        Some(_) if !replace => bail!("there's already a job named {:?}", job.name),
+        Some(e) => {
+            // A new line starts from now: no fire is owed for the old one.
+            if e.job.cron != job.cron {
+                e.since_ms = now;
+            }
+            e.job = job;
+        }
+        None if replace => bail!("no job named {:?}", job.name),
+        None => book.jobs.push(Entry { job, since_ms: now }),
+    }
+    Ok(())
 }
 
 fn human_secs(secs: u64) -> String {
@@ -1455,7 +1616,7 @@ mod tests {
         let (registry, dir) = registry("push");
         as_caller(None, false);
         let mut rx = registry.jobs.subscribe();
-        assert!(rx.borrow_and_update().is_empty());
+        assert!(rx.borrow_and_update().0.is_empty());
         registry
             .jobs_request(
                 JobAction::Put {
@@ -1467,8 +1628,8 @@ mod tests {
             .unwrap();
         assert!(rx.has_changed().unwrap());
         let seen = rx.borrow_and_update().clone();
-        assert_eq!(seen.len(), 1);
-        assert!(!seen[0].job.paused && seen[0].next_ms.is_some());
+        assert_eq!(seen.0.len(), 1);
+        assert!(!seen.0[0].job.paused && seen.0[0].next_ms.is_some());
         registry.jobs_request(JobAction::List, None).unwrap();
         assert!(!rx.has_changed().unwrap());
         registry
@@ -1482,7 +1643,7 @@ mod tests {
             .unwrap();
         assert!(rx.has_changed().unwrap());
         let seen = rx.borrow_and_update().clone();
-        assert!(seen[0].job.paused && seen[0].next_ms.is_none());
+        assert!(seen.0[0].job.paused && seen.0[0].next_ms.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1748,7 +1909,7 @@ mod tests {
         };
         put(job("backup", "echo backed up 3 files", None)).unwrap();
         put(job("stuck", "echo waiting; sleep 30", Some(1))).unwrap();
-        let Reply::Jobs { jobs } = registry.jobs_request(JobAction::List, None).unwrap() else {
+        let Reply::Jobs { jobs, .. } = registry.jobs_request(JobAction::List, None).unwrap() else {
             panic!("expected jobs");
         };
         assert_eq!(jobs.len(), 2);
@@ -1834,7 +1995,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let Reply::Jobs { jobs } = registry.jobs_request(JobAction::List, None).unwrap() else {
+        let Reply::Jobs { jobs, .. } = registry.jobs_request(JobAction::List, None).unwrap() else {
             panic!("expected jobs");
         };
         assert_eq!(jobs.len(), 1);
@@ -1909,11 +2070,26 @@ mod tests {
         for agent in ["claude", "an unattended run"] {
             as_caller(Some(agent), false);
             for (what, action) in changes() {
+                let proposable = matches!(action, JobAction::Put { .. });
                 let err = registry.jobs_request(action, None).unwrap_err();
-                assert_eq!(
-                    err.to_string(),
-                    format!("{what} is for the user, not {agent}: run it from your own terminal"),
-                );
+                let refused =
+                    format!("{what} is for the user, not {agent}: run it from your own terminal");
+                if proposable {
+                    // An add or edit names the way an agent can (#522).
+                    let verb = if what == "adding a job" {
+                        "add"
+                    } else {
+                        "edit"
+                    };
+                    assert_eq!(
+                        err.to_string(),
+                        format!(
+                            "{refused}, or propose it for the user to approve: valk jobs propose {verb} (MCP propose_job)"
+                        ),
+                    );
+                } else {
+                    assert_eq!(err.to_string(), refused);
+                }
             }
             assert!(registry.jobs_request(JobAction::List, None).is_ok());
             assert!(
@@ -1941,6 +2117,213 @@ mod tests {
         registry
             .jobs_request(JobAction::Remove { name: name() }, None)
             .unwrap();
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent drafts a job (backlog #522): stored, never scheduled, until the
+    /// user approves it, which adds it; an edit's approval is refused once the
+    /// job changed under it. A proposal never opens its env file: one its owner
+    /// can't even read passes, and only the user's approval reads it. A newer
+    /// draft from the same session replaces its last one, and at most
+    /// `KEEP_PROPOSALS` wait.
+    #[cfg(unix)]
+    #[test]
+    fn an_agents_job_waits_on_the_users_approval() {
+        use std::os::unix::fs::PermissionsExt;
+        let (registry, dir) = registry("propose");
+        let propose = |job: Job, replace| {
+            registry.jobs_request(
+                JobAction::Propose {
+                    job: Box::new(job),
+                    replace,
+                },
+                None,
+            )
+        };
+        let proposed = |reply: Result<Reply>| match reply.unwrap() {
+            Reply::JobProposed { proposal } => *proposal,
+            other => panic!("{other:?}"),
+        };
+        let answer = |id, approve, job: Option<Job>| {
+            registry.jobs_request(
+                JobAction::Answer {
+                    id,
+                    approve,
+                    job: job.map(Box::new),
+                },
+                None,
+            )
+        };
+        let jobs = || registry.jobs.book.locked().jobs.len();
+        let waiting = || registry.jobs.book.locked().proposals.len();
+
+        // An agent's add is refused, naming the way that works.
+        as_caller(Some("claude"), false);
+        let err = registry
+            .jobs_request(
+                JobAction::Put {
+                    job: Box::new(command_job("mail", "true")),
+                    replace: false,
+                },
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("valk jobs propose add"),
+            "{err:#}"
+        );
+        // Its proposal is kept, not scheduled, and checked as an add is.
+        let p = proposed(propose(command_job("mail", "true"), false));
+        assert_eq!((p.by.as_str(), p.was.is_none()), ("claude", true));
+        assert_eq!((jobs(), waiting()), (0, 1));
+        let mut nowhere = command_job("nowhere", "true");
+        nowhere.folder = dir.join("missing");
+        assert!(propose(nowhere, false).is_err(), "checked as an add is");
+        // Answering is the user's.
+        for approve in [true, false] {
+            let err = answer(p.id, approve, None).unwrap_err();
+            assert!(err.to_string().contains("is for the user"), "{err}");
+        }
+        // The user approves it: now it's a job, and the proposal is gone.
+        as_caller(None, false);
+        let Reply::Jobs {
+            jobs: listed,
+            proposals,
+        } = answer(p.id, true, None).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(listed.len(), 1);
+        assert!(proposals.iter().all(|q| q.id != p.id));
+        assert!(answer(p.id, true, None).is_err(), "answered once");
+
+        // An edit carries the job as it was, and is refused once it changed.
+        as_caller(Some("claude"), false);
+        let edit = proposed(propose(command_job("mail", "echo hi"), true));
+        assert_eq!(edit.was.as_deref(), Some(&command_job("mail", "true")));
+        assert!(
+            propose(command_job("mail", "true"), true).is_err(),
+            "no change is no proposal"
+        );
+        as_caller(None, false);
+        registry
+            .jobs_request(
+                JobAction::Put {
+                    job: Box::new(command_job("mail", "echo other")),
+                    replace: true,
+                },
+                None,
+            )
+            .unwrap();
+        let err = answer(edit.id, true, None).unwrap_err();
+        assert!(err.to_string().contains("changed since"), "{err}");
+        // Rejected, it's gone and the job stays as the user left it.
+        answer(edit.id, false, None).unwrap();
+        assert!(answer(edit.id, false, None).is_err());
+        let book = registry.jobs.book.locked();
+        assert_eq!(book.jobs[0].job, command_job("mail", "echo other"));
+        drop(book);
+
+        // An env file its owner alone may read, but can't: the proposal passes
+        // without opening it; the approval reads it, and says so.
+        let env = dir.join("api.env");
+        std::fs::write(&env, "KEY=x\n").unwrap();
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut secret = command_job("secret", "true");
+        if let JobRun::Command { env: e, .. } = &mut secret.run {
+            *e = JobEnv::File(env.clone());
+        }
+        as_caller(Some("claude"), false);
+        let p = proposed(propose(secret.clone(), false));
+        as_caller(None, false);
+        let err = format!("{:#}", answer(p.id, true, None).unwrap_err());
+        assert!(err.contains("reading the env file"), "{err}");
+        // The user may approve it as they edited it, under another name.
+        let mut renamed = command_job("renamed", "true");
+        renamed.cron = "@daily".into();
+        answer(p.id, true, Some(renamed)).unwrap();
+        assert!(
+            registry
+                .jobs
+                .book
+                .locked()
+                .jobs
+                .iter()
+                .any(|e| e.job.name == "renamed")
+        );
+        // An env file others can read is refused at once.
+        std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o644)).unwrap();
+        as_caller(Some("claude"), false);
+        let err = format!("{:#}", propose(secret, false).unwrap_err());
+        assert!(err.contains("chmod 600 it"), "{err}");
+
+        // At most KEEP_PROPOSALS wait: the oldest go.
+        for n in 0..KEEP_PROPOSALS + 3 {
+            propose(command_job(&format!("n{n}"), "true"), false).unwrap();
+        }
+        let book = registry.jobs.book.locked();
+        assert_eq!(book.proposals.len(), KEEP_PROPOSALS);
+        assert_eq!(book.proposals[0].job.name, "n3");
+        drop(book);
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A newer draft from the same session replaces its last one (#522).
+    #[cfg(unix)]
+    #[test]
+    fn a_sessions_newer_draft_replaces_its_last() {
+        let (registry, dir) = registry("redraft");
+        let spec = SpawnSpec {
+            command: vec!["sleep".into(), "30".into()],
+            cwd: Some(dir.clone()),
+            size: SIZE,
+            ..Default::default()
+        };
+        let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+            panic!("no session");
+        };
+        let session = registry.get(info.id).unwrap();
+        let from = |session: Option<Arc<crate::session::Session>>| {
+            AS_CALLER.with(|c| {
+                *c.borrow_mut() = Some(Box::new(move || Caller {
+                    agent: Some("claude".into()),
+                    session: session.clone(),
+                    bridge: false,
+                    desktop: false,
+                }))
+            });
+        };
+        let propose = |name: &str| {
+            registry
+                .jobs_request(
+                    JobAction::Propose {
+                        job: Box::new(command_job(name, "true")),
+                        replace: false,
+                    },
+                    None,
+                )
+                .unwrap();
+        };
+        from(Some(Arc::clone(&session)));
+        propose("first");
+        propose("second");
+        from(None);
+        propose("elsewhere");
+        let book = registry.jobs.book.locked();
+        let names: Vec<_> = book.proposals.iter().map(|p| p.job.name.as_str()).collect();
+        assert_eq!(names, ["second", "elsewhere"]);
+        assert_eq!(
+            book.proposals[0].session,
+            Some((info.id, info.created_unix))
+        );
+        assert_eq!(
+            book.proposals[0].session_name.as_deref(),
+            Some(info.name.as_str())
+        );
+        drop(book);
+        let _ = registry.kill_session(info.id);
         AS_CALLER.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }
