@@ -58,6 +58,7 @@ function JobRow({ v, picked, host }: { v: JobView; picked: boolean; host: string
           </span>
           <span className="row-sub">
             {describeRun(j)}
+            {j.quiet && " · quiet"}
             {v.last && ` · last ${runOutcome(v.last)}`}
           </span>
         </span>
@@ -286,6 +287,12 @@ export function JobPage({ name, host }: { name: string; host: string }) {
           )}
           <dt>In</dt>
           <dd>{j.folder}</dd>
+          {j.quiet && (
+            <>
+              <dt>When ok</dt>
+              <dd>Quiet if it says nothing: no report, no push</dd>
+            </>
+          )}
         </dl>
         <div className="job-actions">
           <button className="primary" onClick={runNow} title="Start a run now (r)">
@@ -432,6 +439,17 @@ export function JobForm({ name, host }: { name: string | null; host: string }) {
               {p === "on_failure" ? "push on failure" : p === "always" ? "push always" : "never push"}
             </button>
           ))}
+        </div>
+        <div className="field">
+          <span className="field-label">When ok</span>
+          <div className="seg" role="radiogroup" aria-label="A run with nothing to say">
+            {([false, true] as const).map((q) => (
+              <button key={String(q)} role="radio" aria-checked={d.quiet === q} className={`seg-item ${d.quiet === q ? "on" : ""}`} onClick={() => set("quiet", q)}>
+                {q ? "quiet if it says nothing" : "report every run"}
+              </button>
+            ))}
+          </div>
+          <span className="field-about">Quiet: a run that exits 0 with no output (an agent's empty reply) files no report and pushes nothing. A failure, a timeout or any output still reports.</span>
         </div>
         {err && (
           <p className="job-form-err" role="alert">

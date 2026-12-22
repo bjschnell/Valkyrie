@@ -151,6 +151,10 @@ pub(crate) struct Run {
     /// Killed for running too long (backlog #451): why, for its report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub killed: Option<String>,
+    /// Ended ok with nothing to say on a quiet job (backlog #514): no report
+    /// was filed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// How a run has ended, if it has: its program exited (`exited`), a turn
@@ -206,6 +210,20 @@ pub(crate) fn ending<F: FnOnce() -> String>(
         why,
         message: message.unwrap_or_default(),
     })
+}
+
+/// Whether a quiet job's run that ended this way has nothing to say, and so
+/// files no report (backlog #514): it ended ok and its output, trimmed, is
+/// empty. An agent's output is its final reply; if no reply came, the report's
+/// message stands in for it, so a missed hook reports rather than goes quiet.
+pub(crate) fn says_nothing(ending: &Ending, run: &Run, agent: bool) -> bool {
+    if !ending.ok || run.killed.is_some() {
+        return false;
+    }
+    match (&run.last_message, agent) {
+        (Some(reply), true) => reply.trim().is_empty(),
+        _ => ending.message.trim().is_empty(),
+    }
 }
 
 /// Words a failed run's error carries when it never reached its model server:
@@ -284,6 +302,7 @@ mod tests {
         Unattended {
             job: "mail".into(),
             push: PushPolicy::Always,
+            quiet: false,
         }
     }
 
@@ -302,6 +321,45 @@ mod tests {
             summary: summary.map(str::to_owned),
             ..AgentStatus::new("claude", 0)
         }
+    }
+
+    /// A quiet job's run says nothing only when it ended ok with no output
+    /// (backlog #514). An agent's output is its final reply; with none heard,
+    /// the report's message stands in, so a missed hook still reports.
+    #[test]
+    fn only_an_ok_run_with_no_output_says_nothing() {
+        let plain = Run::default();
+        assert!(says_nothing(&ended(true, "  \n "), &plain, false));
+        assert!(!says_nothing(
+            &ended(true, "URGENT: from the bank"),
+            &plain,
+            false
+        ));
+        assert!(!says_nothing(&ended(false, ""), &plain, false));
+        let killed = Run {
+            killed: Some("timed out after 1 s".into()),
+            ..Run::default()
+        };
+        assert!(!says_nothing(&ended(true, ""), &killed, false));
+        let replied = |m: &str| Run {
+            turned: true,
+            last_message: Some(m.into()),
+            ..Run::default()
+        };
+        // The agent's empty reply is quiet, whatever else the screen shows.
+        assert!(says_nothing(
+            &ended(true, "warning: deprecated flag"),
+            &replied(" \n"),
+            true
+        ));
+        assert!(!says_nothing(
+            &ended(true, "x"),
+            &replied("All clear."),
+            true
+        ));
+        // No reply heard: the message decides.
+        assert!(!says_nothing(&ended(true, "All clear."), &plain, true));
+        assert!(says_nothing(&ended(true, ""), &plain, true));
     }
 
     /// A run the scheduler killed for its timeout (backlog #451) is a failure

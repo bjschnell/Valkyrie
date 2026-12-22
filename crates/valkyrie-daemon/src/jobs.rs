@@ -526,6 +526,7 @@ impl Registry {
             ok: None,
             why: None,
             report: None,
+            quiet: false,
             usage: None,
         };
         if let Some((session, _)) = running {
@@ -559,6 +560,7 @@ impl Registry {
                 unattended: Some(Unattended {
                     job: label.clone(),
                     push: job.push,
+                    quiet: job.quiet,
                 }),
                 ..Default::default()
             };
@@ -583,6 +585,7 @@ impl Registry {
                     &Unattended {
                         job: label.clone(),
                         push: job.push,
+                        quiet: false,
                     },
                     crate::reports::Ending {
                         ok: false,
@@ -659,7 +662,11 @@ impl Registry {
                             (sid, created),
                             cwd,
                             agent,
-                            &Unattended { job: name, push },
+                            &Unattended {
+                                job: name,
+                                push,
+                                quiet: false,
+                            },
                             crate::reports::Ending {
                                 ok: false,
                                 why: Some(why.to_owned()),
@@ -671,13 +678,16 @@ impl Registry {
                         ),
                     )
                 });
-                done.push((id, None, report, None, Some(why.to_owned())));
+                done.push((id, None, report, None, Some(why.to_owned()), false));
                 continue;
             };
             match exit.flatten() {
                 Some(exit) => {
                     let usage = session.chat_path().and_then(|p| usage(&p));
-                    done.push((id, exit, report, usage, None));
+                    // Read after its exit: the session marks it quiet under
+                    // the lock that marks it exited (#514, #512).
+                    let quiet = report.is_none() && session.went_quiet();
+                    done.push((id, exit, report, usage, None, quiet));
                 }
                 None => {
                     let limit = u64::from(
@@ -700,7 +710,7 @@ impl Registry {
         let Book {
             jobs: kept, runs, ..
         } = &mut *book;
-        for (id, exit, report, usage, lost) in done {
+        for (id, exit, report, usage, lost, quiet) in done {
             let Some(run) = runs.iter_mut().find(|r| r.id == id) else {
                 continue;
             };
@@ -708,6 +718,7 @@ impl Registry {
             run.exit = exit;
             run.usage = usage;
             run.report = report.as_ref().map(|r| r.id);
+            run.quiet = quiet;
             let (ok, why) = match (&report, &lost) {
                 (Some(r), _) => (r.ok, r.why.clone()),
                 (None, Some(lost)) => (false, Some(lost.clone())),
@@ -965,6 +976,7 @@ mod tests {
             push: PushPolicy::OnFailure,
             timeout_secs: None,
             paused: false,
+            quiet: false,
             run,
         }
     }
@@ -1406,6 +1418,67 @@ mod tests {
         panic!("runs never matched; last: {runs:?}");
     }
 
+    /// A quiet job (backlog #514): a run that exits 0 with no output files no
+    /// report and is marked quiet in its history; one with output, or one that
+    /// fails, reports as any run does.
+    #[cfg(unix)]
+    #[test]
+    fn a_quiet_job_files_no_report_only_when_it_has_nothing_to_say() {
+        let (registry, dir) = registry("quiet");
+        as_caller(None, false);
+        let job = |name: &str, script: &str| Job {
+            push: PushPolicy::Always,
+            quiet: true,
+            ..command_job(name, script)
+        };
+        for j in [
+            job("silent", "true"),
+            job("hit", "echo URGENT: from the bank"),
+            job("broke", "exit 3"),
+        ] {
+            registry
+                .jobs_request(
+                    JobAction::Put {
+                        job: Box::new(j),
+                        replace: false,
+                    },
+                    None,
+                )
+                .unwrap();
+        }
+        let ran = |name: &str| {
+            registry
+                .jobs_request(
+                    JobAction::Run {
+                        name: name.into(),
+                        retry: false,
+                    },
+                    None,
+                )
+                .unwrap();
+            wait_runs(&registry, name, |r| r[0].ended_ms.is_some())[0].clone()
+        };
+        let silent = ran("silent");
+        assert_eq!(
+            (silent.ok, silent.exit, silent.report, silent.quiet),
+            (Some(true), Some(0), None, true)
+        );
+        assert!(registry.host.reports.list().is_empty());
+
+        let hit = ran("hit");
+        assert_eq!((hit.ok, hit.quiet), (Some(true), false));
+        let reports = registry.host.reports.list();
+        assert_eq!(hit.report, Some(reports[0].id));
+        assert!(reports[0].message.contains("URGENT"), "{:?}", reports[0]);
+
+        let broke = ran("broke");
+        assert_eq!((broke.ok, broke.quiet), (Some(false), false));
+        let reports = registry.host.reports.list();
+        assert_eq!(broke.report, Some(reports[0].id));
+        assert_eq!(reports[0].why.as_deref(), Some("exited 3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A job's run (backlog #451), started by hand by the user: an unattended
     /// session whose end settles the run with its exit and report. One past
     /// its timeout is killed and reported as timed out, and only a failed run
@@ -1788,6 +1861,7 @@ mod tests {
             ok: None,
             why: None,
             report: None,
+            quiet: false,
             usage: None,
         };
         // Run 1's session filed a report before the restart; run 2's didn't.
@@ -1798,6 +1872,7 @@ mod tests {
             &Unattended {
                 job: "nightly".into(),
                 push: PushPolicy::Always,
+                quiet: false,
             },
             crate::reports::Ending {
                 ok: true,
@@ -1846,6 +1921,7 @@ mod tests {
             ok: None,
             why: None,
             report: None,
+            quiet: false,
             usage: None,
         };
         let mut runs: Vec<_> = (1..=KEEP_PER_JOB as u64 + 5)
