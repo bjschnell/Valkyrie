@@ -56,6 +56,7 @@ describe("jobs", () => {
     expect(fromDraft(toDraft(agentJob), agentJob)).toEqual({
       ...agentJob,
       paused: false,
+      quiet: false,
       timeout_secs: null,
       run: { ...agentJob.run, permission: null, mcp_config: null },
     });
@@ -73,6 +74,15 @@ describe("jobs", () => {
     // that's the daemon's to refuse.
     expect(fb(fromDraft({ ...d, fallback: " " }, pi))).toBeFalsy();
     expect(fb(fromDraft({ ...d, fallback: "qwen" }))).toBe("qwen");
+  });
+
+  it("carries a quiet job through the form, and says a quiet run filed nothing", () => {
+    const quiet: Job = { ...agentJob, quiet: true };
+    expect(toDraft(quiet).quiet).toBe(true);
+    expect(fromDraft(toDraft(quiet), quiet)).toMatchObject({ quiet: true });
+    expect(fromDraft({ ...toDraft(quiet), quiet: false }, quiet)).toMatchObject({ quiet: false });
+    expect(runOutcome(run({ ended_ms: 1_001_000, ok: true, quiet: true }))).toBe("ok · quiet");
+    expect(runOutcome(run({ ended_ms: 1_001_000, ok: true }))).toBe("ok");
   });
 
   it("won't build an agent job that names no account, and leaves the rest to the daemon", () => {

@@ -35,6 +35,12 @@ pub struct Job {
     /// Paused: its fires pass without a run, and none is owed on resume.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// A run that exits 0 with nothing to say (empty output, trimmed; an
+    /// agent's final reply) files no report and pushes nothing (backlog #514).
+    /// Its history row still records it, marked quiet. A failure, a timeout or
+    /// any output reports as usual.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     pub run: JobRun,
 }
 
@@ -182,6 +188,10 @@ pub struct JobRunRecord {
     /// The report it filed (#450).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<u64>,
+    /// It ended ok with nothing to say, on a quiet job, so it filed no report
+    /// (backlog #514).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<RunUsage>,
 }

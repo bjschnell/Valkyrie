@@ -67,6 +67,9 @@ pub struct Unattended {
     pub job: String,
     #[serde(default)]
     pub push: PushPolicy,
+    /// An ok end with nothing to say files no report (backlog #514).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// A report's `why` when the run failed because its model server couldn't be

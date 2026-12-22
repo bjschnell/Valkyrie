@@ -878,6 +878,7 @@ mod tests {
         let job = spawn(Some(Unattended {
             job: "backup".into(),
             push: Default::default(),
+            quiet: false,
         }));
         let desk = spawn(None);
         let who = |s: &Arc<Session>| {

@@ -74,6 +74,14 @@ pub struct Spec {
     /// When its report pushes to your phone: always, failure (the default) or never.
     #[arg(long, value_parser = crate::parse_push)]
     push: Option<PushPolicy>,
+    /// A run that exits 0 with nothing to say (no output; an agent's empty
+    /// final reply) files no report and pushes nothing. A failure, a timeout
+    /// or any output reports as usual.
+    #[arg(long, overrides_with = "no_quiet")]
+    quiet: bool,
+    /// Turn --quiet off: every run files a report.
+    #[arg(long)]
+    no_quiet: bool,
     /// Its session's steering: full, lean or none (default: the folder's).
     #[arg(long, value_parser = crate::parse_profile)]
     profile: Option<ContextProfile>,
@@ -208,6 +216,7 @@ impl Spec {
             push: self.push.unwrap_or_default(),
             timeout_secs: self.timeout,
             paused: false,
+            quiet: self.quiet,
             run,
         })
     }
@@ -228,6 +237,9 @@ impl Spec {
         }
         if self.timeout.is_some() {
             job.timeout_secs = self.timeout;
+        }
+        if self.quiet || self.no_quiet {
+            job.quiet = self.quiet;
         }
         match &mut job.run {
             JobRun::Agent {
@@ -410,7 +422,8 @@ fn print_jobs(jobs: &[JobView]) {
             v.next_ms
                 .map_or("never".to_owned(), |ms| format!("next {}", when(ms)))
         };
-        println!("{}  [{}]  {next}", j.name, j.cron);
+        let quiet = if j.quiet { "  quiet" } else { "" };
+        println!("{}  [{}]  {next}{quiet}", j.name, j.cron);
         println!("    {what}  in {}", j.folder.display());
         if let Some(r) = &v.last {
             println!("    last: {}", run_line(r));
@@ -421,6 +434,7 @@ fn print_jobs(jobs: &[JobView]) {
 fn run_line(r: &JobRunRecord) -> String {
     let state = match (r.ok, r.ended_ms) {
         (_, None) => "running".to_owned(),
+        (Some(true), _) if r.quiet => "ok · quiet (no report)".to_owned(),
         (Some(true), _) => "ok".to_owned(),
         _ => format!("failed: {}", r.why.as_deref().unwrap_or("?")),
     };
