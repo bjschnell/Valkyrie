@@ -629,21 +629,30 @@ impl Registry {
         if open.is_empty() {
             return;
         }
-        let reports = self.host.reports.subscribe().borrow().clone();
         let mut done = Vec::new();
         for (id, (sid, created), started, name, job) in open {
+            #[cfg(all(test, unix))]
+            SETTLING.with(|f| f.borrow().as_ref().map(|f| f(sid)));
             let session = self
                 .get(sid)
                 .ok()
                 .filter(|s| s.info().created_unix == created);
-            let report = reports
+            // Its exit first, then its report: a session files that as it
+            // exits, so one that ends in between still has it (#512).
+            let exit = session.as_ref().map(|s| s.exit_status());
+            let report = self
+                .host
+                .reports
+                .subscribe()
+                .borrow()
                 .iter()
-                .find(|r| r.session == sid && r.started == created);
+                .find(|r| r.session == sid && r.started == created)
+                .cloned();
             let Some(session) = session else {
                 let why = "lost: its session is gone";
                 // Nobody saw it end: unless it filed one before it went, the
                 // loss is its report, pushed as its job says (#478).
-                let report = report.cloned().or_else(|| {
+                let report = report.or_else(|| {
                     let (cwd, agent, push) = match &job {
                         Some(j) => (j.folder.clone(), agent_of(j), j.push),
                         None => (PathBuf::new(), "", PushPolicy::default()),
@@ -672,11 +681,13 @@ impl Registry {
                 done.push((id, None, report, None, Some(why.to_owned()), false));
                 continue;
             };
-            match session.exit_status() {
+            match exit.flatten() {
                 Some(exit) => {
                     let usage = session.chat_path().and_then(|p| usage(&p));
+                    // Read after its exit: the session marks it quiet under
+                    // the lock that marks it exited (#514, #512).
                     let quiet = report.is_none() && session.went_quiet();
-                    done.push((id, exit, report.cloned(), usage, None, quiet));
+                    done.push((id, exit, report, usage, None, quiet));
                 }
                 None => {
                     let limit = u64::from(
@@ -936,6 +947,17 @@ pub(crate) fn usage(path: &Path) -> Option<RunUsage> {
     }
     total.cost_usd = costed.then_some(cost);
     found.then_some(total)
+}
+
+/// A test's hook into the tick, given the session of the run it settles.
+#[cfg(all(test, unix))]
+type Settling = Box<dyn Fn(valkyrie_proto::SessionId)>;
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// Tests act here as the tick starts on each open run, given its session.
+    static SETTLING: std::cell::RefCell<Option<Settling>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1306,8 +1328,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A run whose session ends while the tick settles it (backlog #512)
+    /// keeps the report that session filed as it ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_ending_mid_settle_keeps_its_report() {
+        let (registry, dir) = registry("mid-settle");
+        as_caller(None, false);
+        registry
+            .jobs_request(
+                JobAction::Put {
+                    job: Box::new(Job {
+                        push: PushPolicy::Never,
+                        ..command_job("late", "sleep 0.3; echo done; exit 3")
+                    }),
+                    replace: false,
+                },
+                None,
+            )
+            .unwrap();
+        let Reply::JobRuns { runs } = registry
+            .jobs_request(
+                JobAction::Run {
+                    name: "late".into(),
+                    retry: false,
+                },
+                None,
+            )
+            .unwrap()
+        else {
+            panic!("expected runs");
+        };
+        let (sid, _) = runs[0].session.unwrap();
+        // The session ends after the tick has started on its run.
+        let reg = registry.clone();
+        SETTLING.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move |at| {
+                if at == sid {
+                    let s = reg.get(sid).unwrap();
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while !s.exited() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+            }))
+        });
+        registry.settle_runs(now_ms());
+        SETTLING.with(|f| *f.borrow_mut() = None);
+        let runs = wait_runs(&registry, "late", |r| r[0].ended_ms.is_some());
+        let reports = registry.host.reports.list();
+        let filed = reports.iter().find(|r| r.session == sid).expect("a report");
+        assert_eq!(runs[0].report, Some(filed.id), "{:?}", runs[0]);
+        assert_eq!(runs[0].why, filed.why);
+        let _ = registry.kill_session(sid);
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The runs of `name`, newest first, once `pred` holds, settling open
-    /// runs as the daemon's tick does.
+    /// runs as the daemon's tick does. The deadline is generous: a slow CI
+    /// runner takes seconds to start and reap a session.
     #[cfg(unix)]
     fn wait_runs(
         registry: &Registry,
@@ -1315,7 +1395,8 @@ mod tests {
         pred: impl Fn(&[JobRunRecord]) -> bool,
     ) -> Vec<JobRunRecord> {
         let mut runs = Vec::new();
-        for _ in 0..300 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
             registry.settle_runs(now_ms());
             let Reply::JobRuns { runs: got } = registry
                 .jobs_request(

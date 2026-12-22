@@ -14,6 +14,10 @@ pub struct Place {
     /// `~/repos/valkyrie`, as it reads.
     pub label: String,
     pub git: bool,
+    /// For a folder in a linked worktree, its repository's main checkout, whose
+    /// steering profile the daemon gives it (backlog #474).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,7 +42,12 @@ pub fn place(path: &Path, home: &Path) -> Place {
         path: path.to_string_lossy().into_owned(),
         label: label(path, home),
         git: valkyrie_context::project::is_checkout(path),
+        main: main_of(path),
     }
+}
+
+fn main_of(path: &Path) -> Option<String> {
+    valkyrie_context::repos::main_of(path).map(|m| m.to_string_lossy().into_owned())
 }
 
 fn label(path: &Path, home: &Path) -> String {
@@ -57,6 +66,9 @@ pub struct Listing {
     pub label: String,
     pub parent: Option<String>,
     pub git: bool,
+    /// As `Place::main`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main: Option<String>,
     pub dirs: Vec<Place>,
 }
 
@@ -81,6 +93,7 @@ pub fn list(path: &str, home: &Path) -> std::io::Result<Listing> {
         label: label(&path, home),
         parent: path.parent().map(|p| p.to_string_lossy().into_owned()),
         git: valkyrie_context::project::is_checkout(&path),
+        main: main_of(&path),
         dirs: dirs.iter().map(|d| place(d, home)).collect(),
         path: path.to_string_lossy().into_owned(),
     })

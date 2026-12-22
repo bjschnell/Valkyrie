@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RepoList } from "../proto";
-import { addedRepo, isKnown, isScanned, profileFor, repoChoices } from "./repos";
+import { addedRepo, isKnown, isScanned, profileFor, repoChoices, steeringFor } from "./repos";
 
 const list = (...paths: string[]): RepoList => ({
   repos: paths.map((path) => ({ path, label: path })),
@@ -62,5 +62,39 @@ describe("profileFor", () => {
     expect(profileFor(withProfiles, "/h/repos/application")).toBe("full");
     expect(profileFor(list(), "/h/assistant")).toBe("full");
     expect(profileFor(null, "/h")).toBe("full");
+  });
+});
+
+describe("steeringFor", () => {
+  const lean: RepoList = {
+    ...list(),
+    profiles: [{ path: "/h/repos/x", label: "~/repos/x", profile: "lean" }],
+  };
+
+  // Backlog #474: the daemon gives a worktree its main checkout's profile.
+  it("shows a worktree its main checkout's profile, and where it's from", () => {
+    expect(steeringFor(lean, "/h/repos/x-feat", "/h/repos/x")).toEqual({ profile: "lean", from: "~/repos/x" });
+    expect(steeringFor(lean, "/h/repos/x-feat/src", "/h/repos/x")).toEqual({ profile: "lean", from: "~/repos/x" });
+  });
+
+  it("says nothing of where it's from when the folder's own path reaches it", () => {
+    expect(steeringFor(lean, "/h/repos/x")).toEqual({ profile: "lean", from: null });
+    expect(steeringFor(lean, "/h/repos/x/src", null)).toEqual({ profile: "lean", from: null });
+    expect(steeringFor(lean, "/h/repos/y")).toEqual({ profile: "full", from: null });
+  });
+
+  it("takes the deepest folder that holds either path, as the daemon does", () => {
+    const both: RepoList = {
+      ...list(),
+      profiles: [
+        { path: "/h/repos/x", label: "~/repos/x", profile: "lean" },
+        { path: "/h/trees", label: "~/trees", profile: "none" },
+        { path: "/h/trees/x-feat", label: "~/trees/x-feat", profile: "full" },
+      ],
+    };
+    expect(steeringFor(both, "/h/trees/x-feat", "/h/repos/x")).toEqual({ profile: "full", from: null });
+    // The main checkout is deeper than ~/trees, so it wins.
+    expect(steeringFor(both, "/h/trees/x-other", "/h/repos/x")).toEqual({ profile: "lean", from: "~/repos/x" });
+    expect(steeringFor(both, "/h/trees/y")).toEqual({ profile: "none", from: null });
   });
 });
