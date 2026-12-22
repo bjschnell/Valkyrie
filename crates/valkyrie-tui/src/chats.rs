@@ -123,7 +123,12 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             } else {
                 e.what.clone()
             },
-            line: e.summary.clone().unwrap_or_else(|| e.detail.clone()),
+            // Moved to a project (#497), and the move read back (#505).
+            line: p
+                .moved_to
+                .last()
+                .map(crate::move_chat::moved_line)
+                .unwrap_or_else(|| e.summary.clone().unwrap_or_else(|| e.detail.clone())),
             at_ms: e.last_ms,
             unread: p.unread,
             live: None,
@@ -957,6 +962,7 @@ mod tests {
             regrow: None,
             unread: false,
             idled: false,
+            moved_to: Vec::new(),
         }
     }
 
@@ -1016,6 +1022,24 @@ mod tests {
             )]
         );
         assert!(!page.starting);
+    }
+
+    /// An ended chat's row says where it moved (backlog #505): with the session
+    /// while it runs, and only the repo once it's gone (session 0, never "#0").
+    #[test]
+    fn an_ended_chat_says_where_it_moved_and_a_gone_session_has_no_number() {
+        let moved = |session| valkyrie_proto::Moved {
+            session,
+            cwd: "/h/repos/valkyrie".into(),
+        };
+        let mut running = past("a", 20, true, None);
+        running.moved_to = vec![moved(3), moved(14)];
+        let mut gone = past("b", 10, true, None);
+        gone.moved_to = vec![moved(0)];
+        let got = rows(&[], &[running, gone]);
+        assert_eq!(got[0].line, "moved to valkyrie · session 14");
+        assert_eq!(got[1].line, "moved to valkyrie");
+        assert!(!got[1].line.contains('#') && !got[1].line.contains('0'));
     }
 
     #[test]

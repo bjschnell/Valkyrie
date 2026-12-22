@@ -146,6 +146,9 @@ pub struct Run {
     pub idled: bool,
     /// It ended on a reply nobody had opened, and nobody has since.
     pub unread: bool,
+    /// A chat's moves out (backlog #497), oldest first, as logged: the ids are
+    /// the daemon's of the time.
+    pub moved: Vec<valkyrie_proto::Moved>,
 }
 
 /// One line of a session's history: a prompt, a closing reply, a file written.
@@ -264,6 +267,18 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
         }
         // An ended chat opened to read (backlog #498).
         "chat_seen" => run.unread = false,
+        // A move out of a chat (backlog #497), read back by #505.
+        "moved" => {
+            if let (Some(session), Some(cwd)) = (
+                v["session"].as_u64().and_then(|s| u32::try_from(s).ok()),
+                v["cwd"].as_str(),
+            ) {
+                run.moved.push(valkyrie_proto::Moved {
+                    session,
+                    cwd: PathBuf::from(cwd),
+                });
+            }
+        }
         "foreground" => run.agent = agent_name(&v["agent"]).or(run.agent.take()),
         "rename" => run.name = text(&v["name"]),
         "topic" => {

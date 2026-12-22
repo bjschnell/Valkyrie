@@ -112,8 +112,8 @@ export function ChatView({
         )}
         {moves.length > 0 && (
           <div className="chat-moved">
-            {moves.map((m) => (
-              <div className="chat-mark" key={m.session}>
+            {moves.map((m, i) => (
+              <div className="chat-mark" key={i}>
                 {m.live ? <a href={sessionHash(m.session)}>{moveLine(m)} →</a> : <span>{moveLine(m)}</span>}
               </div>
             ))}

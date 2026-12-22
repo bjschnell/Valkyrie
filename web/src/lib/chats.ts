@@ -64,7 +64,8 @@ export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[
     rows.push({
       key: `p${e.key}`,
       title: e.what || "Chat",
-      line: e.summary ?? e.detail,
+      // Moved to a project (#497), read back from its log (#505).
+      line: e.moved_to?.length ? moveLine(e.moved_to[e.moved_to.length - 1]) : (e.summary ?? e.detail),
       at: e.last_ms,
       unread: !!e.unread,
       session: null,
