@@ -49,7 +49,7 @@ export function PastChatView({ chatKey, row }: { chatKey: string; row: ChatRow |
             <p className="muted">Its agent never said where it keeps this one. A reply still starts it again.</p>
           </div>
         ) : (
-          <ChatView info={undefined} scroller={scroller} onTerminal={() => {}} chat={chat} />
+          <ChatView info={undefined} scroller={scroller} onTerminal={() => {}} chat={chat} moved={row?.moved ?? []} />
         )}
       </div>
       <footer className="dock">

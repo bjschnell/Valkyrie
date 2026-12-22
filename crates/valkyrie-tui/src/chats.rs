@@ -63,6 +63,9 @@ pub(crate) struct Row {
     pub idled: bool,
     /// Why it can't be started again, such as another account in the settings.
     pub cannot: Option<String>,
+    /// An ended chat's moves out, oldest first (backlog #505): the selected
+    /// row lists them all (#511).
+    pub moves: Vec<valkyrie_proto::Moved>,
 }
 
 /// The `--model` a chat's command line names.
@@ -108,6 +111,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             model: model_of(&s.command),
             idled: false,
             cannot: None,
+            moves: Vec::new(),
         })
         .collect();
     for p in past {
@@ -136,6 +140,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             model: None,
             idled: p.idled,
             cannot: p.cannot.clone(),
+            moves: p.moved_to.clone(),
         });
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
@@ -169,6 +174,7 @@ pub(crate) fn hit_rows(hits: &[SearchHit], sessions: &[SessionInfo]) -> Vec<Row>
                 model: None,
                 idled: false,
                 cannot: None,
+                moves: Vec::new(),
             }
         })
         .collect()
@@ -530,9 +536,11 @@ impl Page {
             lines.push(row_line(r, here, inner, t));
             if here {
                 lines.push(self.detail_line(r, inner, t));
+                lines.extend(move_lines(r, inner, t));
             }
         }
-        let skip = (at_cursor + 2).saturating_sub(room);
+        let below = 2 + shown.get(cursor).map_or(0, |r| r.moves.len());
+        let skip = (at_cursor + below).saturating_sub(room);
         let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
 
         let mut hints = Vec::new();
@@ -662,6 +670,24 @@ fn tilde(p: &std::path::Path) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => p.display().to_string(),
     }
+}
+
+/// Under a selected ended chat, each of its moves, newest first, in the web
+/// card's words (backlog #511): "Moved to valkyrie · session 14", or just the
+/// repo once that session is gone.
+fn move_lines(r: &Row, width: usize, t: &Theme) -> Vec<Line<'static>> {
+    r.moves
+        .iter()
+        .rev()
+        .map(|m| {
+            let said = crate::move_chat::moved_line(m);
+            let mut chars = said.chars();
+            let said: String = chars
+                .next()
+                .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
+            Line::from(fit(&format!("     {said}"), width).fg(t.secondary()))
+        })
+        .collect()
 }
 
 /// One row: the title (bold while unread), then the last thing said.
@@ -1040,6 +1066,40 @@ mod tests {
         assert_eq!(got[0].line, "moved to valkyrie · session 14");
         assert_eq!(got[1].line, "moved to valkyrie");
         assert!(!got[1].line.contains('#') && !got[1].line.contains('0'));
+    }
+
+    /// The selected ended chat lists every move, newest first, in the web
+    /// card's words (backlog #511); one not selected keeps its single line,
+    /// and ↩ still starts it again.
+    #[test]
+    fn the_selected_ended_chat_lists_every_move() {
+        let moved = |session, repo: &str| valkyrie_proto::Moved {
+            session,
+            cwd: format!("/h/repos/{repo}").into(),
+        };
+        let mut a = past("a", 20, true, None);
+        a.moved_to = vec![moved(0, "trips"), moved(14, "valkyrie")];
+        let mut b = past("b", 10, true, None);
+        b.moved_to = vec![moved(5, "other")];
+        let mut page = Page {
+            past: Some(vec![a, b]),
+            ..Page::default()
+        };
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        term.draw(|f| page.draw(f, &[], 30, &TimeZone::UTC, &crate::theme::DRACULA))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..24)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let at = |want: &str| rows.iter().position(|r| r.contains(want));
+        let newest = at("Moved to valkyrie · session 14").expect("newest move");
+        let oldest = at("Moved to trips").expect("gone move");
+        assert!(newest < oldest, "{rows:#?}");
+        assert!(!rows[oldest].contains("session"), "{rows:#?}");
+        assert!(at("Moved to other").is_none(), "{rows:#?}");
+        assert!(at("moved to other · session 5").is_some(), "{rows:#?}");
+        assert_eq!(page.keys(b"\r", &[]), [Do::Resume("a".into())]);
     }
 
     #[test]
