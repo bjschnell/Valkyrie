@@ -120,6 +120,10 @@ struct Handoff {
     /// the image handing off, never from whoever asked for the upgrade.
     #[serde(default)]
     dev: bool,
+    /// The state-dir claim's fd, kept open across the exec so the lock is never let
+    /// go (backlog #509); older images had none and the next one claims again.
+    #[serde(default)]
+    claim: Option<i32>,
 }
 
 /// Run by the new binary on `daemon --handoff-check` with a sample handoff on stdin:
@@ -139,13 +143,40 @@ pub fn check_handoff(json: &[u8]) -> Result<()> {
 /// PRs, and the one without the PR's sessions tells nobody (backlog #297).
 #[cfg(unix)]
 pub struct Claim {
-    _file: std::fs::File,
+    file: std::fs::File,
 }
+
+/// The fd of the claim this process holds, or -1: an upgrade hands it to the next
+/// image (`exec_successor`).
+#[cfg(unix)]
+static CLAIM_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+#[cfg(unix)]
+impl Claim {
+    fn held(file: std::fs::File) -> Claim {
+        CLAIM_FD.store(file.as_raw_fd(), Ordering::SeqCst);
+        Claim { file }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let fd = self.file.as_raw_fd();
+        let _ = CLAIM_FD.compare_exchange(fd, -1, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+/// How long an upgrade's new image keeps trying to claim when the old one didn't
+/// hand its claim over: a child forked just before the exec holds it until it
+/// execs too.
+#[cfg(unix)]
+const CLAIM_RETRY: Duration = Duration::from_secs(2);
 
 /// Claims `state_dir` on this machine for the daemon on `socket`, and records the
 /// socket for clients to follow (`valkyrie_proto::claimed_socket`). Refused while
-/// another daemon holds it. The lock is close-on-exec: an upgrade's new image
-/// claims it again.
+/// another daemon holds it. The lock is close-on-exec, except across an upgrade's
+/// exec, which hands it to the new image (`resume_claim`).
 #[cfg(unix)]
 pub fn claim(state_dir: &Path, socket: &Path) -> Result<Claim> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -178,7 +209,82 @@ pub fn claim(state_dir: &Path, socket: &Path) -> Result<Claim> {
     let socket = std::path::absolute(socket)?;
     file.set_len(0)?;
     file.write_all(socket.as_os_str().as_bytes())?;
-    Ok(Claim { _file: file })
+    Ok(Claim::held(file))
+}
+
+/// An upgrade's new image takes the claim the old one handed over in the handoff on
+/// `handoff_fd`, setting close-on-exec on it again before anything is spawned.
+/// Without one (an old image handing off) it claims again, waiting out a child
+/// forked just before the exec. Call it before anything that may spawn a process.
+/// `None`, logged, when neither works: the daemon serves its sessions anyway.
+#[cfg(unix)]
+pub fn resume_claim(handoff_fd: RawFd, state_dir: &Path, socket: &Path) -> Option<Claim> {
+    if let Some(fd) = handed_claim(handoff_fd) {
+        set_cloexec(fd, true);
+        match adopt_claim(fd, state_dir) {
+            Ok(claim) => return Some(claim),
+            Err(e) => tracing::warn!("claiming again: {e:#}"),
+        }
+    }
+    let deadline = std::time::Instant::now() + CLAIM_RETRY;
+    loop {
+        match claim(state_dir, socket) {
+            Ok(claim) => return Some(claim),
+            Err(e) if std::time::Instant::now() >= deadline => {
+                tracing::warn!("serving without this machine's claim: {e:#}");
+                return None;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// The claim fd in the handoff, read without moving the memfd's offset (`resume`
+/// reads it all later).
+#[cfg(unix)]
+fn handed_claim(handoff_fd: RawFd) -> Option<RawFd> {
+    use std::os::unix::fs::FileExt;
+    #[derive(Deserialize)]
+    struct Claimed {
+        #[serde(default)]
+        claim: Option<i32>,
+    }
+    // SAFETY: borrowed for the read only; `resume` takes ownership later.
+    let memfd = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(handoff_fd) });
+    let mut json = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match memfd.read_at(&mut buf, json.len() as u64) {
+            Ok(0) => break,
+            Ok(n) => json.extend_from_slice(&buf[..n]),
+            Err(_) => return None,
+        }
+    }
+    serde_json::from_slice::<Claimed>(&json).ok()?.claim
+}
+
+/// Takes `fd` as this process's claim on `state_dir`, once it's that file (an fd
+/// that's anything else is left alone) and its lock is ours.
+#[cfg(unix)]
+fn adopt_claim(fd: RawFd, state_dir: &Path) -> Result<Claim> {
+    use std::os::unix::fs::MetadataExt;
+    let path = valkyrie_proto::claim_path(state_dir);
+    // SAFETY: borrowed until it's known to be the claim file, which nothing else owns.
+    let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    let handed = file
+        .metadata()
+        .with_context(|| format!("handed claim fd {fd}"))?;
+    let on_disk = std::fs::metadata(&path).with_context(|| format!("stat {}", path.display()))?;
+    anyhow::ensure!(
+        (handed.dev(), handed.ino()) == (on_disk.dev(), on_disk.ino()),
+        "handed claim fd {fd} is not {}",
+        path.display()
+    );
+    let file = std::mem::ManuallyDrop::into_inner(file);
+    // Ours already, so this only confirms it; refused if someone else holds it.
+    file.try_lock()
+        .with_context(|| format!("lock {}", path.display()))?;
+    Ok(Claim::held(file))
 }
 
 /// An accepted `Upgrade`, carried out by the accept loop so nothing is accepted
@@ -1013,6 +1119,7 @@ fn exec_successor(
     // Last, with nothing fallible left before the exec.
     let mut inherit: Vec<RawFd> = sessions.iter().map(|s| s.pty_fd()).collect();
     inherit.push(listener.as_raw_fd());
+    inherit.extend(handoff.claim);
     for &fd in &inherit {
         set_cloexec(fd, false);
     }
@@ -1049,6 +1156,7 @@ fn snapshot(
         orphans,
         layouts: registry.layouts.locked().clone(),
         dev: registry.dev,
+        claim: Some(CLAIM_FD.load(Ordering::SeqCst)).filter(|&fd| fd >= 0),
     }
 }
 
@@ -1089,6 +1197,7 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
         orphans: Vec::new(),
         layouts: Vec::new(),
         dev: registry.dev,
+        claim: None,
     };
     let sample = serde_json::to_vec(&sample)?;
     let mut child = tokio::process::Command::new(exe)
@@ -2571,5 +2680,68 @@ async fn forward(session: Arc<Session>, out: Out) {
                 Err(mpsc::error::TrySendError::Closed(_)) => return,
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod claim_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("valkyrie-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A handoff file naming `claim` as the handed claim fd, as `exec_successor`
+    /// writes it.
+    fn handoff(dir: &Path, claim: RawFd) -> std::fs::File {
+        let path = dir.join("handoff.json");
+        std::fs::write(&path, format!(r#"{{"version":1,"claim":{claim}}}"#)).unwrap();
+        std::fs::File::open(path).unwrap()
+    }
+
+    fn cloexec(fd: RawFd) -> bool {
+        // SAFETY: plain fcntl on an fd this test owns.
+        unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 }
+    }
+
+    /// Backlog #509: the new image takes the claim fd it inherited, with the lock
+    /// still held, and makes it close-on-exec again so what it spawns doesn't hold it.
+    #[test]
+    fn an_upgrade_takes_the_handed_claim_and_closes_it_on_exec() {
+        let dir = scratch("handed-claim");
+        let (state, socket) = (dir.join("state"), dir.join("run/o.sock"));
+        let old = claim(&state, &socket).unwrap();
+        let fd = old.file.as_raw_fd();
+        // What the exec leaves: the fd open, inheritable, and nobody's value.
+        set_cloexec(fd, false);
+        std::mem::forget(old);
+        let memfd = handoff(&dir, fd);
+        let new = resume_claim(memfd.as_raw_fd(), &state, &socket).expect("the handed claim");
+        assert_eq!(new.file.as_raw_fd(), fd);
+        assert!(cloexec(fd), "the handed claim stays inheritable");
+        assert_eq!(
+            valkyrie_proto::claimed_socket(&state),
+            Some(std::path::absolute(&socket).unwrap())
+        );
+        drop(new);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A handoff fd that isn't the claim file is left open, and the image claims anew.
+    #[test]
+    fn a_handed_fd_that_is_not_the_claim_is_left_alone() {
+        let dir = scratch("handed-other");
+        let (state, socket) = (dir.join("state"), dir.join("run/o.sock"));
+        let other = std::fs::File::create(dir.join("other")).unwrap();
+        let memfd = handoff(&dir, other.as_raw_fd());
+        let claim = resume_claim(memfd.as_raw_fd(), &state, &socket).expect("a fresh claim");
+        assert_ne!(claim.file.as_raw_fd(), other.as_raw_fd());
+        // SAFETY: plain fcntl; -1 would mean the fd was closed.
+        assert_ne!(unsafe { libc::fcntl(other.as_raw_fd(), libc::F_GETFD) }, -1);
+        drop(claim);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

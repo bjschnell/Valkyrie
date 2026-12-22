@@ -1338,6 +1338,86 @@ fn a_detached_valk_web_prints_no_pairing_link() {
     assert!(text.contains(&format!("http://{addr}")), "{text}");
 }
 
+/// Backlog #509: an upgrade hands the state-dir claim to the next image. It used to
+/// let go at the exec and claim again once the new image started; whoever took it
+/// in between (a child forked just before the exec, or a second daemon) left the
+/// upgraded daemon serving without it.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn an_upgrade_never_lets_go_of_the_claim() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = Daemon::start("upgrade-claim");
+    let state = d.dir.join("valkyrie");
+    let socket = std::path::absolute(&d.socket).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while valkyrie_proto::claimed_socket(&state).as_ref() != Some(&socket) {
+        assert!(
+            Instant::now() < deadline,
+            "the daemon never claimed {state:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let path = valkyrie_proto::claim_path(&state);
+
+    // Takes the claim the moment it's free, as a second daemon starting then would.
+    let stop = Arc::new(AtomicBool::new(false));
+    let grabber = {
+        let (path, stop) = (path.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let file = std::fs::File::open(&path).unwrap();
+            while !stop.load(Ordering::Relaxed) {
+                if file.try_lock().is_ok() {
+                    std::thread::sleep(Duration::from_secs(1));
+                    return true;
+                }
+            }
+            false
+        })
+    };
+    let text = d.ok(&["upgrade", "--exe", BIN]);
+    assert!(text.contains("sessions kept"), "{text}");
+    std::thread::sleep(Duration::from_millis(300));
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        !grabber.join().unwrap(),
+        "the claim was free during the upgrade"
+    );
+    assert_eq!(valkyrie_proto::claimed_socket(&state), Some(socket));
+
+    // The daemon (same pid across the exec) holds the claim once, and a session it
+    // starts after the upgrade doesn't hold it. (A pty child closes stray fds
+    // anyway; the claim's close-on-exec flag is checked in the daemon's unit tests.)
+    let holds = |pid: &str| {
+        std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .unwrap()
+            .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+            .filter(|target| *target == path)
+            .count()
+    };
+    assert_eq!(holds(&d.child.id().to_string()), 1);
+    let pidfile = d.dir.join("session.pid");
+    d.ok(&[
+        "new",
+        "--",
+        "sh",
+        "-c",
+        &format!("echo $$ > {}; exec sleep 100", pidfile.display()),
+    ]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pid = loop {
+        if let Ok(pid) = std::fs::read_to_string(&pidfile)
+            && !pid.trim().is_empty()
+        {
+            break pid.trim().to_string();
+        }
+        assert!(Instant::now() < deadline, "the session never started");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(holds(&pid), 0, "a session inherited the claim");
+}
+
 /// Review finding: input queued for a program that isn't reading (its tty buffer is
 /// full) used to be dropped by the exec. It must cross the handoff in full.
 #[test]
