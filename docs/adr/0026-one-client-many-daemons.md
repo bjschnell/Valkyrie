@@ -173,8 +173,9 @@ apply on the host listener, because the browser's page isn't this host's (see
   `#/job/<name>@box`, `#/jobs/new@box`. Opening one picks that host, and an
   address without `@` is home's, so a home link never lands on another host's
   item with the same id. A picked host that drops shows "box isn't
-  connected" with Show home, never home's data in its place. The Inbox,
-  proposal toasts and reports stay home's. The TUI has no picker: it holds no
+  connected" with Show home, never home's data in its place. The Inbox and
+  History's Reports don't follow the picker: they list every connected host's,
+  each tagged (#503, #510). Proposal toasts stay home's. The TUI has no picker: it holds no
   far token (§4) and reaches another host through `valk --remote`.
 - **The connections screen** shows each host's name (its tailnet node name),
   daemon version, reachability (connected, connecting, unreachable,

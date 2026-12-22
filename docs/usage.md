@@ -524,9 +524,9 @@ It stays there for 30 days.
 
 In the web app, another host's unread reports are in the same Inbox list,
 tagged with the host's name. Opening one marks it read on that host. History →
-Reports lists only this machine's, but a job's page links each run's report,
-whichever host it's on. In the TUI, `valk --remote <host>` shows that host's
-reports.
+Reports lists every connected host's too, read or not, tagged the same way, and
+a job's page links each run's report, whichever host it's on. In the TUI,
+`valk --remote <host>` shows that host's reports.
 
 `--push` sets when a report goes to your phone: `always`, `failure` (the
 default) or `never`. A push goes out as soon as the report is filed, whether or

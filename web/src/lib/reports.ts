@@ -15,15 +15,29 @@ export interface HostReport {
   host: string;
 }
 
-/** The Inbox's reports: home's unread ones and each connected far host's,
- * merged newest first, each tagged by its host. */
-export function inboxReports(home: RunReport[], far: { host: string; reports: RunReport[] }[]): HostReport[] {
+/** Home's reports and each connected far host's that pass `keep`, merged
+ * newest first, each tagged by its host. */
+function merged(
+  home: RunReport[],
+  far: { host: string; reports: RunReport[] }[],
+  keep: (r: RunReport) => boolean,
+): HostReport[] {
   const all = [
-    ...unreadReports(home).map((r) => ({ r, host: HOME })),
-    ...far.flatMap(({ host, reports }) => unreadReports(reports).map((r) => ({ r, host }))),
+    ...home.filter(keep).map((r) => ({ r, host: HOME })),
+    ...far.flatMap(({ host, reports }) => reports.filter(keep).map((r) => ({ r, host }))),
   ];
   return all.sort((a, b) => b.r.at_ms - a.r.at_ms);
 }
+
+/** The Inbox's reports: home's unread ones and each connected far host's,
+ * merged newest first, each tagged by its host. */
+export const inboxReports = (home: RunReport[], far: { host: string; reports: RunReport[] }[]) =>
+  merged(home, far, (r) => !r.read);
+
+/** History's Reports tab (#510): every kept report, read or not, home's and each
+ * connected far host's, merged newest first, each tagged by its host. */
+export const allReports = (home: RunReport[], far: { host: string; reports: RunReport[] }[]) =>
+  merged(home, far, () => true);
 
 /** A report's outcome, in a word or a few: "done", "asked a question", "exited 1". */
 export const outcome = (r: RunReport) => (r.ok ? "done" : (r.why ?? "failed"));
