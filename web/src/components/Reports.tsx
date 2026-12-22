@@ -1,15 +1,15 @@
 // Reports (#450): what unattended runs left. The Inbox lists the unread ones in a
 // section of their own beside Needs you, never in it. History's Reports tab holds
-// home's all. A report's page shows the run's final message and marks it read.
-// Another host's reports (#503) are in the Inbox too, tagged, with a page at
-// `#/report/7@box`; History's Reports tab stays home's.
+// home's all and each connected host's (#510). A report's page shows the run's
+// final message and marks it read. Another host's reports (#503) are tagged, with
+// a page at `#/report/7@box`.
 import { useEffect, useState } from "react";
 import type { RunReport, SessionInfo } from "../proto";
-import { headline, outcome, reportHash, reportSession } from "../lib/reports";
+import { allReports, headline, outcome, reportHash, reportSession } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
-import { HOME, sessionHash } from "../lib/fleet";
+import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { readReport, useApp } from "../store";
 import { HostTag } from "./Connections";
 import { StateIcon } from "./bits";
@@ -49,9 +49,17 @@ const back = () => {
   else location.hash = HASH.reports;
 };
 
-/** History's Reports tab: every kept report, newest first, read or not. */
+/** History's Reports tab: every kept report, newest first, read or not: home's
+ * and each connected host's, tagged (#510). */
 export function ReportsView() {
-  const reports = useApp((s) => s.reports);
+  const home = useApp((s) => s.reports);
+  const hosts = useApp((s) => s.hosts);
+  const reports = allReports(
+    home,
+    Object.entries(hosts)
+      .filter(([, h]) => h.status === "open")
+      .map(([host, h]) => ({ host, reports: h.reports })),
+  );
   const [sel, setSel] = useState(-1);
   const pick = (i: number) => {
     const next = Math.max(0, Math.min(reports.length - 1, i));
@@ -60,21 +68,21 @@ export function ReportsView() {
   };
   const open = () => {
     const r = reports[sel];
-    if (r) location.hash = reportHash(r.id);
+    if (r) location.hash = reportHash(r.r.id, r.host);
   };
-  const home = () => (location.hash = HASH.inbox);
+  const toInbox = () => (location.hash = HASH.inbox);
   usePageKeys("reports", {
     j: () => pick(sel + 1),
     k: () => pick(sel - 1),
     Enter: open,
     o: open,
-    Escape: () => (sel >= 0 ? setSel(-1) : home()),
-    q: home,
+    Escape: () => (sel >= 0 ? setSel(-1) : toInbox()),
+    q: toInbox,
   });
   return (
     <div className="page">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={home}>
+        <button className="icon-btn" aria-label="Back" onClick={toInbox}>
           <Back />
         </button>
         <div className="title">
@@ -89,8 +97,8 @@ export function ReportsView() {
             Reports <span className="count">{reports.length}</span>
           </h2>
           <div className="list">
-            {reports.map((r, i) => (
-              <ReportRow key={r.id} r={r} picked={i === sel} />
+            {reports.map(({ r, host }, i) => (
+              <ReportRow key={sessionKey(r.id, host)} r={r} host={host} picked={i === sel} />
             ))}
             {reports.length === 0 && (
               <EmptyState
