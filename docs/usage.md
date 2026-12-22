@@ -561,6 +561,11 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
   run, and its values go only into that run's environment, never into
   Valkyrie's files or logs. `--env inherit` uses the daemon's own login. A
   command job inherits unless it's given a file.
+- **Checked when you save it.** Adding or editing a command job is refused if
+  its program couldn't start: a path must exist and be executable, and a bare
+  name must be on the daemon's `PATH`, which can differ from your shell's (or on
+  the `PATH` its env file sets). An env file must exist and be readable only by
+  you. One that breaks later is a failed report at its next run.
 - **Tools are denied by default.** `--allow TOOL` (repeat it) is Claude's
   `--allowedTools` or pi's `--tools`. With none, Claude keeps its read-only
   defaults and pi gets no tools. `--permission` is Claude's permission mode or
