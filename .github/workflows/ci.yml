@@ -50,12 +50,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every platform release.yml ships a binary for.
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Every platform release.yml ships a binary for. macOS is tested on Intel,
+        # though the release is arm64: GitHub's arm64 macOS pool is short, and about
+        # one job in five was cancelled after 15 minutes without a runner. No code
+        # here depends on the architecture, and build.yml still compiles for arm64.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     # Counts from when a runner picks the job up, so a hang fails fast. A job no
-    # macOS runner ever takes is cancelled by GitHub, whatever this says.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 20 || 45 }}
+    # runner ever takes is cancelled by GitHub after 15 minutes, whatever this says.
+    # Intel macOS takes about 15 minutes with nothing cached.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 45 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -99,9 +103,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Intel macOS for the same reason as the rust job.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 20 || 45 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 45 }}
     steps:
       - uses: actions/checkout@v7
         with:
