@@ -681,7 +681,10 @@ fn move_lines(r: &Row, width: usize, t: &Theme) -> Vec<Line<'static>> {
         .rev()
         .map(|m| {
             let said = crate::move_chat::moved_line(m);
-            let said = format!("M{}", &said[1..]);
+            let mut chars = said.chars();
+            let said: String = chars
+                .next()
+                .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect());
             Line::from(fit(&format!("     {said}"), width).fg(t.secondary()))
         })
         .collect()
