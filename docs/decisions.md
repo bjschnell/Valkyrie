@@ -41,7 +41,11 @@ How it works:
 3. **Corrections become proposals.** When you correct an agent ("no, we use pnpm"),
    a small model (Haiku, on your own Claude login, with no tools) reads that
    exchange and proposes the rule in it. This is on for Claude sessions by default;
-   `valk decisions auto all|off` changes it.
+   `valk decisions auto all|off` changes it. When what you said is already an
+   active decision, nothing is proposed; the restatement is recorded instead. Once
+   you've said it again in two sessions since you accepted it, `valk decisions
+   health` says "#N isn't landing" and quotes you, so you can reword, pin or scope
+   it. `valk decisions show N` lists every restatement.
 4. **What you repeat becomes proposals.** `valk decisions mine` reads this repo's
    transcripts from the last 30 days (`--days`), finds what you said three or more
    times across sessions ("did you push?"), and has the same small model propose the

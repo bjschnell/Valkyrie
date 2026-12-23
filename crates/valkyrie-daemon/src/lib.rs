@@ -1637,7 +1637,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                             }
                         }
                     }
-                    if let Some(agent) = driver.get_or_insert_with(|| registry.caller(peer).agent) {
+                    let by = driver
+                        .get_or_insert_with(|| registry.caller(peer).agent)
+                        .clone();
+                    if let Some(agent) = &by {
                         // The merge guard's confirm is the user's to answer (ADR-0015 §1).
                         if s.at_guard_confirm() {
                             tracing::warn!(
@@ -1653,7 +1656,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         // A focus report is a window changing hands, not you.
                         registry.you_typed();
                     }
-                    s.typed(data);
+                    s.typed(data, by.as_deref());
                 }
                 continue;
             }

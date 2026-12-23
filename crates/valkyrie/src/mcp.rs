@@ -529,6 +529,17 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
                     d.fresh.review.as_deref().unwrap_or("")
                 ));
             }
+            let today = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            for d in valkyrie_context::stale::past_due(&list, today) {
+                text.push('\n');
+                text.push_str(&valkyrie_context::stale::past_review_line(
+                    d,
+                    &crate::context::valk_command(),
+                ));
+            }
             let root = valkyrie_context::project::root(cwd);
             let store = valkyrie_context::Store::new(crate::context::store_base());
             for (id, times) in store.recurred(&root, &list) {
@@ -547,6 +558,15 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
                 .as_secs();
             for o in crate::context::overridden(&store, &root, &list, &habits, now) {
                 text.push_str(&format!("\n{}", o.line));
+            }
+            for (line, quotes) in crate::context::restated_lines(&store, &root, &list, now) {
+                text.push_str(&format!("\n{line}"));
+                for q in quotes {
+                    text.push_str(&format!("\n    {q}"));
+                }
+            }
+            if let Some(line) = crate::context::unwatched_line(&list) {
+                text.push_str(&format!("\n{line}"));
             }
             for (id, days) in store.unserved(&root, &list, now) {
                 text.push_str(&format!(

@@ -33,6 +33,7 @@ pub mod promote;
 pub mod recall;
 pub mod reply;
 pub mod repos;
+pub mod restated;
 pub mod retro;
 pub mod review;
 pub mod scope;
@@ -1275,6 +1276,22 @@ impl Store {
     /// many days.
     pub fn unserved(&self, root: &Path, decisions: &[Decision], now: u64) -> Vec<(u32, u64)> {
         served::unserved(decisions, &self.served(root, now), now)
+    }
+
+    /// Records a correction that restated one of `root`'s active decisions
+    /// (backlog #549).
+    pub fn record_restated(&self, root: &Path, r: &restated::Restated, now: u64) -> Result<()> {
+        self.mark_project(root)?;
+        restated::append(&self.base.join(project::key(root)), r, now)
+    }
+
+    /// The corrections that restated `root`'s decisions over the last
+    /// [`restated::DAYS`] days, oldest first.
+    pub fn restated(&self, root: &Path, now: u64) -> Vec<restated::Restated> {
+        restated::load(&self.base.join(project::key(root)))
+            .into_iter()
+            .filter(|r| restated::counts(r, now))
+            .collect()
     }
 
     fn served_file(&self, root: &Path) -> PathBuf {

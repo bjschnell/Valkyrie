@@ -113,10 +113,11 @@ impl Pairing {
     fn apply(&mut self, agent: &str, payload: &Value, cwd: &Path) {
         self.blocks.hook(agent, payload, cwd);
         // The user's first prompt after a stop short of shipping answers it. One
-        // they didn't type (a task notification, Valkyrie's own) doesn't (#367).
+        // they didn't type (a task notification, Valkyrie's own, an agent's
+        // `valk send`) doesn't (#367, #548).
         let prompt = payload["prompt"].as_str();
         if payload["hook_event_name"] == "UserPromptSubmit"
-            && !prompt.is_some_and(valkyrie_context::extract::injected)
+            && valkyrie_context::outcome::yours(payload)
         {
             let unshipped = self.unshipped.take();
             if let (Some(before), Some(prompt)) = (unshipped, prompt) {

@@ -3,10 +3,14 @@
 //! deleted or rewritten since the decision was confirmed flags it for review.
 
 use std::path::Path;
-use valkyrie_proto::{Decision, DecisionStatus};
+use valkyrie_proto::{Decision, DecisionKind, DecisionStatus};
 
 /// Review interval, in days, for decisions about versions and endpoints.
 pub const VOLATILE_DAYS: u32 = 30;
+/// Review interval, in days, for any other decision that isn't held everywhere
+/// (backlog #534): past it, the block marks it and health lists it until the
+/// user confirms it again.
+pub const REVIEW_DAYS: u32 = 60;
 /// Lines changed in a decision's files since it was confirmed that call for a
 /// second look.
 pub const CHURN_LINES: u64 = 150;
@@ -97,7 +101,61 @@ pub fn head(d: &Decision) -> String {
     }
 }
 
-/// Why an active decision is due for review by date, if it is.
+/// When `d` is due for another look: [`confirmed`] plus its own `review_every`
+/// when it has one (versions, URLs, or set by the user), else plus
+/// [`REVIEW_DAYS`]. `None` for what holds everywhere without dating (pinned
+/// decisions and constraints), and for skills and policies, which have their
+/// own checks (unread skills, overrides), and for one with no date at all.
+pub fn review_on(d: &Decision) -> Option<u64> {
+    let since = confirmed(d);
+    if since == 0 {
+        return None;
+    }
+    let days = match d.fresh.review_every {
+        Some(days) => days,
+        None if d.pinned => return None,
+        None => match d.kind {
+            DecisionKind::Constraint | DecisionKind::Skill | DecisionKind::Policy => {
+                return None;
+            }
+            _ => REVIEW_DAYS,
+        },
+    };
+    Some(since + u64::from(days) * 86_400)
+}
+
+/// Whether active `d` is past its [`review_on`] date at `now`: what the block
+/// marks "may be out of date" and health lists, until the user confirms it.
+pub fn past_review(d: &Decision, now: u64) -> bool {
+    d.status == DecisionStatus::Active && review_on(d).is_some_and(|at| now >= at)
+}
+
+/// The ones of `list` [`past_review`] at `now` that the daemon hasn't flagged
+/// already (`fresh.review`), oldest first: health's "past its review date".
+pub fn past_due(list: &[Decision], now: u64) -> Vec<&Decision> {
+    let mut out: Vec<&Decision> = list
+        .iter()
+        .filter(|d| d.fresh.review.is_none() && past_review(d, now))
+        .collect();
+    out.sort_by_key(|d| (confirmed(d), d.id));
+    out
+}
+
+/// Health's line for a decision [`past_review`]: when it was accepted, its
+/// title, and how to confirm it.
+pub fn past_review_line(d: &Decision, valk: &str) -> String {
+    format!(
+        "#{} past its review date (accepted {}): {} (`{valk} decisions confirm {}` if it still holds)",
+        d.id,
+        accepted_on(d).unwrap_or_else(|| "?".to_owned()),
+        d.title,
+        d.id
+    )
+}
+
+/// Why an active decision is due for review by date, if it is: only the ones
+/// with their own `review_every`, which go on the review queue. The rest past
+/// [`review_on`] are only marked and listed (there are many at once).
 pub fn due(d: &Decision, now: u64) -> Option<String> {
     let days = d.fresh.review_every?;
     let at = confirmed(d) + u64::from(days) * 86_400;
@@ -279,6 +337,77 @@ mod tests {
         assert!(due(&d, 41 * 86_400).is_none());
         d.fresh.review_every = None;
         assert!(due(&d, u64::MAX / 2).is_none());
+    }
+
+    #[test]
+    fn an_undated_decision_is_past_review_sixty_days_after_its_confirmation() {
+        let day = 86_400;
+        let mut d = decision(Freshness::default(), None);
+        assert_eq!(review_on(&d), Some(1000 + 60 * day));
+        assert!(!past_review(&d, 1000 + 59 * day));
+        assert!(past_review(&d, 1000 + 60 * day));
+        // Not on the review queue: only marked and listed.
+        assert!(due(&d, 1000 + 60 * day).is_none());
+        // Confirming it starts the count again.
+        d.fresh.confirmed = 100 * day;
+        assert!(!past_review(&d, 159 * day));
+        assert!(past_review(&d, 160 * day));
+        // A version or URL keeps its 30 days.
+        d.fresh.review_every = Some(VOLATILE_DAYS);
+        assert_eq!(review_on(&d), Some(130 * day));
+        d.status = DecisionStatus::Retired;
+        assert!(!past_review(&d, u64::MAX / 2));
+    }
+
+    #[test]
+    fn pinned_constraints_skills_and_policies_have_no_default_review_date() {
+        let mut d = decision(Freshness::default(), None);
+        d.pinned = true;
+        assert_eq!(review_on(&d), None);
+        // What the user dated still comes due, pinned or not.
+        d.fresh.review_every = Some(30);
+        assert!(review_on(&d).is_some());
+        for kind in [
+            DecisionKind::Constraint,
+            DecisionKind::Skill,
+            DecisionKind::Policy,
+        ] {
+            let mut d = decision(Freshness::default(), None);
+            d.kind = kind;
+            assert_eq!(review_on(&d), None, "{kind:?}");
+            assert!(!past_review(&d, u64::MAX / 2));
+        }
+        for kind in [
+            DecisionKind::Gotcha,
+            DecisionKind::Pattern,
+            DecisionKind::Fix,
+        ] {
+            let mut d = decision(Freshness::default(), None);
+            d.kind = kind;
+            assert!(review_on(&d).is_some(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn health_lists_past_review_ones_oldest_first_and_skips_flagged_ones() {
+        let day = 86_400;
+        let mut a = decision(Freshness::default(), None);
+        a.id = 7;
+        a.fresh.confirmed = 10 * day;
+        a.title = "Newer".into();
+        let mut b = decision(Freshness::default(), None);
+        b.id = 3;
+        b.fresh.confirmed = 5 * day;
+        let mut flagged = decision(Freshness::default(), None);
+        flagged.id = 9;
+        flagged.fresh.review = Some("a.rs no longer exists".into());
+        let list = [a, b, flagged];
+        let past: Vec<u32> = past_due(&list, 100 * day).iter().map(|d| d.id).collect();
+        assert_eq!(past, [3, 7]);
+        assert_eq!(
+            past_review_line(&list[0], "valk"),
+            "#7 past its review date (accepted 1970-01-11): Newer (`valk decisions confirm 7` if it still holds)"
+        );
     }
 
     #[test]

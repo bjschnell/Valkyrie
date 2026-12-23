@@ -398,8 +398,8 @@ fn index(skills: &[&Decision], valk: &str) -> String {
 
 fn entry(d: &Decision, now: u64, with_body: bool) -> String {
     let mut line = format!("- {}", crate::stale::head(d));
-    if crate::stale::due(d, now).is_some() {
-        line.push_str(" (due for re-checking: it may be out of date)");
+    if crate::stale::past_review(d, now) {
+        line.push_str(" (may be out of date)");
     }
     let body = crate::file::one_line(&d.body);
     // A policy's body is settings for the hooks, not something to follow by reading.
@@ -618,6 +618,44 @@ mod tests {
         assert!(text.len() <= BUDGET, "{}", text.len());
         assert!(text.contains("more not shown"));
         assert!(text.contains("valk decide"));
+    }
+
+    #[test]
+    fn a_decision_past_its_review_date_is_marked_in_the_block() {
+        let day = 86_400;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let old = d(
+            1,
+            DecisionKind::Decision,
+            DecisionStatus::Active,
+            now - 61 * day,
+        );
+        let fresh = d(
+            2,
+            DecisionKind::Decision,
+            DecisionStatus::Active,
+            now - 59 * day,
+        );
+        let mut pinned = d(
+            3,
+            DecisionKind::Decision,
+            DecisionStatus::Active,
+            now - 61 * day,
+        );
+        pinned.pinned = true;
+        let text = block(Path::new("/r/app"), &[old, fresh, pinned], BUDGET, "valk");
+        let line = |id: u32| {
+            text.lines()
+                .find(|l| l.starts_with(&format!("- #{id} [")))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(line(1).ends_with("Title 1 (may be out of date)"), "{text}");
+        assert!(!line(2).contains("out of date"), "{text}");
+        assert!(!line(3).contains("out of date"), "{text}");
     }
 
     #[test]
