@@ -21,7 +21,7 @@ import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
 import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
-import { isMove, isRecord, MoveRow, openMove, RecordRow, triage, useAttention } from "./Attention";
+import { isMove, isRecord, MoveRow, openFailed, openMove, RecordRow, triage, useAttention } from "./Attention";
 import { needsBlocks, sessionKind, sessionRows } from "../lib/attention";
 import { NotifyHint } from "./Notify";
 import { QuotaMeter } from "./Quota";
@@ -91,7 +91,8 @@ export function Inbox({
       .filter(([, h]) => h.status === "open")
       .map(([host, h]) => ({ host, sessions: h.sessions.filter((s) => s.kind !== "chat") })),
   );
-  // Unattended runs' reports (#450): beside Needs you, never in it or its count.
+  // Unattended runs' reports (#450): beside Needs you, never in it or its
+  // count, but for a job's failed run that waits there (#527).
   // Other hosts' follow by age among home's, each tagged (#503).
   const homeReports = useApp((s) => s.reports);
   const reports = inboxReports(
@@ -134,6 +135,7 @@ export function Inbox({
     if (report) return void (location.hash = reportHash(report.r.id, report.host));
     const rec = records.find((r) => r.key === selected);
     if (rec?.kind === "filed") triage(rec);
+    else if (rec?.kind === "failed") openFailed(rec);
     else if (rec) setOpened(rec.key);
   };
   // Esc puts nothing back in the pane: the composer, with the keys still the list's.

@@ -2,7 +2,8 @@
 //! scheduled or other unattended session never waits on the user. Its end, or
 //! a question nobody is there to answer, files a report instead. The inbox
 //! lists the report apart from Needs you, and the tray, the badge and the
-//! queue never count it. A push goes out only if the job asked for one.
+//! queue never count it, except a failed one that `waiting` (backlog #527).
+//! A push goes out only if the job asked for one.
 
 use crate::SessionId;
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,11 @@ pub struct RunReport {
     /// The job's push policy at the time of the run.
     #[serde(default)]
     pub push: PushPolicy,
+    /// A failed run that waits in Needs you and counts on the badge (backlog
+    /// #527): its job's latest failure, until it's read or a later run of
+    /// the job ends. Set by the daemon that owns the job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
 }
 
 impl RunReport {

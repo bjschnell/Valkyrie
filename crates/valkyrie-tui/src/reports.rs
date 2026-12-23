@@ -322,6 +322,7 @@ mod tests {
             at_ms: 0,
             read,
             push: Default::default(),
+            waiting: false,
         }
     }
 
