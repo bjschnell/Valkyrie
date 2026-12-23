@@ -12,7 +12,7 @@ use serde_json::json;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
-use valkyrie_proto::{AgentState, ChatSettings, JobEnv, Reply};
+use valkyrie_proto::{AgentState, ChatReply, ChatSettings, JobEnv, Reply};
 
 /// Variables for a spawn, as `SpawnSpec::env`.
 type Env = Vec<(String, Option<String>)>;
@@ -59,6 +59,17 @@ pub(crate) fn with_message(mut argv: Vec<String>, agent: &str, text: &str) -> Re
     Ok(argv)
 }
 
+/// `s`'s reply, if its turn ended and nobody has opened it since.
+fn unread_reply(s: &Session) -> Option<ChatReply> {
+    let info = s.info();
+    (info.status.state == AgentState::ReviewReady && !info.status.seen).then(|| ChatReply {
+        key: s.key(),
+        name: info.name,
+        text: info.status.summary.unwrap_or_default(),
+        seq: info.status.seq,
+    })
+}
+
 impl Registry {
     /// Ends each live chat that has idled past the settings' `idle_minutes`
     /// (backlog #498). Its event log says so, and whether its last reply was
@@ -81,10 +92,37 @@ impl Registry {
             let info = s.info();
             let unread = info.status.state == AgentState::ReviewReady && !info.status.seen;
             s.log_idled(unread);
+            if let Some(reply) = unread_reply(&s) {
+                self.chats.keep_reply(reply);
+            }
             tracing::info!(session = info.id, unread, "ended an idle chat");
             if let Err(e) = self.kill_session(info.id) {
                 tracing::warn!(session = info.id, "couldn't end an idle chat: {e:#}");
             }
+        }
+    }
+
+    /// Chats' replies nobody has opened (backlog #530): the live ones, and those
+    /// of chats that ended idle since, until they're read or resumed.
+    pub(crate) fn chat_replies(&self) -> Vec<ChatReply> {
+        let mut out: Vec<ChatReply> = self
+            .all()
+            .iter()
+            .filter(|s| s.is_chat() && !s.exited())
+            .filter_map(|s| unread_reply(s))
+            .collect();
+        for kept in self.chats.kept_replies() {
+            if !out.iter().any(|r| r.key == kept.key) {
+                out.push(kept);
+            }
+        }
+        out
+    }
+
+    /// Ended chat `key` was read or went on: its reply is no news any more.
+    pub(crate) fn drop_reply(&self, key: &str) {
+        if self.chats.drop_reply(key) {
+            self.host.changed.notify_one();
         }
     }
 
@@ -94,6 +132,7 @@ impl Registry {
         ensure!(crate::history::valid_key(key), "{key:?} is not a past chat");
         let path = self.host.transcript_dir.join(format!("{key}.events.jsonl"));
         ensure!(path.is_file(), "no past chat {key}");
+        self.drop_reply(key);
         tokio::task::spawn_blocking(move || {
             let run = valkyrie_context::digest::read_run(&path, 0, now_ms())?;
             ensure!(run.chat, "that session wasn't a chat");
@@ -229,15 +268,23 @@ mod tests {
         s.hook("claude", 1, json!({"hook_event_name": "Stop"}));
         let queued = |r: &Registry| r.compute_queue().iter().any(|q| q.session == info.id);
         assert!(!queued(&registry), "an ended turn isn't needs-you");
+        // Its reply is told to those who push (backlog #530), ended or not,
+        // until it's read.
+        let replied =
+            |r: &Registry| -> Vec<String> { r.chat_replies().into_iter().map(|c| c.key).collect() };
+        assert_eq!(replied(&registry), [s.key()]);
         let now = now_ms();
         registry.end_idle_chats(now + 14 * 60_000);
         assert!(registry.get(info.id).is_ok(), "not idle long enough");
         registry.end_idle_chats(now + 16 * 60_000);
         assert!(registry.get(info.id).is_err(), "ended");
         assert!(!queued(&registry), "ending isn't needs-you either");
+        assert_eq!(replied(&registry), [s.key()], "ending isn't reading");
+        registry.past_chat(&s.key()).await.unwrap();
+        assert!(replied(&registry).is_empty(), "read");
         let log = state.join(format!("sessions/{}.events.jsonl", s.key()));
         let run = valkyrie_context::digest::read_run(&log, 0, u64::MAX).unwrap();
-        assert!(run.chat && run.idled && run.unread, "{run:?}");
+        assert!(run.chat && run.idled && !run.unread, "{run:?}");
         assert_eq!(run.account, Some(JobEnv::Inherit));
 
         // A chat on another account never comes back on this one; one whose

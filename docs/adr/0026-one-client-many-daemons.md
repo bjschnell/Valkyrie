@@ -167,8 +167,8 @@ apply on the host listener, because the browser's page isn't this host's (see
   jobs) get a host picker that defaults to home.
 - As built (#492, #508): one pick serves Backlog, Memory (decisions, docs and
   the wiki), Jobs and the daemon's own settings (web server, updates). It lives in the
-  browser's memory, so a reload lands on home. The browser's own settings,
-  chats and Connections stay home's. A thing on another host carries it in
+  browser's memory, so a reload lands on home. The browser's own settings
+  and Connections stay home's. A thing on another host carries it in
   its address, as sessions do: `#/backlog/3@box`, `#/memory/docs/<key>@box`,
   `#/job/<name>@box`, `#/jobs/new@box`. Opening one picks that host, and an
   address without `@` is home's, so a home link never lands on another host's
@@ -181,6 +181,14 @@ apply on the host listener, because the browser's page isn't this host's (see
   another host's merge opens the PR, since the review run is home's. Proposal
   toasts stay home's. The TUI has no picker: it holds no
   far token (§4) and reaches another host through `valk --remote`.
+- As built (#530): Chat doesn't follow the picker either. It lists every
+  connected host's chats, each tagged (`#/chat/12@box`, an ended one
+  `#/chat/p/<key>@box`), and searches them all. New chats start on the **chat
+  host**, `chat_host` in home's `settings.toml` beside `hosts`, the user's to
+  set, home by default. One that isn't connected refuses the chat rather than
+  start it at home, which may be another account. Taking the host off `hosts`
+  resets it. In the TUI, `n` with a far chat host runs `valk --remote NAME
+  --chat`.
 - **The connections screen** shows each host's name (its tailnet node name),
   daemon version, reachability (connected, connecting, unreachable,
   unpaired, outdated), and when it was last seen. It also has Add (type a
@@ -260,7 +268,9 @@ As built (#456):
   the relay take pushes through one function (`Watch::take`), so decisions,
   launch offers and proposed jobs push from a followed host too, and those, its
   moves and its filed items count on the badge. The watch link's scope didn't
-  change: `watch_queue` always carried them.
+  change: `watch_queue` always carried them. Since #530 `queue` also carries
+  chats' unread replies, pushed by the away rule and never counted; a tap opens
+  the chat by its history key, which still works once the chat has ended.
 
 ## Consequences
 

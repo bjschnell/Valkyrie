@@ -178,7 +178,7 @@ const POLL_MS = 2000;
  * takes a second tap. */
 /**
  * The daemon's own settings, on the picked host (#492): its web server and
- * updates. The rest of the page is this browser's, or home's (chats run there,
+ * updates. The rest of the page is this browser's, or home's (the chat host is its setting,
  * and Connections lists home's `hosts`), so the picker sits here alone.
  */
 function DaemonSettings() {

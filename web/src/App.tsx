@@ -25,7 +25,7 @@ import { showNeeds } from "./lib/badge";
 import { isRecord, RecordCard, useAttention } from "./components/Attention";
 import { waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
-import { HASH, memoryShelf, moved, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
+import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
 import { parseReportHash } from "./lib/reports";
@@ -36,7 +36,7 @@ import { Settings } from "./components/Settings";
 import { OfflineBanner } from "./components/states";
 import { Toast } from "./components/Toast";
 import { Rail, TabBar, type NavKey } from "./components/Nav";
-import { close, connect, open, pickHost, pickJobsHost, useApp } from "./store";
+import { close, connect, findSession, open, pickHost, pickJobsHost, useApp } from "./store";
 import { getJson } from "./lib/api";
 import { keyed } from "./lib/input";
 import { setPacks, type Pack } from "./lib/theme";
@@ -45,8 +45,8 @@ import { pageTransition } from "./lib/glide";
 type Route =
   | { page: "inbox" }
   | { page: "chat" }
-  | { page: "chat-session"; id: number }
-  | { page: "chat-past"; key: string }
+  | { page: "chat-session"; id: number; host: string }
+  | { page: "chat-past"; key: string; host: string }
   | { page: "new" }
   | { page: "start" }
   | { page: "settings" }
@@ -86,10 +86,8 @@ function route(): Route {
   if (m) return { page: m.review ? "review" : "session", id: m.id, host: m.host };
   if (hash === "#/new") return { page: "new" };
   if (hash === HASH.chat) return { page: "chat" };
-  const chat = /^#\/chat\/(\d+)$/.exec(hash);
-  if (chat) return { page: "chat-session", id: Number(chat[1]) };
-  const past = /^#\/chat\/p\/(\d+-\d+)$/.exec(hash);
-  if (past) return { page: "chat-past", key: past[1] };
+  const chat = parseChatHash(hash);
+  if (chat) return "id" in chat ? { page: "chat-session", ...chat } : { page: "chat-past", ...chat };
   if (hash === HASH.start) return { page: "start" };
   if (hash === HASH.run) return { page: "run" };
   if (hash === HASH.settings) return { page: "settings" };
@@ -245,15 +243,20 @@ export function App() {
   }, [token, status]);
 
   // A session's page and its review both keep it open (its screen has the prompt).
-  // So does a chat opened in the Chat section (#452), always on this host.
-  const shown =
-    at.page === "session" || at.page === "review" ? at : at.page === "chat-session" ? { id: at.id, host: HOME } : null;
+  // So does a chat opened in the Chat section (#452).
+  const shown = at.page === "session" || at.page === "review" || at.page === "chat-session" ? at : null;
   const shownId = shown?.id ?? null;
   const shownHost = shown?.host ?? HOME;
   useEffect(() => {
     if (shownId === null) void close();
     else void open(shownId, shownHost);
   }, [shownId, shownHost]);
+  // A chat opens in Chat however you got to it (#530): its card in Needs you, a
+  // push, a chord. In place, so Back goes where you came from.
+  const chatAt = useApp((s) => at.page === "session" && findSession(s, at.id, at.host)?.kind === "chat");
+  useEffect(() => {
+    if (chatAt && at.page === "session") location.replace(chatHash(at.id, at.host));
+  }, [chatAt, at]);
   // The chords and following the queue go by home's sessions: another host's
   // open session is none of theirs.
   const openId = shownHost === HOME ? shownId : null;
@@ -404,7 +407,13 @@ export function App() {
   // Beside the list, the pane shows the top waiting session rather than
   // nothing, and moves on to the next once it's answered (#248). With only
   // records waiting, it shows the top one's card (#251).
-  const waiting = waitingSessions(attn).join(",");
+  // A chat waits on its card: opening it here would leave the Inbox for Chat
+  // unasked (#530).
+  const waiting = useApp((s) =>
+    waitingSessions(attn)
+      .filter((id) => s.sessions.some((x) => x.id === id && x.kind !== "chat"))
+      .join(","),
+  );
   const topRecord = attn.find(isRecord);
   useEffect(() => {
     if (!wide || !paired || (at.page !== "inbox" && at.page !== "session")) return;
@@ -490,8 +499,8 @@ export function App() {
       {at.page === "new" && <Launcher />}
       {at.page === "settings" && <Settings />}
       {at.page === "chat" && <ChatSection open={null} />}
-      {at.page === "chat-session" && <ChatSection open={at.id} />}
-      {at.page === "chat-past" && <ChatSection open={null} past={at.key} />}
+      {at.page === "chat-session" && <ChatSection open={at.id} host={at.host} />}
+      {at.page === "chat-past" && <ChatSection open={null} past={at.key} host={at.host} />}
       {at.page === "connections" && <Settings connections />}
       {at.page === "backlog" && <Backlog features={at.features} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}

@@ -39,7 +39,11 @@ pub(crate) enum Do {
         text: String,
         model: Option<String>,
     },
-    Save(ChatSettings),
+    /// The settings, and the chat host when it changed (backlog #530; empty:
+    /// this machine).
+    Save(ChatSettings, Option<String>),
+    /// Start a chat on this host: its Chat, over `valk --remote` (backlog #530).
+    OnHost(String),
     /// Open Move to a project on this live chat (backlog #497).
     OpenMove {
         chat: SessionId,
@@ -335,6 +339,10 @@ pub(crate) struct Page {
     /// Past sessions, newest first; `None` until read.
     pub(crate) past: Option<Vec<PastSession>>,
     pub(crate) settings: Option<ChatSettings>,
+    /// The machines a chat can start on besides this one, by name, and the one
+    /// picked (backlog #530); none is this one.
+    pub(crate) hosts: Vec<String>,
+    pub(crate) chat_host: Option<String>,
     /// How many live chats the past was read at: one ending reads it again.
     pub(crate) live_at: usize,
     /// A chat is being started or resumed: a second ↩ waits.
@@ -396,6 +404,20 @@ impl Page {
         });
     }
 
+    /// The daemon's `hosts` and chat host (backlog #530).
+    pub(crate) fn set_hosts(&mut self, hosts: &[String], chat_host: Option<String>) {
+        self.hosts = hosts
+            .iter()
+            .map(|h| valkyrie_proto::host_name(h).to_owned())
+            .collect();
+        self.chat_host = chat_host;
+    }
+
+    /// Asks a new chat's first message.
+    pub(crate) fn ask_new(&mut self) {
+        self.ask = Some(Ask::default());
+    }
+
     /// The chat started: the line goes.
     pub(crate) fn ask_done(&mut self) {
         self.starting = false;
@@ -429,7 +451,7 @@ impl Page {
                 bytes = &bytes[used..];
                 match done {
                     Some(true) => match form.settings() {
-                        Ok(s) => out.push(Do::Save(s)),
+                        Ok(s) => out.push(Do::Save(s, form.host_change())),
                         Err(why) => form.error = Some(why),
                     },
                     Some(false) => self.form = None,
@@ -548,6 +570,9 @@ impl Page {
                         hits: None,
                     });
                 }
+                b"n" if self.chat_host.is_some() => {
+                    out.extend(self.chat_host.clone().map(Do::OnHost));
+                }
                 b"n" => match &self.settings {
                     Some(_) => self.ask = Some(Ask::default()),
                     None => out.push(Do::Say("reading the chat settings: a moment".into())),
@@ -573,7 +598,9 @@ impl Page {
                     None => {}
                 },
                 b"," => match &self.settings {
-                    Some(s) => self.form = Some(Form::new(s)),
+                    Some(s) => {
+                        self.form = Some(Form::new(s, &self.hosts, self.chat_host.as_deref()))
+                    }
                     None => out.push(Do::Say("reading the chat settings: a moment".into())),
                 },
                 // Esc leaves the hits for the list first, then the page.
@@ -676,7 +703,13 @@ impl Page {
             if !shown.is_empty() {
                 hints.extend(hint(" ↩ ", "open "));
             }
-            hints.extend(hint(" n ", "new chat "));
+            match &self.chat_host {
+                Some(host) => {
+                    hints.push(" n ".fg(t.accent).bold());
+                    hints.push(format!("chat on {host} ").fg(t.muted));
+                }
+                None => hints.extend(hint(" n ", "new chat ")),
+            }
             hints.extend(hint(" / ", "search "));
             // Five hints at most (rule 9): a live chat's move, or a report's
             // reply, over the settings, which `,` still opens.
@@ -859,6 +892,8 @@ fn row_line(r: &Row, here: bool, width: usize, t: &Theme) -> Line<'static> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
+    /// Only while there are other machines (backlog #530).
+    Host,
     Folder,
     Agent,
     Model,
@@ -866,7 +901,8 @@ enum Field {
     Idle,
 }
 
-const FIELDS: [Field; 5] = [
+const FIELDS: [Field; 6] = [
+    Field::Host,
     Field::Folder,
     Field::Agent,
     Field::Model,
@@ -878,6 +914,11 @@ const FIELDS: [Field; 5] = [
 #[derive(Debug)]
 struct Form {
     field: Field,
+    /// Where new chats start: this machine, then the others by name.
+    hosts: Vec<String>,
+    /// Into `hosts` plus one: 0 is this machine.
+    host: usize,
+    host_was: usize,
     folder: LineEdit,
     agent: usize,
     model: LineEdit,
@@ -887,9 +928,19 @@ struct Form {
 }
 
 impl Form {
-    fn new(s: &ChatSettings) -> Self {
+    fn new(s: &ChatSettings, hosts: &[String], chat_host: Option<&str>) -> Self {
+        let host = chat_host
+            .and_then(|c| hosts.iter().position(|h| h == c))
+            .map_or(0, |i| i + 1);
         Self {
-            field: Field::Folder,
+            field: if hosts.is_empty() {
+                Field::Folder
+            } else {
+                Field::Host
+            },
+            hosts: hosts.to_vec(),
+            host,
+            host_was: host,
             folder: LineEdit::new(s.folder.display().to_string()),
             agent: CHAT_AGENTS.iter().position(|a| *a == s.agent).unwrap_or(0),
             model: LineEdit::new(s.model.clone()),
@@ -908,14 +959,38 @@ impl Form {
             Field::Model => Some(&mut self.model),
             Field::Env => Some(&mut self.env),
             Field::Idle => Some(&mut self.idle),
-            Field::Agent => None,
+            Field::Agent | Field::Host => None,
         }
     }
 
+    /// The fields it shows.
+    fn fields(&self) -> &'static [Field] {
+        &FIELDS[usize::from(self.hosts.is_empty())..]
+    }
+
+    /// The chat host picked, if it isn't the one it opened on; empty is this
+    /// machine.
+    fn host_change(&self) -> Option<String> {
+        (self.host != self.host_was).then(|| match self.host {
+            0 => String::new(),
+            i => self.hosts[i - 1].clone(),
+        })
+    }
+
+    /// Space and the arrows on a field picked from a row.
+    fn turn(&mut self, forward: bool) {
+        let (at, n) = match self.field {
+            Field::Host => (&mut self.host, self.hosts.len() + 1),
+            _ => (&mut self.agent, CHAT_AGENTS.len()),
+        };
+        *at = (*at + if forward { 1 } else { n - 1 }) % n;
+    }
+
     fn step(&mut self, forward: bool) {
-        let at = FIELDS.iter().position(|f| *f == self.field).unwrap_or(0);
-        let n = FIELDS.len();
-        self.field = FIELDS[if forward {
+        let fields = self.fields();
+        let at = fields.iter().position(|f| *f == self.field).unwrap_or(0);
+        let n = fields.len();
+        self.field = fields[if forward {
             (at + 1) % n
         } else {
             (at + n - 1) % n
@@ -931,19 +1006,15 @@ impl Form {
             let key = next_key(rest);
             let whole = key.len() == rest.len();
             used += key.len();
-            let texty = self.field != Field::Agent;
+            let texty = !matches!(self.field, Field::Agent | Field::Host);
             match key {
                 b"\r" | b"\n" => return (used, Some(true)),
                 b"\x1b" if whole => return (used, Some(false)),
                 [0x03] => return (used, Some(false)),
                 b"\t" | b"\x1b[B" | b"\x1bOB" => self.step(true),
                 b"\x1b[Z" | b"\x1b[A" | b"\x1bOA" => self.step(false),
-                b" " | b"l" | b"\x1b[C" | b"\x1bOC" if !texty => {
-                    self.agent = (self.agent + 1) % CHAT_AGENTS.len()
-                }
-                b"h" | b"\x1b[D" | b"\x1bOD" if !texty => {
-                    self.agent = (self.agent + CHAT_AGENTS.len() - 1) % CHAT_AGENTS.len()
-                }
+                b" " | b"l" | b"\x1b[C" | b"\x1bOC" if !texty => self.turn(true),
+                b"h" | b"\x1b[D" | b"\x1bOD" if !texty => self.turn(false),
                 _ if key.iter().all(|&b| b >= 0x20 && b != 0x7f) => {
                     if let Some(e) = self.text() {
                         e.insert(&String::from_utf8_lossy(key));
@@ -989,7 +1060,7 @@ impl Form {
     fn draw(&self, frame: &mut ratatui::Frame, over: Rect, t: &Theme) {
         crate::dim(frame, over, t);
         let width = over.width.saturating_sub(4).min(78);
-        let height = (FIELDS.len() as u16 + 6).min(over.height);
+        let height = (self.fields().len() as u16 + 6).min(over.height);
         let rect = Rect::new(
             over.x + (over.width.saturating_sub(width)) / 2,
             over.y + over.height.saturating_sub(height) / 2,
@@ -1013,11 +1084,13 @@ impl Form {
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let room = inner.width.saturating_sub(16) as usize;
-        let lines: Vec<Line> = FIELDS
+        let lines: Vec<Line> = self
+            .fields()
             .iter()
             .map(|&field| {
                 let here = field == self.field;
                 let name = match field {
+                    Field::Host => "chat host",
                     Field::Folder => "home folder",
                     Field::Agent => "agent",
                     Field::Model => "model",
@@ -1032,6 +1105,17 @@ impl Form {
                     label.fg(t.muted)
                 }];
                 match field {
+                    Field::Host => {
+                        let names = std::iter::once("this machine")
+                            .chain(self.hosts.iter().map(String::as_str));
+                        spans.extend(names.enumerate().map(|(i, h)| {
+                            if i == self.host {
+                                format!("● {h}  ").fg(t.fg).bold()
+                            } else {
+                                format!("○ {h}  ").fg(t.muted)
+                            }
+                        }));
+                    }
                     Field::Agent => spans.extend(CHAT_AGENTS.iter().enumerate().map(|(i, a)| {
                         if i == self.agent {
                             format!("● {a}  ").fg(t.fg).bold()
@@ -1068,6 +1152,9 @@ impl Form {
         )
         .intersection(inner);
         let note = match self.field {
+            Field::Host => {
+                "where new chats start, for the web app too; the rest here is this machine's"
+            }
             Field::Folder => "where chats run; made if it isn't there",
             Field::Agent => "space or ←/→ to change; a new chat can pick its model",
             Field::Model => "what a new chat starts on; empty is the agent's default",
@@ -1399,20 +1486,23 @@ mod tests {
         let got = page.keys(&keys, &[], &[], &TimeZone::UTC);
         assert_eq!(
             got,
-            [Do::Save(ChatSettings {
-                folder: "/home/u/assistant".into(),
-                agent: "codex".into(),
-                model: "gpt-5".into(),
-                env: JobEnv::File("/home/u/.chat.env".into()),
-                idle_minutes: 0,
-            })]
+            [Do::Save(
+                ChatSettings {
+                    folder: "/home/u/assistant".into(),
+                    agent: "codex".into(),
+                    model: "gpt-5".into(),
+                    env: JobEnv::File("/home/u/.chat.env".into()),
+                    idle_minutes: 0,
+                },
+                None
+            )]
         );
         page.refused("the chat account's env file can't be used".into());
         assert!(page.typing());
         page.saved(settings());
         assert!(page.at_list());
         assert!(page.form.is_none());
-        let mut f = Form::new(&settings());
+        let mut f = Form::new(&settings(), &[], None);
         assert_eq!(f.settings().unwrap().env, JobEnv::Inherit);
         assert_eq!(f.settings().unwrap().idle_minutes, 15);
         f.idle = LineEdit::new("soon".to_owned());

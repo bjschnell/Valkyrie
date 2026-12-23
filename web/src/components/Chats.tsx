@@ -3,21 +3,24 @@
 // by day, a reply you haven't opened in bold. `/` searches every chat, `n`
 // starts one in the one home composer with its place on Chat. A chat opens in
 // the Chat view beside the list on a desktop, over it on a phone. Personal job
-// runs' reports (#526) sit in a Reports group above the chats, every connected
-// host's, unread ones bold.
+// runs' reports (#526) sit in a Reports group above the chats, unread ones
+// bold. Chats and reports are every connected host's (#530), each tagged; a new
+// chat starts on the chat host the settings name.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCached } from "../cache";
-import { chatHits, chatRows, groupChats, pastKeyOf, type ChatRow } from "../lib/chats";
-import { sessionKey } from "../lib/fleet";
+import { allChatRows, chatHits, groupChats, liveOf, pastKeyOf, type ChatRow, type HostChats } from "../lib/chats";
+import { HOME, sessionKey } from "../lib/fleet";
 import { chatReports, reportHash } from "../lib/reports";
 import { usePageKeys } from "../lib/pageKeys";
 import { chatHash, HASH, pastChatHash } from "../lib/routes";
 import { age } from "../lib/time";
-import type { ChatSettings, SearchHit, SessionInfo } from "../proto";
-import { chatSettings, pastSessions, searchHistory, setChatSettings, toast, useApp } from "../store";
+import type { ChatSettings, PastSession, SearchHit, SessionInfo } from "../proto";
+import { chatSettings, farPastSessions, pastSessions, searchEverywhere, setChatHost, setChatSettings, toast, useApp } from "../store";
 import { StateIcon } from "./bits";
 import { Composer, focusComposer } from "./Composer";
+import { HostTag, useFleet } from "./Connections";
+import { HostGate } from "./HostPicker";
 import { Check, Search } from "./icons";
 import { SessionView } from "./SessionView";
 import { EmptyState } from "./states";
@@ -27,28 +30,52 @@ import { useWide } from "./Terminal";
 
 /** Opens a chat: a live one at once, an ended one to read; a reply there
  * starts it again (#498). */
-function openRow(r: { session: { id: number } | null; past: string | null }) {
-  if (r.session) location.hash = chatHash(r.session.id);
-  else if (r.past) location.hash = pastChatHash(r.past);
+function openRow(r: { session: { id: number } | null; past: string | null; host: string }) {
+  if (r.session) location.hash = chatHash(r.session.id, r.host);
+  else if (r.past) location.hash = pastChatHash(r.past, r.host);
 }
 
-/** The Chat section; `open` is the live chat on show, `past` the ended one. */
-export function ChatSection({ open, past: pastKey = null }: { open: number | null; past?: string | null }) {
+/** What a search hit opens. */
+const hitRow = ({ hit: h, host }: { hit: SearchHit; host: string }) => ({
+  session: h.session != null && h.ended_ms == null ? { id: h.session } : null,
+  past: h.key,
+  host,
+});
+
+const NO_PAST: PastSession[] = [];
+
+/** The Chat section; `open` is the live chat on show, `past` the ended one,
+ * either on `host`. */
+export function ChatSection({ open, past: pastKey = null, host = HOME }: { open: number | null; past?: string | null; host?: string }) {
   const wide = useWide();
   const sessions = useApp((s) => s.sessions);
   const now = useApp((s) => s.now);
   const status = useApp((s) => s.status);
-  const { data: past, reload } = useCached("past", pastSessions);
-  const { data: settings } = useCached("chat-settings", chatSettings);
-  // A chat that ended since: the list picks it up as a past one.
-  const live = sessions.filter((s) => s.kind === "chat" && s.exited === null).length;
+  const hosts = useApp((s) => s.hosts);
+  const chatHost = useApp((s) => s.chatHost);
+  // Home's draws without waiting on another host's answer.
+  const { data: homePast, reload: reloadHome } = useCached("past", () => pastSessions());
+  const { data: farPast, reload: reloadFar } = useCached("past-far", farPastSessions);
+  const reload = useCallback(async () => void (await Promise.all([reloadHome(), reloadFar()])), [reloadHome, reloadFar]);
+  const { data: settings } = useCached(chatSettingsKey(chatHost), () => chatSettings(chatHost), undefined, chatHost);
+  const chats: HostChats[] = useMemo(
+    () => [
+      { host: HOME, sessions, past: homePast ?? NO_PAST },
+      ...Object.entries(hosts)
+        .filter(([, h]) => h.status === "open")
+        .map(([name, h]) => ({ host: name, sessions: h.sessions, past: farPast?.[name] ?? NO_PAST })),
+    ],
+    [sessions, homePast, hosts, farPast],
+  );
+  // A chat that ended since, or a host that connected: the list picks up its
+  // past ones.
+  const live = chats.map((h) => `${h.host}:${h.sessions.filter((s) => s.kind === "chat" && s.exited === null).length}`).join();
   useEffect(() => {
     if (status === "open") void reload();
   }, [status, live, reload]);
-  const rows = useMemo(() => chatRows(sessions, past ?? []), [sessions, past]);
+  const rows = useMemo(() => allChatRows(chats), [chats]);
   // Personal job runs' reports (#526), home's and every connected host's.
   const homeReports = useApp((s) => s.reports);
-  const hosts = useApp((s) => s.hosts);
   const reports = useMemo(
     () =>
       chatReports(
@@ -66,18 +93,29 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
     return () => void reload();
   }, [pastKey, reload]);
   // The open chat ended (it idled, #498): its past row takes its place.
-  const shown = useRef<SessionInfo | null>(null);
-  const openInfo = open === null ? undefined : sessions.find((s) => s.id === open);
-  if (openInfo) shown.current = openInfo;
+  const shown = useRef<{ s: SessionInfo; host: string } | null>(null);
+  const mine = chats.find((h) => h.host === host);
+  const openInfo = open === null ? undefined : mine?.sessions.find((s) => s.id === open);
+  if (openInfo) shown.current = { s: openInfo, host };
+  const connected = mine !== undefined;
   useEffect(() => {
     const was = shown.current;
-    if (open === null || !was || was.id !== open || (openInfo && openInfo.exited === null)) return;
-    const key = pastKeyOf(was, past ?? []);
-    if (key) location.replace(pastChatHash(key));
-  }, [open, openInfo, past]);
+    // A host that dropped lists nothing: that isn't its chat ending.
+    if (!connected || open === null || !was || was.s.id !== open || was.host !== host || (openInfo && openInfo.exited === null)) return;
+    const key = pastKeyOf(was.s, mine.past);
+    if (key) location.replace(pastChatHash(key, host));
+  }, [open, host, openInfo, mine, connected]);
+  // A push names a chat by its key (#530): one still running opens live.
+  useEffect(() => {
+    if (pastKey === null || !mine) return;
+    const id = liveOf(pastKey, mine.sessions, mine.past);
+    if (id !== null) location.replace(chatHash(id, host));
+  }, [pastKey, host, mine]);
 
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [hits, setHits] = useState<{ hit: SearchHit; host: string }[] | null>(null);
+  // The hosts a search didn't reach, a line each.
+  const [missing, setMissing] = useState<{ host: string; line: string }[]>([]);
   const [sel, setSel] = useState(-1);
   const searchBox = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -85,9 +123,13 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
     if (!q) return setHits(null);
     let gone = false;
     const t = setTimeout(() => {
-      // Every session's history is searched; the chats are kept.
-      searchHistory(q, null, 300)
-        .then((r) => !gone && setHits(chatHits(r.hits)))
+      // Every session's history is searched, on every host; the chats are kept.
+      searchEverywhere(q, null, 300)
+        .then((r) => {
+          if (gone) return;
+          setHits(chatHits(r.hits));
+          setMissing(r.missing);
+        })
         .catch((e) => !gone && toast(`Search failed: ${(e as Error).message}`));
     }, 200);
     return () => {
@@ -109,7 +151,7 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
     if (sel < 0) return;
     if (searching) {
       const h = hits[sel];
-      if (h) openRow({ session: h.session != null && h.ended_ms == null ? { id: h.session } : null, past: h.key });
+      if (h) openRow(hitRow(h));
     } else if (sel < reports.length) {
       const { r, host } = reports[sel];
       location.hash = reportHash(r.id, host);
@@ -136,11 +178,12 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
   );
 
   // A phone shows the open chat over the list.
-  if (!wide && open !== null) return <SessionView id={open} />;
-  const pastRow = pastKey === null ? undefined : rows.find((r) => r.past === pastKey);
-  if (!wide && pastKey !== null) return <PastChatView chatKey={pastKey} row={pastRow} />;
+  if (!wide && open !== null) return <SessionView id={open} host={host} />;
+  const pastRow = pastKey === null ? undefined : rows.find((r) => r.past === pastKey && r.host === host);
+  if (!wide && pastKey !== null) return <PastChatView chatKey={pastKey} host={host} row={pastRow} />;
 
-  const where = settings ? `${settings.folder.replace(/^\/home\/[^/]+/, "~")}` : "the home folder";
+  const folder = settings ? `${settings.folder.replace(/^\/home\/[^/]+/, "~")}` : "the home folder";
+  const where = chatHost === HOME ? folder : `${folder} on ${chatHost}`;
   const list = (
     <div className={`page chat-page ${wide ? "chat-side" : ""}`}>
       <header className="topbar">
@@ -184,9 +227,14 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
             </h2>
             <div className="list">
               {hits.map((h, i) => (
-                <HitRow key={h.key} h={h} picked={i === sel} now={now} />
+                <HitRow key={`${h.hit.key}@${h.host}`} h={h} picked={i === sel} now={now} />
               ))}
-              {hits.length === 0 && <EmptyState title="No chat matches" hint="Searches every chat on this host, open or ended." />}
+              {hits.length === 0 && <EmptyState title="No chat matches" hint="Searches every connected host's chats, open or ended." />}
+              {missing.map((m) => (
+                <p key={m.host} className="muted chat-missing" role="status">
+                  {m.line}
+                </p>
+              ))}
             </div>
           </section>
         ) : (
@@ -211,9 +259,9 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
                     {g.rows.map((r) => (
                       <ChatRowView
                         key={r.key}
-                        r={pastKey !== null && r.past === pastKey ? { ...r, unread: false } : r}
+                        r={r === pastRow ? { ...r, unread: false } : r}
                         picked={reports.length + rows.indexOf(r) === sel}
-                        current={(open !== null && r.session?.id === open) || (pastKey !== null && r.past === pastKey)}
+                        current={r === pastRow || (open !== null && r.session?.id === open && r.host === host)}
                         now={now}
                       />
                     ))}
@@ -233,9 +281,9 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
       {list}
       <div className="split-pane">
         {open !== null ? (
-          <SessionView id={open} />
+          <SessionView id={open} host={host} />
         ) : pastKey !== null ? (
-          <PastChatView chatKey={pastKey} row={pastRow} />
+          <PastChatView chatKey={pastKey} host={host} row={pastRow} />
         ) : (
           <div className="home-pane">
             <div className="home-center">
@@ -255,6 +303,7 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
 }
 
 function ChatRowView({ r, picked, current, now }: { r: ChatRow; picked: boolean; current: boolean; now: number }) {
+  const fleet = useFleet();
   return (
     <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
       <button
@@ -265,7 +314,12 @@ function ChatRowView({ r, picked, current, now }: { r: ChatRow; picked: boolean;
         {r.session ? <StateIcon state={r.session.status.state} /> : <StateIcon state="exited" />}
         <span className="row-main">
           <span className="row-name">{r.title}</span>
-          {r.line && <span className="row-sub">{r.line}</span>}
+          {(r.line || fleet) && (
+            <span className="row-sub">
+              <HostTag host={r.host} />
+              {r.line}
+            </span>
+          )}
           {r.cannot && <span className="row-sub">can't start again: {r.cannot}</span>}
         </span>
         <span className="row-age">{age(r.at, now)}</span>
@@ -274,17 +328,21 @@ function ChatRowView({ r, picked, current, now }: { r: ChatRow; picked: boolean;
   );
 }
 
-function HitRow({ h, picked, now }: { h: SearchHit; picked: boolean; now: number }) {
+function HitRow({ h: found, picked, now }: { h: { hit: SearchHit; host: string }; picked: boolean; now: number }) {
+  const h = found.hit;
   return (
     <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
       <button
         className={`row chat-row ${picked ? "picked" : ""}`}
-        onClick={() => openRow({ session: h.session != null && h.ended_ms == null ? { id: h.session } : null, past: h.key })}
+        onClick={() => openRow(hitRow(found))}
       >
         <StateIcon state={h.session != null && h.ended_ms == null ? "idle" : "exited"} />
         <span className="row-main">
           <span className="row-name">{h.what || "Chat"}</span>
-          <span className="row-sub">{h.snippet}</span>
+          <span className="row-sub">
+            <HostTag host={found.host} />
+            {h.snippet}
+          </span>
         </span>
         <span className="row-age">{age(h.at_ms, now)}</span>
       </button>
@@ -294,10 +352,54 @@ function HitRow({ h, picked, now }: { h: SearchHit; picked: boolean; now: number
 
 const CHAT_AGENT_CHOICES = ["claude", "codex", "pi", "copilot"];
 
-/** Settings' Chat group (#452): where chats run, on what, and as which account.
- * Each field saves when you leave it; the daemon's refusal shows under it. */
+/** Where `chatSettings` of `host` is kept. */
+export const chatSettingsKey = (host: string) => `chat-settings@${host}`;
+
+/** Settings' Chat group (#452): the machine new chats start on (#530), then
+ * that machine's own settings. */
 export function ChatSettingsSection() {
-  const { data, reload } = useCached("chat-settings", chatSettings);
+  const host = useApp((s) => s.chatHost);
+  const hosts = useApp((s) => s.hosts);
+  const [error, setError] = useState<string | null>(null);
+  const names = Object.keys(hosts);
+  const pick = (to: string) =>
+    setChatHost(to)
+      .then(() => setError(null))
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  return (
+    <>
+      {names.length > 0 && (
+        <section>
+          <h2 className="section-title">Chat host</h2>
+          <div className="list" role="radiogroup" aria-label="Chat host">
+            {[HOME, ...names].map((h) => (
+              <button key={h} className="row" role="radio" aria-checked={host === h} onClick={() => host !== h && void pick(h)}>
+                <span className="row-main">
+                  <span className="row-name">{h === HOME ? "home" : h}</span>
+                  <span className="row-sub">{h === HOME ? "New chats start on this machine" : `New chats start on ${h}, with its settings`}</span>
+                </span>
+                <span className="look-check">{host === h && <Check />}</span>
+              </button>
+            ))}
+          </div>
+          {error && (
+            <p className="muted chat-missing" role="status">
+              Couldn't change it: {error}
+            </p>
+          )}
+        </section>
+      )}
+      <HostGate host={host} onHome={() => void pick(HOME)} homeLabel="Chat on home instead">
+        <HostChatSettings key={host} host={host} />
+      </HostGate>
+    </>
+  );
+}
+
+/** Where chats run on `host`, on what, and as which account. Each field saves
+ * when you leave it; the daemon's refusal shows under it. */
+function HostChatSettings({ host }: { host: string }) {
+  const { data, reload } = useCached(chatSettingsKey(host), () => chatSettings(host), undefined, host);
   const [draft, setDraft] = useState<{ folder: string; model: string; env: string; idle: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -311,7 +413,7 @@ export function ChatSettingsSection() {
   }, [data]);
   if (!data || !draft) return null;
   const save = (next: Partial<ChatSettings>) =>
-    setChatSettings({ ...data, ...next })
+    setChatSettings({ ...data, ...next }, host)
       .then(() => {
         setError(null);
         void reload();
@@ -337,7 +439,7 @@ export function ChatSettingsSection() {
   };
   return (
     <section>
-      <h2 className="section-title">Chat</h2>
+      <h2 className="section-title">Chat{host === HOME ? "" : ` on ${host}`}</h2>
       <div className="list" role="radiogroup" aria-label="Chat agent">
         {CHAT_AGENT_CHOICES.map((a) => (
           <button key={a} className="row" role="radio" aria-checked={data.agent === a} onClick={() => data.agent !== a && void save({ agent: a })}>

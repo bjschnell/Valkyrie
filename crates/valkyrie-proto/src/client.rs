@@ -1266,7 +1266,16 @@ impl Client {
     /// `hosts` in the daemon's `settings.toml` (ADR-0026 §3); `set` replaces it.
     pub async fn hosts(&self, set: Option<Vec<String>>) -> Result<Vec<String>> {
         match self.request(|req| ClientMsg::Hosts { req, set }).await? {
-            Reply::Hosts { hosts } => Ok(hosts),
+            Reply::Hosts { hosts, .. } => Ok(hosts),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// `hosts`, and the one new chats start on (backlog #530; none: this
+    /// machine). `set` changes that one; an empty name is this machine.
+    pub async fn chat_host(&self, set: Option<String>) -> Result<(Vec<String>, Option<String>)> {
+        match self.request(|req| ClientMsg::ChatHost { req, set }).await? {
+            Reply::Hosts { hosts, chat_host } => Ok((hosts, chat_host)),
             other => bail!("unexpected reply: {other:?}"),
         }
     }

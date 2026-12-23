@@ -189,6 +189,11 @@ interface State {
   appProtocol: number | null;
   /** `hosts` in the home daemon's settings.toml; `null` until it says. */
   hostList: string[] | null;
+  /** The host new chats start on (#530), from home's settings.toml. */
+  chatHost: string;
+  /** Home said which that is, or can't: until then a new chat waits, so it
+   * never starts on the wrong machine. */
+  chatHostKnown: boolean;
   /** The other hosts by machine name (ADR-0026 §3). */
   hosts: Record<string, FarHost>;
   /** The host the per-host screens (backlog, docs, decisions, jobs, the
@@ -210,8 +215,9 @@ interface State {
   chat: Chat | null;
   /** The conversations Watch shows, by `sessionKey`, while it shows (#378, #507). */
   watchChats: Record<string, Chat>;
-  /** An ended chat being read (#498), by its key; its conversation once loaded. */
-  pastChat: { key: string; chat: Chat | null } | null;
+  /** An ended chat being read (#498), by its key on its host; its conversation
+   * once loaded. */
+  pastChat: { key: string; host: string; chat: Chat | null } | null;
   /** Choices on the screens of queued sessions, by `sessionKey`, for the inbox. */
   prompts: Record<string, Prompt>;
   /** Answers sent and not yet confirmed, or confirmed while the screen catches
@@ -260,6 +266,8 @@ export const useApp = create<State>(() => ({
   version: null,
   appProtocol: null,
   hostList: null,
+  chatHost: HOME,
+  chatHostKnown: false,
   hosts: {},
   picked: HOME,
   jobsPicked: ALL,
@@ -558,7 +566,7 @@ export function connect(): void {
       // The server forgets what a dropped connection followed.
       if (open !== null) conn?.send({ t: "chat", session: open });
       const past = get().pastChat;
-      if (past) conn?.send({ t: "chat", session: null, past: past.key });
+      if (past?.host === HOME) conn?.send({ t: "chat", session: null, past: past.key });
       refollow(HOME);
     },
   });
@@ -623,13 +631,7 @@ function onPush(msg: ServerMsg): void {
       break;
     }
     case "chat":
-      // An ended chat's transcript (#498) is no session's.
-      if (msg.past != null) {
-        const p = get().pastChat;
-        if (p?.key === msg.past) set({ pastChat: { key: p.key, chat: applyChat(null, msg) } });
-        break;
-      }
-      onSessionPush(HOME, msg);
+      onChatPush(HOME, msg);
       break;
     case "screen":
     case "exited":
@@ -645,6 +647,14 @@ function onPush(msg: ServerMsg): void {
       );
       break;
   }
+}
+
+/** An open chat's conversation, from its host. */
+function onChatPush(host: string, msg: Extract<ServerMsg, { t: "chat" }>): void {
+  // An ended chat's transcript (#498) is no session's.
+  if (msg.past == null) return onSessionPush(host, msg);
+  const p = get().pastChat;
+  if (p?.key === msg.past && p.host === host) set({ pastChat: { ...p, chat: applyChat(null, msg) } });
 }
 
 /** A push about one session: only the open one's, on its own host, is drawn. */
@@ -677,10 +687,25 @@ function patchHost(name: string, change: Partial<FarHost>): void {
 export async function loadHosts(): Promise<void> {
   try {
     const reply = await conn?.request({ t: "hosts" });
-    if (reply?.t === "hosts") syncHosts(reply.hosts);
+    if (reply?.t === "hosts") tookHosts(reply);
   } catch {
     /* an older daemon, or none yet: no other hosts */
   }
+  if (get().status === "open") set({ chatHostKnown: true });
+}
+
+/** Takes in the daemon's `hosts` and chat host. */
+function tookHosts(reply: { hosts: string[]; chat_host?: string | null }): void {
+  set({ chatHost: reply.chat_host ?? HOME });
+  syncHosts(reply.hosts);
+}
+
+/** Picks the host new chats start on (#530); `HOME` for this one. Kept by the
+ * home daemon, so every device and the TUI follow it. */
+export async function setChatHost(host: string): Promise<void> {
+  const reply = await need(HOME).request({ t: "chat_host", set: host });
+  if (reply.t !== "hosts") throw new Error("unexpected reply");
+  tookHosts(reply);
 }
 
 /** Brings the far connections in line with `list`: new ones start, gone ones stop. */
@@ -788,6 +813,7 @@ function startHost(name: string): void {
         void attach(s.openId);
         c.send({ t: "chat", session: s.openId });
       }
+      if (s.pastChat?.host === name) c.send({ t: "chat", session: null, past: s.pastChat.key });
       refollow(name);
     },
   });
@@ -802,8 +828,10 @@ function onFarPush(name: string, msg: ServerMsg): void {
       void refreshPrompts(msg.items, name);
       void refreshHost(name);
       break;
-    case "screen":
     case "chat":
+      onChatPush(name, msg);
+      break;
+    case "screen":
     case "exited":
       onSessionPush(name, msg);
       break;
@@ -854,7 +882,7 @@ async function writeHosts(list: string[]): Promise<void> {
   if (!conn) throw new Error("not connected");
   const reply = await conn.request({ t: "hosts", set: list });
   if (reply.t !== "hosts") throw new Error("unexpected reply");
-  syncHosts(reply.hosts);
+  tookHosts(reply);
 }
 
 /**
@@ -1092,17 +1120,20 @@ export async function close(): Promise<void> {
 
 /** Reads ended chat `key` (#498): its transcript, without starting its agent.
  * The daemon clears its unread mark. */
-export function openPast(key: string): void {
-  if (get().pastChat?.key === key) return;
+export function openPast(key: string, host: string = HOME): void {
+  const was = get().pastChat;
+  if (was?.key === key && was.host === host) return;
   void close();
-  set({ pastChat: { key, chat: null } });
-  conn?.send({ t: "chat", session: null, past: key });
+  set({ pastChat: { key, host, chat: null } });
+  // Not connected yet: the handshake asks for it when it's done.
+  connOf(host)?.send({ t: "chat", session: null, past: key });
 }
 
 export function closePast(): void {
-  if (!get().pastChat) return;
+  const was = get().pastChat;
+  if (!was) return;
   set({ pastChat: null });
-  if (get().openId === null) conn?.send({ t: "chat", session: null });
+  if (get().openId === null || get().openHost !== was.host) connOf(was.host)?.send({ t: "chat", session: null });
 }
 
 /** Bytes for `session` on `host`; the open session's host unless said. */
@@ -1655,23 +1686,33 @@ export async function supervisorSession(): Promise<SessionId> {
 
 /** Agent sessions that have ended, newest first (backlog #150). Throws with the
  * daemon's reason. */
-export async function pastSessions(): Promise<PastSession[]> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "history" });
+export async function pastSessions(host: string = HOME): Promise<PastSession[]> {
+  const reply = await need(host).request({ t: "history" });
   if (reply.t !== "history") throw new Error("unexpected reply");
   return reply.sessions;
+}
+
+/** The past sessions of every other connected host (#530), by host. One that
+ * fails to answer is left out: its connection reports itself. */
+export async function farPastSessions(): Promise<Record<string, PastSession[]>> {
+  const names = Object.entries(get().hosts)
+    .filter(([, h]) => h.status === "open")
+    .map(([name]) => name);
+  const got = await Promise.all(
+    names.map(async (name) => [name, await pastSessions(name).catch(() => null)] as const),
+  );
+  return Object.fromEntries(got.flatMap(([name, past]) => (past ? [[name, past]] : [])));
 }
 
 /** Starts the past session `key` again and returns the session it runs in.
  * Throws with the daemon's reason. */
 /** Starts past session `key` again; for an ended chat, `text` is the reply it
  * comes back on (#498). */
-export async function resume(key: string, text = ""): Promise<SessionId> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "resume", key, size: SPAWN_SIZE, env: [], text });
+export async function resume(key: string, text = "", host: string = HOME): Promise<SessionId> {
+  const reply = await need(host).request({ t: "resume", key, size: SPAWN_SIZE, env: [], text });
   if (reply.t !== "session") throw new Error("unexpected reply");
   void refresh();
-  reportColors(reply.info.id);
+  reportColors(reply.info.id, host);
   return reply.info.id;
 }
 
@@ -1933,30 +1974,27 @@ export async function startTask(command: string[], repo: string | null, name: st
   return repo ? spawn(command, repo, name, "") : spawn(command, await homeDir(), name, null);
 }
 
-/** Where chats run and on what (#452). */
-export async function chatSettings(): Promise<ChatSettings> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "chat_settings" });
+/** Where chats run and on what (#452), on `host`: each has its own. */
+export async function chatSettings(host: string = HOME): Promise<ChatSettings> {
+  const reply = await need(host).request({ t: "chat_settings" });
   if (reply.t !== "chat_settings") throw new Error("unexpected reply");
   return reply.settings;
 }
 
-/** Changes the chat settings; the daemon's refusal is thrown. */
-export async function setChatSettings(set: ChatSettings): Promise<ChatSettings> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "chat_settings", set });
+/** Changes `host`'s chat settings; the daemon's refusal is thrown. */
+export async function setChatSettings(set: ChatSettings, host: string = HOME): Promise<ChatSettings> {
+  const reply = await need(host).request({ t: "chat_settings", set });
   if (reply.t !== "chat_settings") throw new Error("unexpected reply");
   return reply.settings;
 }
 
-/** Starts a chat (#452) in the home folder, opening on `text`; `model` for this
- * chat only. Its session. */
-export async function startChat(text: string, model: string | null): Promise<SessionId> {
-  if (!conn) throw new Error("not connected");
-  const reply = await conn.request({ t: "start_chat", text, model, size: SPAWN_SIZE, env: [] });
+/** Starts a chat (#452) on `host`, in its home folder, opening on `text`;
+ * `model` for this chat only. Its session. */
+export async function startChat(text: string, model: string | null, host: string = HOME): Promise<SessionId> {
+  const reply = await need(host).request({ t: "start_chat", text, model, size: SPAWN_SIZE, env: [] });
   if (reply.t !== "session") throw new Error("unexpected reply");
   void refresh();
-  reportColors(reply.info.id);
+  reportColors(reply.info.id, host);
   return reply.info.id;
 }
 

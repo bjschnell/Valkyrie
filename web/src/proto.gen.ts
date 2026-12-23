@@ -50,6 +50,24 @@ export type Axis = "columns" | "rows";
 export type Change = "modified" | "added" | "deleted" | "renamed" | "untracked";
 
 /**
+ * A chat's reply nobody has opened yet (backlog #530).
+ */
+export type ChatReply = { 
+/**
+ * The chat's history key, which outlives its session: a chat ends once it
+ * idles, often before a push about it is tapped.
+ */
+key: string, name: string, 
+/**
+ * Its last line, as its row says it.
+ */
+text: string, 
+/**
+ * Which turn: each is news once.
+ */
+seq: number, };
+
+/**
  * Where chats run and on what. Only the user sets it: it can name an account.
  */
 export type ChatSettings = { 
@@ -200,6 +218,7 @@ addrs: Array<string>,
  */
 note?: string | null, }
   | { "t": "hosts", req: number, set?: Array<string> | null, }
+  | { "t": "chat_host", req: number, set?: string | null, }
   | { "t": "follow_main", req: number, on?: boolean | null, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
@@ -1783,7 +1802,12 @@ version?: string | null, }
  * The tabs with more than one pane; every other session is a tab of its own.
  */
 layouts: Array<Pane>, }
-  | { "t": "hosts", hosts: Array<string>, }
+  | { "t": "hosts", hosts: Array<string>, 
+/**
+ * The machine new chats start on (backlog #530), one of `hosts` by
+ * name; none is this one.
+ */
+chat_host?: string | null, }
   | { "t": "text", text: string, }
   | { "t": "pr_review", review: PrReview, }
   | { "t": "notified", watchers: number, }
@@ -2157,7 +2181,12 @@ export type ServerMsg = { "t": "ok", req: number, reply: Reply, }
  * What the running sessions' work leaves on the user, deduplicated, most
  * urgent first (backlog #359): the Inbox's moves.
  */
-moves?: Array<Move>, }
+moves?: Array<Move>, 
+/**
+ * Chats' replies nobody has opened (backlog #530), for a push while the
+ * user is away. They wait on nobody: not in Needs you, nor on the badge.
+ */
+replies?: Array<ChatReply>, }
   | { "t": "proposals", items: Array<Decision>, }
   | { "t": "items", items: Array<Item>, 
 /**

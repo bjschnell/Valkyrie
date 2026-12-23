@@ -7511,6 +7511,10 @@ html.with-tabs .composer-phone {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
+.chat-missing {
+  padding: var(--space-2) var(--space-3);
+}
+
 .chat-new kbd {
   margin-left: var(--space-1);
 }

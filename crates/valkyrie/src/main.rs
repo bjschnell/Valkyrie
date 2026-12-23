@@ -48,6 +48,9 @@ struct Cli {
     /// takes (`box`, `me@box`, an alias from ~/.ssh/config).
     #[arg(long, global = true, value_name = "HOST")]
     remote: Option<String>,
+    /// Open on a new chat: how the TUI starts one on the chat host.
+    #[arg(long, hide = true, requires = "remote")]
+    chat: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -729,6 +732,9 @@ fn main() -> Result<()> {
     }
     stats::record_cli();
     if let Some(host) = cli.remote {
+        if cli.chat {
+            valkyrie_tui::open_on_new_chat();
+        }
         let host = valkyrie_proto::remote::Host::parse(&host)?;
         return tokio::runtime::Runtime::new()?.block_on(run_remote(cli.cmd, host));
     }

@@ -311,7 +311,12 @@ struct UpgradeRequest {
 }
 
 /// The queue and the moves it pushes together (backlog #359).
-type Queue = Arc<(Vec<QueueItem>, Vec<valkyrie_proto::Move>)>;
+/// With them go chats' unread replies (backlog #530).
+type Queue = Arc<(
+    Vec<QueueItem>,
+    Vec<valkyrie_proto::Move>,
+    Vec<valkyrie_proto::ChatReply>,
+)>;
 type Proposals = Arc<Vec<Decision>>;
 
 struct Registry {
@@ -1317,7 +1322,11 @@ async fn upgrade(registry: &Registry, exe: PathBuf) -> Result<Reply> {
 async fn publish_queue(registry: Arc<Registry>) {
     loop {
         registry.host.changed.notified().await;
-        let both = (registry.compute_queue(), registry.compute_moves());
+        let both = (
+            registry.compute_queue(),
+            registry.compute_moves(),
+            registry.chat_replies(),
+        );
         registry.queue.send_if_modified(|queue| {
             let changed = **queue != both;
             if changed {
@@ -2140,6 +2149,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::WebServer { req, on } => (req, registry.web_server(on, peer)),
             ClientMsg::Context { req, on } => (req, registry.context(on, peer)),
             ClientMsg::Hosts { req, set } => (req, registry.hosts(set, peer)),
+            ClientMsg::ChatHost { req, set } => (req, registry.chat_host(set, peer)),
             ClientMsg::WebHostBound { req, addrs, note } => (
                 req,
                 registry.web_host_bound(web::HostBound { addrs, note }, peer),
@@ -2538,8 +2548,12 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
         items
     };
     let queued = |rx: &mut watch::Receiver<Queue>| {
-        let (items, moves) = (**rx.borrow_and_update()).clone();
-        ServerMsg::Queue { items, moves }
+        let (items, moves, replies) = (**rx.borrow_and_update()).clone();
+        ServerMsg::Queue {
+            items,
+            moves,
+            replies,
+        }
     };
     if !send(queued(&mut rx)).await {
         return;

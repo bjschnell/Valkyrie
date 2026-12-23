@@ -44,7 +44,8 @@ pub use backlog::{
     NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,
 };
 pub use chat::{
-    CHAT_AGENTS, ChatMoveTo, ChatSettings, Moved, Origin, OriginKind, SessionKind, chat_command,
+    CHAT_AGENTS, ChatMoveTo, ChatReply, ChatSettings, Moved, Origin, OriginKind, SessionKind,
+    chat_command,
 };
 pub use context::{
     AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Override,
@@ -813,6 +814,14 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         set: Option<Vec<String>>,
     },
+    /// Which of `hosts` new chats start on (backlog #530): `chat_host` in
+    /// `settings.toml`, by machine name. `None` only asks; an empty name is this
+    /// machine. Setting it is for the user only. Replies `Hosts`.
+    ChatHost {
+        req: ReqId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<String>,
+    },
     /// Whether the daemon updates itself (backlog #377, #473): `follow_main` in
     /// `settings.toml`, off by default, shown as "Automatically update". On, a
     /// stable or edge install downloads its channel's new release, and a source
@@ -1280,6 +1289,10 @@ pub enum ServerMsg {
         /// urgent first (backlog #359): the Inbox's moves.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         moves: Vec<Move>,
+        /// Chats' replies nobody has opened (backlog #530), for a push while the
+        /// user is away. They wait on nobody: not in Needs you, nor on the badge.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        replies: Vec<ChatReply>,
     },
     /// Every project's decisions waiting on review, oldest first; pushed to queue
     /// watchers after the first `Queue` and whenever they change (ADR-0007).
@@ -1396,6 +1409,10 @@ pub enum Reply {
     /// `hosts` in `settings.toml`, as `ClientMsg::Hosts` reads it.
     Hosts {
         hosts: Vec<String>,
+        /// The machine new chats start on (backlog #530), one of `hosts` by
+        /// name; none is this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_host: Option<String>,
     },
     Text {
         text: String,
@@ -2058,6 +2075,24 @@ pub fn set_settings(pairs: &[(&str, &str)]) -> std::io::Result<()> {
 
 /// The `settings.toml` key that lists the user's other machines (ADR-0026 §3).
 pub const HOSTS_KEY: &str = "hosts";
+
+/// The `settings.toml` key naming the machine new chats start on (backlog #530).
+pub const CHAT_HOST_KEY: &str = "chat_host";
+
+/// The machine name in a `hosts` entry, its port left off.
+pub fn host_name(entry: &str) -> &str {
+    entry.rsplit_once(':').map_or(entry, |(name, _)| name)
+}
+
+/// The chat host `chat_host` names, while `hosts` still lists it.
+pub fn chat_host_in(hosts: &[String], chat_host: Option<&str>) -> Option<String> {
+    let name = chat_host?.trim();
+    hosts
+        .iter()
+        .map(|h| host_name(h))
+        .find(|h| h.eq_ignore_ascii_case(name))
+        .map(str::to_owned)
+}
 
 /// The entries of `hosts` as `settings.toml` holds it, a TOML array
 /// (`["box", "laptop:7900"]`) or one comma-separated string, each trimmed of

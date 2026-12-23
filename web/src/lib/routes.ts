@@ -56,15 +56,27 @@ export function memoryShelf(hash: string): MemoryShelf | null | undefined {
   return m ? (m[1] as MemoryShelf) : undefined;
 }
 
-/** A chat open in the Chat section (#452). */
-export const chatHash = (session: number) => `${HASH.chat}/${session}`;
-/** An ended chat, read without starting it (#498), by its history key. */
-export const pastChatHash = (key: string) => `${HASH.chat}/p/${key}`;
-
 /** A machine name, as an address names a host (`@box`). */
 export const HOST_RE = "[a-z0-9-]{1,63}";
 /** The `@box` an address on another host ends its thing with (#492); none at home. */
 export const atHost = (host: string) => (host === HOME ? "" : `@${host}`);
+
+/** A chat open in the Chat section (#452), on `host` (#530). */
+export const chatHash = (session: number, host: string = HOME) => `${HASH.chat}/${session}${atHost(host)}`;
+/** An ended chat, read without starting it (#498), by its history key. */
+export const pastChatHash = (key: string, host: string = HOME) => `${HASH.chat}/p/${key}${atHost(host)}`;
+
+const AT = `(?:@(${HOST_RE}))?`;
+const CHAT = new RegExp(`^#/chat/(?:(\\d+)|p/(\\d+-\\d+))${AT}$`);
+
+/** The chat an address opens: a live one by its session, or an ended one by its
+ * history key (#498), on its host; null for any other address. */
+export function parseChatHash(hash: string): { id: number; host: string } | { key: string; host: string } | null {
+  const m = CHAT.exec(hash);
+  if (!m) return null;
+  const host = m[3] ?? HOME;
+  return m[2] === undefined ? { id: Number(m[1]), host } : { key: m[2], host };
+}
 
 /** One doc in Memory's Docs tab, by its key (never a path), on `host`. */
 export const docHash = (key: string, host: string = HOME) => `${HASH.docs}/${encodeURIComponent(key)}${atHost(host)}`;
@@ -81,7 +93,6 @@ export type Thing =
   /** `proposal`: the dialog approves that proposed job (#522), filled in with it. */
   | { page: "job-form"; name: string | null; host: string; proposal?: number };
 
-const AT = `(?:@(${HOST_RE}))?`;
 const ITEM = new RegExp(`^#/backlog/(new|\\d+)${AT}$`);
 // A key is digits or `p` and hex, so a hand-typed `%` is just not a doc.
 const DOC = new RegExp(`^#/memory/docs/([^/@]+)${AT}$`);

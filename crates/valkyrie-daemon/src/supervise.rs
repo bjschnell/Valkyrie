@@ -1076,16 +1076,41 @@ impl Registry {
                     hosts.push(entry);
                 }
             }
-            valkyrie_proto::set_setting(
-                valkyrie_proto::HOSTS_KEY,
-                &valkyrie_proto::format_hosts(&hosts),
-            )
-            .context("couldn't save the setting in settings.toml")?;
+            let listed = valkyrie_proto::format_hosts(&hosts);
+            let mut pairs = vec![(valkyrie_proto::HOSTS_KEY, listed.as_str())];
+            // The chat host off the list: chats start here again, and stay here
+            // if it's listed again later (backlog #530).
+            let chat = valkyrie_proto::setting(valkyrie_proto::CHAT_HOST_KEY);
+            if chat.as_deref().is_some_and(|c| !c.is_empty())
+                && valkyrie_proto::chat_host_in(&hosts, chat.as_deref()).is_none()
+            {
+                pairs.push((valkyrie_proto::CHAT_HOST_KEY, "\"\""));
+            }
+            valkyrie_proto::set_settings(&pairs)
+                .context("couldn't save the setting in settings.toml")?;
         }
-        let hosts = valkyrie_proto::setting(valkyrie_proto::HOSTS_KEY)
-            .map(|v| valkyrie_proto::split_hosts(&v))
-            .unwrap_or_default();
-        Ok(Reply::Hosts { hosts })
+        Ok(hosts_reply())
+    }
+
+    /// `ClientMsg::ChatHost` (backlog #530): asks or sets the machine new chats
+    /// start on. It names whose accounts chats run as: the user's to set.
+    pub(crate) fn chat_host(&self, set: Option<String>, peer: Option<Peer>) -> Result<Reply> {
+        if let Some(set) = set {
+            self.caller(peer).vouch("changing the chat host")?;
+            let name = set.trim().to_ascii_lowercase();
+            let Reply::Hosts { hosts, .. } = hosts_reply() else {
+                unreachable!("hosts_reply answers Hosts")
+            };
+            anyhow::ensure!(
+                name.is_empty()
+                    || valkyrie_proto::chat_host_in(&hosts, Some(&name)).as_deref()
+                        == Some(name.as_str()),
+                "{name:?} isn't one of your connections: add it there first"
+            );
+            valkyrie_proto::set_setting(valkyrie_proto::CHAT_HOST_KEY, &format!("\"{name}\""))
+                .context("couldn't save the setting in settings.toml")?;
+        }
+        Ok(hosts_reply())
     }
 
     /// `ClientMsg::Context` (backlog #317): asks or sets Context on this machine,
@@ -1333,6 +1358,16 @@ pub(crate) fn gather(dir: &Path, url: &str, head: &str, failed: &[Check]) -> Sig
         })
         .collect();
     Signals { failures, changed }
+}
+
+/// `hosts` and the chat host, as `settings.toml` has them now.
+fn hosts_reply() -> Reply {
+    let hosts = valkyrie_proto::setting(valkyrie_proto::HOSTS_KEY)
+        .map(|v| valkyrie_proto::split_hosts(&v))
+        .unwrap_or_default();
+    let chat = valkyrie_proto::setting(valkyrie_proto::CHAT_HOST_KEY);
+    let chat_host = valkyrie_proto::chat_host_in(&hosts, chat.as_deref());
+    Reply::Hosts { hosts, chat_host }
 }
 
 #[cfg(test)]
@@ -1735,7 +1770,7 @@ mod tests {
         )
         .unwrap();
         let hosts = |r: Result<Reply>| match r.unwrap() {
-            Reply::Hosts { hosts } => hosts,
+            Reply::Hosts { hosts, .. } => hosts,
             other => panic!("{other:?}"),
         };
         let as_caller = |agent: Option<&str>| {
@@ -1763,7 +1798,27 @@ mod tests {
             "{refused:#}"
         );
 
+        // The chat host (backlog #530) is one of them, the user's to pick.
+        let chat = |set: Option<&str>| registry.chat_host(set.map(str::to_owned), None);
+        let on = |r: Result<Reply>| match r.unwrap() {
+            Reply::Hosts { chat_host, .. } => chat_host,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(on(chat(None)), None);
+        assert!(chat(Some("box")).is_err(), "an agent can't");
         as_caller(None);
+        assert!(chat(Some("nas")).is_err(), "not a connection");
+        assert_eq!(on(chat(Some("Box"))).as_deref(), Some("box"));
+        assert_eq!(on(chat(None)).as_deref(), Some("box"));
+        assert_eq!(on(chat(Some(""))), None);
+        assert_eq!(on(chat(Some("box"))).as_deref(), Some("box"));
+        // Off the list, chats are home's again, even once it's back.
+        assert_eq!(on(registry.hosts(Some(vec!["nas".into()]), None)), None);
+        assert_eq!(
+            on(registry.hosts(Some(vec!["box:7900".into()]), None)),
+            None
+        );
+
         let set = vec!["box".into(), "Laptop:7900".into(), "box".into()];
         assert_eq!(
             hosts(registry.hosts(Some(set), None)),
