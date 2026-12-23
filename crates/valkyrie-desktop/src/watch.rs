@@ -96,7 +96,7 @@ impl Tray {
                 Vec::new()
             }
             // A `valk notify` is for you wherever you are looking.
-            ServerMsg::Notice { text, sound } => {
+            ServerMsg::Notice { text, sound, .. } => {
                 vec![Event::Notify(self.watch.notice(text, *sound, now_ms))]
             }
             _ => Vec::new(),
@@ -472,6 +472,7 @@ mod tests {
         let msg = ServerMsg::Notice {
             text: "deploy done".into(),
             sound: Some(NoticeSound::Done),
+            disk: false,
         };
         let events = tray.on(&msg, true, 5);
         let [Event::Notify(note)] = events.as_slice() else {
@@ -523,6 +524,7 @@ mod tests {
         let note = ServerMsg::Notice {
             text: "x".into(),
             sound: None,
+            disk: false,
         };
         for event in Tray::default().on(&note, false, 0) {
             assert_eq!(board.on(box_, &event, "V"), None);

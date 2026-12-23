@@ -7391,7 +7391,7 @@ impl App {
             self.restore(anchor);
             return Ok(true);
         }
-        if let ServerMsg::Notice { text, sound } = msg {
+        if let ServerMsg::Notice { text, sound, .. } = msg {
             self.show_ping(Ping::notice(&text, sound));
             return Ok(true);
         }
@@ -17349,6 +17349,7 @@ mod tests {
         app.on_push(ServerMsg::Notice {
             text: "deploy done".into(),
             sound: Some(valkyrie_proto::NoticeSound::Request),
+            disk: false,
         })
         .unwrap();
         let notice = app.toast().expect("the notice shows as a toast");

@@ -175,9 +175,9 @@ apply on the host listener, because the browser's page isn't this host's (see
   item with the same id. A picked host that drops shows "box isn't
   connected" with Show home, never home's data in its place. The Inbox and
   History's Reports don't follow the picker: they list every connected host's,
-  each tagged (#503, #510). So does all of Needs you but a low disk (#524):
-  decisions, launch offers, filed items, moves and proposed jobs, each answered
-  on its own host. A proposed job's dialog is `#/jobs/proposal/<id>@box`, and
+  each tagged (#503, #510). So does all of Needs you (#524, #542):
+  decisions, launch offers, filed items, moves, proposed jobs and a low disk,
+  each answered on its own host. A proposed job's dialog is `#/jobs/proposal/<id>@box`, and
   another host's merge opens the PR, since the review run is home's. Proposal
   toasts stay home's. The TUI has no picker: it holds no
   far token (§4) and reaches another host through `valk --remote`.
@@ -267,7 +267,9 @@ As built (#456):
   home or on that host. The badge counts every host's queue. Since #524 home and
   the relay take pushes through one function (`Watch::take`), so decisions,
   launch offers and proposed jobs push from a followed host too, and those, its
-  moves and its filed items count on the badge. The watch link's scope didn't
+  moves and its filed items count on the badge. Since #542 so does its low disk,
+  which pushes from `Disk`; the daemon's toast for it is marked (`Notice`'s
+  `disk`) so it isn't pushed as well. The watch link's scope didn't
   change: `watch_queue` always carried them. Since #530 `queue` also carries
   chats' unread replies, pushed by the away rule and never counted; a tap opens
   the chat by its history key, which still works once the chat has ended.

@@ -2175,7 +2175,12 @@ export type ServerMsg = { "t": "ok", req: number, reply: Reply, }
   | { "t": "err", req: number, message: string, }
   | { "t": "screen", session: number, update: ScreenUpdate, }
   | { "t": "exited", session: number, code: number | null, }
-  | { "t": "notice", text: string, sound: NoticeSound | null, }
+  | { "t": "notice", text: string, sound: NoticeSound | null, 
+/**
+ * The daemon's own word that a disk started running low, which `Disk`
+ * says too (backlog #542): a client that pushes from `Disk` skips it.
+ */
+disk?: boolean, }
   | { "t": "queue", items: Array<QueueItem>, 
 /**
  * What the running sessions' work leaves on the user, deduplicated, most
