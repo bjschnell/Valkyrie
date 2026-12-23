@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Job, JobRunRecord } from "../proto";
-import { agentModel, describeRun, emptyDraft, fromDraft, joinArgv, runLength, runOutcome, splitArgv, toDraft, usageLine } from "./jobs";
+import type { Job, JobRunRecord, JobView } from "../proto";
+import { HOME } from "./fleet";
+import { addHost, agentModel, mergeJobs, describeRun, emptyDraft, fromDraft, joinArgv, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
 
 const run = (over: Partial<JobRunRecord> = {}): JobRunRecord => ({
   id: 1,
@@ -91,5 +92,32 @@ describe("jobs", () => {
     const built = fromDraft({ ...d, env: "inherit" });
     expect(typeof built).toBe("object");
     expect(fromDraft({ ...d, kind: "command", command: "true" })).toMatchObject({ run: { kind: "command", env: "inherit" } });
+  });
+});
+
+describe("all hosts (#521)", () => {
+  const view = (name: string): JobView => ({ job: { ...agentJob, name }, next_ms: null, last: null });
+  const far = (over: Partial<JobsHost>): JobsHost => ({ paired: true, status: "open", jobs: [], ...over });
+
+  it("lists home's jobs, then each paired host's, and says why a host's can't be listed", () => {
+    const rows = mergeJobs([view("backup")], {
+      huginn: far({ jobs: [view("mail"), view("news")] }),
+      laptop: far({ status: "unreachable", jobs: null }),
+      box: far({ jobs: null }),
+      nas: far({ paired: false, status: null, jobs: null }),
+    });
+    expect(rows.map((r) => (r.kind === "job" ? `${r.v.job.name}@${r.host}` : `${r.host}: ${r.reach}`))).toEqual([
+      "backup@",
+      "mail@huginn",
+      "news@huginn",
+      "laptop: unreachable",
+      "box: loading",
+    ]);
+  });
+
+  it("adds a job on the only host with jobs, else on home", () => {
+    expect(addHost(mergeJobs([], { huginn: far({ jobs: [view("mail")] }) }))).toBe("huginn");
+    expect(addHost(mergeJobs([view("a")], { huginn: far({ jobs: [view("mail")] }) }))).toBe(HOME);
+    expect(addHost(mergeJobs([], { huginn: far({}) }))).toBe(HOME);
   });
 });

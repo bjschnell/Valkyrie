@@ -4,7 +4,8 @@
 // for word. It only needs enough to build a job at all (an agent job names its
 // account: there is no default).
 import type { Job, JobEnv, JobRunRecord, JobView, PushPolicy, RunUsage, SessionInfo } from "../proto";
-import { HOME } from "./fleet";
+import { HOME, reach, type Reach } from "./fleet";
+import type { Status } from "../net/conn";
 import { atHost } from "./routes";
 
 /** What a job runs, in a line: "claude haiku as inherit", or its command. */
@@ -88,6 +89,50 @@ export const jobHash = (name: string, host: string = HOME) => `#/job/${encodeURI
 export const jobEditHash = (name: string, host: string = HOME) => `${jobHash(name, host)}/edit`;
 /** The new-job form, on `host`. */
 export const newJobHash = (host: string = HOME) => `#/jobs/new${atHost(host)}`;
+
+/** A row of the merged Jobs list: a job on a host, or a host whose jobs can't
+ * be listed right now (it says why instead of hiding them). */
+export type JobsRow = { kind: "job"; host: string; v: JobView } | { kind: "host"; host: string; reach: Exclude<Reach, "connected"> | "loading" };
+
+/** What a far host's merge needs of it. */
+export interface JobsHost {
+  paired: boolean;
+  status: Status | null;
+  jobs: JobView[] | null;
+}
+
+/**
+ * Every host's jobs in one list (#521): home's first, in the order they were
+ * added, then each paired host's, by its place in `hosts`. A paired host that
+ * isn't connected, or hasn't sent its jobs yet, is one row saying so. A host
+ * this browser isn't paired with isn't one of "every connected host".
+ */
+export function mergeJobs(home: JobView[] | null, hosts: Record<string, JobsHost>): JobsRow[] {
+  const rows: JobsRow[] = (home ?? []).map((v) => ({ kind: "job", host: HOME, v }));
+  for (const [host, h] of Object.entries(hosts)) {
+    if (!h.paired) continue;
+    const r = reach(h.status, h.paired);
+    if (r !== "connected") rows.push({ kind: "host", host, reach: r });
+    else if (h.jobs === null) rows.push({ kind: "host", host, reach: "loading" });
+    else for (const v of h.jobs) rows.push({ kind: "job", host, v });
+  }
+  return rows;
+}
+
+/** Where New job goes from All hosts: the only host that has jobs, else home. */
+export function addHost(rows: JobsRow[]): string {
+  const withJobs = new Set(rows.filter((r) => r.kind === "job").map((r) => r.host));
+  return withJobs.size === 1 ? [...withJobs][0] : HOME;
+}
+
+/** Why a host's jobs aren't listed, in its row. */
+export const hostRowLine: Record<Extract<JobsRow, { kind: "host" }>["reach"], string> = {
+  loading: "loading its jobs…",
+  connecting: "connecting…",
+  unreachable: "unreachable: its jobs can't be listed right now",
+  unpaired: "this browser isn't paired with it any more",
+  outdated: "speaks another protocol: upgrade one of them",
+};
 
 /** Splits a command line as a shell would, quotes and backslashes only. */
 export function splitArgv(line: string): string[] {
