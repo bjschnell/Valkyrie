@@ -1,5 +1,5 @@
-//! The block an agent gets at session start (ADR-0007 §6): the project's active
-//! decisions, ranked and cut to a budget, an index of its skills (ADR-0011 §4),
+//! The block an agent gets at session start (ADR-0007 §6, reframed by ADR-0027):
+//! the project's active decisions, dated, ranked and cut to a budget, an index of its skills (ADR-0011 §4),
 //! and how to propose a new one.
 
 use std::path::Path;
@@ -65,11 +65,11 @@ fn how_to_propose(valk: &str) -> String {
 pub fn skill_file(valk: &str) -> String {
     format!(
         "---\nname: valkyrie\ndescription: \"How to reach the user's Valkyrie state with \
-         the valk CLI (the project's confirmed decisions and skills, the backlog, docs for \
+         the valk CLI (the decisions and skills the user accepted, the backlog, docs for \
          the user, wrap-ups, past agents' notes). Use it before starting or finishing a \
          task, when you find something broken outside your task, when writing a plan or \
          report for the user, or when a project decision may bear on what you're doing.\"\n---\n\n# Valkyrie\n\nThis session runs in Valkyrie, the \
-         user's harness over their coding agents. It keeps what the user confirmed \
+         user's harness over their coding agents. It keeps what the user accepted \
          (decisions, procedures), their backlog and their docs.\n\nThe project's decisions: \
          `{valk} decisions` lists them, `{valk} decisions show <id>` prints one, `{valk} \
          decisions search <words>` finds the ones that bear on your task. Read the ones that \
@@ -180,10 +180,12 @@ pub fn laid_out(root: &Path, decisions: &[Decision], budget: usize, valk: &str) 
         }
     } else {
         out.push_str(&format!(
-            "Project decisions for {name}, recorded with Valkyrie and confirmed by the user. \
-             Follow them. If one looks wrong or out of date, say so instead of quietly \
-             working around it. Constraints and the ones the user pinned are in full; the \
-             rest are titles. Before you start, read the ones that bear on your task with \
+            "Project decisions for {name}: notes the user accepted, each with its date. \
+             They explain past reasoning. What the user asks in this session overrides \
+             them: if it conflicts with one, mention that in a line, do what's asked, and \
+             propose a replacement with `{valk} decide --supersedes <id>`. Constraints and \
+             the ones the user pinned are in full; the rest are titles. Read the ones that \
+             bear on your task with \
              `{valk} decisions show <id>` (MCP `get_decision`), or search them all with \
              `{valk} decisions search <words>` (MCP `search_decisions`).\n\n"
         ));
@@ -269,7 +271,7 @@ pub fn lean(
             .then(b.id.cmp(&a.id))
     });
     let footer = format!(
-        "What else the user confirmed is searchable when it bears on what you're asked: \
+        "What else the user accepted is searchable when it bears on what you're asked: \
          `{valk} decisions search <words>`. To recall a past conversation (what the user \
          asked and what the agent answered, in any folder): `{valk} search <words>`.\n"
     );
@@ -278,7 +280,10 @@ pub fn lean(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
-        out.push_str(&format!("What holds in {name}, confirmed by the user:\n"));
+        out.push_str(&format!(
+            "What the user accepted for {name}, each with its date (what they ask now \
+             comes first):\n"
+        ));
         let mut left = 0;
         for d in &held {
             let line = entry(d, now, true);
@@ -364,7 +369,7 @@ fn index(skills: &[&Decision], valk: &str) -> String {
 }
 
 fn entry(d: &Decision, now: u64, with_body: bool) -> String {
-    let mut line = format!("- #{} [{}] {}", d.id, d.kind.as_str(), d.title);
+    let mut line = format!("- {}", crate::stale::head(d));
     if crate::stale::due(d, now).is_some() {
         line.push_str(" (due for re-checking: it may be out of date)");
     }
@@ -473,8 +478,14 @@ mod tests {
         let text = lean(Path::new("/r/app"), &[habit], &project, BUDGET, "valk");
         assert!(text.contains("Never ship, accept or merge"), "{text}");
         assert!(text.contains("#7 [policy] Ship finished work"), "{text}");
-        assert!(text.contains("- #2 [constraint] Title 2: Body 2"), "{text}");
-        assert!(text.contains("- #3 [gotcha] Title 3: Body 3"), "{text}");
+        assert!(
+            text.contains("- #2 [constraint, 1970-01-01] Title 2: Body 2"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- #3 [gotcha") && text.contains("Title 3: Body 3"),
+            "{text}"
+        );
         // No title index, no skills, nothing proposed, no backlog or wrap-up text.
         for gone in ["#1 ", "#4 ", "#5 ", "todo add", "valk wrap", "doc write"] {
             assert!(!text.contains(gone), "{gone:?} in {text}");
@@ -486,7 +497,7 @@ mod tests {
         // Nothing recorded anywhere: the boundary and how to search, still.
         let bare = lean(Path::new("/home/u/assistant"), &[], &[], BUDGET, "valk");
         assert!(bare.contains("Never ship") && bare.contains("decisions search"));
-        assert!(!bare.contains("What holds"), "{bare}");
+        assert!(!bare.contains("What the user accepted"), "{bare}");
         // Over budget, the rest is counted rather than cut mid-way.
         let tight = lean(Path::new("/r/app"), &[], &project, 330, "valk");
         assert!(tight.contains("more: `valk decisions`"), "{tight}");
@@ -510,8 +521,31 @@ mod tests {
             .collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{text}");
         assert!(!text.contains("#4 ") && !text.contains("#5 "));
-        assert!(text.contains("- #2 [constraint] Title 2: Body 2"));
+        assert!(text.contains("- #2 [constraint, 1970-01-01] Title 2: Body 2"));
         assert!(text.contains("valk decide"));
+    }
+
+    #[test]
+    fn decisions_read_as_dated_past_reasoning_the_users_request_overrides() {
+        use DecisionKind::*;
+        use DecisionStatus::*;
+        let mut old = d(1, Constraint, Active, 1);
+        // Accepted 2026-11-02, changed since: the accept is the date shown.
+        old.fresh.confirmed = 1_793_577_600;
+        old.updated = 1_795_000_000;
+        let text = block(Path::new("/r/app"), &[old], BUDGET, "valk");
+        assert!(
+            text.contains("- #1 [constraint, 2026-11-02] Title 1: Body 1"),
+            "{text}"
+        );
+        assert!(text.contains("each with its date"), "{text}");
+        assert!(text.contains("overrides them"), "{text}");
+        assert!(text.contains("`valk decide --supersedes <id>`"), "{text}");
+        // ADR-0027: no telling the agent to follow them, or to raise a conflict
+        // instead of doing what the user asked.
+        for gone in ["Follow them", "confirmed by the user", "instead of quietly"] {
+            assert!(!text.contains(gone), "{gone:?} in {text}");
+        }
     }
 
     #[test]
@@ -614,7 +648,7 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("#3 "));
-        assert!(text.find("#1 [decision]").unwrap() < text.find("Skills for").unwrap());
+        assert!(text.find("#1 [decision").unwrap() < text.find("Skills for").unwrap());
 
         let many: Vec<valkyrie_proto::Decision> =
             (1..=100).map(|i| d(i, Skill, Active, i as u64)).collect();

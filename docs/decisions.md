@@ -23,8 +23,13 @@ names); you change it on review or with `valk decisions scope`.
 
 How it works:
 
-1. **Agents get the rules.** Claude sessions receive the active decisions when they
-   start, after `/clear`, and after compaction. Nothing is written to CLAUDE.md.
+1. **Agents get your past reasoning, dated.** Claude sessions receive the active
+   decisions when they start, after `/clear`, and after compaction, each with the
+   day you accepted it. Nothing is written to CLAUDE.md. They're told that what you
+   ask now overrides them: an agent whose task conflicts with one mentions it in a
+   line, does what you asked, and proposes a replacement with
+   `valk decide --supersedes N`. Accepting the replacement retires the old one
+   (ADR-0027).
 2. **Agents propose, you decide.** Agents are told they can propose decisions with
    `valk decide`, but a proposal applies only after you accept it: on the phone, on
    the TUI home screen, or with `valk decisions accept <id>`. An agent can't accept
