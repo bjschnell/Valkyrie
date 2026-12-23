@@ -139,6 +139,8 @@ pub struct Run {
     pub said: Vec<Said>,
     /// It started as a chat (backlog #452).
     pub chat: bool,
+    /// The job it was an unattended run of (backlog #529).
+    pub job: Option<String>,
     /// The account a chat started on (backlog #498): its env file's path or
     /// inherit. Logs from before #498 don't say.
     pub account: Option<valkyrie_proto::JobEnv>,
@@ -255,6 +257,7 @@ fn fold(run: &mut Run, v: &Value, since: u64, until: u64) {
             run.repo = path("repo");
             run.worktree = path("worktree");
             run.chat = v["chat"].as_bool().unwrap_or(false);
+            run.job = text(&v["job"]);
         }
         "conversation" => {
             run.conversation = text(&v["id"]);
@@ -798,6 +801,7 @@ pub fn build(runs: &[Run], known: &Known, now: u64) -> (Vec<DigestEntry>, Vec<Mo
                     work,
                     lane,
                     chat: run.chat,
+                    job: run.job.clone(),
                 },
                 item,
                 busy,
@@ -1125,6 +1129,29 @@ mod tests {
         assert_eq!(run.name.as_deref(), Some("fixer"));
         assert_eq!(run.repo.as_deref(), Some(Path::new("/r/app")));
         assert_eq!(run.worktree.as_deref(), Some(Path::new("/r/app-x")));
+        assert_eq!(run.job, None);
+        // An unattended run says its job (backlog #529), and so does its entry.
+        let job = write_log(
+            &dir,
+            "1-3",
+            &[
+                json!({"k": "start", "t": NOON - H, "off": 0, "agent": "claude", "command": ["claude"],
+                    "cwd": "/r/app", "name": "job: news", "chat": false, "job": "news"}),
+                hook(NOON - H + 1, "/r/app", "SessionStart", None),
+            ],
+        );
+        let run = read_run(&job, 0, NOON).unwrap();
+        assert_eq!(run.job.as_deref(), Some("news"));
+        let known = Known {
+            items: &[],
+            live: &BTreeMap::new(),
+            roots: &[],
+            works: &BTreeMap::new(),
+        };
+        assert_eq!(
+            entries(&[run], &known, NOON)[0].job.as_deref(),
+            Some("news")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1509,6 +1536,7 @@ mod tests {
             work: None,
             lane: valkyrie_proto::Lane::WaitingOnCi,
             chat: false,
+            job: None,
         };
         let mut digest = Digest {
             since_ms: NOON - 26 * H,

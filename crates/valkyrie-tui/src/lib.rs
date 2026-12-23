@@ -4641,6 +4641,8 @@ impl App {
             .map(|i| &self.sessions[i])
             // Chats have a section of their own (backlog #452).
             .filter(|s| !s.kind.is_chat())
+            // So do personal jobs' runs, there too (backlog #529).
+            .filter(|s| !personal_run(s))
             .collect()
     }
 
@@ -10936,6 +10938,14 @@ fn inbox_queue_row(
     )
 }
 
+/// A personal job's run (backlog #529): Chat lists it while it goes, never the
+/// Inbox. The daemon that owns the job decided the place (#526).
+pub(crate) fn personal_run(s: &SessionInfo) -> bool {
+    s.unattended
+        .as_ref()
+        .is_some_and(|run| run.place == valkyrie_proto::Place::Personal)
+}
+
 fn inbox_session_row(
     s: &SessionInfo,
     tab: Option<usize>,
@@ -10955,6 +10965,15 @@ fn inbox_session_row(
     };
     if s.clients > 0 {
         text.push("◉ ".fg(t.muted));
+    }
+    // A project job's run (backlog #529); a scheduled one's name says it already.
+    if let Some(run) = &s.unattended
+        && !s.name.starts_with("job: ")
+    {
+        text.push(format!("job {}", run.job).fg(t.muted));
+        if s.status.summary.is_some() || s.wrap.is_some() {
+            text.push(" · ".fg(t.muted));
+        }
     }
     let summary = if state == AgentState::Paused {
         Some(paused_line(
@@ -12712,6 +12731,40 @@ mod tests {
         });
         app.sessions = sessions;
         (app, sent)
+    }
+
+    /// A personal job's run is Chat's, not one of the Inbox's Sessions; a
+    /// project's stays, saying its job (backlog #529).
+    #[tokio::test]
+    async fn personal_job_runs_leave_the_inbox() {
+        let dir = std::env::temp_dir().join(format!("valk-tui-runs-{}", std::process::id()));
+        let run = |id, name: &str, place| {
+            let mut s = info(id);
+            s.name = name.into();
+            s.unattended = Some(valkyrie_proto::Unattended {
+                job: "disk".into(),
+                place,
+                ..Default::default()
+            });
+            s
+        };
+        use valkyrie_proto::Place;
+        let sessions = vec![
+            run(1, "job: news", Place::Personal),
+            run(2, "job: disk", Place::Project),
+            run(3, "claude", Place::Project),
+        ];
+        let (app, _) = answering_app(&dir, sessions).await;
+        assert_eq!(
+            app.listed().iter().map(|s| s.id).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        let line = |i: usize| {
+            inbox_session_row(&app.sessions[i], None, 0, 0, 100, &theme::DRACULA).to_string()
+        };
+        assert!(line(1).contains("job: disk") && !line(1).contains("job disk"));
+        assert!(line(2).contains("job disk"), "{}", line(2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Chat (backlog #452): `g c` opens it; chats aren't the Inbox's Sessions

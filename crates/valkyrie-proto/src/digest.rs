@@ -117,6 +117,10 @@ pub struct DigestEntry {
     /// It was a chat (backlog #452).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chat: bool,
+    /// The job it was an unattended run of, as its report names it (backlog
+    /// #529). Runs logged before that don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }
 
 impl DigestEntry {

@@ -698,6 +698,8 @@ impl Session {
                 "worktree": worktree,
                 // A chat (#452), so its history, search and resume know it.
                 "chat": spec.kind.is_chat(),
+                // An unattended run's job (#529), so the history can say so.
+                "job": spec.unattended.as_ref().map(|u| &u.job),
                 // Moved out of a chat (#497).
                 "origin": spec.origin,
             }),

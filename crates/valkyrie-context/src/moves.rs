@@ -379,6 +379,7 @@ pub fn live(running: &[Running]) -> Vec<Move> {
             work: r.live.work.clone(),
             lane: Lane::Finished,
             chat: false,
+            job: None,
         })
         .collect();
     let sources: Vec<Source> = entries
@@ -424,6 +425,7 @@ mod tests {
             work: None,
             lane: Lane::Finished,
             chat: false,
+            job: None,
         }
     }
 
