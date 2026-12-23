@@ -721,6 +721,8 @@ mod tests {
         }
     }
 
+    // Unix paths: on Windows they aren't absolute, and the service isn't set up there.
+    #[cfg(unix)]
     #[test]
     fn session_folders_and_temp_dirs_leave_path() {
         let path = std::env::join_paths([
