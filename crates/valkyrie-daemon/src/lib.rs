@@ -543,11 +543,16 @@ impl Registry {
     }
 
     /// Drops sessions that are gone, once a reboot could no longer need them on the
-    /// restore list.
+    /// restore list. A job's run stays until the scheduler settles it: a quiet
+    /// run that ended ok files no report, so its session is what says how it
+    /// ended, and without it the run reads as lost (#527).
     fn sweep(&self, now: u64) {
+        let running = self.jobs.open_sessions();
         let mut sessions = self.sessions.locked();
         let before = sessions.len();
-        sessions.retain(|_, s| !s.removable(now, restore::EXIT_GRACE_MS));
+        sessions.retain(|_, s| {
+            running.contains(&(s.id, s.created_unix())) || !s.removable(now, restore::EXIT_GRACE_MS)
+        });
         if sessions.len() != before {
             self.prune_layouts(&sessions);
             self.host.changed.notify_one();

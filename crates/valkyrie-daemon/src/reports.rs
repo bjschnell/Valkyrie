@@ -82,6 +82,10 @@ impl Reports {
     ) -> RunReport {
         let mut book = self.book.locked();
         book.next += 1;
+        // A job's newest failure is the one that waits (#527).
+        for r in book.reports.iter_mut().filter(|r| r.job == run.job) {
+            r.waiting = false;
+        }
         let report = RunReport {
             id: book.next,
             job: run.job.clone(),
@@ -95,6 +99,7 @@ impl Reports {
             at_ms: now_ms,
             read: false,
             push: run.push,
+            waiting: !ending.ok,
         };
         tracing::info!(id = report.id, session, job = %report.job, ok = report.ok, "filed a report");
         book.reports.push(report.clone());
@@ -111,11 +116,30 @@ impl Reports {
             anyhow::bail!("no report {id}");
         };
         let session = (r.session, r.started);
-        if !r.read {
+        if !r.read || r.waiting {
             r.read = true;
+            r.waiting = false;
             self.publish(&book);
         }
         Ok(session)
+    }
+
+    /// Stops reports `ids` waiting in Needs you (#527): a later run of their
+    /// job ended, so its latest failure, if any, is the newer one.
+    pub(crate) fn settle(&self, ids: &[u64]) {
+        let mut book = self.book.locked();
+        let mut changed = false;
+        for r in book
+            .reports
+            .iter_mut()
+            .filter(|r| r.waiting && ids.contains(&r.id))
+        {
+            r.waiting = false;
+            changed = true;
+        }
+        if changed {
+            self.publish(&book);
+        }
     }
 
     fn publish(&self, book: &Book) {
@@ -535,6 +559,7 @@ mod tests {
             at_ms,
             read,
             push: PushPolicy::Never,
+            waiting: false,
         };
         let now = KEEP_READ_MS + 100;
         let mut list = vec![mk(1, true, 0), mk(2, false, 0), mk(3, true, now)];

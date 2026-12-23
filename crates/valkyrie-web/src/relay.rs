@@ -205,6 +205,8 @@ async fn follow_once(
                         for note in watch.reports(&items) {
                             relay(note, watch);
                         }
+                        // A failed run waits on the badge (#527).
+                        app.badge_total(Some(name), watch.badge());
                     }
                     Some(ServerMsg::Notice { text, sound }) => {
                         let note = watch.notice(&text, sound, now_ms());
@@ -337,6 +339,7 @@ mod tests {
             at_ms: 0,
             read: false,
             push: PushPolicy::Always,
+            waiting: false,
         }
     }
 

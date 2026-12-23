@@ -1037,8 +1037,10 @@ html.with-tabs .offline-banner {
   background: var(--accent);
 }
 
-/* A disk running low (#300) is a state, so it takes the blocked color. */
-.attn-mark.attn-disk {
+/* A disk running low (#300) and a job's failed run (#527) are states, so
+   they take the blocked color. */
+.attn-mark.attn-disk,
+.attn-mark.attn-failed {
   background: var(--blocked);
 }
 

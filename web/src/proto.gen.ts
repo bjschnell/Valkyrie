@@ -1980,7 +1980,13 @@ read: boolean,
 /**
  * The job's push policy at the time of the run.
  */
-push: PushPolicy, };
+push: PushPolicy, 
+/**
+ * A failed run that waits in Needs you and counts on the badge (backlog
+ * #527): its job's latest failure, until it's read or a later run of
+ * the job ends. Set by the daemon that owns the job.
+ */
+waiting?: boolean, };
 
 /**
  * Tokens a run used, where its agent's transcript says.

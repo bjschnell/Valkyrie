@@ -522,6 +522,14 @@ listed under **Reports** in the Inbox, next to Needs you. Opening one marks it
 read and moves it to History: History → Reports in the web app, `u` in the TUI.
 It stays there for 30 days.
 
+A failed run is the exception, whether it's a scheduled job's or one started
+with `valk new --unattended`. Its report waits in Needs you and counts on the
+badge until you open it or a later run of the job ends, whether that run
+succeeds or fails. A quiet run that ends ok also clears it,
+even though it files no report. There's one item per job: a newer failure
+replaces the older one, which stays unread under Reports. The web app lists
+every connected host's failures. The TUI lists this daemon's.
+
 In the web app, another host's unread reports are in the same Inbox list,
 tagged with the host's name. Opening one marks it read on that host. History →
 Reports lists every connected host's too, read or not, tagged the same way, and
@@ -537,7 +545,7 @@ not you're at the desk. Tapping it opens the report.
 Valkyrie has its own cron. Claude Code's scheduled tasks end with the session
 that made them, and Codex has none. A job is a cron line, a folder, and either
 one headless agent turn or a plain command. Each run is an unattended session,
-so it ends in a report (above), never in Needs you.
+so it ends in a report (above). Only a failed run's report waits in Needs you.
 
 ```sh
 valk jobs add mail --cron "0 7 * * 1-5" --agent claude --model haiku \
