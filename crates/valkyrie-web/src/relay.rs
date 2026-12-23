@@ -258,7 +258,7 @@ async fn home_presence(app: &App, home: &mut Option<Client>) -> u64 {
 /// A protocol `Client` over the far host's `/ws`: each text frame there is one
 /// framed message here, both ways. The receiver says how it closed: the far
 /// host's close code, if it sent one.
-fn over_ws(
+pub(crate) fn over_ws(
     far: Far,
 ) -> (
     Client,

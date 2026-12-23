@@ -637,7 +637,14 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
 - A finished run's session stays for an hour for you to look at, then closes.
   Its report stays.
 
-Jobs are managed from the CLI for now.
+The Jobs screens (`J` in the TUI, Jobs in the web app) list, add, run and change
+them too. With other machines in Settings → Connections, both list every host's
+jobs, each row naming its host.
+
+The TUI only reads another host's jobs. It needs that host's pushes turned on in
+the web app's Settings → Connections; without them, the host's row says so. ↩ on
+one of its jobs shows the details and the last run, and ↩ again opens the host
+over `valk --remote`, where `J` has the run history and changes the job.
 
 ### Run jobs without a login
 
