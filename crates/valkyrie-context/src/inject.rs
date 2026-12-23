@@ -59,6 +59,21 @@ fn how_to_propose(valk: &str) -> String {
     )
 }
 
+/// What a session with the `valkyrie` skill loaded gets in place of
+/// [`how_to_propose`] (backlog #533): when to load the skill, and the few things
+/// the user's screens count on every session doing, kept in a line each.
+fn skill_pointer(valk: &str) -> String {
+    format!(
+        "This session runs in Valkyrie, which keeps the user's backlog, docs and \
+         decisions. Load the `valkyrie` skill (`valkyrie:valkyrie`) before you start or finish a task, file \
+         something broken, propose a decision, or write a doc for the user: it says how \
+         with `{valk}`. In short: file what you find broken outside your task with \
+         `{valk} todo add`; end a turn that did work with `{valk} wrap` (MCP \
+         `set_wrap`); never ship, accept or merge on your own, since those are the \
+         user's."
+    )
+}
+
 /// The `valkyrie` skill for agents that load skills on demand (pi, backlog
 /// #389): what the session-start block says about working with Valkyrie, read
 /// only when the agent needs it.
@@ -134,7 +149,7 @@ pub(crate) fn rank(kind: DecisionKind) -> u8 {
 /// (with `valk`, the command that runs Valkyrie), so a project with none yet can
 /// start collecting them.
 pub fn block(root: &Path, decisions: &[Decision], budget: usize, valk: &str) -> String {
-    laid_out(root, decisions, budget, valk).0
+    laid_out(root, decisions, budget, valk, false).0
 }
 
 /// The decisions a block showed: by id, with their body or as a title only.
@@ -148,9 +163,22 @@ pub struct Shown {
 
 /// [`block`], and which decisions it showed and how, for the serving log
 /// (ADR-0014 §5). Skills aren't in it: their reads are measured instead.
-pub fn laid_out(root: &Path, decisions: &[Decision], budget: usize, valk: &str) -> (String, Shown) {
+///
+/// With `skill`, the session has the `valkyrie` skill loaded, so the block ends
+/// with a pointer to it instead of how to propose, file and wrap in full.
+pub fn laid_out(
+    root: &Path,
+    decisions: &[Decision],
+    budget: usize,
+    valk: &str,
+    skill: bool,
+) -> (String, Shown) {
     let mut seen = Shown::default();
-    let propose = how_to_propose(valk);
+    let propose = if skill {
+        skill_pointer(valk)
+    } else {
+        how_to_propose(valk)
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -549,6 +577,38 @@ mod tests {
     }
 
     #[test]
+    fn with_the_skill_loaded_the_block_points_at_it_and_keeps_the_contract() {
+        use DecisionKind::*;
+        use DecisionStatus::*;
+        let all = [d(1, Constraint, Active, 1), d(2, Decision, Active, 2)];
+        let full = block(Path::new("/r/app"), &all, BUDGET, "valk");
+        let (lean, shown) = laid_out(Path::new("/r/app"), &all, BUDGET, "valk", true);
+        // The decisions are the same; only the how-to shrinks.
+        assert_eq!(shown.whole, [1]);
+        assert_eq!(shown.titles, [2]);
+        assert!(
+            lean.len() + 2000 < full.len(),
+            "{} vs {}",
+            lean.len(),
+            full.len()
+        );
+        assert!(lean.contains("`valkyrie` skill"), "{lean}");
+        for kept in [
+            "`valk todo add`",
+            "`valk wrap`",
+            "never ship, accept or merge",
+        ] {
+            assert!(lean.contains(kept), "{kept:?} missing from {lean}");
+        }
+        for gone in ["valk pane", "valk doc write", "todo take N --pr"] {
+            assert!(!lean.contains(gone), "{gone:?} in {lean}");
+        }
+        // The skill itself still has all of it.
+        let skill = skill_file("valk");
+        assert!(skill.contains("valk pane") && skill.contains("todo take N --pr"));
+    }
+
+    #[test]
     fn the_budget_holds_and_says_what_it_left_out() {
         let mut many: Vec<Decision> = (1..=200)
             .map(|i| d(i, DecisionKind::Decision, DecisionStatus::Active, 0))
@@ -585,7 +645,7 @@ mod tests {
         for x in &mut all {
             x.body = "y".repeat(size);
         }
-        let (text, shown) = laid_out(Path::new("/r/app"), &all, BUDGET, "valk");
+        let (text, shown) = laid_out(Path::new("/r/app"), &all, BUDGET, "valk", false);
         assert!(text.len() <= BUDGET, "{}", text.len());
         for i in 1..=13 {
             assert!(text.contains(&format!("- #{i} [")), "#{i} missing:\n{text}");
@@ -612,7 +672,7 @@ mod tests {
             x.pinned = true;
             x.body = "z".repeat(490);
         }
-        let (text, shown) = laid_out(Path::new("/r/app"), &all, BUDGET, "valk");
+        let (text, shown) = laid_out(Path::new("/r/app"), &all, BUDGET, "valk", false);
         assert!(text.len() <= BUDGET, "{}", text.len());
         assert!(!shown.whole.is_empty() && !shown.titles.is_empty());
         assert_eq!(shown.whole.len() + shown.titles.len(), 20);
@@ -623,7 +683,7 @@ mod tests {
     fn a_decision_without_a_body_is_whole_as_a_title() {
         let mut x = d(1, DecisionKind::Gotcha, DecisionStatus::Active, 0);
         x.body.clear();
-        let (_, shown) = laid_out(Path::new("/r/app"), &[x], BUDGET, "valk");
+        let (_, shown) = laid_out(Path::new("/r/app"), &[x], BUDGET, "valk", false);
         assert_eq!(shown.whole, [1]);
     }
 
