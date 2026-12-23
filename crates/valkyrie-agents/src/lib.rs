@@ -15,8 +15,8 @@ use std::path::Path;
 use valkyrie_proto::{AgentState, AgentStatus, AskKind, QueueItem};
 
 pub use claude::{
-    ambient_commands, install_ambient, quota_window, rate_limit_window, remove_ambient,
-    statusline_quota,
+    PLUGIN_DIR as CLAUDE_PLUGIN_DIR, ambient_commands, install_ambient, quota_window,
+    rate_limit_window, remove_ambient, statusline_quota,
 };
 pub use tracker::{DENY_AFTER_MS, INTERRUPT_AFTER_MS, STALE_AFTER_MS, Tracker};
 
