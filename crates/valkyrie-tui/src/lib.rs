@@ -18,6 +18,7 @@ mod diff;
 mod digest;
 mod docs;
 mod edit;
+mod far;
 mod flow;
 mod history;
 mod job_proposals;
@@ -129,6 +130,18 @@ static PROBE_HOSTS: std::sync::OnceLock<ProbeHosts> = std::sync::OnceLock::new()
 /// runs, without a token: `f` blocks for a few seconds, on its own thread.
 pub fn on_probe_hosts(f: ProbeHosts) {
     let _ = PROBE_HOSTS.set(f);
+}
+
+/// How the hosts are followed (`on_follow_hosts`).
+pub(crate) type FollowHosts =
+    fn(Vec<String>) -> tokio::sync::mpsc::UnboundedReceiver<valkyrie_proto::HostNews>;
+
+static FOLLOW_HOSTS: std::sync::OnceLock<FollowHosts> = std::sync::OnceLock::new();
+
+/// Sets how the lists that show other machines (ADR-0026 §4-5) follow `hosts`,
+/// read-only: `f` starts it, and it goes on until the receiver is dropped.
+pub fn on_follow_hosts(f: FollowHosts) {
+    let _ = FOLLOW_HOSTS.set(f);
 }
 
 /// How often the connections page asks its hosts again while it's open: lists
@@ -372,7 +385,7 @@ struct App {
     /// The hosts' answers, while a check is out, and when it went.
     probe_rx: Option<tokio::sync::oneshot::Receiver<Vec<valkyrie_proto::HostProbe>>>,
     /// The Jobs page's one check of the other hosts (#521), while it's out.
-    jobs_probe_rx: Option<tokio::sync::oneshot::Receiver<Vec<valkyrie_proto::HostProbe>>>,
+    far: far::Far,
     probed_at: Option<Instant>,
     /// What following main last did, as the daemon said when the settings panel
     /// opened (backlog #377); shown under the panel on its row.
@@ -624,7 +637,7 @@ impl App {
             conn_page: None,
             hosts_seen: Default::default(),
             probe_rx: None,
-            jobs_probe_rx: None,
+            far: far::Far::default(),
             probed_at: None,
             follow_status: None,
             digest: None,
@@ -725,6 +738,7 @@ impl App {
 
         while !self.quit {
             self.draw(terminal)?;
+            let peek_due = self.peek_due();
             tokio::select! {
                 bytes = stdin.recv() => match bytes {
                     Some(bytes) => {
@@ -769,6 +783,7 @@ impl App {
                         self.resync().await;
                     }
                 }
+                news = self.far.next() => self.on_far(news),
                 _ = winch.recv() => {
                     // A font size change resizes the window too. First, so the PTY
                     // resize below carries the new pixel size in one SIGWINCH.
@@ -811,7 +826,7 @@ impl App {
                 _ = sleep_until(self.pinger.next_due()), if self.pinger.next_due().is_some() => {
                     self.fire_pings();
                 }
-                _ = sleep_until(self.peek_due()), if self.peek_due().is_some() => {
+                _ = sleep_until(peek_due), if peek_due.is_some() => {
                     self.update_preview().await;
                 }
             }
@@ -3238,43 +3253,35 @@ impl App {
         }
     }
 
-    /// Opens Jobs: this machine's jobs, then the other hosts (#521), each
-    /// asked once whether it answers. Not under `--remote`: that machine's
+    /// Opens Jobs: this machine's jobs, then the other hosts' (#521), followed
+    /// while the page is open (#532). Not under `--remote`: that machine's
     /// `hosts` aren't this one's to open.
     async fn open_jobs(&mut self) {
-        let mut page = jobs::Page::list();
-        self.jobs_probe_rx = None;
+        self.far = far::Far::default();
         if remote().is_none()
             && let Ok(Ok(hosts)) = tokio::time::timeout(PREVIEW_WAIT, self.client.hosts(None)).await
             && !hosts.is_empty()
         {
-            if let Some(probe) = PROBE_HOSTS.get() {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                let (asked, probe) = (hosts.clone(), *probe);
-                std::thread::spawn(move || {
-                    let _ = tx.send(probe(&asked));
-                });
-                self.jobs_probe_rx = Some(rx);
-            }
-            page.hosts_listed(hosts);
+            self.far = far::Far::follow(hosts, FOLLOW_HOSTS.get().copied());
         }
+        let mut page = jobs::Page::list();
+        page.hosts_now(&self.far.hosts);
         self.jobs_page = Some(page);
     }
 
-    /// Each second: the hosts' answers on the Jobs page, when they come.
+    /// News of another host: the Jobs page shows it.
+    fn on_far(&mut self, news: valkyrie_proto::HostNews) {
+        self.far.take(news);
+        if let Some(page) = &mut self.jobs_page {
+            page.hosts_now(&self.far.hosts);
+        }
+    }
+
+    /// Each second: with the Jobs page closed, by whichever way, no host is
+    /// followed.
     fn jobs_tick(&mut self) {
-        let Some(rx) = &mut self.jobs_probe_rx else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(probes) => {
-                if let Some(page) = &mut self.jobs_page {
-                    page.probed(probes);
-                }
-                self.jobs_probe_rx = None;
-            }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-            Err(_) => self.jobs_probe_rx = None,
+        if self.jobs_page.is_none() && !self.far.hosts.is_empty() {
+            self.far = far::Far::default();
         }
     }
 
@@ -13449,6 +13456,61 @@ mod tests {
         assert_eq!(app.section(), Section::Jobs);
         app.on_input(b"\x1b".to_vec()).await;
         assert_eq!(app.section(), Section::Inbox);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Another host's news reaches the Jobs page while it's open (#532), and
+    /// closing the page stops the following.
+    #[tokio::test]
+    async fn the_jobs_page_follows_other_hosts_while_its_open() {
+        use valkyrie_proto::{HostNews, HostSaid};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-farjobs-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        app.far = far::Far::follow(
+            vec!["box".into()],
+            Some(|hosts| {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                for said in [
+                    HostSaid::Linked,
+                    HostSaid::Push(Box::new(ServerMsg::Jobs {
+                        jobs: vec![jobs::tests::view("backup", None)],
+                        proposals: Vec::new(),
+                    })),
+                ] {
+                    let entry = hosts[0].clone();
+                    tx.send(HostNews { entry, said }).unwrap();
+                }
+                rx
+            }),
+        );
+        let mut page = jobs::Page::list();
+        page.hosts_now(&app.far.hosts);
+        app.jobs_page = Some(page);
+        for _ in 0..2 {
+            let news = app.far.next().await;
+            app.on_far(news);
+        }
+        app.jobs_tick();
+        assert_eq!(app.far.hosts.len(), 1, "followed while it's open");
+        app.on_input(b"\r".to_vec()).await;
+        assert_eq!(
+            app.jobs_page.as_ref().and_then(jobs::Page::open_job),
+            Some("backup")
+        );
+        app.on_input(b"rpexx".to_vec()).await;
+        assert!(
+            !sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, valkyrie_proto::ClientMsg::Jobs { .. })),
+            "home's daemon is asked nothing of it"
+        );
+        app.on_input(b"\x1b".to_vec()).await;
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.jobs_page.is_none());
+        app.jobs_tick();
+        assert!(app.far.hosts.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
