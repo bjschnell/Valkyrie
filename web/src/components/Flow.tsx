@@ -121,15 +121,20 @@ function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null;
           ))}
         </span>
       </header>
-      <div className={`flow-graph ${led ? "led" : ""} ${orchestrator ? "" : "off"}`}>
+      <div
+        className={`flow-graph ${led ? "led" : ""} ${orchestrator ? "" : "off"} ${branches.length ? "" : "bare"}`}
+        style={{ "--n": branches.length } as CSSProperties}
+      >
         {led && <Orchestrator panel={panel} picked={at === root.id} onStart={onStart} />}
         {led && branches.length > 0 && <Fan n={branches.length} />}
-        <div className="flow-branches">
-          <StageNames />
-          {branches.map((b) => (
-            <BranchRow key={b.item.id} branch={b} picked={!(led && b.item.id === root.id) && at === b.item.id} />
-          ))}
-        </div>
+        {branches.length > 0 && (
+          <div className="flow-branches">
+            <StageNames />
+            {branches.map((b) => (
+              <BranchRow key={b.item.id} branch={b} picked={!(led && b.item.id === root.id) && at === b.item.id} />
+            ))}
+          </div>
+        )}
       </div>
       {(rest.length > 0 || (led && !orchestrator)) && (
         <footer className="flow-foot">
