@@ -164,7 +164,7 @@ pub fn search<'a>(list: &'a [Decision], query: &str, inactive: bool) -> Vec<&'a 
 /// One decision on one line: `#id [kind] title: body`, with its status when it
 /// isn't active.
 pub fn line(d: &Decision) -> String {
-    let mut text = format!("#{} [{}] {}", d.id, d.kind.as_str(), d.title);
+    let mut text = crate::stale::head(d);
     if d.status != DecisionStatus::Active {
         text.push_str(&format!(" ({})", d.status.as_str()));
     }
@@ -181,12 +181,15 @@ pub fn prompt_section(found: &[&Decision], valk: &str) -> String {
         return String::new();
     }
     let mut text = String::from(
-        "Project decisions that bear on this (recorded with Valkyrie, confirmed by the user; \
-         follow them, or say if one looks wrong):\n",
+        "Project decisions that bear on this: the user's past reasoning, dated. This \
+         request overrides them; if it conflicts with one, mention that in a line, do \
+         what's asked, and propose a replacement with `",
     );
+    text.push_str(valk);
+    text.push_str(" decide --supersedes <id>`.\n");
     for d in found {
         let body = d.body.split_whitespace().collect::<Vec<_>>().join(" ");
-        text.push_str(&format!("- #{} [{}] {}", d.id, d.kind.as_str(), d.title));
+        text.push_str(&format!("- {}", crate::stale::head(d)));
         if !body.is_empty() {
             text.push_str(": ");
             text.push_str(&clip(
@@ -408,6 +411,24 @@ mod tests {
         assert!(text.contains("word… (`valk decisions show 7` has the rest)"));
         assert!(text.len() < PROMPT_BODY + 300);
         assert!(prompt_section(&[], "valk").is_empty());
+    }
+
+    #[test]
+    fn the_prompt_section_dates_each_decision_and_puts_this_request_first() {
+        let mut one = d(7, DecisionKind::Decision, "Title", "Body");
+        // 2026-11-02, when the user accepted it.
+        one.fresh.confirmed = 1_793_577_600;
+        let text = prompt_section(&[&one], "valk");
+        assert!(
+            text.contains("- #7 [decision, 2026-11-02] Title: Body"),
+            "{text}"
+        );
+        assert!(text.contains("This request overrides them"), "{text}");
+        assert!(text.contains("`valk decide --supersedes <id>`"), "{text}");
+        assert!(!text.contains("follow them"), "{text}");
+        // Never dated: no date rather than 1970.
+        let undated = prompt_section(&[&d(8, DecisionKind::Gotcha, "T", "")], "valk");
+        assert!(undated.contains("- #8 [gotcha] T\n"), "{undated}");
     }
 
     #[test]

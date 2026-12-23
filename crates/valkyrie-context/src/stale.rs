@@ -81,6 +81,22 @@ pub fn confirmed(d: &Decision) -> u64 {
     }
 }
 
+/// The day the user last stood behind `d`, `YYYY-MM-DD`: when they accepted or
+/// reconfirmed it. What agents are shown beside it, so an old note reads as old.
+pub fn accepted_on(d: &Decision) -> Option<String> {
+    let at = confirmed(d);
+    (at > 0).then(|| crate::docs::rfc3339(at).get(..10).unwrap_or("?").to_owned())
+}
+
+/// `#id [kind, date] title`: how agents see a decision named, dated by
+/// [`accepted_on`] when it has a date.
+pub fn head(d: &Decision) -> String {
+    match accepted_on(d) {
+        Some(day) => format!("#{} [{}, {day}] {}", d.id, d.kind.as_str(), d.title),
+        None => format!("#{} [{}] {}", d.id, d.kind.as_str(), d.title),
+    }
+}
+
 /// Why an active decision is due for review by date, if it is.
 pub fn due(d: &Decision, now: u64) -> Option<String> {
     let days = d.fresh.review_every?;
