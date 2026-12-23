@@ -826,6 +826,9 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
             println!("      {q}");
         }
     }
+    if let Some(line) = unwatched_line(list) {
+        println!("  {line}");
+    }
     let unserved = store.unserved(root, list, now);
     for (id, days) in &unserved {
         println!("  #{id}: {}", valkyrie_context::served::says(*days));
@@ -929,6 +932,25 @@ pub(crate) fn restated_lines(
             (restated::says(id, times), quotes)
         })
         .collect()
+}
+
+/// Health's note on the oldest active decisions the correction reader can't
+/// watch for restatements (#549): only [`extract::MAX_KNOWN`] fit its prompt.
+/// For the user to know, not to act on, so it isn't counted as waiting.
+pub(crate) fn unwatched_line(list: &[Decision]) -> Option<String> {
+    use valkyrie_context::extract;
+    let cut = extract::unwatched(list);
+    if cut.is_empty() {
+        return None;
+    }
+    let ids: Vec<String> = cut.iter().map(|d| format!("#{}", d.id)).collect();
+    Some(format!(
+        "{} of the oldest active decisions aren't watched for restatements (only the {} \
+         newest fit): {}",
+        cut.len(),
+        extract::MAX_KNOWN,
+        ids.join(", ")
+    ))
 }
 
 /// `valk decisions show` on an active decision: the corrections that told an

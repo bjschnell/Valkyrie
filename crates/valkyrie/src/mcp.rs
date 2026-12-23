@@ -554,6 +554,9 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
                     text.push_str(&format!("\n    {q}"));
                 }
             }
+            if let Some(line) = crate::context::unwatched_line(&list) {
+                text.push_str(&format!("\n{line}"));
+            }
             for (id, days) in store.unserved(&root, &list, now) {
                 text.push_str(&format!(
                     "\n#{id}: {}",

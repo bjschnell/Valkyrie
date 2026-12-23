@@ -452,14 +452,17 @@ pub fn prompt(
     (before, yours, after): (Option<&str>, &str, Option<&str>),
 ) -> String {
     let mut out = format!("Project: {project}\n<known>\n");
-    // The active ones first, numbered so a restatement can name one (#549); the
-    // rest only so they aren't proposed again.
-    let (active, rest): (Vec<&Decision>, Vec<&Decision>) =
-        known.iter().partition(|d| crate::restated::recordable(d));
-    for d in active.iter().take(MAX_KNOWN) {
+    // The watched ones first, numbered so a restatement can name one (#549);
+    // the rest only so they aren't proposed again.
+    let watched = watched(known);
+    for d in &watched {
         out.push_str(&format!("- #{} {}\n", d.id, d.title));
     }
-    for d in rest.iter().take(MAX_KNOWN.saturating_sub(active.len())) {
+    for d in known
+        .iter()
+        .filter(|d| !crate::restated::recordable(d))
+        .take(MAX_KNOWN.saturating_sub(watched.len()))
+    {
         out.push_str(&format!("- {}\n", d.title));
     }
     out.push_str("</known>\n<exchange>\n");
@@ -483,6 +486,30 @@ pub fn prompt(
 /// How many known decisions the prompt lists.
 pub const MAX_KNOWN: usize = 60;
 
+/// The active decisions the prompt numbers, so a restatement of one can be
+/// told (#549): the [`MAX_KNOWN`] most recently accepted or confirmed, since
+/// whether a new one lands is least known. Older ones past that aren't watched.
+pub fn watched(known: &[Decision]) -> Vec<&Decision> {
+    let mut active: Vec<&Decision> = known
+        .iter()
+        .filter(|d| crate::restated::recordable(d))
+        .collect();
+    active.sort_by_key(|d| (std::cmp::Reverse(crate::stale::confirmed(d)), d.id));
+    active.truncate(MAX_KNOWN);
+    active
+}
+
+/// The active decisions past [`MAX_KNOWN`] that [`watched`] leaves out, by id.
+pub fn unwatched(known: &[Decision]) -> Vec<&Decision> {
+    let watched = watched(known);
+    let mut out: Vec<&Decision> = known
+        .iter()
+        .filter(|d| crate::restated::recordable(d) && !watched.iter().any(|w| w.id == d.id))
+        .collect();
+    out.sort_by_key(|d| d.id);
+    out
+}
+
 /// The active decisions among `known` that the model's reply says the developer
 /// restated (#549): numbers it was shown, each once.
 pub fn restates<'a>(reply: &str, known: &'a [Decision]) -> Vec<&'a Decision> {
@@ -499,11 +526,7 @@ pub fn restates<'a>(reply: &str, known: &'a [Decision]) -> Vec<&'a Decision> {
         .flatten()
         .filter_map(Value::as_u64)
     {
-        let shown = known
-            .iter()
-            .filter(|d| crate::restated::recordable(d))
-            .take(MAX_KNOWN)
-            .find(|d| u64::from(d.id) == id);
+        let shown = watched(known).into_iter().find(|d| u64::from(d.id) == id);
         if let Some(d) = shown.filter(|d| !out.iter().any(|o| o.id == d.id)) {
             out.push(d);
         }
@@ -952,6 +975,28 @@ mod tests {
         assert_eq!(got, [4, 5]);
         // The rejected one matched but isn't counted, and isn't proposed again.
         assert!(already_known(&found[1].title, &known));
+    }
+
+    #[test]
+    fn the_newest_active_decisions_are_watched_and_the_oldest_left_out() {
+        let known: Vec<Decision> = (1..=u32::try_from(MAX_KNOWN).unwrap() + 2)
+            .map(|id| {
+                let mut d = decision(&format!("Decision {id}"));
+                d.id = id;
+                d.status = DecisionStatus::Active;
+                d.updated = u64::from(id) * 10;
+                d
+            })
+            .collect();
+        let watched = watched(&known);
+        assert_eq!(watched.len(), MAX_KNOWN);
+        assert_eq!(watched[0].id, 62, "the newest first");
+        let cut: Vec<u32> = unwatched(&known).iter().map(|d| d.id).collect();
+        assert_eq!(cut, [1, 2]);
+        // An unwatched one named by the model isn't counted.
+        assert!(restates("{\"restates\":[1]}", &known).is_empty());
+        let p = prompt("app", &known, (None, "x", None));
+        assert!(p.contains("- #62 Decision 62\n") && !p.contains("#1 Decision 1\n"));
     }
 
     #[test]
