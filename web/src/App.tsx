@@ -25,7 +25,7 @@ import { showNeeds } from "./lib/badge";
 import { isRecord, RecordCard, useAttention } from "./components/Attention";
 import { waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
-import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
+import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
 import { parseReportHash } from "./lib/reports";
@@ -51,7 +51,7 @@ type Route =
   | { page: "start" }
   | { page: "settings" }
   | { page: "connections" }
-  | { page: "backlog"; tab?: "features" | "flow" }
+  | { page: "backlog"; tab?: "features" | "flow"; feature?: number }
   | { page: "decisions"; shelf: MemoryShelf | null }
   | { page: "docs" }
   | { page: "past"; find: boolean }
@@ -69,7 +69,8 @@ type Route =
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
  * beside the Inbox when there's room (the launcher when there isn't), `#/start` Start agents over the Inbox,
- * `#/settings` settings, `#/backlog` the backlog, `#/backlog/features` and `#/backlog/flow` its Features and Flow tabs,
+ * `#/settings` settings, `#/backlog` the backlog, `#/backlog/features` and `#/backlog/flow` its Features and Flow tabs
+ * (`#/backlog/features/12`: the feature item 12 is in),
  * `#/backlog/new` and `#/backlog/3` writing an item down and changing item 3.
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
@@ -94,7 +95,8 @@ function route(): Route {
   if (hash === HASH.connections) return { page: "connections" };
   if (hash === HASH.watch) return { page: "watch" };
   if (hash === HASH.backlog) return { page: "backlog" };
-  if (hash === HASH.features) return { page: "backlog", tab: "features" };
+  const feature = parseFeatureHash(hash);
+  if (feature !== undefined) return { page: "backlog", tab: "features", feature: feature ?? undefined };
   if (hash === HASH.flow) return { page: "backlog", tab: "flow" };
   const shelf = memoryShelf(hash);
   if (shelf !== undefined) return { page: "decisions", shelf };
@@ -503,7 +505,7 @@ export function App() {
       {at.page === "chat-session" && <ChatSection open={at.id} host={at.host} />}
       {at.page === "chat-past" && <ChatSection open={null} past={at.key} host={at.host} />}
       {at.page === "connections" && <Settings connections />}
-      {at.page === "backlog" && <Backlog tab={at.tab} />}
+      {at.page === "backlog" && <Backlog tab={at.tab} feature={at.feature} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}
       {at.page === "docs" && <DocsList />}
       {at.page === "past" && <HistoryView find={at.find} />}

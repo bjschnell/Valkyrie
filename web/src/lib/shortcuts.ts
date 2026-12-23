@@ -137,8 +137,8 @@ export const PAGE_KEYS = {
   backlog: {
     j: "Pick the next, previous item in a lane",
     k: "Pick the next, previous item in a lane",
-    h: "Pick from the lane to the left, right",
-    l: "Pick from the lane to the left, right",
+    h: "Pick from the lane to the left, right; in Features, the list or the tree",
+    l: "Pick from the lane to the left, right; in Features, the list or the tree",
     Enter: "Open or close it",
     Escape: "Close it",
     n: "Write an item down",

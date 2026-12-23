@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 pub use agent::{
     AgentState, AgentStatus, AskKind, Conflict, ConflictSide, Flag, QueueItem, Step, StepAction,
 };
-pub use backlog::{Feature, feature_of, features, merge_after, tree_parent};
+pub use backlog::{Feature, TreeRow, feature_of, features, merge_after, tree_parent};
 pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,
     NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,

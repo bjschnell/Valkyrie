@@ -10,7 +10,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{self, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use valkyrie_proto::flow::{Panel, Seen, flow};
 use valkyrie_proto::{
@@ -26,6 +26,9 @@ pub(crate) enum Lane {
     Review,
     Backlog,
     Done,
+    /// A row of the Features stop standing for finished ones it hides (backlog #484),
+    /// with the feature's root. No item's own lane.
+    Fold,
 }
 
 impl Lane {
@@ -39,7 +42,7 @@ impl Lane {
         Lane::Done,
     ];
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             // What the user does with it, not where it came from (#435).
             Lane::Proposed => "to accept",
@@ -48,17 +51,18 @@ impl Lane {
             Lane::Review => "review",
             Lane::Backlog => "backlog",
             Lane::Done => "done",
+            Lane::Fold => "finished",
         }
     }
 
-    fn color(self, t: &Theme) -> style::Color {
+    pub(crate) fn color(self, t: &Theme) -> style::Color {
         match self {
             Lane::Proposed => t.accent_dim(),
             Lane::Needs => t.needs,
             Lane::Running => t.working,
             Lane::Review => t.done,
             Lane::Backlog => t.muted,
-            Lane::Done => t.muted,
+            Lane::Done | Lane::Fold => t.muted,
         }
     }
 }
@@ -193,101 +197,8 @@ pub(crate) fn rows_of(
     out
 }
 
-/// The Features filter's rows (backlog #408): each unfinished feature's items in
-/// tree order, then the newest few finished ones by their root alone, which the
-/// detail draws whole. A feature stays when any of its items is `kept` (`/`).
-/// Each row's `blocked_by` is cut as `rows_of` cuts it.
-pub(crate) fn feature_rows(
-    all: &[Item],
-    kept: impl Fn(&Item) -> bool,
-    sessions: &[SessionInfo],
-    boot: u64,
-) -> Vec<(Lane, Item)> {
-    let mut out = Vec::new();
-    let mut finished = 0;
-    for f in valkyrie_proto::features(all) {
-        if !f.nodes.iter().any(|(_, i)| kept(i)) {
-            continue;
-        }
-        let nodes = if f.finished() {
-            finished += 1;
-            if finished > FINISHED_SHOWN {
-                continue;
-            }
-            vec![f.root]
-        } else {
-            f.nodes.iter().map(|(_, i)| *i).collect()
-        };
-        for i in nodes {
-            let lane = lane(i, sessions, boot);
-            let mut item = i.clone();
-            item.blocked_by = match lane {
-                Lane::Done => Vec::new(),
-                _ => i.waiting_on(all),
-            };
-            out.push((lane, item));
-        }
-    }
-    out
-}
-
-/// Finished features the Features filter lists, the newest first.
-const FINISHED_SHOWN: usize = 10;
-
-/// Where each row of the Features filter sits (backlog #408): its feature's
-/// root, its depth, and whether that feature is finished.
-fn feature_places(feats: &[Feature]) -> std::collections::HashMap<u32, (u32, usize, bool)> {
-    let mut out = std::collections::HashMap::new();
-    for f in feats {
-        let done = f.finished();
-        for (depth, i) in &f.nodes {
-            out.insert(i.id, (f.root.id, *depth, done));
-        }
-    }
-    out
-}
-
-/// The heading over a feature in the Features filter: how far it is and what's
-/// next. Not its title: its root's row, right under it, says that.
-fn feature_heading(root: u32, feats: &[Feature], all: &[Item]) -> String {
-    let Some(f) = feats.iter().find(|f| f.root.id == root) else {
-        return String::new();
-    };
-    let (done, of) = f.progress();
-    match f.next(all) {
-        Some(n) => format!(" {done}/{of} done · next #{}", n.number),
-        None => format!(" {done}/{of} done · nothing ready to start"),
-    }
-}
-
-/// What a row in a feature tree says of how its work flows (backlog #408): next
-/// up, who's on it, its PR and what should merge before it.
-fn flow_tag(item: &Item, all: &[Item], next: bool, who: Option<&str>) -> String {
-    let mut out: Vec<String> = Vec::new();
-    if next {
-        out.push("next up".into());
-    }
-    out.extend(who.map(str::to_owned));
-    if let Some(pr) = item
-        .pr
-        .as_deref()
-        .filter(|_| !item.pr_closed && !item.closed())
-    {
-        out.push(format!("PR {}", pr_number(pr)));
-    }
-    let first = valkyrie_proto::merge_after(item, all);
-    if !first.is_empty() {
-        let first: Vec<String> = first.iter().map(|b| format!("#{}", b.number)).collect();
-        out.push(format!("merge after {}", first.join(" ")));
-    }
-    match out.is_empty() {
-        true => String::new(),
-        false => format!(" {}", out.join(" · ")),
-    }
-}
-
 /// `#412` for a GitHub pull request URL, else `PR`.
-fn pr_number(pr: &str) -> String {
+pub(crate) fn pr_number(pr: &str) -> String {
     pr.rsplit_once("/pull/")
         .map(|(_, n)| n.trim_end_matches('/'))
         .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -362,7 +273,7 @@ impl Filter {
             Filter::Ready => lane == Lane::Backlog && item.blocked_by.is_empty(),
             Filter::Running => matches!(lane, Lane::Running | Lane::Needs),
             Filter::Review => lane == Lane::Review,
-            // Their rows are `feature_rows` and `flow::rows`, not a cut of the lanes.
+            // Their rows are `features::rows` and `flow::rows`, not a cut of the lanes.
             Filter::Features | Filter::Flow => true,
         }
     }
@@ -597,9 +508,12 @@ pub(crate) struct Page {
     held: Vec<u8>,
     /// The start of a character a read cut off, while typing.
     partial: Vec<u8>,
-    /// For the Flow stop: the PR poll's last read, asked for while it's shown,
-    /// and the reasons of the supervisor's flags, by session.
+    /// The Features stop's folds that are open (backlog #484): a feature's root, or
+    /// `features::FINISHED`.
+    unfolded: HashSet<u32>,
+    /// For the Flow stop: the PR poll's last read, asked for while it's shown.
     pub(crate) prs: Vec<WatchedPr>,
+    /// The reasons of the supervisor's flags, by session, for Flow and Features.
     pub(crate) flags: HashMap<SessionId, String>,
     /// Ready items the supervisor offers to start, as last pushed.
     pub(crate) launches: Vec<LaunchOffer>,
@@ -650,6 +564,23 @@ impl Page {
     ) -> Vec<(Lane, Item)> {
         let panels = self.panels(items, sessions, boot);
         crate::flow::rows(&panels, items, |i| lane(i, sessions, boot))
+    }
+
+    /// The Features stop's rows. While `/` narrows them nothing hides.
+    pub(crate) fn feature_rows(
+        &self,
+        items: &[Item],
+        sessions: &[SessionInfo],
+        boot: u64,
+    ) -> Vec<(Lane, Item)> {
+        let open = |fold: u32| self.unfolded.contains(&fold);
+        let folds = self.search.query.is_empty();
+        crate::features::rows(
+            items,
+            |i| self.holds(i),
+            folds.then_some(&open as &dyn Fn(u32) -> bool),
+            |i| lane(i, sessions, boot),
+        )
     }
 
     /// The item's detail is the screen: opened narrow, and still narrow.
@@ -711,6 +642,8 @@ pub(crate) enum Do {
         /// Moves it to this repository.
         cwd: Option<PathBuf>,
     },
+    /// Open or close the fold in the feature with this root (`Lane::Fold`).
+    Fold(u32),
     /// Fetch, then ask what's merged, to show before shipping it.
     CheckMerged,
     /// Ship these, the ones shown, if they're still merged.
@@ -731,6 +664,14 @@ pub(crate) enum Do {
 }
 
 impl Page {
+    /// Opens or closes a fold on the Features stop (`Do::Fold`).
+    pub(crate) fn fold(&mut self, root: u32, all: &[Item]) {
+        let fold = crate::features::fold_of(root, all);
+        if !self.unfolded.remove(&fold) {
+            self.unfolded.insert(fold);
+        }
+    }
+
     /// Whether `/` leaves `item` in: every word typed is in its title,
     /// number, kind or repository.
     pub(crate) fn holds(&self, item: &Item) -> bool {
@@ -957,6 +898,15 @@ impl Page {
                 }
             }
             let here = rows.get(self.cursor).map(|(l, i)| (*l, i));
+            // A fold's row opens and closes; it's no item to act on.
+            if let Some((Lane::Fold, root)) = here
+                && matches!(key, b"\r" | b"\n")
+            {
+                // Its rows change under the cursor: the rest of the read would act on
+                // the old ones.
+                out.push(Do::Fold(root.id));
+                break;
+            }
             // Narrow: the first ↩ reads the item, Esc goes back to the list.
             match key {
                 b"\x1b" if whole && self.reads() => {
@@ -1004,7 +954,7 @@ impl Page {
                 b"q" | b"b" | [0x03] => out.push(Do::Close),
                 b"\x1b" if whole => out.push(Do::Close),
                 _ => {
-                    let Some((lane, item)) = here else {
+                    let Some((lane, item)) = here.filter(|(l, _)| *l != Lane::Fold) else {
                         continue;
                     };
                     out.extend(self.on_item(key, lane, item, sessions, boot));
@@ -1176,6 +1126,12 @@ impl Page {
             (None, _) if self.search.typing => {
                 [hint(" ↩ ", "keep "), hint(" esc ", "clear ")].concat()
             }
+            (None, Some((Lane::Fold, _))) => [
+                hint(" ↩ ", "show or hide "),
+                hint(" n ", "new "),
+                hint(" / ", "search "),
+            ]
+            .concat(),
             // Narrow, on the list: ↩ reads the item first.
             (None, Some(_)) if narrow && !self.reading => [
                 hint(" ↩ ", "details "),
@@ -1288,7 +1244,10 @@ impl Page {
             "[ ] filter · j/k move"
         };
         let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
-        let open = rows.iter().filter(|(l, _)| *l != Lane::Done).count();
+        let open = rows
+            .iter()
+            .filter(|(l, _)| !matches!(l, Lane::Done | Lane::Fold))
+            .count();
         let block = crate::section_block(t)
             .title(Line::from(
                 [
@@ -1336,12 +1295,6 @@ impl Page {
         let trees = self.filter == Filter::Features;
         // Worked out once a draw: every row asks.
         let feats = valkyrie_proto::features(all);
-        let places = if trees {
-            feature_places(&feats)
-        } else {
-            Default::default()
-        };
-        let mut last_root = None;
         if in_flow {
             let panels = self.panels(all, sessions, boot);
             let drawn = crate::flow::draw(&panels, self.cursor, list.width, now, t);
@@ -1355,27 +1308,28 @@ impl Page {
             );
             lines.extend(drawn.lines);
         }
-        for (i, (lane, item)) in rows.iter().enumerate().filter(|_| !in_flow) {
-            let place = places.get(&item.id).copied();
-            if let Some((root, _, finished)) = place.filter(|_| trees) {
-                // A heading over each feature; the finished ones share one.
-                let key = if finished { 0 } else { root };
-                if last_root != Some(key) {
-                    if last_root.is_some() {
-                        lines.push(Line::default());
-                    }
-                    lines.push(if finished {
-                        Line::from(" finished".fg(t.dim()).bold())
-                    } else {
-                        Line::from(
-                            fit(&feature_heading(root, &feats, all), list.width as usize)
-                                .fg(t.dim())
-                                .bold(),
-                        )
-                    });
-                    last_root = Some(key);
-                }
-            } else if last != Some(*lane) {
+        if trees {
+            let seen = crate::features::Seen {
+                all,
+                sessions,
+                boot,
+                flags: &self.flags,
+                now,
+                t,
+            };
+            let drawn = crate::features::draw(rows, self.cursor, list.width, &seen);
+            let above = lines.len();
+            cursor_line = above + drawn.cursor_line;
+            clickable.extend(
+                drawn
+                    .rows
+                    .iter()
+                    .map(|&(at, row)| (above + at, row as isize - self.cursor as isize)),
+            );
+            lines.extend(drawn.lines);
+        }
+        for (i, (lane, item)) in rows.iter().enumerate().filter(|_| !in_flow && !trees) {
+            if last != Some(*lane) {
                 if last.is_some() {
                     lines.push(Line::default());
                 }
@@ -1389,43 +1343,12 @@ impl Page {
             if i == self.cursor {
                 cursor_line = lines.len();
             }
-            let (group, after, indent) = match place.filter(|_| trees) {
-                Some((root, depth, finished)) => {
-                    let feature = feats.iter().find(|f| f.root.id == root);
-                    let next = feature.and_then(|f| f.next(all)).map(|n| n.id);
-                    let who = live(item, sessions, boot).map(|s| s.name.as_str());
-                    let group = if finished {
-                        group_tag(item, &feats)
-                    } else {
-                        flow_tag(item, all, next == Some(item.id), who)
-                    };
-                    // What else it waits on: the item it hangs under is above it.
-                    let up = valkyrie_proto::tree_parent(item, all).map(|p| p.id);
-                    let others: Vec<u32> = item
-                        .blocked_by
-                        .iter()
-                        .copied()
-                        .filter(|b| Some(*b) != up)
-                        .collect();
-                    let indent = match depth {
-                        0 => String::new(),
-                        d => format!("{}└ ", "  ".repeat(d - 1)),
-                    };
-                    (group, tags(item, &others, all), indent)
-                }
-                None => (
-                    group_tag(item, &feats),
-                    tags(item, &item.blocked_by, all),
-                    String::new(),
-                ),
-            };
             clickable.push((lines.len(), i as isize - self.cursor as isize));
             lines.push(item_line(
                 item,
                 *lane,
-                &indent,
-                &group,
-                &after,
+                &group_tag(item, &feats),
+                &tags(item, &item.blocked_by, all),
                 i == self.cursor,
                 list.width,
                 t,
@@ -1457,7 +1380,14 @@ impl Page {
         }
         frame.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), list);
 
-        if let (Some((lane, item)), Some(detail)) = (here, detail) {
+        if let (Some((Lane::Fold, root)), Some(detail)) = (here, detail) {
+            let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
+            let text = crate::features::fold_lines(root.id, all, t);
+            frame.render_widget(
+                Paragraph::new(text).block(pane).wrap(Wrap { trim: false }),
+                detail,
+            );
+        } else if let (Some((lane, item)), Some(detail)) = (here, detail) {
             let facts = self
                 .facts
                 .as_ref()
@@ -1475,7 +1405,7 @@ impl Page {
             );
             // Its feature, under the title and state lines: drawn whole unless
             // the Features list already shows it (an item is drawn once).
-            let shown = trees && places.get(&item.id).is_some_and(|(_, _, done)| !done);
+            let shown = trees && feats.iter().any(|f| f.contains(item.id) && !f.finished());
             let group = if shown {
                 Vec::new()
             } else {
@@ -1745,7 +1675,6 @@ fn tags(item: &Item, ids: &[u32], all: &[Item]) -> Vec<String> {
 fn item_line(
     item: &Item,
     lane: Lane,
-    indent: &str,
     group: &str,
     after: &[String],
     selected: bool,
@@ -1786,16 +1715,12 @@ fn item_line(
             + folder.chars().count()
             + 1,
     );
-    // A tree's indent comes out of the title's room, and goes first when narrow.
-    let indent: String = indent.chars().take(room).collect();
-    let room = room - indent.chars().count();
     let title_fg = if lane == Lane::Done { t.muted } else { t.fg };
     let mut line = Line::from(vec![
         head.fg(t.muted),
         prio.fg(t.muted),
         kind.fg(t.muted),
         state.fg(state_fg),
-        indent.fg(t.dim()),
         // Padded, so the folders line up at the right.
         format!("{:<room$}", fit(&item.title, room)).fg(title_fg),
         group.to_owned().fg(t.accent),
@@ -2462,7 +2387,7 @@ mod tests {
         assert!(text[2].contains("agent-filed by claude"), "{text:?}");
         // Its row says it still waits on the user's accept, in any lane (#435).
         let row = |item: &Item, lane| -> String {
-            item_line(item, lane, "", "", &[], false, 90, &t)
+            item_line(item, lane, "", &[], false, 90, &t)
                 .spans
                 .iter()
                 .map(|s| s.content.as_ref())
@@ -3035,6 +2960,33 @@ mod tests {
         }
     }
 
+    /// Backlog #484: ↩ on a fold opens or closes it, and no item key acts on it.
+    #[test]
+    fn a_fold_only_opens_and_closes() {
+        let done = |id: u32, parent| Item {
+            status: ItemStatus::Shipped,
+            parent,
+            ..item(id, 1)
+        };
+        let mut open = item(3, 1);
+        open.parent = Some(1);
+        let all = vec![item(1, 1), done(2, Some(1)), open];
+        let mut page = Page {
+            filter: Filter::Features,
+            cursor: 1,
+            ..Default::default()
+        };
+        let rows = page.feature_rows(&all, &[], 7);
+        assert_eq!(rows[1].0, Lane::Fold);
+        assert!(page.keys(b"dsxeN", &rows, &[], 7).is_empty());
+        assert_eq!(page.typing, None);
+        assert_eq!(page.keys(b"\r", &rows, &[], 7), [Do::Fold(1)]);
+        page.fold(1, &all);
+        assert_eq!(page.feature_rows(&all, &[], 7).len(), rows.len() + 1);
+        page.fold(1, &all);
+        assert_eq!(page.feature_rows(&all, &[], 7), rows);
+    }
+
     /// Backlog #235: a piece points at its group, the group counts its pieces.
     #[test]
     fn a_group_shows_its_progress_and_its_pieces_point_at_it() {
@@ -3067,7 +3019,7 @@ mod tests {
                 .collect()
         };
         let lines = text(&one);
-        assert_eq!(lines[0], " feature 1/3 done · next #1");
+        assert_eq!(lines[0], " feature 1/3 done · next #2");
         assert!(lines[1].contains("#1 the plan"), "{lines:?}");
         assert!(
             lines[2].starts_with(" ›   #2"),
@@ -3080,54 +3032,12 @@ mod tests {
         assert!(text(&numbered(13, 4)).is_empty());
     }
 
-    /// Backlog #408: the Features filter lists each unfinished feature as its
-    /// tree, the finished ones by their root, and `/` keeps whole features.
-    #[test]
-    fn the_features_filter_lists_trees_and_folds_the_finished() {
-        let after = |id, on: Vec<u32>, status| Item {
-            blocked_by: on,
-            status,
-            ..item(id, id as u64)
-        };
-        use ItemStatus::*;
-        let mut pr = after(4, vec![2], Open);
-        pr.pr = Some("https://github.com/o/r/pull/77".into());
-        let mut first = after(2, vec![1], Open);
-        first.pr = Some("https://github.com/o/r/pull/76".into());
-        let all = vec![
-            after(1, vec![], Shipped),
-            first,
-            after(3, vec![1], Open),
-            pr,
-            after(5, vec![], Open), // alone: not a feature
-            after(6, vec![], Shipped),
-            after(7, vec![6], Shipped),
-        ];
-        let ids = |rows: Vec<(Lane, Item)>| rows.iter().map(|(_, i)| i.id).collect::<Vec<_>>();
-        assert_eq!(ids(feature_rows(&all, |_| true, &[], 7)), [1, 2, 4, 3, 6]);
-        let kept = feature_rows(&all, |i| i.id == 3, &[], 7);
-        assert_eq!(
-            ids(kept),
-            [1, 2, 4, 3],
-            "the whole feature, not the one row"
-        );
-        // #3 is next; #4's PR should merge after #2's.
-        let feats = valkyrie_proto::features(&all);
-        assert_eq!(feature_heading(1, &feats, &all), " 1/4 done · next #3");
-        assert_eq!(flow_tag(&all[2], &all, true, None), " next up");
-        assert_eq!(
-            flow_tag(&all[3], &all, false, Some("s4")),
-            " s4 · PR #77 · merge after #2"
-        );
-        assert_eq!(pr_number("https://github.com/o/r/issues/3"), "PR");
-    }
-
     #[test]
     fn each_row_shows_its_state_and_still_fits_the_width() {
         let t = crate::theme::DRACULA;
         for lane in Lane::ORDER {
             for width in [40u16, 80] {
-                let line = item_line(&item(1, 1), lane, "  └ ", " ↳#2", &[], true, width, &t);
+                let line = item_line(&item(1, 1), lane, " ↳#2", &[], true, width, &t);
                 let text = line.to_string();
                 assert!(text.contains(lane.title()), "{lane:?} at {width}: {text:?}");
                 assert_eq!(
@@ -3192,7 +3102,7 @@ mod tests {
         assert_eq!(rows[2].1.blocked_by, [3]);
         let t = crate::theme::DRACULA;
         let after = tags(&rows[2].1, &rows[2].1.blocked_by, &all);
-        let line: String = item_line(&rows[2].1, Lane::Backlog, "", "", &after, false, 90, &t)
+        let line: String = item_line(&rows[2].1, Lane::Backlog, "", &after, false, 90, &t)
             .spans
             .iter()
             .map(|s| s.content.as_ref())

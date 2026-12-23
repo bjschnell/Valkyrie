@@ -423,7 +423,63 @@ pub struct Feature<'a> {
     pub nodes: Vec<(usize, &'a Item)>,
 }
 
+/// A row of a feature drawn as a tree (backlog #484), under its root.
+#[derive(Debug, PartialEq)]
+pub struct TreeRow<'a> {
+    pub item: &'a Item,
+    /// How deep it's drawn: 1 right under the root, at most the `deepest` asked for.
+    pub depth: usize,
+    /// For each level between the root and its own, whether the line there goes on
+    /// past this row to another one.
+    pub rails: Vec<bool>,
+    /// The last under the row it hangs from.
+    pub last: bool,
+}
+
 impl<'a> Feature<'a> {
+    /// The items a fold hides (backlog #484): finished, with nothing unfinished
+    /// under them. The root is never one.
+    pub fn folded(&self) -> Vec<&'a Item> {
+        (1..self.nodes.len())
+            .filter(|&i| self.folds(i))
+            .map(|i| self.nodes[i].1)
+            .collect()
+    }
+
+    fn folds(&self, at: usize) -> bool {
+        let (depth, item) = self.nodes[at];
+        item.closed()
+            && self.nodes[at + 1..]
+                .iter()
+                .take_while(|(d, _)| *d > depth)
+                .all(|(_, i)| i.closed())
+    }
+
+    /// Its rows under the root, with the folded ones when `open`. An item deeper
+    /// than `deepest` is drawn at that depth.
+    pub fn tree(&self, open: bool, deepest: usize) -> Vec<TreeRow<'a>> {
+        let kept: Vec<(usize, &'a Item)> = (1..self.nodes.len())
+            .filter(|&i| open || !self.folds(i))
+            .map(|i| (self.nodes[i].0.min(deepest.max(1)), self.nodes[i].1))
+            .collect();
+        // Whether another row comes at `depth` before one nearer the root.
+        let goes_on = |at: usize, depth: usize| {
+            kept[at + 1..]
+                .iter()
+                .find(|(d, _)| *d <= depth)
+                .is_some_and(|(d, _)| *d == depth)
+        };
+        kept.iter()
+            .enumerate()
+            .map(|(at, &(depth, item))| TreeRow {
+                item,
+                depth,
+                rails: (1..depth).map(|d| goes_on(at, d)).collect(),
+                last: !goes_on(at, depth),
+            })
+            .collect()
+    }
+
     /// How many of its items are shipped or dropped, of how many it has.
     pub fn progress(&self) -> (usize, usize) {
         let done = self.nodes.iter().filter(|(_, i)| i.closed()).count();
@@ -440,8 +496,9 @@ impl<'a> Feature<'a> {
     }
 
     /// The item to start next: open, never started, waiting on nothing
-    /// unfinished, the first in the order to work them (`order`), as `valk todo
-    /// next` would pick within the feature.
+    /// unfinished, the first in the order to work them (`order`). The root, or one
+    /// with unfinished pieces of its own, only when nothing else is ready: the
+    /// pieces are its work (backlog #484).
     pub fn next(&self, items: &[Item]) -> Option<&'a Item> {
         let order = order(items);
         self.nodes
@@ -453,7 +510,12 @@ impl<'a> Feature<'a> {
                     && i.pr.is_none()
                     && i.waiting_on(items).is_empty()
             })
-            .min_by(|a, b| order(a, b))
+            .min_by(|a, b| {
+                let led = |i: &Item| {
+                    i.id == self.root.id || i.children(items).iter().any(|c| !c.closed())
+                };
+                led(a).cmp(&led(b)).then_with(|| order(a, b))
+            })
     }
 
     /// When it last changed: its newest item's `updated`.
@@ -1076,6 +1138,61 @@ mod tests {
         assert_eq!(all[0].next(&items).map(|i| i.id), Some(5));
         assert!(all[1].finished());
         assert_eq!(all[1].next(&items), None);
+        // A piece before the item it's a piece of, whatever their priorities.
+        let mut piece = item(21, Priority::P3, vec![], Open);
+        piece.parent = Some(20);
+        let mut items = vec![item(20, Priority::P0, vec![], Open), piece];
+        assert_eq!(features(&items)[0].next(&items).map(|i| i.id), Some(21));
+        items[1].sessions = vec![4];
+        assert_eq!(features(&items)[0].next(&items).map(|i| i.id), Some(20));
+    }
+
+    /// Mirrored in web/src/lib/backlog.test.ts: the two must agree.
+    #[test]
+    fn a_feature_folds_its_finished_items_and_draws_the_rest_as_a_tree() {
+        use ItemStatus::*;
+        let p = |id: u32, after: Vec<u32>, status| item(id, Priority::P2, after, status);
+        let items = vec![
+            p(1, vec![], Open),
+            p(2, vec![1], Shipped), // with 3 open under it: stays
+            p(3, vec![2], Open),
+            p(4, vec![3], Open),
+            p(5, vec![1], Shipped), // folds, and what's under it
+            p(6, vec![5], Dropped),
+            p(7, vec![1], Open),
+        ];
+        let all = features(&items);
+        let shape = |open, deepest| {
+            all[0]
+                .tree(open, deepest)
+                .iter()
+                .map(|r| (r.item.id, r.depth, r.rails.clone(), r.last))
+                .collect::<Vec<_>>()
+        };
+        let ids = |items: Vec<&Item>| items.iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(all[0].folded()), [5, 6]);
+        assert_eq!(
+            shape(false, 9),
+            [
+                (2, 1, vec![], false),
+                (3, 2, vec![true], true),
+                (4, 3, vec![true, false], true),
+                (7, 1, vec![], true),
+            ]
+        );
+        assert_eq!(
+            shape(true, 9)[3..],
+            [
+                (5, 1, vec![], false),
+                (6, 2, vec![true], true),
+                (7, 1, vec![], true),
+            ]
+        );
+        // Too deep to draw: beside what it hangs under.
+        assert_eq!(
+            shape(false, 2)[1..3],
+            [(3, 2, vec![true], false), (4, 2, vec![true], true)]
+        );
     }
 
     #[test]

@@ -3891,48 +3891,328 @@ html.with-tabs .offline-banner {
   color: var(--muted);
 }
 
-/* The Features tab (#408): a feature is its tree of rows, a line over it on how far
- * it is. No box around it: spacing groups, as the lanes do. */
-.feature + .feature,
-.feature + .lane-more {
-  margin-top: var(--space-5);
+/* The Features tab (#408, #484): the features on the left, the open one on the right
+ * as a track. No boxes: spacing and the line group it. A piece's state is `--state`,
+ * on its mark, its word and its segment of the progress. */
+.piece-needs { --state: var(--needs); }
+.piece-blocked { --state: var(--blocked); }
+.piece-working { --state: var(--working); }
+.piece-review,
+.piece-done { --state: var(--done); }
+.piece-next { --state: var(--fg); }
+.piece-open { --state: var(--muted); }
+
+.features {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
 }
-.feature-head {
+.backlog-lanes .features {
+  grid-template-columns: minmax(240px, 340px) minmax(0, 860px);
+  gap: var(--space-5) clamp(var(--space-5), 3vw, 40px);
+  align-items: start;
+}
+.feature-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.feature-list > .lane-more {
+  align-self: flex-start;
+}
+.backlog-lanes .feature-list {
+  position: sticky;
+  top: var(--space-2);
+}
+.features > .feature + .feature-list {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--divider);
+}
+
+.feature-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-35) var(--space-4);
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+.feature-entry.on {
+  background: var(--raised);
+}
+@media (hover: hover) {
+  .feature-entry:not(.on):hover,
+  .track-row:hover,
+  .track-fold:hover {
+    background: var(--surface);
+  }
+}
+.feature-entry-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.feature-entry-title {
+  flex: 1;
+  min-width: 0;
+  font: var(--type-row);
+}
+.feature-entry-of {
+  font: var(--type-mono);
+  font-size: var(--text-sm);
+  color: var(--soft);
+}
+.feature-tally {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-3);
-  margin: 0 var(--space-1) var(--space-15);
-  font: var(--type-label);
+  gap: var(--space-05) var(--space-35);
+  font: var(--type-mono);
   color: var(--muted);
 }
-.feature-bar {
-  width: 64px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--line);
-  overflow: hidden;
+.tally {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-15);
+  color: var(--state);
 }
-.feature-bar > span {
-  display: block;
-  height: 100%;
-  background: var(--done);
+
+.cells {
+  display: flex;
+  gap: 2px;
+  height: 8px;
 }
-.feature-done .item-row {
-  opacity: 0.75;
+.cell {
+  flex: 1 1 0;
+  min-width: 1px;
+  border-radius: 1px;
+  background: var(--state);
 }
-.item-next {
-  color: var(--fg);
-  font-weight: 600;
+.cell.piece-review {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--state);
 }
-/* A tree's row says how its work flows: it wraps rather than cut that off. */
-.feature-list .item-row .row-sub {
+.cell.piece-open,
+.cell.piece-next {
+  background: var(--seg-on);
+}
+
+.feature-head {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-2);
+  margin: 0 calc(-1 * var(--space-2)) var(--space-3);
+  border-radius: var(--radius-md);
+}
+.feature-ref {
+  display: flex;
   flex-wrap: wrap;
-  row-gap: 0;
+  gap: 0 var(--space-3);
+  margin-bottom: var(--space-1);
+  font: var(--type-mono);
+  color: var(--muted);
 }
-.feature-list .item-row .row-sub .tag {
-  white-space: normal;
-  overflow: visible;
+.feature-head h2 {
+  margin: 0;
+  font: var(--type-heading);
+  text-wrap: balance;
+}
+.feature-head h2 > button {
+  text-align: left;
+}
+/* The whole heading opens the feature's own card. */
+.feature-head h2 > button::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.feature-score {
+  font: var(--weight-bold) 34px/1 var(--mono);
+  color: var(--done);
+  text-shadow: 0 0 22px color-mix(in srgb, var(--done) 35%, transparent);
+}
+.feature-score > span {
+  font-weight: 400;
+  color: var(--muted);
+  text-shadow: none;
+}
+.feature-head > .cells,
+.feature-head > .feature-tally {
+  grid-column: 1 / -1;
+}
+.feature-head > .cells {
+  gap: 3px;
+  height: 20px;
+}
+.feature-head .cell {
+  border-radius: 3px;
+}
+.feature-head .cell.piece-done,
+.feature-head .cell.piece-working {
+  box-shadow: 0 0 10px color-mix(in srgb, var(--state) 33%, transparent);
+}
+.backlog-lanes .feature-head h2 {
+  font: var(--type-title);
+}
+.backlog-lanes .feature-score {
+  font-size: 48px;
+}
+.backlog-lanes .feature-head > .cells {
+  height: 26px;
+}
+
+/* The track: a line down column `--col`, each mark centered on its own. `--mid` is
+ * how far down a row its mark sits, whatever the title wraps to. */
+.track {
+  --spine: 22px;
+  --step: 18px;
+  --mid: 29px;
+}
+.backlog-lanes .track {
+  --step: 30px;
+}
+.track > .item-slot,
+.track-fold {
+  position: relative;
+}
+/* Holds its open card's margin, so the line runs on past it. */
+.track > .item-slot {
+  display: flow-root;
+}
+.track > .item-slot + .item-slot {
+  border-top: 0;
+}
+.track-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 58px;
+  padding: var(--space-2) var(--space-4) var(--space-2) calc(var(--spine) + var(--col) * var(--step) + 28px);
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+.track-row.under {
+  padding-left: calc(var(--spine) + var(--col) * var(--step) + 22px);
+}
+.track-row.piece-next {
+  background: var(--raised);
+}
+.track-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-05);
+}
+.track-title {
+  font: var(--type-row);
+  overflow-wrap: anywhere;
+}
+.track-row.piece-done .track-title {
+  font-weight: 400;
+  color: var(--muted);
+}
+.track-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  font: var(--type-mono);
+  color: var(--muted);
+}
+.piece-word {
+  color: var(--state);
+}
+.piece-word.piece-next {
+  font-weight: var(--weight-semibold);
+}
+.piece-word.piece-done {
+  color: var(--muted);
+}
+.track-fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--space-4) 0 calc(var(--spine) + 28px);
+  border-radius: var(--radius-md);
+  font: var(--type-label);
+  color: var(--soft);
+}
+.track-fold > svg {
+  color: var(--muted);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.track-fold[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+.track-line {
+  position: absolute;
+  left: calc(var(--spine) + var(--col) * var(--step) - 1px);
+  width: 2px;
+  background: var(--seg-on);
+  pointer-events: none;
+}
+.track-line-full { top: 0; bottom: 0; }
+.track-line-up { top: 0; height: var(--mid); }
+.track-line-down { top: var(--mid); bottom: 0; }
+.track-line-elbow {
+  top: 0;
+  height: var(--mid);
+  width: var(--step);
+  background: none;
+  border: 2px solid var(--seg-on);
+  border-width: 0 0 2px 2px;
+  border-bottom-left-radius: var(--radius-xs);
+}
+.track-fold > .track-line-up { height: 100%; }
+.track-line.lit {
+  z-index: 1;
+  background: var(--done);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--done) 40%, transparent);
+}
+.track-mark {
+  position: absolute;
+  z-index: 2;
+  top: var(--mid);
+  left: calc(var(--spine) + var(--col) * var(--step));
+  translate: -50% -50%;
+  padding: 1px;
+  border-radius: 50%;
+  background: var(--page);
+  pointer-events: none;
+}
+.track-mark.piece-needs,
+.track-mark.piece-blocked,
+.track-mark.piece-working,
+.track-mark.piece-review {
+  box-shadow: 0 0 16px color-mix(in srgb, var(--state) 33%, transparent);
+}
+.track > .item-slot > .card {
+  position: relative;
+  z-index: 1;
+  margin: var(--space-1) 0 var(--space-3) calc(var(--spine) + 28px);
+}
+.feature > .item-slot > .card {
+  margin: 0 0 var(--space-4);
+}
+.feature-entry.picked,
+.feature-head.picked,
+.track-row.picked,
+.track-fold.picked {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-inset);
+}
+@media (max-width: 899px) {
+  .track > .item-slot > .card {
+    margin-left: 0;
+  }
 }
 .item-feature .item-pieces {
   list-style: none;
@@ -4074,7 +4354,9 @@ html.with-tabs .offline-banner {
 
 /* A card opened in a narrow lane wraps its Launch row instead of spilling. */
 .lanes .card-actions,
-.lanes .launch {
+.lanes .launch,
+.features .card-actions,
+.features .launch {
   flex-wrap: wrap;
   justify-content: flex-end;
   min-width: 0;
@@ -7884,6 +8166,28 @@ html.with-tabs .composer-phone {
   stroke-dasharray: 3 2.4;
 }
 .flow-play { fill: var(--muted); }
+/* The Features track's own marks (#484). */
+.flow-review { --state: var(--done); }
+.flow-node.flow-review .flow-ring {
+  fill: var(--page);
+  stroke: var(--state);
+  stroke-width: 3;
+}
+.flow-core { fill: var(--state); }
+.flow-node.flow-next .flow-ring { fill: var(--fg); }
+.flow-node.flow-next .flow-play { fill: var(--page); }
+.flow-node.flow-open .flow-ring {
+  fill: var(--page);
+  stroke: var(--idle);
+  stroke-width: 2.6;
+  stroke-dasharray: 4.7 4.7;
+}
+.flow-node.flow-shipped .flow-ring {
+  fill: var(--page);
+  stroke: var(--muted);
+  stroke-width: 2.6;
+}
+.flow-node.flow-shipped .flow-glyph { stroke: var(--muted); }
 
 /* The orchestrator's circle sits at the middle of its branches, its words under it. */
 .flow-root {
