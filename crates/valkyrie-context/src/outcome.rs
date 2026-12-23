@@ -77,6 +77,20 @@ pub fn gave_up(message: &str) -> bool {
     })
 }
 
+/// The key the daemon adds to a `UserPromptSubmit` payload whose prompt an
+/// agent typed in (`valk send` from its process): that agent's name.
+pub const SENT_BY: &str = "valk_sent_by";
+
+/// Whether a `UserPromptSubmit` payload's prompt is the user's: not a harness
+/// tag, another agent's message or Valkyrie's own prompt (#367), and not typed
+/// in by an agent either (#548).
+pub fn yours(payload: &serde_json::Value) -> bool {
+    payload[SENT_BY].is_null()
+        && !payload["prompt"]
+            .as_str()
+            .is_some_and(crate::extract::injected)
+}
+
 /// A stop a policy kept going, and where it ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
@@ -143,12 +157,9 @@ impl Follow {
                 }
             }
             // What the user didn't type (a task notification, another agent's
-            // message, Valkyrie's own prompt) overrides nothing and answers
-            // nothing (#367).
-            Some("UserPromptSubmit")
-                if payload["prompt"]
-                    .as_str()
-                    .is_some_and(crate::extract::injected) => {}
+            // message or `valk send`, Valkyrie's own prompt) overrides nothing
+            // and answers nothing (#367, #548).
+            Some("UserPromptSubmit") if !yours(payload) => {}
             Some("UserPromptSubmit") => {
                 // A prompt before the kept-going turn ended cut the agent off.
                 if let Some((kept, _)) = self.block.take_if(|(_, ended)| ended.is_none()) {
@@ -567,6 +578,19 @@ mod tests {
             assert_eq!(f.stopped("clean", true), None);
             assert_eq!(hows(&mut f), [(false, "stop")], "{said}");
         }
+
+        // #548: words an agent typed in (`valk send`), which the daemon marks.
+        let mut f = Follow::default();
+        block(&mut f);
+        hook(
+            &mut f,
+            serde_json::json!({"hook_event_name": "UserPromptSubmit",
+                "prompt": "Orchestrator: #527 merged", SENT_BY: "claude"}),
+        );
+        assert!(f.take().is_empty(), "an agent's send");
+        stop(&mut f, "Opened PR #3.");
+        assert_eq!(f.stopped("clean", true), None);
+        assert_eq!(hows(&mut f), [(false, "stop")]);
 
         // Recorded before #367: an override by a task notification is read as none.
         let v = serde_json::json!({"at": 1, "session": "s", "policy": 1,
