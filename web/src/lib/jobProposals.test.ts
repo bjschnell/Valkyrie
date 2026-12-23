@@ -73,6 +73,7 @@ describe("a proposed job (#522)", () => {
 
   it("opens in the Jobs dialog by its id", () => {
     expect(parseThing(proposalHash(4))).toEqual({ page: "job-form", name: null, host: HOME, proposal: 4 });
+    expect(parseThing(proposalHash(4, "box"))).toEqual({ page: "job-form", name: null, host: "box", proposal: 4 });
     expect(parseThing("#/jobs/proposal/x")).toBeNull();
   });
 });

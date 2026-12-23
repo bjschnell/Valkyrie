@@ -175,7 +175,11 @@ apply on the host listener, because the browser's page isn't this host's (see
   item with the same id. A picked host that drops shows "box isn't
   connected" with Show home, never home's data in its place. The Inbox and
   History's Reports don't follow the picker: they list every connected host's,
-  each tagged (#503, #510). Proposal toasts stay home's. The TUI has no picker: it holds no
+  each tagged (#503, #510). So does all of Needs you but a low disk (#524):
+  decisions, launch offers, filed items, moves and proposed jobs, each answered
+  on its own host. A proposed job's dialog is `#/jobs/proposal/<id>@box`, and
+  another host's merge opens the PR, since the review run is home's. Proposal
+  toasts stay home's. The TUI has no picker: it holds no
   far token (§4) and reaches another host through `valk --remote`.
 - **The connections screen** shows each host's name (its tailnet node name),
   daemon version, reachability (connected, connecting, unreachable,
@@ -252,7 +256,11 @@ As built (#456):
   host. A note's title ends `· on <host>`, its tags end `@<host>`, and a tap
   opens `#/s/{id}@<host>`, a report's page `#/report/{id}@<host>` (#503), or
   the Inbox for a notice. Away means away from both machines: no keypress at
-  home or on that host. The badge counts every host's queue.
+  home or on that host. The badge counts every host's queue. Since #524 home and
+  the relay take pushes through one function (`Watch::take`), so decisions,
+  launch offers and proposed jobs push from a followed host too, and those, its
+  moves and its filed items count on the badge. The watch link's scope didn't
+  change: `watch_queue` always carried them.
 
 ## Consequences
 

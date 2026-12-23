@@ -7,15 +7,16 @@ import { useState } from "react";
 import { answerJob, toast, useApp } from "../store";
 import type { JobProposal } from "../proto";
 import { proposalHash, proposer, spec, specDiff } from "../lib/jobProposals";
+import { HOME } from "../lib/fleet";
 import { age } from "../lib/time";
 
-export function JobProposalCard({ p }: { p: JobProposal }) {
+export function JobProposalCard({ p, host = HOME }: { p: JobProposal; host?: string }) {
   const now = useApp((s) => s.now);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const answer = async (approve: boolean) => {
     setBusy(true);
-    const refused = await answerJob(p.id, approve);
+    const refused = await answerJob(p.id, approve, undefined, host);
     setBusy(false);
     if (refused) return setErr(refused);
     toast(approve ? `${p.job.name} approved: it's scheduled` : `${p.job.name} rejected`);
@@ -27,7 +28,7 @@ export function JobProposalCard({ p }: { p: JobProposal }) {
         <div className="card-head">
           <span className="tag">{p.was ? "job change" : "new job"}</span>
           <span className="card-name">{p.job.name}</span>
-          <span className="card-prog">from {proposer(p)}</span>
+          <span className="card-prog">from {proposer(p)}{host !== HOME && ` · on ${host}`}</span>
           <span className="card-age">{age(p.made_ms, now)}</span>
         </div>
         <dl className="job-spec">
@@ -59,7 +60,7 @@ export function JobProposalCard({ p }: { p: JobProposal }) {
           <button className="ghost no" disabled={busy} onClick={() => void answer(false)}>
             Reject
           </button>
-          <button className="ghost" disabled={busy} onClick={() => (location.hash = proposalHash(p.id))}>
+          <button className="ghost" disabled={busy} onClick={() => (location.hash = proposalHash(p.id, host))}>
             Edit
           </button>
           <button className="primary" disabled={busy} onClick={() => void answer(true)}>
