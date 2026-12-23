@@ -3634,9 +3634,12 @@ impl App {
         rows
     }
 
-    /// Unattended runs' reports nobody has opened yet, newest first.
+    /// Unattended runs' project reports nobody has opened yet, newest first;
+    /// personal ones are Chat's (backlog #526).
     fn unread_reports(&self) -> impl Iterator<Item = &RunReport> {
-        self.reports.iter().filter(|r| !r.read)
+        self.reports
+            .iter()
+            .filter(|r| !r.read && r.place != valkyrie_proto::Place::Personal)
     }
 
     /// The run's session while it's still there: after a daemon restart
@@ -5553,6 +5556,22 @@ impl App {
         self.read_report(id).await;
     }
 
+    /// Reply on a report (backlog #526): Chat, asking the first message of a
+    /// new chat that opens with the report quoted.
+    async fn reply_to_report(&mut self, id: u64) {
+        let Some(r) = self.reports.iter().find(|r| r.id == id).cloned() else {
+            return;
+        };
+        self.reports_page = None;
+        if self.chats_page.is_none() {
+            self.open_chats().await;
+        }
+        let seed = chats::reply_seed(&r, &jiff::tz::TimeZone::system());
+        if let Some(page) = &mut self.chats_page {
+            page.reply(r.job, seed);
+        }
+    }
+
     async fn read_report(&mut self, id: u64) {
         if let Some(r) = self.reports.iter_mut().find(|r| r.id == id) {
             // At once; the daemon's push says the same.
@@ -5585,6 +5604,10 @@ impl App {
                 reports::Do::Attach(id) => {
                     self.reports_page = None;
                     self.attach(id).await;
+                    return;
+                }
+                reports::Do::Reply(id) => {
+                    self.reply_to_report(id).await;
                     return;
                 }
             }
@@ -5655,7 +5678,8 @@ impl App {
             }
             return;
         }
-        for act in page.keys(bytes, &self.sessions) {
+        let tz = jiff::tz::TimeZone::system();
+        for act in page.keys(bytes, &self.sessions, &self.reports, &tz) {
             if !self.chats_do(act).await {
                 return;
             }
@@ -5701,6 +5725,8 @@ impl App {
                 }
             }
             chats::Do::OpenMove { chat, name } => self.open_chat_move(chat, name).await,
+            // Over Chat: Esc comes back to it (backlog #526).
+            chats::Do::OpenReport(id) => self.open_report(id).await,
             chats::Do::Save(settings) => match self.client.chat_settings(Some(settings)).await {
                 Ok(s) => {
                     if let Some(page) = &mut self.chats_page {
@@ -7390,6 +7416,7 @@ impl App {
                 page.draw(
                     frame,
                     &self.sessions,
+                    &self.reports,
                     now_ms(),
                     &jiff::tz::TimeZone::system(),
                     self.settings.theme,
@@ -12564,7 +12591,7 @@ mod tests {
             page.settings.as_ref().unwrap().folder,
             PathBuf::from("/home/u/assistant")
         );
-        let rows = page.shown(&app.sessions);
+        let rows = page.shown(&app.sessions, &app.reports);
         assert_eq!(
             rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
             ["weekend plans"]
@@ -12577,6 +12604,7 @@ mod tests {
                 app.chats_page.as_ref().unwrap().draw(
                     frame,
                     &app.sessions,
+                    &app.reports,
                     0,
                     &jiff::tz::TimeZone::UTC,
                     app.settings.theme,
@@ -12643,6 +12671,7 @@ mod tests {
                 page.draw(
                     frame,
                     &app.sessions,
+                    &app.reports,
                     0,
                     &jiff::tz::TimeZone::UTC,
                     app.settings.theme,
@@ -12702,7 +12731,11 @@ mod tests {
             )]
         );
         assert!(app.chats_page.as_ref().unwrap().moving.is_none());
-        let rows = app.chats_page.as_ref().unwrap().shown(&app.sessions);
+        let rows = app
+            .chats_page
+            .as_ref()
+            .unwrap()
+            .shown(&app.sessions, &app.reports);
         assert_eq!(rows[0].line, "moved to app · session 8");
         let new = app.sessions.iter().find(|s| s.id == 8).unwrap();
         assert!(
@@ -13165,6 +13198,7 @@ mod tests {
             timeout_secs: None,
             paused: false,
             quiet: true,
+            reports: None,
             run: JobRun::Agent {
                 agent: "claude".into(),
                 model: "haiku".into(),
@@ -13261,6 +13295,7 @@ mod tests {
             timeout_secs: None,
             paused: false,
             quiet: false,
+            reports: None,
             run: JobRun::Agent {
                 agent: "claude".into(),
                 model: "haiku".into(),
@@ -13416,10 +13451,17 @@ mod tests {
             at_ms: 0,
             read,
             push: Default::default(),
+            place: Default::default(),
         };
         app.queue = vec![queued(1)];
+        // A personal job's report is Chat's, not the Inbox's (backlog #526).
+        let personal = RunReport {
+            place: valkyrie_proto::Place::Personal,
+            ..report(4, true, false)
+        };
         app.on_push(ServerMsg::Reports {
             items: vec![
+                personal,
                 report(3, true, false),
                 report(2, false, false),
                 report(1, true, true),
@@ -13466,6 +13508,10 @@ mod tests {
         assert!(
             find("report 1 says hi").is_none(),
             "a read one isn't listed"
+        );
+        assert!(
+            find("report 4 says hi").is_none(),
+            "a personal one is Chat's"
         );
 
         // ↩ on the first report opens it and marks it read.

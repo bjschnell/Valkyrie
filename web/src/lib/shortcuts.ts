@@ -182,7 +182,7 @@ export const PAGE_KEYS = {
     Escape: "Unpick it, or go back",
     q: "Go back",
   },
-  report: { q: "Go back", Escape: "Go back", s: "Open the run's session, while it's there" },
+  report: { q: "Go back", Escape: "Go back", s: "Open the run's session, while it's there", r: "Reply: start a chat about it" },
   chat: {
     j: "Pick the next, previous chat",
     k: "Pick the next, previous chat",

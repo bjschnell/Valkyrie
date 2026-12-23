@@ -2466,6 +2466,13 @@ fn spawn_with(
     spec: valkyrie_proto::SpawnSpec,
     conversation: Option<String>,
 ) -> Result<Reply> {
+    let mut spec = spec;
+    // An unattended run's report goes where its job says, else by its folder,
+    // decided here on the owning daemon (backlog #526). Reads the disk.
+    if let Some(run) = spec.unattended.as_mut() {
+        let folder = spec.cwd.clone().unwrap_or_else(valkyrie_proto::home_dir);
+        run.place = registry.place_for(run.reports, &folder);
+    }
     let _gate = registry
         .gate
         .read()

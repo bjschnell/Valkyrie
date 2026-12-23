@@ -982,7 +982,13 @@ paused?: boolean,
  * Its history row still records it, marked quiet. A failure, a timeout or
  * any output reports as usual.
  */
-quiet?: boolean, run: JobRun, };
+quiet?: boolean, 
+/**
+ * Where its reports go, whatever its folder (backlog #526): `None`, by the
+ * folder (the chat folder or outside every listed repo: Chat; inside a
+ * listed repo: the Inbox).
+ */
+reports?: Place | null, run: JobRun, };
 
 /**
  * What `ClientMsg::Jobs` asks.
@@ -1554,6 +1560,13 @@ lane: Lane,
 chat?: boolean, };
 
 /**
+ * Which half of the app a report belongs to (backlog #526, decision #107): a
+ * project's reports stay in the Inbox, personal ones live in Chat. The daemon
+ * that owns the run decides when it starts the run, and the report keeps it.
+ */
+export type Place = "project" | "personal";
+
+/**
  * Another agent's plan, apart from Claude's (backlog #468): `copilot` for the
  * Copilot plan, read from GitHub while a Copilot session runs.
  */
@@ -1980,7 +1993,12 @@ read: boolean,
 /**
  * The job's push policy at the time of the run.
  */
-push: PushPolicy, };
+push: PushPolicy, 
+/**
+ * Inbox (project) or Chat (personal), decided by the daemon that ran it
+ * (backlog #526). Reports from before it are project ones.
+ */
+place: Place, };
 
 /**
  * Tokens a run used, where its agent's transcript says.
@@ -2413,7 +2431,16 @@ job: string, push: PushPolicy,
 /**
  * An ok end with nothing to say files no report (backlog #514).
  */
-quiet?: boolean, };
+quiet?: boolean, 
+/**
+ * The job's `--reports` override, if it has one (backlog #526).
+ */
+reports?: Place | null, 
+/**
+ * Where its report goes. The daemon sets it as the run starts, from
+ * `reports` or the folder; a client's value is ignored.
+ */
+place: Place, };
 
 /**
  * What the PR poll last read of a pull request it watches (backlog #181,

@@ -940,6 +940,7 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
                 job: "nightly".into(),
                 push: valkyrie_proto::PushPolicy::Never,
                 quiet: false,
+                ..Default::default()
             }),
             ..spawn(&["sh"], "shell")
         })
@@ -1742,9 +1743,25 @@ fn unattended(script: &str, job: &str, push: valkyrie_proto::PushPolicy) -> Spaw
             job: job.into(),
             push,
             quiet: false,
+            ..Default::default()
         }),
         ..sh(script, SIZE)
     }
+}
+
+#[tokio::test]
+async fn a_jobs_reports_override_sets_its_reports_place() {
+    use valkyrie_proto::{Place, PushPolicy};
+    let (client, mut pushes, _dir) = start().await;
+    client.watch_queue().await.unwrap();
+    let mut spec = unattended("echo done", "build", PushPolicy::Never);
+    let run = spec.unattended.as_mut().unwrap();
+    run.reports = Some(Place::Project);
+    // A client can't pick the place itself: the daemon decides it.
+    run.place = Place::Personal;
+    client.spawn(spec).await.unwrap();
+    let (reports, _) = wait_reports(&mut pushes, |r| r.len() == 1).await;
+    assert_eq!(reports[0].place, Place::Project);
 }
 
 #[tokio::test]
@@ -1776,6 +1793,9 @@ async fn an_unattended_run_files_a_report_and_never_queues() {
     assert!(!r.read);
     assert_eq!(r.push, PushPolicy::OnFailure);
     assert_eq!(r.started, failed.created_unix);
+    // Its folder is outside every listed repository: a personal report, for
+    // Chat (#526), whatever the client sent.
+    assert_eq!(r.place, valkyrie_proto::Place::Personal);
     // A failed plain program would be Stuck; an unattended one never queues.
     assert!(queue.unwrap_or_default().is_empty());
 
@@ -1946,6 +1966,7 @@ async fn adding_or_running_a_job_over_the_socket_is_the_users() {
             timeout_secs: None,
             paused: false,
             quiet: false,
+            reports: None,
             run: JobRun::Command {
                 argv: vec!["true".into()],
                 env: JobEnv::Inherit,

@@ -2,7 +2,7 @@
 //! unread ones in a group of their own beside Needs you, never in it. ↩ on one
 //! opens it here. `u` on the home screen opens the whole list, which is
 //! History's Reports: read ones included, newest first. Opening a report marks
-//! it read.
+//! it read. `r` replies: a new chat that opens with the report quoted (#526).
 
 use crate::theme::Theme;
 use crate::{age, fit, next_key};
@@ -19,6 +19,8 @@ pub(crate) enum Do {
     Read(u64),
     /// Attach to the run's session, while it's there.
     Attach(SessionId),
+    /// Start a chat seeded with this report (backlog #526).
+    Reply(u64),
     Say(String),
 }
 
@@ -90,6 +92,7 @@ impl Page {
                         Some(s) => out.push(Do::Attach(s)),
                         None => out.push(Do::Say("its session is gone".into())),
                     },
+                    b"r" if r.is_some() => out.push(Do::Reply(id)),
                     _ if back && self.from_inbox => out.push(Do::Close),
                     _ if back => {
                         self.reading = None;
@@ -174,6 +177,7 @@ impl Page {
                 if has_session(r) {
                     hints.extend(hint(" s ", "session "));
                 }
+                hints.extend(hint(" r ", "reply "));
                 hints.extend(hint(" esc ", "back "));
                 (format!(" {} ", r.job), lines, hints, "j/k scroll")
             }
@@ -282,6 +286,7 @@ mod tests {
             at_ms: 0,
             read,
             push: Default::default(),
+            place: Default::default(),
         }
     }
 

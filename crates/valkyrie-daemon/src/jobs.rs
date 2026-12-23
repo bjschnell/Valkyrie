@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use valkyrie_proto::{
-    Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, PushPolicy, Reply,
+    Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place, PushPolicy, Reply,
     RunUsage, Size, SpawnSpec, Trigger, Unattended,
 };
 
@@ -721,6 +721,8 @@ impl Registry {
                     job: label.clone(),
                     push: job.push,
                     quiet: job.quiet,
+                    reports: job.reports,
+                    ..Default::default()
                 }),
                 ..Default::default()
             };
@@ -746,6 +748,8 @@ impl Registry {
                         job: label.clone(),
                         push: job.push,
                         quiet: false,
+                        reports: job.reports,
+                        place: self.place_for(job.reports, &job.folder),
                     },
                     crate::reports::Ending {
                         ok: false,
@@ -813,9 +817,14 @@ impl Registry {
                 // Nobody saw it end: unless it filed one before it went, the
                 // loss is its report, pushed as its job says (#478).
                 let report = report.or_else(|| {
-                    let (cwd, agent, push) = match &job {
-                        Some(j) => (j.folder.clone(), agent_of(j), j.push),
-                        None => (PathBuf::new(), "", PushPolicy::default()),
+                    let (cwd, agent, push, place) = match &job {
+                        Some(j) => (
+                            j.folder.clone(),
+                            agent_of(j),
+                            j.push,
+                            self.place_for(j.reports, &j.folder),
+                        ),
+                        None => (PathBuf::new(), "", PushPolicy::default(), Place::default()),
                     };
                     Some(
                         self.host.reports.file(
@@ -825,7 +834,8 @@ impl Registry {
                             &Unattended {
                                 job: name,
                                 push,
-                                quiet: false,
+                                place,
+                                ..Default::default()
                             },
                             crate::reports::Ending {
                                 ok: false,
@@ -1244,6 +1254,7 @@ mod tests {
             timeout_secs: None,
             paused: false,
             quiet: false,
+            reports: None,
             run,
         }
     }
@@ -1463,6 +1474,7 @@ mod tests {
         Job {
             name: name.into(),
             cron: "0 * * * *".into(),
+            reports: None,
             run: JobRun::Command {
                 argv: vec!["sh".into(), "-c".into(), script.into()],
                 env: JobEnv::Inherit,
@@ -1495,6 +1507,7 @@ mod tests {
                     JobAction::Put {
                         job: Box::new(Job {
                             folder: dir.clone(),
+                            reports: None,
                             run: JobRun::Command {
                                 argv: vec![program.into()],
                                 env,
@@ -1659,6 +1672,7 @@ mod tests {
             command_job("long", "sleep 30"),
             Job {
                 paused: true,
+                reports: None,
                 ..command_job("off", "true")
             },
         ] {
@@ -1744,6 +1758,7 @@ mod tests {
                 JobAction::Put {
                     job: Box::new(Job {
                         push: PushPolicy::Never,
+                        reports: None,
                         ..command_job("late", "sleep 0.3; echo done; exit 3")
                     }),
                     replace: false,
@@ -1833,6 +1848,7 @@ mod tests {
         let job = |name: &str, script: &str| Job {
             push: PushPolicy::Always,
             quiet: true,
+            reports: None,
             ..command_job(name, script)
         };
         for j in [
@@ -1896,6 +1912,7 @@ mod tests {
         let job = |name: &str, script: &str, timeout_secs: Option<u32>| Job {
             push: PushPolicy::Never,
             timeout_secs,
+            reports: None,
             ..command_job(name, script)
         };
         let put = |j: Job| {
@@ -1980,6 +1997,7 @@ mod tests {
             }
             let err = put(Job {
                 name: "mail".into(),
+                reports: None,
                 ..self::job(run)
             })
             .unwrap_err();
@@ -2356,6 +2374,7 @@ mod tests {
             name: name.into(),
             folder: dir.clone(),
             push: PushPolicy::Never,
+            reports: None,
             run: JobRun::Agent {
                 agent: "pi".into(),
                 model: model.into(),
@@ -2469,6 +2488,7 @@ mod tests {
                 JobAction::Put {
                     job: Box::new(Job {
                         push: PushPolicy::Always,
+                        reports: None,
                         ..command_job("nightly", "true")
                     }),
                     replace: false,
@@ -2499,6 +2519,7 @@ mod tests {
                 job: "nightly".into(),
                 push: PushPolicy::Always,
                 quiet: false,
+                ..Default::default()
             },
             crate::reports::Ending {
                 ok: true,

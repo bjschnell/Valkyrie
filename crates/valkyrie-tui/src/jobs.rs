@@ -1059,6 +1059,7 @@ impl Form {
             timeout_secs,
             paused: self.editing.as_ref().is_some_and(|j| j.paused),
             quiet: self.quiet,
+            reports: self.editing.as_ref().and_then(|j| j.reports),
             run,
         })
     }
@@ -1258,6 +1259,7 @@ mod tests {
                 timeout_secs: None,
                 paused: false,
                 quiet: false,
+                reports: None,
                 run: JobRun::Command {
                     argv: vec!["true".into()],
                     env: JobEnv::Inherit,

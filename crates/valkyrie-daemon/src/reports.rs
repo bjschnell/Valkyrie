@@ -95,6 +95,7 @@ impl Reports {
             at_ms: now_ms,
             read: false,
             push: run.push,
+            place: run.place,
         };
         tracing::info!(id = report.id, session, job = %report.job, ok = report.ok, "filed a report");
         book.reports.push(report.clone());
@@ -303,6 +304,7 @@ mod tests {
             job: "mail".into(),
             push: PushPolicy::Always,
             quiet: false,
+            ..Default::default()
         }
     }
 
@@ -535,6 +537,7 @@ mod tests {
             at_ms,
             read,
             push: PushPolicy::Never,
+            place: Default::default(),
         };
         let now = KEEP_READ_MS + 100;
         let mut list = vec![mk(1, true, 0), mk(2, false, 0), mk(3, true, now)];

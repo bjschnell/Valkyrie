@@ -58,6 +58,39 @@ impl PushPolicy {
     }
 }
 
+/// Which half of the app a report belongs to (backlog #526, decision #107): a
+/// project's reports stay in the Inbox, personal ones live in Chat. The daemon
+/// that owns the run decides when it starts the run, and the report keeps it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// Work in a repository: the Inbox's Reports.
+    #[default]
+    Project,
+    /// The assistant's: Chat's Reports.
+    Personal,
+}
+
+impl Place {
+    /// How a job's `--reports` spells it: `inbox` or `chat`.
+    pub fn as_reports(self) -> &'static str {
+        match self {
+            Place::Project => "inbox",
+            Place::Personal => "chat",
+        }
+    }
+
+    /// `chat` or `inbox` (also `personal`, `project`).
+    pub fn parse_reports(s: &str) -> Option<Self> {
+        match s {
+            "inbox" | "project" => Some(Place::Project),
+            "chat" | "personal" => Some(Place::Personal),
+            _ => None,
+        }
+    }
+}
+
 /// A session started with nobody watching it (`SpawnSpec::unattended`): a
 /// scheduled job's run (#451), or one started by hand to test with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +103,13 @@ pub struct Unattended {
     /// An ok end with nothing to say files no report (backlog #514).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// The job's `--reports` override, if it has one (backlog #526).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports: Option<Place>,
+    /// Where its report goes. The daemon sets it as the run starts, from
+    /// `reports` or the folder; a client's value is ignored.
+    #[serde(default)]
+    pub place: Place,
 }
 
 /// A report's `why` when the run failed because its model server couldn't be
@@ -110,6 +150,10 @@ pub struct RunReport {
     /// The job's push policy at the time of the run.
     #[serde(default)]
     pub push: PushPolicy,
+    /// Inbox (project) or Chat (personal), decided by the daemon that ran it
+    /// (backlog #526). Reports from before it are project ones.
+    #[serde(default)]
+    pub place: Place,
 }
 
 impl RunReport {
@@ -139,6 +183,17 @@ mod tests {
         assert!(!PushPolicy::Never.pushes(false));
         let later: PushPolicy = serde_json::from_str("\"hourly\"").unwrap();
         assert!(!later.pushes(false));
+    }
+
+    #[test]
+    fn place_reads_as_reports_spells_it_and_old_reports_are_project() {
+        for p in [Place::Project, Place::Personal] {
+            assert_eq!(Place::parse_reports(p.as_reports()), Some(p));
+        }
+        assert_eq!(Place::parse_reports("auto"), None);
+        let old = r#"{"id":1,"job":"j","session":2,"cwd":"/","agent":"pi","ok":true,"message":"m","at_ms":3}"#;
+        let r: RunReport = serde_json::from_str(old).unwrap();
+        assert_eq!(r.place, Place::Project);
     }
 
     #[test]

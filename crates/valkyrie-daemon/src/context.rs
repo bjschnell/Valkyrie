@@ -879,6 +879,7 @@ mod tests {
             job: "backup".into(),
             push: Default::default(),
             quiet: false,
+            ..Default::default()
         }));
         let desk = spawn(None);
         let who = |s: &Arc<Session>| {

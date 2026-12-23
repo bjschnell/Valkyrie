@@ -2,10 +2,10 @@
 // section of their own beside Needs you, never in it. History's Reports tab holds
 // home's all and each connected host's (#510). A report's page shows the run's
 // final message and marks it read. Another host's reports (#503) are tagged, with
-// a page at `#/report/7@box`.
+// a page at `#/report/7@box`. Reply (#526) starts a chat seeded with the report.
 import { useEffect, useState } from "react";
 import type { RunReport, SessionInfo } from "../proto";
-import { allReports, headline, outcome, reportHash, reportSession } from "../lib/reports";
+import { allReports, headline, isPersonal, outcome, replySeed, reportHash, reportSession } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
@@ -13,6 +13,7 @@ import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { readReport, useApp } from "../store";
 import { HostTag } from "./Connections";
 import { StateIcon } from "./bits";
+import { focusComposer, setComposerDraft } from "./Composer";
 import { Back } from "./icons";
 import { HistoryTabs } from "./Nav";
 import { Markdown } from "./Markdown";
@@ -44,9 +45,11 @@ export function ReportRow({ r, host, picked }: { r: RunReport; host?: string; pi
   );
 }
 
-const back = () => {
+/** Back from a report: where you came from, else its list. Opened from a push
+ * with nothing behind it, a personal report's is Chat (#526). */
+const backFrom = (r?: RunReport) => () => {
   if (history.length > 1) history.back();
-  else location.hash = HASH.reports;
+  else location.hash = r && isPersonal(r) ? HASH.chat : HASH.reports;
 };
 
 /** History's Reports tab: every kept report, newest first, read or not: home's
@@ -128,11 +131,20 @@ export function ReportView({ id, host = HOME }: { id: number; host?: string }) {
   }, [status, r, host]);
   const session = r ? reportSession(r, sessions) : null;
   const openSession = () => session && (location.hash = sessionHash(session.id, host));
-  usePageKeys("report", { q: back, Escape: back, s: openSession });
+  // Reply (#526): a new chat on this host's Chat, its box holding the report
+  // quoted, for you to add to and send.
+  const reply = () => {
+    if (!r) return;
+    setComposerDraft(replySeed(r, host));
+    location.hash = HASH.chat;
+    focusComposer();
+  };
+  const leave = backFrom(r);
+  usePageKeys("report", { q: leave, Escape: leave, s: openSession, r: reply });
   return (
     <div className="page">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={back}>
+        <button className="icon-btn" aria-label="Back" onClick={leave}>
           <Back />
         </button>
         <div className="title">
@@ -147,6 +159,11 @@ export function ReportView({ id, host = HOME }: { id: number; host?: string }) {
         {session && (
           <button className="ghost" onClick={openSession} title="The run's session, still open (s)">
             Session
+          </button>
+        )}
+        {r && (
+          <button className="ghost" onClick={reply} title="Start a chat about this report (r)">
+            Reply
           </button>
         )}
       </header>

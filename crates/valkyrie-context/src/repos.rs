@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
-use valkyrie_proto::{ContextProfile, FolderProfile, KnownRepo, RepoEdit, RepoList, ScanFolder};
+use valkyrie_proto::{
+    ContextProfile, FolderProfile, KnownRepo, Place, RepoEdit, RepoList, ScanFolder,
+};
 
 /// Where people keep repositories, under the home directory: scanned until the
 /// user changes which folders are.
@@ -245,6 +247,47 @@ pub fn known(config: &Config, home: &Path, sessions: &[PathBuf], folders: &[Path
     }
 }
 
+/// The repositories the user listed (decision #107): added by hand or found in a
+/// scanned folder, less the hidden ones; not ones merely worked in. Keys, as
+/// `key` makes them. Reads the disk.
+pub fn listed(config: &Config, home: &Path) -> Vec<PathBuf> {
+    let hidden: Vec<PathBuf> = config.hidden.iter().map(|h| key(h)).collect();
+    let added = config
+        .added
+        .iter()
+        .filter(|d| d.is_dir())
+        .map(|d| project::root(d));
+    let scanned = config
+        .folders(&key(home))
+        .into_iter()
+        .flat_map(|f| scan(&f));
+    let mut out: Vec<PathBuf> = added
+        .chain(scanned)
+        .map(|r| key(&r))
+        .filter(|r| !project::is_user(r) && !hidden.contains(r))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Where a run in `folder` reports when its job doesn't say (backlog #526,
+/// decision #107): personal inside the chat folder; project inside a listed
+/// repository (or a worktree of one); personal anywhere else, so scripts kept
+/// outside every repository count as the assistant's.
+pub fn place_of(folder: &Path, chat_folder: &Path, listed: &[PathBuf]) -> Place {
+    let at = key(folder);
+    if at.starts_with(key(chat_folder)) {
+        return Place::Personal;
+    }
+    let root = key(&project::root(folder));
+    if listed.iter().any(|r| at.starts_with(r) || root == *r) {
+        Place::Project
+    } else {
+        Place::Personal
+    }
+}
+
 /// Applies `edit` to `config`. Refuses a path that isn't there, a repository
 /// that isn't a git checkout, and a folder to scan that isn't a folder.
 pub fn edit(config: &mut Config, home: &Path, edit: &RepoEdit) -> Result<()> {
@@ -353,6 +396,40 @@ mod tests {
     fn repo(path: &Path) {
         std::fs::create_dir_all(path.join(".git")).unwrap();
         std::fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+
+    #[test]
+    fn a_run_reports_by_its_folder() {
+        let home = tmp("place");
+        let home = &home.0;
+        let chat = home.join("assistant");
+        repo(&chat); // the chat folder may be a repo: still personal
+        let listed_repo = home.join("repos/app");
+        repo(&listed_repo);
+        std::fs::create_dir_all(listed_repo.join("src")).unwrap();
+        let unlisted = home.join("odd/other");
+        repo(&unlisted);
+        let scripts = home.join(".hermes/scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let hidden = home.join("repos/old");
+        repo(&hidden);
+        let config = Config {
+            added: vec![chat.clone()],
+            folders: Some(vec![home.join("repos")]),
+            hidden: vec![hidden.clone()],
+            ..Config::default()
+        };
+        let listed = listed(&config, home);
+        assert!(listed.contains(&listed_repo) && !listed.contains(&hidden));
+        assert_eq!(place_of(&chat, &chat, &listed), Place::Personal);
+        assert_eq!(
+            place_of(&listed_repo.join("src"), &chat, &listed),
+            Place::Project
+        );
+        assert_eq!(place_of(&listed_repo, &chat, &listed), Place::Project);
+        assert_eq!(place_of(&unlisted, &chat, &listed), Place::Personal);
+        assert_eq!(place_of(&scripts, &chat, &listed), Place::Personal);
+        assert_eq!(place_of(&hidden, &chat, &listed), Place::Personal);
     }
 
     /// A linked worktree of `main`, as `git worktree add` leaves one.
