@@ -179,9 +179,8 @@ apply on the host listener, because the browser's page isn't this host's (see
   decisions, launch offers, filed items, moves and proposed jobs, each answered
   on its own host. A proposed job's dialog is `#/jobs/proposal/<id>@box`, and
   another host's merge opens the PR, since the review run is home's. Proposal
-  toasts stay home's. The TUI has no picker: its Jobs
-  lists every host's (#532, §5), and it changes another host only through
-  `valk --remote`.
+  toasts stay home's. The TUI has no picker: it holds no
+  far token (§4) and reaches another host through `valk --remote`.
 - **The connections screen** shows each host's name (its tailnet node name),
   daemon version, reachability (connected, connecting, unreachable,
   unpaired, outdated), and when it was last seen. It also has Add (type a
