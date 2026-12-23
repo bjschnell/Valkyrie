@@ -40,7 +40,7 @@ import { answerJob, jobAct, jobProposalsOn, jobRuns, jobsOn, pickJobsHost, putJo
 import { proposer } from "../lib/jobProposals";
 import { ALL, HOME, sessionHash } from "../lib/fleet";
 import { HostGate, HostPicker } from "./HostPicker";
-import { HostTag } from "./Connections";
+import { HostTag, openPairing, PairRow } from "./Connections";
 import { StateIcon } from "./bits";
 import { Back } from "./icons";
 import { EmptyState } from "./states";
@@ -78,7 +78,8 @@ function JobRow({ v, picked, host, tagged }: { v: JobView; picked: boolean; host
 }
 
 /** A host whose jobs can't be listed now (#521): said in their place, never
- * hidden. Not a job, so j/k pass it by and it has nothing to act on. */
+ * hidden. Not a job, so j/k pass it by and it has nothing to act on. One this
+ * browser isn't paired with is a `PairRow` instead (#554). */
 function HostRow({ host, line }: { host: string; line: string }) {
   return (
     <div className="row-slot">
@@ -105,7 +106,9 @@ export function JobsView() {
     () => (all ? mergeJobs(home, hosts) : (one ?? []).map((v) => ({ kind: "job", host: picked, v }))),
     [all, home, hosts, one, picked],
   );
-  const list = rows.filter((r): r is Extract<JobsRow, { kind: "job" }> => r.kind === "job");
+  // What j/k go through: the jobs, and the hosts to pair.
+  const list = rows.filter((r) => r.kind === "job" || r.reach === "unpaired");
+  const count = rows.filter((r) => r.kind === "job").length;
   // Loaded: home's list is in, and on one host, that host's.
   const loaded = all ? home !== null : one !== null;
   const [sel, setSel] = useState(-1);
@@ -116,7 +119,8 @@ export function JobsView() {
   };
   const open = () => {
     const r = list[sel];
-    if (r) location.hash = jobHash(r.v.job.name, r.host);
+    if (r?.kind === "job") location.hash = jobHash(r.v.job.name, r.host);
+    else if (r) openPairing(r.host);
   };
   const toInbox = () => (location.hash = HASH.inbox);
   const add = () => (location.hash = newJobHash(all ? addHost(rows) : picked));
@@ -135,14 +139,15 @@ export function JobsView() {
   const section = (
     <section>
       <h2 className="section-title">
-        Jobs <span className="count">{list.length}</span>
+        Jobs <span className="count">{count}</span>
       </h2>
       <div className="list">
         {(() => {
           let i = -1;
           return rows.map((r) => {
-            if (r.kind === "host") return <HostRow key={`@${r.host}`} host={r.host} line={hostRowLine[r.reach]} />;
+            if (r.kind === "host" && r.reach !== "unpaired") return <HostRow key={`@${r.host}`} host={r.host} line={hostRowLine[r.reach]} />;
             i += 1;
+            if (r.kind === "host") return <PairRow key={`@${r.host}`} host={r.host} picked={i === sel} />;
             return <JobRow key={`${r.v.job.name}@${r.host}`} v={r.v} picked={i === sel} host={r.host} tagged={all} />;
           });
         })()}
@@ -442,7 +447,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
           {proposed && <div className="title-sub">proposed by {proposer(proposed)}</div>}
           {!choosing && host !== HOME && <div className="title-sub">on {host}</div>}
         </div>
-        {choosing && <HostPicker value={host} onPick={(h) => (setHost(h), setErr(null))} title="Which machine the job runs on" />}
+        {choosing && <HostPicker value={host} onPick={(h) => (setHost(h), setErr(null))} pair={false} title="Which machine the job runs on" />}
       </header>
       <HostGate host={host} {...(choosing ? { onHome: () => setHost(HOME), homeLabel: "Put it on home" } : {})}>
       <main className="launcher job-form">

@@ -63,6 +63,12 @@ export const HOST_RE = "[a-z0-9-]{1,63}";
 /** The `@box` an address on another host ends its thing with (#492); none at home. */
 export const atHost = (host: string) => (host === HOME ? "" : `@${host}`);
 
+/** Settings' Connections tab, with `host` filled in to pair (#554). */
+export const pairHash = (host: string) => `${HASH.connections}${atHost(host)}`;
+const PAIR_HOST = new RegExp(`^${HASH.connections}@(${HOST_RE})$`);
+/** The host a `pairHash` names; null for any other address. */
+export const parsePairHash = (hash: string): string | null => PAIR_HOST.exec(hash)?.[1] ?? null;
+
 /** A chat open in the Chat section (#452), on `host` (#530). */
 export const chatHash = (session: number, host: string = HOME) => `${HASH.chat}/${session}${atHost(host)}`;
 /** An ended chat, read without starting it (#498), by its history key. */

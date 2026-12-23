@@ -7384,6 +7384,19 @@ html.with-tabs .composer-phone {
   color: var(--muted);
 }
 
+/* A host this browser isn't paired with (#554): a line that opens its pairing. */
+.pair-row .row-name {
+  color: var(--muted);
+}
+.pair-go {
+  flex: none;
+  font: var(--type-label);
+  color: var(--accent);
+}
+.pair-rows {
+  margin-top: var(--space-2);
+}
+
 .job-facts {
   display: grid;
   grid-template-columns: max-content 1fr;

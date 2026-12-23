@@ -59,6 +59,16 @@ export function reach(status: Status | null, paired: boolean): Reach {
   }
 }
 
+/** What a merged list says of a host this browser holds no working token for (#554). */
+export const UNPAIRED = "not paired on this device";
+
+/** The hosts on home's list this browser isn't paired with, by name: tokens are
+ * kept per browser, so what's on them is missing from every merged list here. */
+export const unpairedHosts = (hosts: Record<string, { paired: boolean; status: Status | null }>): string[] =>
+  Object.entries(hosts)
+    .filter(([, h]) => reach(h.status, h.paired) === "unpaired")
+    .map(([name]) => name);
+
 /** A host's entry without its port: the name its sessions are tagged with. */
 export const hostName = (entry: string) => entry.replace(/:\d+$/, "");
 
@@ -116,18 +126,21 @@ export interface HostChoice {
   host: string;
   label: string;
   disabled: boolean;
+  /** Not paired on this browser (#554): picking it opens its pairing instead. */
+  pair?: true;
 }
 
 /**
- * The picker's choices: home first, then each paired host by name. One that
- * isn't connected says why and can't be picked, unless it's picked already:
- * it stays, so the screen can say it dropped. With `all`, "all hosts" leads.
+ * The picker's choices: home first, then each host by name. One that isn't
+ * connected says why and can't be picked, unless it's picked already: it stays,
+ * so the screen can say it dropped. One this browser isn't paired with leads to
+ * pairing it (#554). With `all`, "all hosts" leads.
  */
 export function hostChoices(hosts: Record<string, { paired: boolean; status: Status | null }>, picked: string, all = false): HostChoice[] {
   const far = Object.entries(hosts)
-    .filter(([name, h]) => h.paired || name === picked)
-    .map(([name, h]) => {
+    .map(([name, h]): HostChoice => {
       const r = reach(h.status, h.paired);
+      if (r === "unpaired") return { host: name, label: `${name} (${UNPAIRED})`, disabled: false, pair: true };
       return { host: name, label: r === "connected" ? name : `${name} (${r})`, disabled: r !== "connected" && name !== picked };
     });
   const home = { host: HOME, label: "home", disabled: false };

@@ -25,7 +25,7 @@ import { showNeeds } from "./lib/badge";
 import { isRecord, RecordCard, useAttention } from "./components/Attention";
 import { waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
-import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
+import { chatHash, HASH, memoryShelf, moved, parseChatHash, parsePairHash, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
 import { parseReportHash } from "./lib/reports";
@@ -50,7 +50,7 @@ type Route =
   | { page: "new" }
   | { page: "start" }
   | { page: "settings" }
-  | { page: "connections" }
+  | { page: "connections"; pair?: string }
   | { page: "backlog"; tab?: "features" | "flow" }
   | { page: "decisions"; shelf: MemoryShelf | null }
   | { page: "docs" }
@@ -92,6 +92,8 @@ function route(): Route {
   if (hash === HASH.run) return { page: "run" };
   if (hash === HASH.settings) return { page: "settings" };
   if (hash === HASH.connections) return { page: "connections" };
+  const pair = parsePairHash(hash);
+  if (pair) return { page: "connections", pair };
   if (hash === HASH.watch) return { page: "watch" };
   if (hash === HASH.backlog) return { page: "backlog" };
   if (hash === HASH.features) return { page: "backlog", tab: "features" };
@@ -502,7 +504,7 @@ export function App() {
       {at.page === "chat" && <ChatSection open={null} />}
       {at.page === "chat-session" && <ChatSection open={at.id} host={at.host} />}
       {at.page === "chat-past" && <ChatSection open={null} past={at.key} host={at.host} />}
-      {at.page === "connections" && <Settings connections />}
+      {at.page === "connections" && <Settings connections pair={at.pair} />}
       {at.page === "backlog" && <Backlog tab={at.tab} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}
       {at.page === "docs" && <DocsList />}
