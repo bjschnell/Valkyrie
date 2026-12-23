@@ -26,6 +26,9 @@
 //! the phone: it pushes at once as a request, unless a web app is on screen,
 //! and counts on the badge until it's answered, which closes it on the phone.
 //!
+//! A chat's reply (backlog #530) pushes by the same away rule, once per turn, and
+//! is closed once it's read. It waits on nobody, so it's never on the badge.
+//!
 //! A disk that starts running low (backlog #542) pushes at once too, unless a
 //! web app is on screen, and counts as one on the badge, as the app's one row,
 //! until every disk has room again. One already low at the start only counts.
@@ -46,8 +49,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use valkyrie_proto::client::{Client, DaemonInfo};
 use valkyrie_proto::disk::bytes;
 use valkyrie_proto::{
-    AgentState, AskKind, ClientBuild, Decision, Item, ItemStatus, JobProposal, LaunchOffer,
-    LowDisk, NoticeSound, QueueItem, RunReport, ServerMsg, SessionId,
+    AgentState, AskKind, ChatReply, ClientBuild, Decision, Item, ItemStatus, JobProposal,
+    LaunchOffer, LowDisk, NoticeSound, QueueItem, RunReport, ServerMsg, SessionId,
 };
 
 /// How long without a keypress before you count as away: long enough to read a
@@ -98,7 +101,7 @@ impl Note {
     /// This note as one from host `host` (ADR-0026 §5): its title says so, its
     /// tags (its own and those it closes) are that host's, so they never close or
     /// replace home's, and a tap opens that host's session, or its report's page
-    /// (`#/report/7@box`, backlog #503). A notice opens the Inbox.
+    /// (`#/report/7@box`, backlog #503), or its chat (backlog #530). A notice opens the Inbox.
     pub fn on_host(mut self, host: &str) -> Note {
         self.title = format!("{} · on {host}", self.title);
         self.tag = format!("{}@{host}", self.tag);
@@ -107,7 +110,11 @@ impl Note {
         }
         self.url = Some(match (self.session, self.url.take()) {
             (Some(id), _) => format!("/#/s/{id}@{host}"),
-            (None, Some(report)) if report.starts_with("/#/report/") => format!("{report}@{host}"),
+            (None, Some(page))
+                if page.starts_with("/#/report/") || page.starts_with("/#/chat/") =>
+            {
+                format!("{page}@{host}")
+            }
             _ => "/".into(),
         });
         // Nobody reads its screen from here (a watch link can't).
@@ -180,6 +187,13 @@ pub struct Watch {
     jobs_len: usize,
     /// Failed runs waiting in Needs you (backlog #527).
     failed_len: usize,
+    /// Chats' unread replies seen, by chat (backlog #530): each turn is news once.
+    replies_known: HashMap<String, u64>,
+    /// New ones not pushed yet, and when each arrived.
+    replies_new: Vec<(ChatReply, u64)>,
+    /// Pushed and not read yet: read, they're closed on the phone.
+    replies_shown: HashMap<String, u64>,
+    replies_started: bool,
     /// Disks that ran low, by path (backlog #542): `None` while low, else since
     /// when each has had room.
     disks_known: HashMap<std::path::PathBuf, Option<u64>>,
@@ -194,8 +208,13 @@ impl Watch {
     /// badge may have changed either way.
     pub(crate) fn take(&mut self, msg: &ServerMsg, visible: bool, now_ms: u64) -> Vec<Note> {
         match msg {
-            ServerMsg::Queue { items, moves } => {
+            ServerMsg::Queue {
+                items,
+                moves,
+                replies,
+            } => {
                 self.queue(items, visible, now_ms);
+                self.replies(replies, visible, now_ms);
                 // A move counts on the badge, never as a push (#359).
                 self.moves(moves.len());
             }
@@ -295,6 +314,39 @@ impl Watch {
             }
         }
         self.started = true;
+    }
+
+    /// Chats' unread replies (backlog #530): a new one is pending, as a session
+    /// that needs you is. One read, or that the chat went on from, since its push
+    /// is closed with the next push.
+    pub fn replies(&mut self, items: &[ChatReply], visible: bool, now_ms: u64) {
+        let still = |key: &str, seq: u64| items.iter().any(|r| r.key == key && r.seq == seq);
+        self.replies_new.retain(|(r, _)| still(&r.key, r.seq));
+        let closing = &mut self.closing;
+        self.replies_shown.retain(|key, seq| {
+            let unread = still(key, *seq);
+            if !unread {
+                closing.push(format!("chat-{key}"));
+            }
+            unread
+        });
+        for r in items {
+            if self.replies_known.get(&r.key) == Some(&r.seq) {
+                // The same turn, its summary filled in since: push that.
+                if let Some((p, _)) = self.replies_new.iter_mut().find(|(p, _)| p.key == r.key) {
+                    *p = r.clone();
+                }
+                continue;
+            }
+            self.replies_known.insert(r.key.clone(), r.seq);
+            // What was already unread when the server started isn't news.
+            if self.replies_started && !visible {
+                self.replies_new.push((r.clone(), now_ms));
+            }
+        }
+        self.replies_known
+            .retain(|key, _| items.iter().any(|r| r.key == *key));
+        self.replies_started = true;
     }
 
     /// The reports of unattended runs (backlog #450): a new unread one pushes at
@@ -519,6 +571,7 @@ impl Watch {
             || !self.decisions_new.is_empty()
             || !self.reminders.is_empty()
             || !self.launches_new.is_empty()
+            || !self.replies_new.is_empty()
     }
 
     /// What to push now. `last_input_ms`: the latest keypress into any session.
@@ -528,6 +581,7 @@ impl Watch {
             self.pending.clear();
             self.decisions_new.clear();
             self.launches_new.clear();
+            self.replies_new.clear();
             return Vec::new();
         }
         if now_ms.saturating_sub(last_input_ms) < AWAY_MS {
@@ -564,6 +618,26 @@ impl Watch {
             }
         }
         notes.sort_by_key(|n| n.session);
+        let (ripe, young): (Vec<_>, Vec<_>) = std::mem::take(&mut self.replies_new)
+            .into_iter()
+            .partition(|(_, at)| now_ms.saturating_sub(*at) >= GRACE_MS);
+        self.replies_new = young;
+        for (r, _) in ripe {
+            self.replies_shown.insert(r.key.clone(), r.seq);
+            notes.push(Note {
+                title: format!("{} · replied", r.name),
+                body: r.text.clone(),
+                session: None,
+                seq: r.seq,
+                tag: format!("chat-{}", r.key),
+                badge,
+                urgency: Urgency::Normal,
+                from_screen: false,
+                clear: Vec::new(),
+                // By its history key: the chat may have ended by the tap.
+                url: Some(format!("/#/chat/p/{}", r.key)),
+            });
+        }
         let (ripe, young): (Vec<_>, Vec<_>) = std::mem::take(&mut self.launches_new)
             .into_iter()
             .partition(|(_, at)| now_ms.saturating_sub(*at) >= GRACE_MS);
@@ -942,6 +1016,63 @@ mod tests {
         let notes = w.reports(&next);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].clear, ["report-2"]);
+    }
+
+    fn chat_reply(key: &str, seq: u64) -> ChatReply {
+        ChatReply {
+            key: key.into(),
+            name: "weekend plans".into(),
+            text: "Try the coast".into(),
+            seq,
+        }
+    }
+
+    /// A chat's reply (backlog #530) pushes once per turn, only while you're
+    /// away and after the grace, never counts, and closes once it's read.
+    #[test]
+    fn a_chats_reply_pushes_once_when_away_and_never_counts() {
+        let mut w = Watch::default();
+        let t = 1_000_000;
+        // Unread before the server started: no news.
+        w.replies(&[chat_reply("1-1", 4)], false, t);
+        assert!(w.due(t + GRACE_MS, 0, false).is_empty());
+        let both = [chat_reply("1-1", 4), chat_reply("2-1", 7)];
+        // As a daemon's push brings them, home's or a followed host's.
+        let push = ServerMsg::Queue {
+            items: Vec::new(),
+            moves: Vec::new(),
+            replies: both.to_vec(),
+        };
+        assert!(w.take(&push, false, t).is_empty(), "never at once");
+        assert!(w.has_pending());
+        assert!(w.due(t + GRACE_MS - 1, 0, false).is_empty(), "the grace");
+        assert!(
+            w.due(t + GRACE_MS, t, false).is_empty(),
+            "typing at the desk"
+        );
+        let notes = w.due(t + GRACE_MS, 0, false);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "weekend plans · replied");
+        assert_eq!(notes[0].body, "Try the coast");
+        assert_eq!(notes[0].badge, 0);
+        assert_eq!(notes[0].url.as_deref(), Some("/#/chat/p/2-1"));
+        let far = notes[0].clone().on_host("box");
+        assert_eq!(far.url.as_deref(), Some("/#/chat/p/2-1@box"));
+        assert_eq!(far.tag, "chat-2-1@box");
+        // The same turn again: once.
+        w.replies(&both, false, t);
+        assert!(!w.has_pending());
+        // Read, then another turn: a new push, closing the old one.
+        w.replies(&both[..1], false, t);
+        w.replies(&[chat_reply("1-1", 4), chat_reply("2-1", 9)], false, t);
+        let notes = w.due(t + GRACE_MS, 0, false);
+        assert_eq!(notes[0].clear, ["chat-2-1"]);
+        // Read within the grace, or on screen: never pushed.
+        w.replies(&[chat_reply("3-1", 1)], false, t);
+        w.replies(&[], false, t);
+        assert!(!w.has_pending());
+        w.replies(&[chat_reply("4-1", 1)], true, t);
+        assert!(!w.has_pending());
     }
 
     /// A failed run that waits (backlog #527) counts on the badge until it's

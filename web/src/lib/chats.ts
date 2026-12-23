@@ -5,12 +5,16 @@
 // question, which the Inbox's Needs you carries.
 
 import type { ChatSettings, Moved, PastSession, SearchHit, SessionInfo } from "../proto";
+import { HOME, sessionKey } from "./fleet";
 import { moveLine } from "./moves";
 
 /** A chat as its list draws it: live (a session) or past (a history entry). */
 export interface ChatRow {
-  /** `s<id>` for a live one, `p<key>` for a past one. */
+  /** `s<id>` for a live one, `p<key>` for a past one, `@box` after either on
+   * another host. */
   key: string;
+  /** The machine it runs on (#530). */
+  host: string;
   title: string;
   /** The last thing said, or what it was about. */
   line: string;
@@ -41,14 +45,27 @@ export function unread(s: SessionInfo): boolean {
   return s.exited === null && !s.status.seen && s.status.state === "review_ready";
 }
 
-/** The Chat section's rows: live chats, then past ones in the folder that
- * aren't running, newest first. */
-export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[] {
+/** One host's chats, as `chatRows` takes them. */
+export interface HostChats {
+  host: string;
+  sessions: SessionInfo[];
+  past: PastSession[];
+}
+
+/** Every host's chats as one list, newest first (#530). */
+export const allChatRows = (hosts: HostChats[]): ChatRow[] =>
+  hosts.flatMap((h) => chatRows(h.sessions, h.past, h.host)).sort((a, b) => b.at - a.at);
+
+/** One host's rows: live chats, then past ones in the folder that aren't
+ * running, newest first. */
+export function chatRows(sessions: SessionInfo[], past: PastSession[], host: string = HOME): ChatRow[] {
+  const at = host === HOME ? "" : `@${host}`;
   // One that ended is a past chat now: its history row stands for it.
   const live = sessions.filter((s) => isChat(s) && s.exited === null);
   const liveIds = new Set(live.map((s) => s.id));
   const rows: ChatRow[] = live.map((s) => ({
-    key: `s${s.id}`,
+    key: `s${sessionKey(s.id, host)}`,
+    host,
     title: s.name || "New chat",
     // Moved to a project (#497): where it went says more than its last line.
     line: s.moved_to?.length ? moveLine(s.moved_to[s.moved_to.length - 1]) : (s.status.summary ?? ""),
@@ -65,7 +82,8 @@ export function chatRows(sessions: SessionInfo[], past: PastSession[]): ChatRow[
     if (!e.chat) continue;
     if (e.session != null && liveIds.has(e.session) && e.ended_ms == null) continue;
     rows.push({
-      key: `p${e.key}`,
+      key: `p${e.key}${at}`,
+      host,
       title: e.what || "Chat",
       // Moved to a project (#497), read back from its log (#505).
       line: e.moved_to?.length ? moveLine(e.moved_to[e.moved_to.length - 1]) : (e.summary ?? e.detail),
@@ -89,6 +107,14 @@ export function pastKeyOf(s: Pick<SessionInfo, "cwd" | "created_unix">, past: Pa
     (p) => p.chat && p.cwd === s.cwd && Math.abs(Math.floor(p.started_ms / 1000) - s.created_unix) <= 1,
   );
   return hit?.key ?? null;
+}
+
+/** The live chat that past chat `key` still is (#530): a push names a chat by
+ * its key, so it opens whether or not it has ended since. */
+export function liveOf(key: string, sessions: SessionInfo[], past: PastSession[]): number | null {
+  const p = past.find((x) => x.key === key);
+  if (!p || p.session == null || p.ended_ms != null) return null;
+  return sessions.some((s) => s.id === p.session && isChat(s) && s.exited === null) ? p.session : null;
 }
 
 /** Which day group a time falls in, from `now`'s local day. */
@@ -116,8 +142,8 @@ export function groupChats(rows: ChatRow[], now: number): { group: ChatGroup; ro
   return out;
 }
 
-/** Search hits that are chats. */
-export const chatHits = (hits: SearchHit[]) => hits.filter((h) => h.chat);
+/** Search hits that are chats, each with its host. */
+export const chatHits = (hits: { hit: SearchHit; host: string }[]) => hits.filter(({ hit }) => hit.chat);
 
 /** How the agent chip reads for a chat: `claude · sonnet`. */
 export const chatRanLabel = (s: Pick<ChatSettings, "agent" | "model">, model?: string | null) => {

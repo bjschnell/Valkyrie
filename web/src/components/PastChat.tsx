@@ -8,22 +8,25 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatRow } from "../lib/chats";
 import { chatHash, HASH } from "../lib/routes";
 import { age } from "../lib/time";
+import { HostTag } from "./Connections";
 import { closePast, openPast, resume, toast, useApp } from "../store";
 import { ChatView } from "./Chat";
 import { MicButton } from "./Mic";
 import { Back, Send } from "./icons";
 import { useWide } from "./Terminal";
+import { HostGate } from "./HostPicker";
 
-export function PastChatView({ chatKey, row }: { chatKey: string; row: ChatRow | undefined }) {
+/** `host`: the chat's machine (#530); it is read, and starts again, there. */
+export function PastChatView({ chatKey, host, row }: { chatKey: string; host: string; row: ChatRow | undefined }) {
   const wide = useWide();
   const now = useApp((s) => s.now);
   const past = useApp((s) => s.pastChat);
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    openPast(chatKey);
+    openPast(chatKey, host);
     return () => closePast();
-  }, [chatKey]);
-  const chat = past?.key === chatKey ? past.chat : null;
+  }, [chatKey, host]);
+  const chat = past?.key === chatKey && past.host === host ? past.chat : null;
   const cannot = row?.cannot ?? null;
 
   return (
@@ -37,12 +40,14 @@ export function PastChatView({ chatKey, row }: { chatKey: string; row: ChatRow |
         <div className="title">
           <h1 className="title-name">{row?.title ?? "Chat"}</h1>
           <div className="title-sub">
+            <HostTag host={host} />
             ended{row?.idled ? " · idle" : ""}
             {row && <span className="muted"> · {age(row.at, now)}</span>}
           </div>
         </div>
       </header>
       <div className="session-main">
+        <HostGate host={host} onHome={() => (location.hash = HASH.chat)} homeLabel="All chats">
         {chat?.missing && chat.items.length === 0 ? (
           <div ref={scroller} className="chat empty">
             <p>No conversation to show.</p>
@@ -51,18 +56,19 @@ export function PastChatView({ chatKey, row }: { chatKey: string; row: ChatRow |
         ) : (
           <ChatView info={undefined} scroller={scroller} onTerminal={() => {}} chat={chat} moved={row?.moved ?? []} />
         )}
+        </HostGate>
       </div>
       <footer className="dock">
         <p className="dock-note muted" role="status">
           {cannot ? `Can't start it again: ${cannot}.` : "Its agent has stopped. A reply starts it again."}
         </p>
-        {!cannot && <Reply chatKey={chatKey} />}
+        {!cannot && <Reply chatKey={chatKey} host={host} />}
       </footer>
     </div>
   );
 }
 
-function Reply({ chatKey }: { chatKey: string }) {
+function Reply({ chatKey, host }: { chatKey: string; host: string }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -77,7 +83,7 @@ function Reply({ chatKey }: { chatKey: string }) {
     if (!said || busy) return;
     setBusy(true);
     try {
-      location.hash = chatHash(await resume(chatKey, said));
+      location.hash = chatHash(await resume(chatKey, said, host), host);
     } catch (e) {
       toast(`Couldn't start the chat again: ${(e as Error).message}`);
       setBusy(false);

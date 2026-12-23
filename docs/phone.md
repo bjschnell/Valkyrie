@@ -14,7 +14,7 @@ agents:
   files and screenshots to an agent.
 - Push notifications tell you when an agent needs you or stops on a failure
   while you're away: three minutes with no key or click in Valkyrie, on the
-  terminal or the app. A finished turn doesn't buzz; it's on the board. What you
+  terminal or the app. A finished turn doesn't buzz; it's on the board. A chat's reply does. What you
   dealt with at the desk is cleared from the phone with the next push, and the
   away summary sums up what every agent did meanwhile.
 - **History** is one timeline of what every agent and the supervisor did, by

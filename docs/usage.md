@@ -481,7 +481,25 @@ with the short start (the lean profile), on Claude Code pinned to Sonnet.
   stays under the Inbox's Sessions, named for its job.
 - Chats stay off the Inbox's Sessions. A chat whose turn ended is never
   something that needs you; a question or a permission prompt from one is, and
-  shows in Needs you like any other.
+  shows in Needs you like any other. Opening it lands in Chat.
+- When a chat replies and you're away from the keyboard with no web app on
+  screen, your phone gets the reply. It never counts on the badge, and reading
+  the chat clears it with the next push. A reply on another connected machine
+  comes through too, once that machine runs a version that sends them.
+
+### Chatting on another machine
+
+If your assistant lives on another machine, add it under Settings →
+Connections, then pick it as the **chat host**: Settings → Chat host in the web
+app, or `,` on the Chat page in the TUI. It's one choice for this machine's web
+app, on every device, and its TUI. New chats then start over there, in that
+machine's chat folder, on its model and account. While it can't be reached, a
+new chat waits and keeps what you typed; it never starts here instead.
+
+In the web app the list and the search hold every connected machine's chats,
+each tagged with its machine, and a reply goes to the machine the chat is on.
+The TUI lists this machine's chats, and `n` opens the chat host's own Chat over
+`valk --remote`. Moving a chat to a project works on the machine it runs on.
 
 The folder, the agent, the model, the account, and the idle minutes are under Settings → Chat in
 the web app, and `,` on the Chat page in the TUI. Only you can change them,

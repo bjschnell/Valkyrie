@@ -534,7 +534,9 @@ impl Session {
         let private = |ext: &str| {
             valkyrie_proto::private_file()
                 .create_new(true)
-                .write(true)
+                // Not only this session writes its log: a chat read as its
+                // program goes is marked there too (`past_chat`).
+                .append(true)
                 .open(stem.with_extension(ext))
         };
         let transcript = private("raw")?;
