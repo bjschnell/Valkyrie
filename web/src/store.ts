@@ -41,7 +41,6 @@ import type {
   LaunchOffer,
   PlanQuota,
   Quota,
-  LowDisk,
   RunReport,
   Job,
   JobAction,
@@ -67,6 +66,7 @@ import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
 import { HASH, itemHash } from "./lib/routes";
+import { diskPushed, type DiskLow } from "./lib/attention";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
 import { editPatch, landed, overlay, statusToast, type Change, type Lists, type StatusSaid } from "./lib/optimistic";
 import { answeringLabel, batchSummary, choicesKey, type Answering } from "./lib/answering";
@@ -132,13 +132,15 @@ export interface FarHost {
    * rows in Needs you beside home's. Empty while it isn't connected. */
   moves: Move[];
   jobProposals: JobProposal[];
+  /** Its disks running low (#542), a row in Needs you. Empty while it isn't connected. */
+  disk: DiskLow;
   /** Its daemon's `boot`, which its items' session ids belong to. */
   boot: number;
 }
 
-type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals">;
+type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals" | "disk">;
 /** A far host's lists as they are before it connects, and after it drops. */
-const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [] });
+const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [], disk: { low: [], since: 0 } });
 
 export interface Prompt {
   seq: number;
@@ -172,7 +174,7 @@ interface State {
   plans: PlanQuota[];
   /** The disks running low on space (#300), pushed with the queue, and when this
    * app first saw one low (ms). */
-  disk: { low: LowDisk[]; since: number };
+  disk: DiskLow;
   /** Unattended runs' reports (#450), newest first, pushed with the queue. Apart
    * from Needs you: they never count on the badge. */
   reports: RunReport[];
@@ -617,9 +619,7 @@ function onPush(msg: ServerMsg): void {
       set({ jobs: msg.jobs, jobProposals: msg.proposals ?? [] });
       break;
     case "disk": {
-      const was = get().disk;
-      const since = msg.low.length === 0 ? 0 : was.low.length > 0 ? was.since : Date.now();
-      set({ disk: { low: msg.low, since } });
+      set({ disk: diskPushed(get().disk, msg.low) });
       break;
     }
     case "chat":
@@ -829,6 +829,11 @@ function onFarPush(name: string, msg: ServerMsg): void {
     case "reports":
       patchHost(name, { reports: msg.items });
       break;
+    case "disk": {
+      const was = get().hosts[name]?.disk ?? { low: [], since: 0 };
+      patchHost(name, { disk: diskPushed(was, msg.low) });
+      break;
+    }
   }
 }
 
@@ -2223,11 +2228,10 @@ export async function jobRuns(name: string, host: string = HOME): Promise<JobRun
   return reply.t === "job_runs" ? reply.runs : [];
 }
 
-/** Deletes every worktree's idle cargo build output (#300), toasting what it freed. */
-export async function freeDisk(): Promise<void> {
-  if (!conn) return;
+/** Deletes every worktree's idle cargo build output on `host` (#300), toasting what it freed. */
+export async function freeDisk(host: string = HOME): Promise<void> {
   try {
-    const reply = await conn.request({ t: "free_disk" });
+    const reply = await need(host).request({ t: "free_disk" });
     if (reply.t === "text") toast(reply.text);
   } catch (e) {
     toast((e as Error).message);

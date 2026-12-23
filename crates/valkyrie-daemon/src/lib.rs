@@ -2650,6 +2650,16 @@ impl Registry {
     /// Raises a toast on every watching client. Control characters become spaces,
     /// since the text reaches terminals and desktop notifications.
     fn notify(&self, text: &str, sound: Option<valkyrie_proto::NoticeSound>) -> Result<Reply> {
+        self.raise(text, sound, false)
+    }
+
+    /// `notify`, saying whether it's the daemon's own low-disk toast.
+    fn raise(
+        &self,
+        text: &str,
+        sound: Option<valkyrie_proto::NoticeSound>,
+        disk: bool,
+    ) -> Result<Reply> {
         let text: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
@@ -2660,6 +2670,7 @@ impl Registry {
         let msg = Arc::new(ServerMsg::Notice {
             text: text.to_owned(),
             sound,
+            disk,
         });
         // No receivers is an error to `send`; relays get it either way, but only the
         // ones that show it to someone count.
