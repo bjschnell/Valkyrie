@@ -719,6 +719,7 @@ impl Registry {
                 profile: job.profile,
                 unattended: Some(Unattended {
                     job: label.clone(),
+                    job_name: Some(job.name.clone()),
                     push: job.push,
                     quiet: job.quiet,
                 }),
@@ -744,6 +745,7 @@ impl Registry {
                     agent_of(job),
                     &Unattended {
                         job: label.clone(),
+                        job_name: Some(job.name.clone()),
                         push: job.push,
                         quiet: false,
                     },
@@ -823,6 +825,7 @@ impl Registry {
                             cwd,
                             agent,
                             &Unattended {
+                                job_name: Some(name.clone()),
                                 job: name,
                                 push,
                                 quiet: false,
@@ -1942,6 +1945,8 @@ mod tests {
         let reports = registry.host.reports.list();
         assert_eq!(r.report, Some(reports[0].id));
         assert_eq!(reports[0].job, "backup");
+        // The report names its job, for its page to open and run again (#528).
+        assert_eq!(reports[0].job_name.as_deref(), Some("backup"));
         assert!(
             reports[0].message.contains("backed up 3 files"),
             "{:?}",
@@ -2419,6 +2424,8 @@ mod tests {
         );
         let after = of(fallback.report);
         assert_eq!(after.job, "mail (fallback anthropic/haiku)");
+        // Its label says more; its job is still mail (#528).
+        assert_eq!(after.job_name.as_deref(), Some("mail"));
         assert!(
             after.ok && after.message.contains("triaged 4 mails"),
             "{after:?}"
@@ -2497,6 +2504,7 @@ mod tests {
             "command",
             &Unattended {
                 job: "nightly".into(),
+                job_name: None,
                 push: PushPolicy::Always,
                 quiet: false,
             },

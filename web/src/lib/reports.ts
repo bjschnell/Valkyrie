@@ -2,7 +2,7 @@
 // or one started by hand. They're listed apart from Needs you and never count
 // on the badge. A report is read once it's opened, and read ones leave the
 // Inbox for History's Reports tab.
-import type { RunReport, SessionInfo } from "../proto";
+import type { JobView, RunReport, SessionInfo } from "../proto";
 import { HOME } from "./fleet";
 import { atHost, HOST_RE } from "./routes";
 
@@ -51,6 +51,20 @@ export function headline(r: RunReport): string {
  * session may have its id: it's the run's only if it started when the run did. */
 export const reportSession = (r: RunReport, sessions: SessionInfo[]) =>
   sessions.find((s) => s.id === r.session && (r.started === 0 || s.created_unix === r.started)) ?? null;
+
+/** The job a report is a run of, by name, if it's among `jobs` on the report's
+ * host (#528): its `job_name`, which the daemon that ran it sets; or, on an
+ * older host's report, its label, or the label less a fallback run's
+ * " (fallback …)". Null for a run started by hand, a job that's gone, or jobs
+ * not read yet. */
+export function reportJob(r: RunReport, jobs: JobView[] | null): string | null {
+  if (!jobs) return null;
+  const has = (name: string) => jobs.some((v) => v.job.name === name);
+  if (r.job_name != null) return has(r.job_name) ? r.job_name : null;
+  if (has(r.job)) return r.job;
+  const base = r.job.replace(/ \(fallback [^)]*\)$/, "");
+  return base !== r.job && has(base) ? base : null;
+}
 
 /** A report's own page, on `host` (`#/report/7@box` for another host's, #503). */
 export const reportHash = (id: number, host: string = HOME) => `#/report/${id}${atHost(host)}`;

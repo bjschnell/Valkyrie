@@ -21,7 +21,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `f` · `F` | watch the selected session, or stop · Watch: up to four sessions side by side, live, the same as the web app's Watch tab ([Watch](usage.md#watch-several-sessions-side-by-side)) |
 | | `w` · `h` | away summary · past sessions, `↩` resumes one |
 | | `s` | elsewhere, the supervisor: what waits on you and what it did ([supervisor](supervisor.md)) |
-| | `u` | reports: what each unattended run left when it ended, read ones too; `↩` reads one, `s` opens its session while it's there. Unread ones are also listed under Reports in the Inbox ([reports](usage.md#reports-from-unattended-runs)) |
+| | `u` | reports: what each unattended run left when it ended, read ones too; `↩` reads one, `s` opens its session while it's there, and a scheduled job's report runs its job again (`r`) or opens it (`o`). Unread ones are also listed under Reports in the Inbox ([reports](usage.md#reports-from-unattended-runs)) |
 | | `W` | the selected session's repository wiki: read pages, `s` maps the repository, `S` rewrites stale pages ([wiki](wiki.md)) |
 | | `,` · `.` | settings · keys |
 | | `?` | the tutor: an agent that teaches Valkyrie, one lesson at a time |

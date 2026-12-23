@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { RunReport, SessionInfo } from "../proto";
-import { allReports, headline, inboxReports, outcome, parseReportHash, reportHash, reportSession, unreadReports } from "./reports";
+import type { JobView, RunReport, SessionInfo } from "../proto";
+import { allReports, headline, inboxReports, outcome, parseReportHash, reportHash, reportJob, reportSession, unreadReports } from "./reports";
 
 const report = (over: Partial<RunReport> = {}): RunReport => ({
   id: 1,
@@ -56,5 +56,18 @@ describe("reports", () => {
     // Another session took its id after a restart.
     expect(reportSession(report(), [s(4, 200)])).toBeNull();
     expect(reportSession(report(), [])).toBeNull();
+  });
+
+  it("finds the report's job on its host, by its name or, from an older host, its label (#528)", () => {
+    const jobs = (...names: string[]) => names.map((name) => ({ job: { name } }) as unknown as JobView);
+    // The daemon named it: that, while the job is there.
+    expect(reportJob(report({ job: "mail (fallback haiku)", job_name: "mail" }), jobs("mail"))).toBe("mail");
+    expect(reportJob(report({ job: "mail", job_name: "mail" }), jobs("other"))).toBeNull();
+    // An older host's report: its label, or the label less the fallback.
+    expect(reportJob(report({ job: "mail" }), jobs("mail"))).toBe("mail");
+    expect(reportJob(report({ job: "mail (fallback anthropic/haiku)" }), jobs("mail"))).toBe("mail");
+    // A run started by hand, a job removed, or jobs not read yet: none.
+    expect(reportJob(report({ job: "by-hand" }), jobs("mail"))).toBeNull();
+    expect(reportJob(report({ job: "mail" }), null)).toBeNull();
   });
 });

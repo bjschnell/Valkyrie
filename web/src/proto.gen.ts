@@ -1946,6 +1946,12 @@ export type RunReport = {
  */
 id: number, job: string, 
 /**
+ * The scheduled job it's a run of, by name, as the daemon that ran it
+ * knows it (backlog #528): a report's page opens it and runs it again.
+ * None for a run started by hand, and on a report filed before it was set.
+ */
+job_name?: string | null, 
+/**
  * The session the run was. It may be gone by the time the report is read,
  * and after a daemon restart another session may have its id: it's that
  * session only if its `created_unix` is `started`.
@@ -2409,7 +2415,12 @@ export type Unattended = {
 /**
  * The job it's a run of, as its report names it.
  */
-job: string, push: PushPolicy, 
+job: string, 
+/**
+ * The scheduled job's name, when it's one's run (backlog #528): `job`
+ * may say more ("mail (fallback haiku)"). None for a run started by hand.
+ */
+job_name?: string | null, push: PushPolicy, 
 /**
  * An ok end with nothing to say files no report (backlog #514).
  */

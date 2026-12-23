@@ -807,6 +807,7 @@ mod tests {
         RunReport {
             id,
             job: "mail".into(),
+            job_name: None,
             session: 7,
             started: 0,
             cwd: "/".into(),
