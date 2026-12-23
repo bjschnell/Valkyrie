@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PastSession, SearchHit, SessionInfo } from "../proto";
-import { chatGroup, chatHits, chatRanLabel, chatRows, groupChats, pastKeyOf, unread } from "./chats";
+import { chatGroup, chatHits, chatRanLabel, allChatRows, chatRows, groupChats, liveOf, pastKeyOf, unread } from "./chats";
 
 const NOW = new Date(2026, 11, 20, 15, 0).getTime();
 const H = 3_600_000;
@@ -40,6 +40,23 @@ describe("chats", () => {
     expect(rows[1]).toMatchObject({ unread: false, idled: false, cannot: "it ran on account /k/p.env" });
   });
 
+  it("lists every host's chats together, each with its host (#530)", () => {
+    const rows = allChatRows([
+      { host: "", sessions: [live(2)], past: [past("a")] },
+      { host: "box", sessions: [live(1), live(2)], past: [past("a", { last_ms: NOW - 90 * 60_000 })] },
+    ]);
+    expect(rows.map((r) => r.key)).toEqual(["s1@box", "pa@box", "s2", "s2@box", "pa"]);
+    expect(rows.map((r) => r.host)).toEqual(["box", "box", "", "box", ""]);
+  });
+
+  it("says which live chat a key still is (#530)", () => {
+    const list = [past("a", { session: 1, ended_ms: null }), past("b", { session: 2 }), past("c", { session: 9, ended_ms: null })];
+    expect(liveOf("a", [live(1), live(2)], list)).toBe(1);
+    expect(liveOf("b", [live(1), live(2)], list)).toBeNull();
+    expect(liveOf("c", [live(1)], list)).toBeNull();
+    expect(liveOf("a", [live(1, { exited: 0 })], list)).toBeNull();
+  });
+
   it("finds an ended chat's key by its folder and start (#498)", () => {
     const s = { cwd: "/h/assistant", created_unix: 1_000 };
     const list = [
@@ -71,7 +88,7 @@ describe("chats", () => {
 
   it("keeps the search hits that are chats", () => {
     const hits = [{ key: "a", chat: true }, { key: "b" }] as SearchHit[];
-    expect(chatHits(hits).map((h) => h.key)).toEqual(["a"]);
+    expect(chatHits(hits.map((hit) => ({ hit, host: "" }))).map((h) => h.hit.key)).toEqual(["a"]);
   });
 
   it("labels the chip with this chat's model over the settings'", () => {

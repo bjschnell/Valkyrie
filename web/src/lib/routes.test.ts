@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { docHash, HASH, itemHash, memoryShelf, moved, parseThing } from "./routes";
+import { docHash, HASH, itemHash, memoryShelf, moved, parseThing, chatHash, parseChatHash, pastChatHash } from "./routes";
 import { jobEditHash, jobHash, newJobHash } from "./jobs";
 import { HOME } from "./fleet";
 
@@ -73,5 +73,19 @@ describe("things on a host (#492)", () => {
     expect(parseThing("#/backlog")).toBeNull();
     expect(parseThing("#/s/3@box")).toBeNull();
     expect(parseThing("#/job/%E0")).toBeNull();
+  });
+});
+
+describe("chat addresses (#530)", () => {
+  it("name a chat, live or ended, on its host", () => {
+    for (const [hash, want] of [
+      [chatHash(12), { id: 12, host: "" }],
+      [chatHash(12, "box"), { id: 12, host: "box" }],
+      [pastChatHash("17-3"), { key: "17-3", host: "" }],
+      [pastChatHash("17-3", "box"), { key: "17-3", host: "box" }],
+    ] as const)
+      expect(parseChatHash(hash)).toEqual(want);
+    expect(parseChatHash("#/chat")).toBeNull();
+    expect(parseChatHash("#/chat/p/../x@box")).toBeNull();
   });
 });

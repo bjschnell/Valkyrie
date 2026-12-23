@@ -417,6 +417,7 @@ mod tests {
         ServerMsg::Queue {
             items,
             moves: Vec::new(),
+            replies: Vec::new(),
         }
     }
 

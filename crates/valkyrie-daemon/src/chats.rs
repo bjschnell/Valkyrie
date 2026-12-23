@@ -10,13 +10,19 @@ use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use valkyrie_proto::{
-    CHAT_AGENTS, ChatSettings, JobEnv, Reply, SessionKind, Size, SpawnSpec, chat_command,
+    CHAT_AGENTS, ChatReply, ChatSettings, JobEnv, Reply, SessionKind, Size, SpawnSpec, chat_command,
 };
 
 pub struct Chats {
     settings: Mutex<ChatSettings>,
     path: PathBuf,
+    /// Unread replies of chats that ended idle (backlog #530), oldest first.
+    /// In memory: they only keep a push on the phone until it's read.
+    replies: Mutex<Vec<ChatReply>>,
 }
+
+/// How many ended chats' unread replies are kept.
+const KEPT_REPLIES: usize = 50;
 
 impl Chats {
     pub fn load(path: PathBuf) -> Self {
@@ -27,7 +33,27 @@ impl Chats {
         Self {
             settings: Mutex::new(settings),
             path,
+            replies: Mutex::default(),
         }
+    }
+
+    pub(crate) fn keep_reply(&self, reply: ChatReply) {
+        let mut kept = self.replies.locked();
+        kept.push(reply);
+        let over = kept.len().saturating_sub(KEPT_REPLIES);
+        kept.drain(..over);
+    }
+
+    pub(crate) fn kept_replies(&self) -> Vec<ChatReply> {
+        self.replies.locked().clone()
+    }
+
+    /// Whether it had one for ended chat `key`.
+    pub(crate) fn drop_reply(&self, key: &str) -> bool {
+        let mut kept = self.replies.locked();
+        let before = kept.len();
+        kept.retain(|r| r.key != key);
+        kept.len() != before
     }
 
     pub(crate) fn get(&self) -> ChatSettings {

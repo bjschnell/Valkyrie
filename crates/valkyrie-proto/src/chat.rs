@@ -71,6 +71,22 @@ pub struct Moved {
     pub cwd: PathBuf,
 }
 
+/// A chat's reply nobody has opened yet (backlog #530).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ChatReply {
+    /// The chat's history key, which outlives its session: a chat ends once it
+    /// idles, often before a push about it is tapped.
+    pub key: String,
+    pub name: String,
+    /// Its last line, as its row says it.
+    #[serde(default)]
+    pub text: String,
+    /// Which turn: each is news once.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub seq: u64,
+}
+
 /// Where and as what a chat moves (backlog #497), for a client to send.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatMoveTo {

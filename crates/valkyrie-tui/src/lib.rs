@@ -157,6 +157,14 @@ pub fn set_remote(host: String) {
     let _ = REMOTE.set(host);
 }
 
+/// Set by `valk --remote HOST --chat`: open on a new chat (backlog #530).
+static ON_NEW_CHAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opens the TUI on Chat, asking a new chat's first message (backlog #530).
+pub fn open_on_new_chat() {
+    ON_NEW_CHAT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn remote() -> Option<&'static str> {
     REMOTE.get().map(String::as_str)
 }
@@ -721,6 +729,11 @@ impl App {
         self.load_glance().await;
         if let Some(id) = attach_to {
             self.attach(id).await;
+        } else if ON_NEW_CHAT.load(std::sync::atomic::Ordering::Relaxed) {
+            self.go_section(Section::Chat).await;
+            if let Some(page) = &mut self.chats_page {
+                page.ask_new();
+            }
         } else if self.settings.open_on_chat {
             // Open on: chat (#499). The Inbox's count still says what waits on you.
             self.go_section(Section::Chat).await;
@@ -3288,7 +3301,13 @@ impl App {
     /// Opens host `name`'s sessions: `valk --remote NAME` in a session of its
     /// own, or the one already open for it.
     async fn open_host(&mut self, name: String) {
-        let title = format!("on {name}");
+        self.open_remote(name.clone(), format!("on {name}"), &[])
+            .await
+    }
+
+    /// `valk --remote NAME` with `args` in the session called `title`, or the
+    /// one already open for it.
+    async fn open_remote(&mut self, name: String, title: String, args: &[&str]) {
         let running = self
             .sessions
             .iter()
@@ -3304,7 +3323,11 @@ impl App {
         };
         let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
         let spec = SpawnSpec {
-            command: vec![exe, "--remote".into(), name.clone()],
+            command: [exe.as_str(), "--remote", name.as_str()]
+                .iter()
+                .chain(args)
+                .map(|a| (*a).to_owned())
+                .collect(),
             cwd: None,
             name: Some(title),
             size,
@@ -5234,7 +5257,20 @@ impl App {
                     {
                         self.home_detail = true;
                     }
-                    _ if selected.is_some() => self.attach(selected.unwrap()).await,
+                    _ if selected.is_some() => {
+                        let id = selected.unwrap();
+                        let chat = self.sessions.iter().any(|s| s.id == id && s.kind.is_chat());
+                        if chat {
+                            // A chat's question is Chat's: detaching lands there
+                            // (backlog #530).
+                            self.open_chats().await;
+                            self.park();
+                        }
+                        self.attach(id).await;
+                        if chat {
+                            self.unpark_unless_attached();
+                        }
+                    }
                     Some(InboxRow::Move(i))
                         if self.moves[i].kind == valkyrie_proto::MoveKind::Merge
                             && matches!(self.moves[i].door, valkyrie_proto::Door::Pr { .. }) =>
@@ -5725,11 +5761,19 @@ impl App {
     async fn load_chats(&mut self) {
         let settings = self.client.chat_settings(None).await;
         let past = self.client.history().await;
+        // Not under `--remote`: that machine's chat host is its own user's
+        // choice for there, and you're already on the one you picked. An
+        // older daemon knows none.
+        let (hosts, chat_host) = match remote() {
+            None => self.client.chat_host(None).await.unwrap_or_default(),
+            Some(_) => Default::default(),
+        };
         let live = self.live_chats();
         let Some(page) = &mut self.chats_page else {
             return;
         };
         page.live_at = live;
+        page.set_hosts(&hosts, chat_host);
         match settings {
             Ok(s) => page.settings = Some(s),
             Err(e) => self.status = format!("couldn't read the chat settings: {e:#}"),
@@ -5820,7 +5864,14 @@ impl App {
             chats::Do::OpenMove { chat, name } => self.open_chat_move(chat, name).await,
             // Over Chat: Esc comes back to it (backlog #526).
             chats::Do::OpenReport(id) => self.open_report(id).await,
-            chats::Do::Save(settings) => match self.client.chat_settings(Some(settings)).await {
+            chats::Do::OnHost(name) => {
+                self.park();
+                let title = format!("chat on {name}");
+                self.open_remote(name, title, &["--chat"]).await;
+                self.unpark_unless_attached();
+                return false;
+            }
+            chats::Do::Save(settings, host) => match self.save_chats(settings, host).await {
                 Ok(s) => {
                     if let Some(page) = &mut self.chats_page {
                         page.saved(s);
@@ -5835,6 +5886,22 @@ impl App {
             },
         }
         true
+    }
+
+    /// Saves the chat settings, and the chat host when it changed (#530).
+    async fn save_chats(
+        &mut self,
+        settings: valkyrie_proto::ChatSettings,
+        host: Option<String>,
+    ) -> Result<valkyrie_proto::ChatSettings> {
+        let saved = self.client.chat_settings(Some(settings)).await?;
+        if host.is_some() {
+            let (hosts, chat_host) = self.client.chat_host(host).await?;
+            if let Some(page) = &mut self.chats_page {
+                page.set_hosts(&hosts, chat_host);
+            }
+        }
+        Ok(saved)
     }
 
     /// Opens Move to a project on chat `chat` (backlog #497), and has the
@@ -7369,7 +7436,7 @@ impl App {
             self.show_ping(Ping::notice(&text, sound));
             return Ok(true);
         }
-        if let ServerMsg::Queue { items, moves } = msg {
+        if let ServerMsg::Queue { items, moves, .. } = msg {
             let viewing = self.pane_ids();
             self.pinger.on_queue(&items, &viewing, Instant::now());
             let anchor = self.anchor();
@@ -12636,6 +12703,7 @@ mod tests {
         let mut listener = valkyrie_proto::ipc::Listener::bind(&socket).unwrap();
         let sent: Sent = Default::default();
         let (kept, mut listed) = (sent.clone(), sessions.clone());
+        let mut chat_host: Option<String> = None;
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let (mut rd, mut wr) = tokio::io::split(stream);
@@ -12739,7 +12807,17 @@ mod tests {
                     }
                     ClientMsg::Hosts { set, .. } => Reply::Hosts {
                         hosts: set.unwrap_or_else(|| vec!["box".into()]),
+                        chat_host: None,
                     },
+                    ClientMsg::ChatHost { set, .. } => {
+                        if let Some(set) = set {
+                            chat_host = Some(set).filter(|h| !h.is_empty());
+                        }
+                        Reply::Hosts {
+                            hosts: vec!["box:7900".into()],
+                            chat_host: chat_host.clone(),
+                        }
+                    }
                     ClientMsg::FollowMain { on, .. } => Reply::FollowMain {
                         state: valkyrie_proto::FollowMainState {
                             on: on.unwrap_or(false),
@@ -12877,6 +12955,61 @@ mod tests {
             })
             .collect();
         assert_eq!(started, [("hello there".to_owned(), None)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The chat host (backlog #530): picked in Chat's settings, `n` then opens
+    /// that host's Chat in a session of its own, and only one of them.
+    #[tokio::test]
+    async fn a_far_chat_host_opens_its_chat_over_remote() {
+        use valkyrie_proto::ClientMsg;
+        let dir = std::env::temp_dir().join(format!("valk-tui-chathost-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        app.on_input(b"gc".to_vec()).await;
+        // The dialog opens on the host: one right is box, by name alone.
+        app.on_input(b", \r".to_vec()).await;
+        assert!(
+            sent.lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, ClientMsg::ChatHost { set: Some(h), .. } if h == "box"))
+        );
+        let page = app.chats_page.as_ref().unwrap();
+        assert_eq!(page.chat_host.as_deref(), Some("box"));
+        app.on_input(b"n".to_vec()).await;
+        let command = sent.lock().unwrap().iter().find_map(|m| match m {
+            ClientMsg::Spawn { spec, .. } => Some((spec.command[1..].to_vec(), spec.name.clone())),
+            _ => None,
+        });
+        let (args, name) = command.expect("n opened box");
+        assert_eq!(args, ["--remote", "box", "--chat"]);
+        assert_eq!(name.as_deref(), Some("chat on box"));
+        assert!(
+            !sent
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, ClientMsg::StartChat { .. })),
+            "nothing started here"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat's row in Needs you opens it through Chat: detaching lands there
+    /// (backlog #530).
+    #[tokio::test]
+    async fn a_waiting_chat_opens_through_chat() {
+        let dir = std::env::temp_dir().join(format!("valk-tui-askchat-{}", std::process::id()));
+        let mut chat = info(2);
+        chat.kind = valkyrie_proto::SessionKind::Chat;
+        let (mut app, _) = answering_app(&dir, vec![info(1), chat]).await;
+        app.home_cols.set(140);
+        app.queue = vec![queued(2)];
+        app.cursor_moved = true;
+        app.selected = 1; // under the composer
+        assert_eq!(app.selection().0, Some(2));
+        app.on_home_key(HomeKey::Enter).await;
+        assert!(app.chats_page.is_some() || matches!(app.parked, Some(Parked::Chats(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -14798,12 +14931,14 @@ mod tests {
         app.on_push(ServerMsg::Queue {
             items: vec![queued(1)],
             moves: vec![],
+            replies: Vec::new(),
         })
         .unwrap();
         assert_eq!(app.selected, 1, "the TUI opens on what waits");
         app.on_push(ServerMsg::Queue {
             items: vec![],
             moves: vec![],
+            replies: Vec::new(),
         })
         .unwrap();
         assert_eq!(
@@ -14817,6 +14952,7 @@ mod tests {
         app.on_push(ServerMsg::Queue {
             items: vec![queued(1)],
             moves: vec![],
+            replies: Vec::new(),
         })
         .unwrap();
         // Session 1's ask came in above; Sessions still lists all three, so the
@@ -14826,6 +14962,7 @@ mod tests {
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
             moves: vec![],
+            replies: Vec::new(),
         })
         .unwrap();
         assert_eq!(app.selection(), (Some(1), app.queue.get(1)));
@@ -14836,6 +14973,7 @@ mod tests {
         app.on_push(ServerMsg::Queue {
             items: vec![queued(3), queued(2), queued(1)],
             moves: vec![],
+            replies: Vec::new(),
         })
         .unwrap();
         assert_eq!((app.selected, app.selection()), (6, (Some(3), None)));
@@ -14846,6 +14984,7 @@ mod tests {
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
             moves: vec![],
+            replies: Vec::new(),
         })
         .unwrap();
         assert_eq!((app.selected, app.selection()), (5, (Some(3), None)));
@@ -15545,6 +15684,7 @@ mod tests {
                 ),
                 mv(MoveKind::Ship, "ship #359", Door::Item { id: 41 }),
             ],
+            replies: Vec::new(),
         })
         .unwrap();
         assert_eq!(app.need_you(), 2);
@@ -15585,6 +15725,7 @@ mod tests {
         app.on_push(ServerMsg::Queue {
             items: vec![],
             moves: vec![],
+            replies: Vec::new(),
         })
         .unwrap();
         assert_eq!(app.need_you(), 0);

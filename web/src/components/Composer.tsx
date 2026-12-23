@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { HOME } from "../lib/fleet";
 import { HASH, chatHash } from "../lib/routes";
 import { chatRanLabel } from "../lib/chats";
 import { base, itemRef, priority, startAgent, MODEL_CHOICES } from "../lib/backlog";
@@ -17,7 +18,7 @@ import {
 } from "../lib/compose";
 import { repoChoices } from "../lib/repos";
 import { age } from "../lib/time";
-import { addItem, chatSettings, launchItem, startChat, startTask, supervisorLog, supervisorWatch, toast, useApp } from "../store";
+import { addItem, chatSettings, launchItem, startChat, startTask, statusOn, supervisorLog, supervisorWatch, toast, useApp } from "../store";
 import { useCached } from "../cache";
 import { useRepos } from "./Repos";
 import { MAC } from "./Terminal";
@@ -112,7 +113,11 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
   const [inChat, setInChat] = useState(chat);
   // This chat's model, picked on the chip; null: the settings'.
   const [chatModel, setChatModel] = useState<string | null>(null);
-  const { data: settings } = useCached("chat-settings", chatSettings);
+  // Chats start on the chat host (#530), on that host's settings.
+  const chatHost = useApp((s) => s.chatHost);
+  const chatStatus = useApp((s) => statusOn(s, chatHost));
+  const { data: settings } = useCached(`chat-settings@${chatHost}`, () => chatSettings(chatHost), undefined, chatHost);
+  useEffect(() => setChatModel(null), [chatHost]);
   const [busy, setBusy] = useState(false);
   const [hi, setHi] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -168,11 +173,13 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
     run(async () => {
       if (what.kind !== "task") return;
       if (inChat) {
+        // Enter gets here too: the draft stays.
+        if (!chatHostKnown) return;
         try {
-          const id = await startChat(what.text, chatModel);
+          const id = await startChat(what.text, chatModel, chatHost);
           done();
           navigator.vibrate?.(10);
-          location.hash = chatHash(id);
+          location.hash = chatHash(id, chatHost);
         } catch (e) {
           toast(`Couldn't start the chat: ${(e as Error).message}`);
         }
@@ -249,7 +256,10 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
     else if (what.kind === "batch") batch();
   };
 
-  const offline = status !== "open";
+  // Never another host in its place: that could be another account.
+  const chatDown = inChat && chatHost !== HOME && chatStatus !== "open";
+  const chatHostKnown = useApp((s) => s.chatHostKnown);
+  const offline = status !== "open" || chatDown || (inChat && !chatHostKnown);
   const canStart = !busy && !offline && (what.kind === "task" || what.kind === "batch");
   const primary = what.kind === "batch" ? `Review and start ${what.lines.length}` : "Start";
   const go = () => (what.kind === "batch" ? batch() : void start());
@@ -262,11 +272,16 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
   };
   const chips = (
     <div className="composer-chips">
-      <RepoChip repo={repo} list={list} onPick={pickPlace} chat={inChat} />
+      <RepoChip repo={repo} list={list} onPick={pickPlace} chat={inChat} chatHost={chatHost} />
       {inChat ? (
         <ChatModelChip settings={settings} model={chatModel} onPick={setChatModel} />
       ) : (
         <AgentChip ran={ran} onPick={setPickedRan} />
+      )}
+      {chatDown && (
+        <a className="composer-chip none" role="status" href={HASH.connections}>
+          {chatHost} {chatStatus === "unpaired" ? "isn't paired with this browser" : "isn't connected"}
+        </a>
       )}
     </div>
   );
@@ -385,18 +400,21 @@ export function RepoChip({
   list,
   onPick,
   chat = false,
+  chatHost = HOME,
 }: {
   repo: string | null;
   list: ReturnType<typeof useRepos>["list"];
   onPick: (r: string) => void;
   chat?: boolean;
+  chatHost?: string;
 }) {
   const choices = repoChoices(list, repo);
+  const chatPlace = chatHost === HOME ? "Chat" : `Chat on ${chatHost}`;
   return (
     <label className="composer-chip">
       <span className="sr-only">Where it runs</span>
       <select value={chat ? CHAT_PLACE : (repo ?? "")} onChange={(e) => onPick(e.target.value)}>
-        <option value={CHAT_PLACE}>Chat</option>
+        <option value={CHAT_PLACE}>{chatPlace}</option>
         <option value="">no repo</option>
         {choices.map((c) => (
           <option key={c.repo} value={c.repo}>
@@ -404,7 +422,7 @@ export function RepoChip({
           </option>
         ))}
       </select>
-      <span aria-hidden="true">{chat ? "Chat" : repo ? base(repo) : "no repo"} ▾</span>
+      <span aria-hidden="true">{chat ? chatPlace : repo ? base(repo) : "no repo"} ▾</span>
     </label>
   );
 }

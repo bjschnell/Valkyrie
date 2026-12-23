@@ -374,6 +374,8 @@ impl Registry {
             ..Default::default()
         };
         let reply = spawn_with(self, spec, run.conversation.clone())?;
+        // You went on from it: its reply is no news (backlog #530).
+        self.drop_reply(key);
         if let Reply::Session { info } = &reply
             && let Ok(session) = self.get(info.id)
         {
