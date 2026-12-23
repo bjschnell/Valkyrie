@@ -5,11 +5,11 @@
 //! Evidence it reads: where the decision came from (the quote it was learned
 //! from), its reach (sessions it was served to, reads on request), a policy's
 //! overrides, the failure it came from coming back, its files changing under
-//! it, its review date, and no session getting it. The user restating it in a
-//! correction (#549) and the review date for every decision (#534) plug in
-//! where the TODOs say.
+//! it, the user saying it again in a correction (#549), its review date
+//! (#534), and no session getting it.
 
 use crate::outcome::{self, Record};
+use crate::restated::{self, Restated};
 use crate::served::{Layer, Serve};
 use crate::{Store, stale};
 use std::collections::BTreeSet;
@@ -26,6 +26,8 @@ pub const QUOTED: usize = 3;
 pub struct Logs {
     pub serves: Vec<Serve>,
     pub outcomes: Vec<Record>,
+    /// `Store::restated`: corrections that said a decision again.
+    pub restated: Vec<Restated>,
     /// `Store::recurred`: a decision's failure, in how many sessions since.
     pub recurred: Vec<(u32, usize)>,
     /// `Store::unserved`: days no session got it.
@@ -83,17 +85,28 @@ fn card(d: &Decision, logs: &Logs, churn: Option<String>, now: u64) -> DecisionC
         DecisionKind::Policy => outcome::summary(&logs.outcomes, d, QUOTED),
         _ => None,
     };
-    // TODO(#549): the user saying it again in a correction since it was
-    // accepted, from `restated::for_decision`, newest first.
-    let restated: Vec<Restatement> = Vec::new();
+    let restated: Vec<Restatement> =
+        restated::for_decision(&logs.restated, d.id, stale::confirmed(d))
+            .into_iter()
+            .map(|r| Restatement {
+                at: r.at,
+                session: r.session.clone(),
+                said: r.said.clone(),
+            })
+            .collect();
     let recurred = logs
         .recurred
         .iter()
         .find(|(id, _)| *id == d.id)
         .map_or(0, |(_, n)| *n);
-    // TODO(#534): `stale::past_review` once every unpinned, non-constraint
-    // decision has a review date; today only those about things that change.
-    let past_review = stale::due(d, now);
+    let past_review = stale::due(d, now).or_else(|| {
+        stale::past_review(d, now).then(|| {
+            format!(
+                "past its review date: last confirmed {}",
+                stale::accepted_on(d).unwrap_or_else(|| "?".to_owned())
+            )
+        })
+    });
     let unserved = logs
         .unserved
         .iter()
@@ -177,6 +190,7 @@ impl Store {
         let serves = self.served(root, now);
         Logs {
             outcomes: self.outcomes(root, now),
+            restated: self.restated(root, now),
             recurred: self.recurred(root, decisions),
             unserved: crate::served::unserved(decisions, &serves, now),
             serves,
@@ -262,7 +276,8 @@ mod tests {
 
     #[test]
     fn what_needs_a_look_comes_first_then_what_works_then_the_quiet_oldest_first() {
-        let now = 200 * DAY;
+        // Before the undated ones' 60 days are up (#2, the oldest, at day 70).
+        let now = 69 * DAY;
         let mut retired = decision(9, DecisionKind::Decision, DAY);
         retired.status = DecisionStatus::Retired;
         let mut dated = decision(4, DecisionKind::Decision, DAY);
@@ -280,10 +295,10 @@ mod tests {
         // #3 overridden in three sessions of three: flagged. #5 kept going once
         // and wasn't overridden: working.
         let outcomes = vec![
-            record("a", 3, true, 100 * DAY),
-            record("b", 3, true, 101 * DAY),
-            record("c", 3, true, 102 * DAY),
-            record("a", 5, false, 100 * DAY),
+            record("a", 3, true, 60 * DAY),
+            record("b", 3, true, 61 * DAY),
+            record("c", 3, true, 62 * DAY),
+            record("a", 5, false, 60 * DAY),
         ];
         let logs = Logs {
             outcomes,
@@ -308,6 +323,50 @@ mod tests {
         assert_eq!(got[1].recurred, 2);
         assert!(got[3].past_review.is_some());
         assert_eq!(got[5].accepted, 20 * DAY);
+    }
+
+    #[test]
+    fn said_again_since_accepted_or_past_its_date_needs_a_look() {
+        let now = 100 * DAY;
+        let decisions = vec![
+            decision(1, DecisionKind::Gotcha, 50 * DAY),
+            decision(2, DecisionKind::Decision, 30 * DAY),
+            decision(3, DecisionKind::Constraint, DAY),
+        ];
+        let said = |session: &str, at: u64| Restated {
+            decision: 1,
+            session: session.into(),
+            at,
+            said: format!("said in {session}"),
+        };
+        let logs = Logs {
+            // The one before it was confirmed doesn't count.
+            restated: vec![
+                said("old", 40 * DAY),
+                said("a", 60 * DAY),
+                said("b", 70 * DAY),
+            ],
+            ..Logs::default()
+        };
+        let got = cards(&decisions, &logs, |_| None, now);
+        assert_eq!(
+            ids(&got),
+            [
+                (1, CardGroup::Look),
+                (2, CardGroup::Look),
+                (3, CardGroup::Quiet)
+            ]
+        );
+        let sessions: Vec<&str> = got[0].restated.iter().map(|r| r.session.as_str()).collect();
+        assert_eq!(sessions, ["b", "a"]);
+        assert!(got[0].past_review.is_none());
+        // Accepted day 30, reviewed every 60 days: due at 90.
+        assert!(
+            got[1]
+                .past_review
+                .as_deref()
+                .is_some_and(|p| p.starts_with("past its review date"))
+        );
     }
 
     #[test]
