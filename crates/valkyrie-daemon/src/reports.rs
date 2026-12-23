@@ -100,6 +100,7 @@ impl Reports {
             at_ms: now_ms,
             read: false,
             push: run.push,
+            place: run.place,
             waiting: !ending.ok,
         };
         tracing::info!(id = report.id, session, job = %report.job, ok = report.ok, "filed a report");
@@ -329,6 +330,7 @@ mod tests {
             job_name: None,
             push: PushPolicy::Always,
             quiet: false,
+            ..Default::default()
         }
     }
 
@@ -562,6 +564,7 @@ mod tests {
             at_ms,
             read,
             push: PushPolicy::Never,
+            place: Default::default(),
             waiting: false,
         };
         let now = KEEP_READ_MS + 100;

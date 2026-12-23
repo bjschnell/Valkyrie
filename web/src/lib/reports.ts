@@ -34,11 +34,45 @@ function merged(
   return all.sort((a, b) => b.r.at_ms - a.r.at_ms);
 }
 
-/** The Inbox's reports: home's unread ones and each connected far host's,
- * merged newest first, each tagged by its host. One waiting in Needs you is
- * drawn there instead (#527). */
+/** A personal report (#526): the owning daemon filed it for Chat. One from a
+ * daemon too old to say is a project's. */
+export const isPersonal = (r: Pick<RunReport, "place">) => r.place === "personal";
+
+/** The Inbox's reports: home's unread project ones and each connected far
+ * host's, merged newest first, each tagged by its host. Personal ones are
+ * Chat's (#526); one waiting in Needs you is drawn there instead (#527). */
 export const inboxReports = (home: RunReport[], far: { host: string; reports: RunReport[] }[]) =>
-  merged(home, far, (r) => !r.read && !waits(r));
+  merged(home, far, (r) => !r.read && !isPersonal(r) && !waits(r));
+
+/** How many rows Chat's Reports group keeps when the unread ones are fewer. */
+export const CHAT_REPORTS = 5;
+
+/** Chat's Reports group (#526): every connected host's personal reports, newest
+ * first, each tagged by its host. All the unread ones, topped up with the
+ * newest read ones to `CHAT_REPORTS` rows, so it doesn't empty the moment you
+ * read one. The rest are in History's Reports. One waiting in Needs you is
+ * drawn there instead (#527). */
+export function chatReports(home: RunReport[], far: { host: string; reports: RunReport[] }[]): HostReport[] {
+  const all = merged(home, far, (r) => isPersonal(r) && !waits(r));
+  const room = Math.max(0, CHAT_REPORTS - all.filter(({ r }) => !r.read).length);
+  let read = 0;
+  return all.filter(({ r }) => !r.read || read++ < room);
+}
+
+/** The first message of a chat that replies to report `r` (#526): what ran,
+ * how it went and when, then its message quoted, left for you to add to. */
+export function replySeed(r: RunReport, host: string = HOME): string {
+  const when = new Date(r.at_ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const on = host === HOME ? "" : ` on ${host}`;
+  const quoted = r.message.trim()
+    ? r.message
+        .trim()
+        .split("\n")
+        .map((l) => (l ? `> ${l}` : ">"))
+        .join("\n")
+    : "> (no message)";
+  return `About the report from job "${r.job}"${on} (${outcome(r)}, ${when}):\n\n${quoted}\n\n`;
+}
 
 /** The failed runs waiting in Needs you (#527): home's and each connected far
  * host's, each tagged by its host. */

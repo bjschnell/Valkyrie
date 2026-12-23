@@ -4,6 +4,7 @@
 //! History's Reports: read ones included, newest first. Opening a report marks
 //! it read. A scheduled job's report opens its job (`o`) and runs it again
 //! (`r`, backlog #528), while the job is there.
+//! `c` replies: a new chat that opens with the report quoted (#526).
 
 use crate::theme::Theme;
 use crate::{age, fit, next_key};
@@ -20,6 +21,8 @@ pub(crate) enum Do {
     Read(u64),
     /// Attach to the run's session, while it's there.
     Attach(SessionId),
+    /// Start a chat seeded with this report (backlog #526).
+    Reply(u64),
     /// Open the report's job on the Jobs page.
     OpenJob(String),
     /// Run the report's job now, as the job page's `r` does.
@@ -116,6 +119,7 @@ impl Page {
                         Some(s) => out.push(Do::Attach(s)),
                         None => out.push(Do::Say("its session is gone".into())),
                     },
+                    b"c" if r.is_some() => out.push(Do::Reply(id)),
                     b"o" | b"r" => match (r.and_then(&job), r) {
                         (Some(name), _) if key == b"o" => out.push(Do::OpenJob(name)),
                         (Some(name), _) => out.push(Do::RunJob(name)),
@@ -213,6 +217,7 @@ impl Page {
                 if has_session(r) {
                     hints.extend(hint(" s ", "session "));
                 }
+                hints.extend(hint(" c ", "reply "));
                 hints.extend(hint(" esc ", "back "));
                 (format!(" {} ", r.job), lines, hints, "j/k scroll")
             }
@@ -322,6 +327,7 @@ mod tests {
             at_ms: 0,
             read,
             push: Default::default(),
+            place: Default::default(),
             waiting: false,
         }
     }
@@ -379,6 +385,11 @@ mod tests {
             page.keys(b"r", &list, |_| None, no_job),
             [Do::Say("mail isn't a scheduled job here".into())]
         );
+        // `c` replies in a new chat, job or not (#526): `r` is Run again's.
+        assert!(matches!(
+            page.keys(b"c", &list, |_| None, no_job)[..],
+            [Do::Reply(_)]
+        ));
     }
 
     #[test]

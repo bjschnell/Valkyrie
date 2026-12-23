@@ -16,6 +16,7 @@ import {
   jobHash,
   newJobHash,
   nextLine,
+  reportsTo,
   runLength,
   runOutcome,
   runSession,
@@ -66,6 +67,7 @@ function JobRow({ v, picked, host, tagged }: { v: JobView; picked: boolean; host
             {tagged && <HostTag host={host} />}
             {describeRun(j)}
             {j.quiet && " · quiet"}
+            {reportsTo(j) !== "auto" && ` · reports to ${reportsTo(j)}`}
             {v.last && ` · last ${runOutcome(v.last)}`}
           </span>
         </span>
@@ -334,6 +336,12 @@ export function JobPage({ name, host }: { name: string; host: string }) {
               <dd>Quiet if it says nothing: no report, no push</dd>
             </>
           )}
+          {reportsTo(j) !== "auto" && (
+            <>
+              <dt>Reports</dt>
+              <dd>{reportsTo(j) === "chat" ? "In Chat, whatever its folder" : "In the Inbox, whatever its folder"}</dd>
+            </>
+          )}
         </dl>
         <div className="job-actions">
           <button className="primary" onClick={runNow} title="Start a run now (r)">
@@ -503,6 +511,17 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
             ))}
           </div>
           <span className="field-about">Quiet: a run that exits 0 with no output (an agent's empty reply) files no report and pushes nothing. A failure, a timeout or any output still reports.</span>
+        </div>
+        <div className="field">
+          <span className="field-label">Reports</span>
+          <div className="seg" role="radiogroup" aria-label="Where its reports go">
+            {(["auto", "chat", "inbox"] as const).map((r) => (
+              <button key={r} role="radio" aria-checked={d.reports === r} className={`seg-item ${d.reports === r ? "on" : ""}`} onClick={() => set("reports", r)}>
+                {r === "auto" ? "by folder" : r === "chat" ? "in Chat" : "in the Inbox"}
+              </button>
+            ))}
+          </div>
+          <span className="field-about">By folder: a job in a project repo reports to the Inbox, anything else to Chat's Reports.</span>
         </div>
         {err && (
           <p className="job-form-err" role="alert">

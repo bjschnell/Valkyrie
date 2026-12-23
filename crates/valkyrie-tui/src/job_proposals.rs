@@ -112,6 +112,7 @@ mod tests {
             timeout_secs: None,
             paused: false,
             quiet: false,
+            reports: None,
             run: JobRun::Command {
                 argv: vec!["sh".into(), "-c".into(), script.into()],
                 env: JobEnv::File("/h/.config/valk/b2.env".into()),

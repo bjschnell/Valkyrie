@@ -331,6 +331,7 @@ mod tests {
             at_ms: 0,
             read: false,
             push: PushPolicy::Always,
+            place: Default::default(),
             waiting: false,
         }
     }

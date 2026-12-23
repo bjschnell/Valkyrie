@@ -827,6 +827,7 @@ mod tests {
             at_ms: 0,
             read,
             push,
+            place: Default::default(),
             waiting: false,
         }
     }
@@ -910,6 +911,7 @@ mod tests {
                 timeout_secs: None,
                 paused: false,
                 quiet: false,
+                reports: None,
                 run: JobRun::Command {
                     argv: vec!["true".into()],
                     env: JobEnv::Inherit,

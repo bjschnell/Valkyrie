@@ -65,7 +65,7 @@ pub use job::{
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use quota::{PlanQuota, Quota, QuotaLimit};
-pub use report::{PushPolicy, RunReport, Unattended};
+pub use report::{Place, PushPolicy, RunReport, Unattended};
 pub use repos::{
     ContextProfile, FolderProfile, KnownRepo, PROFILE_ENV, RepoEdit, RepoList, ScanFolder,
 };

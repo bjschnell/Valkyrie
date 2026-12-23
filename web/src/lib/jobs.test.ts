@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Job, JobRunRecord, JobView } from "../proto";
 import { HOME } from "./fleet";
-import { addHost, agentModel, mergeJobs, describeRun, emptyDraft, fromDraft, joinArgv, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
+import { addHost, agentModel, mergeJobs, describeRun, emptyDraft, fromDraft, joinArgv, reportsTo, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
 
 const run = (over: Partial<JobRunRecord> = {}): JobRunRecord => ({
   id: 1,
@@ -58,6 +58,7 @@ describe("jobs", () => {
       ...agentJob,
       paused: false,
       quiet: false,
+      reports: null,
       timeout_secs: null,
       run: { ...agentJob.run, permission: null, mcp_config: null },
     });
@@ -84,6 +85,15 @@ describe("jobs", () => {
     expect(fromDraft({ ...toDraft(quiet), quiet: false }, quiet)).toMatchObject({ quiet: false });
     expect(runOutcome(run({ ended_ms: 1_001_000, ok: true, quiet: true }))).toBe("ok · quiet");
     expect(runOutcome(run({ ended_ms: 1_001_000, ok: true }))).toBe("ok");
+  });
+
+  it("carries a job's reports override through the form, and auto clears it (#526)", () => {
+    expect(toDraft(agentJob).reports).toBe("auto");
+    const chat: Job = { ...agentJob, reports: "personal" };
+    expect(reportsTo(chat)).toBe("chat");
+    expect(fromDraft(toDraft(chat), chat)).toMatchObject({ reports: "personal" });
+    expect(fromDraft({ ...toDraft(chat), reports: "inbox" }, chat)).toMatchObject({ reports: "project" });
+    expect(fromDraft({ ...toDraft(chat), reports: "auto" }, chat)).toMatchObject({ reports: null });
   });
 
   it("won't build an agent job that names no account, and leaves the rest to the daemon", () => {
