@@ -529,6 +529,17 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
                     d.fresh.review.as_deref().unwrap_or("")
                 ));
             }
+            let today = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            for d in valkyrie_context::stale::past_due(&list, today) {
+                text.push('\n');
+                text.push_str(&valkyrie_context::stale::past_review_line(
+                    d,
+                    &crate::context::valk_command(),
+                ));
+            }
             let root = valkyrie_context::project::root(cwd);
             let store = valkyrie_context::Store::new(crate::context::store_base());
             for (id, times) in store.recurred(&root, &list) {
