@@ -343,6 +343,10 @@ export const jobsOn = (s: State, host: string): JobView[] | null => (host === HO
 export const sessionsOn = (s: State, host: string): SessionInfo[] =>
   host === HOME ? s.sessions : (s.hosts[host]?.sessions ?? NO_SESSIONS);
 export const bootOn = (s: State, host: string): number => (host === HOME ? s.boot : (s.hosts[host]?.boot ?? 0));
+/** Why `host`'s supervisor flagged its `session`, if it did. Session ids repeat across
+ * hosts, so another's queue never answers for it (#555). */
+export const flagOn = (s: Pick<State, "queue" | "hosts">, host: string, session: number): string | undefined =>
+  (host === HOME ? s.queue : s.hosts[host]?.queue)?.find((q) => q.session === session)?.flag?.reason;
 /** `host`'s connection status; a far one with no token is unpaired. */
 export const statusOn = (s: State, host: string): Status => (host === HOME ? s.status : (s.hosts[host]?.status ?? "unpaired"));
 
