@@ -44,6 +44,11 @@ const SUBAGENT_EVENTS: &[&str] = &[
     "Notification",
 ];
 
+/// The session-only plugin holding the `valkyrie` skill, under the agent's
+/// support directory: `.claude-plugin/plugin.json` and
+/// `skills/valkyrie/SKILL.md`.
+pub const PLUGIN_DIR: &str = "valkyrie-plugin";
+
 impl Adapter for Claude {
     fn restore(&self, command: &[String], conversation: Option<&str>) -> Option<Vec<String>> {
         crate::restore::claude(command, conversation)
@@ -52,13 +57,28 @@ impl Adapter for Claude {
         "claude"
     }
 
-    fn prepare(&self, command: &mut Vec<String>, hook_exe: &Path, _support: &Path) {
+    /// Valkyrie's hooks in `--settings`, and its `valkyrie` skill as a plugin
+    /// for this session only (`--plugin-dir`, backlog #533), which the daemon
+    /// writes into `support` before the spawn. The context hook is told the
+    /// skill is there (`--with-skill`), so the session start points at it
+    /// instead of carrying its text.
+    fn prepare(&self, command: &mut Vec<String>, hook_exe: &Path, support: &Path) {
         let exe = shell_quote(hook_exe);
         let settings = hook_settings(
             &format!("{exe} hook claude 2>/dev/null || true"),
-            Some(&format!("{exe} context-hook claude 2>/dev/null || true")),
+            Some(&format!(
+                "{exe} context-hook claude --with-skill 2>/dev/null || true"
+            )),
         );
-        command.splice(1..1, ["--settings".to_string(), settings.to_string()]);
+        command.splice(
+            1..1,
+            [
+                "--settings".to_string(),
+                settings.to_string(),
+                "--plugin-dir".to_string(),
+                support.join(PLUGIN_DIR).to_string_lossy().into_owned(),
+            ],
+        );
     }
 
     fn normalize(&self, p: &Value) -> Vec<AgentEvent> {
@@ -839,7 +859,9 @@ mod tests {
         Claude.prepare(&mut cmd, Path::new("/opt/it's/valk"), Path::new("/s"));
         assert_eq!(cmd[0], "claude");
         assert_eq!(cmd[1], "--settings");
-        assert_eq!(&cmd[3..], ["--model", "haiku"]);
+        assert_eq!(cmd[3], "--plugin-dir");
+        assert_eq!(Path::new(&cmd[4]), Path::new("/s").join(PLUGIN_DIR));
+        assert_eq!(&cmd[5..], ["--model", "haiku"]);
         let settings: Value = serde_json::from_str(&cmd[2]).unwrap();
         for event in EVENTS {
             let hook = &settings["hooks"][event][0]["hooks"][0];
@@ -855,7 +877,7 @@ mod tests {
         assert_eq!(start.len(), 2);
         assert_eq!(
             start[1]["command"],
-            r"'/opt/it'\''s/valk' context-hook claude 2>/dev/null || true"
+            r"'/opt/it'\''s/valk' context-hook claude --with-skill 2>/dev/null || true"
         );
         let prompt = settings["hooks"]["UserPromptSubmit"][0]["hooks"]
             .as_array()
