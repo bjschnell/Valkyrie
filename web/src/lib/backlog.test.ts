@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, adoptable, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, type Feature } from "./backlog";
+import { GROUPS, adoptable, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, type Feature } from "./backlog";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -640,11 +640,62 @@ describe("features", () => {
     expect(featureNext(all[0], items)?.id).toBe(5);
     expect(featureFinished(all[1])).toBe(true);
     expect(featureNext(all[1], items)).toBeNull();
+    // A piece before the item it's a piece of, whatever their priorities.
+    const led = [p(20, [], "open", { priority: "p0" }), p(21, [], "open", { priority: "p3", parent: 20 })];
+    expect(featureNext(features(led)[0], led)?.id).toBe(21);
+    led[1] = { ...led[1], sessions: [4] };
+    expect(featureNext(features(led)[0], led)?.id).toBe(20);
   });
 
   it("keeps a loop of waits as one feature, each item once", () => {
     const all = features([p(1, [2]), p(2, [1]), p(3, [3])]);
     expect(all.map((f) => featureProgress(f))).toEqual([[0, 2]]);
+  });
+
+  it("folds its finished items and draws the rest as a tree", () => {
+    // 2 has 3 open under it, so it stays; 5 folds with what's under it.
+    const items = [p(1), p(2, [1], "shipped"), p(3, [2]), p(4, [3]), p(5, [1], "shipped"), p(6, [5], "dropped"), p(7, [1])];
+    const [f] = features(items);
+    const rows = (open: boolean, deepest?: number) => treeRows(f, open, deepest).map((r) => [r.item.id, r.depth, r.rails, r.last]);
+    expect(foldedItems(f).map((i) => i.id)).toEqual([5, 6]);
+    expect(rows(false)).toEqual([
+      [2, 1, [], false],
+      [3, 2, [true], true],
+      [4, 3, [true, false], true],
+      [7, 1, [], true],
+    ]);
+    expect(rows(true).slice(3)).toEqual([
+      [5, 1, [], false],
+      [6, 2, [true], true],
+      [7, 1, [], true],
+    ]);
+    // Too deep to draw: beside what it hangs under.
+    expect(rows(false, 2).slice(1, 3)).toEqual([
+      [3, 2, [true], false],
+      [4, 2, [true], true],
+    ]);
+  });
+
+  it("says where each piece stands, and counts the ones worth a look", () => {
+    const items = [p(1), p(2, [1])];
+    expect(pieceState(items[0], "backlog", items, true)).toEqual({ state: "next", word: "next up" });
+    expect(pieceState(items[1], "backlog", items, false)).toEqual({ state: "open", word: "after #401" });
+    expect(pieceState(items[1], "running", items, false, "CI red on PR #4: test")).toEqual({ state: "blocked", word: "CI red on PR #4" });
+    expect(pieceState(p(3, [], "shipped"), "done", items, false)).toEqual({ state: "done", word: "shipped" });
+    expect(inPieceOrder(["open", "needs", "done", "next", "working"])).toEqual(["done", "needs", "working", "next", "open"]);
+    expect(pieceTally(["needs", "done", "needs", "review", "open"]).map((t) => t.text)).toEqual(["2 need you", "1 in review"]);
+  });
+
+  it("moves in the list or the tree, and between them with h and l", () => {
+    const size: [number, number] = [3, 4];
+    expect(featureStep(size, 1, null, "j")).toEqual([1, 0]);
+    expect(featureStep(size, 1, [1, 3], "j")).toEqual([1, 3]);
+    expect(featureStep(size, 1, [1, 0], "k")).toEqual([1, 0]);
+    expect(featureStep(size, 1, [1, 2], "h")).toEqual([0, 1]);
+    expect(featureStep(size, 1, [0, 1], "j")).toEqual([0, 2]);
+    expect(featureStep(size, 2, [0, 2], "j")).toEqual([0, 2]);
+    expect(featureStep(size, 1, [0, 1], "l")).toEqual([1, 0]);
+    expect(featureStep([0, 0], 0, null, "j")).toBeNull();
   });
 
   it("merges a PR after the open PRs of what it waits on", () => {

@@ -19,6 +19,7 @@ mod digest;
 mod docs;
 mod edit;
 mod far;
+mod features;
 mod flow;
 mod history;
 mod job_proposals;
@@ -5698,7 +5699,7 @@ impl App {
             return p.flow_rows(&self.items, &self.sessions, self.boot());
         }
         if let Some(p) = page.filter(|p| p.filter == backlog::Filter::Features) {
-            return backlog::feature_rows(&self.items, |i| p.holds(i), &self.sessions, self.boot());
+            return p.feature_rows(&self.items, &self.sessions, self.boot());
         }
         let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot());
         if let Some(p) = page {
@@ -7174,10 +7175,16 @@ impl App {
         let Some(page) = &mut self.backlog else {
             return;
         };
-        if page.filter != backlog::Filter::Flow {
+        if !matches!(
+            page.filter,
+            backlog::Filter::Flow | backlog::Filter::Features
+        ) {
             return;
         }
         page.flags = flags;
+        if page.filter != backlog::Filter::Flow {
+            return;
+        }
         let asked = self.client.supervisor_watch();
         if let Ok(Ok(watch)) = tokio::time::timeout(PREVIEW_WAIT, asked).await {
             page.prs = watch.prs;
@@ -7356,6 +7363,11 @@ impl App {
         use backlog::Do;
         match act {
             Do::Close => self.backlog = None,
+            Do::Fold(root) => {
+                if let Some(page) = &mut self.backlog {
+                    page.fold(root, &self.items);
+                }
+            }
             Do::Say(text) => self.say(text),
             Do::AddRepo { path, back } => {
                 let mut back = *back;
