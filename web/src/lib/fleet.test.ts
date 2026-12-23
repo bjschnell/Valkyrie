@@ -13,8 +13,10 @@ import {
   seenLine,
   sessionHash,
   sessionKey,
+  unpairedHosts,
   validEntry,
 } from "./fleet";
+import { pairHash, parsePairHash } from "./routes";
 
 describe("closeStatus", () => {
   it("reads the host proxy's close codes", () => {
@@ -95,6 +97,26 @@ describe("rows", () => {
   });
 });
 
+describe("unpairedHosts (#554)", () => {
+  it("names the hosts this browser never paired or whose token was refused, not ones that are only down", () => {
+    expect(
+      unpairedHosts({
+        huginn: { paired: false, status: null },
+        box: { paired: true, status: "unpaired" },
+        laptop: { paired: true, status: "unreachable" },
+        nas: { paired: true, status: "open" },
+        old: { paired: true, status: null },
+      }),
+    ).toEqual(["huginn", "box"]);
+  });
+
+  it("opens Connections on that host", () => {
+    expect(pairHash("huginn")).toBe("#/settings/connections@huginn");
+    expect(parsePairHash(pairHash("huginn"))).toBe("huginn");
+    expect(parsePairHash("#/settings/connections")).toBeNull();
+  });
+});
+
 describe("hostChoices", () => {
   const hosts = {
     box: { paired: true, status: "open" as const },
@@ -102,11 +124,12 @@ describe("hostChoices", () => {
     nas: { paired: false, status: null },
   };
 
-  it("lists home, then paired hosts; one not connected says why and can't be picked", () => {
+  it("lists home, then every host; one not connected says why and can't be picked, but an unpaired one leads to pairing (#554)", () => {
     expect(hostChoices(hosts, HOME)).toEqual([
       { host: HOME, label: "home", disabled: false },
       { host: "box", label: "box", disabled: false },
       { host: "laptop", label: "laptop (unreachable)", disabled: true },
+      { host: "nas", label: "nas (not paired on this device)", disabled: false, pair: true },
     ]);
   });
 
@@ -115,7 +138,7 @@ describe("hostChoices", () => {
   });
 
   it("leads with all hosts on Jobs (#521)", () => {
-    expect(hostChoices(hosts, ALL, true).map((c) => c.host)).toEqual([ALL, HOME, "box", "laptop"]);
+    expect(hostChoices(hosts, ALL, true).map((c) => c.host)).toEqual([ALL, HOME, "box", "laptop", "nas"]);
     expect(hostChoices(hosts, HOME).some((c) => c.host === ALL)).toBe(false);
   });
 });
