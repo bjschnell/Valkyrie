@@ -1812,9 +1812,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The runs of `name`, newest first, once `pred` holds, settling open
-    /// runs as the daemon's tick does. The deadline is generous: a slow CI
-    /// runner takes seconds to start and reap a session.
     #[cfg(unix)]
     /// The session of `name`'s newest run, once it has one, without settling it.
     fn wait_open(registry: &Registry, name: &str) -> (valkyrie_proto::SessionId, u64) {
@@ -1837,6 +1834,10 @@ mod tests {
         }
     }
 
+    /// The runs of `name`, newest first, once `pred` holds, settling open
+    /// runs as the daemon's tick does. The deadline is generous: a slow CI
+    /// runner takes seconds to start and reap a session.
+    #[cfg(unix)]
     fn wait_runs(
         registry: &Registry,
         name: &str,
