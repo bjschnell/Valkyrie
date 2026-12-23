@@ -1717,6 +1717,7 @@ pub(crate) mod tests {
             entry: entry.into(),
             link,
             jobs,
+            ..Default::default()
         }
     }
 

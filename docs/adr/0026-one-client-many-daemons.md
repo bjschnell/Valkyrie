@@ -1,6 +1,6 @@
 # ADR-0026: One client drives many daemons, over the tailnet
 
-Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485, §3's proxy in #486, §5 in #456, amended by #532 (the TUI reads over the watch link)
+Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485, §3's proxy in #486, §5 in #456, amended by #532 and #541 (the TUI reads over the watch link)
 
 Builds on ADR-0009 (add a device), ADR-0010 (the dev token), ADR-0020 (the
 desktop app) and ADR-0023 (the daemon owns the web server).
@@ -214,8 +214,8 @@ host's token without leaving it readable to agents, are left open (see Not
 now).
 
 As built (#488; amended by #532, see §5): the TUI holds no far token of its own
-and no token that can act. It lists other hosts' jobs over home's read-only watch
-links. Settings › Connections lists
+and no token that can act. It lists other hosts' jobs, and what needs you there
+(#541), over home's read-only watch links. Settings › Connections lists
 `hosts` (add with `n`, remove with `x` twice, both for the user only) and asks
 each host listener's `GET /api/hello`, which needs no token and answers
 `{"version", "protocol"}` to anything past the gate. A row is reachable,
@@ -287,14 +287,19 @@ As built (#456):
   TUI's side only reads it. The token goes into the handshake and is never
   logged, printed or handed to the screen's code, and only the relay forgets a
   refused one.
-- Jobs (`J`) follows every host in `hosts` while its page is open and lists
+- The TUI follows every host in `hosts` for as long as it runs (#541; under #532
+  only while Jobs was open), reading the list again every 30 s. Jobs (`J`) lists
   their jobs with home's. Opening one shows its details and last run. A run
   history isn't on the link, and adding it would widen the scope. A host with no
   link, a refused one, another protocol or no answer is a row that says so.
   Running or changing a far job is `valk --remote`'s, as in §4: the watch link
   would refuse it. Nothing is followed under `--remote`.
-- `farwatch` passes on every push, not only jobs, so the TUI's Needs you (#541)
-  can read the same follower.
+- The Inbox's Needs you (#541) reads the same follower: each host's waiting
+  sessions, moves, failed runs, decisions, proposed jobs, launch offers, filed
+  items and low disk, by kind after home's, counted with them and tagged with the
+  host. The link already carried all of it. ↩ opens the host over `valk --remote`;
+  no key answers from here. A host whose link is down lists nothing, and the line
+  that says nothing needs you names it. Toasts and sounds stay home's.
 
 ## Consequences
 

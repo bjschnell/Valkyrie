@@ -148,6 +148,9 @@ pub fn on_follow_hosts(f: FollowHosts) {
 /// are live, so it has no reload key.
 const PROBE_EVERY: Duration = Duration::from_secs(15);
 
+/// How often `hosts` is read again, to follow a host added elsewhere.
+const HOSTS_EVERY: Duration = Duration::from_secs(30);
+
 static REMOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Says the daemon is another machine's (`valk --remote HOST`): its paths are
@@ -392,8 +395,11 @@ struct App {
     hosts_seen: std::collections::HashMap<String, u64>,
     /// The hosts' answers, while a check is out, and when it went.
     probe_rx: Option<tokio::sync::oneshot::Receiver<Vec<valkyrie_proto::HostProbe>>>,
-    /// The Jobs page's one check of the other hosts (#521), while it's out.
+    /// The other hosts, followed read-only while the TUI runs: Needs you (#541)
+    /// and the Jobs page (#532) list what's on them.
     far: far::Far,
+    /// When `hosts` was last read for `far`.
+    far_read: Option<Instant>,
     probed_at: Option<Instant>,
     /// What following main last did, as the daemon said when the settings panel
     /// opened (backlog #377); shown under the panel on its row.
@@ -646,6 +652,7 @@ impl App {
             hosts_seen: Default::default(),
             probe_rx: None,
             far: far::Far::default(),
+            far_read: None,
             probed_at: None,
             follow_status: None,
             digest: None,
@@ -796,7 +803,13 @@ impl App {
                         self.resync().await;
                     }
                 }
-                news = self.far.next() => self.on_far(news),
+                news = self.far.next() => {
+                    self.on_far(news);
+                    // Coalesce bursts into one redraw, as home's pushes are.
+                    while let Some(news) = self.far.ready() {
+                        self.on_far(news);
+                    }
+                }
                 _ = winch.recv() => {
                     // A font size change resizes the window too. First, so the PTY
                     // resize below carries the new pixel size in one SIGWINCH.
@@ -821,7 +834,7 @@ impl App {
                     }
                     // What the hosts said, and asking again, while their page is open.
                     self.conn_tick();
-                    self.jobs_tick();
+                    self.far_tick().await;
                     self.move_tick();
                     // An editor that ended while you were elsewhere.
                     self.finish_edit().await;
@@ -3208,6 +3221,9 @@ impl App {
             Ok(Err(e)) => Err(format!("{e:#}")),
             Err(_) => Err("the daemon didn't answer".into()),
         };
+        if let Ok(hosts) = &hosts {
+            self.follow_hosts(hosts.clone());
+        }
         if let Some(page) = &mut self.conn_page {
             page.listed(hosts);
         }
@@ -3266,35 +3282,59 @@ impl App {
         }
     }
 
-    /// Opens Jobs: this machine's jobs, then the other hosts' (#521), followed
-    /// while the page is open (#532). Not under `--remote`: that machine's
-    /// `hosts` aren't this one's to open.
+    /// Opens Jobs: this machine's jobs, then the other hosts' (#521, #532).
     async fn open_jobs(&mut self) {
-        self.far = far::Far::default();
-        if remote().is_none()
-            && let Ok(Ok(hosts)) = tokio::time::timeout(PREVIEW_WAIT, self.client.hosts(None)).await
-            && !hosts.is_empty()
-        {
-            self.far = far::Far::follow(hosts, FOLLOW_HOSTS.get().copied());
-        }
+        self.read_hosts().await;
         let mut page = jobs::Page::list();
         page.hosts_now(&self.far.hosts);
         self.jobs_page = Some(page);
     }
 
-    /// News of another host: the Jobs page shows it.
-    fn on_far(&mut self, news: valkyrie_proto::HostNews) {
-        self.far.take(news);
+    /// Reads `hosts` and follows them, if they aren't the ones followed. Not
+    /// under `--remote`: that machine's `hosts` aren't this one's to open.
+    async fn read_hosts(&mut self) {
+        if remote().is_some() {
+            return;
+        }
+        self.far_read = Some(Instant::now());
+        // No answer changes nothing.
+        if let Ok(Ok(hosts)) = tokio::time::timeout(PREVIEW_WAIT, self.client.hosts(None)).await {
+            self.follow_hosts(hosts);
+        }
+    }
+
+    fn follow_hosts(&mut self, hosts: Vec<String>) {
+        if remote().is_some() || self.far.follows(&hosts) {
+            return;
+        }
+        let anchor = self.anchor();
+        self.far = if hosts.is_empty() {
+            far::Far::default()
+        } else {
+            far::Far::follow(hosts, FOLLOW_HOSTS.get().copied())
+        };
+        self.restore(anchor);
         if let Some(page) = &mut self.jobs_page {
             page.hosts_now(&self.far.hosts);
         }
     }
 
-    /// Each second: with the Jobs page closed, by whichever way, no host is
-    /// followed.
-    fn jobs_tick(&mut self) {
-        if self.jobs_page.is_none() && !self.far.hosts.is_empty() {
-            self.far = far::Far::default();
+    /// News of another host: Needs you and the Jobs page show it, the cursor
+    /// kept on what it was on.
+    fn on_far(&mut self, news: valkyrie_proto::HostNews) {
+        let anchor = self.anchor();
+        self.far.take(news);
+        self.restore(anchor);
+        if let Some(page) = &mut self.jobs_page {
+            page.hosts_now(&self.far.hosts);
+        }
+    }
+
+    /// Each second: `hosts` read again every `HOSTS_EVERY`, as the web app or
+    /// the CLI may have changed it.
+    async fn far_tick(&mut self) {
+        if self.far_read.is_none_or(|at| at.elapsed() >= HOSTS_EVERY) {
+            self.read_hosts().await;
         }
     }
 
@@ -3681,29 +3721,43 @@ impl App {
         self.inbox_rows().len()
     }
 
-    /// The Inbox's rows in the order they're drawn: the sessions waiting on you,
-    /// one row for the decisions agents proposed, one for the ready items the
-    /// supervisor offers to start, one for the items agents filed, then every
-    /// session in tab order, the waiting ones too (spec: Inbox, backlog #387).
+    /// The Inbox's rows in the order they're drawn: what waits on you by kind,
+    /// home's before the other hosts' (backlog #541) within each, then reports,
+    /// then every session in tab order, the waiting ones too (spec: Inbox,
+    /// backlog #387).
     fn inbox_rows(&self) -> Vec<InboxRow> {
+        use far::Kind;
         let mut rows = vec![InboxRow::Compose];
+        let far = |rows: &mut Vec<InboxRow>, kind: Kind| {
+            for (i, h) in self.far.hosts.iter().enumerate() {
+                rows.extend(h.needs.rows(kind).into_iter().map(|r| InboxRow::Far(i, r)));
+            }
+        };
         // First: with the disk full, nothing else gets done.
         if !self.disk.is_empty() {
             rows.push(InboxRow::Disk);
         }
+        far(&mut rows, Kind::Disk);
         rows.extend((0..self.queue.len()).map(InboxRow::Queue));
+        far(&mut rows, Kind::Session);
         rows.extend((0..self.moves.len()).map(InboxRow::Move));
+        far(&mut rows, Kind::Move);
         rows.extend(self.failed_reports().map(|r| InboxRow::Failed(r.id)));
+        far(&mut rows, Kind::Failed);
         if !self.proposals.is_empty() {
             rows.push(InboxRow::Decide);
         }
+        far(&mut rows, Kind::Decide);
         rows.extend(self.job_proposals.iter().map(|p| InboxRow::Job(p.id)));
+        far(&mut rows, Kind::Job);
         if !self.launches.is_empty() {
             rows.push(InboxRow::Ready);
         }
+        far(&mut rows, Kind::Ready);
         if !self.filed().is_empty() {
             rows.push(InboxRow::Filed);
         }
+        far(&mut rows, Kind::Filed);
         // Reports (backlog #450): beside Needs you, never in it.
         rows.extend(self.unread_reports().map(|r| InboxRow::Report(r.id)));
         rows.extend(self.listed().iter().map(|s| InboxRow::Session(s.id)));
@@ -3721,7 +3775,7 @@ impl App {
 
     /// Jobs' latest failed runs, waiting in Needs you until their report is
     /// opened or a later run of the job ends (backlog #527), oldest first.
-    /// This daemon's only: the TUI is home-only (#488).
+    /// This daemon's; another host's are in `far` (#541).
     fn failed_reports(&self) -> impl Iterator<Item = &RunReport> {
         self.reports.iter().rev().filter(|r| report_waits(r))
     }
@@ -4625,13 +4679,7 @@ impl App {
     /// Backlog items agents filed that nobody has kept or dropped yet, oldest
     /// first. One an agent filed and took itself is its own work, under way.
     fn filed(&self) -> Vec<&Item> {
-        let mut filed: Vec<&Item> = self
-            .items
-            .iter()
-            .filter(|i| i.status == valkyrie_proto::ItemStatus::Proposed && !i.agent_filed())
-            .collect();
-        filed.sort_by_key(|i| i.created);
-        filed
+        far::filed(&self.items)
     }
 
     /// The one count of what waits on you: every Needs-you row, a batched row
@@ -4645,6 +4693,24 @@ impl App {
             + self.launches.len()
             + self.filed().len()
             + usize::from(!self.disk.is_empty())
+            + self.far.need_you()
+    }
+
+    /// The other host whose row is under the cursor.
+    fn far_host(&self) -> Option<&far::Host> {
+        match self.row()? {
+            InboxRow::Far(i, _) => self.far.hosts.get(i),
+            _ => None,
+        }
+    }
+
+    /// ` · box not heard from`, for a line that says nothing waits: what waits on a
+    /// host that isn't heard from isn't known.
+    fn unheard(&self) -> String {
+        match self.far.unheard()[..] {
+            [] => String::new(),
+            ref names => format!(" · {} not heard from", names.join(", ")),
+        }
     }
 
     /// What a pack's avatar shows: formed while something needs you, gathering
@@ -5028,6 +5094,10 @@ impl App {
         match self.row() {
             Some(InboxRow::Queue(i)) => Anchor::Session(Some(self.queue[i].session)),
             Some(InboxRow::Move(i)) => Anchor::Move(self.moves[i].kind, self.moves[i].text.clone()),
+            Some(InboxRow::Far(h, far::Row::Move(i))) => {
+                let m = &self.far.hosts[h].needs.moves[i];
+                Anchor::FarMove(h, m.kind, m.text.clone())
+            }
             Some(InboxRow::Session(id)) => Anchor::Listed(id),
             Some(row) => Anchor::Record(row),
             None => Anchor::Session(None),
@@ -5048,6 +5118,13 @@ impl App {
             Anchor::Listed(id) => rows.iter().position(|r| *r == InboxRow::Session(id)),
             Anchor::Move(kind, text) => rows.iter().position(|r| match *r {
                 InboxRow::Move(i) => self.moves[i].kind == kind && self.moves[i].text == text,
+                _ => false,
+            }),
+            Anchor::FarMove(host, kind, text) => rows.iter().position(|r| match *r {
+                InboxRow::Far(h, far::Row::Move(i)) if h == host => {
+                    let m = &self.far.hosts[h].needs.moves[i];
+                    m.kind == kind && m.text == text
+                }
                 _ => false,
             }),
             Anchor::Session(id) => rows.iter().position(|r| match *r {
@@ -5288,6 +5365,12 @@ impl App {
                         }
                     }
                     Some(InboxRow::Ready) => self.open_supervisor().await,
+                    // Answered there: its own Inbox, over `valk --remote`.
+                    Some(InboxRow::Far(..)) => {
+                        if let Some(name) = self.far_host().map(|h| h.name().to_owned()) {
+                            self.open_host(name).await;
+                        }
+                    }
                     Some(InboxRow::Disk) => self.free_disk(),
                     Some(InboxRow::Report(id) | InboxRow::Failed(id)) => {
                         self.open_report(id).await;
@@ -5300,6 +5383,12 @@ impl App {
                     }
                     _ => {}
                 }
+            }
+            // Another host's: nothing here can answer it (ADR-0026 §5).
+            HomeKey::Accept | HomeKey::Reject | HomeKey::Answer(_) if self.far_host().is_some() => {
+                let name = self.far_host().map(|h| h.name().to_owned());
+                let name = name.unwrap_or_default();
+                self.say(format!("that waits on {name}: ↩ opens {name} to answer it"));
             }
             HomeKey::Accept | HomeKey::Reject | HomeKey::Other if self.offered().is_some() => {
                 self.take_step(key).await
@@ -8204,6 +8293,10 @@ impl App {
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
                 Some(InboxRow::Failed(_)) => hint("↩", "open report", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
+                Some(InboxRow::Far(i, _)) => {
+                    let name = self.far.hosts[i].name();
+                    hint("↩", &format!("answer on {name}"), HomeKey::Enter);
+                }
                 Some(_) => {
                     match self.close_offer() {
                         Some((_, CloseOut::Clear)) => hint("x", "close, all clear", HomeKey::Kill),
@@ -8425,14 +8518,14 @@ impl App {
                 Line::from(vec![
                     "> ".fg(t.accent).bold(),
                     "all clear".fg(t.fg).bold(),
-                    " · nothing needs you ".fg(t.muted),
+                    format!(" · nothing needs you{} ", self.unheard()).fg(t.muted),
                     rain::cursor(now).fg(t.accent),
                 ])
             } else {
                 Line::from(vec![
                     "✓ ".fg(t.done).bold(),
                     "all clear".fg(t.fg).bold(),
-                    "  ·  nothing needs you".fg(t.muted),
+                    format!("  ·  nothing needs you{}", self.unheard()).fg(t.muted),
                 ])
             }
             .centered();
@@ -8499,7 +8592,7 @@ impl App {
                 None,
                 Line::from(vec![
                     " ✓ ".fg(t.done).bold(),
-                    "nothing needs you".fg(t.muted),
+                    format!("nothing needs you{}", self.unheard()).fg(t.muted),
                 ]),
             ));
         } else {
@@ -8511,15 +8604,25 @@ impl App {
                 InboxRow::Compose => continue,
                 InboxRow::Queue(q) => {
                     let tab = self.tab_of(self.queue[q].session);
-                    inbox_queue_row(&self.queue[q], tab, now, spin, width, t)
+                    inbox_queue_row(None, &self.queue[q], tab, now, spin, width, t)
                 }
-                InboxRow::Move(m) => move_row(&self.moves[m], now, width, t),
-                InboxRow::Decide => self.decide_row(now, width),
-                InboxRow::Job(id) => self.job_row(id, now, width),
-                InboxRow::Failed(id) => self.failed_row(id, now, width),
-                InboxRow::Ready => self.ready_row(now, width),
-                InboxRow::Filed => self.filed_row(now, width),
-                InboxRow::Disk => self.disk_row(width),
+                InboxRow::Move(m) => move_row(None, &self.moves[m], now, width, t),
+                InboxRow::Decide => decide_row(None, &self.proposals, now, width, t),
+                InboxRow::Job(id) => {
+                    let p = self.job_proposals.iter().find(|p| p.id == id);
+                    p.map_or_else(Line::default, |p| job_row(None, p, now, width, t))
+                }
+                InboxRow::Failed(id) => {
+                    let r = self.reports.iter().find(|r| r.id == id);
+                    r.map_or_else(Line::default, |r| failed_row(None, r, now, width, t))
+                }
+                InboxRow::Ready => ready_row(None, &self.launches, now, width, t),
+                InboxRow::Filed => filed_row(None, &self.filed(), now, width, t),
+                InboxRow::Disk => disk_row(None, &self.disk, width, t),
+                InboxRow::Far(h, row) => {
+                    let h = &self.far.hosts[h];
+                    h.needs.line(row, h.name(), now, spin, width, t)
+                }
                 InboxRow::Report(id) => {
                     // The group's label before its first row: beside Needs
                     // you, never under it (backlog #450).
@@ -8577,111 +8680,6 @@ impl App {
         frame.render_widget(Paragraph::new(shown), inner);
     }
 
-    /// The Decide row: `■ 3 decisions`, then what they are, each with its kind
-    /// (`constraint: Use sqlx`).
-    fn decide_row(&self, now: u64, width: usize) -> Line<'static> {
-        let t = self.settings.theme;
-        let n = self.proposals.len();
-        let what: Vec<String> = self
-            .proposals
-            .iter()
-            .map(|d| format!("{}: {}", d.kind.as_str(), d.title))
-            .collect();
-        let since = self.proposals.iter().map(|d| d.created).min();
-        record_row(
-            "■".fg(t.accent),
-            &format!("{n} decision{}", if n == 1 { "" } else { "s" }),
-            vec![what.join(" · ").fg(t.secondary())],
-            age(since.unwrap_or_default() * 1000, now),
-            width,
-            t,
-        )
-    }
-
-    /// A proposed job's row: `■ job proposed`, then its name and who asked.
-    fn job_row(&self, id: u64, now: u64, width: usize) -> Line<'static> {
-        let t = self.settings.theme;
-        let Some(p) = self.job_proposals.iter().find(|p| p.id == id) else {
-            return Line::default();
-        };
-        let (name, text) = job_proposals::row_text(p);
-        record_row(
-            "■".fg(t.accent),
-            &name,
-            vec![text.fg(t.secondary())],
-            age(p.made_ms, now),
-            width,
-            t,
-        )
-    }
-
-    /// The Ready row: `■ 2 to start`, then the backlog items the supervisor
-    /// offers to start (`app#12 Fix login`).
-    fn ready_row(&self, now: u64, width: usize) -> Line<'static> {
-        let t = self.settings.theme;
-        let what: Vec<String> = self
-            .launches
-            .iter()
-            .map(|l| format!("{}#{} {}", base_name(&l.project), l.number, l.title))
-            .collect();
-        let since = self.launches.iter().map(|l| l.made).min();
-        record_row(
-            "■".fg(t.accent),
-            &format!("{} to start", self.launches.len()),
-            vec![what.join(" · ").fg(t.secondary())],
-            age(since.unwrap_or_default() * 1000, now),
-            width,
-            t,
-        )
-    }
-
-    /// The low-disk row: `■ disk low`, then what's free on each.
-    /// A job's failed run (backlog #527): `■ failed`, its job, how it went
-    /// and its first line. The blocked color: it's a state.
-    fn failed_row(&self, id: u64, now: u64, width: usize) -> Line<'static> {
-        let t = self.settings.theme;
-        let Some(r) = self.reports.iter().find(|r| r.id == id) else {
-            return Line::default();
-        };
-        let text = [reports::outcome(r), r.headline().to_owned()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        record_row(
-            "■".fg(t.blocked),
-            &format!("failed {}", r.job),
-            vec![text.fg(t.secondary())],
-            age(r.at_ms, now),
-            width,
-            t,
-        )
-    }
-
-    fn disk_row(&self, width: usize) -> Line<'static> {
-        let t = self.settings.theme;
-        let text = self
-            .disk
-            .iter()
-            .map(|d| {
-                format!(
-                    "{} free · {}",
-                    valkyrie_proto::disk::bytes(d.free),
-                    short_path(&d.path)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-        record_row(
-            "■".fg(t.blocked),
-            "disk low",
-            vec![text.fg(t.secondary())],
-            String::new(),
-            width,
-            t,
-        )
-    }
-
     /// Deletes the idle build output of every worktree, off the draw loop: it
     /// can take a while with tens of gigabytes. Says what it freed.
     fn free_disk(&mut self) {
@@ -8697,34 +8695,6 @@ impl App {
             };
             let _ = said.send(line);
         });
-    }
-
-    /// The Filed row: `■ 8 to accept`, then how many in each repo (#435).
-    fn filed_row(&self, now: u64, width: usize) -> Line<'static> {
-        let t = self.settings.theme;
-        let filed = self.filed();
-        let mut repos: Vec<(String, usize)> = Vec::new();
-        for item in &filed {
-            let repo = item.project.as_deref().map_or("no repo".into(), base_name);
-            match repos.iter_mut().find(|(r, _)| *r == repo) {
-                Some((_, n)) => *n += 1,
-                None => repos.push((repo, 1)),
-            }
-        }
-        let text = repos
-            .iter()
-            .map(|(r, n)| format!("{r} {n}"))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let since = filed.first().map_or(0, |i| i.created);
-        record_row(
-            "■".fg(t.accent_dim()),
-            &format!("{} to accept", filed.len()),
-            vec![text.fg(t.secondary())],
-            age(since * 1000, now),
-            width,
-            t,
-        )
     }
 
     /// The selected session: its full summary, then the bottom of its screen.
@@ -8769,66 +8739,44 @@ impl App {
             self.draw_proposal_text(frame, inner, d, lines);
             return;
         }
+        if let Some(InboxRow::Far(h, row)) = self.row() {
+            let host = &self.far.hosts[h];
+            let (title, mut lines) = host.needs.detail(row, t);
+            let name = host.name();
+            lines.push(Line::default());
+            lines.push(Line::from(
+                format!("↩ answer it on {name}, over valk --remote").fg(t.muted),
+            ));
+            let title = Line::from(vec![
+                format!(" {title} ").fg(t.fg).bold(),
+                format!("on {name} ").fg(t.muted),
+            ]);
+            let block = frame_block(title, t);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            return;
+        }
         if let Some(row @ (InboxRow::Ready | InboxRow::Filed | InboxRow::Disk)) = self.row() {
-            let (title, lines): (&str, Vec<Line>) = match row {
+            let (title, mut lines, key) = match row {
                 InboxRow::Disk => (
                     "disk low",
-                    self.disk
-                        .iter()
-                        .map(|d| {
-                            Line::from(vec![
-                                format!(
-                                    "{} free of {}  ",
-                                    valkyrie_proto::disk::bytes(d.free),
-                                    valkyrie_proto::disk::bytes(d.total)
-                                )
-                                .fg(t.fg),
-                                short_path(&d.path).fg(t.muted),
-                            ])
-                        })
-                        .chain([
-                            Line::default(),
-                            "Agents' worktrees build their own target/, up to 24 GB each."
-                                .fg(t.secondary())
-                                .into(),
-                            Line::default(),
-                            "↩ delete every worktree's target/ nothing built in for an hour"
-                                .fg(t.muted)
-                                .into(),
-                        ])
-                        .collect(),
+                    disk_lines(&self.disk, t),
+                    "↩ delete every worktree's target/ nothing built in for an hour",
                 ),
                 InboxRow::Filed => (
                     "filed by agents, not accepted yet",
-                    self.filed()
-                        .iter()
-                        .map(|i| {
-                            let repo = i.project.as_deref().map_or("no repo".into(), base_name);
-                            Line::from(vec![
-                                format!("{repo}#{}  ", i.number).fg(t.muted),
-                                i.title.clone().fg(t.fg),
-                            ])
-                        })
-                        .chain([
-                            Line::default(),
-                            "↩ triage in the backlog".fg(t.muted).into(),
-                        ])
-                        .collect(),
+                    filed_lines(&self.filed(), t),
+                    "↩ triage in the backlog",
                 ),
                 _ => (
                     "ready to start, offered by the supervisor",
-                    self.launches
-                        .iter()
-                        .map(|l| {
-                            Line::from(vec![
-                                format!("{}#{}  ", base_name(&l.project), l.number).fg(t.muted),
-                                l.title.clone().fg(t.fg),
-                            ])
-                        })
-                        .chain([Line::default(), "↩ open the supervisor".fg(t.muted).into()])
-                        .collect(),
+                    ready_lines(&self.launches, t),
+                    "↩ open the supervisor",
                 ),
             };
+            lines.push(Line::default());
+            lines.push(key.fg(t.muted).into());
             let block = frame_block(Line::from(format!(" {title} ").fg(t.fg).bold()), t);
             let inner = block.inner(area);
             frame.render_widget(block, area);
@@ -8838,17 +8786,7 @@ impl App {
         if let Some(InboxRow::Failed(id)) = self.row()
             && let Some(r) = self.reports.iter().find(|r| r.id == id)
         {
-            let mut lines = vec![
-                Line::from(reports::outcome(r).fg(t.blocked).bold()),
-                Line::from(short_path(&r.cwd).fg(t.muted)),
-                Line::default(),
-            ];
-            lines.extend(
-                r.message
-                    .lines()
-                    .take(20)
-                    .map(|l| Line::from(l.to_owned().fg(t.fg))),
-            );
+            let mut lines = reports::failed_lines(r, t);
             lines.push(Line::default());
             lines.push(Line::from(
                 "↩ open the report · it waits here until you open it or the job's next run ends"
@@ -8877,16 +8815,7 @@ impl App {
         }
         if let Some(InboxRow::Move(i)) = self.row() {
             let m = &self.moves[i];
-            let mut lines = vec![
-                Line::from(m.text.clone().fg(t.fg).bold()),
-                Line::from(m.what.clone().fg(t.secondary())),
-            ];
-            if m.from.len() > 1 {
-                lines.push(Line::from(
-                    format!("said by {} sessions", m.from.len()).fg(t.muted),
-                ));
-            }
-            lines.extend(m.marks.iter().map(|k| Line::from(k.clone().fg(t.needs))));
+            let mut lines = move_lines(m, t);
             lines.push(Line::default());
             let mut keys = format!("↩ {}", move_door_word(m));
             if let Some(verb) = move_verb(m) {
@@ -10889,10 +10818,248 @@ fn pad(text: &str, cells: usize) -> String {
 /// approval (`lifecycle::approves`) and its agent hears at its next prompt.
 const APPROVE_COMMENT: &str = "lgtm";
 
+/// Whose a Needs-you row is, before its text: nothing for home's, `box · ` for
+/// another host's (backlog #541).
+fn on_host(host: Option<&str>, t: &Theme) -> Vec<Span<'static>> {
+    host.map(|h| format!("{h} · ").fg(t.muted))
+        .into_iter()
+        .collect()
+}
+
+/// `on_host`, then the row's text.
+fn hosted(host: Option<&str>, text: String, t: &Theme) -> Vec<Span<'static>> {
+    let mut spans = on_host(host, t);
+    spans.push(text.fg(t.secondary()));
+    spans
+}
+
+/// The Decide row: `■ 3 decisions`, then what they are, each with its kind
+/// (`constraint: Use sqlx`).
+fn decide_row(
+    host: Option<&str>,
+    proposals: &[Decision],
+    now: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let n = proposals.len();
+    let what: Vec<String> = proposals
+        .iter()
+        .map(|d| format!("{}: {}", d.kind.as_str(), d.title))
+        .collect();
+    let since = proposals.iter().map(|d| d.created).min();
+    record_row(
+        "■".fg(t.accent),
+        &format!("{n} decision{}", if n == 1 { "" } else { "s" }),
+        hosted(host, what.join(" · "), t),
+        age(since.unwrap_or_default() * 1000, now),
+        width,
+        t,
+    )
+}
+
+/// A proposed job's row: `■ job proposed`, then its name and who asked.
+fn job_row(
+    host: Option<&str>,
+    p: &valkyrie_proto::JobProposal,
+    now: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let (name, text) = job_proposals::row_text(p);
+    record_row(
+        "■".fg(t.accent),
+        &name,
+        hosted(host, text, t),
+        age(p.made_ms, now),
+        width,
+        t,
+    )
+}
+
+/// The Ready row: `■ 2 to start`, then the backlog items the supervisor
+/// offers to start (`app#12 Fix login`).
+fn ready_row(
+    host: Option<&str>,
+    launches: &[valkyrie_proto::LaunchOffer],
+    now: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let what: Vec<String> = launches
+        .iter()
+        .map(|l| format!("{}#{} {}", base_name(&l.project), l.number, l.title))
+        .collect();
+    let since = launches.iter().map(|l| l.made).min();
+    record_row(
+        "■".fg(t.accent),
+        &format!("{} to start", launches.len()),
+        hosted(host, what.join(" · "), t),
+        age(since.unwrap_or_default() * 1000, now),
+        width,
+        t,
+    )
+}
+
+/// A job's failed run (backlog #527): `■ failed`, its job, how it went
+/// and its first line. The blocked color: it's a state.
+fn failed_row(
+    host: Option<&str>,
+    r: &RunReport,
+    now: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let text = [reports::outcome(r), r.headline().to_owned()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    record_row(
+        "■".fg(t.blocked),
+        &format!("failed {}", r.job),
+        hosted(host, text, t),
+        age(r.at_ms, now),
+        width,
+        t,
+    )
+}
+
+/// The low-disk row: `■ disk low`, then what's free on each.
+fn disk_row(
+    host: Option<&str>,
+    low: &[valkyrie_proto::LowDisk],
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let text = low
+        .iter()
+        .map(|d| {
+            format!(
+                "{} free · {}",
+                valkyrie_proto::disk::bytes(d.free),
+                short_path(&d.path)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    record_row(
+        "■".fg(t.blocked),
+        "disk low",
+        hosted(host, text, t),
+        String::new(),
+        width,
+        t,
+    )
+}
+
+/// The Filed row: `■ 8 to accept`, then how many in each repo (#435).
+fn filed_row(
+    host: Option<&str>,
+    filed: &[&Item],
+    now: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let mut repos: Vec<(String, usize)> = Vec::new();
+    for item in filed {
+        let repo = item.project.as_deref().map_or("no repo".into(), base_name);
+        match repos.iter_mut().find(|(r, _)| *r == repo) {
+            Some((_, n)) => *n += 1,
+            None => repos.push((repo, 1)),
+        }
+    }
+    let text = repos
+        .iter()
+        .map(|(r, n)| format!("{r} {n}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let since = filed.first().map_or(0, |i| i.created);
+    record_row(
+        "■".fg(t.accent_dim()),
+        &format!("{} to accept", filed.len()),
+        hosted(host, text, t),
+        age(since * 1000, now),
+        width,
+        t,
+    )
+}
+
+/// The low disks in full, for the preview.
+fn disk_lines(low: &[valkyrie_proto::LowDisk], t: &Theme) -> Vec<Line<'static>> {
+    low.iter()
+        .map(|d| {
+            Line::from(vec![
+                format!(
+                    "{} free of {}  ",
+                    valkyrie_proto::disk::bytes(d.free),
+                    valkyrie_proto::disk::bytes(d.total)
+                )
+                .fg(t.fg),
+                short_path(&d.path).fg(t.muted),
+            ])
+        })
+        .chain([
+            Line::default(),
+            "Agents' worktrees build their own target/, up to 24 GB each."
+                .fg(t.secondary())
+                .into(),
+        ])
+        .collect()
+}
+
+/// The filed items, a line each, for the preview.
+fn filed_lines(filed: &[&Item], t: &Theme) -> Vec<Line<'static>> {
+    filed
+        .iter()
+        .map(|i| {
+            let repo = i.project.as_deref().map_or("no repo".into(), base_name);
+            Line::from(vec![
+                format!("{repo}#{}  ", i.number).fg(t.muted),
+                i.title.clone().fg(t.fg),
+            ])
+        })
+        .collect()
+}
+
+/// The ready items, a line each, for the preview.
+fn ready_lines(launches: &[valkyrie_proto::LaunchOffer], t: &Theme) -> Vec<Line<'static>> {
+    launches
+        .iter()
+        .map(|l| {
+            Line::from(vec![
+                format!("{}#{}  ", base_name(&l.project), l.number).fg(t.muted),
+                l.title.clone().fg(t.fg),
+            ])
+        })
+        .collect()
+}
+
+/// A move in full, for the preview.
+fn move_lines(m: &valkyrie_proto::Move, t: &Theme) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from(m.text.clone().fg(t.fg).bold()),
+        Line::from(m.what.clone().fg(t.secondary())),
+    ];
+    if m.from.len() > 1 {
+        lines.push(Line::from(
+            format!("said by {} sessions", m.from.len()).fg(t.muted),
+        ));
+    }
+    lines.extend(m.marks.iter().map(|k| Line::from(k.clone().fg(t.needs))));
+    lines
+}
+
 /// A move's row (backlog #359): the verb and its object as the name, then what
 /// the work is and any ⚠ the facts raised.
-fn move_row(m: &valkyrie_proto::Move, now: u64, width: usize, t: &Theme) -> Line<'static> {
-    let mut text = vec![m.what.clone().fg(t.secondary())];
+fn move_row(
+    host: Option<&str>,
+    m: &valkyrie_proto::Move,
+    now: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let mut text = hosted(host, m.what.clone(), t);
     if m.from.len() > 1 {
         text.push(format!(" · {} sessions", m.from.len()).fg(t.muted));
     }
@@ -11015,6 +11182,7 @@ fn inbox_row(
 }
 
 fn inbox_queue_row(
+    host: Option<&str>,
     q: &QueueItem,
     tab: Option<usize>,
     now: u64,
@@ -11027,9 +11195,11 @@ fn inbox_queue_row(
     let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref(), q.work.as_ref())
         .or_else(|| s.summary.clone())
         .unwrap_or_default();
-    let mut text = vec![said.fg(t.secondary())];
-    // The supervisor's offer on a flag (ADR-0019 §2): `a` takes it.
-    if let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref()) {
+    let mut text = hosted(host, said, t);
+    // The supervisor's offer on a flag (ADR-0019 §2): `a` takes it, here only.
+    if host.is_none()
+        && let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref())
+    {
         text.push("  → ".fg(t.muted));
         text.push(step.action.label().fg(t.accent).bold());
     }
@@ -11686,6 +11856,8 @@ enum Anchor {
     Listed(SessionId),
     /// A move, by its kind and text (backlog #359).
     Move(valkyrie_proto::MoveKind, String),
+    /// Another host's move: which host, and as `Move`.
+    FarMove(usize, valkyrie_proto::MoveKind, String),
 }
 
 /// A row of the Inbox (spec: Inbox).
@@ -11717,6 +11889,9 @@ enum InboxRow {
     Report(u64),
     /// A session not waiting on you.
     Session(SessionId),
+    /// What waits on you on another host (backlog #541), by its place in `far`:
+    /// read here, answered there over `valk --remote`.
+    Far(usize, far::Row),
 }
 
 /// Whether a report is a failed run waiting in Needs you (backlog #527).
@@ -13645,8 +13820,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Another host's news reaches the Jobs page while it's open (#532), and
-    /// closing the page stops the following.
+    /// Another host's news reaches the Jobs page while it's open (#532).
     #[tokio::test]
     async fn the_jobs_page_follows_other_hosts_while_its_open() {
         use valkyrie_proto::{HostNews, HostSaid};
@@ -13676,8 +13850,6 @@ mod tests {
             let news = app.far.next().await;
             app.on_far(news);
         }
-        app.jobs_tick();
-        assert_eq!(app.far.hosts.len(), 1, "followed while it's open");
         app.on_input(b"\r".to_vec()).await;
         assert_eq!(
             app.jobs_page.as_ref().and_then(jobs::Page::open_job),
@@ -13695,8 +13867,163 @@ mod tests {
         app.on_input(b"\x1b".to_vec()).await;
         app.on_input(b"\x1b".to_vec()).await;
         assert!(app.jobs_page.is_none());
-        app.jobs_tick();
-        assert!(app.far.hosts.is_empty());
+        assert_eq!(app.far.hosts.len(), 1, "Needs you follows it still");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What waits on you on another host is in Needs you (#541): a row a kind
+    /// beside home's, counted, naming its host and read in the preview. No key
+    /// answers it from here, the cursor stays on it as pushes come, and it goes
+    /// with its link.
+    #[tokio::test]
+    async fn another_hosts_needs_you_is_listed_read_only() {
+        use valkyrie_proto::{HostNews, HostSaid};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-farneed-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        app.follow_hosts(vec!["box:7900".into()]);
+        fn hear(app: &mut App, said: HostSaid) {
+            app.on_far(HostNews {
+                entry: "box:7900".into(),
+                said,
+            });
+        }
+        fn push(app: &mut App, msg: serde_json::Value) {
+            let msg = serde_json::from_value(msg).unwrap();
+            hear(app, HostSaid::Push(Box::new(msg)));
+        }
+        let mv = |text: &str| {
+            serde_json::json!({"kind": "merge", "text": text, "what": "login",
+                "door": {"to": "pr", "url": "https://x/1"}, "from": ["a"], "last_ms": 1})
+        };
+        let report = |id: u64, waiting: bool| {
+            serde_json::json!({"id": id, "job": "mail", "session": 7, "cwd": "/h",
+                "agent": "claude", "ok": false, "why": "exit 1", "message": "no route to imap",
+                "at_ms": 1, "waiting": waiting, "push": "always"})
+        };
+        hear(&mut app, HostSaid::Linked);
+        app.on_push(ServerMsg::Queue {
+            items: vec![queued(1)],
+            moves: Vec::new(),
+            replies: Vec::new(),
+        })
+        .unwrap();
+        // The same session id as home's: another session.
+        hear(
+            &mut app,
+            HostSaid::Push(Box::new(ServerMsg::Queue {
+                items: vec![QueueItem {
+                    name: "deploy".into(),
+                    ..queued(1)
+                }],
+                moves: vec![serde_json::from_value(mv("merge PR #7")).unwrap()],
+                replies: Vec::new(),
+            })),
+        );
+        push(
+            &mut app,
+            serde_json::json!({"t": "reports", "items": [report(4, true), report(3, false)]}),
+        );
+        push(
+            &mut app,
+            serde_json::json!({"t": "jobs", "jobs": [], "proposals": [{"id": 5, "by": "claude",
+                "made_ms": 1, "job": {"name": "backup", "cron": "@daily", "folder": "/h",
+                "run": {"kind": "command", "argv": ["restic"]}}}]}),
+        );
+        push(
+            &mut app,
+            serde_json::json!({"t": "items", "items": [], "launches": [{"id": 1,
+                "project": "/r/api", "item": 9, "number": 9, "title": "Fix login",
+                "agent": "claude", "why": "next", "made": 1}]}),
+        );
+        push(
+            &mut app,
+            serde_json::json!({"t": "disk", "low": [{"path": "/srv", "free": 8_240_000_000u64,
+                "total": 1_800_000_000_000u64}]}),
+        );
+        let far = |row| InboxRow::Far(0, row);
+        assert_eq!(
+            app.inbox_rows(),
+            [
+                InboxRow::Compose,
+                far(far::Row::Disk),
+                InboxRow::Queue(0),
+                far(far::Row::Session(1)),
+                far(far::Row::Move(0)),
+                far(far::Row::Failed(4)),
+                far(far::Row::Job(5)),
+                far(far::Row::Ready),
+                InboxRow::Session(1),
+            ]
+        );
+        assert_eq!(app.need_you(), 7);
+        for (row, listed, detail) in [
+            (1, "box · 8.2 GB free", "8.2 GB free of 1.8 TB"),
+            (3, "deploy", "claude"),
+            (4, "box · login", "merge PR #7"),
+            (5, "box · exit 1", "no route to imap"),
+            (6, "box · backup", "restic"),
+            (7, "box · api#9 Fix login", "api#9  Fix login"),
+        ] {
+            app.selected = row;
+            app.cursor_moved = true;
+            let screen = home_screen(&app, 140);
+            for want in [listed, detail, "answer it on box, over valk --remote"] {
+                assert!(
+                    screen.iter().any(|r| r.contains(want)),
+                    "{want}: {screen:#?}"
+                );
+            }
+            let bar = screen.last().unwrap();
+            assert!(bar.trim_start().starts_with("↩ answer on box"), "{bar}");
+            // Nothing here answers it.
+            let before = sent.lock().unwrap().len();
+            for key in [HomeKey::Accept, HomeKey::Reject, HomeKey::Answer(1)] {
+                app.on_home_key(key).await;
+                assert!(app.status.contains("waits on box"), "{}", app.status);
+            }
+            app.on_home_key(HomeKey::Kill).await;
+            assert_eq!(sent.lock().unwrap().len(), before);
+        }
+        // A move above it, and home's own disk: the cursor stays on its row.
+        app.selected = 4;
+        hear(
+            &mut app,
+            HostSaid::Push(Box::new(ServerMsg::Queue {
+                items: Vec::new(),
+                moves: ["merge PR #8", "merge PR #7"]
+                    .map(|m| serde_json::from_value(mv(m)).unwrap())
+                    .into(),
+                replies: Vec::new(),
+            })),
+        );
+        assert_eq!(app.row(), Some(far(far::Row::Move(1))));
+        // Enter goes there, in a session of its own.
+        app.on_home_key(HomeKey::Enter).await;
+        let spawned = sent.lock().unwrap().iter().find_map(|m| match m {
+            valkyrie_proto::ClientMsg::Spawn { spec, .. } => Some(spec.command[1..].to_vec()),
+            _ => None,
+        });
+        assert_eq!(spawned.unwrap(), ["--remote", "box"]);
+        // Gone with its link; the calm line doesn't speak for it.
+        hear(&mut app, HostSaid::Away("asleep".into()));
+        app.on_push(ServerMsg::Queue {
+            items: Vec::new(),
+            moves: Vec::new(),
+            replies: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), 0);
+        assert!(
+            home_screen(&app, 140)
+                .iter()
+                .any(|r| r.contains("nothing needs you · box not heard from"))
+        );
+        // The same list again keeps the link; a changed one is followed anew.
+        app.follow_hosts(vec!["box:7900".into()]);
+        assert_eq!(app.far.unheard(), ["box"]);
+        app.follow_hosts(vec!["lap".into()]);
+        assert_eq!(app.far.hosts.len(), 1);
+        assert!(app.far.unheard().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -21,8 +21,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite;
 use valkyrie_proto::{ClientBuild, HostNews, HostSaid, PROTOCOL};
 
-/// Waits between tries at a host that isn't there. Someone is looking at the
-/// list, so they're shorter than the relay's.
+/// Waits between tries at a host that isn't there. A TUI is open on what it
+/// lists, so they're shorter than the relay's.
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 /// How often `watch.json` is looked at again for a link that's missing or was

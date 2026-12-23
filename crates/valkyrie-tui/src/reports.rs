@@ -30,6 +30,22 @@ pub(crate) enum Do {
     Say(String),
 }
 
+/// A failed run's preview: how it went, where, and the top of what it said.
+pub(crate) fn failed_lines(r: &RunReport, t: &Theme) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from(outcome(r).fg(t.blocked).bold()),
+        Line::from(crate::short_path(&r.cwd).fg(t.muted)),
+        Line::default(),
+    ];
+    lines.extend(
+        r.message
+            .lines()
+            .take(20)
+            .map(|l| Line::from(l.to_owned().fg(t.fg))),
+    );
+    lines
+}
+
 /// The open page: the list's cursor, and the report being read, if any.
 #[derive(Debug, Default)]
 pub(crate) struct Page {
