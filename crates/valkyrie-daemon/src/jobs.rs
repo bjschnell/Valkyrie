@@ -96,6 +96,16 @@ pub struct Jobs {
 }
 
 impl Jobs {
+    /// The sessions of runs not settled yet, with their `created_unix`.
+    pub(crate) fn open_sessions(&self) -> Vec<(valkyrie_proto::SessionId, u64)> {
+        let book = self.book.locked();
+        book.runs
+            .iter()
+            .filter(|r| r.ended_ms.is_none())
+            .filter_map(|r| r.session)
+            .collect()
+    }
+
     pub fn load(path: PathBuf) -> Self {
         let book = std::fs::read_to_string(&path)
             .ok()
@@ -877,6 +887,7 @@ impl Registry {
         }
         let mut book = jobs.book.locked();
         let mut fallbacks = Vec::new();
+        let mut ended = Vec::new();
         let Book {
             jobs: kept, runs, ..
         } = &mut *book;
@@ -914,9 +925,21 @@ impl Registry {
                 None => why,
             };
             fallbacks.extend(fallback.map(|(job, _)| job));
+            ended.push((run.id, run.job.clone()));
         }
+        // A run that ended settles its job's earlier failures (#527): only
+        // the latest waits in Needs you, and an ok run, quiet or not, clears
+        // it. A fallback's report carries another label but the same job.
+        let settled: Vec<u64> = runs
+            .iter()
+            .filter(|r| ended.iter().any(|(id, job)| r.id < *id && r.job == *job))
+            .filter_map(|r| r.report)
+            .collect();
         jobs.save(&book);
         drop(book);
+        if !settled.is_empty() {
+            self.host.reports.settle(&settled);
+        }
         for job in fallbacks {
             if let Err(e) = self.fire(&job, Trigger::Fallback, now) {
                 tracing::warn!(job = %job.name, "fallback didn't fire: {e:#}");
@@ -1944,6 +1967,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    /// The session of `name`'s newest run, once it has one, without settling it.
+    fn wait_open(registry: &Registry, name: &str) -> (valkyrie_proto::SessionId, u64) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let found = registry
+                .jobs
+                .book
+                .locked()
+                .runs
+                .iter()
+                .rev()
+                .find(|r| r.job == name)
+                .and_then(|r| r.session);
+            if let Some(found) = found {
+                return found;
+            }
+            assert!(std::time::Instant::now() < deadline, "no run of {name}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// The runs of `name`, newest first, once `pred` holds, settling open
     /// runs as the daemon's tick does. The deadline is generous: a slow CI
     /// runner takes seconds to start and reap a session.
@@ -2036,6 +2081,91 @@ mod tests {
         let reports = registry.host.reports.list();
         assert_eq!(broke.report, Some(reports[0].id));
         assert_eq!(reports[0].why.as_deref(), Some("exited 3"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failed run waits in Needs you (backlog #527): only its job's latest
+    /// failure, until a later run ends ok, even a quiet one that files no
+    /// report.
+    #[cfg(unix)]
+    #[test]
+    fn a_jobs_latest_failure_waits_until_a_run_succeeds() {
+        let (registry, dir) = registry("waits");
+        as_caller(None, false);
+        let flag = dir.join("fixed");
+        let script = format!("test -f {} || exit 3", flag.display());
+        for j in [
+            Job {
+                quiet: true,
+                ..command_job("flaky", &script)
+            },
+            command_job("other", "exit 1"),
+        ] {
+            registry
+                .jobs_request(
+                    JobAction::Put {
+                        job: Box::new(j),
+                        replace: false,
+                    },
+                    None,
+                )
+                .unwrap();
+        }
+        let ran = |name: &str| {
+            let before = wait_runs(&registry, name, |_| true).len();
+            registry
+                .jobs_request(
+                    JobAction::Run {
+                        name: name.into(),
+                        retry: false,
+                    },
+                    None,
+                )
+                .unwrap();
+            wait_runs(&registry, name, |r| {
+                r.len() > before && r[0].ended_ms.is_some()
+            })[0]
+                .clone()
+        };
+        let waiting = || -> Vec<u64> {
+            let list = registry.host.reports.list();
+            list.iter().filter(|r| r.waiting).map(|r| r.id).collect()
+        };
+        let first = ran("flaky").report.unwrap();
+        let other = ran("other").report.unwrap();
+        assert_eq!(waiting(), [other, first]);
+        let second = ran("flaky").report.unwrap();
+        assert_eq!(waiting(), [second, other], "one item per job");
+
+        std::fs::write(&flag, "").unwrap();
+        // Its session exits at once with 0 and nothing to say. The sweep keeps
+        // it till the run settles, or the run would read as lost and file a
+        // failure.
+        registry
+            .jobs_request(
+                JobAction::Run {
+                    name: "flaky".into(),
+                    retry: false,
+                },
+                None,
+            )
+            .unwrap();
+        let open = wait_open(&registry, "flaky");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !registry.get(open.0).is_ok_and(|s| s.exited()) {
+            assert!(std::time::Instant::now() < deadline, "it never exited");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        registry.sweep(now_ms() + 60_000);
+        assert!(registry.get(open.0).is_ok(), "swept before it settled");
+        let fixed = wait_runs(&registry, "flaky", |r| r[0].ended_ms.is_some())[0].clone();
+        assert_eq!(
+            (fixed.ok, fixed.report, fixed.quiet),
+            (Some(true), None, true)
+        );
+        assert_eq!(waiting(), [other], "a quiet ok run clears it");
+        registry.host.reports.read(other).unwrap();
+        assert!(waiting().is_empty(), "reading it clears it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2582,6 +2712,8 @@ mod tests {
             after.ok && after.message.contains("triaged 4 mails"),
             "{after:?}"
         );
+        // The fallback's success settles the failure, though its label differs (#527).
+        assert!(!down.waiting, "{down:?}");
 
         // Both down: two unreachable reports, and no third run.
         put(pi_job("both", "lan/qwen", Some("down/qwen")));

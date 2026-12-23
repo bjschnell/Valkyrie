@@ -1,13 +1,18 @@
 // Reports (#450): what an unattended run left when it ended, a scheduled job's
 // or one started by hand. They're listed apart from Needs you and never count
-// on the badge. A report is read once it's opened, and read ones leave the
-// Inbox for History's Reports tab.
+// on the badge, except a failure the daemon marks waiting (#527): its job's
+// latest, which waits in Needs you until it's opened or a later run ends. A
+// report is read once it's opened, and read ones leave the Inbox for History's
+// Reports tab.
 import type { RunReport, SessionInfo } from "../proto";
 import { HOME } from "./fleet";
 import { atHost, HOST_RE } from "./routes";
 
 /** The reports the Inbox lists: unread ones, newest first. */
 export const unreadReports = (reports: RunReport[]) => reports.filter((r) => !r.read);
+
+/** A failed run waiting in Needs you (#527), not under Reports. */
+export const waits = (r: RunReport) => r.waiting === true && !r.read && !r.ok;
 
 /** A report and the host it's on (#503): ids are only unique on one daemon. */
 export interface HostReport {
@@ -35,9 +40,9 @@ export const isPersonal = (r: Pick<RunReport, "place">) => r.place === "personal
 
 /** The Inbox's reports: home's unread project ones and each connected far
  * host's, merged newest first, each tagged by its host. Personal ones are
- * Chat's (#526). */
+ * Chat's (#526); one waiting in Needs you is drawn there instead (#527). */
 export const inboxReports = (home: RunReport[], far: { host: string; reports: RunReport[] }[]) =>
-  merged(home, far, (r) => !r.read && !isPersonal(r));
+  merged(home, far, (r) => !r.read && !isPersonal(r) && !waits(r));
 
 /** How many rows Chat's Reports group keeps when the unread ones are fewer. */
 export const CHAT_REPORTS = 5;
@@ -45,9 +50,10 @@ export const CHAT_REPORTS = 5;
 /** Chat's Reports group (#526): every connected host's personal reports, newest
  * first, each tagged by its host. All the unread ones, topped up with the
  * newest read ones to `CHAT_REPORTS` rows, so it doesn't empty the moment you
- * read one. The rest are in History's Reports. */
+ * read one. The rest are in History's Reports. One waiting in Needs you is
+ * drawn there instead (#527). */
 export function chatReports(home: RunReport[], far: { host: string; reports: RunReport[] }[]): HostReport[] {
-  const all = merged(home, far, isPersonal);
+  const all = merged(home, far, (r) => isPersonal(r) && !waits(r));
   const room = Math.max(0, CHAT_REPORTS - all.filter(({ r }) => !r.read).length);
   let read = 0;
   return all.filter(({ r }) => !r.read || read++ < room);
@@ -67,6 +73,11 @@ export function replySeed(r: RunReport, host: string = HOME): string {
     : "> (no message)";
   return `About the report from job "${r.job}"${on} (${outcome(r)}, ${when}):\n\n${quoted}\n\n`;
 }
+
+/** The failed runs waiting in Needs you (#527): home's and each connected far
+ * host's, each tagged by its host. */
+export const waitingReports = (home: RunReport[], far: { host: string; reports: RunReport[] }[]) =>
+  merged(home, far, waits);
 
 /** History's Reports tab (#510): every kept report, read or not, home's and each
  * connected far host's, merged newest first, each tagged by its host. */

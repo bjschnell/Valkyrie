@@ -84,7 +84,8 @@ pub(crate) const CHAT_REPORTS: usize = 5;
 pub(crate) fn report_rows(reports: &[RunReport]) -> Vec<Row> {
     let mut mine: Vec<&RunReport> = reports
         .iter()
-        .filter(|r| r.place == Place::Personal)
+        // A failure waiting in Needs you is drawn there instead (#527).
+        .filter(|r| r.place == Place::Personal && !crate::report_waits(r))
         .collect();
     mine.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
     let unread = mine.iter().filter(|r| !r.read).count();
@@ -1148,6 +1149,7 @@ mod tests {
             read,
             push: Default::default(),
             place,
+            waiting: false,
         }
     }
 
@@ -1167,6 +1169,12 @@ mod tests {
         assert!(rows[0].unread && !rows[2].unread);
         assert_eq!(rows[0].title, "news · done");
         assert_eq!(rows[0].line, "headline 7");
+        // A personal failure waiting in Needs you is drawn there (#527).
+        let mut failed = report(9, 1000, false, Place::Personal);
+        failed.ok = false;
+        failed.waiting = true;
+        let with = [vec![failed], reports.clone()].concat();
+        assert_eq!(report_rows(&with)[0].report.unwrap().0, 7);
         let page = Page {
             past: Some(vec![past("a", 5, true, None)]),
             ..Page::default()

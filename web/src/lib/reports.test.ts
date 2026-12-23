@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunReport, SessionInfo } from "../proto";
+import { attention, recordLine, type RecordAttn } from "./attention";
 import {
   allReports,
   chatReports,
@@ -11,6 +12,7 @@ import {
   reportHash,
   reportSession,
   unreadReports,
+  waitingReports,
 } from "./reports";
 
 const report = (over: Partial<RunReport> = {}): RunReport => ({
@@ -65,6 +67,9 @@ describe("reports", () => {
     const far = [{ host: "huginn", reports: [report({ id: 9, at_ms: 40, place: "personal" })] }];
     expect(inboxReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["2@", "1@"]);
     expect(chatReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["9@huginn", "3@"]);
+    // A personal failure waiting in Needs you is drawn there, not here (#527).
+    const failed = report({ id: 5, at_ms: 50, place: "personal", ok: false, waiting: true });
+    expect(chatReports([failed, ...home], far).map(({ r }) => r.id)).toEqual([9, 3]);
   });
 
   it("keeps every unread personal report in Chat, topped up with the newest read ones", () => {
@@ -79,6 +84,22 @@ describe("reports", () => {
     const seed = replySeed(report({ job: "news", ok: false, why: "exited 2", message: "line one\n\nline two" }), "huginn");
     expect(seed).toMatch(/^About the report from job "news" on huginn \(exited 2, .+\):\n\n> line one\n>\n> line two\n\n$/);
     expect(replySeed(report({ message: "" }))).toContain("> (no message)");
+  });
+
+  it("puts a waiting failure in Needs you, every host's, and not under Reports too (#527)", () => {
+    const home = [
+      report({ id: 3, ok: false, why: "exited 3", waiting: true, at_ms: 30, message: "disk full" }),
+      report({ id: 2, ok: false, why: "exited 1", at_ms: 20 }),
+      report({ id: 1, ok: false, waiting: true, read: true, at_ms: 10 }),
+    ];
+    const far = [{ host: "box", reports: [report({ id: 9, ok: false, why: "asked a question", waiting: true, at_ms: 40 })] }];
+    const failed = waitingReports(home, far);
+    expect(failed.map(({ r, host }) => `${r.id}@${host}`)).toEqual(["9@box", "3@"]);
+    expect(inboxReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["2@"]);
+    const list = attention({ queue: [], proposals: [], launches: [], items: [], failed });
+    expect(list.map((a) => a.key)).toEqual(["x3", "x9@box"]);
+    expect(recordLine(list[0] as RecordAttn)).toEqual({ word: "Failed", name: "mail", where: "", ask: "exited 3 · disk full" });
+    expect(recordLine(list[1] as RecordAttn).where).toBe("on box");
   });
 
   it("lists every report, read or not, from home and other hosts newest first (#510)", () => {

@@ -2,17 +2,20 @@
 // Inbox's Needs you group, and the badge, tab title and app badge count them all.
 // Sessions are round dots (Ask, Stuck); moves (#359) are what a finished
 // session's work leaves on you, a verb and its object; records are squares
-// (Disk, Decide, Filed). A turn that ended with nothing on you isn't listed.
+// (Disk, Failed, Decide, Filed). A turn that ended with nothing on you isn't
+// listed. A job's failed run waits as a record until its report is opened or a
+// later run ends (#527).
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
-import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, Move, QueueItem, SessionInfo } from "../proto";
+import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, Move, QueueItem, RunReport, SessionInfo } from "../proto";
 import { proposer } from "./jobProposals";
+import { headline, outcome, type HostReport } from "./reports";
 
-export type AttnKind = "disk" | "ask" | "stuck" | "done" | "move" | "decide" | "filed";
+export type AttnKind = "disk" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "filed";
 
 /** The order kinds are drawn in; oldest first within each. A disk running low
  * goes first: with it full, nothing else gets done (#300). */
-export const ATTN_ORDER: AttnKind[] = ["disk", "ask", "stuck", "done", "move", "decide", "filed"];
+export const ATTN_ORDER: AttnKind[] = ["disk", "ask", "stuck", "done", "move", "failed", "decide", "filed"];
 
 /** What a Decide row answers: a decision proposal, a ready item the
  * supervisor offers to start, or a job an agent proposed (#522). */
@@ -30,7 +33,9 @@ export type Attn =
   /** Agent-filed backlog items in one repository, as one row. */
   | { kind: "filed"; key: string; since: number; project: string | null; items: Item[] }
   /** Every disk running low on space, as one row (#300). */
-  | { kind: "disk"; key: string; since: number; low: LowDisk[] };
+  | { kind: "disk"; key: string; since: number; low: LowDisk[] }
+  /** A job's latest failed run (#527), on `host`: its report opens it. */
+  | { kind: "failed"; key: string; since: number; report: RunReport; host: string };
 
 /** Which kind a waiting session is: a prompt is an Ask even on a flagged PR, since
  * answering it is what moves it; a flag, a block or a stale or interrupted turn
@@ -59,6 +64,8 @@ export interface Waiting {
   far?: { host: string; queue: QueueItem[] }[];
   /** Jobs agents proposed (#522), this daemon's. */
   jobProposals?: JobProposal[];
+  /** Failed job runs waiting (#527), every connected host's (`waitingReports`). */
+  failed?: HostReport[];
 }
 
 /** Everything waiting on the user, in the order it's drawn. Times in ms. */
@@ -80,6 +87,8 @@ export function attention(w: Waiting): Attn[] {
     out.push({ kind: "decide", key: `d${decision.project}#${decision.id}`, since: decision.created * 1000, what: "decision", decision });
   for (const offer of w.launches)
     out.push({ kind: "decide", key: `l${offer.project}:${offer.id}`, since: offer.made * 1000, what: "launch", offer });
+  for (const { r, host } of w.failed ?? [])
+    out.push({ kind: "failed", key: `x${sessionKey(r.id, host)}`, since: r.at_ms, report: r, host });
   for (const proposal of w.jobProposals ?? [])
     out.push({ kind: "decide", key: `j${proposal.id}`, since: proposal.made_ms, what: "job", proposal });
   const byRepo = new Map<string, Item[]>();
@@ -165,6 +174,13 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
   if (a.kind === "filed")
     return { word: "Filed", name: filedLine(a), where: "", ask: a.items.map((i) => i.title).join(" · ") };
   if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: "", ask: diskLine(a.low) };
+  if (a.kind === "failed")
+    return {
+      word: "Failed",
+      name: a.report.job,
+      where: a.host === HOME ? "" : `on ${a.host}`,
+      ask: [outcome(a.report), headline(a.report)].filter(Boolean).join(" · "),
+    };
   switch (a.what) {
     case "decision":
       return {

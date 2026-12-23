@@ -1998,7 +1998,13 @@ push: PushPolicy,
  * Inbox (project) or Chat (personal), decided by the daemon that ran it
  * (backlog #526). Reports from before it are project ones.
  */
-place: Place, };
+place: Place, 
+/**
+ * A failed run that waits in Needs you and counts on the badge (backlog
+ * #527): its job's latest failure, until it's read or a later run of
+ * the job ends. Set by the daemon that owns the job.
+ */
+waiting?: boolean, };
 
 /**
  * Tokens a run used, where its agent's transcript says.

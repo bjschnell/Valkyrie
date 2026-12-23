@@ -18,7 +18,9 @@
 //!
 //! An unattended run's report (backlog #450) is another matter: its job said
 //! whether to push (always, on failure, never), so it goes at once, away or
-//! not, as a `valk notify` does. It never counts on the badge.
+//! not, as a `valk notify` does. Only a failed one that waits (#527), its
+//! job's latest failure, counts on the badge, until it's read or a later run
+//! of its job ends.
 //!
 //! A job an agent proposed (backlog #522) is something you asked for, often from
 //! the phone: it pushes at once as a request, unless a web app is on screen,
@@ -166,6 +168,8 @@ pub struct Watch {
     jobs_shown: std::collections::HashSet<u64>,
     jobs_started: bool,
     jobs_len: usize,
+    /// Failed runs waiting in Needs you (backlog #527).
+    failed_len: usize,
 }
 
 impl Watch {
@@ -251,6 +255,7 @@ impl Watch {
     /// once if its job's policy says so. One read since its push is closed with
     /// the next push. What was there when the server started isn't news.
     pub fn reports(&mut self, items: &[RunReport]) -> Vec<Note> {
+        self.failed_len = items.iter().filter(|r| waits(r)).count();
         let closing = &mut self.closing;
         self.reports_shown.retain(|id| {
             let unread = items.iter().any(|r| r.id == *id && !r.read);
@@ -402,7 +407,12 @@ impl Watch {
 
     /// The app icon's badge: the attention queue's length, as the open app shows it.
     pub(crate) fn badge(&self) -> usize {
-        self.queue_len + self.moves_len + self.proposals_len + self.records_len + self.jobs_len
+        self.queue_len
+            + self.moves_len
+            + self.proposals_len
+            + self.records_len
+            + self.jobs_len
+            + self.failed_len
     }
 
     pub fn has_pending(&self) -> bool {
@@ -518,6 +528,11 @@ fn worth_a_push(item: &QueueItem) -> bool {
         AgentState::Blocked => !s.seen,
         _ => false,
     }
+}
+
+/// Whether a report waits in Needs you (#527), as the app counts it.
+fn waits(r: &RunReport) -> bool {
+    r.waiting && !r.read && !r.ok
 }
 
 /// A report's push: its job and outcome, then the run's first line. A failure
@@ -678,6 +693,8 @@ async fn watch_daemon(
                         let d = send(app, &note, None).await;
                         tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed a report");
                     }
+                    // A failed run waits on the badge (#527).
+                    app.badge_total(None, watch.badge());
                 }
                 Some(ServerMsg::Jobs { proposals, .. }) => {
                     for mut note in watch.job_proposals(&proposals, app.visible()) {
@@ -818,6 +835,7 @@ mod tests {
             read,
             push,
             place: Default::default(),
+            waiting: false,
         }
     }
 
@@ -855,6 +873,32 @@ mod tests {
         let notes = w.reports(&next);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].clear, ["report-2"]);
+    }
+
+    /// A failed run that waits (backlog #527) counts on the badge until it's
+    /// read or settled; other reports never do.
+    #[test]
+    fn a_waiting_failure_counts_until_read_or_settled() {
+        use valkyrie_proto::PushPolicy::*;
+        let mut w = Watch::default();
+        let waiting = |id, read| RunReport {
+            waiting: true,
+            ..run_report(id, false, Never, read)
+        };
+        let mut list = vec![
+            waiting(3, false),
+            run_report(2, false, Never, false),
+            waiting(1, true),
+        ];
+        w.reports(&list);
+        assert_eq!(w.badge(), 1);
+        list.insert(0, waiting(4, false));
+        assert!(w.reports(&list).is_empty(), "its job said never push");
+        assert_eq!(w.badge(), 2);
+        list[1].waiting = false;
+        list[0].read = true;
+        w.reports(&list);
+        assert_eq!(w.badge(), 0);
     }
 
     /// A job an agent proposed (backlog #522) pushes at once as a request,

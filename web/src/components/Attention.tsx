@@ -1,4 +1,5 @@
-// The records in the attention queue (#251): a disk running low (#300), decisions
+// The records in the attention queue (#251): a disk running low (#300), a job's
+// failed run (#527), decisions
 // agents proposed, the supervisor's ready items, and agent-filed backlog items
 // batched per repository. Each is a row with a square marker and its kind in a word
 // (#338) that opens into the card that answers it; sessions keep their round dot
@@ -7,6 +8,7 @@ import { useMemo, useState } from "react";
 import { attention, bytes, filedLine, moveDo, moveOpens, recordLine, type Attn, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
 import { HOME } from "../lib/fleet";
+import { headline, outcome, reportHash, waitingReports } from "../lib/reports";
 import { docHash, HASH } from "../lib/routes";
 import { openToReply } from "../lib/reply";
 import { age } from "../lib/time";
@@ -26,19 +28,23 @@ export function useAttention(): Attn[] {
   const disk = useApp((s) => s.disk);
   const hosts = useApp((s) => s.hosts);
   const jobProposals = useApp((s) => s.jobProposals);
+  const reports = useApp((s) => s.reports);
   return useMemo(() => {
     // Another host waits here only while it's connected (ADR-0026 §3).
-    const far = Object.entries(hosts)
-      .filter(([, h]) => h.status === "open")
-      .map(([host, h]) => ({ host, queue: h.queue }));
-    return attention({ queue, moves, proposals, launches, items, disk, far, jobProposals });
-  }, [queue, moves, proposals, launches, items, disk, hosts, jobProposals]);
+    const open = Object.entries(hosts).filter(([, h]) => h.status === "open");
+    const far = open.map(([host, h]) => ({ host, queue: h.queue }));
+    const failed = waitingReports(
+      reports,
+      open.map(([host, h]) => ({ host, reports: h.reports })),
+    );
+    return attention({ queue, moves, proposals, launches, items, disk, far, jobProposals, failed });
+  }, [queue, moves, proposals, launches, items, disk, hosts, jobProposals, reports]);
 }
 
 export type RecordItem = RecordAttn;
 
 export const isRecord = (a: Attn): a is RecordItem =>
-  a.kind === "decide" || a.kind === "filed" || a.kind === "disk";
+  a.kind === "decide" || a.kind === "filed" || a.kind === "disk" || a.kind === "failed";
 
 export const isMove = (a: Attn): a is MoveAttn => a.kind === "move";
 
@@ -117,9 +123,17 @@ export function MoveRow({ a, picked }: { a: MoveAttn; picked: boolean }) {
 /** The backlog with its To accept tray open on `a`'s items, whatever it filtered (#435). */
 export const triage = (a: { items: Item[] }) => (a.items[0] ? openBacklogAt(a.items[0].id) : void (location.hash = HASH.backlog));
 
+/** Opens a failed run's report (#527), which reads it and so clears it. */
+export const openFailed = (a: { report: { id: number }; host: string }) =>
+  void (location.hash = reportHash(a.report.id, a.host));
+
+/** A record whose row goes somewhere rather than opening a card. */
+const goes = (a: RecordItem) => a.kind === "filed" || a.kind === "failed";
+
 /**
- * One record in Needs you. A Filed row opens the backlog to triage; a Decide row
- * opens into the card that answers it, while it's picked or tapped open.
+ * One record in Needs you. A Filed row opens the backlog to triage, a Failed
+ * row its report; a Decide row opens into the card that answers it, while it's
+ * picked or tapped open.
  */
 export function RecordRow({
   a,
@@ -137,14 +151,14 @@ export function RecordRow({
 }) {
   const now = useApp((s) => s.now);
   const { word, name, where, ask } = recordLine(a);
-  const shown = (open || picked) && !current;
+  const shown = (open || picked) && !current && !goes(a);
   return (
     <div className={`attn-slot ${picked ? "picked" : ""}`} data-pick>
       <button
         className={`row attn-row ${picked ? "picked" : ""} ${current ? "current" : ""}`}
         aria-current={current || undefined}
-        aria-expanded={a.kind !== "filed" ? shown : undefined}
-        onClick={a.kind === "filed" ? () => triage(a) : onToggle}
+        aria-expanded={!goes(a) ? shown : undefined}
+        onClick={a.kind === "filed" ? () => triage(a) : a.kind === "failed" ? () => openFailed(a) : onToggle}
       >
         <span className={`attn-mark attn-${a.kind}`} aria-hidden />
         <span className="row-main">
@@ -158,9 +172,15 @@ export function RecordRow({
           </span>
         </span>
         <span className="row-age">{age(a.since, now)}</span>
-        {a.kind === "filed" ? <span className="attn-go">Accept</span> : <Chevron />}
+        {a.kind === "filed" ? (
+          <span className="attn-go">Accept</span>
+        ) : a.kind === "failed" ? (
+          <span className="attn-go">Open</span>
+        ) : (
+          <Chevron />
+        )}
       </button>
-      {a.kind !== "filed" && shown && <RecordCard a={a} />}
+      {shown && <RecordCard a={a} />}
     </div>
   );
 }
@@ -171,6 +191,7 @@ export function RecordRow({
 export function RecordCard({ a }: { a: RecordItem }) {
   if (a.kind === "filed") return <FiledCard a={a} />;
   if (a.kind === "disk") return <DiskCard a={a} />;
+  if (a.kind === "failed") return <FailedCard a={a} />;
   switch (a.what) {
     case "decision":
       return <ProposalCard d={a.decision} />;
@@ -245,6 +266,31 @@ function DiskCard({ a }: { a: Extract<RecordItem, { kind: "disk" }> }) {
       <div className="order-actions">
         <button className="primary" disabled={busy} onClick={() => void free()}>
           {busy ? "Freeing…" : "Free space"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** A job's failed run (#527), beside the list: what went wrong and Open, which
+ * reads the report and takes it out of Needs you. */
+function FailedCard({ a }: { a: Extract<RecordItem, { kind: "failed" }> }) {
+  const r = a.report;
+  return (
+    <section className="supervisor-card">
+      <div className="supervisor-card-head">
+        <span className="tag">failed</span>
+        <span className="supervisor-card-title">
+          {r.job} · {outcome(r)}
+        </span>
+      </div>
+      <div className="supervisor-card-sub">
+        {[a.host === HOME ? null : `on ${a.host}`, headline(r) || "no message"].filter(Boolean).join(" · ")}
+      </div>
+      <div className="supervisor-card-sub">Waits here until you open it or the job's next run ends.</div>
+      <div className="order-actions">
+        <button className="primary" onClick={() => openFailed(a)}>
+          Open report
         </button>
       </div>
     </section>

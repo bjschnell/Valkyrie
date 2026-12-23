@@ -287,6 +287,7 @@ mod tests {
             read,
             push: Default::default(),
             place: Default::default(),
+            waiting: false,
         }
     }
 
