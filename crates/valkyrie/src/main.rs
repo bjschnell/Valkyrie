@@ -2,6 +2,7 @@ mod alias;
 mod autoweb;
 mod bench;
 mod context;
+mod daemon_service;
 mod doc;
 mod follow;
 mod guard;
@@ -69,6 +70,11 @@ enum Cmd {
         /// says: a verify run's or a demo's daemon, beside yours (ADR-0023).
         #[arg(long, value_name = "ADDR")]
         web: Option<std::net::SocketAddr>,
+        /// Started by the boot service `valk setup service` installs: with
+        /// another daemon already serving, exit 0, so the service manager
+        /// doesn't restart this one over and over.
+        #[arg(long, hide = true)]
+        service: bool,
     },
     /// Update valk to the latest release, then switch the running daemon to it,
     /// keeping every session (ADR-0006). A build from source skips the download.
@@ -597,6 +603,23 @@ enum SetupCmd {
         #[arg(long)]
         exe: Option<PathBuf>,
     },
+    /// Run the daemon as a boot service, so scheduled jobs run without a login:
+    /// a systemd user unit (with linger) on Linux, a LaunchAgent on macOS. It
+    /// gets this shell's PATH, without what only this session added, so jobs
+    /// find claude, python and the rest. A daemon already running is left
+    /// alone; it says how to switch over.
+    Service {
+        /// Print the service file and what it would run, and change nothing.
+        #[arg(long)]
+        print: bool,
+        /// Turn the service off and delete its file. A daemon it's running
+        /// keeps running.
+        #[arg(long)]
+        uninstall: bool,
+        /// Replace a service file valk didn't write.
+        #[arg(long, conflicts_with = "uninstall")]
+        force: bool,
+    },
     /// Retired (ADR-0023): the daemon runs the web app itself, so this runs
     /// `valk web`. `--remove` takes away a service an older valk set up, which
     /// the daemon also does by itself.
@@ -788,6 +811,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             resume_fd,
             dev,
             web,
+            service,
             ..
         }) => {
             init_logging();
@@ -799,10 +823,19 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             // image takes the claim the old one handed over (#509), before anything
             // below spawns a process that could inherit it; it already has the
             // sessions, so it serves them even without the claim.
+            #[cfg(not(unix))]
+            let _ = service;
             #[cfg(unix)]
             let _claim = match resume_fd {
                 Some(fd) => valkyrie_daemon::resume_claim(fd, &state, &socket),
-                None => Some(valkyrie_daemon::claim(&state, &socket)?),
+                None => match valkyrie_daemon::claim(&state, &socket) {
+                    Ok(claim) => Some(claim),
+                    Err(e) if service && e.is::<valkyrie_daemon::Claimed>() => {
+                        eprintln!("{e}; the service stops here");
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                },
             };
             if let Some(mode) = autoweb::mode(&socket, dev, web) {
                 autoweb::starting(&mode);
@@ -1460,6 +1493,18 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             context::decisions(&connect(&socket).await?.0, all, user, action).await
         }
         Some(Cmd::Setup(SetupCmd::Alias { dry_run, remove })) => alias::run(remove, dry_run),
+        Some(Cmd::Setup(SetupCmd::Service {
+            print,
+            uninstall,
+            force,
+        })) => {
+            let opts = daemon_service::Opts {
+                print,
+                uninstall,
+                force,
+            };
+            daemon_service::run(&socket, opts).await
+        }
         Some(Cmd::Setup(SetupCmd::Codex {
             dry_run,
             remove,
@@ -1993,6 +2038,17 @@ async fn start_or_connect(socket: &Path) -> Result<(Client, Pushes)> {
                 old.display(),
                 old.display()
             );
+        }
+    }
+    // The boot service, when it's set up for this daemon: started by its
+    // service manager, it gets the service's environment, not this shell's.
+    if daemon_service::start_installed(socket) {
+        let until = std::time::Instant::now() + daemon_service::START_WAIT;
+        while std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if let Ok(conn) = Client::connect(socket).await {
+                return Ok(conn);
+            }
         }
     }
     let log_dir = valkyrie_proto::state_dir();

@@ -7,6 +7,12 @@
 //! `x` twice removes, `n` adds one. Adding and editing go to the daemon, which
 //! checks them as `valk jobs add` does; its refusal shows in the dialog.
 //!
+//! Every host's jobs (#521): the web app merges each connected host's jobs, but
+//! the TUI holds no far host's token (ADR-0026 §4), so it can't read them. The
+//! list names this machine's jobs `home` once there are other hosts, and ends
+//! with a row per host saying whether it answers; ↩ on one opens it over
+//! `valk --remote`, where its own `J` has its jobs.
+//!
 //! A job an agent proposed (backlog #522) opens here from Needs you in the
 //! same dialog, filled in: saving it approves the proposal as edited.
 
@@ -17,7 +23,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{self, Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use valkyrie_proto::{HostAnswer, HostProbe, PROTOCOL};
 use valkyrie_proto::{
     Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, PushPolicy, SessionId, Trigger,
 };
@@ -50,6 +58,8 @@ pub(crate) enum Do {
         id: u64,
         job: Box<Job>,
     },
+    /// Open another host's sessions, its jobs among them: `valk --remote`.
+    OpenHost(String),
 }
 
 /// A job opened from the list.
@@ -70,6 +80,10 @@ pub(crate) struct Page {
     cursor: usize,
     open: Option<Open>,
     form: Option<Form>,
+    /// The other hosts (`hosts` entries), listed after the jobs (#521).
+    hosts: Vec<String>,
+    /// What each host said when asked, by entry; none while it's being asked.
+    probes: HashMap<String, HostAnswer>,
 }
 
 /// The key of a job's last run, to tell when it moved.
@@ -229,6 +243,38 @@ impl Page {
         }
     }
 
+    /// The other hosts, as the daemon's `hosts` lists them (#521).
+    pub(crate) fn hosts_listed(&mut self, hosts: Vec<String>) {
+        self.hosts = hosts;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hosts(&self) -> &[String] {
+        &self.hosts
+    }
+
+    /// What the hosts said when asked.
+    pub(crate) fn probed(&mut self, probes: Vec<HostProbe>) {
+        self.probes = probes.into_iter().map(|p| (p.entry, p.answer)).collect();
+    }
+
+    /// A host's row: whether it answers, as the connections page words it.
+    fn host_line(&self, entry: &str) -> (String, Option<RunState>) {
+        match self.probes.get(entry) {
+            None => ("checking…".into(), Some(RunState::Running)),
+            Some(HostAnswer::Hello { protocol, .. }) if *protocol != PROTOCOL => (
+                "outdated: it speaks another protocol, upgrade one of them".into(),
+                Some(RunState::Failed),
+            ),
+            Some(HostAnswer::Hello { .. } | HostAnswer::Older) => {
+                ("its jobs are there: ↩ opens it".into(), Some(RunState::Ok))
+            }
+            Some(HostAnswer::Unreachable(why)) => {
+                (format!("unreachable: {why}"), Some(RunState::Failed))
+            }
+        }
+    }
+
     /// The job open, if any.
     #[cfg(test)]
     pub(crate) fn open_job(&self) -> Option<&str> {
@@ -384,7 +430,7 @@ impl Page {
                 }
                 continue;
             }
-            let n = jobs.len();
+            let n = jobs.len() + self.hosts.len();
             self.cursor = self.cursor.min(n.saturating_sub(1));
             match key {
                 b"k" | b"\x1b[A" | b"\x1bOA" => self.cursor = self.cursor.saturating_sub(1),
@@ -401,6 +447,8 @@ impl Page {
                             armed: false,
                         });
                         out.push(Do::Runs(v.job.name.clone()));
+                    } else if let Some(h) = self.hosts.get(self.cursor - jobs.len()) {
+                        out.push(Do::OpenHost(crate::connections::name(h).to_owned()));
                     }
                 }
                 b"n" => self.form = Some(Form::new()),
@@ -541,19 +589,35 @@ impl Page {
                             .into(),
                     );
                 }
-                let cursor = self.cursor.min(list.len().saturating_sub(1));
+                let cursor = self
+                    .cursor
+                    .min((list.len() + self.hosts.len()).saturating_sub(1));
                 let mut at_cursor = 0;
+                // With other hosts about, this machine's jobs say so (#521).
+                let home = (!self.hosts.is_empty()).then_some("home");
                 for (i, v) in list.iter().enumerate() {
                     let here = i == cursor;
                     if here {
                         at_cursor = lines.len();
                     }
-                    lines.extend(job_rows(v, here, now_ms, inner, t));
+                    lines.extend(job_rows(v, home, here, now_ms, inner, t));
+                }
+                if !self.hosts.is_empty() {
+                    lines.push(Line::default());
+                    lines.push(" Other hosts ".fg(t.dim()).bold().into());
+                }
+                for (i, entry) in self.hosts.iter().enumerate() {
+                    let here = list.len() + i == cursor;
+                    if here {
+                        at_cursor = lines.len();
+                    }
+                    let (say, state) = self.host_line(entry);
+                    lines.push(host_row(entry, &say, state, here, inner, t));
                 }
                 let skip = (at_cursor + 2).saturating_sub(room);
                 let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
                 let mut hints = Vec::new();
-                if !list.is_empty() {
+                if !list.is_empty() || !self.hosts.is_empty() {
                     hints.extend(hint(" ↩ ", "open "));
                 }
                 hints.extend(hint(" n ", "new job "));
@@ -584,7 +648,14 @@ fn state_color(s: Option<RunState>, t: &Theme) -> Color {
 
 /// A job's two rows: the dot (its last run's state; idle when paused or never
 /// run), name, line and next fire; then what it runs and how the last run went.
-fn job_rows(v: &JobView, here: bool, now_ms: u64, width: usize, t: &Theme) -> [Line<'static>; 2] {
+fn job_rows(
+    v: &JobView,
+    host: Option<&str>,
+    here: bool,
+    now_ms: u64,
+    width: usize,
+    t: &Theme,
+) -> [Line<'static>; 2] {
     let j = &v.job;
     let state = (!j.paused)
         .then(|| v.last.as_ref().map(run_state))
@@ -610,7 +681,8 @@ fn job_rows(v: &JobView, here: bool, now_ms: u64, width: usize, t: &Theme) -> [L
         " ".repeat(pad).into(),
         format!("  {when}").fg(t.muted),
     ]);
-    let mut sub = describe(j);
+    let mut sub = host.map(|h| format!("{h} · ")).unwrap_or_default();
+    sub.push_str(&describe(j));
     if j.quiet {
         sub.push_str(" · quiet");
     }
@@ -627,6 +699,31 @@ fn job_rows(v: &JobView, here: bool, now_ms: u64, width: usize, t: &Theme) -> [L
         second = second.style(style::Style::new().bg(t.selection));
     }
     [first, second]
+}
+
+/// Another host's row (#521): its name and whether it answers; ↩ opens it.
+fn host_row(
+    entry: &str,
+    say: &str,
+    state: Option<RunState>,
+    here: bool,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let name = crate::connections::name(entry).to_owned();
+    let room = width.saturating_sub(name.chars().count() + 8);
+    let line = Line::from(vec![
+        if here { "▌".fg(t.accent) } else { " ".into() },
+        " ● ".fg(state_color(state, t)),
+        name.fg(t.fg).bold(),
+        "  ".into(),
+        fit(say, room).fg(t.muted),
+    ]);
+    if here {
+        line.style(style::Style::new().bg(t.selection))
+    } else {
+        line
+    }
 }
 
 /// One run: its dot, start, outcome, then trigger, length, tokens, and where it leads.
@@ -1483,6 +1580,67 @@ pub(crate) mod tests {
             .unwrap();
         let shown = terminal.backend().to_string();
         assert_eq!(shown.matches("check_urgent.py").count(), 2, "{shown}");
+    }
+
+    /// Every host (#521): home's jobs say `home`, then each other host is a
+    /// row saying whether it answers, and ↩ on one opens it over --remote.
+    #[test]
+    fn other_hosts_follow_the_jobs_and_open_over_remote() {
+        let jobs = [view("mail", None)];
+        let mut page = Page::list();
+        page.hosts_listed(vec!["huginn:7900".into(), "laptop".into()]);
+        page.probed(vec![
+            HostProbe {
+                entry: "huginn:7900".into(),
+                answer: HostAnswer::Hello {
+                    version: "1".into(),
+                    protocol: PROTOCOL,
+                },
+                pushes: false,
+            },
+            HostProbe {
+                entry: "laptop".into(),
+                answer: HostAnswer::Unreachable("no answer".into()),
+                pushes: false,
+            },
+        ]);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        terminal
+            .draw(|f| page.draw(f, Some(&jobs), |_| false, 0, &crate::theme::VALKYRIE))
+            .unwrap();
+        let shown = terminal.backend().to_string();
+        assert!(shown.contains("home · true"), "{shown}");
+        assert!(shown.contains("huginn  its jobs are there"), "{shown}");
+        assert!(shown.contains("laptop  unreachable: no answer"), "{shown}");
+
+        let gone = |_: &JobRunRecord| None;
+        assert_eq!(
+            page.keys(b"j\r", &jobs, gone),
+            [Do::OpenHost("huginn".into())]
+        );
+        assert_eq!(
+            page.keys(b"jj\r", &jobs, gone),
+            [Do::OpenHost("laptop".into())]
+        );
+        assert_eq!(page.hosts().len(), 2);
+    }
+
+    /// No other hosts: the list reads as it did, no `home` on a row.
+    #[test]
+    fn without_other_hosts_a_row_names_no_host() {
+        let jobs = [view("mail", None)];
+        let page = Page::list();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        terminal
+            .draw(|f| page.draw(f, Some(&jobs), |_| false, 0, &crate::theme::VALKYRIE))
+            .unwrap();
+        let shown = terminal.backend().to_string();
+        assert!(
+            !shown.contains("home ·") && !shown.contains("Other hosts"),
+            "{shown}"
+        );
     }
 
     /// A quiet job (#514): the dialog's last field toggles it, the list says

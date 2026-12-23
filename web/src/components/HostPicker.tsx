@@ -5,7 +5,7 @@
 
 import type { ReactNode } from "react";
 import { pickHost, useApp } from "../store";
-import { HOME, hostChoices, reach, type Reach } from "../lib/fleet";
+import { ALL, HOME, hostChoices, reach, type Reach } from "../lib/fleet";
 import { useFleet } from "./Connections";
 import { EmptyState } from "./states";
 
@@ -21,23 +21,31 @@ export function useHostReach(host: string): Reach {
   });
 }
 
-const label = (host: string) => (host === HOME ? "home" : host);
+const label = (host: string) => (host === HOME ? "home" : host === ALL ? "all hosts" : host);
 
 /**
  * A chip naming the picked host, over a plain select (keyboard and phone pick
  * as they do any select). Hosts that aren't connected are listed with why, and
  * can't be picked, unless one is already: it stays, so the page can say so.
+ * The shared pick by default; Jobs passes its own, with "all hosts" (#521),
+ * and the new-job form one that chooses where the job goes.
  */
-export function HostPicker() {
+export function HostPicker({
+  value,
+  onPick = pickHost,
+  all = false,
+  title = "Which machine this screen shows",
+}: { value?: string; onPick?: (host: string) => void; all?: boolean; title?: string } = {}) {
   const fleet = useFleet();
-  const picked = usePicked();
+  const shared = usePicked();
+  const picked = value ?? shared;
   const hosts = useApp((s) => s.hosts);
   if (!fleet) return null;
   return (
-    <label className="host-pick" title="Which machine this screen shows">
+    <label className="host-pick" title={title}>
       <span className="host-pick-text">on {label(picked)} ▾</span>
-      <select aria-label="Host" value={picked} onChange={(e) => pickHost(e.target.value)}>
-        {hostChoices(hosts, picked).map((c) => (
+      <select aria-label="Host" value={picked} onChange={(e) => onPick(e.target.value)}>
+        {hostChoices(hosts, picked, all).map((c) => (
           <option key={c.host} value={c.host} disabled={c.disabled}>
             {c.label}
           </option>
@@ -52,7 +60,18 @@ export function HostPicker() {
  * way back to home. Never home's data in its place: an edit would land on the
  * wrong machine.
  */
-export function HostGate({ host, children }: { host: string; children: ReactNode }) {
+export function HostGate({
+  host,
+  children,
+  onHome = () => pickHost(HOME),
+  homeLabel = "Show home",
+}: {
+  host: string;
+  children: ReactNode;
+  /** The way back; Jobs goes back to all hosts (#521). */
+  onHome?: () => void;
+  homeLabel?: string;
+}) {
   const r = useHostReach(host);
   if (r === "connected") return <>{children}</>;
   const why: Record<Exclude<Reach, "connected">, string> = {
@@ -65,7 +84,7 @@ export function HostGate({ host, children }: { host: string; children: ReactNode
     <EmptyState
       title={r === "connecting" ? `Connecting to ${host}` : `${host} isn't connected`}
       hint={why[r]}
-      action={{ label: "Show home", run: () => pickHost(HOME) }}
+      action={{ label: homeLabel, run: onHome }}
     />
   );
 }

@@ -189,7 +189,7 @@ fn utf16(bytes: &[u8]) -> String {
 }
 
 /// `ExecStart`'s words, unquoted as systemd reads them.
-fn systemd_words(text: &str) -> Vec<String> {
+pub(crate) fn systemd_words(text: &str) -> Vec<String> {
     let Some(line) = text.lines().find_map(|l| l.strip_prefix("ExecStart=")) else {
         return Vec::new();
     };
@@ -221,7 +221,7 @@ fn systemd_words(text: &str) -> Vec<String> {
 }
 
 /// `ProgramArguments`' strings.
-fn launchd_words(text: &str) -> Vec<String> {
+pub(crate) fn launchd_words(text: &str) -> Vec<String> {
     let Some(args) = text
         .split_once("<key>ProgramArguments</key>")
         .and_then(|(_, rest)| rest.split_once("</array>"))

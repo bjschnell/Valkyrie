@@ -2393,3 +2393,109 @@ fn todo_add_reads_after_in_the_repository_c_names() {
     daemon.wait().unwrap();
     remove_test_dir(&dir);
 }
+
+/// Backlog #523: a daemon the boot service starts while another one holds the
+/// state dir exits 0, so the service manager doesn't restart it over and over;
+/// one started by hand still fails.
+#[test]
+fn a_service_daemon_beside_a_running_one_stops_cleanly() {
+    let d = Daemon::start("service-claim");
+    let state = d.dir.join("valkyrie");
+    let socket = std::path::absolute(&d.socket).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while valkyrie_proto::claimed_socket(&state).as_ref() != Some(&socket) {
+        assert!(Instant::now() < deadline, "the daemon never claimed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let other = d.dir.join("run/other.sock");
+    let by_hand = valk(&other, &d.dir).arg("daemon").output().unwrap();
+    assert!(!by_hand.status.success());
+    let service = valk(&other, &d.dir)
+        .args(["daemon", "--service"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&service.stderr);
+    assert!(service.status.success(), "{err}");
+    assert!(err.contains("already serves"), "{err}");
+    assert!(!other.exists());
+    d.ok(&["ls"]);
+}
+
+/// Backlog #523: `--print` shows the unit with this shell's PATH, less what
+/// only its session had, and writes nothing; a unit valk didn't write is only
+/// replaced with `--force`.
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_service_prints_the_unit_and_keeps_a_hand_written_one() {
+    let dir = temp("setup-service");
+    let socket = dir.join("run/s.sock");
+    let session_bin = dir.join(".claude/rm-guard/ebc85de14f8293952396c378ec95091e");
+    std::fs::create_dir_all(&session_bin).unwrap();
+    let path = format!("{}:relative/bin:/usr/bin", session_bin.display());
+    let setup = |extra: &[&str]| {
+        valk(&socket, &dir)
+            .env("HOME", &dir)
+            .env("PATH", &path)
+            .env("USER", "nobody-here")
+            .args(["setup", "service"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let out = setup(&["--print"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}{err}");
+    let unit = dir.join("config/systemd/user/valk-daemon.service");
+    assert!(text.contains(&format!("# {}", unit.display())), "{text}");
+    assert!(
+        text.contains(&format!("\"--socket\" \"{}\"", socket.display())),
+        "{text}"
+    );
+    // The test's folders sit in a temp dir, which leaves PATH too; valk's own
+    // folder is added.
+    let valk_dir = Path::new(BIN).parent().unwrap();
+    assert!(
+        text.contains(&format!(
+            "Environment=\"PATH=/usr/bin:{}\"",
+            valk_dir.display()
+        )),
+        "{text}"
+    );
+    assert!(
+        !text.contains("rm-guard") && !text.contains(":/bin\""),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Environment=\"XDG_STATE_HOME={}\"", dir.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains("would run: systemctl --user enable valk-daemon"),
+        "{text}"
+    );
+    assert!(err.contains("warning: linger is off"), "{err}");
+    assert!(!unit.exists());
+
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    std::fs::write(&unit, "[Service]\nExecStart=/usr/bin/valk daemon\n").unwrap();
+    let out = setup(&[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.contains("valk didn't write it") && err.contains("--force"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&unit).unwrap(),
+        "[Service]\nExecStart=/usr/bin/valk daemon\n"
+    );
+
+    let out = setup(&["--uninstall", "--print"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("would turn valk-daemon off"),
+        "{out:?}"
+    );
+    assert!(unit.exists());
+    remove_test_dir(&dir);
+}

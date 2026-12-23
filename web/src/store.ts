@@ -59,7 +59,7 @@ import type {
   StepAction,
 } from "./proto";
 import { applyChat, type Chat } from "./lib/chat";
-import { HOME, hostName, reach, SEEN_KEY, sessionKey, tokenKey } from "./lib/fleet";
+import { ALL, HOME, hostName, reach, SEEN_KEY, sessionKey, tokenKey } from "./lib/fleet";
 import { watchedAll, watchFull, type Watched } from "./lib/watch";
 import { mergeSearch, skipReason, type HostAnswer, type MergedSearch } from "./lib/search";
 import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choices";
@@ -191,6 +191,9 @@ interface State {
    * daemon's own settings) show and send to, ADR-0026 §3; one pick for all
    * five, `HOME` until another is picked, and again after a reload (#492). */
   picked: string;
+  /** The Jobs screen's own pick (#521): `ALL` (every connected host, merged)
+   * until a single host is picked there, and again after a reload. */
+  jobsPicked: string;
   /** Hosts whose notices the home server pushes to this phone (ADR-0026 §5,
    * #456); `null` until it says, or from a server before it. */
   watching: string[] | null;
@@ -255,6 +258,7 @@ export const useApp = create<State>(() => ({
   hostList: null,
   hosts: {},
   picked: HOME,
+  jobsPicked: ALL,
   watching: null,
   openId: null,
   openHost: HOME,
@@ -289,6 +293,12 @@ function need(host: string): Conn {
   const c = connOf(host);
   if (!c) throw new Error(host === HOME ? "not connected" : `${host} isn't connected`);
   return c;
+}
+
+/** Picks what the Jobs screen shows (#521): `ALL`, home or a known host. */
+export function pickJobsHost(name: string): void {
+  if (name !== ALL && name !== HOME && !get().hosts[name]) return;
+  if (get().jobsPicked !== name) set({ jobsPicked: name });
 }
 
 /** Picks the host the per-host screens show (#492). */
@@ -685,7 +695,13 @@ function syncHosts(list: string[]): void {
   }
   // A host taken off the list can't stay picked; one that's only down can.
   const picked = get().picked;
-  set({ hostList: list, hosts, ...(picked !== HOME && !hosts[picked] ? { picked: HOME } : {}) });
+  const jobsPicked = get().jobsPicked;
+  set({
+    hostList: list,
+    hosts,
+    ...(picked !== HOME && !hosts[picked] ? { picked: HOME } : {}),
+    ...(jobsPicked !== HOME && jobsPicked !== ALL && !hosts[jobsPicked] ? { jobsPicked: ALL } : {}),
+  });
   for (const name of Object.keys(hosts)) startHost(name);
   void loadWatching();
 }
