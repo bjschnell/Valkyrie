@@ -47,6 +47,17 @@ fn stored(dir: &Path, repo: &Path, id: u32) -> String {
     valkyrie_context::render(d.unwrap_or_else(|| panic!("no decision #{id}: {all:?}")))
 }
 
+/// A fake agent's shell line sending `payload` to `valk hook claude`, again until
+/// it's handed over: the hook gives up after 300 ms, which a busy CI runner can
+/// take, and says so only in `$VALK_HOOK_LOG` (#556).
+fn sure_hook(payload: &str, log: &Path) -> String {
+    let log = log.display();
+    format!(
+        "for _ in $(seq 100); do : > {log}; echo '{payload}' | VALK_HOOK_LOG={log} valk hook claude; \
+         [ -s {log} ] || break; sleep 0.1; done\n"
+    )
+}
+
 fn wait_for(path: &Path) -> String {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
@@ -867,10 +878,11 @@ fn skills_are_indexed_patched_learned_and_exported() {
     ];
     std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
     let hook = |event: &str| {
-        format!(
-            "echo '{{\"hook_event_name\":\"{event}\",\"source\":\"startup\",\"session_id\":\"c1\",\"tool_name\":\"Bash\",\"transcript_path\":\"{}\"}}' | valk hook claude\n",
+        let payload = format!(
+            "{{\"hook_event_name\":\"{event}\",\"source\":\"startup\",\"session_id\":\"c1\",\"tool_name\":\"Bash\",\"transcript_path\":\"{}\"}}",
             transcript.display()
-        )
+        );
+        sure_hook(&payload, &out.join("c1-hook.log"))
     };
     let agent = dir.join("agent/claude");
     std::fs::write(
@@ -939,7 +951,7 @@ fn skills_are_indexed_patched_learned_and_exported() {
     let id = id.trim();
     let start = Instant::now();
     let mut listed = String::new();
-    while start.elapsed() < Duration::from_secs(10) && !listed.contains("#2") {
+    while start.elapsed() < Duration::from_secs(30) && !listed.contains("#2") {
         std::thread::sleep(Duration::from_millis(100));
         listed = valk(&["decisions"]);
     }
@@ -1060,10 +1072,11 @@ fn skills_are_indexed_patched_learned_and_exported() {
     let agent2 = dir.join("agent2/claude");
     std::fs::create_dir_all(agent2.parent().unwrap()).unwrap();
     let hook2 = |event: &str| {
-        format!(
-            "echo '{{\"hook_event_name\":\"{event}\",\"source\":\"startup\",\"session_id\":\"c2\",\"transcript_path\":\"{}\"}}' | valk hook claude\n",
+        let payload = format!(
+            "{{\"hook_event_name\":\"{event}\",\"source\":\"startup\",\"session_id\":\"c2\",\"transcript_path\":\"{}\"}}",
             long.display()
-        )
+        );
+        sure_hook(&payload, &out.join("c2-hook.log"))
     };
     std::fs::write(
         &agent2,
@@ -1086,7 +1099,7 @@ fn skills_are_indexed_patched_learned_and_exported() {
     ]);
     let start = Instant::now();
     let mut listed = String::new();
-    while start.elapsed() < Duration::from_secs(10) && !listed.contains("#4") {
+    while start.elapsed() < Duration::from_secs(30) && !listed.contains("#4") {
         std::thread::sleep(Duration::from_millis(100));
         listed = valk(&["decisions"]);
     }
