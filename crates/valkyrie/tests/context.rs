@@ -350,6 +350,200 @@ fn corrections_become_proposals() {
     drop(daemon);
 }
 
+/// Backlog #549: a correction that says what an active decision already says is
+/// recorded as a restatement, not proposed again. One an agent typed in with
+/// `valk send` (an orchestrator's brief citing a constraint) isn't you saying it,
+/// so it records nothing.
+#[test]
+fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-restated-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("repo"), dir.join("out"));
+    for d in [&bin, &repo.join(".git"), &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    let exec: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(
+        dir.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+
+    // An active decision, as if the user had accepted it.
+    let store = valkyrie_context::Store::new(dir.join("state/valkyrie/context"));
+    let rule = store
+        .decide(
+            &valkyrie_proto::NewDecision {
+                cwd: repo.clone(),
+                title: "Use pnpm, never npm".into(),
+                body: "The repo is pnpm.".into(),
+                kind: valkyrie_proto::DecisionKind::Constraint,
+                propose: false,
+                supersedes: None,
+                review_every: None,
+                session: None,
+                scope: None,
+            },
+            valkyrie_proto::Provenance {
+                by: "human".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+    assert_eq!(rule.status, valkyrie_proto::DecisionStatus::Active);
+
+    // The model: says the developer restated it.
+    let model = bin.join("model");
+    std::fs::write(
+        &model,
+        format!(
+            "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
+             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[],\\\"restates\\\":[{id}]}}\"}}'\n",
+            calls = out.join("calls").display(),
+            id = rule.id,
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&model, exec.clone()).unwrap();
+
+    let said = "no, we use pnpm here, never npm";
+    // An agent whose transcript ends on that correction. `send` is how the prompt
+    // got there: an agent's `valk send`, or nothing (the user typed it).
+    let agent = |name: &str, send: bool| {
+        let transcript = out.join(format!("{name}.jsonl"));
+        let line = |v: serde_json::Value| v.to_string();
+        let lines = [
+            line(
+                serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"I'll run npm install."}]}}),
+            ),
+            line(serde_json::json!({"type":"user","message":{"content": said}})),
+            line(
+                serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"Switching to pnpm."}]}}),
+            ),
+        ];
+        std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+        let hook = |event: &str, extra: &str| {
+            format!(
+                "echo '{{\"hook_event_name\":\"{event}\",\"source\":\"startup\",\"session_id\":\"{name}\",\"transcript_path\":\"{}\"{extra}}}' | valk hook claude\n",
+                transcript.display()
+            )
+        };
+        let script = bin.join(name).join("claude");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n{}sleep 0.3\n{}{}sleep 0.3\n{}echo done > {}\nsleep 30\n",
+                hook("SessionStart", ""),
+                if send {
+                    format!(
+                        "valk send \"$VALK_SESSION\" '{said}'\nvalk send \"$VALK_SESSION\" '\\r'\n"
+                    )
+                } else {
+                    String::new()
+                },
+                hook("UserPromptSubmit", &format!(",\"prompt\":\"{said}\"")),
+                hook("Stop", ""),
+                out.join(format!("{name}-done")).display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, exec.clone()).unwrap();
+        script
+    };
+
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let valk = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("VALK_SOCKET", dir.join("run/v.sock"))
+            .env("VALK_EXTRACTOR", model.to_str().unwrap())
+            .env_remove("VALK_SESSION")
+            .env_remove("VALK_CONTEXT")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let asked = |n: usize| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            let calls = std::fs::read_to_string(out.join("calls")).unwrap_or_default();
+            if calls.matches("---").count() >= n {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the model was never asked a {n}th time");
+    };
+    let restated = || {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        store.restated(&repo, now + 60)
+    };
+
+    // The orchestrator's brief: the model is asked, nothing is recorded.
+    let brief = agent("brief", true);
+    valk(&[
+        "new",
+        "--name",
+        "brief",
+        "--cwd",
+        repo.to_str().unwrap(),
+        "--",
+        brief.to_str().unwrap(),
+    ]);
+    wait_for(&out.join("brief-done"));
+    asked(1);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(restated().is_empty(), "{:?}", restated());
+
+    // The user saying it: recorded once, with what they said.
+    let yours = agent("yours", false);
+    valk(&[
+        "new",
+        "--name",
+        "yours",
+        "--cwd",
+        repo.to_str().unwrap(),
+        "--",
+        yours.to_str().unwrap(),
+    ]);
+    wait_for(&out.join("yours-done"));
+    asked(2);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) && restated().is_empty() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let got = restated();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        (
+            got[0].decision,
+            got[0].session.as_str(),
+            got[0].said.as_str()
+        ),
+        (rule.id, "yours", said)
+    );
+    // Nothing was proposed: it's already a decision.
+    assert_eq!(store.load(&repo).len(), 1);
+    drop(daemon);
+}
+
 /// ADR-0011 with ADR-0025 §2–4: a turn that ended after a tool failed gets a
 /// retro. Its lesson labels the failed call's moment, not a proposal, and a turn
 /// with no new failure isn't read again. Search shows the labelled moment as one

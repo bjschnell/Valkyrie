@@ -136,6 +136,8 @@ async fn look(
     let Ok(tail) = tokio::task::spawn_blocking(move || read_tail(&chat)).await else {
         return false;
     };
+    // Read with the transcript: whether the prompt it ends was an agent's.
+    let sent = session.last_prompt_sent();
     let messages = extract::messages(&tail);
     let Some(exchange) = extract::last_exchange(&messages) else {
         return false;
@@ -183,7 +185,12 @@ async fn look(
     };
     // What the user told the agent again that an active decision already says
     // (#549): the model names it, or a proposal it made anyway matches one.
-    let again = extract::restated(&reply, &found, &known);
+    // An agent's `valk send` (an orchestrator's brief citing a constraint)
+    // isn't you saying it again.
+    let again = match sent {
+        true => Vec::new(),
+        false => extract::restated(&reply, &found, &known),
+    };
     if !again.is_empty() {
         record_restated(registry, &root, &again, &info.name, &quote);
     }
