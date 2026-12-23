@@ -42,10 +42,17 @@ that item's next brief, so the rest are labelled with where they came from.
 A feature of several items reads best on Backlog's Features tab (web:
 Board · Features · Flow; TUI: `]` to Features). Each item hangs under the item it's a piece
 of (`--parent`), or else the first one it comes after (`--after`), so a chain of
-phases is one tree: a line over it says how many are done and which to start
-next, and each row says where it stands, who's on it and whose pull request
-should merge before its own. Finished features fold away until asked for. An
-item's card, and the TUI's detail, show the tree it's in.
+phases is one tree. The feature's own item is its heading, with a cell of progress
+for each item in it: done, needs you, blocked, running, in review, or not started.
+Each row says where its item stands, who's on it and whose pull request should
+merge before its own, and the one to start next stands out. Finished items fold
+into one row (`8 finished`) until you open it (`↩`, or a tap), unless there's
+unfinished work under them; finished features fold the same way. On the web the
+features are a list on the left and the open one is on the right (`h` and `l` move
+between them, `j` and `k` inside one; a phone shows the open one, then the others),
+and each has an address, `#/backlog/features/12` for the one item 12 is in. The TUI
+lists every feature's tree on one page. An item's card, and the TUI's detail, show
+the tree it's in.
 
 The Flow tab beside it shows only what's under way, as a graph. Every branch is an
 item going through four stages: Design, In progress, PR open, Done. The circle it's

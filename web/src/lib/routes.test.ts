@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { docHash, HASH, itemHash, memoryShelf, moved, parseThing, chatHash, parseChatHash, pastChatHash } from "./routes";
+import { docHash, featureHash, HASH, parseFeatureHash, itemHash, memoryShelf, moved, parseThing, chatHash, parseChatHash, pastChatHash } from "./routes";
 import { jobEditHash, jobHash, newJobHash } from "./jobs";
 import { HOME } from "./fleet";
 
@@ -87,5 +87,15 @@ describe("chat addresses (#530)", () => {
       expect(parseChatHash(hash)).toEqual(want);
     expect(parseChatHash("#/chat")).toBeNull();
     expect(parseChatHash("#/chat/p/../x@box")).toBeNull();
+  });
+});
+
+describe("feature addresses (#484)", () => {
+  it("name an item, or none for the bare tab", () => {
+    expect(parseFeatureHash(featureHash(12))).toBe(12);
+    expect(parseFeatureHash(HASH.features)).toBeNull();
+    expect(parseFeatureHash("#/backlog/features/x")).toBeUndefined();
+    expect(parseFeatureHash(itemHash(12))).toBeUndefined();
+    expect(parseThing(featureHash(12))).toBeNull();
   });
 });

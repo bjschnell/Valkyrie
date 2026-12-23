@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { BRIEF_AGENTS, base, inRepo, startAgent, type BriefAgent, type RepoFilter } from "../lib/backlog";
 import { STAGES, flow, flowLine, handover, handoverUnstarted, readyCount, tally, type Branch, type FlowState, type Panel } from "../lib/flow";
 import { HOME, sessionHash } from "../lib/fleet";
-import { HASH } from "../lib/routes";
+import { featureHash, HASH } from "../lib/routes";
 import { age } from "../lib/time";
 import type { Item, QueueItem, WatchedPr } from "../proto";
 import { bootOn, itemsOn, launchItem, sessionsOn, supervisorWatch, toast, useApp } from "../store";
@@ -138,7 +138,7 @@ function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null;
       </div>
       {(rest.length > 0 || (led && !orchestrator)) && (
         <footer className="flow-foot">
-          <a href={HASH.features}>{rest.join(" · ")}</a>
+          <a href={featureHash(root.id)}>{rest.join(" · ")}</a>
           {led && !orchestrator && <span>An orchestrator starts pieces, chases stalls and lines up merges.</span>}
         </footer>
       )}
@@ -237,16 +237,21 @@ function Fan({ n }: { n: number }) {
   );
 }
 
-const GLYPH: Partial<Record<FlowState | "off", string>> = {
+const GLYPH: Partial<Record<Mark, string>> = {
   waiting: "M15 15l4.5 2.8",
   needs: "M15 8v8.5M15 21v.6",
   blocked: "M10.5 10.5l9 9M19.5 10.5l-9 9",
   stopped: "M12 10v10M18 10v10",
   done: "M9.5 15.5l4 4 7.5-8.5",
+  shipped: "M9.5 15.5l4 4 7.5-8.5",
 };
 
+/** What a circle says beyond a branch's states: a stage's place, and where an item
+ * stands on the Features tab's track (#484). */
+type Mark = FlowState | "off" | "passed" | "ahead" | "review" | "next" | "open" | "shipped";
+
 /** One circle. Its color says the state, and its icon says it again. */
-function Node({ state, size }: { state: FlowState | "off" | "passed" | "ahead"; size: number }) {
+export function Node({ state, size }: { state: Mark; size: number }) {
   return (
     <svg className={`flow-node flow-${state}`} width={size} height={size} viewBox="0 0 30 30" aria-hidden>
       <circle className="flow-ring" cx="15" cy="15" r="13.5" />
@@ -255,8 +260,9 @@ function Node({ state, size }: { state: FlowState | "off" | "passed" | "ahead"; 
       )}
       {state === "needs" && <circle className="flow-halo" cx="15" cy="15" r="13.5" />}
       {state === "waiting" && <path className="flow-hand" d="M15 15V7.5" />}
-      {state === "off" && <path className="flow-play" d="M12.5 10.5v9l7-4.5z" />}
-      {GLYPH[state as FlowState] && <path className="flow-glyph" d={GLYPH[state as FlowState]} />}
+      {state === "review" && <circle className="flow-core" cx="15" cy="15" r="5.5" />}
+      {(state === "off" || state === "next") && <path className="flow-play" d="M12.5 10.5v9l7-4.5z" />}
+      {GLYPH[state] && <path className="flow-glyph" d={GLYPH[state]} />}
     </svg>
   );
 }
