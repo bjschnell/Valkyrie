@@ -4201,10 +4201,16 @@ impl App {
             .map_err(|e| format!("{e:#}"));
         let overrides = self.client.overrides().await.map_err(|e| format!("{e:#}"));
         let lessons = self.client.lessons().await.map_err(|e| format!("{e:#}"));
+        let cards = self
+            .client
+            .decision_cards(None)
+            .await
+            .map_err(|e| format!("{e:#}"));
         if let Some(page) = &mut self.memory {
             page.overrides_loaded(overrides);
             page.loaded(got);
             page.lessons_loaded(lessons);
+            page.cards_loaded(cards);
         }
     }
 
@@ -4242,6 +4248,14 @@ impl App {
                 memory::Do::Edit { index } => self.edit_proposal(index).await,
                 memory::Do::Reword(d) => self.reword_policy(&d).await,
                 memory::Do::Undo => self.undo_review().await,
+                memory::Do::Act {
+                    project,
+                    id,
+                    title,
+                    seen,
+                    action,
+                } => self.act_on_card(project, id, title, seen, action).await,
+                memory::Do::KeepAll(cards) => self.keep_all(cards).await,
                 memory::Do::Forget { project, moment } => self.forget_lesson(project, moment).await,
                 memory::Do::Say(text) => self.say(text),
             }
@@ -4259,9 +4273,15 @@ impl App {
             .await
             .map_err(|e| format!("{e:#}"));
         let overrides = self.client.overrides().await.map_err(|e| format!("{e:#}"));
+        let cards = self
+            .client
+            .decision_cards(None)
+            .await
+            .map_err(|e| format!("{e:#}"));
         if let Some(page) = &mut self.memory {
             page.decisions_loaded(got);
             page.overrides_loaded(overrides);
+            page.cards_loaded(cards);
         }
     }
 
@@ -4412,6 +4432,70 @@ impl App {
                 path.display()
             )),
         }
+    }
+
+    /// A key on a Review card (backlog #550): keep (confirmed as of now, so
+    /// its review date starts over), retire (`z` brings it back), pin or unpin.
+    async fn act_on_card(
+        &mut self,
+        project: PathBuf,
+        id: u32,
+        title: String,
+        seen: u64,
+        action: ReviewAction,
+    ) {
+        let what = match action {
+            ReviewAction::Confirm => "kept",
+            ReviewAction::Retire => "retired",
+            ReviewAction::Pin => "pinned",
+            ReviewAction::Unpin => "unpinned",
+            _ => "changed",
+        };
+        let retire = action == ReviewAction::Retire;
+        match self
+            .client
+            .review(project.clone(), id, action, Some(seen))
+            .await
+        {
+            Ok(d) => {
+                if retire && let Some(page) = &mut self.memory {
+                    page.undo = Some(memory::Undo {
+                        project,
+                        id,
+                        title: d.title.clone(),
+                        seen: d.updated,
+                        how: memory::Reverse::Reopen(None),
+                    });
+                }
+                let more = match retire {
+                    true => "; z brings it back",
+                    false => "",
+                };
+                self.say(format!("{what} #{id} {}{more}", d.title));
+            }
+            Err(e) => self.say(format!("#{id} {title} wasn't {what}: {e:#}")),
+        }
+        self.reload_memory_decisions().await;
+    }
+
+    /// `A` on Review: keeps every card with no evidence either way.
+    async fn keep_all(&mut self, cards: Vec<(PathBuf, u32, u64)>) {
+        let (mut kept, mut failed) = (0usize, Vec::new());
+        for (project, id, seen) in cards {
+            match self
+                .client
+                .review(project, id, ReviewAction::Confirm, Some(seen))
+                .await
+            {
+                Ok(_) => kept += 1,
+                Err(e) => failed.push(format!("#{id}: {e:#}")),
+            }
+        }
+        self.say(match failed.first() {
+            None => format!("kept {kept} with no evidence either way"),
+            Some(why) => format!("kept {kept}; {} weren't: {why}", failed.len()),
+        });
+        self.reload_memory_decisions().await;
     }
 
     /// `z` on Memory: takes back the last answer given there. An accept or a
@@ -4587,6 +4671,9 @@ impl App {
                         MemoryTab::Page(memory::Tab::Decisions) => {
                             counted(memory::Tab::Decisions, "Decisions")
                         }
+                        MemoryTab::Page(memory::Tab::Review) => {
+                            counted(memory::Tab::Review, "Review")
+                        }
                         MemoryTab::Page(memory::Tab::Skills) => {
                             counted(memory::Tab::Skills, "Skills")
                         }
@@ -4615,7 +4702,8 @@ impl App {
             }
             spans.push("  [ ]".fg(t.accent).bold());
         }
-        // Too long for the width: the name goes before the tabs are cut.
+        // Too long for the width: the name goes before the tabs are cut, then
+        // the `[ ]` hint (the page's footer says it too).
         let named = !narrow && spans.get(1).is_some_and(|s| s.content == " VALKYRIE");
         if named && Line::from(spans.clone()).width() > width as usize {
             let cut = spans.remove(1).width() as u16;
@@ -4623,6 +4711,13 @@ impl App {
                 *from -= cut;
                 *to -= cut;
             }
+        }
+        if !tabs.is_empty()
+            && !narrow
+            && Line::from(spans.clone()).width() > width as usize
+            && spans.last().is_some_and(|s| s.content == "  [ ]")
+        {
+            spans.pop();
         }
         (Line::from(spans), places)
     }
@@ -11985,8 +12080,9 @@ enum MemoryTab {
 }
 
 /// Memory's tabs in the order `]` goes through them (spec: Memory).
-const MEMORY_TABS: [MemoryTab; 5] = [
+const MEMORY_TABS: [MemoryTab; 6] = [
     MemoryTab::Page(memory::Tab::Decisions),
+    MemoryTab::Page(memory::Tab::Review),
     MemoryTab::Page(memory::Tab::Skills),
     MemoryTab::Docs,
     MemoryTab::Wiki,
@@ -12741,6 +12837,10 @@ mod tests {
                         reply: Reply::Overrides {
                             policies: Vec::new(),
                         },
+                    },
+                    ClientMsg::DecisionCards { req, .. } => ServerMsg::Ok {
+                        req,
+                        reply: Reply::DecisionCards { cards: Vec::new() },
                     },
                     _ => continue,
                 };
@@ -14777,11 +14877,14 @@ mod tests {
         assert!(app.digest.is_none());
         app.docs = Some(docs::Page::default());
         assert_eq!(app.section(), Section::Memory);
-        let wide = strip(&app, 120);
+        let wide = strip(&app, 130);
         assert!(
-            wide.contains("Decisions · Skills · Docs · Wiki · Lessons  [ ]"),
+            wide.contains("Decisions · Review · Skills · Docs · Wiki · Lessons  [ ]"),
             "{wide}"
         );
+        // Short of room, the `[ ]` hint goes before a tab is cut.
+        let tight = strip(&app, 120);
+        assert!(tight.trim_end().ends_with("Wiki · Lessons"), "{tight}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

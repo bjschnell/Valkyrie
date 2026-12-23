@@ -6,7 +6,10 @@
 //! moments (ADR-0025, #425), `x` twice forgetting one. A selected row's
 //! text shows beside the list on a wide screen; `↩` reads it in full. A policy
 //! you keep overriding says so on its row, and its text quotes what you said
-//! instead, beside `e` to reword it (backlog #309).
+//! instead, beside `e` to reword it (backlog #309). Review is the queue of
+//! accepted decisions with their evidence, what needs a look first (backlog
+//! #550): `c` keeps one, `e` rewords it, `x` retires it, `p` pins it, and `C`
+//! keeps every one with no evidence either way.
 
 use crate::markdown;
 use crate::next_key;
@@ -16,7 +19,10 @@ use ratatui::style::{self, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::path::{Path, PathBuf};
-use valkyrie_proto::{Decision, DecisionKind, DecisionStatus, Label, Lesson, PolicyOverrides};
+use valkyrie_proto::{
+    CardGroup, Decision, DecisionCard, DecisionKind, DecisionStatus, Label, Lesson,
+    PolicyOverrides, ReviewAction,
+};
 
 /// The user scope's root: habits that hold in every project.
 const USER_SCOPE: &str = "~user";
@@ -25,6 +31,8 @@ const USER_SCOPE: &str = "~user";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
     Decisions,
+    /// The accepted decisions with their evidence, to keep, reword or retire.
+    Review,
     Skills,
     Lessons,
 }
@@ -46,6 +54,16 @@ pub(crate) enum Do {
     Reword(Box<Decision>),
     /// Take back the last answer given here (`Page::undo`).
     Undo,
+    /// Keep, retire, pin or unpin an accepted decision from Review.
+    Act {
+        project: PathBuf,
+        id: u32,
+        title: String,
+        seen: u64,
+        action: ReviewAction,
+    },
+    /// Keep every card with no evidence either way: (project, id, seen).
+    KeepAll(Vec<(PathBuf, u32, u64)>),
     /// Forget the lesson on `moment` in `project` (`valk sessions forget`).
     Forget {
         project: PathBuf,
@@ -188,6 +206,8 @@ enum Row {
     Review(usize),
     Decision(usize),
     Lesson(usize),
+    /// A card of the review queue, by its index among the cards.
+    Card(usize),
 }
 
 #[derive(Debug)]
@@ -203,6 +223,10 @@ pub(crate) struct Page {
     /// The policies that kept going lately, with their overrides; empty until
     /// the daemon answers (an older daemon never does).
     overrides: Vec<PolicyOverrides>,
+    /// The review queue, in the daemon's order; `None` until it answers.
+    cards: Option<Vec<DecisionCard>>,
+    /// Why the queue couldn't be read, while the decisions could.
+    cards_failed: Option<String>,
     failed: Option<String>,
     /// Index among the selectable rows (not the labels); `anchor` wins when
     /// the thing it names is still listed.
@@ -227,6 +251,8 @@ impl Page {
             lessons_failed: None,
             armed: None,
             overrides: Vec::new(),
+            cards: None,
+            cards_failed: None,
             failed: None,
             cursor: 0,
             anchor: None,
@@ -263,6 +289,21 @@ impl Page {
             }
             Err(e) => self.lessons_failed = Some(e),
         }
+    }
+
+    /// The review queue, or why not. Failing keeps what was there.
+    pub(crate) fn cards_loaded(&mut self, got: Result<Vec<DecisionCard>, String>) {
+        match got {
+            Ok(cards) => {
+                self.cards = Some(cards);
+                self.cards_failed = None;
+            }
+            Err(e) => self.cards_failed = Some(e),
+        }
+    }
+
+    fn card(&self, i: usize) -> Option<&DecisionCard> {
+        self.cards.as_ref()?.get(i)
     }
 
     fn lesson(&self, i: usize) -> Option<&Lesson> {
@@ -302,6 +343,16 @@ impl Page {
     pub(crate) fn count(&self, tab: Tab, proposals: &[Decision]) -> Option<usize> {
         match tab {
             Tab::Lessons => self.lessons.as_ref().map(|_| ())?,
+            // What needs a look, not the whole queue: the rest can wait.
+            Tab::Review => {
+                return Some(
+                    self.cards
+                        .as_ref()?
+                        .iter()
+                        .filter(|c| c.group == CardGroup::Look)
+                        .count(),
+                );
+            }
             _ => self.decisions.as_ref().map(|_| ())?,
         }
         Some(
@@ -356,6 +407,15 @@ impl Page {
     /// What `/` matches a row by: its title, kind and repository (a lesson:
     /// its text, repository and session).
     fn said(&self, row: &Row, proposals: &[Decision]) -> String {
+        if let Row::Card(i) = *row {
+            return self
+                .card(i)
+                .map(|c| {
+                    let d = &c.decision;
+                    format!("{} {} {}", d.title, d.kind.as_str(), repo_name(&d.project))
+                })
+                .unwrap_or_default();
+        }
         if let Row::Lesson(i) = *row {
             return self
                 .lesson(i)
@@ -419,6 +479,25 @@ impl Page {
                     rows.extend(these.into_iter().map(Row::Decision));
                 }
             }
+            Tab::Review => {
+                let cards = self.cards.iter().flatten().enumerate();
+                for (label, group) in [
+                    ("Needs a look", CardGroup::Look),
+                    ("Working", CardGroup::Working),
+                    ("No evidence either way", CardGroup::Quiet),
+                ] {
+                    let these: Vec<usize> = cards
+                        .clone()
+                        .filter(|(_, c)| c.group == group)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if these.is_empty() {
+                        continue;
+                    }
+                    rows.push(Row::Head(label.into(), these.len()));
+                    rows.extend(these.into_iter().map(Row::Card));
+                }
+            }
             Tab::Skills => {
                 let skills: Vec<(usize, &Path)> = self
                     .accepted()
@@ -465,6 +544,10 @@ impl Page {
             Row::Lesson(i) => {
                 let l = self.lesson(i)?;
                 Anchor::Lesson(l.project.clone(), l.label.call.clone())
+            }
+            Row::Card(i) => {
+                let d = &self.card(i)?.decision;
+                Anchor::Decision(d.project.clone(), d.id)
             }
             Row::Head(..) => return None,
         })
@@ -519,7 +602,7 @@ impl Page {
                     _ => {}
                 }
                 // The row's own keys go on to the list's handling below.
-                if !matches!(key, b"a" | b"d" | b"e" | b"z" | b"x") {
+                if !matches!(key, b"a" | b"d" | b"e" | b"z" | b"x" | b"p" | b"A") {
                     continue;
                 }
             }
@@ -548,6 +631,51 @@ impl Page {
                 b"g" | b"\x1b[H" | b"\x1b[1~" => self.cursor = 0,
                 b"G" | b"\x1b[F" | b"\x1b[4~" => self.cursor = n.saturating_sub(1),
                 b"\r" | b"\n" if n > 0 => self.reading = Some(0),
+                b"a" | b"e" | b"p" if matches!(picks.get(self.cursor), Some(Row::Card(_))) => {
+                    let Some(Row::Card(i)) = picks.get(self.cursor) else {
+                        continue;
+                    };
+                    let Some(d) = self.card(*i).map(|c| &c.decision) else {
+                        continue;
+                    };
+                    out.push(match key {
+                        b"e" => Do::Reword(Box::new(d.clone())),
+                        _ => Do::Act {
+                            project: d.project.clone(),
+                            id: d.id,
+                            title: d.title.clone(),
+                            seen: d.updated,
+                            action: match (key, d.pinned) {
+                                (b"a", _) => ReviewAction::Confirm,
+                                (_, false) => ReviewAction::Pin,
+                                (_, true) => ReviewAction::Unpin,
+                            },
+                        },
+                    });
+                    break;
+                }
+                b"A" if self.tab == Tab::Review => {
+                    // The quiet cards as listed, so a search narrows what's kept.
+                    let quiet: Vec<(PathBuf, u32, u64)> = picks
+                        .iter()
+                        .filter_map(|r| match r {
+                            Row::Card(i) => self.card(*i),
+                            _ => None,
+                        })
+                        .filter(|c| c.group == CardGroup::Quiet)
+                        .map(|c| {
+                            (
+                                c.decision.project.clone(),
+                                c.decision.id,
+                                c.decision.updated,
+                            )
+                        })
+                        .collect();
+                    if !quiet.is_empty() {
+                        out.push(Do::KeepAll(quiet));
+                        break;
+                    }
+                }
                 b"a" | b"d" => {
                     if let Some(Row::Review(index)) = picks.get(self.cursor) {
                         out.push(Do::Review {
@@ -571,6 +699,34 @@ impl Page {
                 b"z" => {
                     out.push(Do::Undo);
                     break;
+                }
+                b"x" if matches!(picks.get(self.cursor), Some(Row::Card(_))) => {
+                    let Some(row @ Row::Card(i)) = picks.get(self.cursor) else {
+                        continue;
+                    };
+                    let (Some(d), here) = (
+                        self.card(*i).map(|c| c.decision.clone()),
+                        self.anchor_of(row, proposals),
+                    ) else {
+                        continue;
+                    };
+                    if armed.is_some() && armed == here {
+                        out.push(Do::Act {
+                            project: d.project,
+                            id: d.id,
+                            title: d.title,
+                            seen: d.updated,
+                            action: ReviewAction::Retire,
+                        });
+                        break;
+                    }
+                    let said = format!(
+                        "x again retires #{} “{}”; z brings it back",
+                        d.id,
+                        crate::fit(&d.title, 40)
+                    );
+                    self.armed = here;
+                    out.push(Do::Say(said));
                 }
                 b"x" => {
                     let Some(row @ Row::Lesson(i)) = picks.get(self.cursor) else {
@@ -620,6 +776,11 @@ impl Page {
             && let Some(l) = self.lesson(i)
         {
             return lesson_detail(l, width, t);
+        }
+        if let Row::Card(i) = *row
+            && let Some(c) = self.card(i)
+        {
+            return card_detail(c, width, t);
         }
         let decision = match *row {
             Row::Review(i) => proposals.get(i),
@@ -722,6 +883,8 @@ impl Page {
         let mut flagged = false;
         // A lesson whose files changed under it: `stale`, in the same color.
         let mut stale = false;
+        // A review card's strongest evidence, in the same color.
+        let mut state_word: Option<&'static str> = None;
         let (mark, title, words) = match *row {
             Row::Head(ref label, n) => {
                 return Line::from(vec![
@@ -746,6 +909,16 @@ impl Page {
                 flagged = self.overrides_of(d).is_some_and(|o| o.flagged);
                 (" ".into(), d.title.clone(), words)
             }
+            Row::Card(i) => {
+                let c = &self.cards.as_ref().expect("listed")[i];
+                state_word = card_state(c);
+                let d = &c.decision;
+                (
+                    " ".into(),
+                    d.title.clone(),
+                    format!("{} · {}", d.kind.as_str(), repo_name(&d.project)),
+                )
+            }
             Row::Lesson(i) => {
                 let l = &self.lessons.as_ref().expect("listed")[i];
                 stale = l.stale.is_some();
@@ -759,6 +932,8 @@ impl Page {
             OVERRIDDEN.chars().count()
         } else if stale {
             STALE.chars().count()
+        } else if let Some(w) = state_word {
+            w.chars().count() + 3
         } else {
             0
         };
@@ -778,6 +953,10 @@ impl Page {
         }
         if stale {
             spans.push("stale".fg(t.needs));
+            spans.push(" · ".fg(t.muted));
+        }
+        if let Some(w) = state_word {
+            spans.push(w.fg(t.needs));
             spans.push(" · ".fg(t.muted));
         }
         spans.push(words.fg(t.muted));
@@ -800,7 +979,25 @@ impl Page {
             if proposals.get(i).is_some_and(|d| d.status == DecisionStatus::Proposed));
         let policy = self.policy_at(here.as_ref());
         let flagged = policy.is_some_and(|d| self.overrides_of(d).is_some_and(|o| o.flagged));
-        let row_keys: Vec<[Span; 2]> = if on_review {
+        let card = match here {
+            Some(Row::Card(i)) => self.card(i),
+            _ => None,
+        };
+        let row_keys: Vec<[Span; 2]> = if let Some(c) = card {
+            // Keep first: what most cards want. The quiet ones can go at once.
+            let mut keys = vec![hint(" a ", "keep ")];
+            if c.group == CardGroup::Quiet {
+                keys.push(hint(" A ", "keep all "));
+            } else {
+                keys.push(hint(" e ", "reword "));
+            }
+            keys.push(hint(" x ", "retire "));
+            keys.push(match c.decision.pinned {
+                true => hint(" p ", "unpin "),
+                false => hint(" p ", "pin "),
+            });
+            keys
+        } else if on_review {
             let mut keys = vec![hint(" a ", "accept ")];
             if proposed {
                 keys.push(hint(" e ", "edit "));
@@ -826,7 +1023,10 @@ impl Page {
             let read = hint(" ↩ ", "read ");
             let undo = self.undo.is_some().then(|| hint(" z ", "undo "));
             let mut hints = row_keys;
-            if on_review {
+            if card.is_some() {
+                // Five at most: undo (z) and search (/) still work, unlisted.
+                hints.push(read);
+            } else if on_review {
                 hints.extend(undo);
                 hints.push(read);
             } else {
@@ -847,6 +1047,7 @@ impl Page {
         };
         let title = match self.tab {
             Tab::Decisions => " Decisions ",
+            Tab::Review => " Review ",
             Tab::Skills => " Skills ",
             Tab::Lessons => " Lessons ",
         };
@@ -882,9 +1083,15 @@ impl Page {
                 self.lessons.is_some(),
                 self.lessons_failed.as_ref().or(self.failed.as_ref()),
             ),
+            Tab::Review => (self.cards.is_some(), self.cards_failed.as_ref()),
             _ => (self.decisions.is_some(), self.failed.as_ref()),
         };
         match (loaded, failed) {
+            (_, Some(e)) if self.tab == Tab::Review => lines.push(
+                format!(" Couldn't load the review: {e} · trying again")
+                    .fg(t.blocked)
+                    .into(),
+            ),
             (_, Some(e)) if self.tab == Tab::Lessons => lines.push(
                 format!(" Couldn't load the lessons: {e} · trying again")
                     .fg(t.blocked)
@@ -904,6 +1111,7 @@ impl Page {
             _ if picks.is_empty() => lines.push(
                 match self.tab {
                     Tab::Decisions => " Nothing decided yet: agents propose, you review.",
+                    Tab::Review => " Nothing accepted yet: what you accept is reviewed here.",
                     Tab::Skills => " No skills yet: agents propose procedures worth repeating.",
                     Tab::Lessons => {
                         " No lessons yet: the retro writes one on a failure an agent got past."
@@ -960,6 +1168,158 @@ impl Page {
 }
 
 /// Where and when an override was: `2026-11-30 · interrupted · valkyrie, session x`.
+/// A card's evidence, each a line, in the ask color when it says to look.
+/// Empty: nothing either way.
+pub(crate) fn evidence(c: &DecisionCard) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    if let Some(o) = &c.overridden {
+        out.push((
+            format!(
+                "overridden in {} of the {} sessions it kept going since",
+                o.overridden, o.blocked
+            ),
+            o.flagged,
+        ));
+    }
+    if !c.restated.is_empty() {
+        out.push((
+            format!(
+                "you said it again in {} sessions since: it isn't landing",
+                c.restated.len()
+            ),
+            true,
+        ));
+    }
+    if c.recurred > 0 {
+        out.push((
+            format!(
+                "the failure it came from happened in {} sessions since",
+                c.recurred
+            ),
+            true,
+        ));
+    }
+    if let Some(churn) = &c.churn {
+        out.push((churn.clone(), true));
+    }
+    if let Some(why) = &c.past_review {
+        out.push((why.clone(), true));
+    }
+    if let Some(days) = c.unserved {
+        out.push((format!("no session got it in {days} days of work"), true));
+    }
+    out
+}
+
+/// The word a card's row carries for its strongest evidence, if any says to look.
+fn card_state(c: &DecisionCard) -> Option<&'static str> {
+    if c.recurred > 0 {
+        Some("failing")
+    } else if c.overridden.as_ref().is_some_and(|o| o.flagged) {
+        Some("overridden")
+    } else if !c.restated.is_empty() {
+        Some("restated")
+    } else if c.churn.is_some() {
+        Some("files changed")
+    } else if c.past_review.is_some() {
+        Some("due")
+    } else if c.unserved.is_some() {
+        Some("unserved")
+    } else {
+        None
+    }
+}
+
+/// A day, `YYYY-MM-DD`, in `tz`.
+fn day(at: u64, tz: &jiff::tz::TimeZone) -> String {
+    i64::try_from(at)
+        .ok()
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        .map_or_else(
+            || "?".into(),
+            |t| {
+                t.to_zoned_datetime(tz.clone())
+                    .strftime("%Y-%m-%d")
+                    .to_string()
+            },
+        )
+}
+
+/// A review card in full: what it is, when you stood behind it and what it
+/// came from, its reach, its evidence with what you said, the keys, the body.
+fn card_detail(c: &DecisionCard, width: u16, t: &Theme) -> Vec<Line<'static>> {
+    let d = &c.decision;
+    let tz = jiff::tz::TimeZone::system();
+    let room = usize::from(width).saturating_sub(4).max(10);
+    let mut lines = vec![Line::from(d.title.clone().fg(t.fg).bold())];
+    let mut about = format!(
+        "#{} · {} · {}",
+        d.id,
+        d.kind.as_str(),
+        repo_name(&d.project)
+    );
+    if d.pinned {
+        about.push_str(" · pinned");
+    }
+    lines.push(Line::from(about.fg(t.muted)));
+    lines.push(Line::from(
+        format!("accepted {} · by {}", day(c.accepted, &tz), d.provenance.by).fg(t.muted),
+    ));
+    if let Some(q) = &c.quote {
+        lines.push(Line::from(
+            format!("from “{}”", crate::fit(q, room)).fg(t.muted),
+        ));
+    }
+    lines.push(Line::from(
+        format!(
+            "reached {} sessions in 90 days, read whole in {}",
+            c.sessions, c.reads
+        )
+        .fg(t.muted),
+    ));
+    lines.push(Line::default());
+    let said = evidence(c);
+    if said.is_empty() {
+        lines.push(Line::from("no evidence either way".fg(t.muted)));
+    }
+    for (line, look) in said {
+        lines.push(Line::from(match look {
+            true => line.fg(t.needs),
+            false => line.fg(t.muted),
+        }));
+    }
+    let quoted = c
+        .overridden
+        .iter()
+        .flat_map(|o| o.said.iter().map(|s| (said_where(s, &tz), s.said.clone())))
+        .chain(c.restated.iter().map(|r| {
+            (
+                format!("{} · said again, session {}", day(r.at, &tz), r.session),
+                r.said.clone(),
+            )
+        }));
+    for (place, said) in quoted {
+        lines.push(Line::from(format!("  {place}").fg(t.muted)));
+        lines.push(Line::from(
+            format!("  “{}”", crate::fit(&said, room)).fg(t.fg),
+        ));
+    }
+    let key = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.dim())];
+    let mut keys = Vec::new();
+    keys.extend(key("a", " keep · "));
+    keys.extend(key("e", " reword · "));
+    keys.extend(key("x", " retire · "));
+    keys.extend(key("p", if d.pinned { " unpin" } else { " pin" }));
+    if c.group == CardGroup::Quiet {
+        keys.extend(key(" · A", " keep all with no evidence"));
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(keys));
+    lines.push(Line::default());
+    lines.extend(markdown::render(&d.body, width, t).lines);
+    lines
+}
+
 fn said_where(o: &valkyrie_proto::Override, tz: &jiff::tz::TimeZone) -> String {
     let date = i64::try_from(o.at)
         .ok()
@@ -1579,5 +1939,138 @@ mod lessons {
         assert!(screen(&page, 120).contains("No lessons yet"));
         page.lessons_loaded(Err("older daemon".into()));
         assert!(screen(&page, 120).contains("Couldn't load the lessons: older daemon"));
+    }
+}
+
+/// The review queue (backlog #550).
+#[cfg(test)]
+mod review {
+    use super::tests_support::decision;
+    use super::*;
+
+    fn card(id: u32, kind: DecisionKind, group: CardGroup) -> DecisionCard {
+        let mut d = decision(id, "/r/app", kind, DecisionStatus::Active);
+        d.updated = 100 + u64::from(id);
+        DecisionCard {
+            decision: d,
+            group,
+            accepted: 1_796_000_000,
+            quote: None,
+            sessions: 4,
+            reads: 1,
+            overridden: None,
+            restated: Vec::new(),
+            recurred: 0,
+            churn: None,
+            past_review: None,
+            unserved: None,
+        }
+    }
+
+    fn page() -> Page {
+        let mut look = card(1, DecisionKind::Fix, CardGroup::Look);
+        look.recurred = 3;
+        look.quote = Some("stop retrying the push".into());
+        let mut page = Page::new(Tab::Review);
+        page.loaded(Ok(Vec::new()));
+        page.cards_loaded(Ok(vec![
+            look,
+            card(2, DecisionKind::Decision, CardGroup::Quiet),
+            card(3, DecisionKind::Gotcha, CardGroup::Quiet),
+        ]));
+        page
+    }
+
+    fn screen(page: &Page, width: u16) -> String {
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+        term.draw(|f| page.draw(f, &[], &crate::theme::DRACULA))
+            .unwrap();
+        let buf = term.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn act(id: u32, action: ReviewAction) -> Do {
+        Do::Act {
+            project: "/r/app".into(),
+            id,
+            title: format!("d{id}"),
+            seen: 100 + u64::from(id),
+            action,
+        }
+    }
+
+    #[test]
+    fn cards_group_what_needs_a_look_first_and_count_only_that() {
+        let page = page();
+        assert_eq!(page.count(Tab::Review, &[]), Some(1));
+        let shown = screen(&page, 140);
+        let look = shown.find("Needs a look").unwrap();
+        let quiet = shown.find("No evidence either way").unwrap();
+        assert!(look < quiet, "{shown}");
+        assert!(shown.contains("failing"), "the row's state word: {shown}");
+        // The card beside it: where it came from, reach, the evidence, the keys.
+        assert!(shown.contains("from “stop retrying the push”"), "{shown}");
+        assert!(shown.contains("reached 4 sessions in 90 days"), "{shown}");
+        assert!(
+            shown.contains("the failure it came from happened in 3 sessions since"),
+            "{shown}"
+        );
+        assert!(shown.contains("a keep"), "{shown}");
+    }
+
+    #[test]
+    fn a_keeps_e_rewords_p_pins_and_x_twice_retires() {
+        let mut page = page();
+        assert_eq!(page.keys(b"a", &[]), [act(1, ReviewAction::Confirm)]);
+        assert_eq!(page.keys(b"p", &[]), [act(1, ReviewAction::Pin)]);
+        let got = page.keys(b"e", &[]);
+        assert!(matches!(&got[..], [Do::Reword(d)] if d.id == 1), "{got:?}");
+        let first = page.keys(b"x", &[]);
+        assert!(matches!(&first[..], [Do::Say(s)] if s.contains("x again retires #1")));
+        assert_eq!(page.keys(b"x", &[]), [act(1, ReviewAction::Retire)]);
+        // Anything between disarms it.
+        page.keys(b"x", &[]);
+        page.keys(b"j", &[]);
+        let again = page.keys(b"x", &[]);
+        assert!(
+            matches!(&again[..], [Do::Say(s)] if s.contains("#2")),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn a_pinned_card_unpins_and_shift_a_keeps_every_quiet_one() {
+        let mut page = page();
+        if let Some(cards) = &mut page.cards {
+            cards[0].decision.pinned = true;
+        }
+        assert_eq!(page.keys(b"p", &[]), [act(1, ReviewAction::Unpin)]);
+        assert_eq!(
+            page.keys(b"A", &[]),
+            [Do::KeepAll(vec![
+                ("/r/app".into(), 2, 102),
+                ("/r/app".into(), 3, 103)
+            ])]
+        );
+        // Elsewhere A does nothing.
+        let mut decisions = Page::new(Tab::Decisions);
+        decisions.loaded(Ok(Vec::new()));
+        assert!(decisions.keys(b"A", &[]).is_empty());
+    }
+
+    #[test]
+    fn an_old_daemon_says_why_the_review_is_missing() {
+        let mut page = Page::new(Tab::Review);
+        page.loaded(Ok(Vec::new()));
+        page.cards_loaded(Err("unknown request".into()));
+        assert!(screen(&page, 100).contains("Couldn't load the review: unknown request"));
     }
 }
