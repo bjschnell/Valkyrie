@@ -8,7 +8,7 @@ import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { USER_SCOPE, scopeName } from "../lib/scope";
 import { age } from "../lib/time";
 import { allDecisions, allLessons, forgetLesson, proposalPushesOn, review, servedTo, useApp } from "../store";
-import { DecisionEditor, ToReview } from "./Decisions";
+import { DecisionEditor, DecisionReview, ToReview } from "./Decisions";
 import { useCached } from "../cache";
 import { Loading } from "./bits";
 import { EmptyState, ErrorState } from "./states";
@@ -31,6 +31,7 @@ const home = () => {
 /** What each shelf is called on a phone's overview and in an empty state. */
 const NAME: Record<MemoryShelf, string> = {
   decisions: "Decisions",
+  review: "Review",
   skills: "Skills",
   policies: "Policies",
   habits: "Your habits",
@@ -40,6 +41,7 @@ const NAME: Record<MemoryShelf, string> = {
 /** What an empty shelf says to do next. Agents' proposals show under To review. */
 const EMPTY_HINT: Record<MemoryShelf, string> = {
   decisions: "Agents propose decisions as they work; the ones you accept land here.",
+  review: "What you accept is reviewed here, with the evidence on whether it works.",
   skills: "Agents propose procedures worth repeating; the ones you accept land here.",
   policies: "Agents propose policies; the ones you accept land here.",
   habits: "Valkyrie learns these from how you work, and they land here once you accept them.",
@@ -49,6 +51,8 @@ const EMPTY_HINT: Record<MemoryShelf, string> = {
 const ABOUT: Record<MemoryShelf, string> = {
   decisions:
     "Every agent gets constraints and the decisions you pin in full when it starts. The rest it gets as a title and reads when it needs to. Each pin takes up room in every session, so pin what holds everywhere.",
+  review:
+    "Each decision in use with the evidence on whether it works: what needs a look first, then those only past their review date, the ones with no evidence either way last. Keep what holds, reword what isn't landing, retire the rest.",
   skills: "Procedures you approved. Agents get each one's title, and read the steps when they do what it covers.",
   policies: "What Valkyrie does for you in this repository on its own, such as how far to ship and the checks to run first.",
   habits: "How you work in every project. They hold everywhere, so they have no scope and aren't pinned.",
@@ -82,6 +86,7 @@ function useMemory() {
 export function DecisionList({ shelf }: { shelf: MemoryShelf | null }) {
   const desktop = useDesktop();
   if (shelf === null && !desktop) return <MemoryHome />;
+  if (shelf === "review") return <DecisionReview />;
   return <ShelfPage key={shelf ?? "decisions"} tab={shelf ?? "decisions"} />;
 }
 
@@ -123,6 +128,9 @@ function MemoryHome() {
       <main className="inbox">
         <HostGate host={host}>
         <ToReview />
+        <nav className="list" aria-label="Review what's in use">
+          {link(NAME.review, SHELF_HASH.review, undefined, "is each decision working? keep, reword or retire")}
+        </nav>
         <h2 className="section-title">Told to every agent</h2>
         <nav className="list" aria-label="Told to every agent">
           {told.map((t) => link(NAME[t], SHELF_HASH[t], inUse(t)))}

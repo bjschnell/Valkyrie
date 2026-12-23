@@ -567,6 +567,48 @@ impl Registry {
         Reply::Overrides { policies }
     }
 
+    /// The review queue (backlog #550): a card per active decision of the
+    /// project holding `cwd` and the user's habits, or of every project. The
+    /// logs are read under the store's lock; git runs after it, off this thread.
+    pub(crate) async fn decision_cards(&self, cwd: Option<PathBuf>) -> Result<Reply> {
+        let now = now_secs();
+        let user = valkyrie_context::project::user();
+        let projects: Vec<_> = {
+            let store = self.context.locked();
+            let roots = match &cwd {
+                Some(cwd) => {
+                    let root = valkyrie_context::project::root(cwd);
+                    let mut roots = vec![root.clone()];
+                    if root != user {
+                        roots.push(user.clone());
+                    }
+                    roots
+                }
+                None => store.projects(),
+            };
+            roots
+                .into_iter()
+                .map(|root| {
+                    let decisions = store.load(&root);
+                    let logs = store.review_logs(&root, &decisions, now);
+                    (root, decisions, logs)
+                })
+                .collect()
+        };
+        let cards = tokio::task::spawn_blocking(move || {
+            let mut all: Vec<_> = projects
+                .iter()
+                .flat_map(|(root, decisions, logs)| {
+                    valkyrie_context::evidence::project_cards(root, decisions, logs, now)
+                })
+                .collect();
+            valkyrie_context::evidence::sort(&mut all);
+            all
+        })
+        .await?;
+        Ok(Reply::DecisionCards { cards })
+    }
+
     /// The decisions of the project holding `cwd`, or of every project.
     pub(crate) fn decisions(&self, cwd: Option<PathBuf>, peer: Option<Peer>) -> Reply {
         let agent = self.caller(peer).agent.is_some();

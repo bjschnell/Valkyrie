@@ -1534,6 +1534,103 @@ async fn unread_skills_are_flagged_then_retired() {
     );
 }
 
+/// Backlog #550: the review queue is a card per active decision, with its
+/// reach and evidence, what needs a look first and the quiet ones last.
+#[tokio::test]
+async fn the_review_queue_puts_what_needs_a_look_first() {
+    use valkyrie_context::outcome::Record;
+    use valkyrie_context::served::{Layer, Serve};
+    use valkyrie_proto::{CardGroup, Provenance};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "valkyrie-test-cards-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )));
+    let _ = std::fs::remove_dir_all(&*dir);
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let repo = std::fs::canonicalize(repo).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let day = 86_400;
+    let store = valkyrie_context::Store::new(dir.join("state/context"));
+    let decide = |title: &str, kind: DecisionKind, body: &str| {
+        let new = NewDecision {
+            cwd: repo.clone(),
+            title: title.into(),
+            body: body.into(),
+            kind,
+            propose: false,
+            supersedes: None,
+            review_every: None,
+            session: None,
+            scope: None,
+        };
+        let by = Provenance {
+            by: "human".into(),
+            ..Default::default()
+        };
+        store.decide(&new, by, now - 30 * day).unwrap()
+    };
+    let quiet = decide(
+        "Use tabs",
+        DecisionKind::Decision,
+        "From your message: “tabs please”",
+    );
+    let policy = decide(
+        "Ship as a PR",
+        DecisionKind::Policy,
+        "template: ship\nuntil: pr",
+    );
+    for (i, session) in ["a", "b", "c"].iter().enumerate() {
+        let record = Record {
+            at: now - day + i as u64,
+            session: (*session).into(),
+            policy: policy.id,
+            scope: repo.display().to_string(),
+            project: repo.display().to_string(),
+            overridden: true,
+            how: "reply".into(),
+            via: None,
+            said: Some("merge it yourself".into()),
+            name: None,
+        };
+        store.record_outcome(&repo, &record, now).unwrap();
+    }
+    let serves = [
+        Serve {
+            session: "s1".into(),
+            id: quiet.id,
+            layer: Layer::Block,
+            at: now - day,
+        },
+        Serve {
+            session: "s2".into(),
+            id: quiet.id,
+            layer: Layer::Show,
+            at: now - day,
+        },
+    ];
+    store.record_served(&repo, &serves, now).unwrap();
+
+    let (client, _pushes) = start_in(&dir, "run/o.sock").await;
+    let cards = client.decision_cards(Some(repo.clone())).await.unwrap();
+    let got: Vec<(u32, CardGroup)> = cards.iter().map(|c| (c.decision.id, c.group)).collect();
+    assert_eq!(
+        got,
+        [(policy.id, CardGroup::Look), (quiet.id, CardGroup::Quiet)]
+    );
+    let o = cards[0].overridden.as_ref().unwrap();
+    assert_eq!((o.overridden, o.flagged), (3, true));
+    assert_eq!((cards[1].sessions, cards[1].reads), (2, 1));
+    assert_eq!(cards[1].quote.as_deref(), Some("tabs please"));
+    assert_eq!(client.decision_cards(None).await.unwrap().len(), 2);
+}
+
 /// `Hello` names the daemon's binary for clients to follow, and `Clients` lists the
 /// clients that said who they are, each current only on the daemon's protocol and
 /// binary. A connection that closes leaves the list.

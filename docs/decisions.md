@@ -9,6 +9,7 @@ valk decisions retire 7   # agents stop getting #7; `restore 7` brings it back
 valk decisions preview    # what an agent gets at session start
 valk decisions export     # copy them into .valkyrie/decisions/ (skills: .claude/skills/) for git
 valk decisions health     # what waits on you; decisions that may be out of date or not working
+valk decisions review     # each decision with its evidence, what needs a look first (also Memory → Review)
 valk decisions mine       # propose decisions from what you keep telling agents
 valk decisions learn 3    # propose a skill from what session 3 did
 valk decisions scope 7 'crates/valkyrie-tui/**'   # agents get #7 when they open a TUI file
@@ -86,6 +87,22 @@ How it works:
    other agents in the same repo are doing: what you asked them, the files they're
    editing, and any file you've both touched. Two agents don't end up silently
    editing the same file.
+
+## Reviewing what's in use
+
+Memory → Review (TUI and web) and `valk decisions review` show each decision in
+use on a card: when you accepted it, what you said that it came from, how many
+sessions it reached, and the evidence on whether it works. That covers a policy
+overridden, the failure a fix came from coming back, the files it's about
+changing a lot, you saying it again in two or more sessions, and no session
+getting it. What needs a look comes first. Then "Due for a check": past its
+review date and nothing else, since age alone isn't a sign it fails. The ones
+with no evidence either way come last. One key keeps all of either group.
+
+On a card, `a` keeps it (it still holds, so its review date starts over), `e`
+rewords it, `x` twice retires it (`z` brings it back), and `p` pins it. `A`
+keeps every card in the selected card's group when that's "Due for a check" or
+"No evidence either way". The web app has a button for each.
 
 ## Hooks, turning it off, and where decisions are kept
 
