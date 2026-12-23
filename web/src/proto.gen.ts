@@ -50,7 +50,7 @@ export type Axis = "columns" | "rows";
 /**
  * Where an active decision stands in the review queue (backlog #550).
  */
-export type CardGroup = "look" | "working" | "quiet";
+export type CardGroup = "look" | "due" | "working" | "quiet";
 
 export type Change = "modified" | "added" | "deleted" | "renamed" | "untracked";
 
@@ -456,6 +456,11 @@ overridden?: PolicyOverrides | null,
  * Times the user said it again since accepting it, newest first.
  */
 restated?: Array<Restatement>, 
+/**
+ * Said again in enough sessions that it isn't landing, as health counts
+ * it: what puts a restated card in "Needs a look". One alone doesn't.
+ */
+restated_flagged?: boolean, 
 /**
  * In how many sessions the failure it came from happened since.
  */

@@ -223,6 +223,7 @@ export function DecisionEditor({ d, busy, onDone, host = HOME }: { d: Decision; 
 /** How each group of the review queue is headed, in the daemon's order. */
 const GROUPS: [CardGroup, string][] = [
   ["look", "Needs a look"],
+  ["due", "Due for a check"],
   ["working", "Working"],
   ["quiet", "No evidence either way"],
 ];
@@ -239,8 +240,8 @@ const cardKey = (c: DecisionCard) => `${c.decision.project}#${c.decision.id}`;
  * Memory's Review tab (backlog #550): every decision in use with the evidence
  * on whether it works, what needs a look first. Keep says it still holds (its
  * review date starts over), Reword edits it, Retire stops it reaching agents,
- * Pin puts it in every session's block. The ones with no evidence either way
- * come last, to keep all at once or retire one by one.
+ * Pin puts it in every session's block. Those due only by date, and those
+ * with no evidence either way, are kept all at once or retired one by one.
  */
 export function DecisionReview() {
   const host = usePicked();
@@ -253,7 +254,8 @@ export function DecisionReview() {
   const [busy, setBusy] = useState(false);
   const list = cards ?? [];
   const picked = list[Math.min(sel, list.length - 1)] ?? null;
-  const quiet = list.filter((c) => c.group === "quiet");
+  // A group kept all at once: age alone, or no evidence either way.
+  const batched = (g: CardGroup) => g === "due" || g === "quiet";
 
   const act = async (c: DecisionCard, action: ReviewAction) => {
     setBusy(true);
@@ -267,9 +269,9 @@ export function DecisionReview() {
     if (armed !== cardKey(c)) return setArmed(cardKey(c));
     void act(c, { a: "retire" });
   };
-  const keepAll = async () => {
+  const keepAll = async (group: CardGroup) => {
     setBusy(true);
-    for (const c of quiet) await review(c.decision, { a: "confirm" }, host);
+    for (const c of list.filter((c) => c.group === group)) await review(c.decision, { a: "confirm" }, host);
     await reload();
     setBusy(false);
   };
@@ -292,7 +294,7 @@ export function DecisionReview() {
     e: live((c) => setEditing(cardKey(c))),
     x: live(retire),
     p: live((c) => pinnable(c.decision) && pin(c)),
-    A: () => quiet.length > 0 && !busy && void keepAll(),
+    A: () => picked && batched(picked.group) && !busy && editing === null && void keepAll(picked.group),
     Escape: () => (editing !== null ? setEditing(null) : opened !== null ? setOpened(null) : back()),
     q: back,
   });
@@ -313,7 +315,8 @@ export function DecisionReview() {
       <main className="inbox">
         <HostGate host={host}>
           <p className="decisions-about">
-            Each decision in use, with the evidence on whether it works: what needs a look first, the ones with no evidence either way last. Keep what holds, reword
+            Each decision in use, with the evidence on whether it works: what needs a look first, then those only past their review date, the ones with no
+            evidence either way last. Keep what holds, reword
             what isn&apos;t landing, retire the rest.
           </p>
           {cards === null && (failed !== null ? <ErrorState what="the review" why={failed} onRetry={reload} /> : <Loading rows={4} />)}
@@ -325,8 +328,8 @@ export function DecisionReview() {
               <section key={group} className="mem-group" aria-label={label}>
                 <h2 className="section-title">
                   {label} <span className="count">{these.length}</span>
-                  {group === "quiet" && (
-                    <button className="ghost review-keep-all" disabled={busy} onClick={() => void keepAll()}>
+                  {batched(group) && (
+                    <button className="ghost review-keep-all" disabled={busy} onClick={() => void keepAll(group)}>
                       Keep all
                     </button>
                   )}
@@ -343,6 +346,7 @@ export function DecisionReview() {
                           host={host}
                           busy={busy}
                           open={opened === key}
+                          picked={picked !== null && cardKey(picked) === key}
                           editing={editing === key}
                           armed={armed === key}
                           onKeep={() => void act(c, { a: "confirm" })}
@@ -376,6 +380,7 @@ function ReviewCard({
   host,
   busy,
   open,
+  picked,
   editing,
   armed,
   onKeep,
@@ -389,6 +394,7 @@ function ReviewCard({
   host: string;
   busy: boolean;
   open: boolean;
+  picked: boolean;
   editing: boolean;
   armed: boolean;
   onKeep: () => void;
@@ -464,8 +470,8 @@ function ReviewCard({
             <button className="ghost" disabled={busy} onClick={onReword}>
               Reword
             </button>
-            {/* The quiet ones share Keep all in their header: one primary a view. */}
-            <button className={quiet ? "ghost" : "primary"} disabled={busy} onClick={onKeep}>
+            {/* One primary a view: only the selected card's Keep. */}
+            <button className={picked ? "primary" : "ghost"} disabled={busy} onClick={onKeep}>
               Keep
             </button>
           </div>

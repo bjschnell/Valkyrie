@@ -162,7 +162,7 @@ export const PAGE_KEYS = {
     e: "Reword it",
     x: "Retire it (press twice)",
     p: "Pin it to every session's block, or unpin it",
-    A: "Keep every one with no evidence either way",
+    A: "Keep every one in its group: due for a check, or no evidence either way",
     Escape: "Close it, or go back",
     q: "Go back",
   },

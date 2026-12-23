@@ -52,7 +52,7 @@ const ABOUT: Record<MemoryShelf, string> = {
   decisions:
     "Every agent gets constraints and the decisions you pin in full when it starts. The rest it gets as a title and reads when it needs to. Each pin takes up room in every session, so pin what holds everywhere.",
   review:
-    "Each decision in use with the evidence on whether it works: what needs a look first, the ones with no evidence either way last. Keep what holds, reword what isn't landing, retire the rest.",
+    "Each decision in use with the evidence on whether it works: what needs a look first, then those only past their review date, the ones with no evidence either way last. Keep what holds, reword what isn't landing, retire the rest.",
   skills: "Procedures you approved. Agents get each one's title, and read the steps when they do what it covers.",
   policies: "What Valkyrie does for you in this repository on its own, such as how far to ship and the checks to run first.",
   habits: "How you work in every project. They hold everywhere, so they have no scope and aren't pinned.",

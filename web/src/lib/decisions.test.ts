@@ -145,4 +145,12 @@ describe("a review card's evidence (#550)", () => {
       { text: "no session got it in 50 days of work", look: true },
     ]);
   });
+  it("marks a restatement only when health would flag it, and age never", () => {
+    const said = { at: 0, session: "s", said: "again" };
+    expect(evidence(card({ restated: [said], past_review: "past its review date: last confirmed 2026-10-01" }))).toEqual([
+      { text: "you said something like it again in 1 session since", look: false },
+      { text: "past its review date: last confirmed 2026-10-01", look: false },
+    ]);
+    expect(evidence(card({ restated: [said, { ...said, session: "t" }], restated_flagged: true }))[0].look).toBe(true);
+  });
 });
