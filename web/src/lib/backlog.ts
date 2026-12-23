@@ -537,13 +537,117 @@ export const featureProgress = (f: Feature): [number, number] => [f.nodes.filter
 export const featureFinished = (f: Feature) => f.nodes.every((n) => closed(n.item));
 const featureUpdated = (f: Feature) => Math.max(...f.nodes.map((n) => n.item.updated));
 
+/** A row of a feature drawn as a tree (#484), under its root; as
+ * `valkyrie_proto::TreeRow`. */
+export interface TreeRow {
+  item: Item;
+  /** How deep it's drawn: 1 right under the root, at most the `deepest` asked for. */
+  depth: number;
+  /** For each level between the root and its own, whether the line there goes on past
+   * this row to another one. */
+  rails: boolean[];
+  /** The last under the row it hangs from. */
+  last: boolean;
+}
+
+/** Whether a fold hides node `at` (#484): finished, with nothing unfinished under it.
+ * The root is never folded. */
+function folds(f: Feature, at: number): boolean {
+  const { depth, item } = f.nodes[at];
+  if (at === 0 || !closed(item)) return false;
+  for (const n of f.nodes.slice(at + 1)) {
+    if (n.depth <= depth) break;
+    if (!closed(n.item)) return false;
+  }
+  return true;
+}
+
+export const foldedItems = (f: Feature): Item[] => f.nodes.filter((_, i) => folds(f, i)).map((n) => n.item);
+
+/** `f`'s rows under its root, with the folded ones when `open`. An item deeper than
+ * `deepest` is drawn at that depth. */
+export function treeRows(f: Feature, open: boolean, deepest = Infinity): TreeRow[] {
+  const kept = f.nodes
+    .filter((_, i) => i > 0 && (open || !folds(f, i)))
+    .map((n) => ({ item: n.item, depth: Math.min(n.depth, deepest) }));
+  // Whether another row comes at `depth` before one nearer the root.
+  const goesOn = (at: number, depth: number) => kept.slice(at + 1).find((n) => n.depth <= depth)?.depth === depth;
+  return kept.map((n, at) => ({
+    ...n,
+    rails: Array.from({ length: n.depth - 1 }, (_, i) => goesOn(at, i + 1)),
+    last: !goesOn(at, n.depth),
+  }));
+}
+
+/** Whose move an item in a feature is (#484), for its mark and its segment of the
+ * progress: `next` is the one to start next, `open` waits its turn. */
+export type PieceState = "done" | "needs" | "blocked" | "working" | "review" | "next" | "open";
+
+/** In the order a feature's progress draws them. */
+const PIECE_ORDER: PieceState[] = ["done", "needs", "blocked", "working", "review", "next", "open"];
+
+/** Where an item in a feature stands: `rowState`'s words, and the next one named. */
+export function pieceState(item: Item, lane: Lane, items: Item[], next: boolean, flag?: string): { state: PieceState; word: string } {
+  if (next) return { state: "next", word: "next up" };
+  const { state, word } = rowState(item, lane, items, flag);
+  const as: Record<typeof state, PieceState> = {
+    needs_input: "needs",
+    blocked: "blocked",
+    working: "working",
+    review_ready: "review",
+    idle: "open",
+    exited: "done",
+  };
+  return { state: as[state], word };
+}
+
+/** Every piece's state, finished first: a segment of the progress each. */
+export const inPieceOrder = (states: PieceState[]) =>
+  [...states].sort((a, b) => PIECE_ORDER.indexOf(a) - PIECE_ORDER.indexOf(b));
+
+/** How many pieces are in each state worth a look, yours first. */
+export function pieceTally(states: PieceState[]): { state: PieceState; text: string }[] {
+  const word: [PieceState, string][] = [
+    ["needs", "needs you"],
+    ["blocked", "blocked"],
+    ["working", "running"],
+    ["review", "in review"],
+  ];
+  return word.flatMap(([state, w]) => {
+    const n = states.filter((s) => s === state).length;
+    return n ? [{ state, text: `${n} ${state === "needs" && n > 1 ? "need you" : w}` }] : [];
+  });
+}
+
+/** Where a key moves the Features tab's cursor: `[0, feature]` in the list, `[1, row]`
+ * in the open feature's tree. Neither rolls into the other, so moving down a list
+ * never changes what the tree shows on its way out. `at` is the open feature's place
+ * in the list, where h lands. */
+export function featureStep(
+  [list, rows]: [number, number],
+  at: number,
+  cur: [number, number] | null,
+  key: "j" | "k" | "h" | "l",
+): [number, number] | null {
+  if (!list || !rows) return null;
+  if (key === "h") return [0, at];
+  if (key === "l") return cur?.[0] === 1 ? cur : [1, 0];
+  if (!cur) return [1, 0];
+  const [size, from] = cur[0] === 0 ? [list, at] : [rows, cur[1]];
+  return [cur[0], Math.max(0, Math.min(size - 1, from + (key === "j" ? 1 : -1)))];
+}
+
 /** The item to start next in `f`: open, never started, waiting on nothing
- * unfinished, the first in the order to work them. */
+ * unfinished, the first in the order to work them. The root, or one with
+ * unfinished pieces of its own, only when nothing else is ready: the pieces are its
+ * work (#484). */
 export function featureNext(f: Feature, items: Item[]): Item | null {
   const ready = f.nodes
     .map((n) => n.item)
     .filter((i) => i.status === "open" && !(i.sessions?.length) && !i.pr && waitingOn(i, items).length === 0);
-  return ready.sort(order(items))[0] ?? null;
+  const work = order(items);
+  const led = (i: Item) => Number(i.id === f.root.id || pieces(i, items).some((c) => !closed(c)));
+  return ready.sort((a, b) => led(a) - led(b) || work(a, b))[0] ?? null;
 }
 
 /** Every feature in `items` (#408), as `valkyrie_proto::features`: each tree of two

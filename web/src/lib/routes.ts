@@ -94,6 +94,16 @@ export const docHash = (key: string, host: string = HOME) => `${HASH.docs}/${enc
 /** A backlog item, or `new` for writing one down, on `host`. */
 export const itemHash = (id: number | "new", host: string = HOME) => `${HASH.backlog}/${id}${atHost(host)}`;
 
+/** The Features tab (#484) on the feature item `id` is in, on the picked host. */
+export const featureHash = (id: number) => `${HASH.features}/${id}`;
+
+/** The item a Features address names, null for the bare tab; undefined for any other. */
+export function parseFeatureHash(hash: string): number | null | undefined {
+  if (hash === HASH.features) return null;
+  const m = /^#\/backlog\/features\/(\d+)$/.exec(hash);
+  return m ? Number(m[1]) : undefined;
+}
+
 /** A thing on one host, as its address names it (#492): a backlog item (`null`
  * for a new one), a doc by its key, a job (`null` name for a new one; `edit` for
  * its form). The host is `HOME` when the address has no `@box`. */
