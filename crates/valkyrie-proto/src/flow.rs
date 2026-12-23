@@ -1,0 +1,758 @@
+//! Flow (backlog #538): the work in flight as a graph. Each feature is an
+//! orchestrator with a branch for every piece under way, each item on its own is
+//! one branch, and every branch runs through the same four stages. Worked out
+//! from what clients already hold; the web app mirrors it (web/src/lib/flow.ts).
+
+use crate::backlog::{Item, ItemStatus, features, order};
+use crate::{AgentState, PrState, SessionId, SessionInfo, Stage, WatchedPr, WorkSide};
+use std::collections::{HashMap, HashSet};
+
+/// Finished pieces a feature still draws; the rest are a count.
+pub const FINISHED_DRAWN: usize = 3;
+
+/// Where a branch is. The eight stages of a wrap-up (`Stage`) folded into the
+/// four a graph can show at a glance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FlowStage {
+    Design,
+    Building,
+    PrOpen,
+    Done,
+}
+
+impl FlowStage {
+    pub const ALL: [FlowStage; 4] = [Self::Design, Self::Building, Self::PrOpen, Self::Done];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Design => "Design",
+            Self::Building => "In progress",
+            Self::PrOpen => "PR open",
+            Self::Done => "Done",
+        }
+    }
+
+    fn of(stage: Stage) -> Self {
+        match stage {
+            Stage::Shaping | Stage::Planning => Self::Design,
+            Stage::Building | Stage::Verifying => Self::Building,
+            Stage::InPr | Stage::YourReview => Self::PrOpen,
+            Stage::Merged | Stage::Shipped => Self::Done,
+        }
+    }
+}
+
+/// What's happening at a branch's current stage: whose move it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlowState {
+    /// An agent's turn is running right now, and never otherwise.
+    Working,
+    /// Nobody's move: CI is running, or a rate limit is waited out.
+    Waiting,
+    NeedsYou,
+    Blocked,
+    /// No turn is running and there's work left.
+    Stopped,
+    Done,
+}
+
+/// One item's way through the stages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Branch<'a> {
+    pub item: &'a Item,
+    /// The live session on it.
+    pub session: Option<&'a SessionInfo>,
+    pub stage: FlowStage,
+    pub state: FlowState,
+    /// What it's doing, or what it waits for; may be empty.
+    pub detail: String,
+    /// When it entered `state` (ms since the epoch), where that's known.
+    pub since_ms: Option<u64>,
+}
+
+impl Branch<'_> {
+    /// The words under its circle: "Working 12m, tests 41/50", "You: merge PR
+    /// #523". `age` writes the time since a moment, as the client does elsewhere.
+    pub fn line(&self, age: impl Fn(u64) -> String) -> String {
+        let age = self.since_ms.map(age);
+        let ago = age.as_ref().map_or(String::new(), |a| format!(" {a} ago"));
+        let timed = |head: String| match self.detail.is_empty() {
+            true => head,
+            false => format!("{head}, {}", self.detail),
+        };
+        let said = |word: &str| match self.detail.is_empty() {
+            true => word.to_owned(),
+            false => format!("{word}: {}", self.detail),
+        };
+        match self.state {
+            FlowState::Working => timed(match age {
+                Some(a) => format!("Working {a}"),
+                None => "Working".into(),
+            }),
+            FlowState::Stopped => timed(format!("Stopped{ago}")),
+            FlowState::Waiting => said("Waiting"),
+            FlowState::NeedsYou => said("You"),
+            FlowState::Blocked => said("Blocked"),
+            FlowState::Done => format!("{}{ago}", self.detail),
+        }
+    }
+}
+
+/// What heads a panel.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Head<'a> {
+    /// An item with pieces: its live session is the orchestrator, and `None` when
+    /// there's none, which the graph shows as off.
+    Feature {
+        root: &'a Item,
+        orchestrator: Option<Branch<'a>>,
+    },
+    /// Items that come after one another with no item over them all, so there's
+    /// nothing to orchestrate: named for the first.
+    Chain { root: &'a Item },
+    /// One item on its own.
+    Single,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Panel<'a> {
+    pub head: Head<'a>,
+    /// What's under way, the oldest first, then the newest finished.
+    pub branches: Vec<Branch<'a>>,
+    /// Finished pieces not drawn.
+    pub finished: usize,
+    /// Pieces nobody has started, and how many of them wait on nothing.
+    pub unstarted: usize,
+    pub ready: usize,
+}
+
+impl<'a> Panel<'a> {
+    /// The item it's named for.
+    pub fn root(&self) -> &'a Item {
+        match &self.head {
+            Head::Feature { root, .. } | Head::Chain { root } => root,
+            Head::Single => self.branches[0].item,
+        }
+    }
+
+    /// How many branches are in each state, in the order to say them: yours first.
+    pub fn tally(&self) -> Vec<(FlowState, usize)> {
+        [
+            FlowState::NeedsYou,
+            FlowState::Blocked,
+            FlowState::Stopped,
+            FlowState::Waiting,
+            FlowState::Working,
+        ]
+        .into_iter()
+        .map(|s| (s, self.branches.iter().filter(|b| b.state == s).count()))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+    }
+}
+
+impl FlowState {
+    /// The word a panel's tally says after its count.
+    pub fn tally_word(self, n: usize) -> &'static str {
+        match self {
+            Self::NeedsYou if n == 1 => "needs you",
+            Self::NeedsYou => "need you",
+            Self::Blocked => "blocked",
+            Self::Stopped => "stopped",
+            Self::Waiting => "waiting",
+            Self::Working => "working",
+            Self::Done => "done",
+        }
+    }
+}
+
+/// What the graph is worked out from.
+#[derive(Clone, Copy)]
+pub struct Seen<'a> {
+    pub items: &'a [Item],
+    pub sessions: &'a [SessionInfo],
+    /// The daemon's boot: an item's session ids count only on the one they're from.
+    pub boot: u64,
+    /// The supervisor's flags, by session: the reason each shows.
+    pub flags: &'a HashMap<SessionId, String>,
+    /// The PR poll's last read; empty until it's asked for.
+    pub prs: &'a [WatchedPr],
+}
+
+/// Every panel: the features first, then the items on their own, each in the
+/// order to work them.
+pub fn flow<'a>(seen: Seen<'a>) -> Vec<Panel<'a>> {
+    let items = seen.items;
+    let by_order = order(items);
+    let mut pieces: HashMap<u32, Vec<&'a Item>> = HashMap::new();
+    let ids: HashMap<u32, &'a Item> = items.iter().map(|i| (i.id, i)).collect();
+    for i in items {
+        if let Some(p) = i.parent.filter(|p| ids.contains_key(p) && *p != i.id) {
+            pieces.entry(p).or_default().push(i);
+        }
+    }
+    let mut grouped: HashSet<u32> = HashSet::new();
+    let mut heads: Vec<Panel<'a>> = Vec::new();
+    for root in items {
+        let Some(under) = pieces.get(&root.id) else {
+            continue;
+        };
+        grouped.insert(root.id);
+        grouped.extend(under.iter().map(|i| i.id));
+        let orchestrator = session_of(root, &seen).map(|s| branch(root, Some(s), &seen));
+        if root.closed() || (orchestrator.is_none() && !under.iter().any(|i| in_flight(i))) {
+            continue;
+        }
+        let mut p = panel(Head::Feature { root, orchestrator }, under, &seen);
+        let busy = p.branches.iter().any(|b| b.state == FlowState::Working);
+        if let Head::Feature {
+            orchestrator: Some(o),
+            ..
+        } = &mut p.head
+            && busy
+            && o.state == FlowState::Stopped
+            && o.session.is_some_and(|s| {
+                matches!(s.status.state, AgentState::ReviewReady | AgentState::Idle)
+            })
+        {
+            // Between turns while its agents work: that's its job, not a stop.
+            (o.state, o.detail) = (FlowState::Waiting, "its agents are working".into());
+        }
+        heads.push(p);
+    }
+    for f in features(items) {
+        let nodes: Vec<&'a Item> = f
+            .nodes
+            .iter()
+            .map(|(_, i)| *i)
+            .filter(|i| !grouped.contains(&i.id))
+            .collect();
+        // One under way is an item on its own: the chain adds nothing to it.
+        if nodes.iter().filter(|i| in_flight(i)).count() < 2 {
+            continue;
+        }
+        grouped.extend(nodes.iter().map(|i| i.id));
+        heads.push(panel(Head::Chain { root: nodes[0] }, &nodes, &seen));
+    }
+    heads.sort_by(|a, b| by_order(a.root(), b.root()));
+    let mut singles: Vec<&'a Item> = items
+        .iter()
+        .filter(|i| !grouped.contains(&i.id) && in_flight(i))
+        .collect();
+    singles.sort_by(|a, b| by_order(a, b));
+    heads.extend(
+        singles
+            .into_iter()
+            .map(|i| panel(Head::Single, &[i], &seen)),
+    );
+    heads
+}
+
+fn panel<'a>(head: Head<'a>, items: &[&'a Item], seen: &Seen<'a>) -> Panel<'a> {
+    let mut going: Vec<&'a Item> = items.iter().copied().filter(|i| in_flight(i)).collect();
+    going.sort_by_key(|i| i.id);
+    let closed = items.iter().filter(|i| i.closed()).count();
+    let mut shipped: Vec<&'a Item> = items
+        .iter()
+        .copied()
+        .filter(|i| i.status == ItemStatus::Shipped)
+        .collect();
+    shipped.sort_by_key(|i| std::cmp::Reverse((i.updated, i.id)));
+    shipped.truncate(FINISHED_DRAWN);
+    let unstarted: Vec<&&Item> = items
+        .iter()
+        .filter(|i| !i.closed() && !in_flight(i))
+        .collect();
+    let ready = unstarted
+        .iter()
+        .filter(|i| i.status == ItemStatus::Open && i.waiting_on(seen.items).is_empty())
+        .count();
+    Panel {
+        head,
+        finished: closed - shipped.len(),
+        unstarted: unstarted.len(),
+        ready,
+        branches: going
+            .into_iter()
+            .chain(shipped)
+            .map(|i| branch(i, session_of(i, seen), seen))
+            .collect(),
+    }
+}
+
+/// Under way: started or with a pull request, and not finished. One an agent only
+/// proposed waits for the user, so it isn't.
+fn in_flight(i: &Item) -> bool {
+    let accepted = i.status == ItemStatus::Open || i.agent_filed();
+    accepted && (i.pr.is_some() || !i.sessions.is_empty())
+}
+
+/// The newest of an item's sessions still running.
+fn session_of<'a>(item: &Item, seen: &Seen<'a>) -> Option<&'a SessionInfo> {
+    if item.boot != seen.boot {
+        return None;
+    }
+    item.sessions.iter().rev().find_map(|id| {
+        seen.sessions
+            .iter()
+            .find(|s| s.id == *id && s.exited.is_none())
+    })
+}
+
+/// Whether `session` is on `item` now, rather than gone on to one it joined later:
+/// its state and stage are then the later one's.
+fn still_on(item: &Item, session: SessionId, seen: &Seen) -> bool {
+    let at = item.joined_at(session).unwrap_or(0);
+    !seen.items.iter().any(|i| {
+        i.id != item.id
+            && i.boot == seen.boot
+            && i.parent != Some(item.id)
+            && i.sessions.contains(&session)
+            && i.joined_at(session).unwrap_or(0) > at
+    })
+}
+
+/// `PR #523` from its URL.
+fn pr_name(url: &str) -> String {
+    url.rsplit_once("/pull/")
+        .map(|(_, n)| n.trim_end_matches('/'))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or_else(|| "the PR".into(), |n| format!("PR #{n}"))
+}
+
+fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) -> Branch<'a> {
+    let made = |stage, state, detail: String, since_ms| Branch {
+        item,
+        session: live,
+        stage,
+        state,
+        detail,
+        since_ms,
+    };
+    if item.closed() || item.pr_merged {
+        let word = match item.status {
+            ItemStatus::Shipped => "Shipped",
+            ItemStatus::Dropped => "Dropped",
+            _ => "Merged",
+        };
+        let at = Some(item.updated * 1000);
+        return made(FlowStage::Done, FlowState::Done, word.into(), at);
+    }
+    let on = live.filter(|s| still_on(item, s.id, seen));
+    let open_pr = item.pr.as_deref().filter(|_| !item.pr_closed);
+    // A wrap-up from before it joined this item is about another one.
+    let joined_ms = on.and_then(|s| item.joined_at(s.id)).unwrap_or(0) * 1000;
+    let wrap = on
+        .and_then(|s| s.wrap.as_ref())
+        .filter(|w| w.at_ms >= joined_ms);
+    let work = on.and_then(|s| s.work.as_ref());
+    let stage = match (open_pr, work.and_then(|w| w.stage), wrap) {
+        // The checked stage, then the PR, are facts; the wrap-up is what it said.
+        (_, Some(s), _) => FlowStage::of(s),
+        (Some(_), ..) => FlowStage::PrOpen,
+        (None, None, Some(w)) => w.stage.map_or(FlowStage::Building, FlowStage::of),
+        (None, None, None) => FlowStage::Building,
+    };
+    if stage == FlowStage::Done {
+        return made(stage, FlowState::Done, "Merged".into(), None);
+    }
+    let of_pr = || {
+        let url = open_pr?;
+        let name = pr_name(url);
+        Some(match seen.prs.iter().find(|p| p.url == url) {
+            Some(p) => match p.state {
+                PrState::Red | PrState::Conflicting => (FlowState::Blocked, p.detail.clone()),
+                PrState::Pending => (FlowState::Waiting, format!("checks on {name}")),
+                PrState::Green => (FlowState::NeedsYou, format!("merge {name}")),
+                PrState::Unknown => (FlowState::Waiting, format!("{name} open")),
+            },
+            None => (FlowState::Waiting, format!("{name} open")),
+        })
+    };
+    let Some(s) = on else {
+        let (state, detail) = of_pr().unwrap_or_else(|| {
+            let why = if item.pr_closed {
+                "PR closed without merging"
+            } else {
+                "no agent on it"
+            };
+            (FlowState::Stopped, why.into())
+        });
+        return made(stage, state, detail, None);
+    };
+    let since = Some(s.status.since_ms);
+    let summary = || s.status.summary.clone().unwrap_or_default();
+    let (state, detail) = match s.status.state {
+        AgentState::Working => {
+            let checking = wrap.is_some_and(|w| w.stage == Some(Stage::Verifying));
+            let what = match &s.report {
+                Some(r) => r.clone(),
+                None if checking => "verifying".into(),
+                None => String::new(),
+            };
+            (FlowState::Working, what)
+        }
+        AgentState::NeedsInput => {
+            let what = Some(summary()).filter(|s| !s.is_empty());
+            (
+                FlowState::NeedsYou,
+                what.unwrap_or_else(|| "answer its question".into()),
+            )
+        }
+        AgentState::Blocked => {
+            let why = seen.flags.get(&s.id).cloned().unwrap_or_else(summary);
+            (FlowState::Blocked, why)
+        }
+        AgentState::Paused => (FlowState::Waiting, "rate limit to reset".into()),
+        AgentState::Stale => (FlowState::Stopped, "no output".into()),
+        AgentState::Interrupted => (FlowState::Stopped, "interrupted".into()),
+        AgentState::ReviewReady | AgentState::Idle | AgentState::Exited | AgentState::Unknown => {
+            let you = work
+                .map(|w| &w.you)
+                .filter(|y| !y.is_empty())
+                .or(wrap.filter(|w| !w.was).map(|w| &w.you))
+                .and_then(|y| y.first().cloned());
+            let asked = work.is_some_and(|w| w.side == Some(WorkSide::AskedYou));
+            if let Some(why) = seen.flags.get(&s.id) {
+                (FlowState::Blocked, why.clone())
+            } else if let Some(you) = you.clone().filter(|_| asked) {
+                (FlowState::NeedsYou, you)
+            } else if let Some((FlowState::Blocked, why)) = of_pr() {
+                (FlowState::Blocked, why)
+            } else if let Some(you) = you {
+                (FlowState::NeedsYou, you)
+            } else if let Some(pr) = of_pr() {
+                pr
+            } else {
+                let why = work
+                    .filter(|w| w.side == Some(WorkSide::Stalled))
+                    .map(|w| w.line.trim_start_matches("stalled: ").to_owned());
+                (
+                    FlowState::Stopped,
+                    why.unwrap_or_else(|| "its turn ended".into()),
+                )
+            }
+        }
+    };
+    made(stage, state, detail, since)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AgentStatus, Work, Wrap};
+    use serde_json::json;
+
+    const BOOT: u64 = 7;
+
+    fn item(id: u32) -> Item {
+        serde_json::from_value(json!({
+            "id": id, "number": id + 400, "title": format!("item {id}"), "project": "/w/a",
+            "boot": BOOT, "created": 1, "updated": id,
+        }))
+        .unwrap()
+    }
+
+    /// Item `id` with session `s` on it since second 10.
+    fn on(id: u32, s: SessionId) -> Item {
+        let mut i = item(id);
+        i.sessions = vec![s];
+        i.join(s, 10);
+        i
+    }
+
+    fn piece(mut i: Item, parent: u32) -> Item {
+        i.parent = Some(parent);
+        i
+    }
+
+    fn pr(mut i: Item, n: u32) -> Item {
+        i.pr = Some(format!("https://github.com/o/r/pull/{n}"));
+        i
+    }
+
+    fn session(id: SessionId, state: AgentState) -> SessionInfo {
+        let mut status = AgentStatus::new("claude", 60_000);
+        status.state = state;
+        serde_json::from_value(json!({
+            "id": id, "name": format!("s{id}"), "command": ["claude"], "cwd": "/w/a",
+            "created_unix": 1, "clients": 0, "status": status,
+        }))
+        .unwrap()
+    }
+
+    fn watched(n: u32, state: PrState, detail: &str) -> WatchedPr {
+        serde_json::from_value(json!({
+            "url": format!("https://github.com/o/r/pull/{n}"), "project": "/w/a",
+            "state": state, "detail": detail, "read_at": 1,
+        }))
+        .unwrap()
+    }
+
+    struct World {
+        items: Vec<Item>,
+        sessions: Vec<SessionInfo>,
+        flags: HashMap<SessionId, String>,
+        prs: Vec<WatchedPr>,
+    }
+
+    impl World {
+        fn new(items: Vec<Item>, sessions: Vec<SessionInfo>) -> Self {
+            World {
+                items,
+                sessions,
+                flags: HashMap::new(),
+                prs: Vec::new(),
+            }
+        }
+        fn flow(&self) -> Vec<Panel<'_>> {
+            flow(Seen {
+                items: &self.items,
+                sessions: &self.sessions,
+                boot: BOOT,
+                flags: &self.flags,
+                prs: &self.prs,
+            })
+        }
+        /// The only branch: its stage, state and line, five minutes in.
+        fn one(&self) -> (FlowStage, FlowState, String) {
+            let p = self.flow();
+            assert_eq!((p.len(), p[0].branches.len()), (1, 1), "{p:#?}");
+            let b = &p[0].branches[0];
+            (b.stage, b.state, b.line(|_| "5m".into()))
+        }
+    }
+
+    #[test]
+    fn a_feature_has_its_orchestrator_and_a_branch_for_each_piece_under_way() {
+        let mut shipped: Vec<Item> = (20..25).map(|i| piece(item(i), 1)).collect();
+        for i in &mut shipped {
+            i.status = ItemStatus::Shipped;
+        }
+        let mut waits = piece(item(4), 1);
+        waits.blocked_by = vec![2];
+        let mut items = vec![
+            on(1, 9),
+            piece(on(2, 8), 1),
+            piece(item(3), 1),
+            waits,
+            on(6, 5),
+        ];
+        items.extend(shipped);
+        let mut w = World::new(
+            items,
+            vec![
+                session(9, AgentState::Working),
+                session(8, AgentState::Working),
+                session(5, AgentState::Working),
+            ],
+        );
+        let panels = w.flow();
+        assert_eq!(panels.len(), 2);
+        let p = &panels[0];
+        let Head::Feature { root, orchestrator } = &p.head else {
+            panic!("{p:?}")
+        };
+        assert_eq!(root.id, 1);
+        assert_eq!(orchestrator.as_ref().unwrap().state, FlowState::Working);
+        let ids: Vec<u32> = p.branches.iter().map(|b| b.item.id).collect();
+        assert_eq!(
+            ids,
+            [2, 24, 23, 22],
+            "under way, then the newest three finished"
+        );
+        assert_eq!((p.finished, p.unstarted, p.ready), (2, 2, 1));
+        assert_eq!(p.tally(), [(FlowState::Working, 1)]);
+        assert_eq!(
+            (&panels[1].head, panels[1].root().id),
+            (&Head::Single, 6),
+            "an item on its own comes after"
+        );
+
+        // Between turns while its agents work, it isn't stopped.
+        w.sessions[0].status.state = AgentState::Idle;
+        let Head::Feature { orchestrator, .. } = &w.flow()[0].head else {
+            panic!()
+        };
+        assert_eq!(orchestrator.as_ref().unwrap().state, FlowState::Waiting);
+
+        // Its session gone, the root is still there: off.
+        w.sessions.remove(0);
+        let panels = w.flow();
+        assert!(matches!(
+            panels[0].head,
+            Head::Feature {
+                orchestrator: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn only_work_under_way_is_drawn() {
+        let mut proposed = on(3, 8);
+        proposed.status = ItemStatus::Proposed;
+        let mut dropped = on(4, 8);
+        dropped.status = ItemStatus::Dropped;
+        let w = World::new(
+            vec![item(1), piece(item(2), 1), proposed, dropped],
+            vec![session(8, AgentState::Working)],
+        );
+        assert!(w.flow().is_empty());
+    }
+
+    #[test]
+    fn a_chain_without_a_parent_has_no_orchestrator() {
+        let mut second = on(2, 8);
+        second.blocked_by = vec![1];
+        let mut w = World::new(vec![pr(item(1), 5), second], Vec::new());
+        let panels = w.flow();
+        assert_eq!(panels.len(), 1);
+        assert!(matches!(panels[0].head, Head::Chain { root } if root.id == 1));
+        // With one of them not under way, the other stands alone.
+        w.items[0].pr = None;
+        assert_eq!(w.flow()[0].head, Head::Single);
+    }
+
+    #[test]
+    fn working_is_said_only_while_a_turn_runs() {
+        let at = |state| World::new(vec![on(1, 8)], vec![session(8, state)]).one();
+        use FlowStage::Building;
+        assert_eq!(
+            at(AgentState::Working),
+            (Building, FlowState::Working, "Working 5m".into())
+        );
+        assert_eq!(
+            at(AgentState::Stale),
+            (
+                Building,
+                FlowState::Stopped,
+                "Stopped 5m ago, no output".into()
+            )
+        );
+        assert_eq!(
+            at(AgentState::Idle),
+            (
+                Building,
+                FlowState::Stopped,
+                "Stopped 5m ago, its turn ended".into()
+            )
+        );
+        assert_eq!(at(AgentState::Paused).2, "Waiting: rate limit to reset");
+        assert_eq!(at(AgentState::NeedsInput).2, "You: answer its question");
+        assert_eq!(at(AgentState::Blocked).1, FlowState::Blocked);
+        assert_eq!(
+            World::new(vec![on(1, 8)], vec![]).one().2,
+            "Stopped, no agent on it"
+        );
+    }
+
+    #[test]
+    fn a_live_status_says_what_the_agent_does_and_the_last_wrap_its_stage() {
+        let mut s = session(8, AgentState::Working);
+        s.wrap = Some(Wrap {
+            stage: Some(Stage::Verifying),
+            at_ms: 20_000,
+            was: true,
+            ..Wrap::default()
+        });
+        let mut w = World::new(vec![on(1, 8)], vec![s]);
+        assert_eq!(w.one().2, "Working 5m, verifying");
+        w.sessions[0].report = Some("tests 41/50".into());
+        assert_eq!(w.one().2, "Working 5m, tests 41/50");
+        w.sessions[0].wrap.as_mut().unwrap().stage = Some(Stage::Planning);
+        assert_eq!(w.one().0, FlowStage::Design);
+        // A wrap-up from before it joined this item was about another.
+        w.sessions[0].wrap.as_mut().unwrap().at_ms = 5_000;
+        assert_eq!(w.one().0, FlowStage::Building);
+    }
+
+    #[test]
+    fn a_pr_says_whose_move_it_is() {
+        let mut w = World::new(vec![pr(on(1, 8), 5)], vec![session(8, AgentState::Idle)]);
+        let mut at = |state, detail: &str| {
+            w.prs = vec![watched(5, state, detail)];
+            w.one()
+        };
+        use FlowStage::PrOpen;
+        assert_eq!(
+            at(PrState::Green, ""),
+            (PrOpen, FlowState::NeedsYou, "You: merge PR #5".into())
+        );
+        assert_eq!(
+            at(PrState::Pending, ""),
+            (
+                PrOpen,
+                FlowState::Waiting,
+                "Waiting: checks on PR #5".into()
+            )
+        );
+        assert_eq!(
+            at(PrState::Red, "CI red on PR #5: web"),
+            (
+                PrOpen,
+                FlowState::Blocked,
+                "Blocked: CI red on PR #5: web".into()
+            )
+        );
+        // Red, but its agent is on it: working.
+        w.sessions[0].status.state = AgentState::Working;
+        assert_eq!(w.one().1, FlowState::Working);
+        // Nobody on it: the PR still says.
+        w.sessions.clear();
+        assert_eq!(w.one().1, FlowState::Blocked);
+        w.prs.clear();
+        assert_eq!(w.one().2, "Waiting: PR #5 open");
+        w.items[0].pr_closed = true;
+        assert_eq!(
+            w.one(),
+            (
+                FlowStage::Building,
+                FlowState::Stopped,
+                "Stopped, PR closed without merging".into()
+            )
+        );
+        w.items[0].pr_merged = true;
+        assert_eq!(
+            w.one(),
+            (FlowStage::Done, FlowState::Done, "Merged 5m ago".into())
+        );
+    }
+
+    #[test]
+    fn a_question_comes_before_the_pr_and_a_stall_says_why() {
+        let mut s = session(8, AgentState::ReviewReady);
+        s.work = Some(Work {
+            stage: Some(Stage::InPr),
+            side: Some(WorkSide::AskedYou),
+            you: vec!["answer: pnpm or npm?".into()],
+            ..Work::default()
+        });
+        let mut w = World::new(vec![pr(on(1, 8), 5)], vec![s]);
+        w.prs = vec![watched(5, PrState::Red, "CI red")];
+        assert_eq!(w.one().2, "You: answer: pnpm or npm?");
+        w.items[0].pr = None;
+        w.sessions[0].work = Some(Work {
+            stage: Some(Stage::Building),
+            side: Some(WorkSide::Stalled),
+            line: "stalled: commits not pushed".into(),
+            ..Work::default()
+        });
+        assert_eq!(w.one().2, "Stopped 5m ago, commits not pushed");
+        w.flags.insert(8, "PR #5 conflicts with main".into());
+        assert_eq!(w.one().2, "Blocked: PR #5 conflicts with main");
+    }
+
+    #[test]
+    fn a_session_gone_on_to_another_item_doesnt_speak_for_this_one() {
+        let mut second = on(2, 8);
+        second.join(8, 50);
+        let w = World::new(
+            vec![pr(on(1, 8), 5), second],
+            vec![session(8, AgentState::Working)],
+        );
+        let panels = w.flow();
+        assert_eq!(panels[0].branches[0].state, FlowState::Waiting);
+        assert_eq!(panels[1].branches[0].state, FlowState::Working);
+    }
+}

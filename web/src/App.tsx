@@ -51,7 +51,7 @@ type Route =
   | { page: "start" }
   | { page: "settings" }
   | { page: "connections" }
-  | { page: "backlog"; features?: boolean }
+  | { page: "backlog"; tab?: "features" | "flow" }
   | { page: "decisions"; shelf: MemoryShelf | null }
   | { page: "docs" }
   | { page: "past"; find: boolean }
@@ -69,7 +69,7 @@ type Route =
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
  * beside the Inbox when there's room (the launcher when there isn't), `#/start` Start agents over the Inbox,
- * `#/settings` settings, `#/backlog` the backlog, `#/backlog/features` its Features tab,
+ * `#/settings` settings, `#/backlog` the backlog, `#/backlog/features` and `#/backlog/flow` its Features and Flow tabs,
  * `#/backlog/new` and `#/backlog/3` writing an item down and changing item 3.
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
@@ -96,7 +96,8 @@ function route(): Route {
   if (hash === HASH.connections) return { page: "connections" };
   if (hash === HASH.watch) return { page: "watch" };
   if (hash === HASH.backlog) return { page: "backlog" };
-  if (hash === HASH.features) return { page: "backlog", features: true };
+  if (hash === HASH.features) return { page: "backlog", tab: "features" };
+  if (hash === HASH.flow) return { page: "backlog", tab: "flow" };
   const shelf = memoryShelf(hash);
   if (shelf !== undefined) return { page: "decisions", shelf };
   if (hash === HASH.docs) return { page: "docs" };
@@ -493,7 +494,7 @@ export function App() {
       {at.page === "chat-session" && <ChatSection open={at.id} />}
       {at.page === "chat-past" && <ChatSection open={null} past={at.key} />}
       {at.page === "connections" && <Settings connections />}
-      {at.page === "backlog" && <Backlog features={at.features} />}
+      {at.page === "backlog" && <Backlog tab={at.tab} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}
       {at.page === "docs" && <DocsList />}
       {at.page === "past" && <HistoryView find={at.find} />}

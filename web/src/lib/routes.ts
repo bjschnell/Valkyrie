@@ -11,6 +11,8 @@ export const HASH = {
   backlog: "#/backlog",
   /** The backlog's Features tab (#408): each multi-item feature as a tree. */
   features: "#/backlog/features",
+  /** The backlog's Flow tab (#538): the work in flight, by stage. */
+  flow: "#/backlog/flow",
   memory: "#/memory",
   skills: "#/memory/skills",
   policies: "#/memory/policies",

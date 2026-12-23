@@ -14,6 +14,7 @@ pub mod diff;
 pub mod digest;
 pub mod disk;
 pub mod docs;
+pub mod flow;
 pub mod ipc;
 pub mod job;
 pub mod labels;

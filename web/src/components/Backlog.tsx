@@ -32,6 +32,7 @@ import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
+import { Flow, StartOrchestrator, flowRows, openFlow, useFlow } from "./Flow";
 
 type Agent = BriefAgent;
 const AGENT_KEY = "valk.backlog.agent";
@@ -84,7 +85,10 @@ const EDGE: Record<Lane, string> = {
  * Each one starts an agent on itself in a worktree of its own, and its lane
  * follows that session, so nothing here is moved by hand.
  */
-export function Backlog({ beside = false, features: featView = false }: { beside?: boolean; features?: boolean } = {}) {
+export function Backlog({ beside = false, tab }: { beside?: boolean; tab?: "features" | "flow" } = {}) {
+  const featView = tab === "features";
+  const flowView = tab === "flow";
+  const boardView = !tab;
   // The picked host's backlog (#492); every card below acts on it.
   const host = usePicked();
   const all = useApp((s) => itemsOn(s, host));
@@ -166,7 +170,12 @@ export function Backlog({ beside = false, features: featView = false }: { beside
   const finished = feats.filter(featureFinished);
   const featShown = showFinished ? feats : unfinished;
   const featRows = featShown.flatMap((f) => f.nodes.map((n) => ({ ...n, lane: laneOf(n.item, sessions, boot) })));
-  const nav = featView ? [featRows] : laneRows;
+  // The Flow tab (#538): what's under way, by stage, every kind of it.
+  const panels = useFlow(repo, flowView);
+  const inFlow = useMemo(() => flowRows(panels), [panels]);
+  const [starting, setStarting] = useState<number | null>(null);
+  const toStart = panels.find((p) => p.root.id === starting && !p.orchestrator);
+  const nav: { item: Item }[][] = featView ? [featRows] : flowView ? [inFlow] : laneRows;
   // j/k move down and up a lane, h/l between lanes, Enter opens or closes a
   // card, Esc closes it. Lanes follow sessions: nothing moves by hand (#15).
   const [cur, setCur] = useState<[number, number] | null>(null);
@@ -182,15 +191,22 @@ export function Backlog({ beside = false, features: featView = false }: { beside
   };
   const move = (key: "j" | "k" | "h" | "l") => {
     // On a phone the cursor stays in the lane on show.
-    const sizes = featView ? [featRows.length] : laneRows.map((rows, i) => (side || i === laneAt ? rows.length : 0));
+    const sizes = !boardView ? [nav[0].length] : laneRows.map((rows, i) => (side || i === laneAt ? rows.length : 0));
     const next = boardStep(sizes, cur, key);
     setCur(next);
     if (!next) return;
     const id = nav[next[0]][next[1]].item.id;
-    document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"], .flow [data-item="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
   const toggle = (id: number) => setOpened((was) => (was === id ? null : id));
-  useEffect(() => setCur(null), [featView]);
+  useEffect(() => setCur(null), [tab]);
+  const openAt = () => {
+    const at = flowView && cur ? inFlow[cur[1]] : undefined;
+    if (!at) return selected !== null && toggle(selected);
+    const branch = at.head ? at.panel.orchestrator : at.panel.branches.find((b) => b.item.id === at.item.id);
+    if (at.head && !branch && at.item.status === "open" && at.item.project) setStarting(at.item.id);
+    else openFlow(at.item, branch?.session?.id, host);
+  };
   const newItem = () => (location.hash = itemHash("new", host));
   // Another host's board isn't this one: a ship check found here doesn't carry over.
   useEffect(() => setReady(null), [host]);
@@ -202,7 +218,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
     k: () => move("k"),
     h: () => move("h"),
     l: () => move("l"),
-    Enter: () => selected !== null && toggle(selected),
+    Enter: openAt,
     Escape: () => {
       setOpened(null);
       setCur(null);
@@ -258,15 +274,18 @@ export function Backlog({ beside = false, features: featView = false }: { beside
               </div>
             )}
             <div className="seg" role="tablist" aria-label="View">
-              <button role="tab" aria-selected={!featView} className={`seg-item ${!featView ? "on" : ""}`} onClick={() => (location.hash = HASH.backlog)}>
+              <button role="tab" aria-selected={boardView} className={`seg-item ${boardView ? "on" : ""}`} onClick={() => (location.hash = HASH.backlog)}>
                 Board
               </button>
               <button role="tab" aria-selected={featView} className={`seg-item ${featView ? "on" : ""}`} onClick={() => (location.hash = HASH.features)}>
                 Features
                 {unfinished.length > 0 && <span className="count">{unfinished.length}</span>}
               </button>
+              <button role="tab" aria-selected={flowView} className={`seg-item ${flowView ? "on" : ""}`} onClick={() => (location.hash = HASH.flow)}>
+                Flow
+              </button>
             </div>
-            {!featView && <select aria-label="Kind" value={kind ?? ALL} onChange={(e) => pickKind(e.target.value === ALL ? null : (e.target.value as ItemKind))}>
+            {boardView && <select aria-label="Kind" value={kind ?? ALL} onChange={(e) => pickKind(e.target.value === ALL ? null : (e.target.value as ItemKind))}>
               <option value={ALL}>Every kind</option>
               {ITEM_KINDS.map((k) => (
                 <option key={k} value={k}>
@@ -288,8 +307,10 @@ export function Backlog({ beside = false, features: featView = false }: { beside
             onToggle={toggle}
           />
         )}
-        {!featView && filed.length > 0 && <FiledTray items={filed} />}
-        {!featView && open === 0 && kind !== null && (
+        {flowView && <Flow panels={panels} cur={cur ? cur[1] : null} onStart={(p) => setStarting(p.root.id)} />}
+        {toStart && <StartOrchestrator panel={toStart} onClose={() => setStarting(null)} />}
+        {boardView && filed.length > 0 && <FiledTray items={filed} />}
+        {boardView && open === 0 && kind !== null && (
           <div className="calm backlog-calm">
             <div className="calm-title">
               No open {kind} items{repo !== null ? " here" : ""}
@@ -299,7 +320,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
             </button>
           </div>
         )}
-        {!featView && open === 0 && kind === null && repo !== null && (
+        {boardView && open === 0 && kind === null && repo !== null && (
           <div className="calm backlog-calm">
             <div className="calm-title">Nothing open here</div>
             <button className="ghost" onClick={() => pick(null)}>
@@ -307,7 +328,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
             </button>
           </div>
         )}
-        {!featView && open === 0 && kind === null && repo === null && (
+        {boardView && open === 0 && kind === null && repo === null && (
           <div className="calm backlog-calm">
             <div className="calm-title">Nothing written down</div>
             <div className="calm-sub">
@@ -316,7 +337,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
             </div>
           </div>
         )}
-        {!featView && items.length > 0 && !side && (
+        {boardView && items.length > 0 && !side && (
           <div className="seg lane-switch" role="tablist" aria-label="Lane">
             {GROUPS.map(({ group, short }, i) => (
               <button
@@ -332,7 +353,7 @@ export function Backlog({ beside = false, features: featView = false }: { beside
             ))}
           </div>
         )}
-        {!featView && items.length > 0 && (
+        {boardView && items.length > 0 && (
           <div
             className="lanes"
             onTouchStart={(e) => (swipe.current = { x: e.touches[0].clientX, y: e.touches[0].clientY })}
@@ -380,12 +401,12 @@ export function Backlog({ beside = false, features: featView = false }: { beside
             })}
           </div>
         )}
-        {(featView ? featRows.length > 0 : items.length > 0) && side && (
+        {(boardView ? items.length > 0 : nav[0].length > 0) && side && (
           <p className="lane-keys">
             <span>
-              <kbd>j</kbd> <kbd>k</kbd> move in a lane
+              <kbd>j</kbd> <kbd>k</kbd> {flowView ? "move" : "move in a lane"}
             </span>
-            {!featView && (
+            {boardView && (
               <span>
                 <kbd>h</kbd> <kbd>l</kbd> next lane
               </span>
@@ -399,7 +420,9 @@ export function Backlog({ beside = false, features: featView = false }: { beside
             <span className="lane-keys-why">
               {featView
                 ? "A feature is an item and what waits on it (--after) or is a piece of it (--parent)."
-                : "Lanes follow each item's session. Nothing is dragged."}
+                : flowView
+                  ? "Dots turn only while an agent's turn is running."
+                  : "Lanes follow each item's session. Nothing is dragged."}
             </span>
           </p>
         )}

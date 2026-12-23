@@ -821,6 +821,46 @@ pub fn is_brief(text: &str) -> bool {
     ]
     .into_iter()
     .any(|k| text.starts_with(how(k)))
+        || text.starts_with(ORCHESTRATE)
+}
+
+/// The opening of a brief for an item with pieces still open (backlog #538): its
+/// agent drives the ones who build them.
+const ORCHESTRATE: &str = "Orchestrate this feature from my backlog. It's split into pieces that other agents build, each on its own branch and pull request, and you drive it until they're all done. It may well be under way already: pick it up where it is, don't start it over.";
+
+/// How an orchestrator works, after the list of its pieces.
+const DRIVE: &str = "
+How to drive it:
+- Start by reading where each piece is (`valk ls`, `valk todo show N`, its pull request). Then tell me in a few lines what's running, what's stuck, what you'll start next and the order to merge in, and carry on without waiting for me.
+- A piece with a session on it keeps that session. When its agent is idle with work left, prompt it: `valk pane prompt <session> \"<text>\"`. Leave it alone while it's working, or waiting on an answer from me.
+- Start a ready piece with `valk todo launch N`, once what it comes after is done. Launch only pieces I've accepted, and keep to what I can follow: a few at a time. One that stopped with no session on it starts again the same way.
+- I may be driving some pieces myself. When I've prompted a piece's agent or told you a piece is mine, leave that piece to me.
+- Don't build a piece yourself. Work on this item that no piece covers is yours to do or to file as one.
+- Merging, shipping and accepting are mine. Tell me when one is ready, and which goes first.
+";
+
+/// A piece as an orchestrator's brief lists it: its status, its pull request or
+/// branch, and `on`, what the daemon knows of the session on it.
+fn piece_line(c: &Item, items: &[Item], on: Option<String>) -> String {
+    let mut facts = vec![c.status.as_str().to_owned()];
+    if !c.closed() {
+        facts.extend(on);
+        match (&c.pr, &c.branch) {
+            (Some(pr), _) => facts.push(pr.clone()),
+            (None, Some(branch)) => facts.push(format!("branch {branch}")),
+            _ => {}
+        }
+        let waits = c.waiting_on(items);
+        let after: Vec<String> = items
+            .iter()
+            .filter(|i| waits.contains(&i.id))
+            .map(|i| format!("#{}", i.number))
+            .collect();
+        if !after.is_empty() {
+            facts.push(format!("after {}", after.join(" ")));
+        }
+    }
+    format!("- #{} {} ({})\n", c.number, c.title, facts.join(", "))
 }
 
 /// A brief's opening, for the kind of work.
@@ -847,7 +887,19 @@ fn how(kind: ItemKind) -> &'static str {
 /// before code; a bug asks for a reproduction before a fix. `items` are the rest
 /// of the backlog, for what this one still waits on.
 pub fn brief(item: &Item, items: &[Item]) -> String {
-    let how = how(item.kind);
+    brief_with(item, items, &|_| None)
+}
+
+/// `brief`, with `on` saying what session is on a piece ("session 12, working").
+/// An item with pieces still open is briefed to orchestrate them (backlog #538).
+pub fn brief_with(item: &Item, items: &[Item], on: &dyn Fn(&Item) -> Option<String>) -> String {
+    let pieces = item.children(items);
+    let orchestrates = pieces.iter().any(|c| !c.closed());
+    let how = if orchestrates {
+        ORCHESTRATE
+    } else {
+        how(item.kind)
+    };
     let mut text = format!("{how}\n\n# {}\n", item.title);
     if !item.body.is_empty() {
         text.push('\n');
@@ -888,16 +940,17 @@ pub fn brief(item: &Item, items: &[Item]) -> String {
             }
         }
     }
-    let pieces = item.children(items);
     if !pieces.is_empty() {
-        text.push_str("\nIt's split into these pieces, each an item of its own with its own branch and pull request; work on what's left here, not on them:\n");
+        text.push_str(if orchestrates {
+            "\nIts pieces, as they are now:\n"
+        } else {
+            "\nIt was split into these pieces, all done; work on what's left here:\n"
+        });
         for c in pieces {
-            text.push_str(&format!(
-                "- #{} {} ({})\n",
-                c.number,
-                c.title,
-                c.status.as_str()
-            ));
+            text.push_str(&piece_line(c, items, on(c)));
+        }
+        if orchestrates {
+            text.push_str(DRIVE);
         }
     }
     let waits = item.waiting_on(items);
@@ -1669,11 +1722,31 @@ mod tests {
             text.contains("the whole plan") && text.contains("#3 two (open)"),
             "{text}"
         );
-        let text = brief(&b.get(parent.id).unwrap(), &items);
+        // With one open, it orchestrates them (backlog #538): each as it is now.
+        let mut going = items.clone();
+        let it = going.iter_mut().find(|i| i.id == one.id).unwrap();
+        it.pr = Some("https://github.com/o/r/pull/9".into());
+        let after = going.iter_mut().find(|i| i.id == two.id).unwrap();
+        after.blocked_by = vec![one.id];
+        let text = brief_with(&b.get(parent.id).unwrap(), &going, &|c| {
+            (c.id == one.id).then(|| "session 12, working".into())
+        });
+        assert!(is_brief(&text), "{text}");
         assert!(
-            text.contains("split into these pieces") && text.contains("#2 one"),
+            text.contains(
+                "- #2 one (open, session 12, working, https://github.com/o/r/pull/9)\n\
+                 - #3 two (open, after #2)\n"
+            ),
             "{text}"
         );
+        assert!(text.contains("Merging, shipping and accepting are mine"));
+        // With all of them done, it's an item to build like any other.
+        for i in going.iter_mut().filter(|i| i.parent == Some(parent.id)) {
+            i.status = ItemStatus::Shipped;
+        }
+        let text = brief(&b.get(parent.id).unwrap(), &going);
+        assert!(text.starts_with(how(parent.kind)), "{text}");
+        assert!(text.contains("- #2 one (shipped)") && !text.contains("How to drive"));
         b.delete(parent.id).unwrap();
         assert!(b.load().iter().all(|i| i.parent.is_none()));
     }

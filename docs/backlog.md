@@ -40,12 +40,30 @@ say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
 
 A feature of several items reads best on Backlog's Features tab (web:
-Board · Features; TUI: `]` to Features). Each item hangs under the item it's a piece
+Board · Features · Flow; TUI: `]` to Features). Each item hangs under the item it's a piece
 of (`--parent`), or else the first one it comes after (`--after`), so a chain of
 phases is one tree: a line over it says how many are done and which to start
 next, and each row says where it stands, who's on it and whose pull request
 should merge before its own. Finished features fold away until asked for. An
 item's card, and the TUI's detail, show the tree it's in.
+
+The Flow tab beside it shows only what's under way, as a graph. Every branch is an
+item going through four stages: Design, In progress, PR open, Done. The circle it's
+at says whose move it is: turning dots while an agent's turn is running (and only
+then), a clock while CI or a rate limit is waited on, `!` when it needs you, `×`
+when it's blocked, a pause when it stopped with work left, a check when it's done.
+The words by it say more: `Working 12m, tests 41/50`, `You: merge PR #523`. Design
+and In progress are what the agent last said in a wrap-up; PR open and Done are
+checked.
+
+A feature's branches fan out from its orchestrator: an agent on the feature's own
+item, which drives the agents on its pieces. It's off until you start one (Start on
+the web, `↩` or `L` on its row in the TUI, or `valk todo launch N` on the feature),
+and you can start it with the feature half done. Its brief lists every piece as it
+is, with the session, branch or pull request on it. It leaves running agents to
+work, prompts idle ones, starts pieces that are ready, and tells you what to merge
+first. Merging, shipping and accepting stay yours. To keep a piece for yourself,
+tell it so. Items that aren't part of a feature each get a line of their own.
 
 Once you approve a plan doc (a comment like "lgtm", "go" or "sounds good"), the
 pieces its session then files under the plan's item (`--parent`) come in already
