@@ -820,10 +820,33 @@ fn skills_are_indexed_patched_learned_and_exported() {
         .unwrap();
     let said = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
     assert!(
-        said.contains("Skill #1 “Cut a release” looks like what this asks for")
+        said.contains("Skill #1 “Cut a release” may bear on this")
             && said.contains("decisions show 1"),
         "{said}"
     );
+
+    // The same words in a task notification, which the user didn't type: no
+    // match (backlog #540).
+    let mut hook = Command::new(BIN);
+    hook.arg("context-hook").arg("claude");
+    env(&mut hook);
+    hook.env("VALK_SESSION", id)
+        .env("VALK_CONTEXT", dir.join("state/valkyrie/context"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = hook.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            serde_json::json!({"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>Background command \"cut the release now\" completed</task-notification>","cwd":repo})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    let said = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    assert!(!said.contains("Skill #1"), "{said}");
 
     // A long job you approved: the daemon asks for the skill in it, unasked.
     let long = out.join("t2.jsonl");

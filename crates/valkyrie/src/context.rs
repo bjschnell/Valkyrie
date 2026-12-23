@@ -1053,10 +1053,23 @@ pub fn hook(agent: &str, ambient: bool) {
             text
         }
         (_, "UserPromptSubmit") => {
-            let prompt = payload["prompt"].as_str().unwrap_or("");
+            // Matched only against what the user typed, or a backlog launch's
+            // brief, which says what the task is. A task notification, another
+            // agent's message or a supervisor step carries paths and log words
+            // that match gotchas it has nothing to do with (backlog #540).
+            let raw = payload["prompt"].as_str().unwrap_or("");
+            let typed = valkyrie_context::extract::yours(raw).or_else(|| {
+                let body = valkyrie_context::extract::whole_paste(raw).unwrap_or(raw.trim());
+                valkyrie_context::backlog::is_brief(body).then(|| body.to_owned())
+            });
+            let prompt = typed.as_deref().unwrap_or("");
             let root = valkyrie_context::project::root(&cwd);
             let store = valkyrie_context::Store::new(store_base());
-            let known = store.load(&root);
+            let known = if typed.is_some() {
+                store.load(&root)
+            } else {
+                Vec::new()
+            };
             let skills = valkyrie_context::skill::about(prompt, &known);
             let valk = valk_command();
             let mut text = siblings().unwrap_or_default();
@@ -1064,8 +1077,9 @@ pub fn hook(agent: &str, ambient: bool) {
                 if !text.is_empty() {
                     text.push('\n');
                 }
+                // A word match, so a hint, not a step to take first.
                 text.push_str(&format!(
-                    "Skill #{} “{}” looks like what this asks for: read it first with `{valk} decisions show {}`.",
+                    "Skill #{} “{}” may bear on this; `{valk} decisions show {}` has its steps.",
                     d.id, d.title, d.id
                 ));
             }
