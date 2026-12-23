@@ -798,6 +798,14 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
             d.fresh.review.as_deref().unwrap_or("")
         );
     }
+    // Past the date set when it was last confirmed (backlog #534).
+    let past = valkyrie_context::stale::past_due(list, now);
+    for d in &past {
+        println!(
+            "  {}",
+            valkyrie_context::stale::past_review_line(d, &valk_command())
+        );
+    }
     let store = valkyrie_context::Store::new(store_base());
     let recurred = store.recurred(root, list);
     for (id, times) in &recurred {
@@ -836,6 +844,7 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
     let waiting = count(DecisionStatus::Proposed)
         + scopes.len()
         + flagged.len()
+        + past.len()
         + recurred.len()
         + overridden.len()
         + unserved.len();
