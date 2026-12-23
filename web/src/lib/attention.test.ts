@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { attention, bytes, diskLine, filedLine, moveDo, moveOpens, needsBlocks, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import { HOME } from "./fleet";
 import type { AgentState, Decision, Door, Item, JobProposal, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
 
 const q = (session: number, state: AgentState, since: number, flag = false): QueueItem =>
@@ -123,6 +124,15 @@ describe("a low disk", () => {
     expect(got.map((a) => a.key)).toEqual(["disk", "s1"]);
     expect(waitingSessions(got)).toEqual([1]);
     expect(list({ disk: { low: [], since: 0 } })).toEqual([]);
+  });
+  it("is a row per host, saying which (#542)", () => {
+    const far = [{ host: "box", queue: [q(1, "needs_input", 0)], proposals: [], launches: [], items: [], disk: { low, since: 3 } }];
+    const got = list({ disk: { low, since: 5 }, far });
+    expect(got.map((a) => a.key)).toEqual(["disk@box", "disk", "s1@box"]);
+    expect(got.flatMap((a) => (a.kind === "disk" ? [[a.host, recordLine(a).where]] : []))).toEqual([
+      ["box", "on box"],
+      [HOME, ""],
+    ]);
   });
   it("is drawn above the session cards, where j/k reach it first (#402)", () => {
     const got = list({ queue: [q(1, "needs_input", 0)], disk: { low, since: 5 } });

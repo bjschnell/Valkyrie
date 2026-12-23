@@ -4,7 +4,8 @@
 //! (`auth::Scope::Watch`, kept in `watch.json`), this server follows that host's
 //! `/ws` through its host listener, read-only, and pushes what needs you there
 //! by `notify`'s rules (`Watch::take`), tagged with the host (`Note::on_host`):
-//! waiting sessions, decisions, ready items and proposed jobs (#524), reports.
+//! waiting sessions, decisions, ready items and proposed jobs (#524), reports,
+//! a disk running low (#542).
 //!
 //! It's a client of the far daemon, as a phone is, never the home daemon talking
 //! to it: the home daemon never sees these frames, and the far host lets a watch
@@ -353,6 +354,7 @@ mod tests {
                 ServerMsg::Notice {
                     text: "backup done".into(),
                     sound: None,
+                    disk: false,
                 },
             ],
         );
@@ -458,6 +460,71 @@ mod tests {
         assert_eq!(home.badge_total(None, 1), 3);
         home.badge_forget("box");
         assert_eq!(home.badge_total(None, 1), 1);
+        following.abort();
+    }
+
+    /// A far host's disk that starts running low (backlog #542) pushes once,
+    /// tagged, though its daemon raises a toast as well, and counts on the badge.
+    #[tokio::test]
+    async fn a_far_hosts_low_disk_is_relayed_once_and_counted() {
+        let far = Arc::new(test_app("relaydisk"));
+        let _seen = fake_daemon(
+            &far,
+            vec![
+                ServerMsg::Disk { low: Vec::new() },
+                ServerMsg::Notice {
+                    text: "Disk low: 1.0 GB free".into(),
+                    sound: None,
+                    disk: true,
+                },
+                ServerMsg::Disk {
+                    low: vec![valkyrie_proto::LowDisk {
+                        path: "/srv".into(),
+                        free: 1_000_000_000,
+                        total: 100_000_000_000,
+                    }],
+                },
+                ServerMsg::Notice {
+                    text: "backup done".into(),
+                    sound: None,
+                    disk: false,
+                },
+            ],
+        );
+        let full = far
+            .store
+            .pair(&far.store.new_code().unwrap(), "phone")
+            .unwrap();
+        let watch = far
+            .store
+            .new_watch("home", &far.store.check(&full).unwrap())
+            .unwrap();
+        let at = serve_host(far.clone()).await;
+        let mut home = test_app("relaydiskhome");
+        home.far = Box::new(move |_| Ok(at));
+        let home = Arc::new(home);
+        let (out, mut notes) = mpsc::unbounded_channel();
+        let following = {
+            let home = home.clone();
+            tokio::spawn(async move {
+                follow_once(&home, "box", &watch, &mut Watch::default(), &out).await
+            })
+        };
+        let mut next = async || {
+            tokio::time::timeout(Duration::from_secs(5), notes.recv())
+                .await
+                .expect("a note in time")
+                .unwrap()
+        };
+        let n = next().await;
+        assert_eq!(n.title, "Disk low · on box");
+        assert_eq!(n.body, "1.0 GB free of 100.0 GB under /srv");
+        assert_eq!(n.tag, "disk@box");
+        assert_eq!(n.url.as_deref(), Some("/"));
+        assert_eq!(n.badge, 1);
+        // The toast went nowhere: the next push is the notice after it.
+        assert_eq!(next().await.body, "backup done");
+        assert_eq!(home.badge_total(None, 1), 2);
         following.abort();
     }
 

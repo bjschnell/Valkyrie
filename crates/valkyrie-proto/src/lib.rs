@@ -1273,6 +1273,10 @@ pub enum ServerMsg {
     Notice {
         text: String,
         sound: Option<NoticeSound>,
+        /// The daemon's own word that a disk started running low, which `Disk`
+        /// says too (backlog #542): a client that pushes from `Disk` skips it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        disk: bool,
     },
     /// The whole ranked queue, pushed whenever it changes.
     Queue {

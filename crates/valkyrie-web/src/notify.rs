@@ -26,6 +26,11 @@
 //! the phone: it pushes at once as a request, unless a web app is on screen,
 //! and counts on the badge until it's answered, which closes it on the phone.
 //!
+//! A disk that starts running low (backlog #542) pushes at once too, unless a
+//! web app is on screen, and counts as one on the badge, as the app's one row,
+//! until every disk has room again. One already low at the start only counts.
+//! The daemon's toast for it (`Notice::disk`) says the same, so it isn't pushed.
+//!
 //! The same rules run for each other host this server follows (`relay`, backlog
 //! #456): its notes say which machine (`Note::on_host`), and the badge counts
 //! every host's waiting items.
@@ -39,9 +44,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use valkyrie_proto::client::{Client, DaemonInfo};
+use valkyrie_proto::disk::bytes;
 use valkyrie_proto::{
     AgentState, AskKind, ClientBuild, Decision, Item, ItemStatus, JobProposal, LaunchOffer,
-    NoticeSound, QueueItem, RunReport, ServerMsg, SessionId,
+    LowDisk, NoticeSound, QueueItem, RunReport, ServerMsg, SessionId,
 };
 
 /// How long without a keypress before you count as away: long enough to read a
@@ -51,6 +57,10 @@ const AWAY_MS: u64 = 180_000;
 const GRACE_MS: u64 = 20_000;
 /// How long a pushed flag may go unseen before it pushes once more.
 const REMIND_MS: u64 = 3_600_000;
+/// How long a disk must have had room before running low is news again: a
+/// restarted daemon says it has no low disk until it has looked, and one at the
+/// limit crosses it with every build.
+const DISK_REARM_MS: u64 = 600_000;
 /// How often pending items are checked against the above.
 const TICK: Duration = Duration::from_secs(5);
 /// How long a push service keeps an undelivered message: a prompt still matters
@@ -170,6 +180,12 @@ pub struct Watch {
     jobs_len: usize,
     /// Failed runs waiting in Needs you (backlog #527).
     failed_len: usize,
+    /// Disks that ran low, by path (backlog #542): `None` while low, else since
+    /// when each has had room.
+    disks_known: HashMap<std::path::PathBuf, Option<u64>>,
+    disks_started: bool,
+    disk_low: bool,
+    disk_shown: bool,
 }
 
 impl Watch {
@@ -190,7 +206,14 @@ impl Watch {
             }
             ServerMsg::Reports { items } => return self.reports(items),
             ServerMsg::Jobs { proposals, .. } => return self.job_proposals(proposals, visible),
-            ServerMsg::Notice { text, sound } => return vec![self.notice(text, *sound, now_ms)],
+            ServerMsg::Disk { low } => {
+                return self.disks(low, visible, now_ms).into_iter().collect();
+            }
+            // `Disk` says it too.
+            ServerMsg::Notice { disk: true, .. } => {}
+            ServerMsg::Notice { text, sound, .. } => {
+                return vec![self.notice(text, *sound, now_ms)];
+            }
             _ => {}
         }
         Vec::new()
@@ -358,6 +381,58 @@ impl Watch {
         notes
     }
 
+    /// The disks running low (backlog #542): one that just started pushes at once,
+    /// unless the app is on screen to show it. All of them are one row in the
+    /// app, so one on the badge and one push, closed once every disk has room.
+    pub fn disks(&mut self, low: &[LowDisk], visible: bool, now_ms: u64) -> Option<Note> {
+        self.disk_low = !low.is_empty();
+        if !self.disk_low && std::mem::take(&mut self.disk_shown) {
+            self.closing.push("disk".into());
+        } else if self.disk_low && self.closing.iter().any(|t| t == "disk") {
+            // Low again before anything closed it on the phone: it still holds.
+            self.closing.retain(|t| t != "disk");
+            self.disk_shown = true;
+        }
+        for (path, room_since) in &mut self.disks_known {
+            if !low.iter().any(|d| d.path == *path) {
+                room_since.get_or_insert(now_ms);
+            }
+        }
+        self.disks_known
+            .retain(|_, since| since.is_none_or(|at| now_ms.saturating_sub(at) < DISK_REARM_MS));
+        let mut news = false;
+        for d in low {
+            news |= self.disks_known.insert(d.path.clone(), None).is_none();
+        }
+        if !std::mem::replace(&mut self.disks_started, true) || !news || visible {
+            return None;
+        }
+        self.disk_shown = true;
+        let lines: Vec<String> = low
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} free of {} under {}",
+                    bytes(d.free),
+                    bytes(d.total),
+                    d.path.display()
+                )
+            })
+            .collect();
+        Some(Note {
+            title: "Disk low".into(),
+            body: lines.join(" · "),
+            session: None,
+            seq: 0,
+            tag: "disk".into(),
+            badge: self.badge(),
+            urgency: Urgency::High,
+            from_screen: false,
+            clear: std::mem::take(&mut self.closing),
+            url: Some("/#/".into()),
+        })
+    }
+
     /// How many moves the Inbox lists: counted on the badge, never pushed, since
     /// becoming your move is no news on its own (doc 14, backlog #359).
     pub fn moves(&mut self, n: usize) {
@@ -436,6 +511,7 @@ impl Watch {
             + self.records_len
             + self.jobs_len
             + self.failed_len
+            + usize::from(self.disk_low)
     }
 
     pub fn has_pending(&self) -> bool {
@@ -947,6 +1023,56 @@ mod tests {
         let notes = w.job_proposals(&[proposal(4)], false);
         assert_eq!(notes[0].clear, ["job-2"]);
         assert_eq!(w.badge(), 1);
+    }
+
+    /// A disk that starts running low (backlog #542) pushes once, from `Disk` and
+    /// not the toast beside it, and counts as one until every disk has room.
+    #[test]
+    fn a_low_disk_pushes_once_and_counts_until_theres_room() {
+        let disk = |paths: &[&str]| ServerMsg::Disk {
+            low: paths
+                .iter()
+                .map(|p| LowDisk {
+                    path: p.into(),
+                    free: 8_200_000_000,
+                    total: 1_800_000_000_000,
+                })
+                .collect(),
+        };
+        let mut w = Watch::default();
+        // Low at the start isn't news, but it counts.
+        assert!(w.take(&disk(&["/a"]), false, 0).is_empty());
+        assert_eq!(w.badge(), 1);
+        let notes = w.take(&disk(&["/a", "/b"]), false, 1);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Disk low");
+        assert!(
+            notes[0].body.ends_with("8.2 GB free of 1.8 TB under /b"),
+            "{}",
+            notes[0].body
+        );
+        assert_eq!((notes[0].tag.as_str(), notes[0].badge), ("disk", 1));
+        assert_eq!(notes[0].urgency, Urgency::High);
+        let toast = ServerMsg::Notice {
+            text: "Disk low: 8.2 GB free".into(),
+            sound: None,
+            disk: true,
+        };
+        assert!(w.take(&toast, false, 2).is_empty());
+        // A restarted daemon has none until it has looked: not news again, and
+        // the push on the phone still holds.
+        assert!(w.take(&disk(&[]), false, 3).is_empty());
+        assert_eq!(w.badge(), 0);
+        assert!(w.take(&disk(&["/a", "/b"]), false, 4).is_empty());
+        assert_eq!(w.badge(), 1);
+        assert!(w.notice("x", None, 5).clear.is_empty());
+        // Room again: closed with the next push.
+        w.take(&disk(&[]), false, 6);
+        assert_eq!(w.notice("x", None, 7).clear, ["disk"]);
+        // Low once more after a while is news, unless it's on screen.
+        let later = 6 + DISK_REARM_MS;
+        assert_eq!(w.take(&disk(&["/a"]), false, later).len(), 1);
+        assert!(w.take(&disk(&["/a", "/c"]), true, later + 1).is_empty());
     }
 
     /// Another host's note says which, keeps its tags apart from home's, and a

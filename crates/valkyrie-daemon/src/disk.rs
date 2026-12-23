@@ -164,7 +164,7 @@ impl Registry {
                 d.path.display()
             );
             tracing::warn!("{text}");
-            let _ = self.notify(&text, None);
+            let _ = self.raise(&text, None, true);
         }
     }
 }
@@ -246,10 +246,11 @@ mod tests {
         let Ok(msg) = notices.try_recv() else {
             panic!("no toast for /b");
         };
-        let valkyrie_proto::ServerMsg::Notice { text, .. } = &*msg else {
+        let valkyrie_proto::ServerMsg::Notice { text, disk, .. } = &*msg else {
             panic!("not a notice: {msg:?}");
         };
         assert!(text.ends_with("under /b"), "{text}");
+        assert!(disk, "told apart from a `valk notify` (#542)");
         assert!(notices.try_recv().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
