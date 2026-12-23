@@ -1,4 +1,4 @@
-import type { Decision, DecisionKind } from "../proto";
+import type { Decision, DecisionCard, DecisionKind } from "../proto";
 import { USER_SCOPE, scopeName } from "./scope";
 
 /** As the session-start block ranks them (`inject::rank`). */
@@ -104,3 +104,25 @@ const LAYER: Record<string, string> = {
 
 /** `in full at start · read whole`; a layer this build doesn't know, as the daemon says it. */
 export const layerWords = (layers: string[]) => layers.map((l) => LAYER[l] ?? l).join(" · ");
+
+/** A card's evidence, a line each, `look` when it says to look. Empty: none
+ * either way. The TUI's `memory::evidence` says the same. */
+export function evidence(c: DecisionCard): { text: string; look: boolean }[] {
+  const out: { text: string; look: boolean }[] = [];
+  const o = c.overridden;
+  if (o) out.push({ text: `overridden in ${o.overridden} of the ${o.blocked} sessions it kept going since`, look: o.flagged });
+  const n = c.restated?.length ?? 0;
+  if (n > 0)
+    out.push(
+      c.restated_flagged
+        ? { text: `you said it again in ${n} sessions since: it isn't landing`, look: true }
+        : { text: `you said something like it again in ${n} session since`, look: false },
+    );
+  if (c.recurred) out.push({ text: `the failure it came from happened in ${c.recurred} sessions since`, look: true });
+  if (c.churn) out.push({ text: c.churn, look: true });
+  // Age, not a sign it fails.
+  if (c.past_review) out.push({ text: c.past_review, look: false });
+  if (c.unserved != null) out.push({ text: `no session got it in ${c.unserved} days of work`, look: true });
+  return out;
+}
+

@@ -49,8 +49,8 @@ pub use chat::{
     chat_command,
 };
 pub use context::{
-    AutoMode, Decision, DecisionKind, DecisionStatus, Freshness, NewDecision, Override,
-    PolicyOverrides, Provenance, ReviewAction, ServedTo,
+    AutoMode, CardGroup, Decision, DecisionCard, DecisionKind, DecisionStatus, Freshness,
+    NewDecision, Override, PolicyOverrides, Provenance, Restatement, ReviewAction, ServedTo,
 };
 pub use digest::{
     Digest, DigestEntry, DigestGroup, Door, Lane, Move, MoveKind, Outcome, PastSession,
@@ -1215,6 +1215,14 @@ pub enum ClientMsg {
     Overrides {
         req: ReqId,
     },
+    /// The review queue (backlog #550): a card per active decision of the
+    /// project holding `cwd`, or of every project, with its evidence, what
+    /// needs a look first. Read-only. Replies `DecisionCards`.
+    DecisionCards {
+        req: ReqId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+    },
     /// The repositories pickers offer (backlog #240, protocol 49). Replies `Repos`.
     Repos {
         req: ReqId,
@@ -1581,6 +1589,9 @@ pub enum Reply {
     },
     Overrides {
         policies: Vec<PolicyOverrides>,
+    },
+    DecisionCards {
+        cards: Vec<DecisionCard>,
     },
     WikiPage {
         page: Box<WikiPage>,
