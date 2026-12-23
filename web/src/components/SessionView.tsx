@@ -233,7 +233,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   useEffect(() => setTyping(false), [mode, desktop, live]);
   // Opened from a line of the away digest (#358): straight to the reply box.
   useEffect(() => {
-    if (!info || !takeReply(id)) return;
+    if (!info || !takeReply(id, host)) return;
     requestAnimationFrame(() => (dock.composer ? composer.current?.focus() : live && setTyping(true)));
   }, [id, info === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 

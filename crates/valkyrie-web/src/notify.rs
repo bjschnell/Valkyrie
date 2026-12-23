@@ -173,6 +173,29 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// Takes in one of a daemon's pushes, home's or a followed host's (`relay`),
+    /// so both watch the same things (backlog #524): what to send at once. The
+    /// badge may have changed either way.
+    pub(crate) fn take(&mut self, msg: &ServerMsg, visible: bool, now_ms: u64) -> Vec<Note> {
+        match msg {
+            ServerMsg::Queue { items, moves } => {
+                self.queue(items, visible, now_ms);
+                // A move counts on the badge, never as a push (#359).
+                self.moves(moves.len());
+            }
+            ServerMsg::Proposals { items } => self.proposals(items, visible, now_ms),
+            ServerMsg::Items { items, launches } => {
+                self.records(items, launches.len());
+                self.launches(launches, visible, now_ms);
+            }
+            ServerMsg::Reports { items } => return self.reports(items),
+            ServerMsg::Jobs { proposals, .. } => return self.job_proposals(proposals, visible),
+            ServerMsg::Notice { text, sound } => return vec![self.notice(text, *sound, now_ms)],
+            _ => {}
+        }
+        Vec::new()
+    }
+
     /// The push for a `valk notify`. Always sent, even with the app open: nothing in
     /// the app shows a notice. Its tag is its own, so notices don't replace each
     /// other; asking for you is urgent.
@@ -672,45 +695,14 @@ async fn watch_daemon(
     loop {
         tokio::select! {
             msg = pushes.recv() => match msg {
-                Some(ServerMsg::Queue { items, moves }) => {
-                    watch.queue(&items, app.visible(), now_ms());
-                    // A move counts on the badge, never as a push (#359).
-                    watch.moves(moves.len());
-                    app.badge_total(None, watch.badge());
-                }
-                Some(ServerMsg::Proposals { items }) => {
-                    watch.proposals(&items, app.visible(), now_ms());
-                    app.badge_total(None, watch.badge());
-                }
-                Some(ServerMsg::Items { items, launches }) => {
-                    watch.records(&items, launches.len());
-                    watch.launches(&launches, app.visible(), now_ms());
-                    app.badge_total(None, watch.badge());
-                }
-                Some(ServerMsg::Reports { items }) => {
-                    for mut note in watch.reports(&items) {
+                Some(msg) => {
+                    for mut note in watch.take(&msg, app.visible(), now_ms()) {
                         note.badge = app.badge_total(None, watch.badge());
                         let d = send(app, &note, None).await;
-                        tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed a report");
-                    }
-                    // A failed run waits on the badge (#527).
-                    app.badge_total(None, watch.badge());
-                }
-                Some(ServerMsg::Jobs { proposals, .. }) => {
-                    for mut note in watch.job_proposals(&proposals, app.visible()) {
-                        note.badge = app.badge_total(None, watch.badge());
-                        let d = send(app, &note, None).await;
-                        tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed a job proposal");
+                        tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed");
                     }
                     app.badge_total(None, watch.badge());
                 }
-                Some(ServerMsg::Notice { text, sound }) => {
-                    let mut note = watch.notice(&text, sound, now_ms());
-                    note.badge = app.badge_total(None, watch.badge());
-                    let d = send(app, &note, None).await;
-                    tracing::info!(sent = d.sent, of = d.subscribed, "pushed a notice");
-                }
-                Some(_) => {}
                 None => anyhow::bail!("daemon connection closed"),
             },
             _ = tick.tick() => {

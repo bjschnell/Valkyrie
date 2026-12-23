@@ -35,7 +35,7 @@ import { reportHash } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
-import { answerJob, jobAct, jobRuns, jobsOn, pickJobsHost, putJob, sessionsOn, statusOn, useApp } from "../store";
+import { answerJob, jobAct, jobProposalsOn, jobRuns, jobsOn, pickJobsHost, putJob, sessionsOn, statusOn, useApp } from "../store";
 import { proposer } from "../lib/jobProposals";
 import { ALL, HOME, sessionHash } from "../lib/fleet";
 import { HostGate, HostPicker } from "./HostPicker";
@@ -383,7 +383,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
   const choosing = name === null && proposal === undefined;
   const [host, setHost] = useState(at);
   // A proposed job (#522) fills the dialog, and saving approves it as edited.
-  const proposed = useApp((s) => (proposal === undefined ? undefined : s.jobProposals.find((p) => p.id === proposal)));
+  const proposed = useApp((s) => (proposal === undefined ? undefined : jobProposalsOn(s, host).find((p) => p.id === proposal)));
   const stored = useApp((s) => (name === null ? undefined : jobsOn(s, host)?.find((x) => x.job.name === name)?.job));
   const editing = proposed?.job ?? stored;
   const [d, setD] = useState<Draft>(() => (editing ? toDraft(editing) : emptyDraft()));
@@ -401,7 +401,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
     const job = fromDraft(d, editing);
     if (typeof job === "string") return setErr(job);
     setBusy(true);
-    const refused = proposal !== undefined ? await answerJob(proposal, true, job) : await putJob(job, name !== null, host);
+    const refused = proposal !== undefined ? await answerJob(proposal, true, job, host) : await putJob(job, name !== null, host);
     setBusy(false);
     if (refused) return setErr(refused);
     location.replace(jobHash(job.name, host));

@@ -537,6 +537,15 @@ Reports lists every connected host's too, read or not, tagged the same way, and
 a job's page links each run's report, whichever host it's on. In the TUI,
 `valk --remote <host>` shows that host's reports.
 
+The rest of Needs you works the same way in the web app: every connected host's
+waiting sessions, decisions to review, ready items, agent-filed items, proposed
+jobs and next moves (ship, accept, merge) are in the one list, tagged with the
+host. Your answer goes to the host it came from. With that host's pushes turned
+on in Settings → Connections, they count on the phone's badge, and decisions,
+ready items and proposed jobs push as home's do. A low disk shows only for the
+machine serving the app. The TUI's Needs you lists its own daemon's; use
+`valk --remote <host>` for another's.
+
 A scheduled job's report links back to its job: **Open job** (`o`) goes to the
 job's page, and **Run again** (`r`) starts a run now, as the job page's Run now
 does. Both act on the host the report came from. A run started by hand with

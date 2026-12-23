@@ -130,7 +130,7 @@ export function Inbox({
     const at = sessionOf(selected);
     if (at !== null) return go(at.id, at.host);
     const move = moves.find((m) => m.key === selected);
-    if (move) return openMove(move.move);
+    if (move) return openMove(move.move, move.host);
     const report = reports.find(({ r, host }) => selected === `p${sessionKey(r.id, host)}`);
     if (report) return void (location.hash = reportHash(report.r.id, report.host));
     const rec = records.find((r) => r.key === selected);
