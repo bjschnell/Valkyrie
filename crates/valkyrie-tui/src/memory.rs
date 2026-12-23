@@ -8,8 +8,9 @@
 //! you keep overriding says so on its row, and its text quotes what you said
 //! instead, beside `e` to reword it (backlog #309). Review is the queue of
 //! accepted decisions with their evidence, what needs a look first (backlog
-//! #550): `c` keeps one, `e` rewords it, `x` retires it, `p` pins it, and `C`
-//! keeps every one with no evidence either way.
+//! #550): `a` keeps one, `e` rewords it, `x` retires it, `p` pins it, and `A`
+//! keeps every one in its group when that's "Due for a check" (past its review
+//! date, nothing else) or "No evidence either way".
 
 use crate::markdown;
 use crate::next_key;
@@ -62,7 +63,7 @@ pub(crate) enum Do {
         seen: u64,
         action: ReviewAction,
     },
-    /// Keep every card with no evidence either way: (project, id, seen).
+    /// Keep every card of a batched group: (project, id, seen).
     KeepAll(Vec<(PathBuf, u32, u64)>),
     /// Forget the lesson on `moment` in `project` (`valk sessions forget`).
     Forget {
@@ -483,6 +484,7 @@ impl Page {
                 let cards = self.cards.iter().flatten().enumerate();
                 for (label, group) in [
                     ("Needs a look", CardGroup::Look),
+                    ("Due for a check", CardGroup::Due),
                     ("Working", CardGroup::Working),
                     ("No evidence either way", CardGroup::Quiet),
                 ] {
@@ -658,14 +660,20 @@ impl Page {
                     break;
                 }
                 b"A" if self.tab == Tab::Review => {
-                    // The quiet cards as listed, so a search narrows what's kept.
+                    // The selected card's group, when it's one kept at once:
+                    // its cards as listed, so a search narrows what's kept.
+                    let group = match picks.get(self.cursor) {
+                        Some(Row::Card(i)) => self.card(*i).map(|c| c.group),
+                        _ => None,
+                    }
+                    .filter(|g| batched(*g));
                     let quiet: Vec<(PathBuf, u32, u64)> = picks
                         .iter()
                         .filter_map(|r| match r {
                             Row::Card(i) => self.card(*i),
                             _ => None,
                         })
-                        .filter(|c| c.group == CardGroup::Quiet)
+                        .filter(|c| Some(c.group) == group)
                         .map(|c| {
                             (
                                 c.decision.project.clone(),
@@ -987,9 +995,9 @@ impl Page {
             _ => None,
         };
         let row_keys: Vec<[Span; 2]> = if let Some(c) = card {
-            // Keep first: what most cards want. The quiet ones can go at once.
+            // Keep first: what most cards want. The batched ones can go at once.
             let mut keys = vec![hint(" a ", "keep ")];
-            if c.group == CardGroup::Quiet {
+            if batched(c.group) {
                 keys.push(hint(" A ", "keep all "));
             } else {
                 keys.push(hint(" e ", "reword "));
@@ -1187,13 +1195,17 @@ pub(crate) fn evidence(c: &DecisionCard) -> Vec<(String, bool)> {
         ));
     }
     if !c.restated.is_empty() {
-        out.push((
-            format!(
-                "you said it again in {} sessions since: it isn't landing",
-                c.restated.len()
+        let n = c.restated.len();
+        out.push(match c.restated_flagged {
+            true => (
+                format!("you said it again in {n} sessions since: it isn't landing"),
+                true,
             ),
-            true,
-        ));
+            false => (
+                format!("you said something like it again in {n} session since"),
+                false,
+            ),
+        });
     }
     if c.recurred > 0 {
         out.push((
@@ -1207,8 +1219,9 @@ pub(crate) fn evidence(c: &DecisionCard) -> Vec<(String, bool)> {
     if let Some(churn) = &c.churn {
         out.push((churn.clone(), true));
     }
+    // Age, not a sign it fails: in the text color.
     if let Some(why) = &c.past_review {
-        out.push((why.clone(), true));
+        out.push((why.clone(), false));
     }
     if let Some(days) = c.unserved {
         out.push((format!("no session got it in {days} days of work"), true));
@@ -1227,12 +1240,18 @@ fn pinnable(d: &Decision) -> bool {
 }
 
 /// The word a card's row carries for its strongest evidence, if any says to look.
+/// Whether a card's group is kept all at once with `A`: age alone, or no
+/// evidence either way.
+fn batched(g: CardGroup) -> bool {
+    matches!(g, CardGroup::Due | CardGroup::Quiet)
+}
+
 fn card_state(c: &DecisionCard) -> Option<&'static str> {
     if c.recurred > 0 {
         Some("failing")
     } else if c.overridden.as_ref().is_some_and(|o| o.flagged) {
         Some("overridden")
-    } else if !c.restated.is_empty() {
+    } else if c.restated_flagged {
         Some("restated")
     } else if c.churn.is_some() {
         Some("files changed")
@@ -1334,8 +1353,10 @@ fn card_detail(c: &DecisionCard, width: u16, t: &Theme) -> Vec<Line<'static>> {
     if pinnable(d) {
         keys.extend(key("p", if d.pinned { " unpin" } else { " pin" }));
     }
-    if c.group == CardGroup::Quiet {
-        keys.extend(key(" · A", " keep all with no evidence"));
+    match c.group {
+        CardGroup::Due => keys.extend(key(" · A", " keep all due for a check")),
+        CardGroup::Quiet => keys.extend(key(" · A", " keep all with no evidence")),
+        _ => {}
     }
     lines.push(Line::default());
     lines.push(Line::from(keys));
@@ -1984,6 +2005,7 @@ mod review {
             reads: 1,
             overridden: None,
             restated: Vec::new(),
+            restated_flagged: false,
             recurred: 0,
             churn: None,
             past_review: None,
@@ -1995,10 +2017,13 @@ mod review {
         let mut look = card(1, DecisionKind::Fix, CardGroup::Look);
         look.recurred = 3;
         look.quote = Some("stop retrying the push".into());
+        let mut due = card(5, DecisionKind::Decision, CardGroup::Due);
+        due.past_review = Some("past its review date: last confirmed 2026-10-01".into());
         let mut page = Page::new(Tab::Review);
         page.loaded(Ok(Vec::new()));
         page.cards_loaded(Ok(vec![
             look,
+            due,
             card(2, DecisionKind::Decision, CardGroup::Quiet),
             card(3, DecisionKind::Gotcha, CardGroup::Quiet),
         ]));
@@ -2037,8 +2062,9 @@ mod review {
         assert_eq!(page.count(Tab::Review, &[]), Some(1));
         let shown = screen(&page, 140);
         let look = shown.find("Needs a look").unwrap();
+        let due = shown.find("Due for a check").unwrap();
         let quiet = shown.find("No evidence either way").unwrap();
-        assert!(look < quiet, "{shown}");
+        assert!(look < due && due < quiet, "{shown}");
         assert!(shown.contains("failing"), "the row's state word: {shown}");
         // The card beside it: where it came from, reach, the evidence, the keys.
         assert!(shown.contains("from “stop retrying the push”"), "{shown}");
@@ -2065,13 +2091,13 @@ mod review {
         page.keys(b"j", &[]);
         let again = page.keys(b"x", &[]);
         assert!(
-            matches!(&again[..], [Do::Say(s)] if s.contains("#2")),
+            matches!(&again[..], [Do::Say(s)] if s.contains("#5")),
             "{again:?}"
         );
     }
 
     #[test]
-    fn a_pinned_card_unpins_and_shift_a_keeps_every_quiet_one() {
+    fn a_pinned_card_unpins_and_shift_a_keeps_the_selected_batched_group() {
         let mut page = page();
         if let Some(cards) = &mut page.cards {
             cards[0].decision.pinned = true;
@@ -2082,6 +2108,14 @@ mod review {
             cards[0].decision.kind = DecisionKind::Constraint;
         }
         assert!(page.keys(b"p", &[]).is_empty());
+        // On a card that needs a look, A keeps nothing: each is its own call.
+        assert!(page.keys(b"A", &[]).is_empty());
+        page.keys(b"j", &[]);
+        assert_eq!(
+            page.keys(b"A", &[]),
+            [Do::KeepAll(vec![("/r/app".into(), 5, 105)])]
+        );
+        page.keys(b"j", &[]);
         assert_eq!(
             page.keys(b"A", &[]),
             [Do::KeepAll(vec![

@@ -94,14 +94,15 @@ Memory → Review (TUI and web) and `valk decisions review` show each decision i
 use on a card: when you accepted it, what you said that it came from, how many
 sessions it reached, and the evidence on whether it works. That covers a policy
 overridden, the failure a fix came from coming back, the files it's about
-changing a lot, it being past its review date, and no session getting it. What
-needs a look comes first. The ones with no evidence either way come last, where
-one key keeps them all.
+changing a lot, you saying it again in two or more sessions, and no session
+getting it. What needs a look comes first. Then "Due for a check": past its
+review date and nothing else, since age alone isn't a sign it fails. The ones
+with no evidence either way come last. One key keeps all of either group.
 
 On a card, `a` keeps it (it still holds, so its review date starts over), `e`
 rewords it, `x` twice retires it (`z` brings it back), and `p` pins it. `A`
-keeps every card with no evidence either way. The web app has a button for
-each.
+keeps every card in the selected card's group when that's "Due for a check" or
+"No evidence either way". The web app has a button for each.
 
 ## Hooks, turning it off, and where decisions are kept
 

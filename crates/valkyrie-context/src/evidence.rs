@@ -35,8 +35,8 @@ pub struct Logs {
 }
 
 /// The cards for `decisions`' active ones, sorted: those that need a look
-/// first, the most evidence first; then the working; the quiet last, oldest
-/// first. `churn` says how a decision's files changed since (it runs git).
+/// first, the most evidence first; then those due only by date; then the
+/// working; the quiet last, oldest first. `churn` says how a decision's files changed since (it runs git).
 pub fn cards(
     decisions: &[Decision],
     logs: &Logs,
@@ -113,16 +113,16 @@ fn card(d: &Decision, logs: &Logs, churn: Option<String>, now: u64) -> DecisionC
         .find(|(id, _)| *id == d.id)
         .map(|(_, days)| *days);
     let flagged = overridden.as_ref().is_some_and(|o| o.flagged);
-    let look = flagged
-        || !restated.is_empty()
-        || recurred > 0
-        || churn.is_some()
-        || past_review.is_some()
-        || unserved.is_some();
-    let group = match (look, overridden.is_some()) {
-        (true, _) => CardGroup::Look,
-        (false, true) => CardGroup::Working,
-        (false, false) => CardGroup::Quiet,
+    // As health flags it: one fuzzy match from the reader isn't enough.
+    let restated_flagged =
+        restated::sessions(&logs.restated, d.id, stale::confirmed(d)) >= restated::RESTATED;
+    let look = flagged || restated_flagged || recurred > 0 || churn.is_some() || unserved.is_some();
+    // Age alone isn't evidence it fails: its own group, kept all at once.
+    let group = match (look, past_review.is_some(), overridden.is_some()) {
+        (true, _, _) => CardGroup::Look,
+        (false, true, _) => CardGroup::Due,
+        (false, false, true) => CardGroup::Working,
+        (false, false, false) => CardGroup::Quiet,
     };
     DecisionCard {
         decision: d.clone(),
@@ -133,6 +133,7 @@ fn card(d: &Decision, logs: &Logs, churn: Option<String>, now: u64) -> DecisionC
         reads,
         overridden,
         restated,
+        restated_flagged,
         recurred,
         churn,
         past_review,
@@ -146,7 +147,9 @@ fn weight(c: &DecisionCard) -> u32 {
     let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
     let mut w = 0u32;
     w = w.saturating_add(n(c.recurred).saturating_mul(10));
-    w = w.saturating_add(n(c.restated.len()).saturating_mul(10));
+    if c.restated_flagged {
+        w = w.saturating_add(n(c.restated.len()).saturating_mul(10));
+    }
     if let Some(o) = c.overridden.as_ref().filter(|o| o.flagged) {
         w = w.saturating_add(n(o.overridden).saturating_mul(10));
     }
@@ -313,7 +316,7 @@ mod tests {
                 (3, CardGroup::Look),
                 (2, CardGroup::Look),
                 (7, CardGroup::Look),
-                (4, CardGroup::Look),
+                (4, CardGroup::Due),
                 (5, CardGroup::Working),
                 (6, CardGroup::Quiet),
                 (1, CardGroup::Quiet),
@@ -326,25 +329,28 @@ mod tests {
     }
 
     #[test]
-    fn said_again_since_accepted_or_past_its_date_needs_a_look() {
+    fn said_again_in_two_sessions_needs_a_look_and_age_alone_is_due() {
         let now = 100 * DAY;
         let decisions = vec![
             decision(1, DecisionKind::Gotcha, 50 * DAY),
             decision(2, DecisionKind::Decision, 30 * DAY),
             decision(3, DecisionKind::Constraint, DAY),
+            decision(4, DecisionKind::Gotcha, 50 * DAY),
         ];
-        let said = |session: &str, at: u64| Restated {
-            decision: 1,
+        let said = |id: u32, session: &str, at: u64| Restated {
+            decision: id,
             session: session.into(),
             at,
             said: format!("said in {session}"),
         };
         let logs = Logs {
             // The one before it was confirmed doesn't count.
+            // #4 said again once: shown, but one match isn't enough to flag.
             restated: vec![
-                said("old", 40 * DAY),
-                said("a", 60 * DAY),
-                said("b", 70 * DAY),
+                said(1, "old", 40 * DAY),
+                said(1, "a", 60 * DAY),
+                said(1, "b", 70 * DAY),
+                said(4, "c", 70 * DAY),
             ],
             ..Logs::default()
         };
@@ -353,10 +359,14 @@ mod tests {
             ids(&got),
             [
                 (1, CardGroup::Look),
-                (2, CardGroup::Look),
-                (3, CardGroup::Quiet)
+                (2, CardGroup::Due),
+                (3, CardGroup::Quiet),
+                (4, CardGroup::Quiet),
             ]
         );
+        assert!(got[0].restated_flagged);
+        assert!(!got[3].restated_flagged);
+        assert_eq!(got[3].restated.len(), 1);
         let sessions: Vec<&str> = got[0].restated.iter().map(|r| r.session.as_str()).collect();
         assert_eq!(sessions, ["b", "a"]);
         assert!(got[0].past_review.is_none());
@@ -406,7 +416,7 @@ mod tests {
     }
 
     /// What the queue's keys do to a decision in use: keep confirms it as of
-    /// now, so a card past its review date leaves "Needs a look"; pin and unpin
+    /// now, so a card past its review date leaves "Due for a check"; pin and unpin
     /// leave it in use; retire takes it out of the queue.
     #[test]
     fn keep_starts_the_review_date_over_and_retire_takes_it_out() {
@@ -439,7 +449,7 @@ mod tests {
             let decisions = store.load(&root);
             cards(&decisions, &Logs::default(), |_| None, now)
         };
-        assert_eq!(ids(&queue(&store, now)), [(d.id, CardGroup::Look)]);
+        assert_eq!(ids(&queue(&store, now)), [(d.id, CardGroup::Due)]);
 
         let act = |a: ReviewAction, at: u64| {
             let seen = store.load(&root)[0].updated;

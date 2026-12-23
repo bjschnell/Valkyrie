@@ -4478,7 +4478,7 @@ impl App {
         self.reload_memory_decisions().await;
     }
 
-    /// `A` on Review: keeps every card with no evidence either way.
+    /// `A` on Review: keeps every card of the selected card's batched group.
     async fn keep_all(&mut self, cards: Vec<(PathBuf, u32, u64)>) {
         let (mut kept, mut failed) = (0usize, Vec::new());
         for (project, id, seen) in cards {
@@ -4492,7 +4492,7 @@ impl App {
             }
         }
         self.say(match failed.first() {
-            None => format!("kept {kept} with no evidence either way"),
+            None => format!("kept {kept}"),
             Some(why) => format!("kept {kept}; {} weren't: {why}", failed.len()),
         });
         self.reload_memory_decisions().await;

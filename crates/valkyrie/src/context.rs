@@ -882,7 +882,8 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
 }
 
 /// `valk decisions review`: the queue, a decision a line with its evidence
-/// under it, what needs a look first; the quiet ones as one list at the end.
+/// under it, what needs a look first; those due only by date, and the quiet
+/// ones, as lists of heads.
 fn print_review(root: &Path, cards: &[valkyrie_proto::DecisionCard]) {
     use valkyrie_proto::CardGroup;
     println!("{}", root.display());
@@ -920,6 +921,7 @@ fn print_review(root: &Path, cards: &[valkyrie_proto::DecisionCard]) {
     };
     for (group, label) in [
         (CardGroup::Look, "Needs a look"),
+        (CardGroup::Due, "Due for a check"),
         (CardGroup::Working, "Working"),
         (CardGroup::Quiet, "No evidence either way"),
     ] {
@@ -930,7 +932,7 @@ fn print_review(root: &Path, cards: &[valkyrie_proto::DecisionCard]) {
         println!("\n  {label} ({})", these.len());
         for c in these {
             println!("  {}", head(c));
-            if group == CardGroup::Quiet {
+            if matches!(group, CardGroup::Due | CardGroup::Quiet) {
                 continue;
             }
             if let Some(q) = &c.quote {
@@ -962,10 +964,11 @@ fn card_evidence(c: &valkyrie_proto::DecisionCard) -> Vec<String> {
         out.extend(o.said.iter().map(|s| format!("  “{}”", s.said)));
     }
     if !c.restated.is_empty() {
-        out.push(format!(
-            "you said it again in {} sessions since: it isn't landing",
-            c.restated.len()
-        ));
+        let n = c.restated.len();
+        out.push(match c.restated_flagged {
+            true => format!("you said it again in {n} sessions since: it isn't landing"),
+            false => format!("you said something like it again in {n} session since"),
+        });
         out.extend(c.restated.iter().map(|r| format!("  “{}”", r.said)));
     }
     if c.recurred > 0 {

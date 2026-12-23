@@ -178,6 +178,9 @@ pub struct Override {
 pub enum CardGroup {
     /// Something says it may not be working or may be out of date.
     Look,
+    /// Past its review date and nothing else: age alone, to keep all at once
+    /// or retire one by one.
+    Due,
     /// Something says it works: a policy that kept going and wasn't
     /// overridden enough to flag.
     Working,
@@ -218,6 +221,10 @@ pub struct DecisionCard {
     /// Times the user said it again since accepting it, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restated: Vec<Restatement>,
+    /// Said again in enough sessions that it isn't landing, as health counts
+    /// it: what puts a restated card in "Needs a look". One alone doesn't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restated_flagged: bool,
     /// In how many sessions the failure it came from happened since.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub recurred: usize,
