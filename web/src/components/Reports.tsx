@@ -14,7 +14,7 @@ import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { jobAct, jobsOn, readReport, toast, useApp } from "../store";
-import { HostTag } from "./Connections";
+import { HostTag, openPairing, PairRow, useUnpaired } from "./Connections";
 import { StateIcon } from "./bits";
 import { focusComposer, setComposerDraft } from "./Composer";
 import { Back } from "./icons";
@@ -56,7 +56,7 @@ const backFrom = (r?: RunReport) => () => {
 };
 
 /** History's Reports tab: every kept report, newest first, read or not: home's
- * and each connected host's, tagged (#510). */
+ * and each connected host's, tagged (#510). A host to pair heads it (#554). */
 export function ReportsView() {
   const home = useApp((s) => s.reports);
   const hosts = useApp((s) => s.hosts);
@@ -66,14 +66,16 @@ export function ReportsView() {
       .filter(([, h]) => h.status === "open")
       .map(([host, h]) => ({ host, reports: h.reports })),
   );
+  const unpaired = useUnpaired();
   const [sel, setSel] = useState(-1);
   const pick = (i: number) => {
-    const next = Math.max(0, Math.min(reports.length - 1, i));
+    const next = Math.max(0, Math.min(unpaired.length + reports.length - 1, i));
     setSel(next);
     document.querySelectorAll<HTMLElement>("[data-pick]")[next]?.scrollIntoView({ block: "nearest" });
   };
   const open = () => {
-    const r = reports[sel];
+    if (sel >= 0 && sel < unpaired.length) return openPairing(unpaired[sel]);
+    const r = reports[sel - unpaired.length];
     if (r) location.hash = reportHash(r.r.id, r.host);
   };
   const toInbox = () => (location.hash = HASH.inbox);
@@ -103,8 +105,11 @@ export function ReportsView() {
             Reports <span className="count">{reports.length}</span>
           </h2>
           <div className="list">
+            {unpaired.map((host, i) => (
+              <PairRow key={host} host={host} picked={i === sel} />
+            ))}
             {reports.map(({ r, host }, i) => (
-              <ReportRow key={sessionKey(r.id, host)} r={r} host={host} picked={i === sel} />
+              <ReportRow key={sessionKey(r.id, host)} r={r} host={host} picked={unpaired.length + i === sel} />
             ))}
             {reports.length === 0 && (
               <EmptyState

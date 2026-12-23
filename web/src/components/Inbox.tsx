@@ -33,7 +33,7 @@ import { ReportRow } from "./Reports";
 import { inboxReports, reportHash } from "../lib/reports";
 import { inInbox, runLabel } from "../lib/runs";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
-import { HostTag } from "./Connections";
+import { HostTag, openPairing, PairRow, useUnpaired } from "./Connections";
 
 const go = (id: number, host: string = HOME) => {
   location.hash = sessionHash(id, host);
@@ -106,10 +106,13 @@ export function Inbox({
   );
   // What j/k move through, in the order they're drawn: `new` for New session,
   // keys (`s<id>` for a waiting session's card), `p<id>` for a report (`p<id>@box`
-  // for another host's), `r<id>` for a row under Sessions.
+  // for another host's), `r<id>` for a row under Sessions, `u<host>` for a host
+  // to pair (#554): under Needs you, never in its count.
+  const unpaired = useUnpaired();
   const order = [
     ...(wide ? ["new"] : []),
     ...needs.map((a) => a.key),
+    ...unpaired.map((h) => `u${h}`),
     ...reports.map(({ r, host }) => `p${sessionKey(r.id, host)}`),
     ...rows.map(({ s, host }) => `r${sessionKey(s.id, host)}`),
   ];
@@ -130,6 +133,8 @@ export function Inbox({
   };
   const open = () => {
     if (selected === "new") return void (location.hash = "#/new");
+    const toPair = unpaired.find((h) => selected === `u${h}`);
+    if (toPair) return openPairing(toPair);
     const at = sessionOf(selected);
     if (at !== null) return go(at.id, at.host);
     const move = moves.find((m) => m.key === selected);
@@ -307,6 +312,13 @@ export function Inbox({
                 ),
               )}
             </>
+          )}
+          {unpaired.length > 0 && (
+            <div className="list pair-rows">
+              {unpaired.map((h) => (
+                <PairRow key={h} host={h} picked={selected === `u${h}`} />
+              ))}
+            </div>
           )}
         </section>
 

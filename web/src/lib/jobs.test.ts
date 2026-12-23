@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Job, JobRunRecord, JobView } from "../proto";
 import { HOME } from "./fleet";
-import { addHost, agentModel, mergeJobs, describeRun, emptyDraft, fromDraft, joinArgv, reportsTo, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
+import { addHost, agentModel, mergeJobs, describeRun, emptyDraft, fromDraft, hostRowLine, joinArgv, reportsTo, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
 
 const run = (over: Partial<JobRunRecord> = {}): JobRunRecord => ({
   id: 1,
@@ -122,7 +122,10 @@ describe("all hosts (#521)", () => {
       "news@huginn",
       "laptop: unreachable",
       "box: loading",
+      "nas: unpaired",
     ]);
+    // It says so, and why the list is empty (#554).
+    expect(hostRowLine.unpaired).toBe("not paired on this device");
   });
 
   it("adds a job on the only host with jobs, else on home", () => {
