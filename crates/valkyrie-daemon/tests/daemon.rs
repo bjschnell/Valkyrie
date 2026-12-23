@@ -938,6 +938,7 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
             profile: Some(valkyrie_proto::ContextProfile::None),
             unattended: Some(valkyrie_proto::Unattended {
                 job: "nightly".into(),
+                job_name: None,
                 push: valkyrie_proto::PushPolicy::Never,
                 quiet: false,
                 ..Default::default()
@@ -1741,6 +1742,7 @@ fn unattended(script: &str, job: &str, push: valkyrie_proto::PushPolicy) -> Spaw
     SpawnSpec {
         unattended: Some(valkyrie_proto::Unattended {
             job: job.into(),
+            job_name: None,
             push,
             quiet: false,
             ..Default::default()

@@ -552,13 +552,13 @@ impl Page {
                     Some(_) => self.ask = Some(Ask::default()),
                     None => out.push(Do::Say("reading the chat settings: a moment".into())),
                 },
-                b"r" => match shown.get(self.cursor).and_then(|r| r.report) {
+                b"c" => match shown.get(self.cursor).and_then(|r| r.report) {
                     Some((id, _)) => {
                         if let Some(r) = reports.iter().find(|r| r.id == id) {
                             self.reply(r.job.clone(), reply_seed(r, tz));
                         }
                     }
-                    None => out.push(Do::Say("r replies to a report: pick one".into())),
+                    None => out.push(Do::Say("c replies to a report: pick one".into())),
                 },
                 b"m" => match shown.get(self.cursor) {
                     Some(Row {
@@ -681,7 +681,7 @@ impl Page {
             // Five hints at most (rule 9): a live chat's move, or a report's
             // reply, over the settings, which `,` still opens.
             if shown.get(cursor).is_some_and(|r| r.report.is_some()) {
-                hints.extend(hint(" r ", "reply "));
+                hints.extend(hint(" c ", "reply "));
             } else if shown.get(cursor).is_some_and(|r| r.live.is_some()) {
                 hints.extend(hint(" m ", "move "));
             } else {
@@ -1150,6 +1150,7 @@ mod tests {
             push: Default::default(),
             place,
             waiting: false,
+            job_name: None,
         }
     }
 
@@ -1184,7 +1185,7 @@ mod tests {
         assert!(shown[5].report.is_none());
     }
 
-    /// ↩ on a report reads it; `r` asks a first message that opens with the
+    /// ↩ on a report reads it; `c` asks a first message that opens with the
     /// report quoted (backlog #526).
     #[test]
     fn a_reply_to_a_report_starts_a_chat_seeded_with_it() {
@@ -1196,7 +1197,7 @@ mod tests {
         };
         let utc = TimeZone::UTC;
         assert_eq!(page.keys(b"\r", &[], &reports, &utc), [Do::OpenReport(2)]);
-        assert!(page.keys(b"r", &[], &reports, &utc).is_empty());
+        assert!(page.keys(b"c", &[], &reports, &utc).is_empty());
         assert!(page.typing());
         let got = page.keys(b"why?\r", &[], &reports, &utc);
         let [Do::Start { text, model: None }] = got.as_slice() else {

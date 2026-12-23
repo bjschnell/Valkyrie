@@ -329,6 +329,7 @@ mod tests {
         RunReport {
             id: 4,
             job: "mail".into(),
+            job_name: None,
             session: 7,
             started: 0,
             cwd: "/".into(),

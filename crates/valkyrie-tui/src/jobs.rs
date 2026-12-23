@@ -217,6 +217,22 @@ impl Page {
         Self::default()
     }
 
+    /// Opens job `name`, as ↩ on its row does: a report's `o` (backlog #528).
+    /// Its runs are the caller's to read ([`Do::Runs`]); Esc goes to the list.
+    pub(crate) fn open_on(&mut self, name: &str, jobs: &[JobView]) {
+        self.form = None;
+        if let Some(i) = jobs.iter().position(|v| v.job.name == name) {
+            self.cursor = i;
+        }
+        self.open = Some(Open {
+            name: name.to_owned(),
+            cursor: 0,
+            runs: None,
+            at: jobs.iter().find(|v| v.job.name == name).and_then(last_key),
+            armed: false,
+        });
+    }
+
     /// A proposal's dialog, filled in: saving approves it as edited, Esc goes
     /// back to the Inbox it was opened from.
     pub(crate) fn answer(p: &JobProposal) -> Self {
@@ -1374,10 +1390,10 @@ fn note(field: Field, agent_job: bool) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn view(name: &str, last: Option<JobRunRecord>) -> JobView {
+    pub(crate) fn view(name: &str, last: Option<JobRunRecord>) -> JobView {
         JobView {
             job: Job {
                 name: name.into(),
