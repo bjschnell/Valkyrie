@@ -141,8 +141,10 @@ impl Registry {
                     .append(true)
                     .open(&path)
                     .with_context(|| format!("open {}", path.display()))?;
-                let line = json!({"t": now_ms(), "k": "chat_seen"});
-                writeln!(log, "{line}")?;
+                // In one write: its program may still be going, and a line of
+                // the session's own would land inside one written in pieces.
+                let line = format!("{}\n", json!({"t": now_ms(), "k": "chat_seen"}));
+                log.write_all(line.as_bytes())?;
             }
             Ok(Reply::PastChat {
                 transcript: run.transcript,
@@ -282,6 +284,15 @@ mod tests {
         assert_eq!(replied(&registry), [s.key()], "ending isn't reading");
         registry.past_chat(&s.key()).await.unwrap();
         assert!(replied(&registry).is_empty(), "read");
+        // Its program may go only now, and its log's last line must not land on
+        // the mark that you read it.
+        for _ in 0..500 {
+            if s.exited() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(s.exited(), "its program went");
         let log = state.join(format!("sessions/{}.events.jsonl", s.key()));
         let run = valkyrie_context::digest::read_run(&log, 0, u64::MAX).unwrap();
         assert!(run.chat && run.idled && !run.unread, "{run:?}");
