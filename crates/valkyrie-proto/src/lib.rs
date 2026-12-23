@@ -2153,6 +2153,34 @@ pub enum HostAnswer {
     Unreachable(String),
 }
 
+/// News of one of `hosts`, followed read-only over the watch link home holds
+/// for it (ADR-0026 §4-5). Not on the wire: `valk` follows the hosts for the
+/// TUI, which never sees the link's token.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostNews {
+    /// The entry as `hosts` holds it: a name, maybe with `:port`.
+    pub entry: String,
+    pub said: HostSaid,
+}
+
+/// What following a host came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostSaid {
+    /// The link is up; its pushes follow, each kind's current state first.
+    Linked,
+    /// What its daemon pushes to a queue watcher: `Queue`, `Proposals`,
+    /// `Items`, `Reports`, `Jobs` and the rest.
+    Push(Box<ServerMsg>),
+    /// Home holds no watch link for it: its pushes were never turned on.
+    NotLinked,
+    /// It no longer takes the link: revoked there.
+    Refused,
+    /// It speaks this other protocol, so it isn't followed.
+    Outdated(u32),
+    /// Not reached, or gone, and why, in a line. It's tried again.
+    Away(String),
+}
+
 /// `hosts` written back as the TOML array `settings.toml` keeps.
 pub fn format_hosts(hosts: &[String]) -> String {
     let quoted: Vec<String> = hosts.iter().map(|h| format!("\"{h}\"")).collect();

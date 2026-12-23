@@ -805,6 +805,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
     valkyrie_daemon::on_context_change(hook::sync_claude);
     valkyrie_tui::on_update_check(update::newer_release);
     valkyrie_tui::on_probe_hosts(valkyrie_web::probe::probe_hosts);
+    valkyrie_tui::on_follow_hosts(valkyrie_web::farwatch::follow_hosts);
     valkyrie_tui::on_add_device(|| {
         valkyrie_web::store()
             .and_then(|store| store.new_short_code(None))

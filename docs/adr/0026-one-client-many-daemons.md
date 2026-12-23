@@ -1,6 +1,6 @@
 # ADR-0026: One client drives many daemons, over the tailnet
 
-Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485, §3's proxy in #486, §5 in #456
+Status: accepted (2026-12-18), backlog #455, a piece of #449; §1-2 built in #485, §3's proxy in #486, §5 in #456, amended by #532 (the TUI reads over the watch link)
 
 Builds on ADR-0009 (add a device), ADR-0010 (the dev token), ADR-0020 (the
 desktop app) and ADR-0023 (the daemon owns the web server).
@@ -179,8 +179,9 @@ apply on the host listener, because the browser's page isn't this host's (see
   decisions, launch offers, filed items, moves, proposed jobs and a low disk,
   each answered on its own host. A proposed job's dialog is `#/jobs/proposal/<id>@box`, and
   another host's merge opens the PR, since the review run is home's. Proposal
-  toasts stay home's. The TUI has no picker: it holds no
-  far token (§4) and reaches another host through `valk --remote`.
+  toasts stay home's. The TUI has no picker: its Jobs
+  lists every host's (#532, §5), and it changes another host only through
+  `valk --remote`.
 - As built (#530): Chat doesn't follow the picker either. It lists every
   connected host's chats, each tagged (`#/chat/12@box`, an ended one
   `#/chat/p/<key>@box`), and searches them all. New chats start on the **chat
@@ -212,7 +213,9 @@ Driving many daemons from inside one TUI, and where a TUI would keep a far
 host's token without leaving it readable to agents, are left open (see Not
 now).
 
-As built (#488): the TUI holds no far token. Settings › Connections lists
+As built (#488; amended by #532, see §5): the TUI holds no far token of its own
+and no token that can act. It lists other hosts' jobs over home's read-only watch
+links. Settings › Connections lists
 `hosts` (add with `n`, remove with `x` twice, both for the user only) and asks
 each host listener's `GET /api/hello`, which needs no token and answers
 `{"version", "protocol"}` to anything past the gate. A row is reachable,
@@ -274,6 +277,25 @@ As built (#456):
   chats' unread replies, pushed by the away rule and never counted; a tap opens
   the chat by its history key, which still works once the chat has ended.
 
+- **The TUI follows them too** (#532, `crates/valkyrie-web/src/farwatch.rs`).
+  §4 left open how a TUI reads a far host. It uses the watch link home already
+  holds: `watch_queue` always carried every job, beside the queue, decisions,
+  items and reports the relay reads. The scope didn't change, and there is no
+  new token, route or message. So `watch.json` now has two readers on the home
+  machine: its web server, and `valk` when it runs the TUI. This exposes
+  nothing new: any process of the user's could already read the file. The
+  TUI's side only reads it. The token goes into the handshake and is never
+  logged, printed or handed to the screen's code, and only the relay forgets a
+  refused one.
+- Jobs (`J`) follows every host in `hosts` while its page is open and lists
+  their jobs with home's. Opening one shows its details and last run. A run
+  history isn't on the link, and adding it would widen the scope. A host with no
+  link, a refused one, another protocol or no answer is a row that says so.
+  Running or changing a far job is `valk --remote`'s, as in §4: the watch link
+  would refuse it. Nothing is followed under `--remote`.
+- `farwatch` passes on every push, not only jobs, so the TUI's Needs you (#541)
+  can read the same follower.
+
 ## Consequences
 
 - No new network surface unless the user turns it on, and then only on the
@@ -298,5 +320,6 @@ As built (#456):
   forge them.
 - A daemon-to-daemon link, cross-host session handoff, or a host acting for
   another host.
-- Driving several daemons from one TUI.
+- Driving several daemons from one TUI. It reads them (§5); it doesn't act on
+  them.
 - Taking a tailnet-less network (LAN, reverse proxy) as a host gate.

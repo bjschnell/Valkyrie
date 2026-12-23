@@ -4,8 +4,9 @@
 //! `settings.toml`) with its version, whether it's reachable, when it last
 //! answered and whether its pushes come through home.
 //!
-//! The TUI holds no far host's token: an agent on this machine could read one.
-//! So a row comes from the host listener's tokenless `/api/hello`, which the
+//! The TUI holds no far host's token that could act: an agent on this machine
+//! could read one. (Jobs reads other hosts over home's read-only watch links,
+//! `crate::far`.) So a row comes from the host listener's tokenless `/api/hello`, which the
 //! tailnet gate lets only the user's own machines reach, and Enter opens the
 //! host over `valk --remote` in a session of its own. Pairing a host for the
 //! phone is the web app's; this page says where.
