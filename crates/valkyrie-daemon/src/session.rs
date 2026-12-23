@@ -352,6 +352,10 @@ struct State {
     /// The agent that started this session or typed into it (ADR-0007 §4): what
     /// runs here may be the agent's doing, so it can only propose decisions.
     driven_by: Option<String>,
+    /// The agent whose typing came last (`valk send` from its process), until a
+    /// prompt takes it or the user types: that prompt is the agent's, not the
+    /// user's (backlog #548).
+    sent_by: Option<String>,
     /// What its agent has been doing, for the agents beside it.
     activity: crate::activity::Activity,
     /// The current turn changed files, committed, pushed or worked a pull
@@ -635,6 +639,7 @@ impl Session {
             origin: spec.origin.clone(),
             moved_to: Vec::new(),
             driven_by: None,
+            sent_by: None,
             activity: Default::default(),
             worked: false,
             run: Default::default(),
@@ -785,6 +790,7 @@ impl Session {
             origin: saved.origin,
             moved_to: saved.moved_to,
             driven_by: saved.driven_by,
+            sent_by: None,
             activity: Default::default(),
             worked: false,
             run: saved.run,
@@ -1314,7 +1320,7 @@ impl Session {
     /// A hook event forwarded by `valk hook <agent>`. Every process in the session
     /// inherits `VALK_SESSION`, so only the session's own agent may drive it (a
     /// `codex exec` run by Claude must not); a plain shell session takes any agent.
-    pub fn hook(self: &Arc<Self>, agent: &str, sent_us: u64, payload: Value) -> Heard {
+    pub fn hook(self: &Arc<Self>, agent: &str, sent_us: u64, mut payload: Value) -> Heard {
         let adapter = valkyrie_agents::by_name(agent);
         let ours = adapter.name() != "generic"
             && (self.adapter.name() == "generic" || self.adapter.name() == adapter.name());
@@ -1326,6 +1332,14 @@ impl Session {
         let mut ghost = None;
         let mut chain = None;
         let mut kept_open = None;
+        // A prompt an agent typed in is marked as its, for everything below that
+        // reads the user's prompts (backlog #548).
+        if ours
+            && events.contains(&AgentEvent::PromptSubmitted)
+            && let Some(by) = state.sent_by.take()
+        {
+            payload[valkyrie_context::outcome::SENT_BY] = by.into();
+        }
         state.log(
             now,
             "hook",
@@ -1404,10 +1418,8 @@ impl Session {
             if state.work.take().is_some() {
                 self.changed.notify_one();
             }
-            if !payload["prompt"]
-                .as_str()
-                .is_some_and(valkyrie_context::extract::injected)
-            {
+            let yours = valkyrie_context::outcome::yours(&payload);
+            if yours {
                 state.facts.prompt_ms = now;
             }
             // A new turn: the last wrap-up says where things were, not are.
@@ -1419,16 +1431,17 @@ impl Session {
                 .as_str()
                 .filter(|p| !valkyrie_context::extract::injected(p))
             {
-                // A prompt ends all clear; one that comes after an auto-close would
-                // have closed it says the user wanted it open.
+                // A prompt ends all clear; one of yours that comes after an
+                // auto-close would have closed it says you wanted it open.
                 if let Some(since) = state.clear_since.take() {
                     let after = now.saturating_sub(since);
-                    if after >= crate::closeout::auto_close_after_ms() {
+                    if yours && after >= crate::closeout::auto_close_after_ms() {
                         kept_open = Some(after);
                     }
                 }
-                // A reply to a wrap-up that named the next piece: "next" counts.
+                // Your reply to a wrap-up that named the next piece: "next" counts.
                 if let Some(named) = state.chain_named.take()
+                    && yours
                     && valkyrie_context::chain::says_continue(prompt)
                 {
                     chain = Some(named);
@@ -1441,10 +1454,14 @@ impl Session {
                     state.goal = (!goal.is_empty()).then_some(goal);
                     self.changed.notify_one();
                 }
-                if state.said.len() == SAID_KEPT {
-                    state.said.pop_front();
+                // What you said, for judging a supervisor step: not an agent's
+                // `valk send` (backlog #548).
+                if yours {
+                    if state.said.len() == SAID_KEPT {
+                        state.said.pop_front();
+                    }
+                    state.said.push_back((n, quoted));
                 }
-                state.said.push_back((n, quoted));
             }
         }
         // An unattended run's report quotes the agent's whole last reply, which
@@ -1902,8 +1919,17 @@ impl Session {
         self.input.push(data);
     }
 
-    /// Input a client typed (not the terminal's own replies to queries).
-    pub fn typed(&self, data: Vec<u8>) {
+    /// Input a client typed (not the terminal's own replies to queries): an
+    /// agent's (`by`, as `valk send` from its process), or the user's.
+    pub fn typed(&self, data: Vec<u8>, by: Option<&str>) {
+        let mut state = self.state.locked();
+        if let Some(agent) = by {
+            state.sent_by = Some(agent.to_owned());
+        } else if !matches!(data.as_slice(), b"\x1b[I" | b"\x1b[O") {
+            // A focus report is a window changing hands, not you typing.
+            state.sent_by = None;
+        }
+        drop(state);
         self.last_input_ms.store(now_ms(), Ordering::Relaxed);
         self.write_input(data);
     }
@@ -3116,6 +3142,70 @@ fn default_name(command: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// Backlog #548: a prompt an agent typed in (an orchestrator's `valk send`)
+    /// isn't the user overriding the policy that kept the session going.
+    #[cfg(unix)]
+    #[test]
+    fn a_prompt_an_agent_sent_is_not_an_override() {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("valkyrie-sent-{}", std::process::id()));
+        let host = super::Host {
+            transcript_dir: dir.join("sessions"),
+            hook_exe: "valk".into(),
+            socket: dir.join("o.sock"),
+            changed: Arc::default(),
+            stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
+            cell_px: Mutex::default(),
+            colors: Mutex::default(),
+            context_dir: dir.join("context"),
+            agents_dir: dir.join("agents"),
+            reports: Arc::new(crate::reports::Reports::load(dir.join("reports.json"))),
+        };
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+            cwd: Some(std::env::temp_dir()),
+            size: valkyrie_proto::Size { cols: 40, rows: 10 },
+            ..Default::default()
+        };
+        let session = super::Session::spawn(1, spec, &host).unwrap();
+        let cwd = std::env::temp_dir().display().to_string();
+        let block = json!({"hook_event_name": "Stop", "cwd": cwd,
+            "valk_continued": {"policy": 39, "scope": "project", "state": "uncommitted",
+                               "until": "pr"}});
+        let mut n = 0;
+        let mut hook = |payload: serde_json::Value| {
+            n += 1;
+            session.hook("claude", n, payload);
+        };
+        let sent = "Orchestrator: #527 and #528 merged, merge main and go on";
+        let prompt = json!({"hook_event_name": "UserPromptSubmit", "prompt": sent, "cwd": cwd});
+
+        // An orchestrator agent sends a message mid-turn: text, then Enter.
+        hook(block.clone());
+        session.typed(sent.as_bytes().to_vec(), Some("claude"));
+        session.typed(b"\r".to_vec(), Some("claude"));
+        hook(prompt.clone());
+        assert!(session.take_outcomes().is_empty(), "not an override");
+        assert_eq!(session.typed_after(0), None, "nor what the user said");
+
+        // The same words typed by the user still override it.
+        session.typed(b"\x1b[I".to_vec(), None);
+        session.typed(sent.as_bytes().to_vec(), None);
+        hook(block);
+        hook(prompt);
+        let done = session.take_outcomes();
+        assert_eq!(
+            done.iter()
+                .map(|o| (o.overridden, o.how))
+                .collect::<Vec<_>>(),
+            [(true, "interrupted")]
+        );
+        assert_eq!(session.typed_after(0).as_deref(), Some(sent));
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn a_wrap_is_cleaned_capped_and_stamped_by_the_daemon() {
         use super::{WRAP_ENTRIES, clean_wrap};
