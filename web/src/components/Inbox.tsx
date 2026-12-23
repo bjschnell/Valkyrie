@@ -31,6 +31,7 @@ import { usePageKeys } from "../lib/pageKeys";
 import { TutorButton } from "./Tutor";
 import { ReportRow } from "./Reports";
 import { inboxReports, reportHash } from "../lib/reports";
+import { inInbox, runLabel } from "../lib/runs";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { HostTag } from "./Connections";
 
@@ -53,8 +54,9 @@ export function Inbox({
   run?: boolean;
 } = {}) {
   const sessions = useApp((s) => s.sessions);
-  // Chats have a section of their own (#452): never a row here.
-  const work = useMemo(() => sessions.filter((s) => s.kind !== "chat"), [sessions]);
+  // Chats have a section of their own (#452), and personal job runs are there
+  // too (#529): never a row here.
+  const work = useMemo(() => sessions.filter(inInbox), [sessions]);
   const hosts = useApp((s) => s.hosts);
   const status = useApp((s) => s.status);
   useEffect(() => {
@@ -86,10 +88,11 @@ export function Inbox({
   const moves = needs.filter(isMove);
   // Other hosts' sessions follow home's, each tagged (ADR-0026 §3).
   const rows = sessionRows(
-    work,
+    sessions,
     Object.entries(hosts)
       .filter(([, h]) => h.status === "open")
-      .map(([host, h]) => ({ host, sessions: h.sessions.filter((s) => s.kind !== "chat") })),
+      .map(([host, h]) => ({ host, sessions: h.sessions })),
+    inInbox,
   );
   // Unattended runs' reports (#450): beside Needs you, never in it or its
   // count, but for a job's failed run that waits there (#527).
@@ -699,6 +702,7 @@ function SessionRow({
           </span>
           <span className="row-sub">
             <HostTag host={host} />
+            {runLabel(s) ? `${runLabel(s)} · ` : ""}
             {program(s)} ·{" "}
             {state === "exited"
               ? `exited ${s.exited ?? ""}`

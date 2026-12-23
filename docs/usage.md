@@ -449,6 +449,12 @@ focused. A session that has ended resumes with `R`. The other windows (today,
 3 days and longer) keep the by-day timeline with the supervisor's steps, and
 `y` or Copy copies the markdown.
 
+A chat's row says `chat`, and an unattended agent run's says `job` and which.
+A second row of choices (`h` / `l` in the TUI) keeps **all**, **work**,
+**chats** or **jobs**, in every window. In the web app a chat's row opens it in
+Chat. Runs from before this was recorded count as work, and a job that is a
+plain command isn't in History's timeline: its reports are under History → Reports.
+
 ## Chat
 
 Not everything is work in a repository. **Chat** is a section of its own
@@ -469,6 +475,10 @@ with the short start (the lean profile), on Claude Code pinned to Sonnet.
   comes back only on the account it ran on: if the settings name another one
   now, its row says why it can't. Set the minutes, or 0 for never, with the
   other chat settings.
+- A personal job's run is listed at the top under **Job runs** while it goes,
+  and opens as a session. Its report takes its place once it files one. The web app
+  lists every connected host's; the TUI lists this daemon's. A project job's run
+  stays under the Inbox's Sessions, named for its job.
 - Chats stay off the Inbox's Sessions. A chat whose turn ended is never
   something that needs you; a question or a permission prompt from one is, and
   shows in Needs you like any other.
