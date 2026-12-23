@@ -86,8 +86,8 @@ const ITEM = new RegExp(`^#/backlog/(new|\\d+)${AT}$`);
 // A key is digits or `p` and hex, so a hand-typed `%` is just not a doc.
 const DOC = new RegExp(`^#/memory/docs/([^/@]+)${AT}$`);
 const NEW_JOB = new RegExp(`^#/jobs/new${AT}$`);
-// A job an agent proposed, opened to change before approving (#522): this host's.
-const PROPOSED_JOB = /^#\/jobs\/proposal\/(\d+)$/;
+// A job an agent proposed, opened to change before approving (#522).
+const PROPOSED_JOB = new RegExp(`^#/jobs/proposal/(\\d+)${AT}$`);
 const JOB = new RegExp(`^#/job/([^/@]+)${AT}(/edit)?$`);
 
 /** The thing `hash` names, or null for any other address, or a job name that
@@ -100,7 +100,7 @@ export function parseThing(hash: string): Thing | null {
   const n = NEW_JOB.exec(hash);
   if (n) return { page: "job-form", name: null, host: n[1] ?? HOME };
   const p = PROPOSED_JOB.exec(hash);
-  if (p) return { page: "job-form", name: null, host: HOME, proposal: Number(p[1]) };
+  if (p) return { page: "job-form", name: null, host: p[2] ?? HOME, proposal: Number(p[1]) };
   const j = JOB.exec(hash);
   if (!j) return null;
   let name: string;

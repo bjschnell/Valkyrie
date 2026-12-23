@@ -2,11 +2,15 @@
 // Inbox's work. Its list holds the live chats and the past ones, newest first
 // by day, a reply you haven't opened in bold. `/` searches every chat, `n`
 // starts one in the one home composer with its place on Chat. A chat opens in
-// the Chat view beside the list on a desktop, over it on a phone.
+// the Chat view beside the list on a desktop, over it on a phone. Personal job
+// runs' reports (#526) sit in a Reports group above the chats, every connected
+// host's, unread ones bold.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCached } from "../cache";
 import { chatHits, chatRows, groupChats, pastKeyOf, type ChatRow } from "../lib/chats";
+import { sessionKey } from "../lib/fleet";
+import { chatReports, reportHash } from "../lib/reports";
 import { usePageKeys } from "../lib/pageKeys";
 import { chatHash, HASH, pastChatHash } from "../lib/routes";
 import { age } from "../lib/time";
@@ -18,6 +22,7 @@ import { Check, Search } from "./icons";
 import { SessionView } from "./SessionView";
 import { EmptyState } from "./states";
 import { PastChatView } from "./PastChat";
+import { ReportRow } from "./Reports";
 import { useWide } from "./Terminal";
 
 /** Opens a chat: a live one at once, an ended one to read; a reply there
@@ -41,6 +46,19 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
     if (status === "open") void reload();
   }, [status, live, reload]);
   const rows = useMemo(() => chatRows(sessions, past ?? []), [sessions, past]);
+  // Personal job runs' reports (#526), home's and every connected host's.
+  const homeReports = useApp((s) => s.reports);
+  const hosts = useApp((s) => s.hosts);
+  const reports = useMemo(
+    () =>
+      chatReports(
+        homeReports,
+        Object.entries(hosts)
+          .filter(([, h]) => h.status === "open")
+          .map(([host, h]) => ({ host, reports: h.reports })),
+      ),
+    [homeReports, hosts],
+  );
   // Reading an ended chat clears its unread mark in the daemon: drawn read
   // while it's open, and the list read again once you leave it (#498).
   useEffect(() => {
@@ -80,7 +98,8 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
   useEffect(() => setSel(-1), [query]);
 
   const searching = hits !== null;
-  const count = searching ? hits.length : rows.length;
+  // j/k go through the reports, then the chats, as they're drawn.
+  const count = searching ? hits.length : reports.length + rows.length;
   const pick = (i: number) => {
     const next = Math.max(0, Math.min(count - 1, i));
     setSel(next);
@@ -91,7 +110,10 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
     if (searching) {
       const h = hits[sel];
       if (h) openRow({ session: h.session != null && h.ended_ms == null ? { id: h.session } : null, past: h.key });
-    } else if (rows[sel]) openRow(rows[sel]);
+    } else if (sel < reports.length) {
+      const { r, host } = reports[sel];
+      location.hash = reportHash(r.id, host);
+    } else if (rows[sel - reports.length]) openRow(rows[sel - reports.length]);
   };
   usePageKeys(
     "chat",
@@ -167,25 +189,39 @@ export function ChatSection({ open, past: pastKey = null }: { open: number | nul
               {hits.length === 0 && <EmptyState title="No chat matches" hint="Searches every chat on this host, open or ended." />}
             </div>
           </section>
-        ) : rows.length === 0 ? (
-          <EmptyState title="No chats yet" hint={`A chat runs in ${where} on ${settings ? `${settings.agent} · ${settings.model || "its default"}` : "the default agent"}. Ask anything below.`} />
         ) : (
-          groupChats(rows, now).map((g) => (
-            <section key={g.group}>
-              <h2 className="section-title">{g.group}</h2>
-              <div className="list">
-                {g.rows.map((r) => (
-                  <ChatRowView
-                    key={r.key}
-                    r={pastKey !== null && r.past === pastKey ? { ...r, unread: false } : r}
-                    picked={rows.indexOf(r) === sel}
-                    current={(open !== null && r.session?.id === open) || (pastKey !== null && r.past === pastKey)}
-                    now={now}
-                  />
-                ))}
-              </div>
-            </section>
-          ))
+          <>
+            {reports.length > 0 && (
+              <section>
+                <h2 className="section-title">Reports</h2>
+                <div className="list">
+                  {reports.map(({ r, host }, i) => (
+                    <ReportRow key={`p${sessionKey(r.id, host)}`} r={r} host={host} picked={i === sel} />
+                  ))}
+                </div>
+              </section>
+            )}
+            {rows.length === 0 ? (
+              <EmptyState title="No chats yet" hint={`A chat runs in ${where} on ${settings ? `${settings.agent} · ${settings.model || "its default"}` : "the default agent"}. Ask anything below.`} />
+            ) : (
+              groupChats(rows, now).map((g) => (
+                <section key={g.group}>
+                  <h2 className="section-title">{g.group}</h2>
+                  <div className="list">
+                    {g.rows.map((r) => (
+                      <ChatRowView
+                        key={r.key}
+                        r={pastKey !== null && r.past === pastKey ? { ...r, unread: false } : r}
+                        picked={reports.length + rows.indexOf(r) === sel}
+                        current={(open !== null && r.session?.id === open) || (pastKey !== null && r.past === pastKey)}
+                        now={now}
+                      />
+                    ))}
+                  </div>
+                </section>
+              ))
+            )}
+          </>
         )}
       </main>
       {!wide && <Composer phone chat />}

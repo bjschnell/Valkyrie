@@ -128,13 +128,17 @@ export interface FarHost {
   /** Its unattended runs' reports (#503), newest first: the Inbox lists the
    * unread ones beside home's, tagged by host. Empty while it isn't connected. */
   reports: RunReport[];
+  /** Its moves and the jobs agents proposed there (#524), as on home's state:
+   * rows in Needs you beside home's. Empty while it isn't connected. */
+  moves: Move[];
+  jobProposals: JobProposal[];
   /** Its daemon's `boot`, which its items' session ids belong to. */
   boot: number;
 }
 
-type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports">;
+type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals">;
 /** A far host's lists as they are before it connects, and after it drops. */
-const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [] });
+const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [] });
 
 export interface Prompt {
   seq: number;
@@ -176,7 +180,7 @@ interface State {
    * until the first push, so a page can tell none from not yet. */
   jobs: JobView[] | null;
   /** Jobs agents proposed, waiting on you (#522), oldest first: each a row in
-   * Needs you. This daemon's only. */
+   * Needs you. Another host's are on its `FarHost`. */
   jobProposals: JobProposal[];
   /** The daemon's `boot`: an item's session ids only mean something on the same one. */
   boot: number;
@@ -321,6 +325,9 @@ export const proposalPushesOn = (s: State, host: string): number =>
   host === HOME ? s.proposalPushes : (s.hosts[host]?.proposalPushes ?? 0);
 export const launchesOn = (s: State, host: string): LaunchOffer[] =>
   host === HOME ? s.launches : (s.hosts[host]?.launches ?? NO_LAUNCHES);
+const NO_JOB_PROPOSALS: JobProposal[] = [];
+export const jobProposalsOn = (s: State, host: string): JobProposal[] =>
+  host === HOME ? s.jobProposals : (s.hosts[host]?.jobProposals ?? NO_JOB_PROPOSALS);
 export const jobsOn = (s: State, host: string): JobView[] | null => (host === HOME ? s.jobs : (s.hosts[host]?.jobs ?? null));
 export const sessionsOn = (s: State, host: string): SessionInfo[] =>
   host === HOME ? s.sessions : (s.hosts[host]?.sessions ?? NO_SESSIONS);
@@ -385,11 +392,12 @@ function answerProposal(id: number, status: Item["status"]): void {
   setStatus(id, status);
 }
 
-/** Home's backlog, its card `id` open and in view: what calls it (a proposal's
- * toast, the Inbox) is about home's items, whatever host is picked (#492). */
-export function openBacklogAt(id: number): void {
+/** `host`'s backlog, its card `id` open and in view, whatever host was picked
+ * (#492): a proposal's toast is about home's items, a Filed row about its own
+ * host's (#524). */
+export function openBacklogAt(id: number, host: string = HOME): void {
   // The toast goes too: the page change remounts it, which would show it again.
-  set({ focusItem: id, toast: null, picked: HOME });
+  set({ focusItem: id, toast: null, picked: host });
   location.hash = "#/backlog";
 }
 
@@ -790,7 +798,7 @@ function startHost(name: string): void {
 function onFarPush(name: string, msg: ServerMsg): void {
   switch (msg.t) {
     case "queue":
-      patchHost(name, { queue: msg.items });
+      patchHost(name, { queue: msg.items, moves: msg.moves ?? [] });
       void refreshPrompts(msg.items, name);
       void refreshHost(name);
       break;
@@ -802,7 +810,8 @@ function onFarPush(name: string, msg: ServerMsg): void {
     case "board_chat":
       onBoardChat(name, msg);
       break;
-    // Its backlog, proposals and jobs, for the per-host screens (#492). No
+    // Its backlog, proposals and jobs, for the per-host screens (#492) and Needs
+    // you (#524). No
     // proposal pops up from here: those toasts are home's.
     case "items":
       rawFar.set(name, { ...(rawFar.get(name) ?? { proposals: [], queue: [] }), items: msg.items });
@@ -815,7 +824,7 @@ function onFarPush(name: string, msg: ServerMsg): void {
       show();
       break;
     case "jobs":
-      patchHost(name, { jobs: msg.jobs });
+      patchHost(name, { jobs: msg.jobs, jobProposals: msg.proposals ?? [] });
       break;
     case "reports":
       patchHost(name, { reports: msg.items });
@@ -1766,10 +1775,10 @@ export async function docComments(key: string, host: string = HOME): Promise<Doc
  * as approving it, which its agent hears at its next prompt. */
 export const APPROVE_COMMENT = "lgtm";
 
-/** Approves plan doc `id` from the Inbox with an approving comment, and says who hears it. */
-export async function approvePlan(id: number): Promise<void> {
+/** Approves plan doc `id` on `host` from the Inbox with an approving comment, and says who hears it. */
+export async function approvePlan(id: number, host: string = HOME): Promise<void> {
   try {
-    const { to } = await commentDoc(String(id), null, APPROVE_COMMENT);
+    const { to } = await commentDoc(String(id), null, APPROVE_COMMENT, host);
     toast(to ? `Approved doc ${id} · ${to} hears it next` : `Approved doc ${id}`);
   } catch (e) {
     toast((e as Error).message);
@@ -2197,11 +2206,11 @@ export async function jobAct(
   }
 }
 
-/** Approves a proposed job (#522), as `job` when the user edited it, or
- * rejects it. The daemon's refusal, or null; the push brings the new lists. */
-export async function answerJob(id: number, approve: boolean, job?: Job): Promise<string | null> {
+/** Approves a job proposed on `host` (#522), as `job` when the user edited it,
+ * or rejects it. The daemon's refusal, or null; the push brings the new lists. */
+export async function answerJob(id: number, approve: boolean, job?: Job, host: string = HOME): Promise<string | null> {
   try {
-    await jobs({ do: "answer", id, approve, job: job ?? null }, HOME);
+    await jobs({ do: "answer", id, approve, job: job ?? null }, host);
     return null;
   } catch (e) {
     return (e as Error).message;
@@ -2225,11 +2234,10 @@ export async function freeDisk(): Promise<void> {
   }
 }
 
-/** Starts or leaves the ready item the supervisor offers. Started, the new session's id. */
-export async function answerLaunch(offer: LaunchOffer, launch: boolean): Promise<SessionId | null> {
-  if (!conn) return null;
+/** Starts or leaves the ready item `host`'s supervisor offers. Started, the new session's id. */
+export async function answerLaunch(offer: LaunchOffer, launch: boolean, host: string = HOME): Promise<SessionId | null> {
   try {
-    const reply = await conn.request({ t: "answer_launch", project: offer.project, id: offer.id, launch });
+    const reply = await need(host).request({ t: "answer_launch", project: offer.project, id: offer.id, launch });
     if (reply.t === "session") {
       reportColors(reply.info.id);
       return reply.info.id;

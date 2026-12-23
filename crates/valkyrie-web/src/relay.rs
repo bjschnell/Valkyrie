@@ -3,7 +3,8 @@
 //! reach the phone. For each host in `hosts` that gave a watch link
 //! (`auth::Scope::Watch`, kept in `watch.json`), this server follows that host's
 //! `/ws` through its host listener, read-only, and pushes what needs you there
-//! by `notify`'s rules, tagged with the host (`Note::on_host`).
+//! by `notify`'s rules (`Watch::take`), tagged with the host (`Note::on_host`):
+//! waiting sessions, decisions, ready items and proposed jobs (#524), reports.
 //!
 //! It's a client of the far daemon, as a phone is, never the home daemon talking
 //! to it: the home daemon never sees these frames, and the far host lets a watch
@@ -23,9 +24,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use valkyrie_proto::ClientBuild;
 use valkyrie_proto::client::Client;
 use valkyrie_proto::codec::{read_frame, write_frame};
-use valkyrie_proto::{ClientBuild, ServerMsg};
 
 /// How often the `hosts` list and the watch links are looked at again.
 const RESCAN: Duration = Duration::from_secs(30);
@@ -197,22 +198,12 @@ async fn follow_once(
         loop {
             tokio::select! {
                 msg = pushes.recv() => match msg {
-                    Some(ServerMsg::Queue { items, .. }) => {
-                        watch.queue(&items, app.visible(), now_ms());
-                        app.badge_total(Some(name), watch.badge());
-                    }
-                    Some(ServerMsg::Reports { items }) => {
-                        for note in watch.reports(&items) {
+                    Some(msg) => {
+                        for note in watch.take(&msg, app.visible(), now_ms()) {
                             relay(note, watch);
                         }
-                        // A failed run waits on the badge (#527).
                         app.badge_total(Some(name), watch.badge());
                     }
-                    Some(ServerMsg::Notice { text, sound }) => {
-                        let note = watch.notice(&text, sound, now_ms());
-                        relay(note, watch);
-                    }
-                    Some(_) => {}
                     None => bail!("{name} closed the link"),
                 },
                 _ = tick.tick() => {
@@ -323,7 +314,7 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
     use crate::tests::{fake_daemon, serve_host, test_app};
-    use valkyrie_proto::{PushPolicy, RunReport};
+    use valkyrie_proto::{PushPolicy, RunReport, ServerMsg};
 
     fn report() -> RunReport {
         RunReport {
@@ -340,6 +331,7 @@ mod tests {
             at_ms: 0,
             read: false,
             push: PushPolicy::Always,
+            place: Default::default(),
             waiting: false,
         }
     }
@@ -411,6 +403,62 @@ mod tests {
             seen.lock().unwrap()[..3],
             ["hello", "watch_queue", "watch_notices"]
         );
+    }
+
+    /// What an agent on a far host proposes (backlog #524): a job pushes at once,
+    /// tagged and opening the Inbox; that and the far moves, decisions, ready
+    /// and filed items count on the badge, and stop when the host is gone.
+    #[tokio::test]
+    async fn a_far_hosts_needs_you_is_relayed_and_counted() {
+        let far = Arc::new(test_app("relayneeds"));
+        let push = |v: serde_json::Value| serde_json::from_value::<ServerMsg>(v).unwrap();
+        let _seen = fake_daemon(
+            &far,
+            vec![
+                push(serde_json::json!({"t": "queue", "items": [], "moves": [{
+                    "kind": "ship", "text": "ship #4", "what": "w",
+                    "door": {"to": "item", "id": 4}, "from": ["k"], "last_ms": 0
+                }]})),
+                push(serde_json::json!({"t": "jobs", "jobs": []})),
+                push(serde_json::json!({"t": "jobs", "jobs": [], "proposals": [{
+                    "id": 3, "by": "claude", "session_name": "assistant", "made_ms": 0,
+                    "job": {"name": "mail", "cron": "@daily", "folder": "/h",
+                            "run": {"kind": "command", "argv": ["true"]}}
+                }]})),
+            ],
+        );
+        let full = far
+            .store
+            .pair(&far.store.new_code().unwrap(), "phone")
+            .unwrap();
+        let watch = far
+            .store
+            .new_watch("home", &far.store.check(&full).unwrap())
+            .unwrap();
+        let at = serve_host(far.clone()).await;
+        let mut home = test_app("relayneedshome");
+        home.far = Box::new(move |_| Ok(at));
+        let home = Arc::new(home);
+        let (out, mut notes) = mpsc::unbounded_channel();
+        let following = {
+            let home = home.clone();
+            tokio::spawn(async move {
+                follow_once(&home, "box", &watch, &mut Watch::default(), &out).await
+            })
+        };
+        let n = tokio::time::timeout(Duration::from_secs(5), notes.recv())
+            .await
+            .expect("a note in time")
+            .unwrap();
+        assert_eq!(n.title, "A new job: mail, to approve · on box");
+        assert_eq!(n.tag, "job-3@box");
+        assert_eq!(n.url.as_deref(), Some("/"));
+        // The job and the move, on top of home's own.
+        assert_eq!(n.badge, 2);
+        assert_eq!(home.badge_total(None, 1), 3);
+        home.badge_forget("box");
+        assert_eq!(home.badge_total(None, 1), 1);
+        following.abort();
     }
 
     /// A link the far host no longer takes (revoked there) ends as refused, so

@@ -880,6 +880,7 @@ mod tests {
             job_name: None,
             push: Default::default(),
             quiet: false,
+            ..Default::default()
         }));
         let desk = spawn(None);
         let who = |s: &Arc<Session>| {

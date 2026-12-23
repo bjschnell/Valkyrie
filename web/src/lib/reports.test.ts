@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { JobView, RunReport, SessionInfo } from "../proto";
 import { attention, recordLine, type RecordAttn } from "./attention";
-import { allReports, headline, inboxReports, outcome, parseReportHash, reportHash, reportJob, reportSession, unreadReports, waitingReports } from "./reports";
+import {
+  allReports,
+  chatReports,
+  headline,
+  inboxReports,
+  outcome,
+  parseReportHash,
+  replySeed,
+  reportHash,
+  reportJob,
+  reportSession,
+  unreadReports,
+  waitingReports,
+} from "./reports";
 
 const report = (over: Partial<RunReport> = {}): RunReport => ({
   id: 1,
@@ -15,6 +28,7 @@ const report = (over: Partial<RunReport> = {}): RunReport => ({
   at_ms: 0,
   read: false,
   push: "on_failure",
+  place: "project",
   ...over,
 });
 
@@ -42,6 +56,35 @@ describe("reports", () => {
     const home = [report({ id: 2, at_ms: 30 }), report({ id: 1, at_ms: 10, read: true })];
     const far = [{ host: "box", reports: [report({ id: 2, at_ms: 40 }), report({ id: 1, at_ms: 20 })] }];
     expect(inboxReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["2@box", "2@", "1@box"]);
+  });
+
+  it("keeps personal reports out of the Inbox and lists them in Chat, every host's (#526)", () => {
+    const home = [
+      report({ id: 3, at_ms: 30, place: "personal" }),
+      report({ id: 2, at_ms: 20 }),
+      // From a daemon too old to say: a project's.
+      report({ id: 1, at_ms: 10, place: undefined as unknown as "project" }),
+    ];
+    const far = [{ host: "huginn", reports: [report({ id: 9, at_ms: 40, place: "personal" })] }];
+    expect(inboxReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["2@", "1@"]);
+    expect(chatReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["9@huginn", "3@"]);
+    // A personal failure waiting in Needs you is drawn there, not here (#527).
+    const failed = report({ id: 5, at_ms: 50, place: "personal", ok: false, waiting: true });
+    expect(chatReports([failed, ...home], far).map(({ r }) => r.id)).toEqual([9, 3]);
+  });
+
+  it("keeps every unread personal report in Chat, topped up with the newest read ones", () => {
+    const p = (id: number, read: boolean) => report({ id, at_ms: id, read, place: "personal" });
+    const few = [p(9, true), p(8, false), p(7, true), p(6, true), p(5, true), p(4, true), p(3, true)];
+    expect(chatReports(few, []).map(({ r }) => r.id)).toEqual([9, 8, 7, 6, 5]);
+    const many = [1, 2, 3, 4, 5, 6].map((id) => p(id, false)).concat([p(0, true)]);
+    expect(chatReports(many, []).map(({ r }) => r.id)).toEqual([6, 5, 4, 3, 2, 1]);
+  });
+
+  it("seeds a reply chat with the report quoted (#526)", () => {
+    const seed = replySeed(report({ job: "news", ok: false, why: "exited 2", message: "line one\n\nline two" }), "huginn");
+    expect(seed).toMatch(/^About the report from job "news" on huginn \(exited 2, .+\):\n\n> line one\n>\n> line two\n\n$/);
+    expect(replySeed(report({ message: "" }))).toContain("> (no message)");
   });
 
   it("puts a waiting failure in Needs you, every host's, and not under Reports too (#527)", () => {

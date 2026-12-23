@@ -188,6 +188,7 @@ export const PAGE_KEYS = {
     s: "Open the run's session, while it's there",
     o: "Open its job",
     r: "Run its job again",
+    c: "Reply: start a chat about it",
   },
   chat: {
     j: "Pick the next, previous chat",

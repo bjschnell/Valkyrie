@@ -191,7 +191,17 @@ export interface Draft {
   push: PushPolicy;
   /** A run that exits 0 with nothing to say files no report. */
   quiet: boolean;
+  /** Where its reports go (#526): "auto" follows the folder (a listed repo is
+   * the Inbox, anything else Chat). */
+  reports: ReportsTo;
   paused: boolean;
+}
+
+export type ReportsTo = "auto" | "chat" | "inbox";
+
+/** A job's report override in the words the form and the CLI use. */
+export function reportsTo(job: Job): ReportsTo {
+  return job.reports === "personal" ? "chat" : job.reports === "project" ? "inbox" : "auto";
 }
 
 export const emptyDraft = (): Draft => ({
@@ -211,6 +221,7 @@ export const emptyDraft = (): Draft => ({
   timeoutMin: "",
   push: "on_failure",
   quiet: false,
+  reports: "auto",
   paused: false,
 });
 
@@ -222,6 +233,7 @@ export function toDraft(job: Job): Draft {
   d.push = job.push === "unknown" ? "on_failure" : job.push;
   d.paused = !!job.paused;
   d.quiet = !!job.quiet;
+  d.reports = reportsTo(job);
   d.timeoutMin = job.timeout_secs != null ? String(Math.round((job.timeout_secs / 60) * 100) / 100) : "";
   if (job.run.kind === "agent") {
     d.agent = job.run.agent;
@@ -261,6 +273,7 @@ export function fromDraft(d: Draft, keep?: Job): Job | string {
     timeout_secs: timeout,
     paused: d.paused,
     quiet: d.quiet,
+    reports: d.reports === "chat" ? ("personal" as const) : d.reports === "inbox" ? ("project" as const) : null,
   };
   if (d.kind === "command") {
     const env = d.env.trim() ? parseEnv(d.env) : "inherit";

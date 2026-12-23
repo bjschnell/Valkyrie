@@ -7,7 +7,9 @@
 //! ended one resumes first, on the account it ran on, or says why it can't),
 //! `n` asks the first message and starts one (tab picks its model), `/`
 //! searches what was said in chats, `,` edits the chat settings. Chats stay off
-//! the Inbox's Sessions; a question from one is in its Needs you.
+//! the Inbox's Sessions; a question from one is in its Needs you. Personal job
+//! runs' reports (backlog #526) head the list under Reports: ↩ reads one, `r`
+//! starts a chat seeded with it.
 
 use crate::edit::LineEdit;
 use crate::theme::{Theme, state_word};
@@ -19,7 +21,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use std::path::PathBuf;
 use valkyrie_proto::{
-    AgentState, CHAT_AGENTS, ChatSettings, JobEnv, PastSession, SearchHit, SessionId, SessionInfo,
+    AgentState, CHAT_AGENTS, ChatSettings, JobEnv, PastSession, Place, RunReport, SearchHit,
+    SessionId, SessionInfo,
 };
 
 /// What a key on the page asks the app to do.
@@ -42,6 +45,8 @@ pub(crate) enum Do {
         chat: SessionId,
         name: String,
     },
+    /// Read this report (backlog #526).
+    OpenReport(u64),
 }
 
 /// A chat as the list draws it: live (a session) or past (a history entry).
@@ -66,6 +71,79 @@ pub(crate) struct Row {
     /// An ended chat's moves out, oldest first (backlog #505): the selected
     /// row lists them all (#511).
     pub moves: Vec<valkyrie_proto::Moved>,
+    /// A personal job run's report, not a chat (backlog #526): its id, and
+    /// whether the run went ok.
+    pub report: Option<(u64, bool)>,
+}
+
+/// How many report rows Chat keeps when the unread ones are fewer.
+pub(crate) const CHAT_REPORTS: usize = 5;
+
+/// Chat's Reports (backlog #526): the personal ones, newest first. All the
+/// unread ones, topped up with the newest read ones to `CHAT_REPORTS` rows.
+pub(crate) fn report_rows(reports: &[RunReport]) -> Vec<Row> {
+    let mut mine: Vec<&RunReport> = reports
+        .iter()
+        // A failure waiting in Needs you is drawn there instead (#527).
+        .filter(|r| r.place == Place::Personal && !crate::report_waits(r))
+        .collect();
+    mine.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+    let unread = mine.iter().filter(|r| !r.read).count();
+    let mut room = CHAT_REPORTS.saturating_sub(unread);
+    mine.into_iter()
+        .filter(|r| {
+            !r.read || {
+                let keep = room > 0;
+                room = room.saturating_sub(1);
+                keep
+            }
+        })
+        .map(|r| Row {
+            title: format!("{} · {}", r.job, crate::reports::outcome(r)),
+            line: r.headline().to_owned(),
+            at_ms: r.at_ms,
+            unread: !r.read,
+            live: None,
+            past: None,
+            model: None,
+            idled: false,
+            cannot: None,
+            moves: Vec::new(),
+            report: Some((r.id, r.ok)),
+        })
+        .collect()
+}
+
+/// The first message of a chat that replies to report `r` (backlog #526):
+/// what ran, how it went and when, then its message quoted.
+pub(crate) fn reply_seed(r: &RunReport, tz: &TimeZone) -> String {
+    let when = jiff::Timestamp::from_millisecond(r.at_ms as i64)
+        .map(|ts| {
+            ts.to_zoned_datetime(tz.clone())
+                .strftime("%a %d %b %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    let msg = r.message.trim();
+    let quoted = if msg.is_empty() {
+        "> (no message)".to_owned()
+    } else {
+        msg.lines()
+            .map(|l| {
+                if l.is_empty() {
+                    ">".to_owned()
+                } else {
+                    format!("> {l}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "About the report from job \"{}\" ({}, {when}):\n\n{quoted}\n\n",
+        r.job,
+        crate::reports::outcome(r)
+    )
 }
 
 /// The `--model` a chat's command line names.
@@ -112,6 +190,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             idled: false,
             cannot: None,
             moves: Vec::new(),
+            report: None,
         })
         .collect();
     for p in past {
@@ -141,6 +220,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             idled: p.idled,
             cannot: p.cannot.clone(),
             moves: p.moved_to.clone(),
+            report: None,
         });
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
@@ -175,6 +255,7 @@ pub(crate) fn hit_rows(hits: &[SearchHit], sessions: &[SessionInfo]) -> Vec<Row>
                 idled: false,
                 cannot: None,
                 moves: Vec::new(),
+                report: None,
             }
         })
         .collect()
@@ -236,6 +317,9 @@ struct Search {
 /// `n`'s line: the first message, and the model picked.
 #[derive(Debug, Default)]
 struct Ask {
+    /// Replying to a report (backlog #526): its job, and the quote that goes
+    /// before what's typed.
+    about: Option<(String, String)>,
     text: LineEdit,
     /// Into `model_choices`; 0 is the settings' model.
     model: usize,
@@ -302,21 +386,42 @@ impl Page {
         self.starting = false;
     }
 
+    /// Asks the first message of a chat replying to a report (backlog #526):
+    /// `seed` goes before what's typed.
+    pub(crate) fn reply(&mut self, job: String, seed: String) {
+        self.search = None;
+        self.ask = Some(Ask {
+            about: Some((job, seed)),
+            ..Ask::default()
+        });
+    }
+
     /// The chat started: the line goes.
     pub(crate) fn ask_done(&mut self) {
         self.starting = false;
         self.ask = None;
     }
 
-    /// The rows on screen: the search's hits while it has them, else the list.
-    pub(crate) fn shown(&self, sessions: &[SessionInfo]) -> Vec<Row> {
+    /// The rows on screen: the search's hits while it has them, else the
+    /// personal reports and then the chats.
+    pub(crate) fn shown(&self, sessions: &[SessionInfo], reports: &[RunReport]) -> Vec<Row> {
         match self.search.as_ref().and_then(|s| s.hits.as_deref()) {
             Some(hits) => hit_rows(hits, sessions),
-            None => rows(sessions, self.past.as_deref().unwrap_or_default()),
+            None => {
+                let mut out = report_rows(reports);
+                out.extend(rows(sessions, self.past.as_deref().unwrap_or_default()));
+                out
+            }
         }
     }
 
-    pub(crate) fn keys(&mut self, mut bytes: &[u8], sessions: &[SessionInfo]) -> Vec<Do> {
+    pub(crate) fn keys(
+        &mut self,
+        mut bytes: &[u8],
+        sessions: &[SessionInfo],
+        reports: &[RunReport],
+        tz: &TimeZone,
+    ) -> Vec<Do> {
         let mut out = Vec::new();
         while !bytes.is_empty() {
             if let Some(form) = &mut self.form {
@@ -357,10 +462,12 @@ impl Page {
                         let model = (ask.model > 0)
                             .then(|| choices.get(ask.model).cloned())
                             .flatten();
-                        out.push(Do::Start {
-                            text: ask.text.text().trim().to_owned(),
-                            model,
-                        });
+                        let typed = ask.text.text().trim();
+                        let text = match &ask.about {
+                            Some((_, seed)) => format!("{seed}{typed}").trim_end().to_owned(),
+                            None => typed.to_owned(),
+                        };
+                        out.push(Do::Start { text, model });
                     }
                     b"\t" if choices.len() > 1 => ask.model = (ask.model + 1) % choices.len(),
                     b"\x1b[Z" if choices.len() > 1 => {
@@ -402,7 +509,7 @@ impl Page {
                 }
                 continue;
             }
-            let shown = self.shown(sessions);
+            let shown = self.shown(sessions, reports);
             let n = shown.len();
             self.cursor = self.cursor.min(n.saturating_sub(1));
             match key {
@@ -411,6 +518,10 @@ impl Page {
                     self.cursor = (self.cursor + 1).min(n.saturating_sub(1))
                 }
                 b"\r" | b"\n" => match shown.get(self.cursor) {
+                    Some(Row {
+                        report: Some((id, _)),
+                        ..
+                    }) => out.push(Do::OpenReport(*id)),
                     _ if self.starting => {}
                     Some(Row {
                         live: Some((id, _)),
@@ -440,6 +551,14 @@ impl Page {
                 b"n" => match &self.settings {
                     Some(_) => self.ask = Some(Ask::default()),
                     None => out.push(Do::Say("reading the chat settings: a moment".into())),
+                },
+                b"c" => match shown.get(self.cursor).and_then(|r| r.report) {
+                    Some((id, _)) => {
+                        if let Some(r) = reports.iter().find(|r| r.id == id) {
+                            self.reply(r.job.clone(), reply_seed(r, tz));
+                        }
+                    }
+                    None => out.push(Do::Say("c replies to a report: pick one".into())),
                 },
                 b"m" => match shown.get(self.cursor) {
                     Some(Row {
@@ -474,6 +593,7 @@ impl Page {
         &self,
         frame: &mut ratatui::Frame,
         sessions: &[SessionInfo],
+        reports: &[RunReport],
         now_ms: u64,
         tz: &TimeZone,
         t: &Theme,
@@ -484,7 +604,7 @@ impl Page {
         let inner = rect.width.saturating_sub(4) as usize;
         let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
         let room = (rect.height as usize).saturating_sub(2);
-        let shown = self.shown(sessions);
+        let shown = self.shown(sessions, reports);
         let cursor = self.cursor.min(shown.len().saturating_sub(1));
 
         let mut lines = vec![Line::default()];
@@ -520,7 +640,11 @@ impl Page {
         let mut heading = "";
         for (i, r) in shown.iter().enumerate() {
             if searching.is_none() {
-                let g = group(r.at_ms, now_ms, tz);
+                let g = if r.report.is_some() {
+                    "Reports"
+                } else {
+                    group(r.at_ms, now_ms, tz)
+                };
                 if g != heading {
                     if !heading.is_empty() {
                         lines.push(Line::default());
@@ -554,9 +678,11 @@ impl Page {
             }
             hints.extend(hint(" n ", "new chat "));
             hints.extend(hint(" / ", "search "));
-            // Five hints at most (rule 9): a live chat's move over the
-            // settings, which `,` still opens.
-            if shown.get(cursor).is_some_and(|r| r.live.is_some()) {
+            // Five hints at most (rule 9): a live chat's move, or a report's
+            // reply, over the settings, which `,` still opens.
+            if shown.get(cursor).is_some_and(|r| r.report.is_some()) {
+                hints.extend(hint(" c ", "reply "));
+            } else if shown.get(cursor).is_some_and(|r| r.live.is_some()) {
                 hints.extend(hint(" m ", "move "));
             } else {
                 hints.extend(hint(" , ", "settings "));
@@ -587,6 +713,10 @@ impl Page {
 
     /// Under the selected row: `state · chat · agent model · lean · folder`.
     fn detail_line(&self, r: &Row, width: usize, t: &Theme) -> Line<'static> {
+        if let Some((_, ok)) = r.report {
+            let state = if ok { "done" } else { "failed" };
+            return Line::from(fit(&format!("     report · {state}"), width).fg(t.muted));
+        }
         let state = match r.live {
             Some((_, s)) => state_word(s),
             None if r.idled => "ended · idle",
@@ -629,7 +759,15 @@ impl Page {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
-            .title(" New chat ".fg(t.fg).bold())
+            .title(
+                if ask.about.is_some() {
+                    " Reply in a new chat "
+                } else {
+                    " New chat "
+                }
+                .fg(t.fg)
+                .bold(),
+            )
             .title_bottom(Line::from(bottom))
             .style(style::Style::new().bg(t.panel).fg(t.fg));
         let inner = block.inner(rect);
@@ -652,9 +790,13 @@ impl Page {
             None => String::new(),
         };
         let starting = if self.starting { "   starting…" } else { "" };
+        let about = match &ask.about {
+            Some((job, _)) => format!("   opens with the report from {job}, quoted"),
+            None => String::new(),
+        };
         let lines = vec![
             Line::from(text),
-            Line::default(),
+            Line::from(fit(&about, inner.width as usize).fg(t.muted)),
             Line::from(fit(&ran, inner.width as usize).fg(t.muted)),
             Line::from(starting.fg(t.muted)),
         ];
@@ -992,6 +1134,81 @@ mod tests {
         }
     }
 
+    fn report(id: u64, at_ms: u64, read: bool, place: Place) -> RunReport {
+        RunReport {
+            id,
+            job: "news".into(),
+            session: 9,
+            started: 0,
+            cwd: "/home/u/.hermes/scripts".into(),
+            agent: "generic".into(),
+            ok: id != 2,
+            why: (id == 2).then(|| "exited 2".into()),
+            message: format!("headline {id}\n\nmore"),
+            at_ms,
+            read,
+            push: Default::default(),
+            place,
+            waiting: false,
+            job_name: None,
+        }
+    }
+
+    /// Personal reports head Chat under Reports (backlog #526): every unread
+    /// one, topped up with read ones to five; a project's isn't there.
+    #[test]
+    fn personal_reports_head_the_list() {
+        let mut reports: Vec<RunReport> = (1..=7)
+            .map(|id| report(id, id * 10, id < 6, Place::Personal))
+            .collect();
+        reports.push(report(8, 999, false, Place::Project));
+        let rows = report_rows(&reports);
+        assert_eq!(
+            rows.iter().map(|r| r.report.unwrap().0).collect::<Vec<_>>(),
+            [7, 6, 5, 4, 3]
+        );
+        assert!(rows[0].unread && !rows[2].unread);
+        assert_eq!(rows[0].title, "news · done");
+        assert_eq!(rows[0].line, "headline 7");
+        // A personal failure waiting in Needs you is drawn there (#527).
+        let mut failed = report(9, 1000, false, Place::Personal);
+        failed.ok = false;
+        failed.waiting = true;
+        let with = [vec![failed], reports.clone()].concat();
+        assert_eq!(report_rows(&with)[0].report.unwrap().0, 7);
+        let page = Page {
+            past: Some(vec![past("a", 5, true, None)]),
+            ..Page::default()
+        };
+        let shown = page.shown(&[], &reports);
+        assert_eq!(shown.len(), 6);
+        assert!(shown[5].report.is_none());
+    }
+
+    /// ↩ on a report reads it; `c` asks a first message that opens with the
+    /// report quoted (backlog #526).
+    #[test]
+    fn a_reply_to_a_report_starts_a_chat_seeded_with_it() {
+        let reports = vec![report(2, 10, false, Place::Personal)];
+        let mut page = Page {
+            past: Some(Vec::new()),
+            settings: Some(settings()),
+            ..Page::default()
+        };
+        let utc = TimeZone::UTC;
+        assert_eq!(page.keys(b"\r", &[], &reports, &utc), [Do::OpenReport(2)]);
+        assert!(page.keys(b"c", &[], &reports, &utc).is_empty());
+        assert!(page.typing());
+        let got = page.keys(b"why?\r", &[], &reports, &utc);
+        let [Do::Start { text, model: None }] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(
+            text,
+            "About the report from job \"news\" (exited 2, Thu 01 Jan 00:00):\n\n> headline 2\n>\n> more\n\nwhy?"
+        );
+    }
+
     fn settings() -> ChatSettings {
         ChatSettings {
             folder: "/home/u/assistant".into(),
@@ -1039,10 +1256,13 @@ mod tests {
         };
         let got = rows(&[], page.past.as_deref().unwrap());
         assert!(got[0].unread && got[0].idled && got[0].cannot.is_none());
-        assert_eq!(page.keys(b"\r", &[]), [Do::Resume("a".into())]);
+        assert_eq!(
+            page.keys(b"\r", &[], &[], &TimeZone::UTC),
+            [Do::Resume("a".into())]
+        );
         page.starting = false;
         assert_eq!(
-            page.keys(b"j\r", &[]),
+            page.keys(b"j\r", &[], &[], &TimeZone::UTC),
             [Do::Say(
                 "can't start it again: it ran on account /k/p.env".into()
             )]
@@ -1086,7 +1306,7 @@ mod tests {
             ..Page::default()
         };
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
-        term.draw(|f| page.draw(f, &[], 30, &TimeZone::UTC, &crate::theme::DRACULA))
+        term.draw(|f| page.draw(f, &[], &[], 30, &TimeZone::UTC, &crate::theme::DRACULA))
             .unwrap();
         let buf = term.backend().buffer();
         let rows: Vec<String> = (0..24)
@@ -1099,7 +1319,10 @@ mod tests {
         assert!(!rows[oldest].contains("session"), "{rows:#?}");
         assert!(at("Moved to other").is_none(), "{rows:#?}");
         assert!(at("moved to other · session 5").is_some(), "{rows:#?}");
-        assert_eq!(page.keys(b"\r", &[]), [Do::Resume("a".into())]);
+        assert_eq!(
+            page.keys(b"\r", &[], &[], &TimeZone::UTC),
+            [Do::Resume("a".into())]
+        );
     }
 
     #[test]
@@ -1121,17 +1344,23 @@ mod tests {
             ..Page::default()
         };
         let sessions = vec![chat(1, 10, AgentState::ReviewReady, false)];
-        assert_eq!(page.keys(b"\r", &sessions), [Do::Attach(1)]);
-        assert_eq!(page.keys(b"j\r", &sessions), [Do::Resume("a".into())]);
+        assert_eq!(
+            page.keys(b"\r", &sessions, &[], &TimeZone::UTC),
+            [Do::Attach(1)]
+        );
+        assert_eq!(
+            page.keys(b"j\r", &sessions, &[], &TimeZone::UTC),
+            [Do::Resume("a".into())]
+        );
         // A second ↩ waits on the first.
-        assert!(page.keys(b"\r", &sessions).is_empty());
+        assert!(page.keys(b"\r", &sessions, &[], &TimeZone::UTC).is_empty());
         page.starting = false;
 
         // `n`: the first message, tab to the next model, ↩ starts.
-        assert!(page.keys(b"n", &sessions).is_empty());
+        assert!(page.keys(b"n", &sessions, &[], &TimeZone::UTC).is_empty());
         assert!(page.typing());
         assert_eq!(
-            page.keys(b"what's up\t\r", &sessions),
+            page.keys(b"what's up\t\r", &sessions, &[], &TimeZone::UTC),
             [Do::Start {
                 text: "what's up".into(),
                 model: Some("opus".into())
@@ -1142,12 +1371,18 @@ mod tests {
 
         // `/` types a search; ↩ asks for it; esc goes back to the list, then out.
         assert_eq!(
-            page.keys(b"/mail\r", &sessions),
+            page.keys(b"/mail\r", &sessions, &[], &TimeZone::UTC),
             [Do::Search("mail".into())]
         );
         assert!(page.at_list());
-        assert!(page.keys(b"\x1b", &sessions).is_empty());
-        assert_eq!(page.keys(b"\x1b", &sessions), [Do::Close]);
+        assert!(
+            page.keys(b"\x1b", &sessions, &[], &TimeZone::UTC)
+                .is_empty()
+        );
+        assert_eq!(
+            page.keys(b"\x1b", &sessions, &[], &TimeZone::UTC),
+            [Do::Close]
+        );
     }
 
     #[test]
@@ -1157,11 +1392,11 @@ mod tests {
             settings: Some(settings()),
             ..Page::default()
         };
-        assert!(page.keys(b",", &[]).is_empty());
+        assert!(page.keys(b",", &[], &[], &TimeZone::UTC).is_empty());
         // To the agent: one to the right; then the model, cleared, then the account.
         let mut keys = b"\t ".to_vec();
         keys.extend(b"\t\x15gpt-5\t/home/u/.chat.env\t\x150\r");
-        let got = page.keys(&keys, &[]);
+        let got = page.keys(&keys, &[], &[], &TimeZone::UTC);
         assert_eq!(
             got,
             [Do::Save(ChatSettings {

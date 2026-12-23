@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { attention, bytes, diskLine, filedLine, moveDo, moveOpens, needsBlocks, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
-import type { AgentState, Decision, Door, Item, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
+import type { AgentState, Decision, Door, Item, JobProposal, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
 
 const q = (session: number, state: AgentState, since: number, flag = false): QueueItem =>
   ({
@@ -34,11 +34,27 @@ describe("sessionKind", () => {
 
 describe("attention", () => {
   it("tags another host's waiting sessions, whose ids may be home's too (ADR-0026 §3)", () => {
-    const got = list({ queue: [q(1, "needs_input", 5)], far: [{ host: "box", queue: [q(1, "needs_input", 2)] }] });
+    const got = list({ queue: [q(1, "needs_input", 5)], far: [{ host: "box", queue: [q(1, "needs_input", 2)], proposals: [], launches: [], items: [] }] });
     expect(got.map((a) => a.key)).toEqual(["s1@box", "s1"]);
     expect(got.map((a) => (a.kind === "ask" ? a.host : null))).toEqual(["box", ""]);
     // Alt+N and following the queue go by home's sessions alone.
     expect(waitingSessions(got)).toEqual([1]);
+  });
+  it("merges every kind another host has waiting, keyed and tagged by host (#524)", () => {
+    const same = {
+      proposals: [decision(7, 2)],
+      launches: [offer(1, 1)],
+      items: [item(1, "/r/api", 0)],
+      moves: [mv("ship", "ship #4", { to: "item", id: 9 })],
+      jobProposals: [{ id: 3, made_ms: 5000, by: "claude", job: { name: "mail" } } as unknown as JobProposal],
+    };
+    const got = list({ ...same, far: [{ host: "box", queue: [], ...same }] });
+    // Same ids and paths on both machines: no row stands in for the other's.
+    expect(new Set(got.map((a) => a.key)).size).toBe(10);
+    const far = got.filter((a) => a.kind !== "disk" && a.host === "box");
+    expect(far.map((a) => a.key)).toEqual(["mship:ship #4@box", "l/r/api:1@box", "d/r/api#7@box", "j3@box", "f/r/api@box"]);
+    for (const a of far) if (a.kind === "decide" || a.kind === "filed") expect(recordLine(a).where).toMatch(/(^| · )on box$/);
+    for (const a of got) if (a.kind === "decide" && a.host === "") expect(recordLine(a).where).not.toMatch(/(^| )on /);
   });
   it("orders Ask, Stuck, Done, Decide, Filed, oldest first within each", () => {
     const got = list({
@@ -93,6 +109,8 @@ describe("moves (#359)", () => {
     expect(moveDo(merge)).toBeNull();
     // A merge opens the review run (#365); another PR move, the PR.
     expect(moveOpens(merge)).toBe("Review run");
+    // The review run is home's PRs (#524).
+    expect(moveOpens(merge, "box")).toBe("Open PR");
     expect(moveOpens(mv("other", "look at PR #12", { to: "pr", url: "u" }))).toBe("Open PR");
     expect(moveDo(mv("answer", "answer: pnpm?", { to: "session", id: 3 }))).toBeNull();
   });

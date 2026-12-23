@@ -232,7 +232,8 @@ fn tools() -> Value {
                 "profile": {"type": "string", "enum": ["full", "lean", "none"]},
                 "push": {"type": "string", "enum": ["always", "failure", "never"], "description": "When its report pushes to the phone (default failure)"},
                 "timeout": {"type": "string", "description": "e.g. 90s, 30m, 2h (default 30m)"},
-                "quiet": {"type": "boolean", "description": "A run that exits 0 with nothing to say files no report"}
+                "quiet": {"type": "boolean", "description": "A run that exits 0 with nothing to say files no report"},
+                "reports": {"type": "string", "enum": ["chat", "inbox", "auto"], "description": "Where its reports go; auto (the default) by its folder: inside a listed repo the Inbox, else Chat"}
             }, "required": ["name"]}
         },
         {

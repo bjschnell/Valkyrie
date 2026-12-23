@@ -8,14 +8,15 @@ import { usePicked } from "./HostPicker";
 import { parseScope, scoping } from "../lib/decisions";
 import { Markdown } from "./Markdown";
 
-/** The last part of a path: the project's name. */
+/** `on box` for another host's card (#524); nothing at home. */
+const onHost = (host: string) => (host === HOME ? null : `on ${host}`);
 
 /**
  * The same proposals at the top of the Memory page (#247), open: it's where you'd
  * go to review them, and its shelves only hold what you've accepted.
  */
 export function ToReview() {
-  // The picked host's proposals (#492); the Inbox's cards are home's.
+  // The picked host's proposals (#492); the Inbox lists every connected host's (#524).
   const host = usePicked();
   const proposals = useApp((s) => proposalsOn(s, host));
   if (proposals.length === 0) return null;
@@ -37,7 +38,7 @@ export function ProposalCard({ d, host = HOME }: { d: Decision; host?: string })
   const now = useApp((s) => s.now);
   const [editing, setEditing] = useState(false);
   const who = { human: "you", valkyrie: "Valkyrie, from your correction" }[d.provenance.by] ?? d.provenance.by;
-  const where = [scopeName(d.project), d.provenance.session && d.provenance.session !== scopeName(d.project) ? d.provenance.session : null]
+  const where = [scopeName(d.project), d.provenance.session && d.provenance.session !== scopeName(d.project) ? d.provenance.session : null, onHost(host)]
     .filter(Boolean)
     .join(" · ");
 
@@ -96,7 +97,7 @@ function StaleCard({ d, host }: { d: Decision; host: string }) {
         <div className="card-head">
           <span className="tag">still true?</span>
           <span className="card-name">#{d.id}</span>
-          <span className="card-prog">{scopeName(d.project)}</span>
+          <span className="card-prog">{[scopeName(d.project), onHost(host)].filter(Boolean).join(" · ")}</span>
         </div>
         <p className="decision-title">{d.title}</p>
         {d.body && <Markdown text={d.body} className={`decision-body ${d.kind}`} />}
@@ -132,7 +133,7 @@ function ScopeCard({ d, host }: { d: Decision; host: string }) {
         <div className="card-head">
           <span className="tag">scope?</span>
           <span className="card-name">#{d.id}</span>
-          <span className="card-prog">{scopeName(d.project)}</span>
+          <span className="card-prog">{[scopeName(d.project), onHost(host)].filter(Boolean).join(" · ")}</span>
         </div>
         <p className="decision-title">{d.title}</p>
         {d.body && <Markdown text={d.body} className={`decision-body ${d.kind}`} />}

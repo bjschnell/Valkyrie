@@ -8,8 +8,8 @@ use clap::{Args, Subcommand};
 use std::path::PathBuf;
 use valkyrie_proto::client::Client;
 use valkyrie_proto::{
-    ContextProfile, Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, PushPolicy,
-    Reply, Trigger,
+    ContextProfile, Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place,
+    PushPolicy, Reply, Trigger,
 };
 
 #[derive(Subcommand)]
@@ -119,6 +119,10 @@ pub struct Spec {
     /// Turn --quiet off: every run files a report.
     #[arg(long)]
     no_quiet: bool,
+    /// Where its reports go: chat, inbox, or auto (the default: by its
+    /// folder; the chat folder or a folder outside every listed repo is chat).
+    #[arg(long, value_parser = parse_reports, value_name = "chat|inbox|auto")]
+    reports: Option<ReportsTo>,
     /// Its session's steering: full, lean or none (default: the folder's).
     #[arg(long, value_parser = crate::parse_profile)]
     profile: Option<ContextProfile>,
@@ -199,6 +203,19 @@ fn env_of(s: &str) -> Result<JobEnv> {
     })
 }
 
+/// A `--reports` value: a place, or `auto` (`None`, by the folder).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportsTo(Option<Place>);
+
+fn parse_reports(s: &str) -> std::result::Result<ReportsTo, String> {
+    if s == "auto" {
+        return Ok(ReportsTo(None));
+    }
+    Place::parse_reports(s)
+        .map(|p| ReportsTo(Some(p)))
+        .ok_or_else(|| format!("{s}: reports go to chat, inbox or auto"))
+}
+
 impl Spec {
     /// A new job from these options.
     fn new_job(self, name: String) -> Result<Job> {
@@ -254,6 +271,7 @@ impl Spec {
             timeout_secs: self.timeout,
             paused: false,
             quiet: self.quiet,
+            reports: self.reports.and_then(|r| r.0),
             run,
         })
     }
@@ -277,6 +295,9 @@ impl Spec {
         }
         if self.quiet || self.no_quiet {
             job.quiet = self.quiet;
+        }
+        if let Some(r) = self.reports {
+            job.reports = r.0;
         }
         match &mut job.run {
             JobRun::Agent {
@@ -397,6 +418,9 @@ impl Spec {
                 .transpose()?,
             quiet: args["quiet"].as_bool() == Some(true),
             no_quiet: args["quiet"].as_bool() == Some(false),
+            reports: text("reports")
+                .map(|r| parse_reports(&r).map_err(anyhow::Error::msg))
+                .transpose()?,
             profile: text("profile")
                 .map(|p| crate::parse_profile(&p).map_err(anyhow::Error::msg))
                 .transpose()?,
@@ -623,7 +647,11 @@ fn print_jobs(jobs: &[JobView]) {
                 .map_or("never".to_owned(), |ms| format!("next {}", when(ms)))
         };
         let quiet = if j.quiet { "  quiet" } else { "" };
-        println!("{}  [{}]  {next}{quiet}", j.name, j.cron);
+        let reports = j
+            .reports
+            .map(|p| format!("  reports to {}", p.as_reports()))
+            .unwrap_or_default();
+        println!("{}  [{}]  {next}{quiet}{reports}", j.name, j.cron);
         println!("    {what}  in {}", j.folder.display());
         if let Some(r) = &v.last {
             println!("    last: {}", run_line(r));
@@ -685,5 +713,29 @@ mod tests {
         assert_eq!(parse_duration("45"), Ok(45));
         assert!(parse_duration("0m").is_err());
         assert!(parse_duration("1d").is_err());
+    }
+
+    /// `--reports` (backlog #526): chat or inbox overrides the folder; auto
+    /// clears the override; an edit without it keeps the job's.
+    #[test]
+    fn reports_sets_and_clears_the_override() {
+        assert_eq!(parse_reports("chat"), Ok(ReportsTo(Some(Place::Personal))));
+        assert_eq!(parse_reports("inbox"), Ok(ReportsTo(Some(Place::Project))));
+        assert_eq!(parse_reports("auto"), Ok(ReportsTo(None)));
+        assert!(parse_reports("phone").is_err());
+        let cwd = std::path::Path::new("/tmp");
+        let spec = |reports: Option<&str>| {
+            let mut args = serde_json::json!({"command": ["true"], "cron": "@daily"});
+            if let Some(r) = reports {
+                args["reports"] = r.into();
+            }
+            Spec::from_json(&args, cwd).unwrap()
+        };
+        let job = spec(Some("chat")).new_job("j".into()).unwrap();
+        assert_eq!(job.reports, Some(Place::Personal));
+        let kept = spec(None).apply(job.clone()).unwrap();
+        assert_eq!(kept.reports, Some(Place::Personal));
+        let cleared = spec(Some("auto")).apply(job).unwrap();
+        assert_eq!(cleared.reports, None);
     }
 }

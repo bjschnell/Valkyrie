@@ -16,6 +16,7 @@ import {
   jobHash,
   newJobHash,
   nextLine,
+  reportsTo,
   runLength,
   runOutcome,
   runSession,
@@ -35,7 +36,7 @@ import { reportHash } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
-import { answerJob, jobAct, jobRuns, jobsOn, pickJobsHost, putJob, sessionsOn, statusOn, useApp } from "../store";
+import { answerJob, jobAct, jobProposalsOn, jobRuns, jobsOn, pickJobsHost, putJob, sessionsOn, statusOn, useApp } from "../store";
 import { proposer } from "../lib/jobProposals";
 import { ALL, HOME, sessionHash } from "../lib/fleet";
 import { HostGate, HostPicker } from "./HostPicker";
@@ -66,6 +67,7 @@ function JobRow({ v, picked, host, tagged }: { v: JobView; picked: boolean; host
             {tagged && <HostTag host={host} />}
             {describeRun(j)}
             {j.quiet && " · quiet"}
+            {reportsTo(j) !== "auto" && ` · reports to ${reportsTo(j)}`}
             {v.last && ` · last ${runOutcome(v.last)}`}
           </span>
         </span>
@@ -334,6 +336,12 @@ export function JobPage({ name, host }: { name: string; host: string }) {
               <dd>Quiet if it says nothing: no report, no push</dd>
             </>
           )}
+          {reportsTo(j) !== "auto" && (
+            <>
+              <dt>Reports</dt>
+              <dd>{reportsTo(j) === "chat" ? "In Chat, whatever its folder" : "In the Inbox, whatever its folder"}</dd>
+            </>
+          )}
         </dl>
         <div className="job-actions">
           <button className="primary" onClick={runNow} title="Start a run now (r)">
@@ -383,7 +391,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
   const choosing = name === null && proposal === undefined;
   const [host, setHost] = useState(at);
   // A proposed job (#522) fills the dialog, and saving approves it as edited.
-  const proposed = useApp((s) => (proposal === undefined ? undefined : s.jobProposals.find((p) => p.id === proposal)));
+  const proposed = useApp((s) => (proposal === undefined ? undefined : jobProposalsOn(s, host).find((p) => p.id === proposal)));
   const stored = useApp((s) => (name === null ? undefined : jobsOn(s, host)?.find((x) => x.job.name === name)?.job));
   const editing = proposed?.job ?? stored;
   const [d, setD] = useState<Draft>(() => (editing ? toDraft(editing) : emptyDraft()));
@@ -401,7 +409,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
     const job = fromDraft(d, editing);
     if (typeof job === "string") return setErr(job);
     setBusy(true);
-    const refused = proposal !== undefined ? await answerJob(proposal, true, job) : await putJob(job, name !== null, host);
+    const refused = proposal !== undefined ? await answerJob(proposal, true, job, host) : await putJob(job, name !== null, host);
     setBusy(false);
     if (refused) return setErr(refused);
     location.replace(jobHash(job.name, host));
@@ -503,6 +511,17 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
             ))}
           </div>
           <span className="field-about">Quiet: a run that exits 0 with no output (an agent's empty reply) files no report and pushes nothing. A failure, a timeout or any output still reports.</span>
+        </div>
+        <div className="field">
+          <span className="field-label">Reports</span>
+          <div className="seg" role="radiogroup" aria-label="Where its reports go">
+            {(["auto", "chat", "inbox"] as const).map((r) => (
+              <button key={r} role="radio" aria-checked={d.reports === r} className={`seg-item ${d.reports === r ? "on" : ""}`} onClick={() => set("reports", r)}>
+                {r === "auto" ? "by folder" : r === "chat" ? "in Chat" : "in the Inbox"}
+              </button>
+            ))}
+          </div>
+          <span className="field-about">By folder: a job in a project repo reports to the Inbox, anything else to Chat's Reports.</span>
         </div>
         {err && (
           <p className="job-form-err" role="alert">

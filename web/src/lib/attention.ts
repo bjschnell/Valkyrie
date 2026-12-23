@@ -7,6 +7,7 @@
 // later run ends (#527).
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
+import { atHost } from "./routes";
 import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, Move, QueueItem, RunReport, SessionInfo } from "../proto";
 import { proposer } from "./jobProposals";
 import { headline, outcome, type HostReport } from "./reports";
@@ -27,11 +28,12 @@ export type Decide =
 export type Attn =
   /** `host`: the session's machine (ADR-0026 §3), `HOME` for this one. */
   | { kind: "ask" | "stuck" | "done"; key: string; since: number; item: QueueItem; host: string }
-  /** Something only you can do that a session's work leaves (#359), most urgent first. */
-  | { kind: "move"; key: string; since: number; move: Move }
-  | ({ kind: "decide"; key: string; since: number } & Decide)
-  /** Agent-filed backlog items in one repository, as one row. */
-  | { kind: "filed"; key: string; since: number; project: string | null; items: Item[] }
+  /** Something only you can do that a session's work leaves (#359), most urgent
+   * first. `host` here and below: whose it is, and who hears the answer (#524). */
+  | { kind: "move"; key: string; since: number; move: Move; host: string }
+  | ({ kind: "decide"; key: string; since: number; host: string } & Decide)
+  /** Agent-filed backlog items in one repository on one host, as one row. */
+  | { kind: "filed"; key: string; since: number; project: string | null; items: Item[]; host: string }
   /** Every disk running low on space, as one row (#300). */
   | { kind: "disk"; key: string; since: number; low: LowDisk[] }
   /** A job's latest failed run (#527), on `host`: its report opens it. */
@@ -51,30 +53,33 @@ export function sessionKind(q: QueueItem): "ask" | "stuck" | "done" {
  * filed and took itself is its own work, already under way. */
 export const filedByAgent = (item: Item) => item.status === "proposed" && !agentFiled(item);
 
-export interface Waiting {
+/** What one daemon has waiting on you. */
+export interface HostWaiting {
   queue: QueueItem[];
   proposals: Decision[];
   launches: LaunchOffer[];
   items: Item[];
   /** What the running sessions' work leaves on you, as the daemon ranked it (#359). */
   moves?: Move[];
+  /** Jobs agents proposed (#522). */
+  jobProposals?: JobProposal[];
+}
+
+/** Home's, and what every other connected host has waiting. */
+export interface Waiting extends HostWaiting {
   /** The disks running low, and since when (ms), as this app first saw it. */
   disk?: { low: LowDisk[]; since: number };
-  /** Other hosts' waiting sessions (ADR-0026 §3), connected ones only. */
-  far?: { host: string; queue: QueueItem[] }[];
-  /** Jobs agents proposed (#522), this daemon's. */
-  jobProposals?: JobProposal[];
+  /** Other hosts' (ADR-0026 §3, #524), connected ones only. */
+  far?: ({ host: string } & HostWaiting)[];
   /** Failed job runs waiting (#527), every connected host's (`waitingReports`). */
   failed?: HostReport[];
 }
 
-/** Everything waiting on the user, in the order it's drawn. Times in ms. */
-export function attention(w: Waiting): Attn[] {
-  const sessions = [
-    ...w.queue.map((item) => ({ item, host: HOME })),
-    ...(w.far ?? []).flatMap((h) => h.queue.map((item) => ({ item, host: h.host }))),
-  ];
-  const out: Attn[] = sessions.map(({ item, host }) => ({
+/** What `host` has waiting, unsorted. Ids and paths are only unique on one
+ * daemon, so each key ends with its host. */
+function waitingOn(host: string, w: HostWaiting): Attn[] {
+  const at = atHost(host);
+  const out: Attn[] = w.queue.map((item) => ({
     kind: sessionKind(item),
     key: `s${sessionKey(item.session, host)}`,
     since: item.status.since_ms,
@@ -82,15 +87,13 @@ export function attention(w: Waiting): Attn[] {
     host,
   }));
   for (const move of w.moves ?? [])
-    out.push({ kind: "move", key: moveKey(move), since: move.last_ms, move });
+    out.push({ kind: "move", key: `${moveKey(move)}${at}`, since: move.last_ms, move, host });
   for (const decision of w.proposals)
-    out.push({ kind: "decide", key: `d${decision.project}#${decision.id}`, since: decision.created * 1000, what: "decision", decision });
+    out.push({ kind: "decide", key: `d${decision.project}#${decision.id}${at}`, since: decision.created * 1000, what: "decision", decision, host });
   for (const offer of w.launches)
-    out.push({ kind: "decide", key: `l${offer.project}:${offer.id}`, since: offer.made * 1000, what: "launch", offer });
-  for (const { r, host } of w.failed ?? [])
-    out.push({ kind: "failed", key: `x${sessionKey(r.id, host)}`, since: r.at_ms, report: r, host });
+    out.push({ kind: "decide", key: `l${offer.project}:${offer.id}${at}`, since: offer.made * 1000, what: "launch", offer, host });
   for (const proposal of w.jobProposals ?? [])
-    out.push({ kind: "decide", key: `j${proposal.id}`, since: proposal.made_ms, what: "job", proposal });
+    out.push({ kind: "decide", key: `j${proposal.id}${at}`, since: proposal.made_ms, what: "job", proposal, host });
   const byRepo = new Map<string, Item[]>();
   for (const item of w.items.filter(filedByAgent)) {
     const repo = item.project ?? "";
@@ -99,11 +102,20 @@ export function attention(w: Waiting): Attn[] {
   for (const [repo, items] of byRepo)
     out.push({
       kind: "filed",
-      key: `f${repo}`,
+      key: `f${repo}${at}`,
       since: Math.min(...items.map((i) => i.created)) * 1000,
       project: repo || null,
       items,
+      host,
     });
+  return out;
+}
+
+/** Everything waiting on the user, in the order it's drawn. Times in ms. */
+export function attention(w: Waiting): Attn[] {
+  const out: Attn[] = [{ host: HOME, ...w }, ...(w.far ?? [])].flatMap((h) => waitingOn(h.host, h));
+  for (const { r, host } of w.failed ?? [])
+    out.push({ kind: "failed", key: `x${sessionKey(r.id, host)}`, since: r.at_ms, report: r, host });
   if (w.disk && w.disk.low.length > 0)
     out.push({ kind: "disk", key: "disk", since: w.disk.since, low: w.disk.low });
   const rank = (a: Attn) => ATTN_ORDER.indexOf(a.kind);
@@ -151,11 +163,12 @@ export function moveDo(m: Move): MoveDo | null {
   return null;
 }
 
-/** What tapping a move's row opens, as its button says it. */
-export function moveOpens(m: Move): string {
+/** What tapping a move's row opens, as its button says it. The review run is
+ * home's PRs only, so another host's merge opens the PR itself. */
+export function moveOpens(m: Move, host: string = HOME): string {
   switch (m.door.to) {
     case "pr":
-      return m.kind === "merge" ? "Review run" : "Open PR";
+      return m.kind === "merge" && host === HOME ? "Review run" : "Open PR";
     case "doc":
       return "Read plan";
     case "item":
@@ -171,14 +184,16 @@ export function moveOpens(m: Move): string {
  * agent proposed from a ready item the supervisor offers to start (#338).
  */
 export function recordLine(a: RecordAttn): { word: string; name: string; where: string; ask: string } {
+  // Another host's row says which (ADR-0026 §3), after where it's from there.
+  const from = (where = "") => [where, a.kind === "disk" || a.host === HOME ? "" : `on ${a.host}`].filter(Boolean).join(" · ");
   if (a.kind === "filed")
-    return { word: "Filed", name: filedLine(a), where: "", ask: a.items.map((i) => i.title).join(" · ") };
+    return { word: "Filed", name: filedLine(a), where: from(), ask: a.items.map((i) => i.title).join(" · ") };
   if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: "", ask: diskLine(a.low) };
   if (a.kind === "failed")
     return {
       word: "Failed",
       name: a.report.job,
-      where: a.host === HOME ? "" : `on ${a.host}`,
+      where: from(),
       ask: [outcome(a.report), headline(a.report)].filter(Boolean).join(" · "),
     };
   switch (a.what) {
@@ -186,21 +201,21 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
       return {
         word: "Decision",
         name: a.decision.title,
-        where: `${base(a.decision.project)} · ${a.decision.kind} #${a.decision.id}`,
+        where: from(`${base(a.decision.project)} · ${a.decision.kind} #${a.decision.id}`),
         ask: a.decision.fresh?.review ? "still true?" : "to accept or reject",
       };
     case "launch":
       return {
         word: "Ready",
         name: a.offer.title,
-        where: `${base(a.offer.project)}#${a.offer.number}`,
+        where: from(`${base(a.offer.project)}#${a.offer.number}`),
         ask: a.offer.why ? `start it? · ${a.offer.why}` : "start it?",
       };
     case "job":
       return {
         word: "Job",
         name: a.proposal.job.name,
-        where: `from ${proposer(a.proposal)}`,
+        where: from(`from ${proposer(a.proposal)}`),
         ask: a.proposal.was ? "a change to approve" : "a new job to approve",
       };
   }

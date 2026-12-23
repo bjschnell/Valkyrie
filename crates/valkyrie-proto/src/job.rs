@@ -4,7 +4,7 @@
 //! waits on the user. The daemon keeps the jobs and their run history across
 //! restarts and upgrades. A fire missed while it was down runs once on start.
 
-use crate::{ContextProfile, PushPolicy, SessionId};
+use crate::{ContextProfile, Place, PushPolicy, SessionId};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -41,6 +41,11 @@ pub struct Job {
     /// any output reports as usual.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// Where its reports go, whatever its folder (backlog #526): `None`, by the
+    /// folder (the chat folder or outside every listed repo: Chat; inside a
+    /// listed repo: the Inbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports: Option<Place>,
     pub run: JobRun,
 }
 
@@ -416,6 +421,7 @@ mod tests {
             timeout_secs: None,
             paused: false,
             quiet: false,
+            reports: None,
             run: JobRun::Agent {
                 agent: "claude".into(),
                 model: "haiku".into(),

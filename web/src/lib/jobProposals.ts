@@ -5,6 +5,8 @@
 // its path: nothing reads it here. The same fields as `valk jobs proposals`
 // (crates/valkyrie-proto's `job::spec`).
 import type { Job, JobProposal } from "../proto";
+import { HOME } from "./fleet";
+import { atHost } from "./routes";
 import { envLabel, joinArgv } from "./jobs";
 
 export interface SpecField {
@@ -65,5 +67,6 @@ export function specDiff(was: Job, job: Job): SpecChange[] {
 /** Who proposed it: `claude in assistant`. */
 export const proposer = (p: JobProposal) => (p.session_name ? `${p.by} in ${p.session_name}` : p.by);
 
-/** The Jobs dialog filled in with a proposal, to change before approving. */
-export const proposalHash = (id: number) => `#/jobs/proposal/${id}`;
+/** The Jobs dialog filled in with a proposal, to change before approving, on
+ * the host it was proposed on. */
+export const proposalHash = (id: number, host: string = HOME) => `#/jobs/proposal/${id}${atHost(host)}`;

@@ -923,7 +923,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 job,
                 job_name: None,
                 push: push.unwrap_or_default(),
-                quiet: false,
+                ..Default::default()
             });
             // Check before spawning so a failed attach can't leave a stray session behind.
             if attach {
