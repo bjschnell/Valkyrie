@@ -4,7 +4,7 @@
 // its runs, each linking to its report (which stays in History's Reports, #450)
 // and its session while that's open. Run now is the page's one primary button.
 // Adding and editing go to the daemon, so its checks are `valk jobs add`'s.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { AgentState, Job, JobRunRecord, JobView } from "../proto";
 import {
   canRetry,
@@ -24,17 +24,22 @@ import {
   triggerLabel,
   usageLine,
   when,
+  addHost,
+  hostRowLine,
+  mergeJobs,
   type Draft,
+  type JobsRow,
   type RunState,
 } from "../lib/jobs";
 import { reportHash } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
-import { answerJob, jobAct, jobRuns, jobsOn, putJob, sessionsOn, statusOn, useApp } from "../store";
+import { answerJob, jobAct, jobRuns, jobsOn, pickJobsHost, putJob, sessionsOn, statusOn, useApp } from "../store";
 import { proposer } from "../lib/jobProposals";
-import { HOME, sessionHash } from "../lib/fleet";
-import { HostGate, HostPicker, usePicked } from "./HostPicker";
+import { ALL, HOME, sessionHash } from "../lib/fleet";
+import { HostGate, HostPicker } from "./HostPicker";
+import { HostTag } from "./Connections";
 import { StateIcon } from "./bits";
 import { Back } from "./icons";
 import { EmptyState } from "./states";
@@ -46,7 +51,7 @@ const dot = (r: JobRunRecord | null | undefined): AgentState => (r ? DOT[runStat
 const pickRow = (i: number) =>
   document.querySelectorAll<HTMLElement>("[data-pick]")[i]?.scrollIntoView({ block: "nearest" });
 
-function JobRow({ v, picked, host }: { v: JobView; picked: boolean; host: string }) {
+function JobRow({ v, picked, host, tagged }: { v: JobView; picked: boolean; host: string; tagged: boolean }) {
   const now = useApp((s) => s.now);
   const j = v.job;
   return (
@@ -58,6 +63,7 @@ function JobRow({ v, picked, host }: { v: JobView; picked: boolean; host: string
             {j.name} <span className="job-cron">{j.cron}</span> <span className="job-next">· {nextLine(v)}</span>
           </span>
           <span className="row-sub">
+            {tagged && <HostTag host={host} />}
             {describeRun(j)}
             {j.quiet && " · quiet"}
             {v.last && ` · last ${runOutcome(v.last)}`}
@@ -69,11 +75,37 @@ function JobRow({ v, picked, host }: { v: JobView; picked: boolean; host: string
   );
 }
 
-/** The Jobs section: every job, in the order they were added. */
+/** A host whose jobs can't be listed now (#521): said in their place, never
+ * hidden. Not a job, so j/k pass it by and it has nothing to act on. */
+function HostRow({ host, line }: { host: string; line: string }) {
+  return (
+    <div className="row-slot">
+      <div className="row job-host-row">
+        <StateIcon state="idle" />
+        <span className="row-main">
+          <span className="row-name">{host}</span>
+          <span className="row-sub">{line}</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The Jobs section: every connected host's jobs by default (#521), each in
+ * the order it was added; the picker narrows it to one host. */
 export function JobsView() {
-  const host = usePicked();
-  const jobs = useApp((s) => jobsOn(s, host));
-  const list = jobs ?? [];
+  const picked = useApp((s) => s.jobsPicked);
+  const all = picked === ALL;
+  const home = useApp((s) => s.jobs);
+  const hosts = useApp((s) => s.hosts);
+  const one = useApp((s) => (all ? null : jobsOn(s, picked)));
+  const rows: JobsRow[] = useMemo(
+    () => (all ? mergeJobs(home, hosts) : (one ?? []).map((v) => ({ kind: "job", host: picked, v }))),
+    [all, home, hosts, one, picked],
+  );
+  const list = rows.filter((r): r is Extract<JobsRow, { kind: "job" }> => r.kind === "job");
+  // Loaded: home's list is in, and on one host, that host's.
+  const loaded = all ? home !== null : one !== null;
   const [sel, setSel] = useState(-1);
   const pick = (i: number) => {
     const next = Math.max(0, Math.min(list.length - 1, i));
@@ -81,19 +113,47 @@ export function JobsView() {
     pickRow(next);
   };
   const open = () => {
-    const v = list[sel];
-    if (v) location.hash = jobHash(v.job.name, host);
+    const r = list[sel];
+    if (r) location.hash = jobHash(r.v.job.name, r.host);
   };
-  const home = () => (location.hash = HASH.inbox);
-  const add = () => (location.hash = newJobHash(host));
+  const toInbox = () => (location.hash = HASH.inbox);
+  const add = () => (location.hash = newJobHash(all ? addHost(rows) : picked));
+  const choose = (h: string) => {
+    setSel(-1);
+    pickJobsHost(h);
+  };
   usePageKeys("jobs", {
     j: () => pick(sel + 1),
     k: () => pick(sel - 1),
     Enter: open,
     o: open,
     a: add,
-    Escape: () => (sel >= 0 ? setSel(-1) : home()),
+    Escape: () => (sel >= 0 ? setSel(-1) : toInbox()),
   });
+  const section = (
+    <section>
+      <h2 className="section-title">
+        Jobs <span className="count">{list.length}</span>
+      </h2>
+      <div className="list">
+        {(() => {
+          let i = -1;
+          return rows.map((r) => {
+            if (r.kind === "host") return <HostRow key={`@${r.host}`} host={r.host} line={hostRowLine[r.reach]} />;
+            i += 1;
+            return <JobRow key={`${r.v.job.name}@${r.host}`} v={r.v} picked={i === sel} host={r.host} tagged={all} />;
+          });
+        })()}
+        {loaded && rows.length === 0 && (
+          <EmptyState
+            title="No jobs yet"
+            hint="A job runs an agent or a command on a cron line, and files a report when it ends."
+            action={{ label: "New job", run: add }}
+          />
+        )}
+      </div>
+    </section>
+  );
   return (
     <div className="page">
       <header className="topbar">
@@ -101,32 +161,12 @@ export function JobsView() {
           <h1 className="title-name">Jobs</h1>
           <div className="title-sub">runs the daemon starts on a schedule</div>
         </div>
-        <HostPicker />
+        <HostPicker value={picked} onPick={choose} all />
         <button className="ghost" onClick={add} title="Add a job (a)">
           New job
         </button>
       </header>
-      <main className="inbox">
-        <HostGate host={host}>
-        <section>
-          <h2 className="section-title">
-            Jobs <span className="count">{list.length}</span>
-          </h2>
-          <div className="list">
-            {list.map((v, i) => (
-              <JobRow key={v.job.name} v={v} picked={i === sel} host={host} />
-            ))}
-            {jobs !== null && list.length === 0 && (
-              <EmptyState
-                title="No jobs yet"
-                hint="A job runs an agent or a command on a cron line, and files a report when it ends."
-                action={{ label: "New job", run: add }}
-              />
-            )}
-          </div>
-        </section>
-        </HostGate>
-      </main>
+      <main className="inbox">{all ? section : <HostGate host={picked} onHome={() => choose(ALL)} homeLabel="Show all hosts">{section}</HostGate>}</main>
     </div>
   );
 }
@@ -337,7 +377,11 @@ export function JobPage({ name, host }: { name: string; host: string }) {
 }
 
 /** Adds a job (`name` null) or edits one. What it says is the daemon's to check. */
-export function JobForm({ name, host, proposal }: { name: string | null; host: string; proposal?: number }) {
+export function JobForm({ name, host: at, proposal }: { name: string | null; host: string; proposal?: number }) {
+  // A new job chooses its host here (#521), starting where the address says;
+  // an edit or a proposal stays on its own.
+  const choosing = name === null && proposal === undefined;
+  const [host, setHost] = useState(at);
   // A proposed job (#522) fills the dialog, and saving approves it as edited.
   const proposed = useApp((s) => (proposal === undefined ? undefined : s.jobProposals.find((p) => p.id === proposal)));
   const stored = useApp((s) => (name === null ? undefined : jobsOn(s, host)?.find((x) => x.job.name === name)?.job));
@@ -388,10 +432,11 @@ export function JobForm({ name, host, proposal }: { name: string | null; host: s
             {proposed ? (proposed.was ? `Approve the change to ${proposed.job.name}` : "Approve a new job") : name === null ? "New job" : `Edit ${name}`}
           </h1>
           {proposed && <div className="title-sub">proposed by {proposer(proposed)}</div>}
-          {host !== HOME && <div className="title-sub">on {host}</div>}
+          {!choosing && host !== HOME && <div className="title-sub">on {host}</div>}
         </div>
+        {choosing && <HostPicker value={host} onPick={(h) => (setHost(h), setErr(null))} title="Which machine the job runs on" />}
       </header>
-      <HostGate host={host}>
+      <HostGate host={host} {...(choosing ? { onHome: () => setHost(HOME), homeLabel: "Put it on home" } : {})}>
       <main className="launcher job-form">
         {proposal !== undefined && !proposed && <p className="job-form-err">This proposal was answered or replaced.</p>}
         {(name === null && !proposed?.was) && (
