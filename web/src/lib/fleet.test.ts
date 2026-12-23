@@ -3,6 +3,7 @@ import {
   CLOSE,
   closeStatus,
   HOME,
+  ALL,
   hostChoices,
   hostName,
   merged,
@@ -111,5 +112,10 @@ describe("hostChoices", () => {
 
   it("keeps the picked host choosable after it drops, so the screen can say so", () => {
     expect(hostChoices(hosts, "laptop").find((c) => c.host === "laptop")).toEqual({ host: "laptop", label: "laptop (unreachable)", disabled: false });
+  });
+
+  it("leads with all hosts on Jobs (#521)", () => {
+    expect(hostChoices(hosts, ALL, true).map((c) => c.host)).toEqual([ALL, HOME, "box", "laptop"]);
+    expect(hostChoices(hosts, HOME).some((c) => c.host === ALL)).toBe(false);
   });
 });

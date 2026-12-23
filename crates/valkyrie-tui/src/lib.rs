@@ -370,6 +370,8 @@ struct App {
     hosts_seen: std::collections::HashMap<String, u64>,
     /// The hosts' answers, while a check is out, and when it went.
     probe_rx: Option<tokio::sync::oneshot::Receiver<Vec<valkyrie_proto::HostProbe>>>,
+    /// The Jobs page's one check of the other hosts (#521), while it's out.
+    jobs_probe_rx: Option<tokio::sync::oneshot::Receiver<Vec<valkyrie_proto::HostProbe>>>,
     probed_at: Option<Instant>,
     /// What following main last did, as the daemon said when the settings panel
     /// opened (backlog #377); shown under the panel on its row.
@@ -621,6 +623,7 @@ impl App {
             conn_page: None,
             hosts_seen: Default::default(),
             probe_rx: None,
+            jobs_probe_rx: None,
             probed_at: None,
             follow_status: None,
             digest: None,
@@ -789,6 +792,7 @@ impl App {
                     }
                     // What the hosts said, and asking again, while their page is open.
                     self.conn_tick();
+                    self.jobs_tick();
                     self.move_tick();
                     // An editor that ended while you were elsewhere.
                     self.finish_edit().await;
@@ -3233,6 +3237,46 @@ impl App {
         }
     }
 
+    /// Opens Jobs: this machine's jobs, then the other hosts (#521), each
+    /// asked once whether it answers. Not under `--remote`: that machine's
+    /// `hosts` aren't this one's to open.
+    async fn open_jobs(&mut self) {
+        let mut page = jobs::Page::list();
+        self.jobs_probe_rx = None;
+        if remote().is_none()
+            && let Ok(Ok(hosts)) = tokio::time::timeout(PREVIEW_WAIT, self.client.hosts(None)).await
+            && !hosts.is_empty()
+        {
+            if let Some(probe) = PROBE_HOSTS.get() {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let (asked, probe) = (hosts.clone(), *probe);
+                std::thread::spawn(move || {
+                    let _ = tx.send(probe(&asked));
+                });
+                self.jobs_probe_rx = Some(rx);
+            }
+            page.hosts_listed(hosts);
+        }
+        self.jobs_page = Some(page);
+    }
+
+    /// Each second: the hosts' answers on the Jobs page, when they come.
+    fn jobs_tick(&mut self) {
+        let Some(rx) = &mut self.jobs_probe_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(probes) => {
+                if let Some(page) = &mut self.jobs_page {
+                    page.probed(probes);
+                }
+                self.jobs_probe_rx = None;
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            Err(_) => self.jobs_probe_rx = None,
+        }
+    }
+
     /// Opens host `name`'s sessions: `valk --remote NAME` in a session of its
     /// own, or the one already open for it.
     async fn open_host(&mut self, name: String) {
@@ -3885,7 +3929,7 @@ impl App {
             Section::Inbox => {}
             Section::Chat => self.open_chats().await,
             Section::Backlog => self.open_backlog().await,
-            Section::Jobs => self.jobs_page = Some(jobs::Page::list()),
+            Section::Jobs => self.open_jobs().await,
             Section::Memory => self.open_memory(memory::Tab::Decisions).await,
             Section::History => self.open_digest().await,
         }
@@ -5886,6 +5930,11 @@ impl App {
                 return false;
             }
             jobs::Do::Say(text) => self.say(text),
+            jobs::Do::OpenHost(name) => {
+                self.jobs_page = None;
+                self.open_host(name).await;
+                return false;
+            }
             jobs::Do::Runs(name) => {
                 match self
                     .client

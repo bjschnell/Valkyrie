@@ -56,6 +56,7 @@ mod wiki;
 pub mod work;
 mod worktree;
 
+pub use jobs::service_warnings;
 pub use restore::path as restore_path;
 pub use usage::agent_above;
 
@@ -173,6 +174,20 @@ impl Drop for Claim {
 #[cfg(unix)]
 const CLAIM_RETRY: Duration = Duration::from_secs(2);
 
+/// `claim` refused: another daemon holds the state dir. A daemon started as a
+/// boot service exits cleanly on it, so the service manager doesn't restart it
+/// over and over beside the one already serving (backlog #523).
+#[derive(Debug)]
+pub struct Claimed(String);
+
+impl std::fmt::Display for Claimed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Claimed {}
+
 /// Claims `state_dir` on this machine for the daemon on `socket`, and records the
 /// socket for clients to follow (`valkyrie_proto::claimed_socket`). Refused while
 /// another daemon holds it. The lock is close-on-exec, except across an upgrade's
@@ -196,11 +211,12 @@ pub fn claim(state_dir: &Path, socket: &Path) -> Result<Claim> {
         Err(std::fs::TryLockError::WouldBlock) => {
             let mut held = String::new();
             let _ = file.read_to_string(&mut held);
-            anyhow::bail!(
+            return Err(Claimed(format!(
                 "a daemon already serves {} on this machine, on {}; use that one, or stop it first",
                 state_dir.display(),
                 held.trim_end()
-            );
+            ))
+            .into());
         }
         Err(std::fs::TryLockError::Error(e)) => {
             return Err(e).with_context(|| format!("lock {}", path.display()));

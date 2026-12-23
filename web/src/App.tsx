@@ -26,7 +26,7 @@ import { isRecord, RecordCard, useAttention } from "./components/Attention";
 import { waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
 import { HASH, memoryShelf, moved, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
-import { HOME, parseSessionHash, sessionKey } from "./lib/fleet";
+import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
 import { parseReportHash } from "./lib/reports";
 import { shortcutsKey } from "./lib/shortcuts";
@@ -36,7 +36,7 @@ import { Settings } from "./components/Settings";
 import { OfflineBanner } from "./components/states";
 import { Toast } from "./components/Toast";
 import { Rail, TabBar, type NavKey } from "./components/Nav";
-import { close, connect, open, pickHost, useApp } from "./store";
+import { close, connect, open, pickHost, pickJobsHost, useApp } from "./store";
 import { getJson } from "./lib/api";
 import { keyed } from "./lib/input";
 import { setPacks, type Pack } from "./lib/theme";
@@ -174,9 +174,14 @@ export function App() {
   // same host (#492). Waits for the host list on a fresh load.
   const thingHost = at.page === "item" || at.page === "doc" || at.page === "job" || at.page === "job-form" ? at.host : null;
   const hostKnown = useApp((s) => thingHost !== null && (thingHost === HOME || !!s.hosts[thingHost]));
+  // Jobs keeps a pick of its own (#521): all hosts stays all hosts, since that
+  // list shows the job too; a single-host pick follows the job's host.
+  const jobThing = at.page === "job" || at.page === "job-form";
   useEffect(() => {
-    if (thingHost !== null && hostKnown) pickHost(thingHost);
-  }, [thingHost, hostKnown]);
+    if (thingHost === null || !hostKnown) return;
+    if (!jobThing) pickHost(thingHost);
+    else if (useApp.getState().jobsPicked !== ALL) pickJobsHost(thingHost);
+  }, [thingHost, hostKnown, jobThing]);
 
   // The session the right pane opened by itself (#248), while it's followed.
   const followed = useRef<{ pending: number | null; id: number | null }>({ pending: null, id: null });

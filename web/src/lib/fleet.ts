@@ -9,6 +9,9 @@ import { age } from "./time";
 
 /** The home daemon's key. No machine name is empty, so it can't collide. */
 export const HOME = "";
+/** The Jobs screen's pick for every connected host at once (#521). No `hosts`
+ * entry can be it: a machine name has no `*`. */
+export const ALL = "*";
 
 /** The close codes the home server's host proxy ends a pipe with (#486). */
 export const CLOSE = {
@@ -118,14 +121,16 @@ export interface HostChoice {
 /**
  * The picker's choices: home first, then each paired host by name. One that
  * isn't connected says why and can't be picked, unless it's picked already:
- * it stays, so the screen can say it dropped.
+ * it stays, so the screen can say it dropped. With `all`, "all hosts" leads.
  */
-export function hostChoices(hosts: Record<string, { paired: boolean; status: Status | null }>, picked: string): HostChoice[] {
+export function hostChoices(hosts: Record<string, { paired: boolean; status: Status | null }>, picked: string, all = false): HostChoice[] {
   const far = Object.entries(hosts)
     .filter(([name, h]) => h.paired || name === picked)
     .map(([name, h]) => {
       const r = reach(h.status, h.paired);
       return { host: name, label: r === "connected" ? name : `${name} (${r})`, disabled: r !== "connected" && name !== picked };
     });
-  return [{ host: HOME, label: "home", disabled: false }, ...far];
+  const home = { host: HOME, label: "home", disabled: false };
+  // Jobs (#521) lists every host at once first, and starts there.
+  return all ? [{ host: ALL, label: "all hosts", disabled: false }, home, ...far] : [home, ...far];
 }
