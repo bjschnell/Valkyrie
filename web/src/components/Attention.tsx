@@ -40,6 +40,7 @@ export function useAttention(): Attn[] {
       launches: h.launches,
       items: h.items,
       jobProposals: h.jobProposals,
+      disk: h.disk,
     }));
     const failed = waitingReports(
       reports,
@@ -246,13 +247,14 @@ function LaunchCard({ offer, host }: { offer: LaunchOffer; host: string }) {
 }
 
 /** A disk running low: how much is free on each, and Free space, which deletes
- * every worktree's cargo `target/` nothing built in for an hour. */
+ * every worktree's cargo `target/` nothing built in for an hour, on the host
+ * that's low. */
 function DiskCard({ a }: { a: Extract<RecordItem, { kind: "disk" }> }) {
   const [busy, setBusy] = useState(false);
   const free = async () => {
     setBusy(true);
     try {
-      await freeDisk();
+      await freeDisk(a.host);
     } finally {
       setBusy(false);
     }
@@ -261,7 +263,7 @@ function DiskCard({ a }: { a: Extract<RecordItem, { kind: "disk" }> }) {
     <section className="supervisor-card">
       <div className="supervisor-card-head">
         <span className="tag">disk</span>
-        <span className="supervisor-card-title">Disk low</span>
+        <span className="supervisor-card-title">Disk low{a.host !== HOME && ` on ${a.host}`}</span>
       </div>
       <ul className="attn-filed-list">
         {a.low.map((d) => (
