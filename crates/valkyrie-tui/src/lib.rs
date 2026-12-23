@@ -5643,8 +5643,10 @@ impl App {
                     self.reports_page = None;
                     self.go_section(Section::Jobs).await;
                     let jobs = self.jobs.clone().unwrap_or_default();
-                    self.jobs_page = Some(jobs::Page::opened(&name, &jobs));
-                    self.jobs_do(jobs::Do::Runs(name)).await;
+                    if let Some(page) = &mut self.jobs_page {
+                        page.open_on(&name, &jobs);
+                        self.jobs_do(jobs::Do::Runs(name)).await;
+                    }
                     return;
                 }
                 // As the job page's `r` does: running a job is the user's (#479).
