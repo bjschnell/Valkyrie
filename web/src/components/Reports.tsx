@@ -1,16 +1,18 @@
 // Reports (#450): what unattended runs left. The Inbox lists the unread ones in a
 // section of their own beside Needs you, never in it. History's Reports tab holds
 // home's all and each connected host's (#510). A report's page shows the run's
-// final message and marks it read. Another host's reports (#503) are tagged, with
+// final message and marks it read, and offers its job: open it, or run it again
+// (#528), on the report's host. Another host's reports (#503) are tagged, with
 // a page at `#/report/7@box`.
 import { useEffect, useState } from "react";
 import type { RunReport, SessionInfo } from "../proto";
-import { allReports, headline, outcome, reportHash, reportSession } from "../lib/reports";
+import { jobHash } from "../lib/jobs";
+import { allReports, headline, outcome, reportHash, reportJob, reportSession } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
-import { readReport, useApp } from "../store";
+import { jobAct, jobsOn, readReport, toast, useApp } from "../store";
 import { HostTag } from "./Connections";
 import { StateIcon } from "./bits";
 import { Back } from "./icons";
@@ -116,19 +118,26 @@ export function ReportsView() {
 // One list for "none", so the selector's answer stays the same between renders.
 const NO_SESSIONS: SessionInfo[] = [];
 
-/** One report on `host`: the run's final message. Opening it marks it read. */
+/** One report on `host`: the run's final message. Opening it marks it read. A
+ * scheduled job's report opens that job and runs it again, while it's there. */
 export function ReportView({ id, host = HOME }: { id: number; host?: string }) {
   const far = host !== HOME;
   const r = useApp((s) => (far ? s.hosts[host]?.reports : s.reports)?.find((x) => x.id === id));
   const sessions = useApp((s) => (far ? s.hosts[host]?.sessions : s.sessions) ?? NO_SESSIONS);
   const now = useApp((s) => s.now);
   const status = useApp((s) => (far ? (s.hosts[host]?.status ?? null) : s.status));
+  const jobs = useApp((s) => jobsOn(s, host));
   useEffect(() => {
     if (status === "open" && r && !r.read) void readReport(r.id, host);
   }, [status, r, host]);
   const session = r ? reportSession(r, sessions) : null;
   const openSession = () => session && (location.hash = sessionHash(session.id, host));
-  usePageKeys("report", { q: back, Escape: back, s: openSession });
+  const job = r ? reportJob(r, jobs) : null;
+  const noJob = () => toast(r ? `${r.job} isn't a scheduled job here` : "No such report");
+  const openJob = () => (job ? (location.hash = jobHash(job, host)) : noJob());
+  // The job page's Run now, on the report's host: running a job is the user's (#479).
+  const runAgain = () => (job ? void jobAct({ do: "run", name: job, retry: false }, `${job} started`, host) : noJob());
+  usePageKeys("report", { q: back, Escape: back, s: openSession, o: openJob, r: runAgain });
   return (
     <div className="page">
       <header className="topbar">
@@ -168,6 +177,16 @@ export function ReportView({ id, host = HOME }: { id: number; host?: string }) {
             <div className="run-report-state">
               <StateIcon state={r.ok ? "review_ready" : "blocked"} /> {outcome(r)}
             </div>
+            {job && (
+              <div className="job-actions">
+                <button className="ghost" onClick={runAgain} title={`Start a run of ${job} now (r)`}>
+                  Run again
+                </button>
+                <button className="ghost" onClick={openJob} title={`${job}'s page: its schedule and runs (o)`}>
+                  Open job
+                </button>
+              </div>
+            )}
             {r.message ? <Markdown text={r.message} /> : <p className="run-report-empty">The run left no message.</p>}
           </article>
         )}

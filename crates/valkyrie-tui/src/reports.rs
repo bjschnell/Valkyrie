@@ -2,14 +2,15 @@
 //! unread ones in a group of their own beside Needs you, never in it. ↩ on one
 //! opens it here. `u` on the home screen opens the whole list, which is
 //! History's Reports: read ones included, newest first. Opening a report marks
-//! it read.
+//! it read. A scheduled job's report opens its job (`o`) and runs it again
+//! (`r`, backlog #528), while the job is there.
 
 use crate::theme::Theme;
 use crate::{age, fit, next_key};
 use ratatui::style::{self, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
-use valkyrie_proto::{RunReport, SessionId};
+use valkyrie_proto::{JobView, RunReport, SessionId};
 
 /// What a key on the page asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +20,10 @@ pub(crate) enum Do {
     Read(u64),
     /// Attach to the run's session, while it's there.
     Attach(SessionId),
+    /// Open the report's job on the Jobs page.
+    OpenJob(String),
+    /// Run the report's job now, as the job page's `r` does.
+    RunJob(String),
     Say(String),
 }
 
@@ -43,6 +48,25 @@ pub(crate) fn outcome(r: &RunReport) -> String {
     }
 }
 
+/// The job a report is a run of, if it's among `jobs` (backlog #528): its
+/// `job_name`, which the daemon that ran it sets; or, on a report filed before
+/// that, its label, or the label less a fallback run's " (fallback …)". None
+/// for a run started by hand, a job that's gone, or jobs not read yet.
+pub(crate) fn report_job(r: &RunReport, jobs: Option<&[JobView]>) -> Option<String> {
+    let jobs = jobs?;
+    let has = |name: &str| jobs.iter().any(|v| v.job.name == name);
+    let name = match &r.job_name {
+        Some(name) => name.as_str(),
+        None if has(&r.job) => &r.job,
+        None => r
+            .job
+            .strip_suffix(')')
+            .and_then(|j| j.rsplit_once(" (fallback "))
+            .map(|(base, _)| base)?,
+    };
+    has(name).then(|| name.to_owned())
+}
+
 impl Page {
     /// The list, from History.
     pub(crate) fn list() -> Self {
@@ -65,13 +89,15 @@ impl Page {
 
     /// Keys while the page is open. On the list: j/k pick, ↩ reads it, Esc or
     /// `q` closes. Reading: j/k scroll, `s` opens the run's session while it's
-    /// there, Esc or `q` goes back. `session` says whether report `id`'s run
-    /// is still a live session.
+    /// there, `o` opens its job and `r` runs it again while that's there, Esc
+    /// or `q` goes back. `session` says whether report `id`'s run is still a
+    /// live session, `job` which job it's a run of.
     pub(crate) fn keys(
         &mut self,
         mut bytes: &[u8],
         reports: &[RunReport],
         session: impl Fn(&RunReport) -> Option<SessionId>,
+        job: impl Fn(&RunReport) -> Option<String>,
     ) -> Vec<Do> {
         let mut out = Vec::new();
         while !bytes.is_empty() {
@@ -89,6 +115,14 @@ impl Page {
                     b"s" => match r.and_then(&session) {
                         Some(s) => out.push(Do::Attach(s)),
                         None => out.push(Do::Say("its session is gone".into())),
+                    },
+                    b"o" | b"r" => match (r.and_then(&job), r) {
+                        (Some(name), _) if key == b"o" => out.push(Do::OpenJob(name)),
+                        (Some(name), _) => out.push(Do::RunJob(name)),
+                        (None, Some(r)) => {
+                            out.push(Do::Say(format!("{} isn't a scheduled job here", r.job)))
+                        }
+                        (None, None) => {}
                     },
                     _ if back && self.from_inbox => out.push(Do::Close),
                     _ if back => {
@@ -127,6 +161,7 @@ impl Page {
         frame: &mut ratatui::Frame,
         reports: &[RunReport],
         has_session: impl Fn(&RunReport) -> bool,
+        has_job: impl Fn(&RunReport) -> bool,
         now_ms: u64,
         t: &Theme,
     ) {
@@ -171,6 +206,10 @@ impl Page {
                 let skip = self.scroll.min(lines.len().saturating_sub(room));
                 let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
                 let mut hints = Vec::new();
+                if has_job(r) {
+                    hints.extend(hint(" r ", "run again "));
+                    hints.extend(hint(" o ", "job "));
+                }
                 if has_session(r) {
                     hints.extend(hint(" s ", "session "));
                 }
@@ -272,6 +311,7 @@ mod tests {
         RunReport {
             id,
             job: "mail".into(),
+            job_name: None,
             session: 3,
             started: 0,
             cwd: "/".into(),
@@ -286,34 +326,91 @@ mod tests {
         }
     }
 
+    fn no_job(_: &RunReport) -> Option<String> {
+        None
+    }
+
     #[test]
     fn the_list_reads_one_and_marks_it_read_once() {
         let list = [report(2, true, false), report(1, false, true)];
         let mut page = Page::list();
         let alive = |_: &RunReport| Some(3);
-        assert_eq!(page.keys(b"\r", &list, alive), [Do::Read(2)]);
+        assert_eq!(page.keys(b"\r", &list, alive, no_job), [Do::Read(2)]);
         assert_eq!(page.read_id(), Some(2));
-        assert_eq!(page.keys(b"s", &list, alive), [Do::Attach(3)]);
+        assert_eq!(page.keys(b"s", &list, alive, no_job), [Do::Attach(3)]);
         // Esc goes back to the list, then closes it.
-        assert!(page.keys(b"\x1b", &list, alive).is_empty());
+        assert!(page.keys(b"\x1b", &list, alive, no_job).is_empty());
         assert_eq!(page.read_id(), None);
         // A read one opens without marking it again.
-        assert!(page.keys(b"j\r", &list, alive).is_empty());
+        assert!(page.keys(b"j\r", &list, alive, no_job).is_empty());
         assert_eq!(page.read_id(), Some(1));
         assert_eq!(
-            page.keys(b"s", &list, |_| None),
+            page.keys(b"s", &list, |_| None, no_job),
             [Do::Say("its session is gone".into())]
         );
-        page.keys(b"q", &list, alive);
-        assert_eq!(page.keys(b"q", &list, alive), [Do::Close]);
+        page.keys(b"q", &list, alive, no_job);
+        assert_eq!(page.keys(b"q", &list, alive, no_job), [Do::Close]);
     }
 
     #[test]
     fn one_opened_from_the_inbox_closes_back_to_it() {
         let list = [report(2, true, false)];
         let mut page = Page::reading(2);
-        assert_eq!(page.keys(b"\x1b", &list, |_| None), [Do::Close]);
+        assert_eq!(page.keys(b"\x1b", &list, |_| None, no_job), [Do::Close]);
         assert_eq!(outcome(&list[0]), "done");
         assert_eq!(outcome(&report(1, false, false)), "asked a question");
+    }
+
+    #[test]
+    fn a_job_report_opens_its_job_and_runs_it_again() {
+        let list = [report(2, true, false)];
+        let mut page = Page::reading(2);
+        let mail = |_: &RunReport| Some("mail".to_owned());
+        assert_eq!(
+            page.keys(b"o", &list, |_| None, mail),
+            [Do::OpenJob("mail".into())]
+        );
+        assert_eq!(
+            page.keys(b"r", &list, |_| None, mail),
+            [Do::RunJob("mail".into())]
+        );
+        // A run started by hand, or a job that's gone, has none.
+        assert_eq!(
+            page.keys(b"r", &list, |_| None, no_job),
+            [Do::Say("mail isn't a scheduled job here".into())]
+        );
+    }
+
+    #[test]
+    fn a_report_finds_its_job_by_name_or_an_older_reports_label() {
+        let views = |names: &[&str]| -> Vec<JobView> {
+            names
+                .iter()
+                .map(|n| crate::jobs::tests::view(n, None))
+                .collect()
+        };
+        let named = |label: &str, name: Option<&str>| RunReport {
+            job: label.into(),
+            job_name: name.map(Into::into),
+            ..report(1, true, false)
+        };
+        let jobs = views(&["mail"]);
+        let jobs = Some(jobs.as_slice());
+        let found = |r: RunReport| report_job(&r, jobs);
+        // The daemon named it: that, while the job is there.
+        assert_eq!(
+            found(named("mail (fallback haiku)", Some("mail"))).as_deref(),
+            Some("mail")
+        );
+        assert_eq!(found(named("gone", Some("gone"))), None);
+        // An older report: its label, or the label less the fallback.
+        assert_eq!(found(named("mail", None)).as_deref(), Some("mail"));
+        assert_eq!(
+            found(named("mail (fallback anthropic/haiku)", None)).as_deref(),
+            Some("mail")
+        );
+        // Started by hand, or jobs not read yet: none.
+        assert_eq!(found(named("by-hand", None)), None);
+        assert_eq!(report_job(&named("mail", None), None), None);
     }
 }

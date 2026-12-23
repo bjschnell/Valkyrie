@@ -921,6 +921,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
         }) => {
             let unattended = unattended.map(|job| valkyrie_proto::Unattended {
                 job,
+                job_name: None,
                 push: push.unwrap_or_default(),
                 quiet: false,
             });

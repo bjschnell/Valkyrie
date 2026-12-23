@@ -89,6 +89,7 @@ impl Reports {
         let report = RunReport {
             id: book.next,
             job: run.job.clone(),
+            job_name: run.job_name.clone(),
             session,
             started,
             cwd,
@@ -325,6 +326,7 @@ mod tests {
     fn run() -> Unattended {
         Unattended {
             job: "mail".into(),
+            job_name: None,
             push: PushPolicy::Always,
             quiet: false,
         }
@@ -549,6 +551,7 @@ mod tests {
         let mk = |id: u64, read: bool, at_ms: u64| RunReport {
             id,
             job: "j".into(),
+            job_name: None,
             session: 1,
             started: 0,
             cwd: "/".into(),

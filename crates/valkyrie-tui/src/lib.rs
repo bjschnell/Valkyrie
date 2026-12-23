@@ -5626,10 +5626,17 @@ impl App {
             .iter()
             .filter_map(|r| self.report_session(r).map(|s| (r.id, s)))
             .collect();
+        let jobs = self.jobs.as_deref();
         let Some(page) = &mut self.reports_page else {
             return;
         };
-        for act in page.keys(bytes, &self.reports, |r| live.get(&r.id).copied()) {
+        let acts = page.keys(
+            bytes,
+            &self.reports,
+            |r| live.get(&r.id).copied(),
+            |r| reports::report_job(r, jobs),
+        );
+        for act in acts {
             match act {
                 reports::Do::Close => {
                     self.reports_page = None;
@@ -5642,6 +5649,21 @@ impl App {
                     self.reports_page = None;
                     self.attach(id).await;
                     return;
+                }
+                // Jobs, on the report's job (backlog #528).
+                reports::Do::OpenJob(name) => {
+                    self.reports_page = None;
+                    self.go_section(Section::Jobs).await;
+                    let jobs = self.jobs.clone().unwrap_or_default();
+                    if let Some(page) = &mut self.jobs_page {
+                        page.open_on(&name, &jobs);
+                        self.jobs_do(jobs::Do::Runs(name)).await;
+                    }
+                    return;
+                }
+                // As the job page's `r` does: running a job is the user's (#479).
+                reports::Do::RunJob(name) => {
+                    self.jobs_do(jobs::Do::Run { name, retry: false }).await;
                 }
             }
         }
@@ -7479,6 +7501,7 @@ impl App {
                     frame,
                     &self.reports,
                     |r| self.report_session(r).is_some(),
+                    |r| reports::report_job(r, self.jobs.as_deref()).is_some(),
                     now_ms(),
                     self.settings.theme,
                 );
@@ -13525,6 +13548,7 @@ mod tests {
         let report = |id: u64, ok: bool, read: bool| RunReport {
             id,
             job: "mail".into(),
+            job_name: None,
             session: 1,
             started: 0,
             cwd: "/home/u".into(),
@@ -13611,6 +13635,89 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A scheduled job's report runs it again (`r`, as the job page's `r`
+    /// does) and opens it on the Jobs page (`o`), backlog #528. A report from
+    /// a run started by hand offers neither.
+    #[tokio::test]
+    async fn a_job_report_runs_its_job_again_and_opens_it() {
+        use valkyrie_proto::{ClientMsg, JobAction};
+        let dir =
+            std::env::temp_dir().join(format!("valkyrie-tui-report-job-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        let report = |id: u64, job: &str, job_name: Option<&str>| RunReport {
+            id,
+            job: job.into(),
+            job_name: job_name.map(Into::into),
+            session: 1,
+            started: 0,
+            cwd: "/home/u".into(),
+            agent: "claude".into(),
+            ok: false,
+            why: Some("exited 1".into()),
+            message: "no mail server".into(),
+            at_ms: 0,
+            read: true,
+            push: Default::default(),
+            waiting: false,
+        };
+        app.on_push(ServerMsg::Reports {
+            items: vec![
+                report(2, "mail (fallback haiku)", Some("mail")),
+                report(1, "by-hand", None),
+            ],
+        })
+        .unwrap();
+        app.on_push(ServerMsg::Jobs {
+            jobs: vec![crate::jobs::tests::view("mail", None)],
+            proposals: Vec::new(),
+        })
+        .unwrap();
+        let asked = || -> Vec<JobAction> {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter_map(|m| match m {
+                    ClientMsg::Jobs { action, .. } => Some(action.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // The hand-started one: nothing goes to the daemon.
+        app.open_report(1).await;
+        app.on_input(b"r".to_vec()).await;
+        assert!(asked().is_empty());
+        app.on_input(b"\x1b".to_vec()).await;
+
+        app.open_report(2).await;
+        app.on_input(b"r".to_vec()).await;
+        assert_eq!(
+            asked(),
+            [JobAction::Run {
+                name: "mail".into(),
+                retry: false
+            }]
+        );
+        assert!(app.reports_page.is_some(), "r stays on the report");
+        app.on_input(b"o".to_vec()).await;
+        assert!(app.reports_page.is_none());
+        assert_eq!(app.section(), Section::Jobs);
+        assert_eq!(
+            app.jobs_page.as_ref().and_then(jobs::Page::open_job),
+            Some("mail")
+        );
+        assert_eq!(
+            asked().last(),
+            Some(&JobAction::History {
+                name: Some("mail".into())
+            })
+        );
+        // Esc goes to the list, as from a job opened there.
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.jobs_page.as_ref().is_some_and(jobs::Page::at_list));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A job's failed run that waits (backlog #527) is a Needs-you row,
     /// counted, not a Reports row; its preview shows what went wrong, and ↩
     /// opens the report, which marks it read.
@@ -13623,6 +13730,7 @@ mod tests {
         let report = |id: u64, ok: bool, waiting: bool| RunReport {
             id,
             job: format!("job{id}"),
+            job_name: None,
             session: 1,
             started: 0,
             cwd: "/home/u".into(),

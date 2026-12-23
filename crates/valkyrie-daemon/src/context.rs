@@ -877,6 +877,7 @@ mod tests {
         };
         let job = spawn(Some(Unattended {
             job: "backup".into(),
+            job_name: None,
             push: Default::default(),
             quiet: false,
         }));

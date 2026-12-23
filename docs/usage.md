@@ -537,6 +537,11 @@ Reports lists every connected host's too, read or not, tagged the same way, and
 a job's page links each run's report, whichever host it's on. In the TUI,
 `valk --remote <host>` shows that host's reports.
 
+A scheduled job's report links back to its job: **Open job** (`o`) goes to the
+job's page, and **Run again** (`r`) starts a run now, as the job page's Run now
+does. Both act on the host the report came from. A run started by hand with
+`valk new --unattended`, or one whose job was removed, has neither.
+
 `--push` sets when a report goes to your phone: `always`, `failure` (the
 default) or `never`. A push goes out as soon as the report is filed, whether or
 not you're at the desk. Tapping it opens the report.
