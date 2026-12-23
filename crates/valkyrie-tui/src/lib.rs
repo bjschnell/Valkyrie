@@ -3662,6 +3662,7 @@ impl App {
         }
         rows.extend((0..self.queue.len()).map(InboxRow::Queue));
         rows.extend((0..self.moves.len()).map(InboxRow::Move));
+        rows.extend(self.failed_reports().map(|r| InboxRow::Failed(r.id)));
         if !self.proposals.is_empty() {
             rows.push(InboxRow::Decide);
         }
@@ -3678,9 +3679,17 @@ impl App {
         rows
     }
 
-    /// Unattended runs' reports nobody has opened yet, newest first.
+    /// Unattended runs' reports nobody has opened yet, newest first, but for
+    /// the failed runs waiting in Needs you (`failed_reports`).
     fn unread_reports(&self) -> impl Iterator<Item = &RunReport> {
-        self.reports.iter().filter(|r| !r.read)
+        self.reports.iter().filter(|r| !r.read && !report_waits(r))
+    }
+
+    /// Jobs' latest failed runs, waiting in Needs you until their report is
+    /// opened or a later run of the job ends (backlog #527), oldest first.
+    /// This daemon's only: the TUI is home-only (#488).
+    fn failed_reports(&self) -> impl Iterator<Item = &RunReport> {
+        self.reports.iter().rev().filter(|r| report_waits(r))
     }
 
     /// The run's session while it's still there: after a daemon restart
@@ -4596,6 +4605,7 @@ impl App {
             + self.moves.len()
             + self.proposals.len()
             + self.job_proposals.len()
+            + self.failed_reports().count()
             + self.launches.len()
             + self.filed().len()
             + usize::from(!self.disk.is_empty())
@@ -5228,7 +5238,9 @@ impl App {
                     }
                     Some(InboxRow::Ready) => self.open_supervisor().await,
                     Some(InboxRow::Disk) => self.free_disk(),
-                    Some(InboxRow::Report(id)) => self.open_report(id).await,
+                    Some(InboxRow::Report(id) | InboxRow::Failed(id)) => {
+                        self.open_report(id).await;
+                    }
                     // Triage in the backlog, from the oldest.
                     Some(InboxRow::Filed) => {
                         if let Some(id) = self.filed().first().map(|i| i.id) {
@@ -8028,6 +8040,7 @@ impl App {
                 }
                 Some(InboxRow::Ready) => hint("↩", "supervisor", HomeKey::Enter),
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
+                Some(InboxRow::Failed(_)) => hint("↩", "open report", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
                 Some(_) => {
                     match self.close_offer() {
@@ -8341,6 +8354,7 @@ impl App {
                 InboxRow::Move(m) => move_row(&self.moves[m], now, width, t),
                 InboxRow::Decide => self.decide_row(now, width),
                 InboxRow::Job(id) => self.job_row(id, now, width),
+                InboxRow::Failed(id) => self.failed_row(id, now, width),
                 InboxRow::Ready => self.ready_row(now, width),
                 InboxRow::Filed => self.filed_row(now, width),
                 InboxRow::Disk => self.disk_row(width),
@@ -8460,6 +8474,28 @@ impl App {
     }
 
     /// The low-disk row: `■ disk low`, then what's free on each.
+    /// A job's failed run (backlog #527): `■ failed`, its job, how it went
+    /// and its first line. The blocked color: it's a state.
+    fn failed_row(&self, id: u64, now: u64, width: usize) -> Line<'static> {
+        let t = self.settings.theme;
+        let Some(r) = self.reports.iter().find(|r| r.id == id) else {
+            return Line::default();
+        };
+        let text = [reports::outcome(r), r.headline().to_owned()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        record_row(
+            "■".fg(t.blocked),
+            &format!("failed {}", r.job),
+            vec![text.fg(t.secondary())],
+            age(r.at_ms, now),
+            width,
+            t,
+        )
+    }
+
     fn disk_row(&self, width: usize) -> Line<'static> {
         let t = self.settings.theme;
         let text = self
@@ -8635,6 +8671,32 @@ impl App {
             let inner = block.inner(area);
             frame.render_widget(block, area);
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+            return;
+        }
+        if let Some(InboxRow::Failed(id)) = self.row()
+            && let Some(r) = self.reports.iter().find(|r| r.id == id)
+        {
+            let mut lines = vec![
+                Line::from(reports::outcome(r).fg(t.blocked).bold()),
+                Line::from(short_path(&r.cwd).fg(t.muted)),
+                Line::default(),
+            ];
+            lines.extend(
+                r.message
+                    .lines()
+                    .take(20)
+                    .map(|l| Line::from(l.to_owned().fg(t.fg))),
+            );
+            lines.push(Line::default());
+            lines.push(Line::from(
+                "↩ open the report · it waits here until you open it or the job's next run ends"
+                    .fg(t.muted),
+            ));
+            let title = format!(" {} failed ", r.job);
+            let block = frame_block(Line::from(title.fg(t.fg).bold()), t);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
             return;
         }
         if let Some(InboxRow::Job(id)) = self.row()
@@ -11464,6 +11526,9 @@ enum InboxRow {
     /// A job an agent proposed (backlog #522), by its id: a row each, since
     /// each is approved on its own spec.
     Job(u64),
+    /// A job's latest failed run (backlog #527), by its report's id: it
+    /// waits on you until the report is opened or the job runs again.
+    Failed(u64),
     /// Backlog items the supervisor offers to start, as one row.
     Ready,
     /// Items agents filed, not triaged, as one row.
@@ -11473,6 +11538,11 @@ enum InboxRow {
     Report(u64),
     /// A session not waiting on you.
     Session(SessionId),
+}
+
+/// Whether a report is a failed run waiting in Needs you (backlog #527).
+fn report_waits(r: &RunReport) -> bool {
+    r.waiting && !r.read && !r.ok
 }
 
 /// A row that waits on you: Needs you's rows, not the composer or a session
@@ -13465,6 +13535,7 @@ mod tests {
             at_ms: 0,
             read,
             push: Default::default(),
+            waiting: false,
         };
         app.queue = vec![queued(1)];
         app.on_push(ServerMsg::Reports {
@@ -13537,6 +13608,86 @@ mod tests {
         assert_eq!(home_keys(b"u", &Keymap::default()), [HomeKey::Reports]);
         app.on_home_key(HomeKey::Reports).await;
         assert_eq!(app.reports_page.as_ref().and_then(|p| p.read_id()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A job's failed run that waits (backlog #527) is a Needs-you row,
+    /// counted, not a Reports row; its preview shows what went wrong, and ↩
+    /// opens the report, which marks it read.
+    #[tokio::test]
+    async fn a_waiting_failure_is_in_needs_you_until_opened() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-failed-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        let report = |id: u64, ok: bool, waiting: bool| RunReport {
+            id,
+            job: format!("job{id}"),
+            session: 1,
+            started: 0,
+            cwd: "/home/u".into(),
+            agent: "generic".into(),
+            ok,
+            why: (!ok).then(|| "exited 3".into()),
+            message: format!("disk {id} is full"),
+            at_ms: 0,
+            read: false,
+            push: Default::default(),
+            waiting,
+        };
+        app.on_push(ServerMsg::Reports {
+            items: vec![
+                report(3, false, true),
+                report(2, false, false),
+                report(1, true, false),
+            ],
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), 1, "the waiting failure counts");
+        assert_eq!(
+            app.inbox_rows()[1..],
+            [
+                InboxRow::Failed(3),
+                InboxRow::Report(2),
+                InboxRow::Report(1),
+                InboxRow::Session(1)
+            ]
+        );
+        assert_eq!(app.inbox_rows()[app.resting_row()], InboxRow::Failed(3));
+        app.selected = 1;
+        app.cursor_moved = true;
+
+        let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                let [body, bar] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)])
+                    .areas(frame.area());
+                app.draw_home(frame, body, bar);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let all: String = (0..30)
+            .map(|y| {
+                (0..160)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(all.contains("Needs you 1"), "{all}");
+        assert!(all.contains("Reports 2"), "{all}");
+        assert!(all.contains("failed job3"), "{all}");
+        assert!(all.contains("job3 failed"), "the preview: {all}");
+        assert!(all.contains("open report"), "the hint: {all}");
+
+        app.on_home_key(HomeKey::Enter).await;
+        assert_eq!(app.reports_page.as_ref().and_then(|p| p.read_id()), Some(3));
+        assert!(
+            sent.lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, valkyrie_proto::ClientMsg::MarkReportRead { id: 3, .. }))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunReport, SessionInfo } from "../proto";
-import { allReports, headline, inboxReports, outcome, parseReportHash, reportHash, reportSession, unreadReports } from "./reports";
+import { attention, recordLine, type RecordAttn } from "./attention";
+import { allReports, headline, inboxReports, outcome, parseReportHash, reportHash, reportSession, unreadReports, waitingReports } from "./reports";
 
 const report = (over: Partial<RunReport> = {}): RunReport => ({
   id: 1,
@@ -41,6 +42,22 @@ describe("reports", () => {
     const home = [report({ id: 2, at_ms: 30 }), report({ id: 1, at_ms: 10, read: true })];
     const far = [{ host: "box", reports: [report({ id: 2, at_ms: 40 }), report({ id: 1, at_ms: 20 })] }];
     expect(inboxReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["2@box", "2@", "1@box"]);
+  });
+
+  it("puts a waiting failure in Needs you, every host's, and not under Reports too (#527)", () => {
+    const home = [
+      report({ id: 3, ok: false, why: "exited 3", waiting: true, at_ms: 30, message: "disk full" }),
+      report({ id: 2, ok: false, why: "exited 1", at_ms: 20 }),
+      report({ id: 1, ok: false, waiting: true, read: true, at_ms: 10 }),
+    ];
+    const far = [{ host: "box", reports: [report({ id: 9, ok: false, why: "asked a question", waiting: true, at_ms: 40 })] }];
+    const failed = waitingReports(home, far);
+    expect(failed.map(({ r, host }) => `${r.id}@${host}`)).toEqual(["9@box", "3@"]);
+    expect(inboxReports(home, far).map(({ r, host }) => `${r.id}@${host}`)).toEqual(["2@"]);
+    const list = attention({ queue: [], proposals: [], launches: [], items: [], failed });
+    expect(list.map((a) => a.key)).toEqual(["x3", "x9@box"]);
+    expect(recordLine(list[0] as RecordAttn)).toEqual({ word: "Failed", name: "mail", where: "", ask: "exited 3 · disk full" });
+    expect(recordLine(list[1] as RecordAttn).where).toBe("on box");
   });
 
   it("lists every report, read or not, from home and other hosts newest first (#510)", () => {
