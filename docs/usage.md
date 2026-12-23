@@ -558,8 +558,8 @@ with `valk new --unattended`. Its report waits in Needs you and counts on the
 badge until you open it or a later run of the job ends, whether that run
 succeeds or fails. A quiet run that ends ok also clears it,
 even though it files no report. There's one item per job: a newer failure
-replaces the older one, which stays unread under Reports. The web app lists
-every connected host's failures. The TUI lists this daemon's.
+replaces the older one, which stays unread under Reports. Both the web app and
+the TUI list every connected host's failures.
 
 In the web app, another host's unread reports are in the same Inbox list,
 tagged with the host's name. Opening one marks it read on that host. History →
@@ -567,13 +567,18 @@ Reports lists every connected host's too, read or not, tagged the same way, and
 a job's page links each run's report, whichever host it's on. In the TUI,
 `valk --remote <host>` shows that host's reports.
 
-The rest of Needs you works the same way in the web app: every connected host's
+The rest of Needs you works the same way: every connected host's
 waiting sessions, decisions to review, ready items, agent-filed items, proposed
 jobs, next moves (ship, accept, merge) and a low disk are in the one list, tagged
-with the host. Your answer goes to the host it came from. With that host's pushes turned
-on in Settings → Connections, they count on the phone's badge, and decisions,
-ready items, proposed jobs and a low disk push as home's do. The TUI's Needs you lists its own daemon's; use
-`valk --remote <host>` for another's.
+with the host. In the web app your answer goes to the host it came from. With
+that host's pushes turned on in Settings → Connections, they count on the phone's
+badge, and decisions, ready items, proposed jobs and a low disk push as home's do.
+
+The TUI only reads another host's Needs you, and it needs that host's pushes
+turned on too. Each row starts with the host's name and counts with yours, and
+the preview shows what it says. ↩ opens that host over `valk --remote`, where you
+answer it. A host that can't be read lists nothing. When nothing else needs you,
+the Inbox names the hosts it hasn't heard from.
 
 A scheduled job's report links back to its job: **Open job** (`o`) goes to the
 job's page, and **Run again** (`r`) starts a run now, as the job page's Run now
