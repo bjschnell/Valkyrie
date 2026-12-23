@@ -4,13 +4,17 @@ import type { DigestEntry, Door, Move, PastSession, SearchHit } from "../proto";
 import { base } from "../lib/backlog";
 import { byLane, clockOf, dayLabel, doorWord, entryLine, moveRepo, moveWord, spanOf } from "../lib/digest";
 import { openToReply } from "../lib/reply";
-import { docHash, HASH } from "../lib/routes";
+import { chatHash, docHash, HASH, pastChatHash } from "../lib/routes";
 import { sessionHash } from "../lib/fleet";
 import { HostTag } from "./Connections";
 import {
   byDay,
   historyStart,
   HISTORY_WINDOWS,
+  KINDS,
+  kindWord,
+  movesOfKind,
+  ofKind,
   shownCounts,
   shownLabel,
   shownOutcome,
@@ -19,6 +23,7 @@ import {
   TILES,
   timeline,
   type HistoryWindow,
+  type Kind,
   type Tile,
   type TimelineEntry,
 } from "../lib/history";
@@ -105,13 +110,15 @@ async function openDoor(door: Door, past: Map<string, PastSession>): Promise<voi
  * History as one timeline (#254): what every agent did (the away digest, #105),
  * with Resume on the ones that ended (#150), and what the supervisor did (#180),
  * newest first by day. A window picks how far back; tiles count what finished,
- * what's stuck and what shipped, and filter to it. Typing searches every
+ * what's stuck and what shipped, and filter to it; another filter keeps work,
+ * chats or job runs (#529). Typing searches every
  * session's words instead (#106).
  */
 export function HistoryView({ find = false }: { find?: boolean }) {
   const queue = useApp((s) => s.queue);
   const [win, setWin] = useState<HistoryWindow>("away");
   const [tile, setTile] = useState<Tile | null>(null);
+  const [kind, setKind] = useState<Kind>("all");
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -132,17 +139,20 @@ export function HistoryView({ find = false }: { find?: boolean }) {
 
   // Search the window the timeline shows; before it loads, as far as the daemon looks.
   const since = digest.data?.since_ms ?? null;
+  const entries = useMemo(() => ofKind(digest.data?.entries ?? [], kind), [digest.data, kind]);
+  const moves = useMemo(() => movesOfKind(digest.data?.moves ?? [], digest.data?.entries ?? [], kind), [digest.data, kind]);
   const list = useMemo(() => {
     if (!digest.data) return null;
     const asking = (id: number) => queue.some((q) => q.session === id && q.status.state === "needs_input");
     return timeline({
-      entries: digest.data.entries,
+      entries,
       past: past.data ?? [],
-      log: log.data?.entries ?? [],
+      // The supervisor's steps are about work.
+      log: kind === "all" || kind === "work" ? (log.data?.entries ?? []) : [],
       since: digest.data.since_ms,
       asking,
     });
-  }, [digest.data, past.data, log.data, queue]);
+  }, [digest.data, entries, kind, past.data, log.data, queue]);
   // Since you left is the digest by group (#358): no tiles, its groups say it.
   const away = win === "away";
   const tiles = list && !away ? tileCounts(list) : null;
@@ -171,7 +181,7 @@ export function HistoryView({ find = false }: { find?: boolean }) {
     setSel(next);
     all[next]?.scrollIntoView({ block: "nearest" });
   };
-  useEffect(() => setSel(-1), [win, tile, searching]);
+  useEffect(() => setSel(-1), [win, tile, kind, searching]);
   usePageKeys(
     "past",
     {
@@ -248,6 +258,19 @@ export function HistoryView({ find = false }: { find?: boolean }) {
           <SearchResultsList search={search} words={terms(query)} next={next} sel={sel} wider={wider} />
         ) : (
           <>
+            <div className="seg" role="radiogroup" aria-label="Which sessions">
+              {KINDS.map(([k, label]) => (
+                <button
+                  key={k}
+                  role="radio"
+                  aria-checked={kind === k}
+                  className={`seg-item ${kind === k ? "on" : ""}`}
+                  onClick={() => setKind(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {tiles && (
               <div className="hist-tiles" role="group" aria-label="Outcomes">
                 {TILES.map(([t, label]) => (
@@ -269,18 +292,18 @@ export function HistoryView({ find = false }: { find?: boolean }) {
               <p className="digest-about">
                 {digest.data.away ? "Since you left, " : "Since "}
                 {dayLabel(digest.data.since_ms)} {clockOf(digest.data.since_ms)} ({age(digest.data.since_ms, digest.data.until_ms)} ago)
-                {away && digest.data.entries.length > 0
-                  ? `: ${byLane(digest.data.entries)
+                {away && entries.length > 0
+                  ? `: ${byLane(entries)
                       .map(([, label, l]) => `${l.length} ${label.toLowerCase()}`)
                       .join(" · ")}.`
                   : !away && list && list.some((t) => t.kind === "session")
                     ? `: ${shownCounts(list)}.`
                     : "."}
-                {away && digest.data.moves && digest.data.moves.length > 0 && (
+                {away && moves.length > 0 && (
                   <>
                     {" "}
                     <strong className="digest-moves-n">
-                      {digest.data.moves.length} {digest.data.moves.length === 1 ? "move" : "moves"} on you.
+                      {moves.length} {moves.length === 1 ? "move" : "moves"} on you.
                     </strong>
                   </>
                 )}
@@ -288,8 +311,8 @@ export function HistoryView({ find = false }: { find?: boolean }) {
             )}
             {away && digest.data && (
               <AwayDigest
-                entries={digest.data.entries}
-                moves={digest.data.moves ?? []}
+                entries={entries}
+                moves={moves}
                 past={pastByKey}
                 next={next}
                 sel={sel}
@@ -297,13 +320,13 @@ export function HistoryView({ find = false }: { find?: boolean }) {
             )}
             {shown &&
               (away
-                ? digest.data!.entries.length === 0 && (digest.data!.moves?.length ?? 0) === 0
+                ? entries.length === 0 && moves.length === 0
                 : shown.length === 0) && (
               <EmptyState
-                title={tile ? `Nothing ${tile} in that time` : "Nothing happened in that time"}
+                title={tile ? `Nothing ${tile} in that time` : kind !== "all" ? `No ${kind} in that time` : "Nothing happened in that time"}
                 action={
-                  tile
-                    ? { label: "Show everything", run: () => setTile(null) }
+                  tile || kind !== "all"
+                    ? { label: "Show everything", run: () => (setTile(null), setKind("all")) }
                     : win !== "month"
                       ? { label: "Look back a month", run: () => setWin("month") }
                       : { label: "Start a session", run: () => (location.hash = "#/new") }
@@ -432,7 +455,7 @@ function TimelineRow({ t, picked }: { t: TimelineEntry; picked: boolean }) {
     );
   }
   const e = t.e;
-  const sub = [`${e.agent} in ${e.repo}`, spanOf(e), e.branch].filter(Boolean).join(" · ");
+  const sub = [kindWord(e), `${e.agent} in ${e.repo}`, spanOf(e), e.branch].filter(Boolean).join(" · ");
   const p = t.past;
   const note = p?.cannot ? `Can't resume: ${p.cannot}` : p?.regrow ? `resuming adds its worktree back on ${p.regrow}` : null;
   const body = (
@@ -447,6 +470,16 @@ function TimelineRow({ t, picked }: { t: TimelineEntry; picked: boolean }) {
       </span>
     </>
   );
+  // A chat opens in Chat: live, or its read-only view, where a reply resumes it (#498).
+  if (e.chat)
+    return (
+      <button
+        className={`row digest-row hist-row hist-slot ${picked ? "picked" : ""}`}
+        onClick={() => (location.hash = e.session != null ? chatHash(e.session) : pastChatHash(e.key))}
+      >
+        {body}
+      </button>
+    );
   // A session still running opens; one that ended resumes, if it can.
   if (e.session !== undefined)
     return (

@@ -529,7 +529,12 @@ lane: Lane,
 /**
  * It was a chat (backlog #452).
  */
-chat?: boolean, };
+chat?: boolean, 
+/**
+ * The job it was an unattended run of, as its report names it (backlog
+ * #529). Runs logged before that don't say.
+ */
+job?: string | null, };
 
 /**
  * How the digest is grouped.
@@ -1576,7 +1581,12 @@ lane: Lane,
 /**
  * It was a chat (backlog #452).
  */
-chat?: boolean, };
+chat?: boolean, 
+/**
+ * The job it was an unattended run of, as its report names it (backlog
+ * #529). Runs logged before that don't say.
+ */
+job?: string | null, };
 
 /**
  * Which half of the app a report belongs to (backlog #526, decision #107): a

@@ -8,8 +8,9 @@
 //! `n` asks the first message and starts one (tab picks its model), `/`
 //! searches what was said in chats, `,` edits the chat settings. Chats stay off
 //! the Inbox's Sessions; a question from one is in its Needs you. Personal job
-//! runs' reports (backlog #526) head the list under Reports: ↩ reads one, `r`
-//! starts a chat seeded with it.
+//! runs still going (backlog #529) head the list under Job runs, ↩ attaches;
+//! their reports (backlog #526) follow under Reports: ↩ reads one, `c` starts
+//! a chat seeded with it.
 
 use crate::edit::LineEdit;
 use crate::theme::{Theme, state_word};
@@ -78,6 +79,41 @@ pub(crate) struct Row {
     /// A personal job run's report, not a chat (backlog #526): its id, and
     /// whether the run went ok.
     pub report: Option<(u64, bool)>,
+    /// A personal job's live run, not a chat (backlog #529).
+    pub run: bool,
+}
+
+/// Chat's Job runs (backlog #529): the personal runs still going, newest first.
+/// Once a run files its report, that takes its place, and opens its session.
+pub(crate) fn run_rows(sessions: &[SessionInfo], reports: &[RunReport]) -> Vec<Row> {
+    let reported = |s: &SessionInfo| {
+        reports
+            .iter()
+            .any(|r| r.session == s.id && r.started == s.created_unix)
+    };
+    let mut rows: Vec<Row> = sessions
+        .iter()
+        .filter(|s| s.exited.is_none() && crate::personal_run(s) && !reported(s))
+        .filter_map(|s| {
+            let run = s.unattended.as_ref()?;
+            Some(Row {
+                title: run.job.clone(),
+                line: s.status.summary.clone().unwrap_or_default(),
+                at_ms: s.created_unix * 1000,
+                unread: false,
+                live: Some((s.id, s.status.state)),
+                past: None,
+                model: None,
+                idled: false,
+                cannot: None,
+                moves: Vec::new(),
+                report: None,
+                run: true,
+            })
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+    rows
 }
 
 /// How many report rows Chat keeps when the unread ones are fewer.
@@ -114,6 +150,7 @@ pub(crate) fn report_rows(reports: &[RunReport]) -> Vec<Row> {
             cannot: None,
             moves: Vec::new(),
             report: Some((r.id, r.ok)),
+            run: false,
         })
         .collect()
 }
@@ -195,6 +232,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             cannot: None,
             moves: Vec::new(),
             report: None,
+            run: false,
         })
         .collect();
     for p in past {
@@ -225,6 +263,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             cannot: p.cannot.clone(),
             moves: p.moved_to.clone(),
             report: None,
+            run: false,
         });
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
@@ -260,6 +299,7 @@ pub(crate) fn hit_rows(hits: &[SearchHit], sessions: &[SessionInfo]) -> Vec<Row>
                 cannot: None,
                 moves: Vec::new(),
                 report: None,
+                run: false,
             }
         })
         .collect()
@@ -425,12 +465,13 @@ impl Page {
     }
 
     /// The rows on screen: the search's hits while it has them, else the
-    /// personal reports and then the chats.
+    /// personal job runs still going, their reports, and then the chats.
     pub(crate) fn shown(&self, sessions: &[SessionInfo], reports: &[RunReport]) -> Vec<Row> {
         match self.search.as_ref().and_then(|s| s.hits.as_deref()) {
             Some(hits) => hit_rows(hits, sessions),
             None => {
-                let mut out = report_rows(reports);
+                let mut out = run_rows(sessions, reports);
+                out.extend(report_rows(reports));
                 out.extend(rows(sessions, self.past.as_deref().unwrap_or_default()));
                 out
             }
@@ -586,6 +627,9 @@ impl Page {
                     None => out.push(Do::Say("c replies to a report: pick one".into())),
                 },
                 b"m" => match shown.get(self.cursor) {
+                    Some(Row { run: true, .. }) => {
+                        out.push(Do::Say("a job's run: only a chat moves".into()))
+                    }
                     Some(Row {
                         live: Some((id, _)),
                         title,
@@ -667,7 +711,9 @@ impl Page {
         let mut heading = "";
         for (i, r) in shown.iter().enumerate() {
             if searching.is_none() {
-                let g = if r.report.is_some() {
+                let g = if r.run {
+                    "Job runs"
+                } else if r.report.is_some() {
                     "Reports"
                 } else {
                     group(r.at_ms, now_ms, tz)
@@ -715,7 +761,10 @@ impl Page {
             // reply, over the settings, which `,` still opens.
             if shown.get(cursor).is_some_and(|r| r.report.is_some()) {
                 hints.extend(hint(" c ", "reply "));
-            } else if shown.get(cursor).is_some_and(|r| r.live.is_some()) {
+            } else if shown
+                .get(cursor)
+                .is_some_and(|r| r.live.is_some() && !r.run)
+            {
                 hints.extend(hint(" m ", "move "));
             } else {
                 hints.extend(hint(" , ", "settings "));
@@ -749,6 +798,10 @@ impl Page {
         if let Some((_, ok)) = r.report {
             let state = if ok { "done" } else { "failed" };
             return Line::from(fit(&format!("     report · {state}"), width).fg(t.muted));
+        }
+        if let (true, Some((_, s))) = (r.run, r.live) {
+            let said = format!("     {} · job run", state_word(s));
+            return Line::from(fit(&said, width).fg(t.muted));
         }
         let state = match r.live {
             Some((_, s)) => state_word(s),
@@ -1211,6 +1264,7 @@ mod tests {
                 work: None,
                 lane: valkyrie_proto::Lane::InFlight,
                 chat,
+                job: None,
             },
             started_ms: 0,
             cannot: None,
@@ -1270,6 +1324,64 @@ mod tests {
         let shown = page.shown(&[], &reports);
         assert_eq!(shown.len(), 6);
         assert!(shown[5].report.is_none());
+    }
+
+    /// A personal job's live run heads Chat under Job runs (backlog #529): ↩
+    /// attaches, it can't move, and once it exits only its report is left.
+    #[test]
+    fn personal_runs_head_the_list_while_they_go() {
+        let run = |id: SessionId, place| {
+            let mut s = crate::tests::info(id);
+            s.unattended = Some(valkyrie_proto::Unattended {
+                job: format!("news {id}"),
+                place,
+                ..Default::default()
+            });
+            s
+        };
+        let mut sessions = vec![
+            run(4, Place::Personal),
+            run(5, Place::Project),
+            chat(1, 10, AgentState::Idle, true),
+        ];
+        let reports = vec![report(1, 10, false, Place::Personal)];
+        let mut page = Page {
+            past: Some(Vec::new()),
+            settings: Some(settings()),
+            ..Page::default()
+        };
+        let shown = page.shown(&sessions, &reports);
+        assert_eq!(
+            shown.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["news 4", "news · done", "chat 1"]
+        );
+        let utc = TimeZone::UTC;
+        assert_eq!(page.keys(b"\r", &sessions, &reports, &utc), [Do::Attach(4)]);
+        assert!(matches!(
+            page.keys(b"m", &sessions, &reports, &utc).as_slice(),
+            [Do::Say(_)]
+        ));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 20)).unwrap();
+        term.draw(|f| page.draw(f, &sessions, &reports, 0, &utc, &crate::theme::DRACULA))
+            .unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("Job runs") && screen.contains("· job run"));
+        assert!(!screen.contains(" m move"), "a run doesn't move");
+        // Its report filed, the session still open: drawn once, as the report.
+        let mut filed = report(3, 20, false, Place::Personal);
+        (filed.session, filed.started) = (4, sessions[0].created_unix);
+        assert!(run_rows(&sessions, &[filed.clone()]).is_empty());
+        // An older session's that had its id isn't its own.
+        filed.started += 1;
+        assert_eq!(run_rows(&sessions, &[filed]).len(), 1);
+        sessions[0].exited = Some(Some(0));
+        assert!(run_rows(&sessions, &[]).is_empty());
     }
 
     /// ↩ on a report reads it; `c` asks a first message that opens with the

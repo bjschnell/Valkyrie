@@ -3,19 +3,21 @@
 // by day, a reply you haven't opened in bold. `/` searches every chat, `n`
 // starts one in the one home composer with its place on Chat. A chat opens in
 // the Chat view beside the list on a desktop, over it on a phone. Personal job
-// runs' reports (#526) sit in a Reports group above the chats, unread ones
-// bold. Chats and reports are every connected host's (#530), each tagged; a new
-// chat starts on the chat host the settings name.
+// runs still going (#529) head the list under Job runs; their reports (#526)
+// sit in a Reports group above the chats, unread ones bold. Runs, reports and
+// chats are every connected host's (#530), each tagged; a new chat starts on
+// the chat host the settings name.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCached } from "../cache";
 import { allChatRows, chatHits, groupChats, liveOf, pastKeyOf, type ChatRow, type HostChats } from "../lib/chats";
-import { HOME, sessionKey } from "../lib/fleet";
+import { HOME, sessionHash, sessionKey } from "../lib/fleet";
+import { chatRuns } from "../lib/runs";
 import { chatReports, reportHash } from "../lib/reports";
 import { usePageKeys } from "../lib/pageKeys";
 import { chatHash, HASH, pastChatHash } from "../lib/routes";
 import { age } from "../lib/time";
-import type { ChatSettings, PastSession, SearchHit, SessionInfo } from "../proto";
+import { stateLabel, type ChatSettings, type PastSession, type SearchHit, type SessionInfo } from "../proto";
 import { chatSettings, farPastSessions, pastSessions, searchEverywhere, setChatHost, setChatSettings, toast, useApp } from "../store";
 import { StateIcon } from "./bits";
 import { Composer, focusComposer } from "./Composer";
@@ -33,6 +35,26 @@ import { useWide } from "./Terminal";
 function openRow(r: { session: { id: number } | null; past: string | null; host: string }) {
   if (r.session) location.hash = chatHash(r.session.id, r.host);
   else if (r.past) location.hash = pastChatHash(r.past, r.host);
+}
+
+/** A personal job's live run (#529): its state, job and what it's doing. It
+ * opens as a session, not a chat. */
+function RunRow({ s, host, picked, now }: { s: SessionInfo; host: string; picked: boolean; now: number }) {
+  return (
+    <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
+      <button className={`row ${picked ? "picked" : ""}`} onClick={() => (location.hash = sessionHash(s.id, host))}>
+        <StateIcon state={s.status.state} />
+        <span className="row-main">
+          <span className="row-name">{s.unattended?.job}</span>
+          <span className="row-sub">
+            <HostTag host={host} />
+            {[stateLabel(s.status.state), s.status.summary].filter(Boolean).join(" · ")}
+          </span>
+        </span>
+        <span className="row-age">{age(s.created_unix * 1000, now)}</span>
+      </button>
+    </div>
+  );
 }
 
 /** What a search hit opens. */
@@ -86,6 +108,20 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
       ),
     [homeReports, hosts],
   );
+  // Their runs still going (#529), the same hosts'.
+  const runs = useMemo(
+    () =>
+      chatRuns(
+        { sessions, reports: homeReports },
+        Object.entries(hosts)
+          .filter(([, h]) => h.status === "open")
+          .map(([host, h]) => ({ host, sessions: h.sessions, reports: h.reports })),
+      ),
+    [sessions, homeReports, hosts],
+  );
+  // Where the reports and the chats start in what j/k go through.
+  const reportsAt = runs.length;
+  const chatsAt = reportsAt + reports.length;
   // Reading an ended chat clears its unread mark in the daemon: drawn read
   // while it's open, and the list read again once you leave it (#498).
   useEffect(() => {
@@ -140,8 +176,8 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
   useEffect(() => setSel(-1), [query]);
 
   const searching = hits !== null;
-  // j/k go through the reports, then the chats, as they're drawn.
-  const count = searching ? hits.length : reports.length + rows.length;
+  // j/k go through the job runs, the reports, then the chats, as they're drawn.
+  const count = searching ? hits.length : chatsAt + rows.length;
   const pick = (i: number) => {
     const next = Math.max(0, Math.min(count - 1, i));
     setSel(next);
@@ -152,10 +188,13 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
     if (searching) {
       const h = hits[sel];
       if (h) openRow(hitRow(h));
-    } else if (sel < reports.length) {
-      const { r, host } = reports[sel];
+    } else if (sel < reportsAt) {
+      const { s, host } = runs[sel];
+      location.hash = sessionHash(s.id, host);
+    } else if (sel < chatsAt) {
+      const { r, host } = reports[sel - reportsAt];
       location.hash = reportHash(r.id, host);
-    } else if (rows[sel - reports.length]) openRow(rows[sel - reports.length]);
+    } else if (rows[sel - chatsAt]) openRow(rows[sel - chatsAt]);
   };
   usePageKeys(
     "chat",
@@ -239,12 +278,22 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
           </section>
         ) : (
           <>
+            {runs.length > 0 && (
+              <section>
+                <h2 className="section-title">Job runs</h2>
+                <div className="list">
+                  {runs.map(({ s, host }, i) => (
+                    <RunRow key={`r${sessionKey(s.id, host)}`} s={s} host={host} picked={i === sel} now={now} />
+                  ))}
+                </div>
+              </section>
+            )}
             {reports.length > 0 && (
               <section>
                 <h2 className="section-title">Reports</h2>
                 <div className="list">
                   {reports.map(({ r, host }, i) => (
-                    <ReportRow key={`p${sessionKey(r.id, host)}`} r={r} host={host} picked={i === sel} />
+                    <ReportRow key={`p${sessionKey(r.id, host)}`} r={r} host={host} picked={reportsAt + i === sel} />
                   ))}
                 </div>
               </section>
@@ -260,7 +309,7 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
                       <ChatRowView
                         key={r.key}
                         r={r === pastRow ? { ...r, unread: false } : r}
-                        picked={reports.length + rows.indexOf(r) === sel}
+                        picked={chatsAt + rows.indexOf(r) === sel}
                         current={r === pastRow || (open !== null && r.session?.id === open && r.host === host)}
                         now={now}
                       />

@@ -254,10 +254,15 @@ export function diskLine(low: LowDisk[]): string {
 /** The Inbox's Sessions rows, each with its tab number (Alt+digit goes to it):
  * every session, the ones waiting on you too, so the count is how many you have
  * going and never drops when one asks (#387). */
-export const sessionRows = (sessions: SessionInfo[], far: { host: string; sessions: SessionInfo[] }[] = []) => [
-  ...sessions.map((s, i) => ({ s, n: i + 1, host: HOME })),
+export const sessionRows = (
+  sessions: SessionInfo[],
+  far: { host: string; sessions: SessionInfo[] }[] = [],
+  keep: (s: SessionInfo) => boolean = () => true,
+) => [
+  // Numbered before `keep`: Alt+digit counts chats and personal runs too (#529).
+  ...sessions.map((s, i) => ({ s, n: i + 1, host: HOME })).filter(({ s }) => keep(s)),
   // Another host's rows have no Alt+digit: those go by home's tab order.
-  ...far.flatMap((h) => h.sessions.map((s) => ({ s, n: 0, host: h.host }))),
+  ...far.flatMap((h) => h.sessions.filter(keep).map((s) => ({ s, n: 0, host: h.host }))),
 ];
 
 /** One block of Needs you as the Inbox draws it: waiting sessions as cards,

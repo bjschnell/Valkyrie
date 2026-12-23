@@ -2943,6 +2943,11 @@ html.with-tabs .offline-banner {
   background: var(--raised);
 }
 
+/* History's window and kind rows (#529). */
+.history .seg + .seg {
+  margin-top: var(--space-2);
+}
+
 .seg-item {
   display: inline-flex;
   align-items: center;

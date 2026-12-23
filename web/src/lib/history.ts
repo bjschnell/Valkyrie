@@ -2,7 +2,7 @@
 // the past-session list, and the supervisor's actions, newest first, in one list
 // grouped by day. Outcome tiles count and filter it.
 
-import type { DigestEntry, Outcome, PastSession, SupervisorEntry } from "../proto";
+import type { DigestEntry, Move, Outcome, PastSession, SupervisorEntry } from "../proto";
 import { dayLabel } from "./digest";
 
 /** How far back the timeline looks. `away` is since you were last gone. */
@@ -54,6 +54,31 @@ export function shownLabel(o: Shown): string {
 export type TimelineEntry =
   | { kind: "session"; key: string; at: number; e: DigestEntry; outcome: Shown; past?: PastSession }
   | { kind: "supervisor"; key: string; at: number; s: SupervisorEntry };
+
+/** Which sessions the timeline shows (#529). */
+export type Kind = "all" | "work" | "chats" | "jobs";
+export const KINDS: [Kind, string][] = [
+  ["all", "all"],
+  ["work", "work"],
+  ["chats", "chats"],
+  ["jobs", "jobs"],
+];
+
+export const kindOf = (e: DigestEntry): Kind => (e.chat ? "chats" : e.job != null ? "jobs" : "work");
+
+export const ofKind = (entries: DigestEntry[], kind: Kind) => entries.filter((e) => kind === "all" || kindOf(e) === kind);
+
+/** Moves by the session each came from; one whose session isn't here is work. */
+export const movesOfKind = (moves: Move[], entries: DigestEntry[], kind: Kind) =>
+  moves.filter((m) => {
+    const from = entries.find((e) => e.key === m.from[0]);
+    return kind === "all" || (from ? kindOf(from) : "work") === kind;
+  });
+
+/** What a row calls a session that isn't work: `chat`, or `job news`, or just
+ * `job` when its name says which. */
+export const kindWord = (e: DigestEntry): string | null =>
+  e.chat ? "chat" : e.job == null ? null : e.what.includes(e.job) ? "job" : `job ${e.job}`;
 
 /** The tiles over the timeline: what finished, what's stuck, what shipped. */
 export type Tile = "finished" | "stuck" | "shipped";

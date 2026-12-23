@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { DigestEntry, PastSession, SupervisorEntry } from "../proto";
-import { byDay, historyStart, shownCounts, shownOutcome, tileCounts, tileOf, timeline } from "./history";
+import type { DigestEntry, Move, PastSession, SupervisorEntry } from "../proto";
+import { byDay, historyStart, kindWord, movesOfKind, ofKind, shownCounts, shownOutcome, tileCounts, tileOf, timeline } from "./history";
 
 const e = (key: string, last_ms: number, more: Partial<DigestEntry> = {}): DigestEntry => ({
   key,
@@ -54,6 +54,26 @@ describe("timeline", () => {
     });
     expect(tileCounts(list)).toEqual({ finished: 1, stuck: 1, shipped: 1 });
     expect(list.map(tileOf)).toEqual(["shipped", "stuck", "finished", null, null]);
+  });
+});
+
+describe("kinds (#529)", () => {
+  const list = [e("w", 4), e("c", 3, { chat: true }), e("j", 2, { job: "news", what: "job: news" }), e("k", 1, { job: "news" })];
+  it("filters work, chats and job runs", () => {
+    const keys = (kind: "all" | "work" | "chats" | "jobs") => ofKind(list, kind).map((x) => x.key);
+    expect(keys("all")).toEqual(["w", "c", "j", "k"]);
+    expect(keys("work")).toEqual(["w"]);
+    expect(keys("chats")).toEqual(["c"]);
+    expect(keys("jobs")).toEqual(["j", "k"]);
+  });
+  it("labels them in words, once", () => {
+    expect(list.map(kindWord)).toEqual([null, "chat", "job", "job news"]);
+  });
+  it("keeps a move with its session", () => {
+    const moves = [{ from: ["w"] }, { from: ["c"] }, { from: ["gone"] }] as Move[];
+    expect(movesOfKind(moves, list, "work").map((m) => m.from[0])).toEqual(["w", "gone"]);
+    expect(movesOfKind(moves, list, "chats").map((m) => m.from[0])).toEqual(["c"]);
+    expect(movesOfKind(moves, list, "all")).toHaveLength(3);
   });
 });
 
