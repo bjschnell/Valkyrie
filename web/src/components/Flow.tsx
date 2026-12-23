@@ -59,7 +59,7 @@ export function openFlow(item: Item, session: number | undefined, host: string):
 /**
  * The Flow tab (#538): the work in flight as a graph. A feature fans out from its
  * orchestrator, a branch for each piece; an item on its own is one line. Only the
- * circle a branch is at has a color and an icon, and its dots turn only while an
+ * circle a branch is at has a color and an icon, and it spins only while an
  * agent's turn is running.
  */
 export function Flow({ panels, cur, onStart }: { panels: Panel[]; cur: number | null; onStart: (p: Panel) => void }) {
@@ -237,14 +237,8 @@ function Fan({ n }: { n: number }) {
   );
 }
 
-const DOTS = Array.from({ length: 6 }, (_, i) => ({
-  cx: 15 + 6.6 * Math.cos((i * Math.PI) / 3),
-  cy: 15 + 6.6 * Math.sin((i * Math.PI) / 3),
-  o: 0.3 + 0.14 * i,
-}));
-
 const GLYPH: Partial<Record<FlowState | "off", string>> = {
-  waiting: "M15 8.5V15l4.5 2.8",
+  waiting: "M15 15l4.5 2.8",
   needs: "M15 8v8.5M15 21v.6",
   blocked: "M10.5 10.5l9 9M19.5 10.5l-9 9",
   stopped: "M12 10v10M18 10v10",
@@ -257,12 +251,10 @@ function Node({ state, size }: { state: FlowState | "off" | "passed" | "ahead"; 
     <svg className={`flow-node flow-${state}`} width={size} height={size} viewBox="0 0 30 30" aria-hidden>
       <circle className="flow-ring" cx="15" cy="15" r="13.5" />
       {state === "working" && (
-        <g className="flow-dots">
-          {DOTS.map((d, i) => (
-            <circle key={i} cx={d.cx} cy={d.cy} r="1.9" opacity={d.o} />
-          ))}
-        </g>
+        <circle className="flow-spin" cx="15" cy="15" r="13" pathLength={100} />
       )}
+      {state === "needs" && <circle className="flow-halo" cx="15" cy="15" r="13.5" />}
+      {state === "waiting" && <path className="flow-hand" d="M15 15V7.5" />}
       {state === "off" && <path className="flow-play" d="M12.5 10.5v9l7-4.5z" />}
       {GLYPH[state as FlowState] && <path className="flow-glyph" d={GLYPH[state as FlowState]} />}
     </svg>

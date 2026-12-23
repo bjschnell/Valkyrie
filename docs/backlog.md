@@ -49,7 +49,7 @@ item's card, and the TUI's detail, show the tree it's in.
 
 The Flow tab beside it shows only what's under way, as a graph. Every branch is an
 item going through four stages: Design, In progress, PR open, Done. The circle it's
-at says whose move it is: turning dots while an agent's turn is running (and only
+at says whose move it is: a spinner while an agent's turn is running (and only
 then), a clock while CI or a rate limit is waited on, `!` when it needs you, `×`
 when it's blocked, a pause when it stopped with work left, a check when it's done.
 The words by it say more: `Working 12m, tests 41/50`, `You: merge PR #523`. Design
