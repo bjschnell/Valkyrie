@@ -9,6 +9,7 @@ import {
   changeItem,
   checkMerged,
   editItem,
+  flagOn,
   itemFacts,
   itemsOn,
   launchItem,
@@ -664,7 +665,7 @@ function ItemCard({
   const model = typed ?? startModel(item, agent);
   const live = liveSession(item, sessions, boot);
   // The supervisor's flag on its session: a red or conflicting PR.
-  const flag = useApp((s) => (live ? s.queue.find((q) => q.session === live.id)?.flag?.reason : undefined));
+  const flag = useApp((s) => (live ? flagOn(s, host, live.id) : undefined));
   const where = rowState(item, lane, items, flag);
   // Accept, Open, Launch: Launch beside Open while only takes are live (it hands
   // the item over), Accept beside it for an agent's own filed work.
