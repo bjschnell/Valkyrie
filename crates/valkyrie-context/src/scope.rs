@@ -320,12 +320,13 @@ pub fn file_section(path: &str, found: &[&Decision], valk: &str) -> String {
         return String::new();
     }
     let mut text = format!(
-        "Decisions about `{path}` (recorded with Valkyrie, confirmed by the user; follow them, \
-         or say if one looks wrong):\n"
+        "Decisions about `{path}`: the user's past reasoning, dated. What they ask now \
+         overrides them; on a conflict, mention it, do what's asked, and propose a \
+         replacement with `{valk} decide --supersedes <id>`.\n"
     );
     for d in found {
         let body = d.body.split_whitespace().collect::<Vec<_>>().join(" ");
-        text.push_str(&format!("- #{} [{}] {}", d.id, d.kind.as_str(), d.title));
+        text.push_str(&format!("- {}", crate::stale::head(d)));
         if !body.is_empty() {
             text.push_str(": ");
             text.push_str(&crate::find::clip(
@@ -507,7 +508,12 @@ mod tests {
         long.body = "word ".repeat(200);
         let text = file_section("a/b.rs", &[&long], "valk");
         assert!(text.starts_with("Decisions about `a/b.rs`"), "{text}");
-        assert!(text.contains("- #9 [constraint] t9: word"));
+        assert!(
+            text.contains("- #9 [constraint, 1970-01-01] t9: word"),
+            "{text}"
+        );
+        assert!(text.contains("`valk decide --supersedes <id>`"), "{text}");
+        assert!(!text.contains("follow them"), "{text}");
         assert!(text.contains("`valk decisions show 9` has the rest"));
         assert!(file_section("a/b.rs", &[], "valk").is_empty());
     }

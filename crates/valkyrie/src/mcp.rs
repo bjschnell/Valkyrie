@@ -46,9 +46,12 @@ async fn handle(client: &Client, cwd: &std::path::Path, msg: &Value) -> Result<V
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "valkyrie", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "This project's decisions, kept by Valkyrie and confirmed by \
-                the user. Search them before choosing an approach; propose new ones the \
-                user settles with you. Proposals wait on the user's review. When \
+            "instructions": "This project's decisions: notes the user accepted, each \
+                with its date, that explain past reasoning. Search them before choosing an \
+                approach. What the user asks in this session overrides them: if it \
+                conflicts with one, mention that in a line, do what's asked, and propose a \
+                replacement (propose_decision with supersedes). Propose new ones the user \
+                settles with you; proposals wait on the user's review. When \
                 something fails, search_sessions finds what failed and what fixed it in \
                 this repository's past sessions. Markdown meant for the user to read goes into their \
                 docs folder with write_doc.",
@@ -134,12 +137,12 @@ fn tools() -> Value {
         },
         {
             "name": "propose_decision",
-            "description": "Propose a decision the user and you settled that should hold in future sessions, or a skill: a procedure worth repeating (kind skill, the title says when to use it, the body holds the steps; with supersedes, a fix to an active skill). It waits on the user's review; propose sparingly.",
+            "description": "Propose a decision the user and you settled that should hold in future sessions, or a skill: a procedure worth repeating (kind skill, the title says when to use it, the body holds the steps). With supersedes, it replaces an active decision or skill once the user accepts it. It waits on the user's review; propose sparingly.",
             "inputSchema": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "One line, imperative"},
                 "body": {"type": "string", "description": "A sentence or two: the rule and why (a skill's: Markdown steps, pitfalls, how to verify)"},
                 "kind": {"type": "string", "enum": kinds},
-                "supersedes": {"type": "integer", "description": "The active decision this replaces"},
+                "supersedes": {"type": "integer", "description": "The active decision this replaces; accepting the proposal retires it"},
                 "scope": {"type": "array", "items": {"type": "string"}, "description": "Path globs relative to the project root it's about (crates/foo/**, web/src/*.ts); agents get it when they open a file in them. Leave out for the files it names; [] when it holds everywhere"}
             }, "required": ["title", "body"]}
         },
