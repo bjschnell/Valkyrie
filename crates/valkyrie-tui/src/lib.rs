@@ -13658,6 +13658,7 @@ mod tests {
             at_ms: 0,
             read: true,
             push: Default::default(),
+            waiting: false,
         };
         app.on_push(ServerMsg::Reports {
             items: vec![
@@ -13729,6 +13730,7 @@ mod tests {
         let report = |id: u64, ok: bool, waiting: bool| RunReport {
             id,
             job: format!("job{id}"),
+            job_name: None,
             session: 1,
             started: 0,
             cwd: "/home/u".into(),
