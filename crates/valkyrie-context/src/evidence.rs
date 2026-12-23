@@ -345,4 +345,57 @@ mod tests {
         );
         assert_eq!(quote("Written by hand."), None);
     }
+
+    /// What the queue's keys do to a decision in use: keep confirms it as of
+    /// now, so a card past its review date leaves "Needs a look"; pin and unpin
+    /// leave it in use; retire takes it out of the queue.
+    #[test]
+    fn keep_starts_the_review_date_over_and_retire_takes_it_out() {
+        use valkyrie_proto::{NewDecision, ReviewAction};
+        let dir = std::env::temp_dir().join(format!("valk-evidence-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let store = Store::new(dir.join("context"));
+        let new = NewDecision {
+            cwd: repo.clone(),
+            title: "Pin serde to 1.0".into(),
+            body: "Until the derive bug is fixed.".into(),
+            kind: DecisionKind::Decision,
+            propose: false,
+            supersedes: None,
+            review_every: Some(30),
+            session: None,
+            scope: None,
+        };
+        let by = Provenance {
+            by: "human".into(),
+            ..Provenance::default()
+        };
+        let d = store.decide(&new, by, DAY).unwrap();
+        assert_eq!(d.status, DecisionStatus::Active);
+        let root = d.project.clone();
+        let now = 100 * DAY;
+        let queue = |store: &Store, now: u64| {
+            let decisions = store.load(&root);
+            cards(&decisions, &Logs::default(), |_| None, now)
+        };
+        assert_eq!(ids(&queue(&store, now)), [(d.id, CardGroup::Look)]);
+
+        let act = |a: ReviewAction, at: u64| {
+            let seen = store.load(&root)[0].updated;
+            store.review(&root, d.id, &a, Some(seen), None, at).unwrap()
+        };
+        let kept = act(ReviewAction::Confirm, now);
+        assert_eq!(kept.fresh.confirmed, now);
+        assert_eq!(ids(&queue(&store, now + DAY)), [(d.id, CardGroup::Quiet)]);
+        assert!(act(ReviewAction::Pin, now).pinned);
+        assert!(!act(ReviewAction::Unpin, now).pinned);
+        assert_eq!(
+            act(ReviewAction::Retire, now).status,
+            DecisionStatus::Retired
+        );
+        assert!(queue(&store, now).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
