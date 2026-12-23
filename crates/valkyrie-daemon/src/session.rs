@@ -356,6 +356,10 @@ struct State {
     /// prompt takes it or the user types: that prompt is the agent's, not the
     /// user's (backlog #548).
     sent_by: Option<String>,
+    /// Whether an agent typed in the last prompt (not a harness tag or
+    /// Valkyrie's own): the correction reader then counts no restatement, since
+    /// it isn't you saying a decision again (backlog #549).
+    last_prompt_sent: bool,
     /// What its agent has been doing, for the agents beside it.
     activity: crate::activity::Activity,
     /// The current turn changed files, committed, pushed or worked a pull
@@ -640,6 +644,7 @@ impl Session {
             moved_to: Vec::new(),
             driven_by: None,
             sent_by: None,
+            last_prompt_sent: false,
             activity: Default::default(),
             worked: false,
             run: Default::default(),
@@ -791,6 +796,7 @@ impl Session {
             moved_to: saved.moved_to,
             driven_by: saved.driven_by,
             sent_by: None,
+            last_prompt_sent: false,
             activity: Default::default(),
             worked: false,
             run: saved.run,
@@ -1431,6 +1437,7 @@ impl Session {
                 .as_str()
                 .filter(|p| !valkyrie_context::extract::injected(p))
             {
+                state.last_prompt_sent = !yours;
                 // A prompt ends all clear; one of yours that comes after an
                 // auto-close would have closed it says you wanted it open.
                 if let Some(since) = state.clear_since.take() {
@@ -1738,6 +1745,12 @@ impl Session {
     /// Prompts the agent has reported since the session started.
     pub fn prompts(&self) -> u64 {
         self.state.locked().prompts
+    }
+
+    /// Whether an agent typed in the session's last prompt (`valk send`), so
+    /// the exchange it ends isn't the user's (backlog #549).
+    pub fn last_prompt_sent(&self) -> bool {
+        self.state.locked().last_prompt_sent
     }
 
     /// The first prompt the user typed after prompt `n` (counted as
@@ -3189,6 +3202,7 @@ mod tests {
         hook(prompt.clone());
         assert!(session.take_outcomes().is_empty(), "not an override");
         assert_eq!(session.typed_after(0), None, "nor what the user said");
+        assert!(session.last_prompt_sent(), "an agent's prompt (#549)");
 
         // The same words typed by the user still override it.
         session.typed(b"\x1b[I".to_vec(), None);
@@ -3203,6 +3217,7 @@ mod tests {
             [(true, "interrupted")]
         );
         assert_eq!(session.typed_after(0).as_deref(), Some(sent));
+        assert!(!session.last_prompt_sent(), "the user's prompt (#549)");
         session.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }
