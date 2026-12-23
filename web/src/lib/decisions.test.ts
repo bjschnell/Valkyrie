@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Decision, DecisionKind } from "../proto";
-import { byProject, inFull, layerWords, matches, parseScope, pinnable, scoping, served, shelf } from "./decisions";
+import type { Decision, DecisionCard, DecisionKind } from "../proto";
+import { byProject, evidence, inFull, layerWords, matches, parseScope, pinnable, scoping, served, shelf } from "./decisions";
 import { USER_SCOPE } from "./scope";
 
 const d = (id: number, kind: DecisionKind, more: Partial<Decision> = {}): Decision => ({
@@ -114,5 +114,43 @@ describe("layerWords", () => {
   it("says how each layer reached the session, and passes an unknown one through", () => {
     expect(layerWords(["title", "file"])).toBe("title at start · a file in its scope");
     expect(layerWords(["later"])).toBe("later");
+  });
+});
+
+describe("a review card's evidence (#550)", () => {
+  const card = (more: Partial<DecisionCard> = {}): DecisionCard => ({
+    decision: d(1, "fix"),
+    group: "quiet",
+    accepted: 0,
+    sessions: 0,
+    reads: 0,
+    ...more,
+  });
+  it("says nothing either way for a card with none", () => {
+    expect(evidence(card())).toEqual([]);
+  });
+  it("lists each signal, and only what says to look is marked so", () => {
+    const got = evidence(
+      card({
+        overridden: { project: "/r/app", id: 1, overridden: 1, blocked: 4, flagged: false, said: [], older: 0, unsaid: 0 },
+        recurred: 2,
+        churn: "a.rs no longer exists",
+        unserved: 50,
+      }),
+    );
+    expect(got).toEqual([
+      { text: "overridden in 1 of the 4 sessions it kept going since", look: false },
+      { text: "the failure it came from happened in 2 sessions since", look: true },
+      { text: "a.rs no longer exists", look: true },
+      { text: "no session got it in 50 days of work", look: true },
+    ]);
+  });
+  it("marks a restatement only when health would flag it, and age never", () => {
+    const said = { at: 0, session: "s", said: "again" };
+    expect(evidence(card({ restated: [said], past_review: "past its review date: last confirmed 2026-10-01" }))).toEqual([
+      { text: "you said something like it again in 1 session since", look: false },
+      { text: "past its review date: last confirmed 2026-10-01", look: false },
+    ]);
+    expect(evidence(card({ restated: [said, { ...said, session: "t" }], restated_flagged: true }))[0].look).toBe(true);
   });
 });
