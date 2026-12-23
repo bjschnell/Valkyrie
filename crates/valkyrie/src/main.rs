@@ -221,6 +221,10 @@ enum Cmd {
         /// Run from the user's own settings: quiet where the session already has it.
         #[arg(long)]
         ambient: bool,
+        /// The session has the `valkyrie` skill loaded (a Claude session Valkyrie
+        /// started), so its start points at the skill instead of carrying it.
+        #[arg(long)]
+        with_skill: bool,
     },
     /// Claude Code's status line, as Valkyrie sets it: tells the daemon how much of
     /// the plan is used, then runs `--then`, the user's own status line.
@@ -717,8 +721,13 @@ fn main() -> Result<()> {
         hook::run(agent, &socket, *ambient);
         return Ok(());
     }
-    if let Some(Cmd::ContextHook { agent, ambient }) = &cli.cmd {
-        context::hook(agent, *ambient);
+    if let Some(Cmd::ContextHook {
+        agent,
+        ambient,
+        with_skill,
+    }) = &cli.cmd
+    {
+        context::hook(agent, *ambient, *with_skill);
         return Ok(());
     }
     if let Some(Cmd::Statusline { then }) = &cli.cmd {

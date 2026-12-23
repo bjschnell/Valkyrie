@@ -321,7 +321,9 @@ pub async fn decisions(
                 .decisions(Some(valkyrie_context::project::user()))
                 .await?;
             let budget = valkyrie_context::inject::BUDGET;
-            let (block, shown) = valkyrie_context::inject::laid_out(&root, &list, budget, &valk);
+            // What a Claude session Valkyrie starts gets: the skill is loaded there.
+            let (block, shown) =
+                valkyrie_context::inject::laid_out(&root, &list, budget, &valk, true);
             print!(
                 "{}{block}{}{}",
                 valkyrie_context::inject::habits(&user, &valk),
@@ -973,7 +975,7 @@ pub(crate) fn valk_command() -> String {
 ///
 /// The session's profile (`$VALK_PROFILE`, backlog #453) cuts it down: `lean`
 /// gets a short start and nothing after, `none` nothing at all.
-pub fn hook(agent: &str, ambient: bool) {
+pub fn hook(agent: &str, ambient: bool, with_skill: bool) {
     let ours = matches!(agent, "claude" | "codex" | "pi" | "copilot")
         && std::env::var_os("VALK_SESSION").is_some()
         && !(ambient && std::env::var_os("VALK_SESSION_HOOKS").is_some());
@@ -1032,11 +1034,15 @@ pub fn hook(agent: &str, ambient: bool) {
             };
             let habits = store.load(&valkyrie_context::project::user());
             text.push_str(&valkyrie_context::inject::habits(&habits, &valk));
+            // A Claude session Valkyrie started has the `valkyrie` skill loaded
+            // (`--plugin-dir`, backlog #533); a `claude` typed into a shell, Codex
+            // and pi get how to propose, file and wrap in full.
             let (block, shown) = valkyrie_context::inject::laid_out(
                 &root,
                 &store.load(&root),
                 valkyrie_context::inject::BUDGET,
                 &valk,
+                with_skill && !ambient,
             );
             text.push_str(&block);
             text.push_str(&valkyrie_context::inject::upstream(&root, &valk));

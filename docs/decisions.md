@@ -30,10 +30,13 @@ How it works:
    line, does what you asked, and proposes a replacement with
    `valk decide --supersedes N`. Accepting the replacement retires the old one
    (ADR-0027).
-2. **Agents propose, you decide.** Agents are told they can propose decisions with
-   `valk decide`, but a proposal applies only after you accept it: on the phone, on
-   the TUI home screen, or with `valk decisions accept <id>`. An agent can't accept
-   its own.
+2. **Agents propose, you decide.** Agents can propose decisions with `valk decide`,
+   but a proposal applies only after you accept it: on the phone, on the TUI home
+   screen, or with `valk decisions accept <id>`. An agent can't accept its own.
+   How to propose, file finds and wrap up lives in the `valkyrie` skill. A Claude
+   session Valkyrie starts loads it for that session only (`--plugin-dir`), and its
+   start carries a few lines pointing at it. A `claude` typed into a shell, Codex
+   and pi get the same text as before.
 3. **Corrections become proposals.** When you correct an agent ("no, we use pnpm"),
    a small model (Haiku, on your own Claude login, with no tools) reads that
    exchange and proposes the rule in it. This is on for Claude sessions by default;
