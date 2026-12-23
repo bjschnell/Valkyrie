@@ -1698,11 +1698,31 @@ pub fn save_handoff(text: &str, from: valkyrie_proto::SessionId) -> Result<PathB
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
-    let path = dir.join(format!("{stamp}-session-{from}.md"));
-    let mut file = valkyrie_proto::private_file()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
+    write_handoff(&dir, stamp, text, from)
+}
+
+/// A second handoff of the same session in the same second gets `-2`, and so on.
+fn write_handoff(
+    dir: &Path,
+    stamp: u64,
+    text: &str,
+    from: valkyrie_proto::SessionId,
+) -> Result<PathBuf> {
+    let mut path = dir.join(format!("{stamp}-session-{from}.md"));
+    let mut n = 1;
+    let mut file = loop {
+        let made = valkyrie_proto::private_file()
+            .write(true)
+            .create_new(true)
+            .open(&path);
+        match made {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                n += 1;
+                path = dir.join(format!("{stamp}-session-{from}-{n}.md"));
+            }
+            made => break made?,
+        }
+    };
     std::io::Write::write_all(&mut file, text.as_bytes())?;
     Ok(path)
 }
@@ -1710,6 +1730,18 @@ pub fn save_handoff(text: &str, from: valkyrie_proto::SessionId) -> Result<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Backlog #557: a session handed off twice in one second is two handoffs.
+    #[test]
+    fn handoffs_in_the_same_second_each_get_a_file() {
+        let dir = std::env::temp_dir().join(format!("valk-handoffs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = write_handoff(&dir, 7, "one", 1).unwrap();
+        let second = write_handoff(&dir, 7, "two", 1).unwrap();
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "two");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_copilot_patch_names_its_file() {

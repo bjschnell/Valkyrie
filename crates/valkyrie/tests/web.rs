@@ -3,6 +3,8 @@
 //! socket and address serves the app from its own binary.
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -78,17 +80,13 @@ fn daemon(dir: &Path, port: u16) -> Child {
         )),
     )
     .unwrap();
-    Command::new(BIN)
+    common::outside_session(BIN)
         .arg("--socket")
         .arg(dir.join("d.sock"))
         .args(["daemon", "--dev", "--web", &format!("127.0.0.1:{port}")])
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("PATH", path)
-        .env_remove("VALK_SESSION")
-        .env_remove("VALK_CONTEXT")
-        .env_remove("VALK_SESSION_HOOKS")
-        .env_remove("VALK_SOCKET")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

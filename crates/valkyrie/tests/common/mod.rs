@@ -1,7 +1,30 @@
-//! What the integration tests that act as a human share.
+//! What the integration tests share.
 
+// Each test file compiles its own copy and uses what it needs of it.
+#![allow(dead_code)]
+
+use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+
+/// `program`, run as if started outside every Valkyrie session. An agent runs these
+/// tests from inside one, whose `VALK_*` name the user's real daemon and context
+/// store: 1000 fake handoffs ended up there (backlog #557). So none are inherited,
+/// and a test that needs one sets it. Without `VALK_SOCKET` and `VALK_CONTEXT` both
+/// are looked for under `XDG_STATE_HOME`; a test that doesn't set that either gets
+/// a folder of its own, not the user's.
+pub fn outside_session(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("VALK_") {
+            cmd.env_remove(key);
+        }
+    }
+    let state = std::env::temp_dir().join(format!("valk-no-state-{}", std::process::id()));
+    cmd.env("XDG_STATE_HOME", state);
+    cmd
+}
 
 /// `line`, held back until the returned [`Gate`] drops.
 ///

@@ -152,14 +152,12 @@ fn an_item_launches_in_its_own_worktree_and_ships_clean() {
     let human = |cmd: &str, name: &str| {
         let line = format!("{cmd} > {o}.tmp 2>&1; mv {o}.tmp {o}", o = o(name));
         let (line, _go) = common::after_setsid(&line);
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -721,15 +719,12 @@ fn the_user_adopts_an_ad_hoc_session_into_the_backlog() {
     let human = |cmd: &str, name: &str| {
         let line = format!("{cmd} > {o}.tmp 2>&1; mv {o}.tmp {o}", o = o(name));
         let (line, _go) = common::after_setsid(&line);
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
-            .env_remove("VALK_ITEM")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -897,15 +892,12 @@ fn agents_drop_and_reword_only_their_own_items() {
     let human = |cmd: &str, name: &str| {
         let line = run(cmd, name);
         let (line, _go) = common::after_setsid(line.trim_end());
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
-            .env_remove("VALK_ITEM")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1008,15 +1000,12 @@ fn shipping_takes_away_the_worktree_a_take_recorded() {
     let human = |cmd: &str, name: &str| {
         let line = format!("{cmd} > {o}.tmp 2>&1; mv {o}.tmp {o}", o = o(name));
         let (line, _go) = common::after_setsid(&line);
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
-            .env_remove("VALK_ITEM")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

@@ -3,6 +3,8 @@
 //! silent otherwise.
 #![cfg(unix)]
 
+mod common;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -207,7 +209,7 @@ fn run_agent_hook(
         let dirs = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
         path = std::env::join_paths(dirs.collect::<Vec<_>>()).unwrap();
     }
-    let mut hook = Command::new(BIN);
+    let mut hook = common::outside_session(BIN);
     match launch {
         Some(launch) => hook.env("VALK_LAUNCH_DIR", launch),
         None => hook.env_remove("VALK_LAUNCH_DIR"),
@@ -224,8 +226,6 @@ fn run_agent_hook(
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("PATH", path)
-        .env_remove("VALK_SESSION_HOOKS")
-        .env_remove("VALK_HOOK_LOG")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

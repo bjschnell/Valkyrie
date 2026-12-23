@@ -131,14 +131,12 @@ fn agents_only_propose_and_never_review() {
     // sandbox's job.) `line` ends by writing a file, which is how we wait for it.
     let human = |line: &str| {
         let (line, _go) = common::after_setsid(line);
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -296,15 +294,13 @@ fn corrections_become_proposals() {
         std::env::var("PATH").unwrap_or_default()
     );
     let valk = |args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .args(args)
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
             .env("VALK_EXTRACTOR", model.to_str().unwrap())
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -345,12 +341,11 @@ fn corrections_become_proposals() {
     assert!(valk(&["decisions", "auto"]).starts_with("claude:"));
     // Only the user changes it; this test may run under an agent, so it's either
     // changed or refused as not the user's.
-    let out = Command::new(BIN)
+    let out = common::outside_session(BIN)
         .args(["decisions", "auto", "off"])
         .current_dir(&repo)
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("VALK_SOCKET", dir.join("run/v.sock"))
-        .env_remove("VALK_SESSION")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
@@ -474,15 +469,13 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         std::env::var("PATH").unwrap_or_default()
     );
     let valk = |args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .args(args)
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
             .env("VALK_EXTRACTOR", model.to_str().unwrap())
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -689,7 +682,7 @@ fn failures_label_their_moments() {
         std::env::var("PATH").unwrap_or_default()
     );
     let valk = |args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .args(args)
             .current_dir(&repo)
             .env("PATH", &path)
@@ -697,8 +690,6 @@ fn failures_label_their_moments() {
             .env("VALK_SOCKET", dir.join("run/v.sock"))
             .env("VALK_EXTRACTOR", model.to_str().unwrap())
             .env("CLAUDE_CONFIG_DIR", &claude)
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -905,12 +896,10 @@ fn skills_are_indexed_patched_learned_and_exported() {
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env("VALK_EXTRACTOR", model.to_str().unwrap())
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT");
+            .env("VALK_EXTRACTOR", model.to_str().unwrap());
     };
     let valk = |args: &[&str]| {
-        let mut c = Command::new(BIN);
+        let mut c = common::outside_session(BIN);
         c.args(args);
         env(&mut c);
         let out = c.output().unwrap();
@@ -922,7 +911,7 @@ fn skills_are_indexed_patched_learned_and_exported() {
         "printf '1. Push the tag.\\n' | valk decide --kind skill 'Cut a release' - > {} 2>&1",
         out.join("human").display()
     ));
-    let mut human = Command::new("setsid");
+    let mut human = common::outside_session("setsid");
     human.args(["-f", "script", "-qec", &line, "/dev/null"]);
     env(&mut human);
     human
@@ -1005,7 +994,7 @@ fn skills_are_indexed_patched_learned_and_exported() {
     );
 
     // A prompt about a skill points the agent at it.
-    let mut hook = Command::new(BIN);
+    let mut hook = common::outside_session(BIN);
     hook.arg("context-hook").arg("claude");
     env(&mut hook);
     hook.env("VALK_SESSION", id)
@@ -1033,7 +1022,7 @@ fn skills_are_indexed_patched_learned_and_exported() {
 
     // The same words in a task notification, which the user didn't type: no
     // match (backlog #540).
-    let mut hook = Command::new(BIN);
+    let mut hook = common::outside_session(BIN);
     hook.arg("context-hook").arg("claude");
     env(&mut hook);
     hook.env("VALK_SESSION", id)
@@ -1203,13 +1192,12 @@ fn agents_hear_about_their_siblings() {
         std::env::var("PATH").unwrap_or_default()
     );
     let valk = |args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .args(args)
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -1221,13 +1209,12 @@ fn agents_hear_about_their_siblings() {
             "valk new --name {name} --cwd {repo_s} -- {} > /dev/null",
             script.display()
         ));
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1425,12 +1412,9 @@ fn a_failing_agent_is_told_a_peers_fix_once() {
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("CLAUDE_CONFIG_DIR", dir.join("claude"))
-            .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_PEER_FIXES")
-            .env_remove("VALK_PROJECT_CONTEXT");
+            .env("VALK_SOCKET", dir.join("run/v.sock"));
     };
-    let mut ls = Command::new(BIN);
+    let mut ls = common::outside_session(BIN);
     ls.arg("ls");
     env(&mut ls);
     assert!(ls.output().unwrap().status.success());
@@ -1439,7 +1423,7 @@ fn a_failing_agent_is_told_a_peers_fix_once() {
             "valk new --name {name} --cwd {repo_s} -- {} > /dev/null",
             script.display()
         ));
-        let mut c = Command::new("setsid");
+        let mut c = common::outside_session("setsid");
         c.args(["-f", "script", "-qec", &line, "/dev/null"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -1592,13 +1576,12 @@ fn handoff_resumes_a_session_for_another_agent() {
         std::env::var("PATH").unwrap_or_default()
     );
     let valk = |args: &[&str], summary: bool| {
-        let mut cmd = Command::new(BIN);
+        let mut cmd = common::outside_session(BIN);
         cmd.args(args)
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
-            .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION");
+            .env("VALK_SOCKET", dir.join("run/v.sock"));
         if summary {
             cmd.env("VALK_EXTRACTOR", &model);
         }
@@ -1645,6 +1628,8 @@ fn handoff_resumes_a_session_for_another_agent() {
         .strip_prefix("Read the handoff in ")
         .and_then(|rest| rest.strip_suffix(" and carry on that work."))
         .unwrap_or_else(|| panic!("{got}"));
+    // In this test's store, not that of a session it runs in (backlog #557).
+    assert!(Path::new(file).starts_with(&dir), "{file}");
     let saved = std::fs::read_to_string(file).unwrap();
     assert!(saved.starts_with("# Handoff from web"), "{saved}");
     use std::os::unix::fs::PermissionsExt;
@@ -1720,14 +1705,12 @@ fn decisions_about_rewritten_files_are_flagged() {
         runs.set(runs.get() + 1);
         let done = out.join(format!("done-{}", runs.get()));
         let (line, go) = common::after_setsid(&format!("{line}; echo > {}", done.display()));
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1787,12 +1770,11 @@ fn mcp_serves_and_proposes_decisions() {
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
     )
     .unwrap();
-    let mut child = Command::new(BIN)
+    let mut child = common::outside_session(BIN)
         .arg("mcp")
         .current_dir(&repo)
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("VALK_SOCKET", dir.join("run/v.sock"))
-        .env_remove("VALK_SESSION")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -1834,6 +1816,13 @@ fn mcp_serves_and_proposes_decisions() {
     assert!(!text(3).contains("Use pnpm"), "{}", text(3));
     assert_eq!(replies[4]["result"]["isError"], true);
     assert_eq!(replies[5]["error"]["code"], -32601);
+    // In this test's store, not that of a session it runs in (backlog #557).
+    let stored = std::fs::read_dir(dir.join("state/valkyrie/context"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.path().join("wiki/overview.md").exists());
+    assert!(stored, "the page went to another store");
     // The wiki, for agents without Valkyrie's hooks (backlog #210).
     assert!(
         text(6).starts_with("wiki page `overview` written"),
@@ -1900,15 +1889,13 @@ fn routine_replies_in_two_sessions_propose_a_ship_habit() {
         std::env::var("PATH").unwrap_or_default()
     );
     let valk = |cwd: &Path, args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .args(args)
             .current_dir(cwd)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
             .env("VALK_EXTRACTOR", model.to_str().unwrap())
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -2046,14 +2033,12 @@ fn what_runs_before_pushes_in_two_sessions_proposes_the_repositorys_facts() {
         std::env::var("PATH").unwrap_or_default()
     );
     let valk = |args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .args(args)
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -2188,15 +2173,13 @@ fn a_prompt_gets_the_decisions_it_bears_on_once_a_session() {
         store.decide(&new, human.clone(), 1).unwrap();
     }
     let hook = |session: &str, prompt: &str| -> String {
-        let mut c = Command::new(BIN);
+        let mut c = common::outside_session(BIN);
         c.args(["context-hook", "claude"])
             .current_dir(&repo)
             .env("VALK_SESSION", "1")
             .env("VALK_CONTEXT", &base)
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_STATE_HOME", dir.join("state"))
-            .env_remove("VALK_SOCKET")
-            .env_remove("VALK_SESSION_HOOKS")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         let mut child = c.spawn().unwrap();
@@ -2290,15 +2273,13 @@ fn pi_s_start_is_logged_as_served() {
     };
     let scoped = store.decide(&scoped, human.clone(), 1).unwrap().id;
     let hook = |payload: serde_json::Value| -> String {
-        let mut c = Command::new(BIN);
+        let mut c = common::outside_session(BIN);
         c.args(["context-hook", "pi"])
             .current_dir(&repo)
             .env("VALK_SESSION", "1")
             .env("VALK_CONTEXT", &base)
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_STATE_HOME", dir.join("state"))
-            .env_remove("VALK_SOCKET")
-            .env_remove("VALK_SESSION_HOOKS")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         let mut child = c.spawn().unwrap();
@@ -2422,7 +2403,7 @@ fn a_file_gets_the_decisions_scoped_to_it_once_a_session() {
     )
     .unwrap();
     let hook = |payload: serde_json::Value| -> String {
-        let mut c = Command::new(BIN);
+        let mut c = common::outside_session(BIN);
         c.args(["context-hook", "claude"])
             .current_dir(&repo)
             .env("PATH", &path)
@@ -2430,8 +2411,6 @@ fn a_file_gets_the_decisions_scoped_to_it_once_a_session() {
             .env("VALK_CONTEXT", &base)
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_STATE_HOME", dir.join("state"))
-            .env_remove("VALK_SOCKET")
-            .env_remove("VALK_SESSION_HOOKS")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         let mut child = c.spawn().unwrap();
@@ -2637,15 +2616,13 @@ fn agents_search_past_sessions_and_each_hit_is_logged() {
     std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let human = |line: &str| {
         let (line, _go) = common::after_setsid(line);
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
             .env("CLAUDE_CONFIG_DIR", &claude)
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -2755,21 +2732,18 @@ fn the_wiki_is_written_indexed_and_goes_stale() {
     git(&["commit", "-qm", "init"]);
     let base = dir.join("state/valkyrie/context");
     let valk = |args: &[&str], stdin: &str, session: bool| -> (bool, String) {
-        let mut c = Command::new(BIN);
+        let mut c = common::outside_session(BIN);
         c.args(args)
             .current_dir(&repo)
             .env("VALK_CONTEXT", &base)
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("no.sock"))
-            .env_remove("VALK_SESSION_HOOKS")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         if session {
             c.env("VALK_SESSION", "1");
-        } else {
-            c.env_remove("VALK_SESSION");
         }
         let mut child = c.spawn().unwrap();
         use std::io::Write;
@@ -2895,7 +2869,7 @@ fn an_edit_asks_the_daemon_about_its_lines_first() {
         asked
     });
     let hook = |tool: &str, input: serde_json::Value| -> String {
-        let mut c = Command::new(BIN);
+        let mut c = common::outside_session(BIN);
         c.args(["context-hook", "claude"])
             .current_dir(&dir)
             .env("VALK_SESSION", "7")
@@ -2903,7 +2877,6 @@ fn an_edit_asks_the_daemon_about_its_lines_first() {
             .env("VALK_CONTEXT", dir.join("ctx"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_STATE_HOME", dir.join("state"))
-            .env_remove("VALK_SESSION_HOOKS")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         let mut child = c.spawn().unwrap();
@@ -3054,14 +3027,12 @@ fn a_failure_labelled_in_three_sessions_is_proposed_once() {
     .unwrap();
 
     let valk = |args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .args(args)
             .current_dir(&repo)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
             .env("VALK_EXTRACTOR", model.to_str().unwrap())
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
