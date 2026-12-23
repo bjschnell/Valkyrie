@@ -5,6 +5,7 @@
 
 pub mod auth;
 pub mod chat;
+pub mod farwatch;
 pub mod gate;
 mod host;
 mod hostlisten;

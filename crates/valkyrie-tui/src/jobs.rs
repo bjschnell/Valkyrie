@@ -7,27 +7,27 @@
 //! `x` twice removes, `n` adds one. Adding and editing go to the daemon, which
 //! checks them as `valk jobs add` does; its refusal shows in the dialog.
 //!
-//! Every host's jobs (#521): the web app merges each connected host's jobs, but
-//! the TUI holds no far host's token (ADR-0026 §4), so it can't read them. The
-//! list names this machine's jobs `home` once there are other hosts, and ends
-//! with a row per host saying whether it answers; ↩ on one opens it over
-//! `valk --remote`, where its own `J` has its jobs.
+//! Every host's jobs (#521, #532): with other hosts about, each row names its
+//! host, home's first, then each host's in `hosts`' order, live over the
+//! read-only watch link home holds for it ([`crate::far`], ADR-0026 §4-5). A
+//! host with nothing to list is a row saying why. Another host's job opens to
+//! read: its details and last run, which is all the link carries. Changing or
+//! running it is that host's, so ↩ there opens it over `valk --remote`.
 //!
 //! A job an agent proposed (backlog #522) opens here from Needs you in the
 //! same dialog, filled in: saving it approves the proposal as edited.
 
 use crate::edit::LineEdit;
+use crate::far::{self, Link};
 use crate::theme::Theme;
 use crate::{fit, next_key};
 use ratatui::layout::Rect;
 use ratatui::style::{self, Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
-use std::collections::HashMap;
 use std::path::PathBuf;
-use valkyrie_proto::{HostAnswer, HostProbe, PROTOCOL, Place};
 use valkyrie_proto::{
-    Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, PushPolicy, SessionId, Trigger,
+    Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place, PushPolicy, SessionId, Trigger,
 };
 
 /// What a key on the page asks the app to do.
@@ -66,6 +66,8 @@ pub(crate) enum Do {
 #[derive(Debug)]
 struct Open {
     name: String,
+    /// The host it's on, as `hosts` holds it; `None`: home.
+    host: Option<String>,
     cursor: usize,
     /// Newest first; `None` until read.
     runs: Option<Vec<JobRunRecord>>,
@@ -77,13 +79,82 @@ struct Open {
 
 #[derive(Debug, Default)]
 pub(crate) struct Page {
-    cursor: usize,
+    /// The row the cursor is on; none yet: the first. A row and not a number,
+    /// since a host's jobs come and go above it.
+    cursor: Option<Key>,
     open: Option<Open>,
     form: Option<Form>,
-    /// The other hosts (`hosts` entries), listed after the jobs (#521).
-    hosts: Vec<String>,
-    /// What each host said when asked, by entry; none while it's being asked.
-    probes: HashMap<String, HostAnswer>,
+    /// The other hosts as they stand, listed after home's jobs (#521).
+    hosts: Vec<far::Host>,
+}
+
+/// A row, by what it is: a job by host (`None`: home) and name, as two hosts
+/// may each have a job of that name, or a host's own row.
+#[derive(Debug, Clone, PartialEq)]
+enum Key {
+    Job(Option<String>, String),
+    Host(String),
+}
+
+/// A row of the list.
+#[derive(Debug, Clone, Copy)]
+enum Row<'a> {
+    Job(Option<&'a far::Host>, &'a JobView),
+    /// A host with nothing to list.
+    Host(&'a far::Host),
+}
+
+impl Row<'_> {
+    fn key(&self) -> Key {
+        match self {
+            Row::Job(h, v) => Key::Job(h.map(|h| h.entry.clone()), v.job.name.clone()),
+            Row::Host(h) => Key::Host(h.entry.clone()),
+        }
+    }
+
+    /// The other host it's on.
+    fn host(&self) -> Option<&str> {
+        match self {
+            Row::Job(h, _) => h.map(|h| h.entry.as_str()),
+            Row::Host(h) => Some(&h.entry),
+        }
+    }
+}
+
+/// Home's jobs, then each host's.
+fn rows<'a>(jobs: &'a [JobView], hosts: &'a [far::Host]) -> Vec<Row<'a>> {
+    let mut rows: Vec<Row> = jobs.iter().map(|v| Row::Job(None, v)).collect();
+    for h in hosts {
+        match h.jobs.as_deref() {
+            None | Some([]) => rows.push(Row::Host(h)),
+            Some(theirs) => rows.extend(theirs.iter().map(|v| Row::Job(Some(h), v))),
+        }
+    }
+    rows
+}
+
+/// Where the cursor is among `rows`. A row that's gone leaves it on that
+/// host's first, as when its jobs take its own row's place.
+fn cursor_at(cursor: Option<&Key>, rows: &[Row]) -> usize {
+    let Some(key) = cursor else { return 0 };
+    rows.iter()
+        .position(|r| r.key() == *key)
+        .or_else(|| {
+            let (Key::Job(Some(host), _) | Key::Host(host)) = key else {
+                return None;
+            };
+            rows.iter().position(|r| r.host() == Some(host))
+        })
+        .unwrap_or(0)
+}
+
+/// The job `o` is of, while it's listed.
+fn view_of<'a>(o: &Open, jobs: &'a [JobView], hosts: &'a [far::Host]) -> Option<&'a JobView> {
+    let on = match &o.host {
+        None => jobs,
+        Some(host) => hosts.iter().find(|h| h.entry == *host)?.jobs.as_deref()?,
+    };
+    on.iter().find(|v| v.job.name == o.name)
 }
 
 /// The key of a job's last run, to tell when it moved.
@@ -221,11 +292,10 @@ impl Page {
     /// Its runs are the caller's to read ([`Do::Runs`]); Esc goes to the list.
     pub(crate) fn open_on(&mut self, name: &str, jobs: &[JobView]) {
         self.form = None;
-        if let Some(i) = jobs.iter().position(|v| v.job.name == name) {
-            self.cursor = i;
-        }
+        self.cursor = Some(Key::Job(None, name.to_owned()));
         self.open = Some(Open {
             name: name.to_owned(),
+            host: None,
             cursor: 0,
             runs: None,
             at: jobs.iter().find(|v| v.job.name == name).and_then(last_key),
@@ -242,36 +312,9 @@ impl Page {
         }
     }
 
-    /// The other hosts, as the daemon's `hosts` lists them (#521).
-    pub(crate) fn hosts_listed(&mut self, hosts: Vec<String>) {
-        self.hosts = hosts;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn hosts(&self) -> &[String] {
-        &self.hosts
-    }
-
-    /// What the hosts said when asked.
-    pub(crate) fn probed(&mut self, probes: Vec<HostProbe>) {
-        self.probes = probes.into_iter().map(|p| (p.entry, p.answer)).collect();
-    }
-
-    /// A host's row: whether it answers, as the connections page words it.
-    fn host_line(&self, entry: &str) -> (String, Option<RunState>) {
-        match self.probes.get(entry) {
-            None => ("checking…".into(), Some(RunState::Running)),
-            Some(HostAnswer::Hello { protocol, .. }) if *protocol != PROTOCOL => (
-                "outdated: it speaks another protocol, upgrade one of them".into(),
-                Some(RunState::Failed),
-            ),
-            Some(HostAnswer::Hello { .. } | HostAnswer::Older) => {
-                ("its jobs are there: ↩ opens it".into(), Some(RunState::Ok))
-            }
-            Some(HostAnswer::Unreachable(why)) => {
-                (format!("unreachable: {why}"), Some(RunState::Failed))
-            }
-        }
+    /// The other hosts as they stand now (#532).
+    pub(crate) fn hosts_now(&mut self, hosts: &[far::Host]) {
+        self.hosts = hosts.to_vec();
     }
 
     /// The job open, if any.
@@ -294,6 +337,7 @@ impl Page {
     /// The runs read for the open job.
     pub(crate) fn runs_read(&mut self, name: &str, runs: Vec<JobRunRecord>) {
         if let Some(o) = &mut self.open
+            && o.host.is_none()
             && o.name == name
         {
             o.cursor = o.cursor.min(runs.len().saturating_sub(1));
@@ -303,7 +347,7 @@ impl Page {
 
     /// The jobs moved: the open job's runs to read again, if its last run moved.
     pub(crate) fn jobs_moved(&mut self, jobs: &[JobView]) -> Option<Do> {
-        let o = self.open.as_mut()?;
+        let o = self.open.as_mut().filter(|o| o.host.is_none())?;
         let v = jobs.iter().find(|v| v.job.name == o.name)?;
         let at = last_key(v);
         (at != o.at).then(|| {
@@ -323,10 +367,14 @@ impl Page {
     pub(crate) fn saved(&mut self, name: &str, jobs: &[JobView]) -> Option<Do> {
         self.form = None;
         let at = jobs.iter().find(|v| v.job.name == name).and_then(last_key);
-        let same = self.open.as_ref().is_some_and(|o| o.name == name);
+        let same = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.host.is_none() && o.name == name);
         if !same {
             self.open = Some(Open {
                 name: name.to_owned(),
+                host: None,
                 cursor: 0,
                 runs: None,
                 at,
@@ -377,11 +425,26 @@ impl Page {
             bytes = &bytes[key.len()..];
             let back = matches!(key, b"q" | [0x03]) || (key == b"\x1b" && whole);
             if let Some(o) = &mut self.open {
-                let Some(v) = jobs.iter().find(|v| v.job.name == o.name) else {
-                    // Removed: back to the list.
+                let Some(v) = view_of(o, jobs, &self.hosts) else {
+                    // Removed, or its host went away: back to the list.
                     self.open = None;
                     continue;
                 };
+                // Another host's job is read here and changed there (ADR-0026 §4).
+                if let Some(host) = &o.host {
+                    let host = crate::connections::name(host).to_owned();
+                    match key {
+                        b"\r" | b"\n" => out.push(Do::OpenHost(host)),
+                        b"r" | b"R" | b"p" | b"e" | b"x" => out.push(Do::Say(format!(
+                            "{} is {host}'s: ↩ opens {host}, where J has it",
+                            o.name
+                        ))),
+                        b"n" => self.form = Some(Form::new()),
+                        _ if back => self.open = None,
+                        _ => {}
+                    }
+                    continue;
+                }
                 if key != b"x" {
                     o.armed = false;
                 }
@@ -429,27 +492,33 @@ impl Page {
                 }
                 continue;
             }
-            let n = jobs.len() + self.hosts.len();
-            self.cursor = self.cursor.min(n.saturating_sub(1));
+            let rows = rows(jobs, &self.hosts);
+            let at = cursor_at(self.cursor.as_ref(), &rows);
+            let key_of = |i: usize| rows.get(i).map(Row::key);
             match key {
-                b"k" | b"\x1b[A" | b"\x1bOA" => self.cursor = self.cursor.saturating_sub(1),
+                b"k" | b"\x1b[A" | b"\x1bOA" => self.cursor = key_of(at.saturating_sub(1)),
                 b"j" | b"\x1b[B" | b"\x1bOB" => {
-                    self.cursor = (self.cursor + 1).min(n.saturating_sub(1))
+                    self.cursor = key_of((at + 1).min(rows.len().saturating_sub(1)))
                 }
-                b"\r" | b"\n" => {
-                    if let Some(v) = jobs.get(self.cursor) {
-                        self.open = Some(Open {
+                b"\r" | b"\n" => match rows.get(at) {
+                    Some(Row::Job(host, v)) => {
+                        let open = Open {
                             name: v.job.name.clone(),
+                            host: host.map(|h| h.entry.clone()),
                             cursor: 0,
                             runs: None,
                             at: last_key(v),
                             armed: false,
-                        });
-                        out.push(Do::Runs(v.job.name.clone()));
-                    } else if let Some(h) = self.hosts.get(self.cursor - jobs.len()) {
-                        out.push(Do::OpenHost(crate::connections::name(h).to_owned()));
+                        };
+                        if host.is_none() {
+                            out.push(Do::Runs(open.name.clone()));
+                        }
+                        self.cursor = key_of(at);
+                        self.open = Some(open);
                     }
-                }
+                    Some(Row::Host(h)) => out.push(Do::OpenHost(h.name().to_owned())),
+                    None => {}
+                },
                 b"n" => self.form = Some(Form::new()),
                 _ if back => out.push(Do::Close),
                 _ => {}
@@ -476,7 +545,7 @@ impl Page {
         let open = self
             .open
             .as_ref()
-            .and_then(|o| Some((o, list.iter().find(|v| v.job.name == o.name)?)));
+            .and_then(|o| Some((o, view_of(o, list, &self.hosts)?)));
 
         let (title, lines, hints, around) = match open {
             Some((o, v)) => {
@@ -541,88 +610,107 @@ impl Page {
                     ));
                 }
                 lines.push(Line::default());
-                let runs = o.runs.as_deref();
-                lines.push(Line::from(vec![
-                    " Runs ".fg(t.dim()).bold(),
-                    runs.map(|r| format!("· {}", r.len()))
-                        .unwrap_or_default()
-                        .fg(t.muted),
-                ]));
-                let head = lines.len();
-                let mut at_cursor = head;
-                match runs {
-                    None => lines.push("   reading…".fg(t.muted).into()),
-                    Some([]) => lines.push("   None yet: r runs it now.".fg(t.muted).into()),
-                    Some(runs) => {
-                        for (i, r) in runs.iter().enumerate() {
-                            let here = i == o.cursor;
-                            if here {
-                                at_cursor = lines.len();
+                if let Some(host) = &o.host {
+                    let host = crate::connections::name(host);
+                    lines.push(" Last run ".fg(t.dim()).bold().into());
+                    lines.push(match &v.last {
+                        None => "   None yet.".fg(t.muted).into(),
+                        // Its report and session are that host's to open.
+                        Some(r) => {
+                            let r = JobRunRecord {
+                                report: None,
+                                ..r.clone()
+                            };
+                            run_row(&r, false, false, now_ms, inner, t)
+                        }
+                    });
+                    lines.push(Line::default());
+                    let more = format!(" Earlier runs and changes are on {host}: ↩, then J.");
+                    lines.push(fit(&more, inner).fg(t.muted).into());
+                    let mut hints = hint(" ↩ ", "open ").to_vec();
+                    hints.push(format!("{host} ").fg(t.muted));
+                    hints.extend(hint(" esc ", "back "));
+                    let title = format!(" {} · {host} ", j.name);
+                    (title, lines, hints, "read-only")
+                } else {
+                    let runs = o.runs.as_deref();
+                    lines.push(Line::from(vec![
+                        " Runs ".fg(t.dim()).bold(),
+                        runs.map(|r| format!("· {}", r.len()))
+                            .unwrap_or_default()
+                            .fg(t.muted),
+                    ]));
+                    let head = lines.len();
+                    let mut at_cursor = head;
+                    match runs {
+                        None => lines.push("   reading…".fg(t.muted).into()),
+                        Some([]) => lines.push("   None yet: r runs it now.".fg(t.muted).into()),
+                        Some(runs) => {
+                            for (i, r) in runs.iter().enumerate() {
+                                let here = i == o.cursor;
+                                if here {
+                                    at_cursor = lines.len();
+                                }
+                                lines.push(run_row(r, here, has_session(r), now_ms, inner, t));
                             }
-                            lines.push(run_row(r, here, has_session(r), now_ms, inner, t));
                         }
                     }
+                    let skip = (at_cursor + 1).saturating_sub(room);
+                    let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
+                    let mut hints = hint(" r ", "run now ").to_vec();
+                    if can_retry(v) {
+                        hints.extend(hint(" R ", "retry "));
+                    }
+                    hints.extend(hint(" p ", if j.paused { "resume " } else { "pause " }));
+                    hints.extend(hint(" e ", "edit "));
+                    hints.extend(hint(" esc ", "back "));
+                    (
+                        format!(" {} ", j.name),
+                        lines,
+                        hints,
+                        "j/k runs · ↩ report · x remove",
+                    )
                 }
-                let skip = (at_cursor + 1).saturating_sub(room);
-                let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
-                let mut hints = hint(" r ", "run now ").to_vec();
-                if can_retry(v) {
-                    hints.extend(hint(" R ", "retry "));
-                }
-                hints.extend(hint(" p ", if j.paused { "resume " } else { "pause " }));
-                hints.extend(hint(" e ", "edit "));
-                hints.extend(hint(" esc ", "back "));
-                (
-                    format!(" {} ", j.name),
-                    lines,
-                    hints,
-                    "j/k runs · ↩ report · x remove",
-                )
             }
             None => {
+                let rows = rows(list, &self.hosts);
+                let count = rows.iter().filter(|r| matches!(r, Row::Job(..))).count();
                 let mut lines = vec![
                     Line::default(),
                     Line::from(vec![
                         " Jobs ".fg(t.dim()).bold(),
-                        format!("· {}", list.len()).fg(t.muted),
+                        format!("· {count}").fg(t.muted),
                     ]),
                 ];
-                if jobs.is_some() && list.is_empty() {
+                if jobs.is_some() && count == 0 {
                     lines.push(
                         "   None yet: n adds one, an agent or a command on a cron line."
                             .fg(t.muted)
                             .into(),
                     );
                 }
-                let cursor = self
-                    .cursor
-                    .min((list.len() + self.hosts.len()).saturating_sub(1));
+                let cursor = cursor_at(self.cursor.as_ref(), &rows);
                 let mut at_cursor = 0;
-                // With other hosts about, this machine's jobs say so (#521).
-                let home = (!self.hosts.is_empty()).then_some("home");
-                for (i, v) in list.iter().enumerate() {
+                for (i, row) in rows.iter().enumerate() {
                     let here = i == cursor;
                     if here {
                         at_cursor = lines.len();
                     }
-                    lines.extend(job_rows(v, home, here, now_ms, inner, t));
-                }
-                if !self.hosts.is_empty() {
-                    lines.push(Line::default());
-                    lines.push(" Other hosts ".fg(t.dim()).bold().into());
-                }
-                for (i, entry) in self.hosts.iter().enumerate() {
-                    let here = list.len() + i == cursor;
-                    if here {
-                        at_cursor = lines.len();
+                    match row {
+                        Row::Job(host, v) => {
+                            // With other hosts about, home's say so too (#521).
+                            let host = host
+                                .map(far::Host::name)
+                                .or((!self.hosts.is_empty()).then_some("home"));
+                            lines.extend(job_rows(v, host, here, now_ms, inner, t));
+                        }
+                        Row::Host(h) => lines.push(host_row(h, here, inner, t)),
                     }
-                    let (say, state) = self.host_line(entry);
-                    lines.push(host_row(entry, &say, state, here, inner, t));
                 }
                 let skip = (at_cursor + 2).saturating_sub(room);
                 let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
                 let mut hints = Vec::new();
-                if !list.is_empty() || !self.hosts.is_empty() {
+                if !rows.is_empty() {
                     hints.extend(hint(" ↩ ", "open "));
                 }
                 hints.extend(hint(" n ", "new job "));
@@ -709,23 +797,23 @@ fn job_rows(
     [first, second]
 }
 
-/// Another host's row (#521): its name and whether it answers; ↩ opens it.
-fn host_row(
-    entry: &str,
-    say: &str,
-    state: Option<RunState>,
-    here: bool,
-    width: usize,
-    t: &Theme,
-) -> Line<'static> {
-    let name = crate::connections::name(entry).to_owned();
+/// A host with nothing to list (#521): its name and why; ↩ opens it.
+fn host_row(h: &far::Host, here: bool, width: usize, t: &Theme) -> Line<'static> {
+    let (say, state) = match (&h.link, &h.jobs) {
+        (Link::Linked, Some(_)) => ("no jobs".into(), None),
+        (Link::Linked, None) => ("reading its jobs…".into(), Some(RunState::Running)),
+        (Link::Asking, _) => (h.why(), Some(RunState::Running)),
+        (Link::NotLinked, _) => (h.why(), None),
+        (Link::Refused | Link::Outdated(_) | Link::Away(_), _) => (h.why(), Some(RunState::Failed)),
+    };
+    let name = h.name().to_owned();
     let room = width.saturating_sub(name.chars().count() + 8);
     let line = Line::from(vec![
         if here { "▌".fg(t.accent) } else { " ".into() },
         " ● ".fg(state_color(state, t)),
         name.fg(t.fg).bold(),
         "  ".into(),
-        fit(say, room).fg(t.muted),
+        fit(&say, room).fg(t.muted),
     ]);
     if here {
         line.style(style::Style::new().bg(t.selection))
@@ -1615,48 +1703,131 @@ pub(crate) mod tests {
         assert_eq!(shown.matches("check_urgent.py").count(), 2, "{shown}");
     }
 
-    /// Every host (#521): home's jobs say `home`, then each other host is a
-    /// row saying whether it answers, and ↩ on one opens it over --remote.
+    fn draw(page: &Page, jobs: &[JobView]) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 24)).unwrap();
+        terminal
+            .draw(|f| page.draw(f, Some(jobs), |_| false, 0, &crate::theme::VALKYRIE))
+            .unwrap();
+        terminal.backend().to_string()
+    }
+
+    fn host(entry: &str, link: Link, jobs: Option<Vec<JobView>>) -> far::Host {
+        far::Host {
+            entry: entry.into(),
+            link,
+            jobs,
+        }
+    }
+
+    /// Every host (#532): home's jobs say `home`, each linked host's follow
+    /// with its name, and one with nothing to list is a row saying why, which ↩
+    /// opens over --remote.
     #[test]
-    fn other_hosts_follow_the_jobs_and_open_over_remote() {
+    fn every_hosts_jobs_are_one_list() {
         let jobs = [view("mail", None)];
         let mut page = Page::list();
-        page.hosts_listed(vec!["huginn:7900".into(), "laptop".into()]);
-        page.probed(vec![
-            HostProbe {
-                entry: "huginn:7900".into(),
-                answer: HostAnswer::Hello {
-                    version: "1".into(),
-                    protocol: PROTOCOL,
-                },
-                pushes: false,
-            },
-            HostProbe {
-                entry: "laptop".into(),
-                answer: HostAnswer::Unreachable("no answer".into()),
-                pushes: false,
-            },
+        page.hosts_now(&[
+            host(
+                "huginn:7900",
+                Link::Linked,
+                Some(vec![view("mail", None), view("backup", None)]),
+            ),
+            host("laptop", Link::Away("no answer".into()), None),
+            host("nas", Link::NotLinked, None),
+            host("idle", Link::Linked, Some(Vec::new())),
         ]);
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
-        terminal
-            .draw(|f| page.draw(f, Some(&jobs), |_| false, 0, &crate::theme::VALKYRIE))
-            .unwrap();
-        let shown = terminal.backend().to_string();
-        assert!(shown.contains("home · true"), "{shown}");
-        assert!(shown.contains("huginn  its jobs are there"), "{shown}");
-        assert!(shown.contains("laptop  unreachable: no answer"), "{shown}");
-
-        let gone = |_: &JobRunRecord| None;
+        let shown = draw(&page, &jobs);
+        for want in [
+            "Jobs · 3",
+            "home · true",
+            "huginn · true",
+            "laptop  unreachable: no answer",
+            "nas  not linked: turn on its pushes",
+            "idle  no jobs",
+        ] {
+            assert!(shown.contains(want), "{want}: {shown}");
+        }
         assert_eq!(
-            page.keys(b"j\r", &jobs, gone),
-            [Do::OpenHost("huginn".into())]
-        );
-        assert_eq!(
-            page.keys(b"jj\r", &jobs, gone),
+            page.keys(b"jjj\r", &jobs, |_| None),
             [Do::OpenHost("laptop".into())]
         );
-        assert_eq!(page.hosts().len(), 2);
+    }
+
+    /// Another host's job of the same name as home's opens as that host's: its
+    /// last run and no history asked of home, and no key there reaches home's
+    /// job. ↩ opens the host.
+    #[test]
+    fn another_hosts_job_opens_to_read_and_changes_nothing_here() {
+        let jobs = [view("mail", None)];
+        let theirs = view("mail", Some(run(7, Some(false), Some(3))));
+        let mut page = Page::list();
+        page.hosts_now(&[host("huginn:7900", Link::Linked, Some(vec![theirs]))]);
+        let none = |_: &JobRunRecord| None;
+        assert_eq!(page.keys(b"j\r", &jobs, none), [], "home isn't asked");
+        page.runs_read("mail", vec![run(1, Some(true), None)]);
+        assert!(page.jobs_moved(&jobs).is_none());
+        let shown = draw(&page, &jobs);
+        for want in [
+            "mail · huginn",
+            "Last run",
+            "exited 1",
+            "open huginn",
+            "read-only",
+        ] {
+            assert!(shown.contains(want), "{want}: {shown}");
+        }
+        assert!(!shown.contains("run now"), "{shown}");
+        for key in [b"r", b"R", b"p", b"e", b"x", b"x"] {
+            let did = page.keys(key, &jobs, none);
+            assert!(
+                matches!(&did[..], [Do::Say(s)] if s.contains("huginn")),
+                "{did:?}"
+            );
+        }
+        assert!(!page.typing());
+        assert_eq!(
+            page.keys(b"\r", &jobs, none),
+            [Do::OpenHost("huginn".into())]
+        );
+        // Its host goes away: back on the list, on that host's row.
+        page.hosts_now(&[host("huginn:7900", Link::Away("asleep".into()), None)]);
+        assert!(draw(&page, &jobs).contains("huginn  unreachable: asleep"));
+        page.keys(b"k", &jobs, none);
+        assert!(page.at_list());
+        assert_eq!(
+            page.keys(b"\r", &jobs, none),
+            [Do::OpenHost("huginn".into())]
+        );
+    }
+
+    /// The cursor stays on its row while a host above it lists its jobs.
+    #[test]
+    fn the_cursor_keeps_its_row_as_hosts_answer() {
+        let jobs = [view("mail", None)];
+        let mut page = Page::list();
+        let asking = |e: &str| host(e, Link::Asking, None);
+        page.hosts_now(&[asking("box"), asking("lap")]);
+        page.keys(b"jj", &jobs, |_| None);
+        page.hosts_now(&[
+            host(
+                "box",
+                Link::Linked,
+                Some(vec![view("a", None), view("b", None)]),
+            ),
+            asking("lap"),
+        ]);
+        assert_eq!(
+            page.keys(b"\r", &jobs, |_| None),
+            [Do::OpenHost("lap".into())]
+        );
+        // Its own jobs take its row's place: the first of them.
+        page.hosts_now(&[
+            asking("box"),
+            host("lap", Link::Linked, Some(vec![view("c", None)])),
+        ]);
+        page.keys(b"\r", &jobs, |_| None);
+        assert_eq!(page.open_job(), Some("c"));
     }
 
     /// No other hosts: the list reads as it did, no `home` on a row.
