@@ -7370,6 +7370,15 @@ html.with-tabs .composer-phone {
   color: var(--soft);
 }
 
+/* A host whose jobs can't be listed (#521): a line, not a job; nothing to tap. */
+.job-host-row {
+  cursor: default;
+}
+.job-host-row .row-name,
+.job-host-row .row-sub {
+  color: var(--muted);
+}
+
 .job-facts {
   display: grid;
   grid-template-columns: max-content 1fr;

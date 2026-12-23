@@ -20,6 +20,7 @@ valk search WORDS          # the session where you (or an agent) said or did som
 valk setup codex           # once, if you use Codex: adds Valkyrie's hooks
 valk setup copilot         # once, if you use GitHub Copilot CLI: adds Valkyrie's hooks
 valk setup alias           # optional: type v instead of valk, if nothing else is called v
+valk setup service         # optional: run the daemon at boot, for scheduled jobs (see Scheduled jobs)
 valk --remote box          # the TUI here, on box's sessions, over SSH
 valk remote web box        # box's web app in this machine's browser, paired
 ```
@@ -623,6 +624,53 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
   Its report stays.
 
 Jobs are managed from the CLI for now.
+
+### Run jobs without a login
+
+Jobs only fire while the daemon runs. On a machine nobody logs into, install
+it as a service:
+
+```sh
+valk setup service --print       # show the service file and what it would run
+valk setup service               # write it, turn it on, start it if no daemon runs
+valk setup service --uninstall   # turn it off and delete it; a running daemon keeps running
+```
+
+- **Linux** gets a systemd user unit, `~/.config/systemd/user/valk-daemon.service`,
+  turned on at boot. A user unit only starts at boot with linger on
+  (`loginctl enable-linger`). Without it, the service starts at your first login
+  and stops at your last logout. Setup warns when linger is off, and at a
+  terminal it offers to turn it on.
+- **macOS** gets a LaunchAgent, `~/Library/LaunchAgents/dev.valkyrie.daemon.plist`,
+  restarted if it crashes. A LaunchAgent starts at login, so an always-on Mac
+  needs automatic login.
+- **Windows** isn't supported yet. The command prints how to set up a Task
+  Scheduler task by hand.
+- **The service's environment.** It gets the `PATH` of the shell you run setup
+  from, which is how jobs find `claude`, `python` and the rest. It also gets your
+  login shell and any `XDG_*_HOME` folders you set, and nothing else: an agent's
+  variables never reach it. Folders only that session had are dropped (temp and
+  runtime folders, a folder named for a session's id). Homebrew's folders are
+  added on macOS. To change the `PATH`, run setup again from a shell that has
+  the `PATH` you want.
+- **Warnings.** Setup warns when linger is off, when an agent on your `PATH`
+  isn't on the service's, and when a job would trip under the service: an agent
+  job on `--env inherit` (the service has no keys from your shell), an env file
+  that's missing or readable by others, or a program not on the service's `PATH`.
+  It looks at the env files' permissions and never reads them.
+- **A running daemon is left alone.** Switching it to the service would end its
+  sessions, so setup only turns the service on. Then it says how to switch: from a
+  plain terminal (not an agent's), stop the old daemon and
+  `systemctl --user start valk-daemon`. Otherwise the service takes over at the
+  next boot or login.
+- **One daemon.** Once the service is set up, a `valk` that finds no daemon
+  running starts the service instead of a daemon of its own. A service daemon
+  started while another daemon is running exits cleanly, so it isn't restarted
+  over and over. `valk upgrade` keeps working: the service's daemon switches to
+  the new binary in place.
+- A file at that path that valk didn't write (a unit written by hand) is shown,
+  not replaced; `--force` replaces it. The log is still `daemon.log` in the
+  state folder.
 
 ### pi on a local model
 

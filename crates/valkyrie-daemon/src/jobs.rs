@@ -1250,6 +1250,58 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// What a daemon run as a boot service (`valk setup service`, backlog #523)
+/// would trip on in the jobs it has stored: its runs get `path` for PATH and
+/// none of your shell's other variables. Env files are only stat'ed, never
+/// read, so a PATH one sets isn't seen: the lookup says so instead.
+pub fn service_warnings(state_dir: &Path, socket: &Path, path: &std::ffi::OsStr) -> Vec<String> {
+    let book: Book = std::fs::read_to_string(crate::restore::per_daemon(state_dir, socket, "jobs"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    warnings_for(book.jobs.iter().map(|e| &e.job), path)
+}
+
+fn warnings_for<'a>(jobs: impl Iterator<Item = &'a Job>, path: &std::ffi::OsStr) -> Vec<String> {
+    let mut out = Vec::new();
+    for job in jobs {
+        let (program, env) = match &job.run {
+            JobRun::Agent { agent, env, .. } => (agent.as_str(), env),
+            JobRun::Command { argv, env } => (argv[0].as_str(), env),
+        };
+        let name = &job.name;
+        match env {
+            JobEnv::File(file) => {
+                if let Err(e) = stat_env_file(file) {
+                    out.push(format!("job {name}: {e:#}"));
+                }
+            }
+            JobEnv::Inherit if matches!(job.run, JobRun::Agent { .. }) => out.push(format!(
+                "job {name} runs on the daemon's own environment, which under the service is \
+                 only PATH, SHELL and HOME: a key it took from your shell won't be there; \
+                 give it an env file (--env)"
+            )),
+            JobEnv::Inherit => {}
+        }
+        let bare =
+            Path::new(program).components().count() == 1 && !Path::new(program).is_absolute();
+        if bare
+            && !std::env::split_paths(path).any(|dir| {
+                as_program(&job.folder.join(dir).join(program)).is_some_and(|p| executable(&p))
+            })
+        {
+            let unless = match env {
+                JobEnv::File(file) => format!(" (unless {} sets PATH)", file.display()),
+                JobEnv::Inherit => String::new(),
+            };
+            out.push(format!(
+                "job {name}: {program} isn't on the service's PATH{unless}"
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1282,6 +1334,94 @@ mod tests {
             allowed_tools: tools.iter().map(|t| t.to_string()).collect(),
             mcp_config: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn service_warnings_name_what_the_service_would_miss() {
+        let with_env = |name: &str, file: &Path| {
+            let JobRun::Agent {
+                agent,
+                model,
+                prompt,
+                ..
+            } = agent(name, &[])
+            else {
+                unreachable!()
+            };
+            JobRun::Agent {
+                agent,
+                model,
+                fallback_model: None,
+                prompt,
+                env: JobEnv::File(file.to_owned()),
+                permission: None,
+                allowed_tools: Vec::new(),
+                mcp_config: None,
+            }
+        };
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("valk-jobs-service-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let open = dir.join("open.env");
+        std::fs::write(&open, "").unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let private = dir.join("private.env");
+        std::fs::write(&private, "").unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let fine = Job {
+            name: "fine".into(),
+            ..job(with_env("claude", &private))
+        };
+        let inherit = Job {
+            name: "inherit".into(),
+            ..job(agent("claude", &[]))
+        };
+        let shared = Job {
+            name: "shared".into(),
+            ..job(with_env("claude", &open))
+        };
+        let missing = Job {
+            name: "missing".into(),
+            ..job(with_env("pi", &private))
+        };
+        let script = Job {
+            name: "script".into(),
+            ..job(JobRun::Command {
+                argv: vec!["python3-nowhere".into()],
+                env: JobEnv::Inherit,
+            })
+        };
+        let path = bin.into_os_string();
+        let w = warnings_for(
+            [&fine, &inherit, &shared, &missing, &script].into_iter(),
+            &path,
+        );
+        assert_eq!(w.len(), 4, "{w:#?}");
+        assert!(w[0].starts_with("job inherit runs on the daemon's own environment"));
+        assert!(
+            w[1].starts_with("job shared:") && w[1].contains("chmod 600"),
+            "{}",
+            w[1]
+        );
+        assert_eq!(
+            w[2],
+            format!(
+                "job missing: pi isn't on the service's PATH (unless {} sets PATH)",
+                private.display()
+            )
+        );
+        assert_eq!(
+            w[3],
+            "job script: python3-nowhere isn't on the service's PATH"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
