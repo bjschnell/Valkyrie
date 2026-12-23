@@ -8,6 +8,7 @@ pub mod chain;
 pub mod comments;
 pub mod digest;
 pub mod docs;
+pub mod evidence;
 pub mod extract;
 pub mod facts;
 mod file;

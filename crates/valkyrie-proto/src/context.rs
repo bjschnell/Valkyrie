@@ -171,6 +171,71 @@ pub struct Override {
     pub said: String,
 }
 
+/// Where an active decision stands in the review queue (backlog #550).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CardGroup {
+    /// Something says it may not be working or may be out of date.
+    Look,
+    /// Something says it works: a policy that kept going and wasn't
+    /// overridden enough to flag.
+    Working,
+    /// No evidence either way: batched at the end, to keep or retire at once.
+    Quiet,
+}
+
+/// When the user said again what a decision already says (backlog #549).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Restatement {
+    /// Seconds since the epoch.
+    pub at: u64,
+    pub session: String,
+    /// What was said, quoted and redacted.
+    pub said: String,
+}
+
+/// One active decision in the review queue, with its evidence (backlog #550).
+/// The queue comes sorted: what needs a look first, the quiet ones last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DecisionCard {
+    pub decision: Decision,
+    pub group: CardGroup,
+    /// When the user last stood behind it (accepted or kept), seconds.
+    pub accepted: u64,
+    /// What the user said that it came from, when it was learned from them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    /// Sessions it reached in the last 90 days, and in how many it was read whole
+    /// on request.
+    pub sessions: usize,
+    pub reads: usize,
+    /// A policy's overrides since it was accepted, when it kept going.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overridden: Option<PolicyOverrides>,
+    /// Times the user said it again since accepting it, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restated: Vec<Restatement>,
+    /// In how many sessions the failure it came from happened since.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub recurred: usize,
+    /// How the files it's about changed since it was confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub churn: Option<String>,
+    /// Why it's past its review date, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_review: Option<String>,
+    /// Days no session got it while others worked in the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unserved: Option<u64>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Decision {

@@ -1350,6 +1350,21 @@ impl Client {
         }
     }
 
+    /// The review queue (backlog #550): a card per active decision of the
+    /// project holding `cwd`, or of every project, what needs a look first.
+    pub async fn decision_cards(
+        &self,
+        cwd: Option<std::path::PathBuf>,
+    ) -> Result<Vec<crate::DecisionCard>> {
+        match self
+            .request(|req| ClientMsg::DecisionCards { req, cwd })
+            .await?
+        {
+            Reply::DecisionCards { cards } => Ok(cards),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// Writes down a backlog item (DESIGN §8.12).
     pub async fn add_item(&self, item: crate::NewItem) -> Result<crate::Item> {
         self.add(item, false, None, None).await

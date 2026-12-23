@@ -1,0 +1,348 @@
+//! The decisions review queue (backlog #550): a card per active decision with
+//! the evidence on whether it works, sorted by what needs a look. The pure
+//! part is [`cards`]; [`Store::decision_cards`] reads a project's logs for it.
+//!
+//! Evidence it reads: where the decision came from (the quote it was learned
+//! from), its reach (sessions it was served to, reads on request), a policy's
+//! overrides, the failure it came from coming back, its files changing under
+//! it, its review date, and no session getting it. The user restating it in a
+//! correction (#549) and the review date for every decision (#534) plug in
+//! where the TODOs say.
+
+use crate::outcome::{self, Record};
+use crate::served::{Layer, Serve};
+use crate::{Store, stale};
+use std::collections::BTreeSet;
+use std::path::Path;
+use valkyrie_proto::{
+    CardGroup, Decision, DecisionCard, DecisionKind, DecisionStatus, Restatement,
+};
+
+/// How many overrides a card quotes.
+pub const QUOTED: usize = 3;
+
+/// What [`cards`] reads besides the decisions, all of one project.
+#[derive(Debug, Default)]
+pub struct Logs {
+    pub serves: Vec<Serve>,
+    pub outcomes: Vec<Record>,
+    /// `Store::recurred`: a decision's failure, in how many sessions since.
+    pub recurred: Vec<(u32, usize)>,
+    /// `Store::unserved`: days no session got it.
+    pub unserved: Vec<(u32, u64)>,
+}
+
+/// The cards for `decisions`' active ones, sorted: those that need a look
+/// first, the most evidence first; then the working; the quiet last, oldest
+/// first. `churn` says how a decision's files changed since (it runs git).
+pub fn cards(
+    decisions: &[Decision],
+    logs: &Logs,
+    churn: impl Fn(&Decision) -> Option<String>,
+    now: u64,
+) -> Vec<DecisionCard> {
+    let mut out: Vec<DecisionCard> = decisions
+        .iter()
+        .filter(|d| d.status == DecisionStatus::Active)
+        .map(|d| card(d, logs, churn(d), now))
+        .collect();
+    sort(&mut out);
+    out
+}
+
+/// Puts cards in the queue's order, as [`cards`] does: also to merge
+/// several projects' queues into one.
+pub fn sort(cards: &mut [DecisionCard]) {
+    cards.sort_by(|a, b| {
+        a.group
+            .cmp(&b.group)
+            .then(weight(b).cmp(&weight(a)))
+            .then(a.accepted.cmp(&b.accepted))
+            .then_with(|| a.decision.project.cmp(&b.decision.project))
+            .then(a.decision.id.cmp(&b.decision.id))
+    });
+}
+
+fn card(d: &Decision, logs: &Logs, churn: Option<String>, now: u64) -> DecisionCard {
+    let mine: Vec<&Serve> = logs.serves.iter().filter(|s| s.id == d.id).collect();
+    // The read commands log a run again under its `valk:` id: counted once,
+    // by the agent's own id, unless that's all there is.
+    let sessions = mine
+        .iter()
+        .filter(|s| !s.session.starts_with("valk:"))
+        .map(|s| s.session.as_str())
+        .collect::<BTreeSet<_>>()
+        .len();
+    let reads = mine
+        .iter()
+        .filter(|s| s.layer == Layer::Show)
+        .map(|s| s.session.as_str())
+        .collect::<BTreeSet<_>>()
+        .len();
+    let overridden = match d.kind {
+        DecisionKind::Policy => outcome::summary(&logs.outcomes, d, QUOTED),
+        _ => None,
+    };
+    // TODO(#549): the user saying it again in a correction since it was
+    // accepted, from `restated::for_decision`, newest first.
+    let restated: Vec<Restatement> = Vec::new();
+    let recurred = logs
+        .recurred
+        .iter()
+        .find(|(id, _)| *id == d.id)
+        .map_or(0, |(_, n)| *n);
+    // TODO(#534): `stale::past_review` once every unpinned, non-constraint
+    // decision has a review date; today only those about things that change.
+    let past_review = stale::due(d, now);
+    let unserved = logs
+        .unserved
+        .iter()
+        .find(|(id, _)| *id == d.id)
+        .map(|(_, days)| *days);
+    let flagged = overridden.as_ref().is_some_and(|o| o.flagged);
+    let look = flagged
+        || !restated.is_empty()
+        || recurred > 0
+        || churn.is_some()
+        || past_review.is_some()
+        || unserved.is_some();
+    let group = match (look, overridden.is_some()) {
+        (true, _) => CardGroup::Look,
+        (false, true) => CardGroup::Working,
+        (false, false) => CardGroup::Quiet,
+    };
+    DecisionCard {
+        decision: d.clone(),
+        group,
+        accepted: stale::confirmed(d),
+        quote: quote(&d.body),
+        sessions,
+        reads,
+        overridden,
+        restated,
+        recurred,
+        churn,
+        past_review,
+        unserved,
+    }
+}
+
+/// How much a card needs a look: the signals that it isn't working count
+/// most, then that it may be out of date, then that nobody gets it.
+fn weight(c: &DecisionCard) -> u32 {
+    let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+    let mut w = 0u32;
+    w = w.saturating_add(n(c.recurred).saturating_mul(10));
+    w = w.saturating_add(n(c.restated.len()).saturating_mul(10));
+    if let Some(o) = c.overridden.as_ref().filter(|o| o.flagged) {
+        w = w.saturating_add(n(o.overridden).saturating_mul(10));
+    }
+    if c.churn.is_some() {
+        w = w.saturating_add(5);
+    }
+    if c.past_review.is_some() {
+        w = w.saturating_add(3);
+    }
+    if c.unserved.is_some() {
+        w = w.saturating_add(2);
+    }
+    w
+}
+
+/// What the user said that a decision was learned from: the quote its body
+/// ends with when the correction reader or a failure wrote it.
+pub fn quote(body: &str) -> Option<String> {
+    const MARKS: [(&str, char); 3] = [
+        ("From your message: “", '”'),
+        ("after you said “", '”'),
+        ("From a failure: `", '`'),
+    ];
+    MARKS
+        .iter()
+        .filter_map(|(mark, end)| {
+            let at = body.rfind(mark)?;
+            let rest = &body[at + mark.len()..];
+            let said = &rest[..rest.find(*end).unwrap_or(rest.len())];
+            Some((at, said.trim().to_owned()))
+        })
+        .filter(|(_, said)| !said.is_empty())
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, said)| said)
+}
+
+impl Store {
+    /// What `root`'s review queue reads (backlog #550). `decisions` are
+    /// `root`'s.
+    pub fn review_logs(&self, root: &Path, decisions: &[Decision], now: u64) -> Logs {
+        let serves = self.served(root, now);
+        Logs {
+            outcomes: self.outcomes(root, now),
+            recurred: self.recurred(root, decisions),
+            unserved: crate::served::unserved(decisions, &serves, now),
+            serves,
+        }
+    }
+}
+
+/// `root`'s review queue: [`cards`] with the files' churn read from git
+/// (none for habits, which have no files of their own).
+pub fn project_cards(
+    root: &Path,
+    decisions: &[Decision],
+    logs: &Logs,
+    now: u64,
+) -> Vec<DecisionCard> {
+    let user = crate::project::user();
+    cards(
+        decisions,
+        logs,
+        |d| (root != user).then(|| stale::churn(root, d)).flatten(),
+        now,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use valkyrie_proto::{Freshness, Provenance};
+
+    const DAY: u64 = 86_400;
+
+    fn decision(id: u32, kind: DecisionKind, confirmed: u64) -> Decision {
+        Decision {
+            id,
+            project: "/r".into(),
+            title: format!("d{id}"),
+            body: String::new(),
+            kind,
+            status: DecisionStatus::Active,
+            created: confirmed,
+            updated: confirmed,
+            supersedes: None,
+            superseded_by: None,
+            pinned: false,
+            scope: Vec::new(),
+            proposed_scope: None,
+            scope_asked: false,
+            provenance: Provenance::default(),
+            fresh: Freshness {
+                confirmed,
+                ..Freshness::default()
+            },
+        }
+    }
+
+    fn serve(session: &str, id: u32, layer: Layer, at: u64) -> Serve {
+        Serve {
+            session: session.into(),
+            id,
+            layer,
+            at,
+        }
+    }
+
+    fn record(session: &str, policy: u32, overridden: bool, at: u64) -> Record {
+        Record {
+            at,
+            session: session.into(),
+            policy,
+            scope: "/r".into(),
+            project: "/r".into(),
+            overridden,
+            how: "reply".into(),
+            via: None,
+            said: overridden.then(|| "do it anyway".into()),
+            name: None,
+        }
+    }
+
+    fn ids(cards: &[DecisionCard]) -> Vec<(u32, CardGroup)> {
+        cards.iter().map(|c| (c.decision.id, c.group)).collect()
+    }
+
+    #[test]
+    fn what_needs_a_look_comes_first_then_what_works_then_the_quiet_oldest_first() {
+        let now = 200 * DAY;
+        let mut retired = decision(9, DecisionKind::Decision, DAY);
+        retired.status = DecisionStatus::Retired;
+        let mut dated = decision(4, DecisionKind::Decision, DAY);
+        dated.fresh.review_every = Some(30);
+        let decisions = vec![
+            decision(1, DecisionKind::Gotcha, 50 * DAY),
+            decision(2, DecisionKind::Fix, 10 * DAY),
+            decision(3, DecisionKind::Policy, 10 * DAY),
+            dated,
+            decision(5, DecisionKind::Policy, 10 * DAY),
+            decision(6, DecisionKind::Decision, 20 * DAY),
+            decision(7, DecisionKind::Gotcha, 30 * DAY),
+            retired,
+        ];
+        // #3 overridden in three sessions of three: flagged. #5 kept going once
+        // and wasn't overridden: working.
+        let outcomes = vec![
+            record("a", 3, true, 100 * DAY),
+            record("b", 3, true, 101 * DAY),
+            record("c", 3, true, 102 * DAY),
+            record("a", 5, false, 100 * DAY),
+        ];
+        let logs = Logs {
+            outcomes,
+            recurred: vec![(2, 2)],
+            ..Logs::default()
+        };
+        let churned = |d: &Decision| (d.id == 7).then(|| "a.rs changed a lot".to_owned());
+        let got = cards(&decisions, &logs, churned, now);
+        assert_eq!(
+            ids(&got),
+            [
+                (3, CardGroup::Look),
+                (2, CardGroup::Look),
+                (7, CardGroup::Look),
+                (4, CardGroup::Look),
+                (5, CardGroup::Working),
+                (6, CardGroup::Quiet),
+                (1, CardGroup::Quiet),
+            ]
+        );
+        assert_eq!(got[0].overridden.as_ref().map(|o| o.said.len()), Some(3));
+        assert_eq!(got[1].recurred, 2);
+        assert!(got[3].past_review.is_some());
+        assert_eq!(got[5].accepted, 20 * DAY);
+    }
+
+    #[test]
+    fn reach_counts_each_session_once_and_reads_on_request() {
+        let decisions = vec![decision(1, DecisionKind::Decision, 0)];
+        let serves = vec![
+            serve("s1", 1, Layer::Block, 10),
+            serve("s1", 1, Layer::Prompt, 20),
+            serve("s2", 1, Layer::Title, 30),
+            serve("valk:7", 1, Layer::Show, 40),
+            serve("s3", 1, Layer::Show, 50),
+            serve("s3", 2, Layer::Block, 50),
+        ];
+        let logs = Logs {
+            serves,
+            ..Logs::default()
+        };
+        let got = cards(&decisions, &logs, |_| None, 100);
+        assert_eq!((got[0].sessions, got[0].reads), (3, 2));
+    }
+
+    #[test]
+    fn a_quote_is_what_it_was_learned_from() {
+        assert_eq!(
+            quote("Do X.\n\nFrom your message: “stop doing Y”").as_deref(),
+            Some("stop doing Y")
+        );
+        assert_eq!(
+            quote("Steps.\n\nLearned from the session s after you said “again?”.").as_deref(),
+            Some("again?")
+        );
+        assert_eq!(
+            quote("It broke.\n\nFrom a failure: `cargo test` → error").as_deref(),
+            Some("cargo test")
+        );
+        assert_eq!(quote("Written by hand."), None);
+    }
+}

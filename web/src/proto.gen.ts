@@ -47,6 +47,11 @@ export type AutoMode = "off" | "claude" | "all";
 
 export type Axis = "columns" | "rows";
 
+/**
+ * Where an active decision stands in the review queue (backlog #550).
+ */
+export type CardGroup = "look" | "working" | "quiet";
+
 export type Change = "modified" | "added" | "deleted" | "renamed" | "untracked";
 
 /**
@@ -295,6 +300,7 @@ env: Array<[string, string | null]>, }
 env: Array<[string, string | null]>, }
   | { "t": "served_to", req: number, project: string, id: number, }
   | { "t": "overrides", req: number, }
+  | { "t": "decision_cards", req: number, cwd?: string | null, }
   | { "t": "repos", req: number, }
   | { "t": "repo_edit", req: number, edit: RepoEdit, }
   | { "t": "history", req: number, }
@@ -423,6 +429,49 @@ proposed_scope?: Array<string> | null,
  * for it once, so `valk decisions scope --propose` passes it over.
  */
 scope_asked?: boolean, provenance: Provenance, fresh: Freshness, };
+
+/**
+ * One active decision in the review queue, with its evidence (backlog #550).
+ * The queue comes sorted: what needs a look first, the quiet ones last.
+ */
+export type DecisionCard = { decision: Decision, group: CardGroup, 
+/**
+ * When the user last stood behind it (accepted or kept), seconds.
+ */
+accepted: number, 
+/**
+ * What the user said that it came from, when it was learned from them.
+ */
+quote?: string | null, 
+/**
+ * Sessions it reached in the last 90 days, and in how many it was read whole
+ * on request.
+ */
+sessions: number, reads: number, 
+/**
+ * A policy's overrides since it was accepted, when it kept going.
+ */
+overridden?: PolicyOverrides | null, 
+/**
+ * Times the user said it again since accepting it, newest first.
+ */
+restated?: Array<Restatement>, 
+/**
+ * In how many sessions the failure it came from happened since.
+ */
+recurred?: number, 
+/**
+ * How the files it's about changed since it was confirmed.
+ */
+churn?: string | null, 
+/**
+ * Why it's past its review date, when it is.
+ */
+past_review?: string | null, 
+/**
+ * Days no session got it while others worked in the project.
+ */
+unserved?: number | null, };
 
 /**
  * What sort of thing a decision records. Constraints rank first when injected; a
@@ -1896,6 +1945,7 @@ against: Array<string>, worktrees: Array<Worktree>, }
   | { "t": "repos", list: RepoList, }
   | { "t": "served_to", sessions: Array<ServedTo>, }
   | { "t": "overrides", policies: Array<PolicyOverrides>, }
+  | { "t": "decision_cards", cards: Array<DecisionCard>, }
   | { "t": "wiki_page", page: WikiPage, }
   | { "t": "jobs", jobs: Array<JobView>, 
 /**
@@ -1955,6 +2005,19 @@ hidden: Array<ScanFolder>,
  * The folders with a default profile, and theirs (backlog #453).
  */
 profiles?: Array<FolderProfile>, };
+
+/**
+ * When the user said again what a decision already says (backlog #549).
+ */
+export type Restatement = { 
+/**
+ * Seconds since the epoch.
+ */
+at: number, session: string, 
+/**
+ * What was said, quoted and redacted.
+ */
+said: string, };
 
 /**
  * What a human does to a decision.
