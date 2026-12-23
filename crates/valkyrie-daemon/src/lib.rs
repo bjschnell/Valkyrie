@@ -2550,8 +2550,9 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     if !send(filed(&mut reports)).await {
         return;
     }
-    let scheduled = |jobs: &mut watch::Receiver<jobs::Held>| ServerMsg::Jobs {
-        jobs: (**jobs.borrow_and_update()).clone(),
+    let scheduled = |jobs: &mut watch::Receiver<jobs::Held>| {
+        let (jobs, proposals) = (**jobs.borrow_and_update()).clone();
+        ServerMsg::Jobs { jobs, proposals }
     };
     if !send(scheduled(&mut jobs)).await {
         return;

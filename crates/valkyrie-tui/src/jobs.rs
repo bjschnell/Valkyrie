@@ -6,6 +6,9 @@
 //! `r` runs it now, `R` retries a failed run, `p` pauses or resumes, `e` edits,
 //! `x` twice removes, `n` adds one. Adding and editing go to the daemon, which
 //! checks them as `valk jobs add` does; its refusal shows in the dialog.
+//!
+//! A job an agent proposed (backlog #522) opens here from Needs you in the
+//! same dialog, filled in: saving it approves the proposal as edited.
 
 use crate::edit::LineEdit;
 use crate::theme::Theme;
@@ -15,7 +18,9 @@ use ratatui::style::{self, Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use std::path::PathBuf;
-use valkyrie_proto::{Job, JobEnv, JobRun, JobRunRecord, JobView, PushPolicy, SessionId, Trigger};
+use valkyrie_proto::{
+    Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, PushPolicy, SessionId, Trigger,
+};
 
 /// What a key on the page asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +44,11 @@ pub(crate) enum Do {
     Put {
         job: Box<Job>,
         replace: bool,
+    },
+    /// Approve a proposal (backlog #522) as the dialog left it.
+    Answer {
+        id: u64,
+        job: Box<Job>,
     },
 }
 
@@ -193,6 +203,15 @@ impl Page {
         Self::default()
     }
 
+    /// A proposal's dialog, filled in: saving approves it as edited, Esc goes
+    /// back to the Inbox it was opened from.
+    pub(crate) fn answer(p: &JobProposal) -> Self {
+        Self {
+            form: Some(Form::answer(p)),
+            ..Self::default()
+        }
+    }
+
     /// The job open, if any.
     #[cfg(test)]
     pub(crate) fn open_job(&self) -> Option<&str> {
@@ -270,13 +289,22 @@ impl Page {
                 let (used, done) = form.keys(bytes);
                 bytes = &bytes[used..];
                 match done {
-                    Some(FormDone::Cancel) => self.form = None,
-                    Some(FormDone::Save) => match form.job() {
-                        Ok(job) => out.push(Do::Put {
+                    Some(FormDone::Cancel) => {
+                        if form.answering.is_some() {
+                            out.push(Do::Close);
+                        }
+                        self.form = None;
+                    }
+                    Some(FormDone::Save) => match (form.job(), form.answering) {
+                        (Ok(job), Some(id)) => out.push(Do::Answer {
+                            id,
+                            job: Box::new(job),
+                        }),
+                        (Ok(job), None) => out.push(Do::Put {
                             job: Box::new(job),
                             replace: form.editing.is_some(),
                         }),
-                        Err(why) => form.error = Some(why),
+                        (Err(why), _) => form.error = Some(why),
                     },
                     None => {}
                 }
@@ -711,6 +739,10 @@ enum FormDone {
 struct Form {
     /// The job being edited; `None` when adding.
     editing: Option<Job>,
+    /// The proposal this approves (backlog #522), and whether it's a new job,
+    /// whose name the user may still change.
+    answering: Option<u64>,
+    renamable: bool,
     field: Field,
     name: LineEdit,
     cron: LineEdit,
@@ -739,6 +771,8 @@ impl Form {
     fn new() -> Self {
         Self {
             editing: None,
+            answering: None,
+            renamable: false,
             field: Field::Name,
             name: LineEdit::default(),
             cron: LineEdit::default(),
@@ -818,10 +852,20 @@ impl Form {
         f
     }
 
+    fn answer(p: &JobProposal) -> Self {
+        let mut f = Self::edit(&p.job);
+        f.answering = Some(p.id);
+        if p.was.is_none() {
+            f.renamable = true;
+            f.field = Field::Name;
+        }
+        f
+    }
+
     /// The fields that show, by the kind of job and its agent.
     fn fields(&self) -> Vec<Field> {
         let mut out = Vec::new();
-        if self.editing.is_none() {
+        if self.editing.is_none() || self.renamable {
             out.push(Field::Name);
         }
         out.extend([Field::Cron, Field::Folder, Field::Kind]);
@@ -1034,9 +1078,16 @@ impl Form {
             height,
         );
         frame.render_widget(Clear, rect);
-        let title = match &self.editing {
-            Some(j) => format!(" Edit {} ", j.name),
-            None => " New job ".into(),
+        let title = match (&self.editing, self.answering) {
+            (Some(j), Some(_)) if self.renamable => format!(" Approve new job {} ", j.name),
+            (Some(j), Some(_)) => format!(" Approve the change to {} ", j.name),
+            (Some(j), None) => format!(" Edit {} ", j.name),
+            (None, _) => " New job ".into(),
+        };
+        let save = if self.answering.is_some() {
+            "approve "
+        } else {
+            "save "
         };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
@@ -1044,7 +1095,7 @@ impl Form {
             .title(title.fg(t.fg).bold())
             .title_bottom(Line::from(vec![
                 " ↩ ".fg(t.accent).bold(),
-                "save ".fg(t.muted),
+                save.fg(t.muted),
                 " tab ".fg(t.accent).bold(),
                 "next ".fg(t.muted),
                 " esc ".fg(t.accent).bold(),

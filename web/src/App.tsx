@@ -497,7 +497,9 @@ export function App() {
       {at.page === "reports" && <ReportsView />}
       {at.page === "jobs" && <JobsView />}
       {at.page === "job" && <JobPage key={`${at.name}@${at.host}`} name={at.name} host={at.host} />}
-      {at.page === "job-form" && <JobForm key={`${at.name ?? ""}@${at.host}`} name={at.name} host={at.host} />}
+      {at.page === "job-form" && (
+        <JobForm key={`${at.name ?? ""}@${at.host}:${at.proposal ?? ""}`} name={at.name} host={at.host} proposal={at.proposal} />
+      )}
       {at.page === "report" && <ReportView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "doc" && <DocView key={`${at.key}@${at.host}`} docKey={at.key} host={at.host} />}
       {at.page === "item" && <ItemEditor key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} />}

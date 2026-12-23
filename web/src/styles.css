@@ -7417,6 +7417,47 @@ html.with-tabs .composer-phone {
   font-size: var(--text-md);
 }
 
+/* A proposed job's spec in Needs you (#522): a row a field, what hands the run
+   more than the defaults marked ⚠ in the color of what needs you. */
+.job-spec {
+  margin: var(--space-15) 0 0;
+  display: grid;
+  gap: 2px;
+  font-size: var(--text-sm);
+}
+.job-spec-row {
+  display: grid;
+  grid-template-columns: 1.4em 7.5em 1fr;
+  align-items: baseline;
+}
+.job-spec-row::before {
+  content: "";
+}
+.job-spec-row.flag::before {
+  content: "⚠";
+  color: var(--needs);
+}
+.job-spec-row dt {
+  color: var(--muted);
+}
+.job-spec-row dd {
+  margin: 0;
+  font-family: var(--mono, monospace);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.job-spec-row del {
+  color: var(--muted);
+}
+.job-spec-row ins {
+  text-decoration: none;
+}
+.job-spec-note {
+  margin: var(--space-15) 0 0;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
 /* Chat (#452): its own section. The list beside the open chat (or the
    composer) on a desktop, the composer pinned over the tab bar on a phone. An
    unread reply is bold, as an unread report is; read ones are soft. */

@@ -58,7 +58,10 @@ pub use docs::{
     CommentState, DeletedDoc, Doc, DocComment, DocKind, DocVersion, DocsListing, FileMention,
     NewDoc, SessionFile,
 };
-pub use job::{Job, JobAction, JobEnv, JobRun, JobRunRecord, JobView, RunUsage, Trigger};
+pub use job::{
+    Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, RunUsage, SpecField,
+    Trigger,
+};
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use quota::{PlanQuota, Quota, QuotaLimit};
@@ -1318,6 +1321,9 @@ pub enum ServerMsg {
     /// ignore it.
     Jobs {
         jobs: Vec<JobView>,
+        /// Jobs agents drafted, waiting on the user (backlog #522), oldest first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        proposals: Vec<JobProposal>,
     },
     /// The attached session's program copied `text` (OSC 52); the client puts it on
     /// its own clipboard.
@@ -1560,6 +1566,13 @@ pub enum Reply {
     /// The scheduled jobs (backlog #451).
     Jobs {
         jobs: Vec<JobView>,
+        /// Jobs agents drafted, waiting on the user (backlog #522), oldest first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        proposals: Vec<JobProposal>,
+    },
+    /// A job drafted for the user to approve (backlog #522).
+    JobProposed {
+        proposal: Box<JobProposal>,
     },
     /// Where chats run and on what (backlog #452).
     ChatSettings {

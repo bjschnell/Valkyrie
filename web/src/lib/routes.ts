@@ -78,13 +78,16 @@ export type Thing =
   | { page: "item"; id: number | null; host: string }
   | { page: "doc"; key: string; host: string }
   | { page: "job"; name: string; host: string }
-  | { page: "job-form"; name: string | null; host: string };
+  /** `proposal`: the dialog approves that proposed job (#522), filled in with it. */
+  | { page: "job-form"; name: string | null; host: string; proposal?: number };
 
 const AT = `(?:@(${HOST_RE}))?`;
 const ITEM = new RegExp(`^#/backlog/(new|\\d+)${AT}$`);
 // A key is digits or `p` and hex, so a hand-typed `%` is just not a doc.
 const DOC = new RegExp(`^#/memory/docs/([^/@]+)${AT}$`);
 const NEW_JOB = new RegExp(`^#/jobs/new${AT}$`);
+// A job an agent proposed, opened to change before approving (#522): this host's.
+const PROPOSED_JOB = /^#\/jobs\/proposal\/(\d+)$/;
 const JOB = new RegExp(`^#/job/([^/@]+)${AT}(/edit)?$`);
 
 /** The thing `hash` names, or null for any other address, or a job name that
@@ -96,6 +99,8 @@ export function parseThing(hash: string): Thing | null {
   if (d) return { page: "doc", key: d[1], host: d[2] ?? HOME };
   const n = NEW_JOB.exec(hash);
   if (n) return { page: "job-form", name: null, host: n[1] ?? HOME };
+  const p = PROPOSED_JOB.exec(hash);
+  if (p) return { page: "job-form", name: null, host: HOME, proposal: Number(p[1]) };
   const j = JOB.exec(hash);
   if (!j) return null;
   let name: string;

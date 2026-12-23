@@ -19,6 +19,7 @@ mod digest;
 mod docs;
 mod edit;
 mod history;
+mod job_proposals;
 mod jobs;
 mod keys;
 mod links;
@@ -386,6 +387,8 @@ struct App {
     chats_page: Option<chats::Page>,
     /// The scheduled jobs, as the daemon last pushed them; `None` until then.
     jobs: Option<Vec<valkyrie_proto::JobView>>,
+    /// Jobs agents proposed, waiting on you (backlog #522), oldest first.
+    job_proposals: Vec<valkyrie_proto::JobProposal>,
     /// Watch is open (`F` on the home screen, backlog #378, #381).
     watch: Option<watch::Page>,
     /// The Docs page is open (`D` on the home screen).
@@ -626,6 +629,7 @@ impl App {
             jobs_page: None,
             chats_page: None,
             jobs: None,
+            job_proposals: Vec::new(),
             reports: Vec::new(),
             watch: None,
             docs: None,
@@ -3617,6 +3621,7 @@ impl App {
         if !self.proposals.is_empty() {
             rows.push(InboxRow::Decide);
         }
+        rows.extend(self.job_proposals.iter().map(|p| InboxRow::Job(p.id)));
         if !self.launches.is_empty() {
             rows.push(InboxRow::Ready);
         }
@@ -4546,6 +4551,7 @@ impl App {
         self.queue.len()
             + self.moves.len()
             + self.proposals.len()
+            + self.job_proposals.len()
             + self.launches.len()
             + self.filed().len()
             + usize::from(!self.disk.is_empty())
@@ -5170,6 +5176,12 @@ impl App {
                     // The proposals one at a time, a/d on each; the ready items
                     // on the supervisor's page, where it offers them.
                     Some(InboxRow::Decide) => self.reviewing = Some(0),
+                    // In the Jobs dialog, filled in: saving approves it.
+                    Some(InboxRow::Job(id)) => {
+                        if let Some(p) = self.job_proposals.iter().find(|p| p.id == id) {
+                            self.jobs_page = Some(jobs::Page::answer(p));
+                        }
+                    }
                     Some(InboxRow::Ready) => self.open_supervisor().await,
                     Some(InboxRow::Disk) => self.free_disk(),
                     Some(InboxRow::Report(id)) => self.open_report(id).await,
@@ -5184,6 +5196,11 @@ impl App {
             }
             HomeKey::Accept | HomeKey::Reject | HomeKey::Other if self.offered().is_some() => {
                 self.take_step(key).await
+            }
+            HomeKey::Accept | HomeKey::Reject if matches!(self.row(), Some(InboxRow::Job(_))) => {
+                if let Some(InboxRow::Job(id)) = self.row() {
+                    self.answer_job(id, key == HomeKey::Accept, None).await;
+                }
             }
             HomeKey::Accept if matches!(self.row(), Some(InboxRow::Move(_))) => {
                 if let Some(InboxRow::Move(i)) = self.row() {
@@ -5918,6 +5935,16 @@ impl App {
                     Err(e) => self.say(format!("{e:#}")),
                 }
             }
+            jobs::Do::Answer { id, job } => {
+                let name = job.name.clone();
+                if self.answer_job(id, true, Some(job)).await {
+                    let jobs = self.jobs.clone().unwrap_or_default();
+                    let next = self.jobs_page.as_mut().and_then(|p| p.saved(&name, &jobs));
+                    if let Some(next) = next {
+                        Box::pin(self.jobs_do(next)).await;
+                    }
+                }
+            }
             jobs::Do::Put { job, replace } => {
                 let name = job.name.clone();
                 match self.client.jobs(JobAction::Put { job, replace }).await {
@@ -5941,10 +5968,65 @@ impl App {
         true
     }
 
+    /// The job proposals as they stand, the cursor kept on what it was on.
+    fn set_job_proposals(&mut self, proposals: Vec<valkyrie_proto::JobProposal>) {
+        if proposals == self.job_proposals {
+            return;
+        }
+        let anchor = self.anchor();
+        self.job_proposals = proposals;
+        self.restore(anchor);
+    }
+
+    /// Approves or rejects a proposed job (backlog #522), as `job` when the
+    /// dialog changed it. True when the daemon took it.
+    async fn answer_job(
+        &mut self,
+        id: u64,
+        approve: bool,
+        job: Option<Box<valkyrie_proto::Job>>,
+    ) -> bool {
+        use valkyrie_proto::JobAction;
+        let name = job
+            .as_ref()
+            .map(|j| j.name.clone())
+            .or_else(|| {
+                self.job_proposals
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.job.name.clone())
+            })
+            .unwrap_or_default();
+        match self
+            .client
+            .jobs(JobAction::Answer { id, approve, job })
+            .await
+        {
+            Ok(reply) => {
+                self.take_jobs(reply);
+                self.say(if approve {
+                    format!("{name} approved: it's scheduled")
+                } else {
+                    format!("{name} rejected")
+                });
+                true
+            }
+            Err(e) => {
+                let why = format!("{e:#}");
+                match &mut self.jobs_page {
+                    Some(page) if approve => page.refused(why),
+                    _ => self.say(why),
+                }
+                false
+            }
+        }
+    }
+
     /// A `Jobs` reply is the list as it stands: shown at once, as the push will.
     fn take_jobs(&mut self, reply: valkyrie_proto::Reply) {
-        if let valkyrie_proto::Reply::Jobs { jobs } = reply {
+        if let valkyrie_proto::Reply::Jobs { jobs, proposals } = reply {
             self.jobs = Some(jobs);
+            self.set_job_proposals(proposals);
         }
     }
 
@@ -7122,8 +7204,9 @@ impl App {
             self.restore(anchor);
             return Ok(true);
         }
-        if let ServerMsg::Jobs { jobs } = msg {
+        if let ServerMsg::Jobs { jobs, proposals } = msg {
             self.jobs = Some(jobs);
+            self.set_job_proposals(proposals);
             return Ok(true);
         }
         if let ServerMsg::Disk { low } = msg {
@@ -7889,6 +7972,11 @@ impl App {
                     }
                 }
                 Some(InboxRow::Decide) => hint("↩", "open", HomeKey::Enter),
+                Some(InboxRow::Job(_)) => {
+                    hint("a", "approve", HomeKey::Accept);
+                    hint("↩", "edit", HomeKey::Enter);
+                    hint("d", "reject", HomeKey::Reject);
+                }
                 Some(InboxRow::Ready) => hint("↩", "supervisor", HomeKey::Enter),
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
@@ -8203,6 +8291,7 @@ impl App {
                 }
                 InboxRow::Move(m) => move_row(&self.moves[m], now, width, t),
                 InboxRow::Decide => self.decide_row(now, width),
+                InboxRow::Job(id) => self.job_row(id, now, width),
                 InboxRow::Ready => self.ready_row(now, width),
                 InboxRow::Filed => self.filed_row(now, width),
                 InboxRow::Disk => self.disk_row(width),
@@ -8279,6 +8368,23 @@ impl App {
             &format!("{n} decision{}", if n == 1 { "" } else { "s" }),
             vec![what.join(" · ").fg(t.secondary())],
             age(since.unwrap_or_default() * 1000, now),
+            width,
+            t,
+        )
+    }
+
+    /// A proposed job's row: `■ job proposed`, then its name and who asked.
+    fn job_row(&self, id: u64, now: u64, width: usize) -> Line<'static> {
+        let t = self.settings.theme;
+        let Some(p) = self.job_proposals.iter().find(|p| p.id == id) else {
+            return Line::default();
+        };
+        let (name, text) = job_proposals::row_text(p);
+        record_row(
+            "■".fg(t.accent),
+            &name,
+            vec![text.fg(t.secondary())],
+            age(p.made_ms, now),
             width,
             t,
         )
@@ -8480,6 +8586,20 @@ impl App {
             let inner = block.inner(area);
             frame.render_widget(block, area);
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+            return;
+        }
+        if let Some(InboxRow::Job(id)) = self.row()
+            && let Some(p) = self.job_proposals.iter().find(|p| p.id == id)
+        {
+            let mut lines = job_proposals::lines(p, t);
+            lines.push(Line::from(
+                "a approve · ↩ edit, then approve · d reject".fg(t.muted),
+            ));
+            let title = format!(" {} ", job_proposals::title(p));
+            let block = frame_block(Line::from(title.fg(t.fg).bold()), t);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
             return;
         }
         if let Some(InboxRow::Move(i)) = self.row() {
@@ -11292,6 +11412,9 @@ enum InboxRow {
     Move(usize),
     /// Decisions agents proposed, as one row.
     Decide,
+    /// A job an agent proposed (backlog #522), by its id: a row each, since
+    /// each is approved on its own spec.
+    Job(u64),
     /// Backlog items the supervisor offers to start, as one row.
     Ready,
     /// Items agents filed, not triaged, as one row.
@@ -13059,6 +13182,7 @@ mod tests {
                 next_ms: None,
                 last: None,
             }],
+            proposals: Vec::new(),
         })
         .unwrap();
         assert_eq!(home_keys(b"J", &Keymap::default()), [HomeKey::Jobs]);
@@ -13113,6 +13237,159 @@ mod tests {
         assert_eq!(app.section(), Section::Jobs);
         app.on_input(b"\x1b".to_vec()).await;
         assert_eq!(app.section(), Section::Inbox);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A job an agent proposed (backlog #522) is a row of its own in Needs you,
+    /// counted there; its preview shows the spec with what it hands the run
+    /// marked ⚠ and the env file as a path. `a` approves it, `d` rejects it,
+    /// and ↩ opens it in the Jobs dialog, where saving approves it as edited and
+    /// Esc goes back to the Inbox.
+    #[tokio::test]
+    async fn a_proposed_job_waits_in_needs_you_for_a_d_or_an_edit() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use valkyrie_proto::{ClientMsg, Job, JobAction, JobEnv, JobProposal, JobRun};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-jobprop-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        let job = Job {
+            name: "mail".into(),
+            cron: "0 7 * * *".into(),
+            folder: "/home/u".into(),
+            profile: None,
+            push: Default::default(),
+            timeout_secs: None,
+            paused: false,
+            quiet: false,
+            run: JobRun::Agent {
+                agent: "claude".into(),
+                model: "haiku".into(),
+                fallback_model: None,
+                prompt: "sum up my mail".into(),
+                env: JobEnv::File("/home/u/.config/valk/mail.env".into()),
+                permission: None,
+                allowed_tools: vec!["mcp__gmail".into()],
+                mcp_config: None,
+            },
+        };
+        let proposal = |id| JobProposal {
+            id,
+            job: job.clone(),
+            was: None,
+            by: "claude".into(),
+            session: Some((4, 1)),
+            session_name: Some("assistant".into()),
+            made_ms: 0,
+        };
+        let before = app.need_you();
+        app.on_push(ServerMsg::Jobs {
+            jobs: Vec::new(),
+            proposals: vec![proposal(3), proposal(5)],
+        })
+        .unwrap();
+        assert_eq!(app.need_you(), before + 2, "each counts");
+        let at = app
+            .inbox_rows()
+            .iter()
+            .position(|r| *r == InboxRow::Job(3))
+            .expect("listed");
+        app.selected = at;
+        app.cursor_moved = true;
+
+        let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                let [body, bar] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)])
+                    .areas(frame.area());
+                app.draw_home(frame, body, bar);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let all: String = (0..30)
+            .map(|y| {
+                (0..160)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(all.contains("job proposed"), "{all}");
+        assert!(
+            all.contains("New job mail · from claude in assistant"),
+            "{all}"
+        );
+        assert!(all.contains("⚠ allow      mcp__gmail"), "{all}");
+        assert!(
+            all.contains("⚠ env        /home/u/.config/valk/mail.env"),
+            "{all}"
+        );
+
+        app.on_home_key(HomeKey::Accept).await;
+        // The second, edited in the dialog: a new name, then ↩ approves it.
+        app.selected = app
+            .inbox_rows()
+            .iter()
+            .position(|r| *r == InboxRow::Job(5))
+            .unwrap();
+        app.on_home_key(HomeKey::Enter).await;
+        assert!(app.jobs_page.as_ref().is_some_and(jobs::Page::typing));
+        app.on_input(b"\x7f\x7f\x7f\x7finbox\r".to_vec()).await;
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.jobs_page.is_none() || !app.jobs_page.as_ref().unwrap().typing());
+        let asked: Vec<JobAction> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                ClientMsg::Jobs { action, .. } => Some(action.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut renamed = job.clone();
+        renamed.name = "inbox".into();
+        assert_eq!(
+            asked[..2],
+            [
+                JobAction::Answer {
+                    id: 3,
+                    approve: true,
+                    job: None
+                },
+                JobAction::Answer {
+                    id: 5,
+                    approve: true,
+                    job: Some(Box::new(renamed))
+                },
+            ]
+        );
+        // Esc out of a proposal's dialog goes back to the Inbox.
+        app.jobs_page = Some(jobs::Page::answer(&proposal(5)));
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.jobs_page.is_none());
+        // `d` rejects.
+        app.on_push(ServerMsg::Jobs {
+            jobs: Vec::new(),
+            proposals: vec![proposal(5)],
+        })
+        .unwrap();
+        app.selected = app
+            .inbox_rows()
+            .iter()
+            .position(|r| *r == InboxRow::Job(5))
+            .unwrap();
+        app.on_home_key(HomeKey::Reject).await;
+        let last = sent.lock().unwrap().iter().rev().find_map(|m| match m {
+            ClientMsg::Jobs { action, .. } => Some(action.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            last,
+            Some(JobAction::Answer {
+                id: 5,
+                approve: false,
+                job: None
+            })
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

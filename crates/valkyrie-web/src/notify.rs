@@ -20,6 +20,10 @@
 //! whether to push (always, on failure, never), so it goes at once, away or
 //! not, as a `valk notify` does. It never counts on the badge.
 //!
+//! A job an agent proposed (backlog #522) is something you asked for, often from
+//! the phone: it pushes at once as a request, unless a web app is on screen,
+//! and counts on the badge until it's answered, which closes it on the phone.
+//!
 //! The same rules run for each other host this server follows (`relay`, backlog
 //! #456): its notes say which machine (`Note::on_host`), and the badge counts
 //! every host's waiting items.
@@ -34,8 +38,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use valkyrie_proto::client::{Client, DaemonInfo};
 use valkyrie_proto::{
-    AgentState, AskKind, ClientBuild, Decision, Item, ItemStatus, LaunchOffer, NoticeSound,
-    QueueItem, RunReport, ServerMsg, SessionId,
+    AgentState, AskKind, ClientBuild, Decision, Item, ItemStatus, JobProposal, LaunchOffer,
+    NoticeSound, QueueItem, RunReport, ServerMsg, SessionId,
 };
 
 /// How long without a keypress before you count as away: long enough to read a
@@ -156,6 +160,12 @@ pub struct Watch {
     /// Reports pushed and not read yet: read, they're closed on the phone.
     reports_shown: std::collections::HashSet<u64>,
     reports_started: bool,
+    /// Job proposals seen, by id: each is news once (backlog #522).
+    jobs_known: std::collections::HashSet<u64>,
+    /// Pushed and not answered yet: answered, they're closed on the phone.
+    jobs_shown: std::collections::HashSet<u64>,
+    jobs_started: bool,
+    jobs_len: usize,
 }
 
 impl Watch {
@@ -269,6 +279,57 @@ impl Watch {
         notes
     }
 
+    /// The jobs agents proposed (backlog #522): a new one pushes at once, as a
+    /// request, unless the app is on screen to show it. Each counts on the
+    /// badge; one answered since its push is closed with the next push. What
+    /// was there when the server started isn't news.
+    pub fn job_proposals(&mut self, items: &[JobProposal], visible: bool) -> Vec<Note> {
+        self.jobs_len = items.len();
+        let closing = &mut self.closing;
+        self.jobs_shown.retain(|id| {
+            let still = items.iter().any(|p| p.id == *id);
+            if !still {
+                closing.push(format!("job-{id}"));
+            }
+            still
+        });
+        let mut notes = Vec::new();
+        for p in items {
+            if !self.jobs_known.insert(p.id) || !self.jobs_started || visible {
+                continue;
+            }
+            self.jobs_shown.insert(p.id);
+            let what = if p.was.is_some() {
+                format!("A change to the job {}", p.job.name)
+            } else {
+                format!("A new job: {}", p.job.name)
+            };
+            let from = match &p.session_name {
+                Some(s) => format!("{} in {s}", p.by),
+                None => p.by.clone(),
+            };
+            notes.push(Note {
+                title: format!("{what}, to approve"),
+                body: format!("{} · from {from}", p.job.cron),
+                session: None,
+                seq: 0,
+                tag: format!("job-{}", p.id),
+                badge: self.badge(),
+                urgency: Urgency::High,
+                from_screen: false,
+                clear: Vec::new(),
+                url: Some("/#/".into()),
+            });
+        }
+        self.jobs_known
+            .retain(|id| items.iter().any(|p| p.id == *id));
+        self.jobs_started = true;
+        if let Some(first) = notes.first_mut() {
+            first.clear = std::mem::take(&mut self.closing);
+        }
+        notes
+    }
+
     /// How many moves the Inbox lists: counted on the badge, never pushed, since
     /// becoming your move is no news on its own (doc 14, backlog #359).
     pub fn moves(&mut self, n: usize) {
@@ -341,7 +402,7 @@ impl Watch {
 
     /// The app icon's badge: the attention queue's length, as the open app shows it.
     pub(crate) fn badge(&self) -> usize {
-        self.queue_len + self.moves_len + self.proposals_len + self.records_len
+        self.queue_len + self.moves_len + self.proposals_len + self.records_len + self.jobs_len
     }
 
     pub fn has_pending(&self) -> bool {
@@ -618,6 +679,14 @@ async fn watch_daemon(
                         tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed a report");
                     }
                 }
+                Some(ServerMsg::Jobs { proposals, .. }) => {
+                    for mut note in watch.job_proposals(&proposals, app.visible()) {
+                        note.badge = app.badge_total(None, watch.badge());
+                        let d = send(app, &note, None).await;
+                        tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed a job proposal");
+                    }
+                    app.badge_total(None, watch.badge());
+                }
                 Some(ServerMsg::Notice { text, sound }) => {
                     let mut note = watch.notice(&text, sound, now_ms());
                     note.badge = app.badge_total(None, watch.badge());
@@ -785,6 +854,60 @@ mod tests {
         let notes = w.reports(&next);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].clear, ["report-2"]);
+    }
+
+    /// A job an agent proposed (backlog #522) pushes at once as a request,
+    /// unless the app is on screen; it counts on the badge, and once answered
+    /// it's closed with the next push.
+    #[test]
+    fn a_proposed_job_pushes_at_once_and_counts_until_answered() {
+        use valkyrie_proto::{Job, JobEnv, JobRun};
+        let proposal = |id: u64| JobProposal {
+            id,
+            job: Job {
+                name: format!("job{id}"),
+                cron: "@daily".into(),
+                folder: "/h".into(),
+                profile: None,
+                push: Default::default(),
+                timeout_secs: None,
+                paused: false,
+                quiet: false,
+                run: JobRun::Command {
+                    argv: vec!["true".into()],
+                    env: JobEnv::Inherit,
+                },
+            },
+            was: None,
+            by: "claude".into(),
+            session: None,
+            session_name: Some("assistant".into()),
+            made_ms: 0,
+        };
+        let mut w = Watch::default();
+        // What was there at start isn't news, but it counts.
+        assert!(w.job_proposals(&[proposal(1)], false).is_empty());
+        assert_eq!(w.badge(), 1);
+        let notes = w.job_proposals(&[proposal(1), proposal(2)], false);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "A new job: job2, to approve");
+        assert_eq!(notes[0].body, "@daily · from claude in assistant");
+        assert_eq!(notes[0].urgency, Urgency::High);
+        assert_eq!(notes[0].tag, "job-2");
+        assert_eq!(w.badge(), 2);
+        // Once each; on screen, none.
+        assert!(
+            w.job_proposals(&[proposal(1), proposal(2)], false)
+                .is_empty()
+        );
+        assert!(
+            w.job_proposals(&[proposal(2), proposal(3)], true)
+                .is_empty()
+        );
+        // Answered: closed with the next push.
+        let notes = w.job_proposals(&[proposal(4)], false);
+        assert_eq!(notes[0].clear, ["job-2"]);
+        assert_eq!(w.badge(), 1);
     }
 
     /// Another host's note says which, keeps its tags apart from home's, and a

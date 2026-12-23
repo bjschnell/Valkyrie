@@ -1,14 +1,15 @@
 //! `valk jobs`: scheduled runs (backlog #451). A cron line starts a headless
 //! agent turn or a plain command in a folder, as an unattended session whose
-//! end lands in the inbox as a report.
+//! end lands in the inbox as a report. Adding and editing are the user's
+//! (#479); an agent proposes instead, and the user approves (#522).
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 use valkyrie_proto::client::Client;
 use valkyrie_proto::{
-    ContextProfile, Job, JobAction, JobEnv, JobRun, JobRunRecord, JobView, PushPolicy, Reply,
-    Trigger,
+    ContextProfile, Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, PushPolicy,
+    Reply, Trigger,
 };
 
 #[derive(Subcommand)]
@@ -59,6 +60,42 @@ pub enum JobsCmd {
         name: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Draft a job, or a change to one, for the user to approve: what an agent
+    /// does, since adding and editing are the user's. It waits in Needs you
+    /// until approved, and only then is it scheduled.
+    Propose {
+        #[command(subcommand)]
+        what: ProposeCmd,
+    },
+    /// The jobs agents proposed, waiting on approval.
+    Proposals {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve a proposed job: it's added, or the change made.
+    Approve {
+        id: u64,
+    },
+    /// Reject a proposed job.
+    Reject {
+        id: u64,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProposeCmd {
+    /// A new job, with the options `valk jobs add` takes.
+    Add {
+        name: String,
+        #[command(flatten)]
+        spec: Spec,
+    },
+    /// A change to a job: only the options given change, as with `valk jobs edit`.
+    Edit {
+        name: String,
+        #[command(flatten)]
+        spec: Spec,
     },
 }
 
@@ -300,9 +337,88 @@ impl Spec {
     }
 }
 
+/// Drafts `name` from `spec` for the user to approve (backlog #522): a new
+/// job, or with `edit` the options laid over the job of that name.
+pub async fn propose(client: &Client, name: String, spec: Spec, edit: bool) -> Result<JobProposal> {
+    let job = if edit {
+        let Some(current) = list(client).await?.into_iter().find(|v| v.job.name == name) else {
+            bail!("no job named {name:?}");
+        };
+        spec.apply(current.job)?
+    } else {
+        spec.new_job(name)?
+    };
+    let reply = client
+        .jobs(JobAction::Propose {
+            job: Box::new(job),
+            replace: edit,
+        })
+        .await?;
+    match reply {
+        Reply::JobProposed { proposal } => Ok(*proposal),
+        other => bail!("unexpected reply {other:?}"),
+    }
+}
+
+/// What a proposer is told: the proposal, and that it waits on the user.
+pub fn proposed(p: &JobProposal) -> String {
+    format!(
+        "{}Proposed as #{}: it waits in the user's Needs you, and is scheduled only once they approve it.\n",
+        describe(p),
+        p.id
+    )
+}
+
+impl Spec {
+    /// The options from an MCP call (`propose_job`), named as `valk jobs add`'s
+    /// flags are (`allow` a list, `command` an argv); the folder defaults to
+    /// `cwd`.
+    pub fn from_json(args: &serde_json::Value, cwd: &std::path::Path) -> Result<Spec> {
+        let text = |key: &str| args[key].as_str().map(str::to_owned);
+        let list = |key: &str| -> Vec<String> {
+            args[key]
+                .as_array()
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|e| e.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let dir = text("folder").map(|d| {
+            let d = expand(&d);
+            if d.is_absolute() { d } else { cwd.join(d) }
+        });
+        Ok(Spec {
+            cron: text("cron"),
+            dir,
+            push: text("push")
+                .map(|p| crate::parse_push(&p).map_err(anyhow::Error::msg))
+                .transpose()?,
+            quiet: args["quiet"].as_bool() == Some(true),
+            no_quiet: args["quiet"].as_bool() == Some(false),
+            profile: text("profile")
+                .map(|p| crate::parse_profile(&p).map_err(anyhow::Error::msg))
+                .transpose()?,
+            timeout: text("timeout")
+                .map(|t| parse_duration(&t).map_err(anyhow::Error::msg))
+                .transpose()?,
+            agent: text("agent"),
+            model: text("model"),
+            fallback_model: text("fallback_model"),
+            prompt: text("prompt"),
+            env: text("env"),
+            permission: text("permission"),
+            allow: list("allow"),
+            mcp_config: text("mcp_config").map(|m| expand(&m)),
+            command: list("command"),
+        })
+    }
+}
+
 async fn list(client: &Client) -> Result<Vec<JobView>> {
     match client.jobs(JobAction::List).await? {
-        Reply::Jobs { jobs } => Ok(jobs),
+        Reply::Jobs { jobs, .. } => Ok(jobs),
         other => bail!("unexpected reply {other:?}"),
     }
 }
@@ -340,6 +456,47 @@ pub async fn run(client: &Client, action: Option<JobsCmd>) -> Result<()> {
                 })
                 .await?
         }
+        JobsCmd::Propose { what } => {
+            let proposal = match what {
+                ProposeCmd::Add { name, spec } => propose(client, name, spec, false).await?,
+                ProposeCmd::Edit { name, spec } => propose(client, name, spec, true).await?,
+            };
+            print!("{}", proposed(&proposal));
+            return Ok(());
+        }
+        JobsCmd::Proposals { json } => {
+            let Reply::Jobs { proposals, .. } = client.jobs(JobAction::List).await? else {
+                bail!("unexpected reply");
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&proposals)?);
+            } else if proposals.is_empty() {
+                println!("No job proposals.");
+            } else {
+                for p in &proposals {
+                    println!("{}", describe(p));
+                }
+            }
+            return Ok(());
+        }
+        JobsCmd::Approve { id } => {
+            client
+                .jobs(JobAction::Answer {
+                    id,
+                    approve: true,
+                    job: None,
+                })
+                .await?
+        }
+        JobsCmd::Reject { id } => {
+            client
+                .jobs(JobAction::Answer {
+                    id,
+                    approve: false,
+                    job: None,
+                })
+                .await?
+        }
         JobsCmd::Rm { name } => client.jobs(JobAction::Remove { name }).await?,
         JobsCmd::Pause { name } => client.jobs(JobAction::Pause { name, paused: true }).await?,
         JobsCmd::Resume { name } => {
@@ -369,7 +526,7 @@ pub async fn run(client: &Client, action: Option<JobsCmd>) -> Result<()> {
         }
     };
     match reply {
-        Reply::Jobs { jobs } => print_jobs(&jobs),
+        Reply::Jobs { jobs, .. } => print_jobs(&jobs),
         Reply::JobRuns { runs } => {
             for r in &runs {
                 match r.session {
@@ -383,7 +540,50 @@ pub async fn run(client: &Client, action: Option<JobsCmd>) -> Result<()> {
     Ok(())
 }
 
-fn when(ms: u64) -> String {
+/// A proposal as text: who proposed what, every field of a new job, or only
+/// what an edit changes. `!` marks what hands the run more than it gets by
+/// default. An env file is its path, never what's in it.
+pub fn describe(p: &JobProposal) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let from = p
+        .session_name
+        .as_deref()
+        .map(|n| format!(" in {n}"))
+        .unwrap_or_default();
+    let what = if p.was.is_some() {
+        "change to"
+    } else {
+        "new job"
+    };
+    let _ = writeln!(
+        out,
+        "#{} {what} {:?}, from {}{from}",
+        p.id, p.job.name, p.by
+    );
+    let mark = |flag: bool| if flag { "!" } else { " " };
+    match &p.was {
+        Some(was) => {
+            for (label, before, after, flag) in valkyrie_proto::job::spec_diff(was, &p.job) {
+                let before = if before.is_empty() {
+                    "-".into()
+                } else {
+                    before
+                };
+                let after = if after.is_empty() { "-".into() } else { after };
+                let _ = writeln!(out, " {} {label:<10} {before} -> {after}", mark(flag));
+            }
+        }
+        None => {
+            for f in valkyrie_proto::job::spec(&p.job) {
+                let _ = writeln!(out, " {} {:<10} {}", mark(f.flag), f.label, f.value);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn when(ms: u64) -> String {
     jiff::Timestamp::from_millisecond(ms as i64)
         .map(|t| {
             t.to_zoned_datetime(jiff::tz::TimeZone::system())

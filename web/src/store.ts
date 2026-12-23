@@ -45,6 +45,7 @@ import type {
   RunReport,
   Job,
   JobAction,
+  JobProposal,
   JobRunRecord,
   JobView,
   QueueItem,
@@ -174,6 +175,9 @@ interface State {
   /** Scheduled jobs (#477), pushed with the queue and on every change; null
    * until the first push, so a page can tell none from not yet. */
   jobs: JobView[] | null;
+  /** Jobs agents proposed, waiting on you (#522), oldest first: each a row in
+   * Needs you. This daemon's only. */
+  jobProposals: JobProposal[];
   /** The daemon's `boot`: an item's session ids only mean something on the same one. */
   boot: number;
   /** The home daemon's release and the protocol this app speaks, from `hello`. */
@@ -244,6 +248,7 @@ export const useApp = create<State>(() => ({
   disk: { low: [], since: 0 },
   reports: [],
   jobs: null,
+  jobProposals: [],
   boot: 0,
   version: null,
   appProtocol: null,
@@ -591,7 +596,7 @@ function onPush(msg: ServerMsg): void {
       set({ reports: msg.items });
       break;
     case "jobs":
-      set({ jobs: msg.jobs });
+      set({ jobs: msg.jobs, jobProposals: msg.proposals ?? [] });
       break;
     case "disk": {
       const was = get().disk;
@@ -2173,6 +2178,17 @@ export async function jobAct(
   } catch (e) {
     toast((e as Error).message);
     return false;
+  }
+}
+
+/** Approves a proposed job (#522), as `job` when the user edited it, or
+ * rejects it. The daemon's refusal, or null; the push brings the new lists. */
+export async function answerJob(id: number, approve: boolean, job?: Job): Promise<string | null> {
+  try {
+    await jobs({ do: "answer", id, approve, job: job ?? null }, HOME);
+    return null;
+  } catch (e) {
+    return (e as Error).message;
   }
 }
 
