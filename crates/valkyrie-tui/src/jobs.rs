@@ -25,7 +25,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use valkyrie_proto::{HostAnswer, HostProbe, PROTOCOL};
+use valkyrie_proto::{HostAnswer, HostProbe, PROTOCOL, Place};
 use valkyrie_proto::{
     Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, PushPolicy, SessionId, Trigger,
 };
@@ -518,6 +518,12 @@ impl Page {
                         "quiet if it says nothing: no report".into(),
                     ));
                 }
+                if let Some(p) = j.reports {
+                    lines.push(fact(
+                        "reports",
+                        format!("in {}, whatever its folder", reports_word(p)),
+                    ));
+                }
                 lines.push(Line::default());
                 let runs = o.runs.as_deref();
                 lines.push(Line::from(vec![
@@ -668,6 +674,9 @@ fn job_rows(
     sub.push_str(&describe(j));
     if j.quiet {
         sub.push_str(" · quiet");
+    }
+    if let Some(p) = j.reports {
+        sub.push_str(&format!(" · reports to {}", p.as_reports()));
     }
     if let Some(r) = &v.last {
         sub.push_str(&format!(" · last {}", outcome(r)));
@@ -821,10 +830,13 @@ enum Field {
     Timeout,
     Push,
     Quiet,
+    Reports,
 }
 
 const AGENTS: [&str; 3] = ["claude", "codex", "pi"];
 const PUSHES: [PushPolicy; 3] = [PushPolicy::OnFailure, PushPolicy::Always, PushPolicy::Never];
+/// Where a job's reports go (#526): by its folder, or one place whatever it is.
+const REPORTS: [Option<Place>; 3] = [None, Some(Place::Personal), Some(Place::Project)];
 
 enum FormDone {
     Save,
@@ -859,6 +871,7 @@ struct Form {
     timeout: LineEdit,
     push: usize,
     quiet: bool,
+    reports: usize,
     error: Option<String>,
     /// Inside a bracketed paste.
     paste: bool,
@@ -888,6 +901,7 @@ impl Form {
             timeout: LineEdit::default(),
             push: 0,
             quiet: false,
+            reports: 0,
             error: None,
             paste: false,
         }
@@ -901,6 +915,7 @@ impl Form {
         f.folder = LineEdit::new(job.folder.display().to_string());
         f.push = PUSHES.iter().position(|p| *p == job.push).unwrap_or(0);
         f.quiet = job.quiet;
+        f.reports = REPORTS.iter().position(|r| *r == job.reports).unwrap_or(0);
         if let Some(s) = job.timeout_secs {
             f.timeout = LineEdit::new(if s % 60 == 0 {
                 (s / 60).to_string()
@@ -982,7 +997,7 @@ impl Form {
         } else {
             out.extend([Field::Command, Field::Env]);
         }
-        out.extend([Field::Timeout, Field::Push, Field::Quiet]);
+        out.extend([Field::Timeout, Field::Push, Field::Quiet, Field::Reports]);
         out
     }
 
@@ -1000,7 +1015,9 @@ impl Form {
             Field::Mcp => &mut self.mcp,
             Field::Command => &mut self.command,
             Field::Timeout => &mut self.timeout,
-            Field::Kind | Field::Agent | Field::Push | Field::Quiet => return None,
+            Field::Kind | Field::Agent | Field::Push | Field::Quiet | Field::Reports => {
+                return None;
+            }
         })
     }
 
@@ -1028,6 +1045,7 @@ impl Form {
             Field::Agent => self.agent = turn(self.agent, AGENTS.len()),
             Field::Push => self.push = turn(self.push, PUSHES.len()),
             Field::Quiet => self.quiet = !self.quiet,
+            Field::Reports => self.reports = turn(self.reports, REPORTS.len()),
             _ => {}
         }
     }
@@ -1156,7 +1174,7 @@ impl Form {
             timeout_secs,
             paused: self.editing.as_ref().is_some_and(|j| j.paused),
             quiet: self.quiet,
-            reports: self.editing.as_ref().and_then(|j| j.reports),
+            reports: REPORTS[self.reports],
             run,
         })
     }
@@ -1225,6 +1243,7 @@ impl Form {
                     Field::Timeout => "timeout",
                     Field::Push => "push",
                     Field::Quiet => "when ok",
+                    Field::Reports => "reports",
                 };
                 let mark = if here { "›" } else { " " };
                 let label = format!(" {mark} {name:<11}");
@@ -1257,6 +1276,10 @@ impl Form {
                     Field::Quiet => spans.extend(pick(
                         &["always report", "quiet if it says nothing"],
                         usize::from(self.quiet),
+                    )),
+                    Field::Reports => spans.extend(pick(
+                        &["by folder", "in chat", "in the inbox"],
+                        self.reports,
                     )),
                     _ => {
                         let edit = match field {
@@ -1320,6 +1343,14 @@ fn placeholder(field: Field, agent_job: bool) -> &'static str {
     }
 }
 
+/// Where a job's reports go, as its page says it.
+fn reports_word(p: Place) -> &'static str {
+    match p {
+        Place::Personal => "chat",
+        Place::Project => "the inbox",
+    }
+}
+
 /// A line on what the field being typed does.
 fn note(field: Field, agent_job: bool) -> &'static str {
     match field {
@@ -1328,6 +1359,7 @@ fn note(field: Field, agent_job: bool) -> &'static str {
         Field::Folder => "where it runs: an absolute path",
         Field::Kind | Field::Agent | Field::Push => "space or ←/→ to change",
         Field::Quiet => "quiet: a run that exits 0 with no output files no report",
+        Field::Reports => "by folder: a project repo reports to the Inbox, else to Chat",
         Field::Model => "pinned for every run",
         Field::Fallback => "runs once more on this model if the model's server can't be reached",
         Field::Prompt => "@file reads it from the folder at each run",
@@ -1636,7 +1668,7 @@ mod tests {
         job.quiet = true;
         let mut f = Form::edit(&job);
         assert_eq!(f.job().unwrap(), job, "editing keeps it");
-        assert_eq!(f.fields().last(), Some(&Field::Quiet));
+        assert!(f.fields().contains(&Field::Quiet));
         f.field = Field::Quiet;
         f.keys(b" ");
         assert!(!f.job().unwrap().quiet);
@@ -1649,7 +1681,7 @@ mod tests {
         };
         assert_eq!(outcome(&quiet), "ok · quiet");
         assert_eq!(outcome(&run(1, Some(true), None)), "ok");
-        // The dialog shows it as its last row.
+        // The dialog shows it.
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30)).unwrap();
         terminal
@@ -1661,6 +1693,37 @@ mod tests {
             .collect();
         assert!(
             all.contains("when ok") && all.contains("● quiet if it says nothing"),
+            "{all}"
+        );
+    }
+
+    /// A job's reports override (#526): the dialog's last field turns it by
+    /// folder → chat → inbox, editing keeps it, and the list and page say so.
+    #[test]
+    fn the_dialog_sets_where_a_jobs_reports_go() {
+        let mut job = view("mail", None).job;
+        job.reports = Some(Place::Personal);
+        let mut f = Form::edit(&job);
+        assert_eq!(f.job().unwrap(), job, "editing keeps it");
+        assert_eq!(f.fields().last(), Some(&Field::Reports));
+        f.field = Field::Reports;
+        f.keys(b" ");
+        assert_eq!(f.job().unwrap().reports, Some(Place::Project));
+        f.keys(b" ");
+        assert_eq!(f.job().unwrap().reports, None, "by folder clears it");
+        f.keys(b"h");
+        assert_eq!(f.job().unwrap().reports, Some(Place::Project));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30)).unwrap();
+        terminal
+            .draw(|frame| f.draw(frame, frame.area(), &crate::theme::VALKYRIE))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let all: String = (0..30)
+            .map(|y| (0..90).map(|x| buffer[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect();
+        assert!(
+            all.contains("reports") && all.contains("● in the inbox"),
             "{all}"
         );
     }
