@@ -4,7 +4,7 @@
 // for word. It only needs enough to build a job at all (an agent job names its
 // account: there is no default).
 import type { Job, JobEnv, JobRunRecord, JobView, PushPolicy, RunUsage, SessionInfo } from "../proto";
-import { HOME, reach, type Reach } from "./fleet";
+import { HOME, reach, UNPAIRED, type Reach } from "./fleet";
 import type { Status } from "../net/conn";
 import { atHost } from "./routes";
 
@@ -103,14 +103,13 @@ export interface JobsHost {
 
 /**
  * Every host's jobs in one list (#521): home's first, in the order they were
- * added, then each paired host's, by its place in `hosts`. A paired host that
- * isn't connected, or hasn't sent its jobs yet, is one row saying so. A host
- * this browser isn't paired with isn't one of "every connected host".
+ * added, then each other host's, by its place in `hosts`. A host that isn't
+ * connected, isn't paired with this browser (#554), or hasn't sent its jobs yet
+ * is one row saying so.
  */
 export function mergeJobs(home: JobView[] | null, hosts: Record<string, JobsHost>): JobsRow[] {
   const rows: JobsRow[] = (home ?? []).map((v) => ({ kind: "job", host: HOME, v }));
   for (const [host, h] of Object.entries(hosts)) {
-    if (!h.paired) continue;
     const r = reach(h.status, h.paired);
     if (r !== "connected") rows.push({ kind: "host", host, reach: r });
     else if (h.jobs === null) rows.push({ kind: "host", host, reach: "loading" });
@@ -130,7 +129,7 @@ export const hostRowLine: Record<Extract<JobsRow, { kind: "host" }>["reach"], st
   loading: "loading its jobs…",
   connecting: "connecting…",
   unreachable: "unreachable: its jobs can't be listed right now",
-  unpaired: "this browser isn't paired with it any more",
+  unpaired: UNPAIRED,
   outdated: "speaks another protocol: upgrade one of them",
 };
 

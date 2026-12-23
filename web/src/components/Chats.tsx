@@ -21,7 +21,7 @@ import { stateLabel, type ChatSettings, type PastSession, type SearchHit, type S
 import { chatSettings, farPastSessions, pastSessions, searchEverywhere, setChatHost, setChatSettings, toast, useApp } from "../store";
 import { StateIcon } from "./bits";
 import { Composer, focusComposer } from "./Composer";
-import { HostTag, useFleet } from "./Connections";
+import { HostTag, openPairing, PairRow, useFleet, useUnpaired } from "./Connections";
 import { HostGate } from "./HostPicker";
 import { Check, Search } from "./icons";
 import { SessionView } from "./SessionView";
@@ -119,8 +119,11 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
       ),
     [sessions, homeReports, hosts],
   );
-  // Where the reports and the chats start in what j/k go through.
-  const reportsAt = runs.length;
+  // The hosts whose chats, runs and reports are missing here head it all (#554).
+  const unpaired = useUnpaired();
+  // Where the runs, the reports and the chats start in what j/k go through.
+  const runsAt = unpaired.length;
+  const reportsAt = runsAt + runs.length;
   const chatsAt = reportsAt + reports.length;
   // Reading an ended chat clears its unread mark in the daemon: drawn read
   // while it's open, and the list read again once you leave it (#498).
@@ -176,7 +179,7 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
   useEffect(() => setSel(-1), [query]);
 
   const searching = hits !== null;
-  // j/k go through the job runs, the reports, then the chats, as they're drawn.
+  // j/k go through the hosts to pair, the job runs, the reports, then the chats, as they're drawn.
   const count = searching ? hits.length : chatsAt + rows.length;
   const pick = (i: number) => {
     const next = Math.max(0, Math.min(count - 1, i));
@@ -188,8 +191,10 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
     if (searching) {
       const h = hits[sel];
       if (h) openRow(hitRow(h));
+    } else if (sel < runsAt) {
+      openPairing(unpaired[sel]);
     } else if (sel < reportsAt) {
-      const { s, host } = runs[sel];
+      const { s, host } = runs[sel - runsAt];
       location.hash = sessionHash(s.id, host);
     } else if (sel < chatsAt) {
       const { r, host } = reports[sel - reportsAt];
@@ -278,12 +283,19 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
           </section>
         ) : (
           <>
+            {unpaired.length > 0 && (
+              <div className="list">
+                {unpaired.map((host, i) => (
+                  <PairRow key={host} host={host} picked={i === sel} />
+                ))}
+              </div>
+            )}
             {runs.length > 0 && (
               <section>
                 <h2 className="section-title">Job runs</h2>
                 <div className="list">
                   {runs.map(({ s, host }, i) => (
-                    <RunRow key={`r${sessionKey(s.id, host)}`} s={s} host={host} picked={i === sel} now={now} />
+                    <RunRow key={`r${sessionKey(s.id, host)}`} s={s} host={host} picked={runsAt + i === sel} now={now} />
                   ))}
                 </div>
               </section>

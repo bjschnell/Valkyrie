@@ -2,13 +2,14 @@
 // its own connection through the home server. A host that's outdated or
 // unreachable is a row that says so; home and the other hosts carry on.
 
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { addHost, removeHost, retryHost, turnOnPushes, useApp, type FarHost } from "../store";
-import { HOME, outdatedLine, reach, seenLine, validEntry, type Reach } from "../lib/fleet";
+import { HOME, outdatedLine, reach, seenLine, UNPAIRED, unpairedHosts, validEntry, type Reach } from "../lib/fleet";
 import { parseCode } from "../lib/pair";
 import { deviceName } from "../lib/device";
 import { usePageKeys } from "../lib/pageKeys";
-import { HASH } from "../lib/routes";
+import { HASH, pairHash } from "../lib/routes";
+import { StateIcon } from "./bits";
 import type { CSSProperties } from "react";
 
 /** Color is state: the dot borrows the session states' colors. */
@@ -30,6 +31,36 @@ function ReachTag({ r }: { r: Reach }) {
 
 /** Whether this browser holds any other host: then every session carries its host. */
 export const useFleet = () => useApp((s) => Object.values(s.hosts).some((h) => h.paired));
+
+/** Whether home lists any other host, paired with this browser or not (#554). */
+export const useHasHosts = () => useApp((s) => Object.keys(s.hosts).length > 0);
+
+/** The hosts this browser isn't paired with, for a merged list's rows (#554). */
+export function useUnpaired(): string[] {
+  const hosts = useApp((s) => s.hosts);
+  return useMemo(() => unpairedHosts(hosts), [hosts]);
+}
+
+/** Opens Connections with `host` filled in, waiting for its code. */
+export const openPairing = (host: string) => void (location.hash = pairHash(host));
+
+/** A host whose rows are missing from a merged list because this browser isn't
+ * paired with it (#554): it says so, and opens its pairing. */
+export function PairRow({ host, picked }: { host: string; picked: boolean }) {
+  return (
+    <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
+      <button className={`row pair-row ${picked ? "picked" : ""}`} onClick={() => openPairing(host)}>
+        <StateIcon state="idle" />
+        <span className="row-main">
+          <span className="row-name">
+            {host}: {UNPAIRED}
+          </span>
+        </span>
+        <span className="pair-go">Pair</span>
+      </button>
+    </div>
+  );
+}
 
 /** A session's host, as a word (rule 4): `home`, or the machine's name. Drawn
  * only once there's another host to tell it from. */
@@ -62,7 +93,8 @@ function detail(name: string, h: FarHost, r: Reach): string {
   }
 }
 
-export function Connections() {
+/** `pair`: a host to pair, its name filled in below (#554). */
+export function Connections({ pair }: { pair?: string }) {
   const hosts = useApp((s) => s.hosts);
   const listed = useApp((s) => s.hostList);
   const now = useApp((s) => s.now);
@@ -75,6 +107,11 @@ export function Connections() {
   const [opened, setOpened] = useState<string | null>(null);
   const [pairing, setPairing] = useState<string | null>(null);
   const add = useRef<HTMLInputElement>(null);
+  // Waits for the host list on a fresh load; one paired meanwhile needs nothing.
+  const wanted = pair !== undefined && unpairedHosts(hosts).includes(pair) ? hosts[pair].entry : null;
+  useEffect(() => {
+    if (wanted) setPairing(wanted);
+  }, [wanted]);
 
   const pick = (i: number) => {
     const next = Math.max(0, Math.min(names.length - 1, i));
@@ -216,6 +253,11 @@ function AddHost({
     setLastEntry(entry);
     if (entry) setName(entry);
   }
+  // The name is there: only the code is left to type.
+  const codeBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (entry) codeBox.current?.focus();
+  }, [entry]);
   const typed = parseCode(code);
   const ok = validEntry(name) && typed !== null && !busy;
   const submit = async () => {
@@ -262,6 +304,7 @@ function AddHost({
         <label className="field">
           <span className="field-label">Code</span>
           <input
+            ref={codeBox}
             value={code}
             placeholder="KQ7-4M2"
             autoCapitalize="characters"

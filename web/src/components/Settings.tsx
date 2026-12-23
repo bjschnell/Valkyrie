@@ -7,7 +7,7 @@ import { ChatSettingsSection } from "./Chats";
 import { Back, Check } from "./icons";
 import { NotifySettings } from "./Notify";
 import { Backdrop } from "./Backdrop";
-import { Connections, useFleet } from "./Connections";
+import { Connections, useHasHosts } from "./Connections";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { HOME } from "../lib/fleet";
 import { SectionTabs, type Tab } from "./Nav";
@@ -27,8 +27,9 @@ export const SETTINGS_TABS: Tab[] = [
 ];
 
 /** The look, notifications and adding a device: what used to be three icons in
- * the inbox's bar. `connections`: the Connections tab instead. */
-export function Settings({ connections = false }: { connections?: boolean }) {
+ * the inbox's bar. `connections`: the Connections tab instead, `pair` the host to
+ * pair there. */
+export function Settings({ connections = false, pair }: { connections?: boolean; pair?: string }) {
   const look = useLook();
   // A pack arriving adds to the list.
   useLooksVersion();
@@ -48,10 +49,10 @@ export function Settings({ connections = false }: { connections?: boolean }) {
         </div>
       </header>
 
-      <SectionTabs tabs={SETTINGS_TABS} label="Settings" />
+      <SectionTabs tabs={SETTINGS_TABS} at={connections ? HASH.connections : HASH.settings} label="Settings" />
       {connections ? (
         <main className="inbox">
-          <Connections />
+          <Connections pair={pair} />
         </main>
       ) : (
       <main className="inbox">
@@ -183,10 +184,10 @@ const POLL_MS = 2000;
  */
 function DaemonSettings() {
   const host = usePicked();
-  const fleet = useFleet();
+  const hasHosts = useHasHosts();
   return (
     <>
-      {fleet && (
+      {hasHosts && (
         <div className="settings-host">
           <h2 className="section-title">Daemon</h2>
           <HostPicker />
