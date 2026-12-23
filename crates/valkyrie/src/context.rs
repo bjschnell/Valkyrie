@@ -243,6 +243,7 @@ pub async fn decisions(
             if d.kind == DecisionKind::Policy {
                 print_overrides(&root, d);
             }
+            print_restated(&root, d);
             Ok(())
         }
         Some(DecisionsCmd::Search { words }) => {
@@ -817,6 +818,14 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
     {
         println!("  {line}");
     }
+    // Corrections that told an agent again what an active decision says (#549).
+    let restated = restated_lines(&store, root, list, now);
+    for (line, quotes) in &restated {
+        println!("  {line}");
+        for q in quotes {
+            println!("      {q}");
+        }
+    }
     let unserved = store.unserved(root, list, now);
     for (id, days) in &unserved {
         println!("  #{id}: {}", valkyrie_context::served::says(*days));
@@ -838,6 +847,7 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
         + flagged.len()
         + recurred.len()
         + overridden.len()
+        + restated.len()
         + unserved.len();
     println!(
         "  {}",
@@ -895,6 +905,67 @@ pub(crate) fn overridden(
         out.extend(scoped(&user, habits, true));
     }
     out
+}
+
+/// Health's lines for the decisions in `root` that keep being restated (#549):
+/// a line each, with the latest quotes under it.
+pub(crate) fn restated_lines(
+    store: &valkyrie_context::Store,
+    root: &Path,
+    list: &[Decision],
+    now: u64,
+) -> Vec<(String, Vec<String>)> {
+    use valkyrie_context::restated;
+    let records = store.restated(root, now);
+    let tz = jiff::tz::TimeZone::system();
+    restated::flagged(&records, list)
+        .into_iter()
+        .map(|(id, times)| {
+            let since = list
+                .iter()
+                .find(|d| d.id == id)
+                .map_or(0, valkyrie_context::stale::confirmed);
+            let quotes = restated::quotes(&records, id, since, restated::HEALTH_QUOTED, &tz);
+            (restated::says(id, times), quotes)
+        })
+        .collect()
+}
+
+/// `valk decisions show` on an active decision: the corrections that told an
+/// agent again what it says, since it was accepted (#549).
+fn print_restated(root: &Path, d: &Decision) {
+    use valkyrie_context::restated;
+    if !restated::recordable(d) {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let store = valkyrie_context::Store::new(store_base());
+    let records = store.restated(root, now);
+    let since = valkyrie_context::stale::confirmed(d);
+    let times = restated::sessions(&records, d.id, since);
+    if times == 0 {
+        return;
+    }
+    println!(
+        "
+You told an agent this again in {times} session{} since you accepted it \
+         (last {} days), newest first:",
+        if times == 1 { "" } else { "s" },
+        restated::DAYS
+    );
+    let tz = jiff::tz::TimeZone::system();
+    for line in restated::quotes(
+        &records,
+        d.id,
+        since,
+        valkyrie_context::outcome::SHOW_QUOTED,
+        &tz,
+    ) {
+        println!("  {line}");
+    }
 }
 
 /// `valk decisions show` on a policy: how often it was overridden since it was

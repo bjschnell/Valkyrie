@@ -171,22 +171,30 @@ async fn look(
         }
     };
     let found = extract::parse_reply(&reply);
+    // Redacted like the prompt: it's stored, shown, and once accepted, injected.
+    let quote: String = extract::redact(&yours)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let quote = if quote.chars().count() > 200 {
+        quote.chars().take(200).collect::<String>() + "…"
+    } else {
+        quote
+    };
+    // What the user told the agent again that an active decision already says
+    // (#549): the model names it, or a proposal it made anyway matches one.
+    let again = extract::restated(&reply, &found, &known);
+    if !again.is_empty() {
+        record_restated(registry, &root, &again, &info.name, &quote);
+    }
     let mut known = known;
     let mut proposed = 0;
     for f in found {
+        // A match to an active decision was recorded above; to any other, a
+        // silent drop.
         if extract::already_known(&f.title, &known) {
             continue;
         }
-        // Redacted like the prompt: it's stored, shown, and once accepted, injected.
-        let quote: String = extract::redact(&yours)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let quote = if quote.chars().count() > 200 {
-            quote.chars().take(200).collect::<String>() + "…"
-        } else {
-            quote
-        };
         let new = NewDecision {
             cwd: info.cwd.clone(),
             title: f.title,
@@ -222,6 +230,40 @@ async fn look(
         registry.refresh_proposals();
     }
     true
+}
+
+/// Records that `session` restated each of `decisions` (#549), once a session
+/// per decision since the user accepted it.
+fn record_restated(
+    registry: &Registry,
+    root: &Path,
+    decisions: &[&valkyrie_proto::Decision],
+    session: &str,
+    said: &str,
+) {
+    use valkyrie_context::restated::{self, Restated};
+    let now = now_secs();
+    let store = registry.context.locked();
+    let before = store.restated(root, now);
+    for d in decisions {
+        let since = valkyrie_context::stale::confirmed(d);
+        if restated::for_decision(&before, d.id, since)
+            .iter()
+            .any(|r| r.session == session)
+        {
+            continue;
+        }
+        let r = Restated {
+            decision: d.id,
+            session: session.to_owned(),
+            at: now,
+            said: said.to_owned(),
+        };
+        match store.record_restated(root, &r, now) {
+            Ok(()) => tracing::info!(id = d.id, "a correction restated a decision"),
+            Err(e) => tracing::warn!("couldn't record a restatement: {e:#}"),
+        }
+    }
 }
 
 /// The retro of one session's latest turns: reads its failed calls and what
