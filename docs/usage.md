@@ -192,7 +192,9 @@ same repo never edit one checkout. The worktree goes beside the main checkout as
   10 GB or 5% free), the Inbox shows a **Disk low** row at the top of Needs you,
   in the TUI and the web app, with a toast when it starts. Its one action, Free
   space, deletes every worktree's cargo `target/` that nothing was built in for an
-  hour, whatever the work, with the same guards.
+  hour, whatever the work, with the same guards. It pushes to your phone when it
+  starts, unless the web app is on screen, and counts on the badge until there's
+  room.
 
 ## Which repositories you're offered
 
@@ -549,11 +551,10 @@ a job's page links each run's report, whichever host it's on. In the TUI,
 
 The rest of Needs you works the same way in the web app: every connected host's
 waiting sessions, decisions to review, ready items, agent-filed items, proposed
-jobs and next moves (ship, accept, merge) are in the one list, tagged with the
-host. Your answer goes to the host it came from. With that host's pushes turned
+jobs, next moves (ship, accept, merge) and a low disk are in the one list, tagged
+with the host. Your answer goes to the host it came from. With that host's pushes turned
 on in Settings → Connections, they count on the phone's badge, and decisions,
-ready items and proposed jobs push as home's do. A low disk shows only for the
-machine serving the app. The TUI's Needs you lists its own daemon's; use
+ready items, proposed jobs and a low disk push as home's do. The TUI's Needs you lists its own daemon's; use
 `valk --remote <host>` for another's.
 
 A scheduled job's report links back to its job: **Open job** (`o`) goes to the

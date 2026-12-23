@@ -34,8 +34,8 @@ export type Attn =
   | ({ kind: "decide"; key: string; since: number; host: string } & Decide)
   /** Agent-filed backlog items in one repository on one host, as one row. */
   | { kind: "filed"; key: string; since: number; project: string | null; items: Item[]; host: string }
-  /** Every disk running low on space, as one row (#300). */
-  | { kind: "disk"; key: string; since: number; low: LowDisk[] }
+  /** Every disk running low on space on `host`, as one row (#300, #542). */
+  | { kind: "disk"; key: string; since: number; low: LowDisk[]; host: string }
   /** A job's latest failed run (#527), on `host`: its report opens it. */
   | { kind: "failed"; key: string; since: number; report: RunReport; host: string };
 
@@ -53,6 +53,18 @@ export function sessionKind(q: QueueItem): "ask" | "stuck" | "done" {
  * filed and took itself is its own work, already under way. */
 export const filedByAgent = (item: Item) => item.status === "proposed" && !agentFiled(item);
 
+/** A daemon's disks running low, and since when (ms), as this app first saw it. */
+export interface DiskLow {
+  low: LowDisk[];
+  since: number;
+}
+
+/** `was` after the daemon pushed `low`: the time stays while any disk is low. */
+export const diskPushed = (was: DiskLow, low: LowDisk[]): DiskLow => ({
+  low,
+  since: low.length === 0 ? 0 : was.low.length > 0 ? was.since : Date.now(),
+});
+
 /** What one daemon has waiting on you. */
 export interface HostWaiting {
   queue: QueueItem[];
@@ -63,12 +75,12 @@ export interface HostWaiting {
   moves?: Move[];
   /** Jobs agents proposed (#522). */
   jobProposals?: JobProposal[];
+  /** Its disks running low, and since when (ms), as this app first saw it. */
+  disk?: DiskLow;
 }
 
 /** Home's, and what every other connected host has waiting. */
 export interface Waiting extends HostWaiting {
-  /** The disks running low, and since when (ms), as this app first saw it. */
-  disk?: { low: LowDisk[]; since: number };
   /** Other hosts' (ADR-0026 §3, #524), connected ones only. */
   far?: ({ host: string } & HostWaiting)[];
   /** Failed job runs waiting (#527), every connected host's (`waitingReports`). */
@@ -108,6 +120,8 @@ function waitingOn(host: string, w: HostWaiting): Attn[] {
       items,
       host,
     });
+  if (w.disk && w.disk.low.length > 0)
+    out.push({ kind: "disk", key: `disk${at}`, since: w.disk.since, low: w.disk.low, host });
   return out;
 }
 
@@ -116,8 +130,6 @@ export function attention(w: Waiting): Attn[] {
   const out: Attn[] = [{ host: HOME, ...w }, ...(w.far ?? [])].flatMap((h) => waitingOn(h.host, h));
   for (const { r, host } of w.failed ?? [])
     out.push({ kind: "failed", key: `x${sessionKey(r.id, host)}`, since: r.at_ms, report: r, host });
-  if (w.disk && w.disk.low.length > 0)
-    out.push({ kind: "disk", key: "disk", since: w.disk.since, low: w.disk.low });
   const rank = (a: Attn) => ATTN_ORDER.indexOf(a.kind);
   // Stable: equal times keep the order the daemon sent them in, and moves keep
   // the daemon's urgency order.
@@ -185,10 +197,10 @@ export function moveOpens(m: Move, host: string = HOME): string {
  */
 export function recordLine(a: RecordAttn): { word: string; name: string; where: string; ask: string } {
   // Another host's row says which (ADR-0026 §3), after where it's from there.
-  const from = (where = "") => [where, a.kind === "disk" || a.host === HOME ? "" : `on ${a.host}`].filter(Boolean).join(" · ");
+  const from = (where = "") => [where, a.host === HOME ? "" : `on ${a.host}`].filter(Boolean).join(" · ");
   if (a.kind === "filed")
     return { word: "Filed", name: filedLine(a), where: from(), ask: a.items.map((i) => i.title).join(" · ") };
-  if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: "", ask: diskLine(a.low) };
+  if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: from(), ask: diskLine(a.low) };
   if (a.kind === "failed")
     return {
       word: "Failed",

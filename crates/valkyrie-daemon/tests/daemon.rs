@@ -615,7 +615,7 @@ async fn a_notify_reaches_the_clients_watching_notices_and_counts_them() {
     assert_eq!(sent, 1);
     let notice = loop {
         match tokio::time::timeout(Duration::from_secs(5), tui_pushes.recv()).await {
-            Ok(Some(ServerMsg::Notice { text, sound })) => break (text, sound),
+            Ok(Some(ServerMsg::Notice { text, sound, .. })) => break (text, sound),
             Ok(Some(_)) => continue,
             other => panic!("no notice: {other:?}"),
         }
