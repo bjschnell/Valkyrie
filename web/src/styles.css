@@ -8113,3 +8113,44 @@ html.with-tabs .composer-phone {
 .flow-start-foot .muted {
   margin-right: auto;
 }
+
+/* The decisions review queue (#550) ----------------------------------------- */
+
+.review-keep-all {
+  margin-left: auto;
+  font-size: var(--text-sm);
+}
+
+.review-title {
+  all: unset;
+  display: block;
+  cursor: pointer;
+}
+
+.review-evidence,
+.review-quotes {
+  margin: var(--space-15) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+/* Evidence that says to look is in the ask color: color is state (#77 rule 4). */
+.review-evidence .look {
+  color: var(--needs);
+}
+
+.review-quotes li {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-1);
+}
+
+.review-quotes q {
+  color: var(--soft);
+}
+
+.review-where {
+  font-size: var(--text-xs);
+}

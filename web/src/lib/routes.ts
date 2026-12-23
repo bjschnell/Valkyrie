@@ -19,6 +19,8 @@ export const HASH = {
   habits: "#/memory/habits",
   /** The retro's lessons on past-session moments (ADR-0025, #425). */
   lessons: "#/memory/lessons",
+  /** The accepted decisions with their evidence, to keep or retire (#550). */
+  decisionReview: "#/memory/review",
   docs: "#/memory/docs",
   wiki: "#/memory/wiki",
   /** Scheduled jobs (#477), a section of their own. One is `#/job/<name>`. */
@@ -42,9 +44,10 @@ export const HASH = {
 
 /** Memory's shelves (#253), each a tab. `#/memory` is Decisions; a phone lands
  * there on an overview instead, and reaches Decisions at `#/memory/decisions`. */
-export type MemoryShelf = "decisions" | "skills" | "policies" | "habits" | "lessons";
+export type MemoryShelf = "decisions" | "review" | "skills" | "policies" | "habits" | "lessons";
 export const SHELF_HASH: Record<MemoryShelf, string> = {
   decisions: `${HASH.memory}/decisions`,
+  review: HASH.decisionReview,
   skills: HASH.skills,
   policies: HASH.policies,
   habits: HASH.habits,
@@ -54,7 +57,7 @@ export const SHELF_HASH: Record<MemoryShelf, string> = {
 /** The shelf a Memory address is, or undefined for none: null is `#/memory`. */
 export function memoryShelf(hash: string): MemoryShelf | null | undefined {
   if (hash === HASH.memory) return null;
-  const m = /^#\/memory\/(decisions|skills|policies|habits|lessons)$/.exec(hash);
+  const m = /^#\/memory\/(decisions|review|skills|policies|habits|lessons)$/.exec(hash);
   return m ? (m[1] as MemoryShelf) : undefined;
 }
 

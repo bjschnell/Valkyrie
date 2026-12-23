@@ -28,6 +28,7 @@ export type PageKey =
   | "connections"
   | "backlog"
   | "decisions"
+  | "decision-review"
   | "docs"
   | "past"
   | "wiki"
@@ -153,6 +154,18 @@ export const PAGE_KEYS = {
     "/": "Filter",
     q: "Go back",
   },
+  "decision-review": {
+    j: "Pick the next, previous decision",
+    k: "Pick the next, previous decision",
+    Enter: "Open or close its text",
+    a: "Keep it: it still holds, and its review date starts over",
+    e: "Reword it",
+    x: "Retire it (press twice)",
+    p: "Pin it to every session's block, or unpin it",
+    A: "Keep every one in its group: due for a check, or no evidence either way",
+    Escape: "Close it, or go back",
+    q: "Go back",
+  },
   docs: { q: "Back to the inbox", Escape: "Back to the inbox" },
   doc: { q: "Back to the list", Escape: "Back to the list" },
   settings: { q: "Go back", Escape: "Go back" },
@@ -231,6 +244,7 @@ const TITLE: Record<PageKey, string> = {
   connections: "Connections",
   backlog: "Backlog",
   decisions: "Memory",
+  "decision-review": "Memory: Review",
   docs: "Docs",
   past: "History",
   wiki: "Wiki",
@@ -249,7 +263,7 @@ const TITLE: Record<PageKey, string> = {
 };
 
 /** How a key reads on a keycap. */
-const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"], R: ["Shift", "R"] };
+const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"], R: ["Shift", "R"], A: ["Shift", "A"] };
 
 /** What the keys do on `page`, and then what they do everywhere. */
 export function sections(page: PageKey, mac: boolean): Section[] {
