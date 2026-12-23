@@ -27,6 +27,9 @@ pub enum DecisionsCmd {
     /// How this project's decisions are doing: what waits on you, what may be
     /// out of date.
     Health,
+    /// Each decision in use with its evidence, what needs a look first; keep,
+    /// reword or retire them here or in Memory → Review (TUI, web).
+    Review,
     /// Show one decision in full, with where it came from.
     Show { id: u32 },
     /// Find decisions by their words, best first (with --all, ended ones too).
@@ -209,6 +212,11 @@ pub async fn decisions(
                 }
             };
             print_health(&root, &list, &habits);
+            Ok(())
+        }
+        Some(DecisionsCmd::Review) => {
+            let cards = client.decision_cards(Some(cwd)).await?;
+            print_review(&root, &cards);
             Ok(())
         }
         Some(DecisionsCmd::Show { id }) => {
@@ -847,6 +855,109 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
             format!("{waiting} wait on you: valk decisions, the TUI or your phone")
         }
     );
+    // Backlog #550: each decision with its evidence, to keep or retire.
+    println!("  every decision with its evidence: valk decisions review, or Memory → Review");
+}
+
+/// `valk decisions review`: the queue, a decision a line with its evidence
+/// under it, what needs a look first; the quiet ones as one list at the end.
+fn print_review(root: &Path, cards: &[valkyrie_proto::DecisionCard]) {
+    use valkyrie_proto::CardGroup;
+    println!("{}", root.display());
+    if cards.is_empty() {
+        println!("  nothing in use yet");
+        return;
+    }
+    let tz = jiff::tz::TimeZone::system();
+    let day = |at: u64| {
+        i64::try_from(at)
+            .ok()
+            .and_then(|s| jiff::Timestamp::from_second(s).ok())
+            .map_or_else(
+                || "?".into(),
+                |t| {
+                    t.to_zoned_datetime(tz.clone())
+                        .strftime("%Y-%m-%d")
+                        .to_string()
+                },
+            )
+    };
+    let head = |c: &valkyrie_proto::DecisionCard| {
+        let d = &c.decision;
+        let habit = match d.project == valkyrie_context::project::user() {
+            true => "your habit ",
+            false => "",
+        };
+        format!(
+            "{habit}#{} [{}, {}] {}",
+            d.id,
+            d.kind.as_str(),
+            day(c.accepted),
+            d.title
+        )
+    };
+    for (group, label) in [
+        (CardGroup::Look, "Needs a look"),
+        (CardGroup::Working, "Working"),
+        (CardGroup::Quiet, "No evidence either way"),
+    ] {
+        let these: Vec<_> = cards.iter().filter(|c| c.group == group).collect();
+        if these.is_empty() {
+            continue;
+        }
+        println!("\n  {label} ({})", these.len());
+        for c in these {
+            println!("  {}", head(c));
+            if group == CardGroup::Quiet {
+                continue;
+            }
+            if let Some(q) = &c.quote {
+                println!("      from “{q}”");
+            }
+            println!(
+                "      reached {} sessions in 90 days, read whole in {}",
+                c.sessions, c.reads
+            );
+            for line in card_evidence(c) {
+                println!("      {line}");
+            }
+        }
+    }
+    println!(
+        "\n  keep: valk decisions confirm <id> · retire: valk decisions retire <id> · \
+         pin: valk decisions pin <id> · reword: Memory → Review (TUI, web)"
+    );
+}
+
+/// A card's evidence, a line each; what the TUI and web cards say too.
+fn card_evidence(c: &valkyrie_proto::DecisionCard) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(o) = &c.overridden {
+        out.push(format!(
+            "overridden in {} of the {} sessions it kept going since",
+            o.overridden, o.blocked
+        ));
+        out.extend(o.said.iter().map(|s| format!("  “{}”", s.said)));
+    }
+    if !c.restated.is_empty() {
+        out.push(format!(
+            "you said it again in {} sessions since: it isn't landing",
+            c.restated.len()
+        ));
+        out.extend(c.restated.iter().map(|r| format!("  “{}”", r.said)));
+    }
+    if c.recurred > 0 {
+        out.push(format!(
+            "the failure it came from happened in {} sessions since",
+            c.recurred
+        ));
+    }
+    out.extend(c.churn.clone());
+    out.extend(c.past_review.clone());
+    if let Some(days) = c.unserved {
+        out.push(format!("no session got it in {days} days of work"));
+    }
+    out
 }
 
 /// A policy the user keeps overriding: health's line for it, and what the user

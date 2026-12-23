@@ -11,6 +11,7 @@ import type {
   ContextProfile,
   CloseAct,
   Decision,
+  DecisionCard,
   Lesson,
   Move,
   ServedTo,
@@ -1531,6 +1532,15 @@ export async function allDecisions(host: string = HOME): Promise<Decision[] | nu
   } catch {
     return null;
   }
+}
+
+/** The review queue (backlog #550): a card per active decision with its
+ * evidence, what needs a look first. Throws with the daemon's reason, so an
+ * older daemon that doesn't know the request says so. */
+export async function decisionCards(host: string = HOME): Promise<DecisionCard[]> {
+  const reply = await need(host).request({ t: "decision_cards", cwd: null });
+  if (reply.t !== "decision_cards") throw new Error("unexpected reply");
+  return reply.cards;
 }
 
 /** The retro's lessons in every project, newest first (#425); null when they

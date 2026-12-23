@@ -638,6 +638,9 @@ impl Page {
                     let Some(d) = self.card(*i).map(|c| &c.decision) else {
                         continue;
                     };
+                    if key == b"p" && !pinnable(d) {
+                        continue;
+                    }
                     out.push(match key {
                         b"e" => Do::Reword(Box::new(d.clone())),
                         _ => Do::Act {
@@ -992,10 +995,12 @@ impl Page {
                 keys.push(hint(" e ", "reword "));
             }
             keys.push(hint(" x ", "retire "));
-            keys.push(match c.decision.pinned {
-                true => hint(" p ", "unpin "),
-                false => hint(" p ", "pin "),
-            });
+            if pinnable(&c.decision) {
+                keys.push(match c.decision.pinned {
+                    true => hint(" p ", "unpin "),
+                    false => hint(" p ", "pin "),
+                });
+            }
             keys
         } else if on_review {
             let mut keys = vec![hint(" a ", "accept ")];
@@ -1211,6 +1216,16 @@ pub(crate) fn evidence(c: &DecisionCard) -> Vec<(String, bool)> {
     out
 }
 
+/// Whether pinning means anything for `d`: a constraint is in every block in
+/// full already, and a skill, a policy or a habit has no body to put there.
+fn pinnable(d: &Decision) -> bool {
+    !is_habit(d)
+        && !matches!(
+            d.kind,
+            DecisionKind::Constraint | DecisionKind::Skill | DecisionKind::Policy
+        )
+}
+
 /// The word a card's row carries for its strongest evidence, if any says to look.
 fn card_state(c: &DecisionCard) -> Option<&'static str> {
     if c.recurred > 0 {
@@ -1308,8 +1323,17 @@ fn card_detail(c: &DecisionCard, width: u16, t: &Theme) -> Vec<Line<'static>> {
     let mut keys = Vec::new();
     keys.extend(key("a", " keep · "));
     keys.extend(key("e", " reword · "));
-    keys.extend(key("x", " retire · "));
-    keys.extend(key("p", if d.pinned { " unpin" } else { " pin" }));
+    keys.extend(key(
+        "x",
+        if pinnable(d) {
+            " retire · "
+        } else {
+            " retire"
+        },
+    ));
+    if pinnable(d) {
+        keys.extend(key("p", if d.pinned { " unpin" } else { " pin" }));
+    }
     if c.group == CardGroup::Quiet {
         keys.extend(key(" · A", " keep all with no evidence"));
     }
@@ -2053,6 +2077,11 @@ mod review {
             cards[0].decision.pinned = true;
         }
         assert_eq!(page.keys(b"p", &[]), [act(1, ReviewAction::Unpin)]);
+        // A constraint is in every block in full already: nothing to pin.
+        if let Some(cards) = &mut page.cards {
+            cards[0].decision.kind = DecisionKind::Constraint;
+        }
+        assert!(page.keys(b"p", &[]).is_empty());
         assert_eq!(
             page.keys(b"A", &[]),
             [Do::KeepAll(vec![
