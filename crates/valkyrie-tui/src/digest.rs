@@ -68,6 +68,72 @@ impl Window {
     }
 }
 
+/// Which sessions the page shows (backlog #529), stepped with `h` `l`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Kind {
+    #[default]
+    All,
+    Work,
+    Chats,
+    Jobs,
+}
+
+impl Kind {
+    const ALL: [Kind; 4] = [Kind::All, Kind::Work, Kind::Chats, Kind::Jobs];
+
+    fn label(self) -> &'static str {
+        match self {
+            Kind::All => "All",
+            Kind::Work => "Work",
+            Kind::Chats => "Chats",
+            Kind::Jobs => "Jobs",
+        }
+    }
+
+    fn of(e: &DigestEntry) -> Kind {
+        if e.chat {
+            Kind::Chats
+        } else if e.job.is_some() {
+            Kind::Jobs
+        } else {
+            Kind::Work
+        }
+    }
+
+    fn has(self, e: &DigestEntry) -> bool {
+        self == Kind::All || self == Kind::of(e)
+    }
+
+    /// Whether `m` shows: by the session it came from, else it's work.
+    fn has_move(self, m: &Move, entries: &[DigestEntry]) -> bool {
+        match m
+            .from
+            .first()
+            .and_then(|k| entries.iter().find(|e| e.key == *k))
+        {
+            Some(e) => self.has(e),
+            None => matches!(self, Kind::All | Kind::Work),
+        }
+    }
+
+    fn step(self, forward: bool) -> Kind {
+        let n = Kind::ALL.len();
+        let i = Kind::ALL.iter().position(|&k| k == self).unwrap_or(0);
+        Kind::ALL[(i + if forward { 1 } else { n - 1 }) % n]
+    }
+}
+
+/// What a row calls a session that isn't work: `chat`, or `job news`, or just
+/// `job` when its name says which.
+fn kind_word(e: &DigestEntry) -> Option<String> {
+    match (&e.job, e.chat) {
+        (_, true) => Some("chat".into()),
+        (Some(job), _) if e.what.contains(job.as_str()) => Some("job".into()),
+        (Some(job), _) => Some(format!("job {job}")),
+        (None, _) => None,
+    }
+}
+
 /// What a key on the page asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Do {
@@ -124,8 +190,9 @@ impl Row {
         match self {
             Row::Day(..) => String::new(),
             Row::Entry(e) => format!(
-                "{} {} {} {} {}",
+                "{} {} {} {} {} {}",
                 e.what,
+                kind_word(e).unwrap_or_default(),
                 e.repo,
                 e.line(),
                 e.branch.as_deref().unwrap_or_default(),
@@ -150,6 +217,8 @@ impl Row {
 #[derive(Debug, Default)]
 pub(crate) struct Page {
     pub(crate) win: Window,
+    /// Work, chats or job runs only (backlog #529).
+    kind: Kind,
     digest: Option<Digest>,
     steps: Vec<SupervisorEntry>,
     past: Vec<PastSession>,
@@ -263,16 +332,21 @@ impl Page {
         let mut items: Vec<Row> = if self.win == Window::Ended {
             self.past
                 .iter()
+                .filter(|p| self.kind.has(&p.entry))
                 .map(|p| Row::Entry(Box::new(p.entry.clone())))
                 .collect()
         } else {
             let Some(d) = &self.digest else { return };
+            // The supervisor's steps are about work.
+            let steps = matches!(self.kind, Kind::All | Kind::Work);
             d.entries
                 .iter()
+                .filter(|e| self.kind.has(e))
                 .map(|e| Row::Entry(Box::new(e.clone())))
                 .chain(
                     self.steps
                         .iter()
+                        .filter(|_| steps)
                         .filter(|s| (d.since_ms..=d.until_ms).contains(&(s.at * 1000)))
                         .map(|s| Row::Step(Box::new(s.clone()))),
                 )
@@ -334,6 +408,7 @@ impl Page {
         let moves: Vec<Row> = d
             .moves
             .iter()
+            .filter(|m| self.kind.has_move(m, &d.entries))
             .map(|m| Row::Move(Box::new(m.clone()), repo_of(m)))
             .filter(keep)
             .collect();
@@ -345,7 +420,7 @@ impl Page {
             let mut list: Vec<Row> = d
                 .entries
                 .iter()
-                .filter(|e| e.lane == lane)
+                .filter(|e| e.lane == lane && self.kind.has(e))
                 .map(|e| Row::Entry(Box::new(e.clone())))
                 .filter(keep)
                 .collect();
@@ -388,8 +463,8 @@ impl Page {
     }
 
     /// Keys while the page is open: ↑/↓ (j/k) pick, ↩ opens a running session,
-    /// `R` resumes an ended one, `[ ]` the window, `/` searches, `y` copies,
-    /// Esc clears the search or closes. It loads again on its own
+    /// `R` resumes an ended one, `[ ]` the window, `h l` the kind, `/` searches,
+    /// `y` copies, Esc clears the search or closes. It loads again on its own
     /// (`App::reload_page`).
     pub(crate) fn keys(&mut self, mut bytes: &[u8], tz: &TimeZone) -> Vec<Do> {
         let mut out = Vec::new();
@@ -496,6 +571,11 @@ impl Page {
                     self.win = self.win.step(key != b"[");
                     out.push(Do::Load);
                 }
+                b"h" | b"l" | b"\x1b[D" | b"\x1bOD" | b"\x1b[C" | b"\x1bOC" => {
+                    self.kind = self.kind.step(matches!(key, b"l" | b"\x1b[C" | b"\x1bOC"));
+                    self.cursor = 0;
+                    self.build(tz);
+                }
                 b"/" => self.typing = true,
                 b"y" => match (&self.digest, self.win) {
                     // What's on screen: the ended sessions, as a list.
@@ -530,12 +610,13 @@ impl Page {
         };
         spans.push(lead.fg(t.fg));
         let mut first = true;
+        let of_kind = || d.entries.iter().filter(|e| self.kind.has(e));
         // Since you left counts its groups (backlog #358); the timeline, outcomes.
         let counts: Vec<(usize, &str, Color)> = if self.win == Window::Away {
             Lane::ALL
                 .iter()
                 .map(|&l| {
-                    let n = d.entries.iter().filter(|e| e.lane == l).count();
+                    let n = of_kind().filter(|e| e.lane == l).count();
                     let c = match l {
                         Lane::InFlight => t.working,
                         Lane::WaitingOnCi => t.dim(),
@@ -548,7 +629,7 @@ impl Page {
             Outcome::ALL
                 .iter()
                 .map(|&o| {
-                    let n = d.entries.iter().filter(|e| e.outcome == o).count();
+                    let n = of_kind().filter(|e| e.outcome == o).count();
                     (n, word(o), color(o, t))
                 })
                 .collect()
@@ -561,8 +642,12 @@ impl Page {
             first = false;
             spans.push(format!("{n} {label}").fg(c).bold());
         }
-        if !d.moves.is_empty() {
-            let n = d.moves.len();
+        let n = d
+            .moves
+            .iter()
+            .filter(|m| self.kind.has_move(m, &d.entries))
+            .count();
+        if n > 0 {
             spans.push(
                 format!(" · {n} move{} on you", if n == 1 { "" } else { "s" })
                     .fg(t.needs)
@@ -599,7 +684,7 @@ impl Page {
                     o => "●".fg(color(o, t)),
                 };
                 let said = e.line();
-                let happened = if said.is_empty() {
+                let mut happened = if said.is_empty() {
                     vec![word(e.outcome).fg(color(e.outcome, t))]
                 } else if grouped {
                     vec![said.to_owned().fg(t.secondary())]
@@ -609,6 +694,10 @@ impl Page {
                         format!(" · {said}").fg(t.secondary()),
                     ]
                 };
+                // Not work: its kind, in words (rule 4).
+                if let Some(kind) = kind_word(e) {
+                    happened.insert(0, format!("{kind} · ").fg(t.muted));
+                }
                 (mark, e.what.clone(), e.repo.clone(), happened)
             }
             // The action leads: it's what the row is for. Then the marks, then
@@ -683,7 +772,8 @@ impl Page {
             Row::Day(..) => {}
             Row::Entry(e) => {
                 lines.push(Line::from(e.what.clone().fg(t.fg).bold()));
-                let mut place = vec![e.agent.clone(), e.repo.clone()];
+                let mut place: Vec<String> = kind_word(e).into_iter().collect();
+                place.extend([e.agent.clone(), e.repo.clone()]);
                 place.extend(e.branch.clone());
                 place.extend(e.pr.clone());
                 lines.push(Line::from(place.join(" · ").fg(t.muted)));
@@ -807,7 +897,7 @@ impl Page {
                     hint(" y ", "copy ").to_vec(),
                 ]
                 .concat(),
-                "[ ] window · j/k move",
+                "[ ] window · h/l kind · j/k move",
             )
         };
         let block = crate::section_block(t)
@@ -839,6 +929,18 @@ impl Page {
             }
         }
         top.push(Line::from(row));
+        let mut kinds = vec![" ".into()];
+        for (i, k) in Kind::ALL.into_iter().enumerate() {
+            if i > 0 {
+                kinds.push(" · ".fg(t.muted));
+            }
+            kinds.push(if k == self.kind {
+                k.label().fg(t.fg).bold().underlined()
+            } else {
+                k.label().fg(t.dim())
+            });
+        }
+        top.push(Line::from(kinds));
         match (&self.digest, &self.failed) {
             _ if self.win == Window::Ended => match &self.past_failed {
                 Some(e) => top.push(
@@ -848,7 +950,7 @@ impl Page {
                 ),
                 None if !self.answered => top.push(" Loading…".fg(t.muted).into()),
                 None => {
-                    let n = self.past.len();
+                    let n = self.past.iter().filter(|p| self.kind.has(&p.entry)).count();
                     let plural = if n == 1 { "" } else { "s" };
                     top.push(
                         format!(" {n} session{plural} ended, newest first")
@@ -868,7 +970,9 @@ impl Page {
                 if self.rows.is_empty() {
                     top.push(Line::default());
                     top.push(
-                        if self.query.is_empty() {
+                        if self.query.is_empty() && self.kind != Kind::All {
+                            " None of those in that time."
+                        } else if self.query.is_empty() {
                             " Nothing happened in that time."
                         } else {
                             " Nothing matches the search."
@@ -1158,6 +1262,58 @@ mod tests {
             [Do::Copy(md)] => assert!(md.contains("- bump vite (api)"), "{md}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Chats and job runs say so, and `h` `l` show one kind at a time, in every
+    /// window (backlog #529).
+    #[test]
+    fn the_timeline_labels_and_filters_chats_and_job_runs() {
+        let now = 1_795_000_000_000;
+        let tz = TimeZone::UTC;
+        let mut p = page(now);
+        let mut chat = entry("k3", "weekend plans", "done", now - 60_000, None);
+        chat.chat = true;
+        let mut job = entry("k4", "job: news", "done", now - 120_000, None);
+        job.job = Some("news".into());
+        let mut other = job.clone();
+        other.what = "three stories".into();
+        assert_eq!(kind_word(&chat).as_deref(), Some("chat"));
+        assert_eq!(kind_word(&job).as_deref(), Some("job"));
+        assert_eq!(kind_word(&other).as_deref(), Some("job news"));
+        p.digest.as_mut().unwrap().entries.extend([chat, job]);
+        p.build(&tz);
+        let shown = |p: &Page| -> Vec<String> {
+            p.items()
+                .map(|r| match r {
+                    Row::Entry(e) => e.key.clone(),
+                    _ => "step".into(),
+                })
+                .collect()
+        };
+        assert_eq!(shown(&p), ["k3", "k4", "k1", "step", "k2"]);
+        let screen = |p: &Page| -> String {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            term.draw(|f| p.draw(f, &crate::theme::DRACULA)).unwrap();
+            let cells = &term.backend().buffer().content;
+            cells.iter().map(|c| c.symbol()).collect()
+        };
+        let all = screen(&p);
+        assert!(all.contains("All · Work · Chats · Jobs"));
+        assert!(all.contains("chat · finished") && all.contains("job · finished"));
+        p.keys(b"l", &tz);
+        assert_eq!(shown(&p), ["k1", "step", "k2"]);
+        p.keys(b"l", &tz);
+        assert_eq!(shown(&p), ["k3"]);
+        assert!(screen(&p).contains("Today: 1 finished"), "counts follow it");
+        p.keys(b"\x1b[C", &tz);
+        assert_eq!(shown(&p), ["k4"]);
+        // Since you left keeps the filter.
+        p.win = Window::Away;
+        p.build(&tz);
+        assert_eq!(shown(&p), ["k4"]);
+        p.keys(b"hhh", &tz);
+        assert_eq!(shown(&p).len(), 4);
     }
 
     #[test]

@@ -185,4 +185,13 @@ describe("sessionRows", () => {
       [2, 3],
     ]);
   });
+
+  it("keeps a row's Alt+digit when a session before it isn't listed (#529)", () => {
+    const rows = sessionRows([session(3), session(1), session(2)], [{ host: "box", sessions: [session(1), session(4)] }], (s) => s.id !== 1);
+    expect(rows.map(({ s, n, host }) => [s.id, n, host])).toEqual([
+      [3, 1, ""],
+      [2, 3, ""],
+      [4, 0, "box"],
+    ]);
+  });
 });
