@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+import { flow, flowLine, handover, handoverUnstarted, readyCount, tally, type Seen } from "./flow";
+import type { AgentState, Item, SessionInfo, WatchedPr } from "../proto";
+
+const BOOT = 7;
+const item = (id: number, over: Partial<Item> = {}): Item => ({
+  id,
+  number: id + 400,
+  title: `item ${id}`,
+  body: "",
+  kind: "feature",
+  status: "open",
+  by: "human",
+  boot: BOOT,
+  project: "/w/a",
+  created: 0,
+  updated: id,
+  ...over,
+});
+/** Item `id` with session `s` on it since second 10. */
+const on = (id: number, s: number, over: Partial<Item> = {}) => item(id, { sessions: [s], joined: [[s, 10]], ...over });
+const pr = (n: number) => `https://github.com/o/r/pull/${n}`;
+const session = (id: number, state: AgentState, over: Partial<SessionInfo> = {}): SessionInfo => ({
+  id,
+  name: `s${id}`,
+  command: ["claude"],
+  cwd: "/w/a",
+  pid: 1,
+  created_unix: 0,
+  title: null,
+  clients: 0,
+  exited: null,
+  status: { agent: "claude", state, ask: null, summary: null, since_ms: 60_000, seq: 0, seen: false, hooked: true },
+  ...over,
+});
+const watched = (n: number, state: WatchedPr["state"], detail = ""): WatchedPr => ({ url: pr(n), project: "/w/a", state, detail, read_at: 1 });
+const seen = (items: Item[], sessions: SessionInfo[] = [], over: Partial<Seen> = {}): Seen => ({
+  items,
+  sessions,
+  boot: BOOT,
+  flags: new Map(),
+  prs: [],
+  ...over,
+});
+/** The only branch: its stage, state and line, five minutes in. */
+const one = (s: Seen) => {
+  const p = flow(s);
+  expect(p.map((x) => x.branches.length)).toEqual([1]);
+  const b = p[0].branches[0];
+  return [b.stage, b.state, flowLine(b, () => "5m")];
+};
+
+// The same cases as `flow.rs`: the two must agree.
+describe("flow", () => {
+  const shipped = [20, 21, 22, 23, 24].map((id) => item(id, { parent: 1, status: "shipped" }));
+  const items = [on(1, 9), on(2, 8, { parent: 1 }), item(3, { parent: 1 }), item(4, { parent: 1, blocked_by: [2] }), on(6, 5), ...shipped];
+  const live = [session(9, "working"), session(8, "working"), session(5, "working")];
+
+  it("draws a feature's orchestrator and a branch for each piece under way", () => {
+    const [p, alone, ...rest] = flow(seen(items, live));
+    expect(rest).toEqual([]);
+    expect([p.kind, p.root.id, p.orchestrator?.state]).toEqual(["feature", 1, "working"]);
+    expect(p.branches.map((b) => b.item.id)).toEqual([2, 24, 23, 22]);
+    expect([p.finished, p.unstarted.length, readyCount(p, items)]).toEqual([2, 2, 1]);
+    expect(tally(p)).toEqual([{ state: "working", text: "1 working" }]);
+    expect([alone.kind, alone.root.id]).toEqual(["single", 6]);
+  });
+
+  it("shows a resting orchestrator as waiting while its agents work, and one that's gone as off", () => {
+    expect(flow(seen(items, [session(9, "idle"), live[1]]))[0].orchestrator?.state).toBe("waiting");
+    expect(flow(seen(items, [live[1]]))[0].orchestrator).toBeNull();
+  });
+
+  it("draws only work under way", () => {
+    const s = seen([item(1), item(2, { parent: 1 }), on(3, 8, { status: "proposed" }), on(4, 8, { status: "dropped" })], [session(8, "working")]);
+    expect(flow(s)).toEqual([]);
+  });
+
+  it("has no orchestrator for a chain with no parent", () => {
+    const second = on(2, 8, { blocked_by: [1] });
+    expect(flow(seen([item(1, { pr: pr(5) }), second])).map((p) => [p.kind, p.root.id])).toEqual([["chain", 1]]);
+    expect(flow(seen([item(1), second])).map((p) => p.kind)).toEqual(["single"]);
+  });
+
+  it("says working only while a turn runs", () => {
+    const at = (state: AgentState) => one(seen([on(1, 8)], [session(8, state)]));
+    expect(at("working")).toEqual([1, "working", "Working 5m"]);
+    expect(at("stale")).toEqual([1, "stopped", "Stopped 5m ago, no output"]);
+    expect(at("idle")).toEqual([1, "stopped", "Stopped 5m ago, its turn ended"]);
+    expect(at("paused")[2]).toBe("Waiting: rate limit to reset");
+    expect(at("needs_input")[2]).toBe("You: answer its question");
+    expect(at("blocked")[1]).toBe("blocked");
+    expect(one(seen([on(1, 8)]))[2]).toBe("Stopped, no agent on it");
+  });
+
+  it("takes the live status for what it does, and the last wrap-up for its stage", () => {
+    const wrap = (stage: "verifying" | "planning", at_ms = 20_000) => ({ stage, at_ms, was: true });
+    const at = (over: Partial<SessionInfo>) => one(seen([on(1, 8)], [session(8, "working", over)]));
+    expect(at({ wrap: wrap("verifying") })[2]).toBe("Working 5m, verifying");
+    expect(at({ wrap: wrap("verifying"), report: "tests 41/50" })[2]).toBe("Working 5m, tests 41/50");
+    expect(at({ wrap: wrap("planning") })[0]).toBe(0);
+    expect(at({ wrap: wrap("planning", 5_000) })[0]).toBe(1);
+  });
+
+  it("says whose move a pull request is", () => {
+    const it5 = on(1, 8, { pr: pr(5) });
+    const at = (state: WatchedPr["state"], detail = "", agent: AgentState = "idle") =>
+      one(seen([it5], [session(8, agent)], { prs: [watched(5, state, detail)] }));
+    expect(at("green")).toEqual([2, "needs", "You: merge PR #5"]);
+    expect(at("pending")).toEqual([2, "waiting", "Waiting: checks on PR #5"]);
+    expect(at("red", "CI red on PR #5: web")).toEqual([2, "blocked", "Blocked: CI red on PR #5: web"]);
+    expect(at("red", "", "working")[1]).toBe("working");
+    expect(one(seen([it5], [], { prs: [watched(5, "red")] }))[1]).toBe("blocked");
+    expect(one(seen([it5]))[2]).toBe("Waiting: PR #5 open");
+    expect(one(seen([{ ...it5, pr_closed: true }]))).toEqual([1, "stopped", "Stopped, PR closed without merging"]);
+    expect(one(seen([{ ...it5, pr_merged: true }]))).toEqual([3, "done", "Merged 5m ago"]);
+  });
+
+  it("puts a question before the pull request, and says why it stalled", () => {
+    const asked = { stage: "in_pr" as const, side: "asked_you" as const, you: ["answer: pnpm or npm?"], line: "" };
+    expect(one(seen([on(1, 8, { pr: pr(5) })], [session(8, "review_ready", { work: asked })], { prs: [watched(5, "red")] }))[2]).toBe(
+      "You: answer: pnpm or npm?",
+    );
+    const stalled = { stage: "building" as const, side: "stalled" as const, line: "stalled: commits not pushed" };
+    const s = seen([on(1, 8)], [session(8, "review_ready", { work: stalled })]);
+    expect(one(s)[2]).toBe("Stopped 5m ago, commits not pushed");
+    expect(one({ ...s, flags: new Map([[8, "PR #5 conflicts with main"]]) })[2]).toBe("Blocked: PR #5 conflicts with main");
+  });
+
+  it("doesn't let a session gone on to another item speak for this one", () => {
+    const s = seen([on(1, 8, { pr: pr(5) }), on(2, 8, { joined: [[8, 50]] })], [session(8, "working")]);
+    expect(flow(s).map((p) => p.branches[0].state)).toEqual(["waiting", "working"]);
+  });
+
+  it("says what an orchestrator would do with each piece", () => {
+    const [p] = flow(seen(items, [live[1]]));
+    expect(handover(p.branches[0])).toBe("Leaves its agent to work");
+    expect(p.unstarted.map((i) => handoverUnstarted(i, items))).toEqual(["Starts an agent on it", "Starts an agent after #402"]);
+    const [gone] = flow(seen([item(1), on(2, 8, { parent: 1 })]));
+    expect(handover(gone.branches[0])).toBe("Starts an agent on it again");
+  });
+});

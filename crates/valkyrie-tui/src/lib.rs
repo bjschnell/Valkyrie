@@ -19,6 +19,7 @@ mod digest;
 mod docs;
 mod edit;
 mod far;
+mod flow;
 mod history;
 mod job_proposals;
 mod jobs;
@@ -3975,7 +3976,7 @@ impl App {
     }
 
     /// `]` (forward) or `[` in Memory (Decisions, Skills, Docs, Wiki) or
-    /// Backlog (its filter row: All, Ready, Running, Review, then Pull
+    /// Backlog (its filter row: All to Flow, then Pull
     /// requests): the next or last stop. History's are its window, which its
     /// page keeps.
     async fn cycle_tab(&mut self, forward: bool) {
@@ -3991,6 +3992,7 @@ impl App {
                         page.cursor = 0;
                         page.armed = None;
                     }
+                    self.load_flow().await;
                 }
                 None => {
                     self.backlog = None;
@@ -4070,6 +4072,7 @@ impl App {
         if self.prs.is_some() {
             self.load_prs().await;
         }
+        self.load_flow().await;
         if self.supervisor.is_some() {
             self.load_supervisor().await;
         }
@@ -5507,6 +5510,9 @@ impl App {
             .filter(|i| page.is_none_or(|p| p.holds(i)))
             .cloned()
             .collect();
+        if let Some(p) = page.filter(|p| p.filter == backlog::Filter::Flow) {
+            return p.flow_rows(&self.items, &self.sessions, self.boot());
+        }
         if let Some(p) = page.filter(|p| p.filter == backlog::Filter::Features) {
             return backlog::feature_rows(&self.items, |i| p.holds(i), &self.sessions, self.boot());
         }
@@ -6976,6 +6982,32 @@ impl App {
         self.backlog_facts().await;
     }
 
+    /// What the backlog's Flow stop shows besides the items and sessions: the PRs'
+    /// state and the supervisor's flags. A daemon slow to answer leaves the PRs as
+    /// they were; one never read shows as open and no more.
+    async fn load_flow(&mut self) {
+        let flags = self.flag_reasons();
+        let Some(page) = &mut self.backlog else {
+            return;
+        };
+        if page.filter != backlog::Filter::Flow {
+            return;
+        }
+        page.flags = flags;
+        let asked = self.client.supervisor_watch();
+        if let Ok(Ok(watch)) = tokio::time::timeout(PREVIEW_WAIT, asked).await {
+            page.prs = watch.prs;
+        }
+    }
+
+    /// Why the supervisor flagged each session on the queue.
+    fn flag_reasons(&self) -> std::collections::HashMap<SessionId, String> {
+        self.queue
+            .iter()
+            .filter_map(|q| Some((q.session, q.flag.as_ref()?.reason.clone())))
+            .collect()
+    }
+
     /// The daemon's list of repositories, for an edit to move an item to: asked
     /// for as an edit opens, not to hold up the page. A daemon slow to answer
     /// leaves the list as it was, the items' own repositories at least.
@@ -7410,6 +7442,10 @@ impl App {
             let anchor = self.anchor();
             self.queue = items;
             self.moves = moves;
+            let flags = self.flag_reasons();
+            if let Some(page) = &mut self.backlog {
+                page.flags = flags;
+            }
             self.restore(anchor);
             return Ok(true);
         }

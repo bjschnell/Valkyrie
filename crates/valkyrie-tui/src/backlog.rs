@@ -10,10 +10,12 @@ use ratatui::layout::Rect;
 use ratatui::style::{self, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use valkyrie_proto::flow::{Panel, Seen, flow};
 use valkyrie_proto::{
     AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
-    Priority, SessionId, SessionInfo, ShippedItem,
+    Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,15 +312,18 @@ pub(crate) enum Filter {
     Review,
     /// Each feature as a tree (backlog #408): an item and what hangs under it.
     Features,
+    /// The work in flight as a graph (backlog #538), drawn by `crate::flow`.
+    Flow,
 }
 
 impl Filter {
-    pub(crate) const ALL: [Filter; 5] = [
+    pub(crate) const ALL: [Filter; 6] = [
         Filter::All,
         Filter::Ready,
         Filter::Running,
         Filter::Review,
         Filter::Features,
+        Filter::Flow,
     ];
 
     /// The stop after (`forward`) or before `at` on the row, where `None` is
@@ -344,6 +349,7 @@ impl Filter {
             Filter::Running => "Running",
             Filter::Review => "Review",
             Filter::Features => "Features",
+            Filter::Flow => "Flow",
         }
     }
 
@@ -356,8 +362,8 @@ impl Filter {
             Filter::Ready => lane == Lane::Backlog && item.blocked_by.is_empty(),
             Filter::Running => matches!(lane, Lane::Running | Lane::Needs),
             Filter::Review => lane == Lane::Review,
-            // Its rows are `feature_rows`, not a cut of the lanes.
-            Filter::Features => true,
+            // Their rows are `feature_rows` and `flow::rows`, not a cut of the lanes.
+            Filter::Features | Filter::Flow => true,
         }
     }
 
@@ -368,6 +374,7 @@ impl Filter {
             Filter::Ready => "nothing ready: every open item waits on another, or is under way",
             Filter::Running => "no agent is on an item",
             Filter::Review => "nothing in review",
+            Filter::Flow => "nothing in flight: ↩ on a ready item starts an agent on it",
             Filter::Features => {
                 "no features: one is an item and what comes after it (--after) or is a piece of it (--parent)"
             }
@@ -590,6 +597,10 @@ pub(crate) struct Page {
     held: Vec<u8>,
     /// The start of a character a read cut off, while typing.
     partial: Vec<u8>,
+    /// For the Flow stop: the PR poll's last read, asked for while it's shown,
+    /// and the reasons of the supervisor's flags, by session.
+    pub(crate) prs: Vec<WatchedPr>,
+    pub(crate) flags: HashMap<SessionId, String>,
     /// Ready items the supervisor offers to start, as last pushed.
     pub(crate) launches: Vec<LaunchOffer>,
     /// The repositories an edit can move an item to: the daemon's list and every
@@ -612,14 +623,44 @@ impl Page {
         self.typing.is_none() && !self.search.typing && !self.reads()
     }
 
+    /// The Flow stop's panels (backlog #538): the ones with an item `/` matches.
+    pub(crate) fn panels<'a>(
+        &'a self,
+        items: &'a [Item],
+        sessions: &'a [SessionInfo],
+        boot: u64,
+    ) -> Vec<Panel<'a>> {
+        let mut panels = flow(Seen {
+            items,
+            sessions,
+            boot,
+            flags: &self.flags,
+            prs: &self.prs,
+        });
+        panels.retain(|p| self.holds(p.root()) || p.branches.iter().any(|b| self.holds(b.item)));
+        panels
+    }
+
+    /// The Flow stop's rows.
+    pub(crate) fn flow_rows(
+        &self,
+        items: &[Item],
+        sessions: &[SessionInfo],
+        boot: u64,
+    ) -> Vec<(Lane, Item)> {
+        let panels = self.panels(items, sessions, boot);
+        crate::flow::rows(&panels, items, |i| lane(i, sessions, boot))
+    }
+
     /// The item's detail is the screen: opened narrow, and still narrow.
     fn reads(&self) -> bool {
         self.reading && self.narrow()
     }
 
-    /// One pane: under 100 columns, as last drawn.
+    /// One pane with a detail to open: under 100 columns, as last drawn. Flow has
+    /// no detail.
     fn narrow(&self) -> bool {
-        (1..100).contains(&self.cols.get())
+        self.filter != Filter::Flow && (1..100).contains(&self.cols.get())
     }
 }
 
@@ -1128,7 +1169,9 @@ impl Page {
         self.hits.clear();
         let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
         let here = rows.get(self.cursor);
-        let narrow = rect.width.saturating_sub(2) < 100;
+        // Flow is one pane at any width: its rows have no detail to read first.
+        let in_flow = self.filter == Filter::Flow;
+        let narrow = rect.width.saturating_sub(2) < 100 && !in_flow;
         let hints: Vec<_> = match (&self.typing, here) {
             (None, _) if self.search.typing => {
                 [hint(" ↩ ", "keep "), hint(" esc ", "clear ")].concat()
@@ -1189,6 +1232,20 @@ impl Page {
                 hint(" n ", "new "),
             ]
             .concat(),
+            (None, Some((_, item)))
+                if in_flow
+                    && item.status == ItemStatus::Open
+                    && live(item, sessions, boot).is_none()
+                    && item.children(all).iter().any(|c| !c.closed()) =>
+            {
+                [
+                    hint(" ↩ ", "start orchestrator "),
+                    hint(" L ", "with… "),
+                    hint(" e ", "edit "),
+                    hint(" N ", "note "),
+                ]
+                .concat()
+            }
             (None, Some((lane, item))) => {
                 let with = hint(" L ", "with… ");
                 let open = if taken_only(item, sessions, boot) {
@@ -1262,6 +1319,7 @@ impl Page {
         // columns one pane, the list or the item read on its own.
         self.cols.set(inner.width);
         let (list, detail) = match crate::list_and_detail(frame, inner, t) {
+            _ if in_flow => (inner, None),
             (list, Some(detail)) => (list, Some(detail)),
             (_, None) if self.reading && here.is_some() => (Rect::default(), Some(inner)),
             (list, None) => (list, None),
@@ -1284,7 +1342,20 @@ impl Page {
             Default::default()
         };
         let mut last_root = None;
-        for (i, (lane, item)) in rows.iter().enumerate() {
+        if in_flow {
+            let panels = self.panels(all, sessions, boot);
+            let drawn = crate::flow::draw(&panels, self.cursor, list.width, now, t);
+            let above = lines.len();
+            cursor_line = above + drawn.cursor_line;
+            clickable.extend(
+                drawn
+                    .rows
+                    .iter()
+                    .map(|&(at, row)| (above + at, row as isize - self.cursor as isize)),
+            );
+            lines.extend(drawn.lines);
+        }
+        for (i, (lane, item)) in rows.iter().enumerate().filter(|_| !in_flow) {
             let place = places.get(&item.id).copied();
             if let Some((root, _, finished)) = place.filter(|_| trees) {
                 // A heading over each feature; the finished ones share one.
@@ -2913,7 +2984,7 @@ mod tests {
     fn brackets_step_through_the_filter_row_to_pull_requests_and_round() {
         let mut at = Some(Filter::All);
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             at = Filter::step(at, true);
             seen.push(at);
         }
@@ -2924,12 +2995,13 @@ mod tests {
                 Some(Filter::Running),
                 Some(Filter::Review),
                 Some(Filter::Features),
+                Some(Filter::Flow),
                 None,
             ]
         );
         assert_eq!(Filter::step(None, true), Some(Filter::All), "and round");
         assert_eq!(Filter::step(Some(Filter::All), false), None, "[ from All");
-        assert_eq!(Filter::step(None, false), Some(Filter::Features));
+        assert_eq!(Filter::step(None, false), Some(Filter::Flow));
     }
 
     #[test]

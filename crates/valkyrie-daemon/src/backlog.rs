@@ -11,8 +11,8 @@ use std::sync::Arc;
 use valkyrie_context::backlog;
 use valkyrie_context::lifecycle::accepted_via;
 use valkyrie_proto::{
-    Item, ItemChange, ItemLaunch, ItemStatus, KeptItem, NewItem, Reply, SessionId, SessionInfo,
-    ShippedItem, Size, SpawnSpec,
+    AgentState, Item, ItemChange, ItemLaunch, ItemStatus, KeptItem, NewItem, Reply, SessionId,
+    SessionInfo, ShippedItem, Size, SpawnSpec,
 };
 
 /// How many of `item`'s pieces in `items` are still open: a parent with any
@@ -1083,6 +1083,23 @@ impl Registry {
         Ok(Reply::ItemFacts { facts })
     }
 
+    /// The session on `piece` now, for an orchestrator's brief: "session 12,
+    /// working".
+    fn running_on(&self, piece: &Item) -> Option<String> {
+        if piece.boot != self.boot {
+            return None;
+        }
+        piece.sessions.iter().rev().find_map(|id| {
+            let s = self.get(*id).ok().filter(|s| !s.exited())?;
+            let state = match s.info().status.state {
+                // "done" is its turn, not the piece.
+                AgentState::ReviewReady => AgentState::Idle,
+                state => state,
+            };
+            Some(format!("session {id}, {}", state.label()))
+        })
+    }
+
     /// Starts `agent` on item `id`: in the checkout an earlier launch made if it's
     /// still there, else in a new worktree on the item's branch (or the repository
     /// itself without `worktree`). `model` as `ClientMsg::LaunchItem` has it.
@@ -1165,8 +1182,9 @@ impl Registry {
         // The item it's on, for `valk todo show` in the session.
         env.push(("VALK_ITEM".into(), Some(id.to_string())));
         let items = self.backlog.locked().load();
+        let on = |piece: &Item| self.running_on(piece);
         let spec = SpawnSpec {
-            command: agent_command(agent, &model, backlog::brief(&item, &items)),
+            command: agent_command(agent, &model, backlog::brief_with(&item, &items, &on)),
             cwd: Some(cwd),
             name: Some(name),
             size,
@@ -1580,7 +1598,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_red_or_conflicting_pr_flags_its_idle_session() {
-        use valkyrie_proto::AgentState;
         let dir = std::env::temp_dir().join(format!("valkyrie-red-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
