@@ -340,7 +340,7 @@ fn everywhere(d: &Decision) -> bool {
 }
 
 /// Most of the user's habits listed; they're few, and each is a title.
-const MAX_HABITS: usize = 10;
+pub const MAX_HABITS: usize = 10;
 
 /// The user's active habits (ADR-0016 §1), which hold in every project: a title a
 /// line, put before a project's block. Empty when there are none.

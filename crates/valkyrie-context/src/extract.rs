@@ -444,8 +444,9 @@ that number in \"restates\" instead. When unsure, reply {\"decisions\":[],\"rest
 Give each a \"scope\": globs relative to the project root for the files the rule is about, \
 from <paths> (like crates/foo/** or web/src/*.ts), or [] when it holds everywhere.";
 
-/// The prompt for one exchange, with the project's known decisions so they aren't
-/// proposed again.
+/// The prompt for one exchange, with the known decisions so they aren't proposed
+/// again: the project's, and the user's habits (#551) told apart by their
+/// `project`, here and in the functions below that take `known`.
 pub fn prompt(
     project: &str,
     known: &[Decision],
@@ -456,16 +457,21 @@ pub fn prompt(
     // the rest only so they aren't proposed again.
     let watched = watched(known);
     for d in &watched {
-        out.push_str(&format!("- #{} {}\n", d.id, d.title));
+        out.push_str(&format!("- {} {}\n", tag(d), d.title));
     }
+    let numbered = watched.iter().filter(|d| !is_habit(d)).count();
     for d in known
         .iter()
         .filter(|d| !crate::restated::recordable(d))
-        .take(MAX_KNOWN.saturating_sub(watched.len()))
+        .take(MAX_KNOWN.saturating_sub(numbered))
     {
         out.push_str(&format!("- {}\n", d.title));
     }
-    out.push_str("</known>\n<exchange>\n");
+    out.push_str("</known>\n");
+    if watched.iter().any(|d| is_habit(d)) {
+        out.push_str(HABITS);
+    }
+    out.push_str("<exchange>\n");
     if let Some(before) = before {
         out.push_str(&format!(
             "Agent: {}\n\n",
@@ -483,35 +489,68 @@ pub fn prompt(
     out
 }
 
-/// How many known decisions the prompt lists.
+/// How many of the project's known decisions the prompt lists.
 pub const MAX_KNOWN: usize = 60;
+/// How many of the user's habits it lists beside them (#551): their own room, so
+/// neither crowds the other out. As many as a session's start shows.
+pub const MAX_HABITS: usize = crate::inject::MAX_HABITS;
+
+/// What the prompt says of the `u#` lines, when it has some.
+const HABITS: &str = "A <known> line numbered like u#3 is one of the developer's own habits, \
+numbered apart from the project's: when the developer tells the agent again what it says, put \
+the string \"u#3\" in \"restates\", never the bare number.\n";
+
+fn is_habit(d: &Decision) -> bool {
+    crate::project::is_user(&d.project)
+}
+
+/// How the prompt numbers `d`: a habit as `u#3`, since its ids are counted apart
+/// from the project's and would collide.
+fn tag(d: &Decision) -> String {
+    match is_habit(d) {
+        true => format!("u#{}", d.id),
+        false => format!("#{}", d.id),
+    }
+}
+
+/// Whether `a` and `b` are one decision: ids are only unique in a scope.
+fn same(a: &Decision, b: &Decision) -> bool {
+    a.id == b.id && a.project == b.project
+}
 
 /// The active decisions the prompt numbers, so a restatement of one can be
 /// told (#549): the [`MAX_KNOWN`] most recently accepted or confirmed, since
-/// whether a new one lands is least known. Older ones past that aren't watched.
+/// whether a new one lands is least known, then [`MAX_HABITS`] habits picked the
+/// same way. Older ones past that aren't watched.
 pub fn watched(known: &[Decision]) -> Vec<&Decision> {
-    let mut active: Vec<&Decision> = known
-        .iter()
-        .filter(|d| crate::restated::recordable(d))
-        .collect();
-    active.sort_by_key(|d| (std::cmp::Reverse(crate::stale::confirmed(d)), d.id));
-    active.truncate(MAX_KNOWN);
-    active
+    let newest = |habits: bool, most: usize| {
+        let mut active: Vec<&Decision> = known
+            .iter()
+            .filter(|d| is_habit(d) == habits && crate::restated::recordable(d))
+            .collect();
+        active.sort_by_key(|d| (std::cmp::Reverse(crate::stale::confirmed(d)), d.id));
+        active.truncate(most);
+        active
+    };
+    let mut out = newest(false, MAX_KNOWN);
+    out.extend(newest(true, MAX_HABITS));
+    out
 }
 
-/// The active decisions past [`MAX_KNOWN`] that [`watched`] leaves out, by id.
+/// The active decisions that [`watched`] leaves out for want of room, by id.
 pub fn unwatched(known: &[Decision]) -> Vec<&Decision> {
     let watched = watched(known);
     let mut out: Vec<&Decision> = known
         .iter()
-        .filter(|d| crate::restated::recordable(d) && !watched.iter().any(|w| w.id == d.id))
+        .filter(|d| crate::restated::recordable(d) && !watched.iter().any(|w| same(w, d)))
         .collect();
     out.sort_by_key(|d| d.id);
     out
 }
 
 /// The active decisions among `known` that the model's reply says the developer
-/// restated (#549): numbers it was shown, each once.
+/// restated (#549): ones it was shown, each once. A bare number is always the
+/// project's; a habit is named as it was shown, `"u#3"`.
 pub fn restates<'a>(reply: &str, known: &'a [Decision]) -> Vec<&'a Decision> {
     let (Some(start), Some(end)) = (reply.find('{'), reply.rfind('}')) else {
         return Vec::new();
@@ -519,15 +558,16 @@ pub fn restates<'a>(reply: &str, known: &'a [Decision]) -> Vec<&'a Decision> {
     let Ok(v) = serde_json::from_str::<Value>(&reply[start..=end.max(start)]) else {
         return Vec::new();
     };
+    let shown = watched(known);
     let mut out: Vec<&Decision> = Vec::new();
-    for id in v["restates"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_u64)
-    {
-        let shown = watched(known).into_iter().find(|d| u64::from(d.id) == id);
-        if let Some(d) = shown.filter(|d| !out.iter().any(|o| o.id == d.id)) {
+    for named in v["restates"].as_array().into_iter().flatten() {
+        let named = match named {
+            Value::Number(n) => format!("#{n}"),
+            Value::String(s) => s.trim().to_owned(),
+            _ => continue,
+        };
+        let d = shown.iter().copied().find(|d| tag(d) == named);
+        if let Some(d) = d.filter(|d| !out.iter().any(|o| same(o, d))) {
             out.push(d);
         }
     }
@@ -543,7 +583,7 @@ pub fn restated<'a>(reply: &str, found: &[Found], known: &'a [Decision]) -> Vec<
     for f in found {
         if let Some(d) = known_match(&f.title, known)
             .filter(|d| crate::restated::recordable(d))
-            .filter(|d| !out.iter().any(|o| o.id == d.id))
+            .filter(|d| !out.iter().any(|o| same(o, d)))
         {
             out.push(d);
         }
@@ -936,6 +976,53 @@ mod tests {
         assert_eq!(got.iter().map(|d| d.id).collect::<Vec<_>>(), [3]);
         assert!(restates("{\"decisions\":[]}", &known).is_empty());
         assert!(restates("no json", &known).is_empty());
+    }
+
+    /// Backlog #551: habits count their ids apart, so #3 and u#3 are two rules.
+    #[test]
+    fn a_restated_habit_is_told_from_the_projects_decision_with_its_id() {
+        let mut ours = decision("Use pnpm");
+        ours.id = 3;
+        ours.status = DecisionStatus::Active;
+        let mut habit = decision("Ship finished work as a pull request");
+        habit.id = 3;
+        habit.status = DecisionStatus::Active;
+        habit.project = crate::project::user();
+        let known = [ours, habit];
+        let p = prompt("app", &known, (None, "x", None));
+        assert!(
+            p.contains("- #3 Use pnpm\n- u#3 Ship finished work as a pull request\n"),
+            "{p}"
+        );
+        let named = |reply: &str| -> Vec<String> {
+            restated(reply, &parse_reply(reply), &known)
+                .iter()
+                .map(|d| tag(d))
+                .collect()
+        };
+        assert_eq!(named("{\"restates\":[3]}"), ["#3"]);
+        assert_eq!(named("{\"restates\":[\"u#3\",\"u#3\",\"u#4\"]}"), ["u#3"]);
+        assert_eq!(named("{\"restates\":[3,\"u#3\"]}"), ["#3", "u#3"]);
+        // One it proposed anyway.
+        let proposed = "{\"decisions\":[{\"title\":\"Ship finished work as pull request\"}]}";
+        assert_eq!(named(proposed), ["u#3"]);
+    }
+
+    #[test]
+    fn habits_have_their_own_room_in_the_prompt() {
+        let active = |id: usize, project: PathBuf| {
+            let mut d = decision(&format!("Rule {id}"));
+            d.id = u32::try_from(id).unwrap();
+            d.status = DecisionStatus::Active;
+            d.updated = u64::from(d.id);
+            d.project = project;
+            d
+        };
+        let mut known: Vec<Decision> = (1..=MAX_KNOWN).map(|i| active(i, "/r".into())).collect();
+        known.extend((1..=MAX_HABITS + 1).map(|i| active(i, crate::project::user())));
+        assert_eq!(watched(&known).len(), MAX_KNOWN + MAX_HABITS);
+        let cut: Vec<String> = unwatched(&known).iter().map(|d| tag(d)).collect();
+        assert_eq!(cut, ["u#1"], "the oldest habit, and none of the project's");
     }
 
     #[test]

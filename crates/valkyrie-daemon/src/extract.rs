@@ -148,7 +148,19 @@ async fn look(
         return false;
     }
     let root = valkyrie_context::project::root(&info.cwd);
-    let known = registry.context.locked().load(&root);
+    let known = {
+        let store = registry.context.locked();
+        let mut known = store.load(&root);
+        // And your habits, which hold here too (#551). Active ones only: one you
+        // turned down for every project may still be right for this one.
+        known.extend(
+            store
+                .load(&valkyrie_context::project::user())
+                .into_iter()
+                .filter(valkyrie_context::restated::recordable),
+        );
+        known
+    };
     let name = root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -240,7 +252,8 @@ async fn look(
 }
 
 /// Records that `session` restated each of `decisions` (#549), once a session
-/// per decision since the user accepted it.
+/// per decision since the user accepted it. Each goes to its own scope's log: a
+/// habit's to the user scope (#551), with `root`, the repository it was said in.
 fn record_restated(
     registry: &Registry,
     root: &Path,
@@ -251,12 +264,14 @@ fn record_restated(
     use valkyrie_context::restated::{self, Restated};
     let now = now_secs();
     let store = registry.context.locked();
-    let before = store.restated(root, now);
     for d in decisions {
+        let project = valkyrie_context::project::is_user(&d.project)
+            .then(|| root.to_string_lossy().into_owned());
+        let before = store.restated(&d.project, now);
         let since = valkyrie_context::stale::confirmed(d);
         if restated::for_decision(&before, d.id, since)
             .iter()
-            .any(|r| r.session == session)
+            .any(|r| r.session == session && r.project == project)
         {
             continue;
         }
@@ -265,8 +280,9 @@ fn record_restated(
             session: session.to_owned(),
             at: now,
             said: said.to_owned(),
+            project,
         };
-        match store.record_restated(root, &r, now) {
+        match store.record_restated(&d.project, &r, now) {
             Ok(()) => tracing::info!(id = d.id, "a correction restated a decision"),
             Err(e) => tracing::warn!("couldn't record a restatement: {e:#}"),
         }

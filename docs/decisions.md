@@ -45,7 +45,9 @@ How it works:
    active decision, nothing is proposed; the restatement is recorded instead. Once
    you've said it again in two sessions since you accepted it, `valk decisions
    health` says "#N isn't landing" and quotes you, so you can reword, pin or scope
-   it. `valk decisions show N` lists every restatement.
+   it. `valk decisions show N` lists every restatement. Your habits
+   (`valk decisions --user`) are watched the same way, in every project: health
+   says "your habit #N isn't landing".
 4. **What you repeat becomes proposals.** `valk decisions mine` reads this repo's
    transcripts from the last 30 days (`--days`), finds what you said three or more
    times across sessions ("did you push?"), and has the same small model propose the
