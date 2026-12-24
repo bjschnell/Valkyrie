@@ -296,7 +296,8 @@ fn branch(b: &Branch, picked: bool, led: bool, look: &Look) -> [Vec<Span<'static
         _ => 1,
     };
     let room = look.width.saturating_sub(before + track_width + 2);
-    let number = format!("  #{} ", b.item.number);
+    let yours = if b.item.kept() { "yours " } else { "" };
+    let number = format!("  #{} {yours}", b.item.number);
     let title = fit(&b.item.title, (room + 2).saturating_sub(number.width()));
     let title_fg = match b.state {
         FlowState::Done => t.muted,
@@ -428,6 +429,28 @@ mod tests {
         assert!(all.contains("On their own") && all.contains("Stopped 5m ago, interrupted"));
         assert_eq!(d.cursor_line, 5, "the second branch's second line");
         assert!(d.rows.contains(&(0, 0)) && d.rows.contains(&(4, 2)));
+    }
+
+    #[test]
+    fn a_kept_piece_says_its_yours() {
+        let more = serde_json::json!({ "parent": 1, "sessions": [8], "mine": true });
+        let items = [item(1, serde_json::json!({})), item(2, more)];
+        let sessions = [session(8, AgentState::Working)];
+        let flags = HashMap::new();
+        let panels = flow(Seen {
+            items: &items,
+            sessions: &sessions,
+            boot: 7,
+            flags: &flags,
+            prs: &[],
+            now_ms: 300_000,
+        });
+        for width in [40, 60, 120] {
+            let d = draw(&panels, 1, width, 300_000, crate::theme::THEMES[0]);
+            let text: Vec<String> = d.lines.iter().map(|l| l.to_string()).collect();
+            assert!(text.iter().any(|l| l.contains("#2 yours")), "{text:#?}");
+            assert!(text.iter().all(|l| l.width() <= width as usize));
+        }
     }
 
     #[test]

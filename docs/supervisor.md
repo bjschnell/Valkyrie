@@ -142,6 +142,9 @@ the whole feature and hand it to you.
 - A permission or a dialog in a piece's session is yours, and isn't told.
 - While it lives, its pieces are its own to start: the `launch` and `continue`
   policies leave them alone, and carry on if it goes away.
+- A piece you keep for yourself ([Backlog](backlog.md)) is left out: its stops and
+  questions don't wake the orchestrator, but shipping it does, and so does handing it
+  back.
 - It may put its open pieces in order (`valk todo edit N --after M`, `--not-after M`),
   accepted or not. Their text and priority, and any item outside the feature, stay
   yours.
@@ -178,7 +181,8 @@ own called `review PR #12` that you can watch, and a worktree beside the reposit
 Turn it off to save quota with **PR reviews** in the TUI's settings (`,`), or
 **Settings → Features** in the web app. Off, past `quota_hold`, or with the supervisor
 or Context off, no review starts and no merge waits for one; the orchestrator still
-checks each piece itself.
+checks each piece itself. A piece you keep for yourself is never reviewed, and a review
+under way stops when you keep it.
 
 ## A second look at a stuck agent
 

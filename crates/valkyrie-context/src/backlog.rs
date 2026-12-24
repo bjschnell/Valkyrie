@@ -188,6 +188,7 @@ impl Backlog {
             filed_by,
             unaccepted: false,
             via_plan,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -353,7 +354,10 @@ impl Backlog {
                     );
                 }
                 if let Some(parent) = parent {
+                    let was = item.parent;
                     item.parent = parent_of(id, Some(*parent), &items)?;
+                    // Kept from that feature's orchestrator; another starts over.
+                    item.mine &= item.parent == was;
                     if let Some(p) = item.parent.and_then(|p| items.iter().find(|i| i.id == p))
                         && p.project != item.project
                     {
@@ -421,6 +425,22 @@ impl Backlog {
                 item.sessions.clear();
                 item.taken.clear();
                 item.joined.clear();
+            }
+            ItemChange::Mine { on } => {
+                if item.parent.is_none() {
+                    bail!(
+                        "#{} isn't a piece of a feature: there's no orchestrator to keep it from",
+                        item.number
+                    );
+                }
+                if item.closed() {
+                    bail!(
+                        "#{} is {}; reopen it first",
+                        item.number,
+                        item.status.as_str()
+                    );
+                }
+                item.mine = *on;
             }
             ItemChange::Status { status } => {
                 // Shipped or dropped before the user accepted it (an agent's own
@@ -836,7 +856,8 @@ How to drive it:
 - Read where each piece is, then tell me in a few lines what's running, what's stuck and what's next, and carry on without waiting for me.
 - What the pieces must agree on belongs in one plan doc (`valk doc write -k plan`), written before the pieces that need it start; their briefs point to it. Pieces that change the same files go one after another (`--after`).
 - Start a ready piece with `valk todo launch N`: only ones I've accepted, a few at a time. A session already on a piece keeps it.
-- Pieces' agents end their turn with their plan or question for you. Answer with `valk pane prompt <session> \"<text>\"`: approve a plan that fits, and bring me only what's mine to decide. Leave an agent alone while it's working, and leave me a piece I've taken over.
+- A piece marked kept by the user is mine to build, review and merge: Valkyrie refuses your launching it or typing into it. Plan the others around it.
+- Pieces' agents end their turn with their plan or question for you. Answer with `valk pane prompt <session> \"<text>\"`: approve a plan that fits, and bring me only what's mine to decide. Leave an agent alone while it's working.
 - Don't build a piece yourself. Work on this item that no piece covers is yours to do or to file as one.
 - Before you ask me to merge a green pull request, check it does what its piece asks (its \"Done when\" list, if it has one), and send gaps back to its agent. When Valkyrie's news says another agent reviewed it, that check is done; a review that didn't settle is yours to settle. Each merge has to leave the main branch usable.
 - Merging, shipping and accepting are mine. Name what's ready, first to merge first: `valk wrap --you \"merge PR #N\"`.
@@ -941,11 +962,17 @@ pub fn woken(root: &Item, news: &[String], room: &str, briefed: bool, done: bool
     text
 }
 
+/// How a piece the user keeps (`Item::kept`) is marked where agents read it.
+pub const KEPT: &str = "kept by the user";
+
 /// A piece as an orchestrator's brief lists it: its status, its pull request or
 /// branch, and `on`, what the daemon knows of the session on it.
 fn piece_line(c: &Item, items: &[Item], on: Option<String>) -> String {
     let mut facts = vec![c.status.as_str().to_owned()];
     if !c.closed() {
+        if c.kept() {
+            facts.push(KEPT.to_owned());
+        }
         facts.extend(on);
         match (&c.pr, &c.branch) {
             (Some(pr), _) => facts.push(pr.clone()),
@@ -1775,6 +1802,43 @@ mod tests {
         assert_eq!((notes.len(), notes[19].text.as_str()), (MAX_NOTES, "29"));
     }
 
+    /// Backlog #572: a piece is kept while it's an open piece of that feature, and
+    /// the orchestrator's brief says so.
+    #[test]
+    fn a_piece_is_kept_until_it_leaves_its_feature() {
+        let dir = Temp::new();
+        let b = Backlog::new(dir.path().join("b"));
+        let root = b.add(&new("group", "", ItemKind::Feature), "human", 1);
+        let root = root.unwrap().id;
+        let other = b.add(&new("other", "", ItemKind::Feature), "human", 1);
+        let other = other.unwrap().id;
+        let piece = NewItem {
+            parent: Some(root),
+            ..new("one", "", ItemKind::Feature)
+        };
+        let id = b.add(&piece, "human", 1).unwrap().id;
+        let mine = |id, on| b.change(id, &ItemChange::Mine { on }, 2);
+        assert!(mine(root, true).is_err(), "no piece of anything");
+        assert!(!b.get(id).unwrap().kept());
+        assert!(mine(id, true).unwrap().kept());
+        let text = brief(&b.get(root).unwrap(), &b.load());
+        assert!(text.contains("one (open, kept by the user"), "{text}");
+        assert!(text.contains("refuses your launching it"), "{text}");
+        // Set again as it is, its feature keeps the mark; another doesn't.
+        let under = |to: u32| -> ItemChange {
+            serde_json::from_value(serde_json::json!({"do": "edit", "parent": to})).unwrap()
+        };
+        assert!(b.change(id, &under(root), 3).unwrap().kept());
+        assert!(!b.change(id, &under(other), 3).unwrap().mine);
+        mine(id, true).unwrap();
+        assert!(!mine(id, false).unwrap().kept());
+        mine(id, true).unwrap();
+        let status = ItemStatus::Shipped;
+        let shipped = b.change(id, &ItemChange::Status { status }, 4).unwrap();
+        assert!(!shipped.kept());
+        assert!(mine(id, false).is_err(), "finished");
+    }
+
     /// Backlog #235: groups go one level deep, a piece's brief names its group,
     /// and a deleted parent leaves its pieces standing alone.
     #[test]
@@ -2191,6 +2255,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),

@@ -203,6 +203,12 @@ pub struct Item {
     /// plan's session filed under the plan's item after the user approved it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_plan: Option<u32>,
+    /// The user keeps this piece for themselves (backlog #572): no agent but the
+    /// one on it launches it, types into it or drops it, and Valkyrie starts and
+    /// reviews nothing on it. Set by the user only (`ItemChange::Mine`), on a piece
+    /// of a feature; read it through `kept`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mine: bool,
     /// Handoffs left on it, oldest first: what an agent did and what's left, or
     /// the user's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -253,6 +259,11 @@ impl Item {
     /// Shipped or dropped.
     pub fn closed(&self) -> bool {
         matches!(self.status, ItemStatus::Shipped | ItemStatus::Dropped)
+    }
+
+    /// An unfinished piece the user keeps for themselves (`mine`).
+    pub fn kept(&self) -> bool {
+        self.mine && self.parent.is_some() && !self.closed()
     }
 
     /// Those of `blocked_by` not shipped or dropped yet, as found in `items`; one
@@ -774,6 +785,9 @@ pub enum ItemChange {
     /// reads as not started; its branch and checkout stay for the next launch.
     /// Refused for one with a pull request, or that nothing started on.
     Return,
+    /// Keeps an unfinished piece of a feature for the user, or hands it back to the
+    /// feature's orchestrator (backlog #572): the user only.
+    Mine { on: bool },
 }
 
 /// A ready item the supervisor offers to start: open,

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { editPatch } from "../lib/optimistic";
-import { GROUPS, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { GROUPS, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { age } from "../lib/time";
 import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority } from "../proto";
 import {
@@ -31,6 +31,7 @@ import { RepoSelect } from "./Repos";
 import { Back, Chevron, Clip, KindIcon } from "./icons";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
+import { Whose } from "./Whose";
 import { usePageKeys } from "../lib/pageKeys";
 import { featureHash, HASH } from "../lib/routes";
 
@@ -599,6 +600,7 @@ export function ItemCard({
             <span className="kind-chip">{item.kind}</span>
             <span className="tag item-meta">
               <span className="item-num">{itemRef(item)}</span>
+              {kept(item) && " · yours"}
               {lane !== "done" && (
                 <>
                   {" · "}
@@ -650,6 +652,14 @@ export function ItemCard({
         )}
         {lane === "review" && pr && (
           <div className="item-live">{item.pr_closed ? "PR closed without merging" : "PR open"}</div>
+        )}
+        {item.parent != null && lane !== "done" && (
+          <div className="item-whose">
+            <Whose item={item} />
+            <span className="muted">
+              {kept(item) ? "Agents leave it to you. Its PR gets no separate review." : "Me: agents leave it to you, and its PR gets no separate review."}
+            </span>
+          </div>
         )}
         {(
           <>

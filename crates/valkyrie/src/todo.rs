@@ -606,12 +606,21 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                     p.status.as_str()
                 );
             }
+            if i.kept() {
+                println!("kept by the user: no agent launches it or types into it");
+            }
             let pieces = i.children(&every.all);
             if !pieces.is_empty() {
                 let (done, of) = i.progress(&every.all);
                 println!("pieces: {done}/{of} shipped or dropped");
                 for c in pieces {
-                    println!("  {} {} ({})", every.tag(c), c.title, c.status.as_str());
+                    let kept = if c.kept() { ", kept by the user" } else { "" };
+                    println!(
+                        "  {} {} ({}{kept})",
+                        every.tag(c),
+                        c.title,
+                        c.status.as_str()
+                    );
                 }
             }
             for w in every.all.iter().filter(|w| i.blocked_by.contains(&w.id)) {

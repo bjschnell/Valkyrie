@@ -293,13 +293,14 @@ impl Registry {
 
     /// Starts the past session `key` again, and says whether it started one. Its
     /// conversation still running in a session is answered with that session, so
-    /// a second press doesn't fork it.
+    /// a second press doesn't fork it. `by` is who asked, `None` for the daemon.
     pub(crate) async fn resume(
         &self,
         key: &str,
         size: Size,
         env: Vec<(String, Option<String>)>,
         text: &str,
+        by: Option<&crate::context::Caller>,
     ) -> Result<(Reply, bool)> {
         anyhow::ensure!(valid_key(key), "{key:?} is not a past session");
         // Two clients resuming one session at once would both find it not running.
@@ -320,6 +321,9 @@ impl Registry {
         {
             // A reply to a chat that's back already goes to it as typed.
             if !text.trim().is_empty() {
+                if let Some(by) = by.filter(|c| c.agent.is_some()) {
+                    self.keep_out(by.session.as_ref().map(|s| s.id), live.id)?;
+                }
                 live.prompt(text.trim());
             }
             let info = Box::new(live.info());
@@ -713,8 +717,10 @@ mod tests {
         assert_eq!(past.entry.repo, "app", "named by the checkout beside it");
 
         let size = Size { cols: 80, rows: 24 };
-        let (Reply::Session { info }, true) =
-            registry.resume(&key, size, Vec::new(), "").await.unwrap()
+        let (Reply::Session { info }, true) = registry
+            .resume(&key, size, Vec::new(), "", None)
+            .await
+            .unwrap()
         else {
             panic!("not started");
         };
@@ -731,8 +737,10 @@ mod tests {
         );
         assert_eq!(info.cwd, tree);
         // Again: the running one, not a second.
-        let (Reply::Session { info: again }, false) =
-            registry.resume(&key, size, Vec::new(), "").await.unwrap()
+        let (Reply::Session { info: again }, false) = registry
+            .resume(&key, size, Vec::new(), "", None)
+            .await
+            .unwrap()
         else {
             panic!("started twice");
         };
@@ -745,7 +753,7 @@ mod tests {
 
         assert!(
             registry
-                .resume("../x-1", size, Vec::new(), "")
+                .resume("../x-1", size, Vec::new(), "", None)
                 .await
                 .is_err()
         );

@@ -8505,6 +8505,34 @@ html.with-tabs .composer-phone {
   padding: var(--space-25) 0;
   border-top: 1px solid var(--line);
 }
+.whose {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.flow-start-list .whose {
+  margin-left: auto;
+}
+@media (pointer: coarse) {
+  .whose .seg-item {
+    min-height: 44px;
+  }
+}
+@media (max-width: 560px) {
+  .flow-start-list li {
+    flex-wrap: wrap;
+  }
+  .flow-start-list li > span:not(.whose) {
+    flex: 1;
+  }
+}
+.item-whose {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-2) 0;
+  font-size: var(--text-sm);
+}
 .flow-start-does {
   display: block;
   font: var(--type-label);
