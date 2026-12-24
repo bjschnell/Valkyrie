@@ -550,6 +550,7 @@ impl Page {
             boot,
             flags: &self.flags,
             prs: &self.prs,
+            now_ms: crate::now_ms(),
         });
         panels.retain(|p| self.holds(p.root()) || p.branches.iter().any(|b| self.holds(b.item)));
         panels

@@ -66,6 +66,7 @@ export interface Seen {
   flags: Map<number, string>;
   /** The PR poll's last read; empty until it's asked for. */
   prs: WatchedPr[];
+  now: number;
 }
 
 const closed = (i: Item) => i.status === "shipped" || i.status === "dropped";
@@ -93,7 +94,7 @@ export function flow(seen: Seen): Panel[] {
     if (closed(root) || (!live && !under.some(inFlight))) continue;
     const p = panel("feature", root, under, seen);
     p.orchestrator = live && branch(root, live, seen);
-    handToOrchestrator(p);
+    handToOrchestrator(p, seen.now);
     const resting = live?.status.state === "review_ready" || live?.status.state === "idle";
     const any = (...states: FlowState[]) => p.branches.some((b) => states.includes(b.state));
     // Between turns while its pieces move: that's its job, not a stop.
@@ -114,24 +115,30 @@ export function flow(seen: Seen): Panel[] {
   return [...heads, ...singles.map((i) => panel("single", i, [i], seen))];
 }
 
-/** While a feature's orchestrator is at work, a piece that stopped or asks for
- * something waits on it, not on the user (#427), except what it already handed over
- * in its wrap-up and a dialog only the user can answer. */
-function handToOrchestrator(p: Panel) {
-  const o = p.orchestrator;
-  if (o?.state !== "working") return;
-  const handed = o.session?.wrap?.you ?? [];
-  const named = (n: number) => handed.some((y) => new RegExp(`#${n}(?!\\d)`).test(y));
-  p.branches = p.branches.map((b) => {
-    const yours = b.state === "needs" || b.state === "stopped";
-    const pr = prNumber(b.item.pr ?? "");
-    const kept =
-      b.session?.status.state === "needs_input" ||
-      b.session?.id === o.session?.id ||
-      named(b.item.number ?? b.item.id) ||
-      (pr !== null && named(pr));
-    return yours && !kept ? { ...b, state: "waiting", detail: "the orchestrator" } : b;
-  });
+/** How long a resting orchestrator has to pick up what a piece left before it's the
+ * user's: past the five minutes a question of its own holds its news back. */
+const TAKES_MS = 6 * 60_000;
+
+/** Whether what a piece's agent left is for the feature's orchestrator to pick up, not
+ * the user (#427, #574): while its turn runs, or for `TAKES_MS` after either stopped.
+ * Not what it handed over in its wrap-up, nor a dialog. */
+function led(b: Branch, lead: SessionInfo, now: number): boolean {
+  if (b.session?.id === lead.id || b.session?.status.state === "needs_input") return false;
+  const pr = prNumber(b.item.pr ?? "");
+  const named = (n: number) => (lead.wrap?.you ?? []).some((y) => new RegExp(`#${n}(?!\\d)`).test(y));
+  if (named(b.item.number ?? b.item.id) || (pr !== null && named(pr))) return false;
+  const { state, since_ms } = lead.status;
+  if (state === "working") return true;
+  return (state === "review_ready" || state === "idle") && now - Math.max(b.session?.status.since_ms ?? 0, since_ms) < TAKES_MS;
+}
+
+/** A piece that stopped or asks for something waits on the orchestrator while it's `led`. */
+function handToOrchestrator(p: Panel, now: number) {
+  const lead = p.orchestrator?.session;
+  if (!lead) return;
+  p.branches = p.branches.map((b) =>
+    (b.state === "needs" || b.state === "stopped") && led(b, lead, now) ? { ...b, state: "waiting", detail: "the orchestrator" } : b,
+  );
 }
 
 function panel(kind: Panel["kind"], root: Item, items: Item[], seen: Seen): Panel {

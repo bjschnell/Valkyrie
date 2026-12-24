@@ -136,6 +136,7 @@ impl Registry {
             .collect();
         roots.sort();
         roots.dedup();
+        let led = self.led(&items);
         let works = sessions
             .iter()
             .filter(|s| !s.exited())
@@ -151,6 +152,7 @@ impl Registry {
                         work: info.work,
                         fix_ci,
                         waiting: s.waiting_prs(),
+                        led: led.contains(&info.id),
                     },
                 )
             })

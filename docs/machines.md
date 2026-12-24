@@ -103,7 +103,7 @@ In home's web app, these merge every connected machine's, each tagged with it:
 - Reports, unread in the Inbox and all of them under History → Reports.
 - History's search.
 - Chat: every machine's chats, and new ones start on the **chat host** you pick
-  ([Chatting on another machine](usage.md#chatting-on-another-machine)).
+  ([Chatting on another machine](chat.md#chatting-on-another-machine)).
 - Jobs.
 - Pushes to your phone, and the badge.
 
