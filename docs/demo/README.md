@@ -12,8 +12,19 @@ VALK_SNAPSHOT_DIR=/tmp/valk-frames cargo test -p valkyrie-tui --lib demo_walks
 python3 docs/demo/frames.py /tmp/valk-frames docs/images/demo.gif
 ```
 
-It needs rsvg-convert, ImageMagick and ffmpeg. It has no phone and no sound, so a
+It needs rsvg-convert, ImageMagick and ffmpeg. The header shows the machine's
+name; `frames.py` swaps it for `home`. It has no phone and no sound, so a
 real recording can replace it later.
+
+## The themes picture
+
+`docs/images/themes.png` is the home screen in four themes, from the test
+`home_screen_renders_queue_sessions_and_preview`:
+
+```sh
+VALK_SNAPSHOT_DIR=/tmp/valk-frames cargo test -p valkyrie-tui --lib home_screen_renders_queue
+python3 docs/demo/themes.py /tmp/valk-frames docs/images/themes.png
+```
 
 ## The phone screenshots
 

@@ -90,6 +90,7 @@ const QUEUE = SESSIONS.filter((s) => ["needs_input", "review_ready", "blocked"].
 const API = "/home/you/repos/api";
 const item = (id, title, kind, extra) => ({
   id,
+  number: id,
   title,
   body: "",
   kind,
