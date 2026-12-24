@@ -1,7 +1,11 @@
 # Valkyrie docs
 
 - [Install](install.md): each platform, updating, building from source
-- [Using Valkyrie](usage.md): sessions, commands, one worktree per agent
+- [Using Valkyrie](usage.md): sessions, worktrees, panes, wrap-ups, search
+- [Other agents](agents.md): pi and GitHub Copilot CLI, next to Claude and Codex
+- [Chat](chat.md): ask an agent anything, outside any repository
+- [Jobs and reports](jobs.md): scheduled runs, what they leave, running without a login, a local model
+- [Working with many agents](working-with-many.md): collisions, Watch, what happened while you were gone, merging ready PRs
 - [Keys and the mouse](keys.md): every default key, remapping, Mac Option keys
 - [Settings](settings.md): themes, tabs, sounds, where settings are kept
 - [The phone app](phone.md): `valk web`, pairing, devices

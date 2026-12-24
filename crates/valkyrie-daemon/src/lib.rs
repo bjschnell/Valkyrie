@@ -624,6 +624,7 @@ impl Registry {
     fn compute_moves(&self) -> Vec<valkyrie_proto::Move> {
         use valkyrie_context::moves::{Live, Running};
         use valkyrie_proto::{AgentState as S, StepAction};
+        let led = self.led(&self.backlog.locked().load());
         let running: Vec<Running> = self
             .listed()
             .iter()
@@ -646,6 +647,7 @@ impl Registry {
                         work: info.work,
                         fix_ci,
                         waiting: s.waiting_prs(),
+                        led: led.contains(&info.id),
                     },
                     last_ms: info.status.since_ms,
                 }

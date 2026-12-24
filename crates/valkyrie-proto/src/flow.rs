@@ -200,6 +200,7 @@ pub struct Seen<'a> {
     pub flags: &'a HashMap<SessionId, String>,
     /// The PR poll's last read; empty until it's asked for.
     pub prs: &'a [WatchedPr],
+    pub now_ms: u64,
 }
 
 /// Every panel: the features first, then the items on their own, each in the
@@ -227,7 +228,7 @@ pub fn flow<'a>(seen: Seen<'a>) -> Vec<Panel<'a>> {
             continue;
         }
         let mut p = panel(Head::Feature { root, orchestrator }, under, &seen);
-        hand_to_orchestrator(&mut p);
+        hand_to_orchestrator(&mut p, seen.now_ms);
         let any = |s: &[FlowState]| p.branches.iter().any(|b| s.contains(&b.state));
         let busy = any(&[FlowState::Working]);
         let moving = busy || any(&[FlowState::Waiting, FlowState::NeedsYou]);
@@ -279,39 +280,53 @@ pub fn flow<'a>(seen: Seen<'a>) -> Vec<Panel<'a>> {
     heads
 }
 
-/// While a feature's orchestrator is at work, a piece that stopped or asks for
-/// something waits on it, not on the user (backlog #427), except what it already
-/// handed over in its wrap-up and a dialog only the user can answer. Once its turn
-/// ends, what it left is the user's again.
-fn hand_to_orchestrator(p: &mut Panel) {
+/// How long a resting orchestrator has to pick up what a piece left before it's the
+/// user's: past the five minutes a question of its own holds its news back.
+pub const TAKES_MS: u64 = 6 * 60_000;
+
+/// Whether what `piece`'s agent left on `item` is for the feature's orchestrator
+/// `lead` to pick up, not the user (backlog #427, #574): while its turn runs, or
+/// for `TAKES_MS` after either stopped. Not what it handed over in its wrap-up,
+/// nor a dialog, which only the user can answer.
+pub fn led(item: &Item, piece: Option<&SessionInfo>, lead: &SessionInfo, now_ms: u64) -> bool {
+    if piece.is_some_and(|s| s.id == lead.id || s.status.state == AgentState::NeedsInput) {
+        return false;
+    }
+    let pr = item.pr.as_deref().and_then(pr_number);
+    let handed = lead.wrap.as_ref().is_some_and(|w| {
+        w.you
+            .iter()
+            .any(|y| names(y, item.number) || pr.is_some_and(|n| names(y, n)))
+    });
+    if handed {
+        return false;
+    }
+    match lead.status.state {
+        AgentState::Working => true,
+        AgentState::ReviewReady | AgentState::Idle => {
+            let left = piece.map_or(0, |s| s.status.since_ms);
+            now_ms.saturating_sub(left.max(lead.status.since_ms)) < TAKES_MS
+        }
+        _ => false,
+    }
+}
+
+/// A piece that stopped or asks for something waits on the orchestrator while it's
+/// `led`.
+fn hand_to_orchestrator(p: &mut Panel, now_ms: u64) {
     let Head::Feature {
-        orchestrator: Some(o),
+        orchestrator: Some(Branch {
+            session: Some(lead),
+            ..
+        }),
         ..
-    } = &p.head
+    } = p.head
     else {
         return;
     };
-    if o.state != FlowState::Working {
-        return;
-    }
-    let me = o.session.map(|s| s.id);
-    let handed: Vec<String> = o
-        .session
-        .and_then(|s| s.wrap.as_ref())
-        .map_or(Vec::new(), |w| w.you.clone());
     for b in &mut p.branches {
-        let dialog = b
-            .session
-            .is_some_and(|s| s.status.state == AgentState::NeedsInput);
         let yours = matches!(b.state, FlowState::NeedsYou | FlowState::Stopped);
-        let pr = b.item.pr.as_deref().and_then(pr_number);
-        if yours
-            && !dialog
-            && b.session.map(|s| s.id) != me
-            && !handed
-                .iter()
-                .any(|y| names(y, b.item.number) || pr.is_some_and(|n| names(y, n)))
-        {
+        if yours && led(b.item, b.session, lead, now_ms) {
             (b.state, b.detail) = (FlowState::Waiting, "the orchestrator".into());
         }
     }
@@ -577,6 +592,7 @@ mod tests {
         sessions: Vec<SessionInfo>,
         flags: HashMap<SessionId, String>,
         prs: Vec<WatchedPr>,
+        now_ms: u64,
     }
 
     impl World {
@@ -586,6 +602,8 @@ mod tests {
                 sessions,
                 flags: HashMap::new(),
                 prs: Vec::new(),
+                // Long after every session's last move.
+                now_ms: 600_000,
             }
         }
         fn flow(&self) -> Vec<Panel<'_>> {
@@ -595,6 +613,7 @@ mod tests {
                 boot: BOOT,
                 flags: &self.flags,
                 prs: &self.prs,
+                now_ms: self.now_ms,
             })
         }
         /// The only branch: its stage, state and line, five minutes in.
@@ -723,6 +742,16 @@ mod tests {
             panic!()
         };
         assert_eq!(orchestrator.as_ref().unwrap().state, FlowState::Waiting);
+
+        // Just stopped, it can still be woken for them (backlog #574); not at a
+        // dialog of its own.
+        drop(panels);
+        w.now_ms = 60_000 + 5 * 60_000;
+        let now = states(&w);
+        assert_eq!((&now[0], &now[1]), (&its, &its));
+        assert_eq!(now[2].0, FlowState::NeedsYou);
+        w.sessions[0].status.state = AgentState::NeedsInput;
+        assert_eq!(states(&w)[0].0, FlowState::NeedsYou);
     }
 
     #[test]

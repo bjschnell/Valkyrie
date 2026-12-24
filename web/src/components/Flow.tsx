@@ -36,7 +36,8 @@ export function useFlow(repo: RepoFilter, shown: boolean): Panel[] {
   }, [host, shown, items]);
   return useMemo(() => {
     const flags = new Map(queue.flatMap((q) => (q.flag ? [[q.session, q.flag.reason] as const] : [])));
-    return flow({ items, sessions, boot, flags, prs }).filter((p) => inRepo(p.root, repo));
+    // Read again at least every `PRS_EVERY`, with the PRs.
+    return flow({ items, sessions, boot, flags, prs, now: Date.now() }).filter((p) => inRepo(p.root, repo));
   }, [items, sessions, boot, queue, prs, repo]);
 }
 

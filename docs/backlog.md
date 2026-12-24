@@ -83,9 +83,10 @@ their own.
 
 It keeps going until the feature is done: Valkyrie wakes it when a piece stops, asks
 something in its reply, goes red or green, ships, or is ready to start
-([supervisor](supervisor.md#a-features-orchestrator)). While it's at work, a piece
-that waits on it says `Waiting: the orchestrator`; `You` is left for what it handed
-you and for permissions and dialogs. Under the branches, the pieces nobody has
+([supervisor](supervisor.md#a-features-orchestrator)). What a piece asks goes to it
+first: the piece says `Waiting: the orchestrator` and stays out of your Inbox. It
+comes to you when the orchestrator hands it over, goes away, or leaves it for six
+minutes. Permissions and dialogs are yours at once. Under the branches, the pieces nobody has
 started say what they wait for: `Next`, `After #12`, `To accept`.
 
 Once you approve a plan doc (a comment like "lgtm", "go" or "sounds good"), the
@@ -101,6 +102,6 @@ parent that item is a piece of, then each required item (its pieces, what it com
 after, and its parent's other pieces) and each related one (what the session
 filed along the way), with where each stands and a tally of the required ones,
 `2 left` or `all clear`. When the session's work is clean, its row offers to
-close it ([close-out](usage.md)). In the TUI it sits above the
+close it ([close-out](usage.md#where-each-agent-got-to)). In the TUI it sits above the
 screen in the detail beside the list (or on its own screen when narrow); in the
 web app it's the line under a session's name, which opens to the list.
