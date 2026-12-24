@@ -23,6 +23,12 @@ impl Drop for TempDir {
     }
 }
 
+/// The `HOME` of the sessions here. Nothing creates it, so a shell has nowhere to
+/// save its history and leaves nothing behind.
+fn no_home() -> PathBuf {
+    std::env::temp_dir().join(format!("valkyrie-no-home-{}", std::process::id()))
+}
+
 async fn start() -> (Client, Pushes, TempDir) {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -37,8 +43,32 @@ async fn start() -> (Client, Pushes, TempDir) {
     (client, pushes, dir)
 }
 
+/// The daemon runs in this process, so its sessions get this process's environment:
+/// takes the user's home out of it, and what leads a shell back there past `HOME`.
+/// The shells tests type into saved it all to the real `~/.bash_history` (backlog #561).
+fn leave_home() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: every test comes through here before it starts a daemon, and what
+        // runs beside it reads the environment through std, which locks it.
+        unsafe {
+            std::env::set_var("HOME", no_home());
+            for key in [
+                "HISTFILE",
+                "ZDOTDIR",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_CACHE_HOME",
+            ] {
+                std::env::remove_var(key);
+            }
+        }
+    });
+}
+
 /// A daemon with its state in `dir/state`, listening on `dir/<socket>`.
 async fn start_in(dir: &std::path::Path, socket: &str) -> (Client, Pushes) {
+    leave_home();
     let socket = dir.join(socket);
     let state = dir.join("state");
     let serve_socket = socket.clone();
@@ -87,6 +117,26 @@ async fn next_push(pushes: &mut Pushes) -> ServerMsg {
         .await
         .expect("timed out waiting for push")
         .expect("connection closed")
+}
+
+/// Backlog #561: the shells tests type into saved what was typed to the user's real
+/// `~/.bash_history`. This one isn't interactive, so it saves nothing even when it fails.
+#[tokio::test]
+async fn sessions_get_a_home_that_is_not_the_users() {
+    let (client, _pushes, dir) = start().await;
+    let said = dir.join("said");
+    let script = format!("echo \"$HOME|$HISTFILE\" > '{}'; sleep 5", said.display());
+    let id = client.spawn(sh(&script, SIZE)).await.unwrap().id;
+    let mut text = String::new();
+    for _ in 0..200 {
+        text = std::fs::read_to_string(&said).unwrap_or_default();
+        if text.ends_with('\n') {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(text.trim(), format!("{}|", no_home().display()));
+    client.kill(id).await.unwrap();
 }
 
 #[tokio::test]

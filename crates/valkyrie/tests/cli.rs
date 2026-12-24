@@ -99,6 +99,35 @@ fn tests_start_valk_outside_the_session_they_run_in() {
     }
 }
 
+/// Backlog #561: the shells tests type into saved what was typed to the user's real
+/// `~/.bash_history`. This one isn't interactive, so it saves nothing even when it fails.
+#[test]
+fn sessions_get_a_home_that_is_not_the_users() {
+    let dir = temp("home");
+    let socket = dir.join("run/o.sock");
+    let _daemon = start_daemon(valk(&socket, &dir), &socket);
+    let said = dir.join("said");
+    let script = format!(
+        "echo \"$HOME|$HISTFILE\" > '{0}.new'; mv '{0}.new' '{0}'",
+        said.display()
+    );
+    let out = valk(&socket, &dir)
+        .args(["new", "--cwd"])
+        .arg(&dir)
+        .args(["--", "sh", "-c", &script])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !said.exists() {
+        assert!(Instant::now() < deadline, "the session never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let said = std::fs::read_to_string(&said).unwrap();
+    assert_eq!(said.trim(), format!("{}|", common::no_home().display()));
+    remove_test_dir(&dir);
+}
+
 fn valk(socket: &Path, state: &Path) -> Command {
     let mut cmd = common::outside_session(BIN);
     cmd.env("VALK_SOCKET", socket)
