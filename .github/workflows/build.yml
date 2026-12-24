@@ -33,8 +33,12 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
+          # Cross-compiled on Intel: GitHub's arm64 macOS pool is short, and a
+          # job no runner takes is cancelled after 15 minutes, which left edge
+          # unpublished and would leave a release a draft. The Intel runner's
+          # Xcode links for arm64; it just can't run what it builds.
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-26-intel
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}
@@ -60,6 +64,13 @@ jobs:
           echo "VALK_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "VALK_CHANNEL=${{ inputs.channel }}" >> "$GITHUB_ENV"
       - run: cargo build --locked --release -p valkyrie --target ${{ matrix.target }}
+      # A cross build can't be run here, so check it's at least the right kind
+      # of file.
+      - name: architecture
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          file target/${{ matrix.target }}/release/valk
+          [ "$(lipo -archs target/${{ matrix.target }}/release/valk)" = arm64 ]
       - name: publish
         if: runner.os != 'Windows'
         env:
