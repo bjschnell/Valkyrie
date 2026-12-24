@@ -52,7 +52,7 @@ today, and a PR went red after its agent stopped. You end up babysitting.
 - **Pick up where you left off.** Ended sessions resume; search finds any prompt or reply.
 
 **Agents that don't collide**
-- **One worktree per agent**, so they never edit the same checkout.
+- **One worktree per agent.** An agent started from the backlog gets its own checkout and branch.
 - **Line-level warnings.** An agent hears before it edits lines another live agent changed.
 - **You settle what they can't.** A conflict that won't untangle comes to you, both versions side by side.
 - **Hand off mid-task.** Move work from Claude to Codex, with its context.
