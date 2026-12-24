@@ -130,7 +130,7 @@ impl Registry {
         }
     }
 
-    fn same_tab(&self, a: SessionId, b: SessionId) -> bool {
+    pub(crate) fn same_tab(&self, a: SessionId, b: SessionId) -> bool {
         self.layouts()
             .iter()
             .any(|p| p.contains(a) && p.contains(b))

@@ -821,6 +821,7 @@ impl Registry {
                 .unwrap_or_else(std::env::temp_dir);
             let ask = Arc::clone(&lookup);
             let asked = url.clone();
+            let asked_ms = crate::session::now_ms();
             let pr = tokio::task::spawn_blocking(move || ask(&dir, &asked))
                 .await
                 .unwrap_or(Pr::Unknown);
@@ -828,9 +829,13 @@ impl Registry {
             let pr = self.foresee(&url, pr);
             // What its sessions' rows check their wrap-ups against (backlog #355).
             self.saw_item_pr(&item, &pr);
+            // A piece's green head is reviewed before the user is asked (#571).
+            self.review_seen(&item, &items, &url, &pr, asked_ms).await;
+            let held = self.review_shown(&url).is_some_and(|r| r.holds);
             // Green, waiting on the user: its session may take the next piece (#366).
-            if let Some(valkyrie_context::lifecycle::PrSeen::Open { green: true, .. }) =
-                crate::lifecycle::seen(&pr)
+            if !held
+                && let Some(valkyrie_context::lifecycle::PrSeen::Open { green: true, .. }) =
+                    crate::lifecycle::seen(&pr)
             {
                 self.in_review(&item, &url);
             }
@@ -843,6 +848,10 @@ impl Registry {
                 &pr,
                 now_secs(),
             );
+            if let Some(review) = self.review_shown(&url) {
+                let one = std::collections::HashMap::from([(url.clone(), review)]);
+                self.watching.locked().add_reviews(one);
+            }
             // How the steps policies took turned out, before a new flag can follow.
             self.judge_steps(&url, &pr);
             if let Pr::Open {

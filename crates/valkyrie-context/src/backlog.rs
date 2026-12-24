@@ -822,6 +822,7 @@ pub fn is_brief(text: &str) -> bool {
     .into_iter()
     .any(|k| text.starts_with(how(k)))
         || text.starts_with(ORCHESTRATE)
+        || text.starts_with(REVIEW)
 }
 
 /// The opening of a brief for an item with pieces still open (backlog #538): its
@@ -837,11 +838,56 @@ How to drive it:
 - Start a ready piece with `valk todo launch N`: only ones I've accepted, a few at a time. A session already on a piece keeps it.
 - Pieces' agents end their turn with their plan or question for you. Answer with `valk pane prompt <session> \"<text>\"`: approve a plan that fits, and bring me only what's mine to decide. Leave an agent alone while it's working, and leave me a piece I've taken over.
 - Don't build a piece yourself. Work on this item that no piece covers is yours to do or to file as one.
-- Before you ask me to merge a green pull request, check it does what its piece asks (its \"Done when\" list, if it has one), and send gaps back to its agent. Each merge has to leave the main branch usable.
+- Before you ask me to merge a green pull request, check it does what its piece asks (its \"Done when\" list, if it has one), and send gaps back to its agent. When Valkyrie's news says another agent reviewed it, that check is done; a review that didn't settle is yours to settle. Each merge has to leave the main branch usable.
 - Merging, shipping and accepting are mine. Name what's ready, first to merge first: `valk wrap --you \"merge PR #N\"`.
 - Then end your turn. Valkyrie wakes you when a piece stops, goes red or green, merges, or is ready to start, so don't poll.
 - Once every piece is in, run the whole feature as a user would before you tell me it's done.
 ";
+
+/// The opening of a reviewer's brief (backlog #571).
+const REVIEW: &str = "Review this pull request before I'm asked to merge it. Another agent built it, for the piece of my backlog below. Find out whether it does what the piece asks, its \"Done when\" list above all, and whether it breaks anything that worked. If it changes something people see, open the running app and use it, what was there before included.";
+
+/// What a reviewer of `item`'s pull request `url` is told (backlog #571): the
+/// result wanted and what's off limits, not how. `found` is what the last review
+/// of it found.
+pub fn review_brief(item: &Item, url: &str, found: Option<&str>) -> String {
+    let mut text = format!("{REVIEW}\n\n# {}\n", item.title);
+    if !item.body.is_empty() {
+        text.push_str(&format!("\n{}\n", item.body));
+    }
+    if !item.attachments.is_empty() {
+        text.push_str("\nAttached (screenshots and files; read them):\n");
+        for a in &item.attachments {
+            text.push_str(&format!("- {}\n", a.display()));
+        }
+    }
+    text.push_str(&format!(
+        "\nThe pull request is {url}, checked out here at its head.\n"
+    ));
+    if let Some(found) = found {
+        text.push_str(&format!(
+            "\nAn earlier review found this; say whether it's fixed:\n\n{found}\n"
+        ));
+    }
+    text.push_str(
+        "
+Off limits: changing the pull request (no edits, commits or pushes), merging, and my own running app. Open the app only as a throwaway copy with its own data, port and daemon, and stop it when you're done.
+
+Report what goes wrong for someone using it, with how to see each, not matters of taste. Answer once, then stop:
+- `valk verdict pass \"<what you ran and opened>\"`
+- `valk verdict findings -`, with the problems on stdin
+",
+    );
+    text
+}
+
+/// What a review found, for the agent whose pull request it is.
+pub fn review_found(url: &str, found: &str) -> String {
+    format!(
+        "Valkyrie: another agent reviewed {} ({url}) against its piece and found what's below. Fix what's right and push: the next green head is reviewed again. Where it's wrong, say so and why, and end your turn; it's then settled for you.\n\n{found}\n",
+        crate::digest::pr_label(url)
+    )
+}
 
 /// A piece's brief while an agent drives its feature (#427): who answers it, and
 /// the feature's plan docs.
@@ -2336,5 +2382,22 @@ mod tests {
         assert!(!text.contains("already done"));
         b.change(first.id, &ship, 4).unwrap();
         assert!(!brief(&item, &b.load()).contains("meant to come after"));
+    }
+
+    #[test]
+    fn a_reviewer_is_told_the_piece_and_whats_off_limits() {
+        let it: Item = serde_json::from_value(serde_json::json!({
+            "id": 1, "title": "Tidy up", "body": "Done when:\n- it's tidy",
+            "created": 1, "updated": 1,
+        }))
+        .unwrap();
+        let url = "https://github.com/o/r/pull/12";
+        let text = review_brief(&it, url, Some("the button is dead"));
+        for part in ["it's tidy", url, "the button is dead", "valk verdict pass"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        // Not the user's words, either of them.
+        assert!(is_brief(&text));
+        assert!(crate::extract::injected(&review_found(url, "x")));
     }
 }

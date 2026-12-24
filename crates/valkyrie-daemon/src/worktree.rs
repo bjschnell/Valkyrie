@@ -862,7 +862,7 @@ fn squashed(repo: &Path, head: &str, tip: &str) -> bool {
 /// different non-UTF-8 changes one, and with whitespace kept (unlike `--stable`),
 /// since an indent changed after the merge is work of its own. Line numbers don't
 /// count, so a main that moved on still matches. Empty when either fails.
-fn patch_ids(repo: &Path, args: &[&str]) -> Vec<String> {
+pub(crate) fn patch_ids(repo: &Path, args: &[&str]) -> Vec<String> {
     use std::process::Stdio;
     let git = Git::at(repo, GIT_TIMEOUT);
     let mut full = vec![
