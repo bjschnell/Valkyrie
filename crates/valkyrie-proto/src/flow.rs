@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Finished pieces a feature still draws; the rest are a count.
 pub const FINISHED_DRAWN: usize = 3;
+/// Pieces nobody has started that a panel names; the rest are a count.
+pub const AHEAD_DRAWN: usize = 5;
 
 /// Where a branch is. The eight stages of a wrap-up (`Stage`) folded into the
 /// four a graph can show at a glance.
@@ -121,9 +123,30 @@ pub struct Panel<'a> {
     pub branches: Vec<Branch<'a>>,
     /// Finished pieces not drawn.
     pub finished: usize,
-    /// Pieces nobody has started, and how many of them wait on nothing.
-    pub unstarted: usize,
-    pub ready: usize,
+    /// Pieces nobody has started, in the order to work them.
+    pub ahead: Vec<Ahead<'a>>,
+}
+
+/// A piece nobody has started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ahead<'a> {
+    pub item: &'a Item,
+    /// The numbers of what it comes after, unfinished.
+    pub after: Vec<u32>,
+}
+
+impl Ahead<'_> {
+    /// Where it stands: "Next", "After #402", "To accept".
+    pub fn word(&self) -> String {
+        if self.item.status == ItemStatus::Proposed {
+            return "To accept".into();
+        }
+        if self.after.is_empty() {
+            return "Next".into();
+        }
+        let after: Vec<String> = self.after.iter().map(|n| format!("#{n}")).collect();
+        format!("After {}", after.join(", "))
+    }
 }
 
 impl<'a> Panel<'a> {
@@ -204,19 +227,27 @@ pub fn flow<'a>(seen: Seen<'a>) -> Vec<Panel<'a>> {
             continue;
         }
         let mut p = panel(Head::Feature { root, orchestrator }, under, &seen);
-        let busy = p.branches.iter().any(|b| b.state == FlowState::Working);
+        hand_to_orchestrator(&mut p);
+        let any = |s: &[FlowState]| p.branches.iter().any(|b| s.contains(&b.state));
+        let busy = any(&[FlowState::Working]);
+        let moving = busy || any(&[FlowState::Waiting, FlowState::NeedsYou]);
         if let Head::Feature {
             orchestrator: Some(o),
             ..
         } = &mut p.head
-            && busy
+            && moving
             && o.state == FlowState::Stopped
             && o.session.is_some_and(|s| {
                 matches!(s.status.state, AgentState::ReviewReady | AgentState::Idle)
             })
         {
-            // Between turns while its agents work: that's its job, not a stop.
-            (o.state, o.detail) = (FlowState::Waiting, "its agents are working".into());
+            // Between turns while its pieces move: that's its job, not a stop.
+            let on = if busy {
+                "its agents are working"
+            } else {
+                "news on its pieces"
+            };
+            (o.state, o.detail) = (FlowState::Waiting, on.into());
         }
         heads.push(p);
     }
@@ -248,6 +279,51 @@ pub fn flow<'a>(seen: Seen<'a>) -> Vec<Panel<'a>> {
     heads
 }
 
+/// While a feature's orchestrator is at work, a piece that stopped or asks for
+/// something waits on it, not on the user (backlog #427), except what it already
+/// handed over in its wrap-up and a dialog only the user can answer. Once its turn
+/// ends, what it left is the user's again.
+fn hand_to_orchestrator(p: &mut Panel) {
+    let Head::Feature {
+        orchestrator: Some(o),
+        ..
+    } = &p.head
+    else {
+        return;
+    };
+    if o.state != FlowState::Working {
+        return;
+    }
+    let me = o.session.map(|s| s.id);
+    let handed: Vec<String> = o
+        .session
+        .and_then(|s| s.wrap.as_ref())
+        .map_or(Vec::new(), |w| w.you.clone());
+    for b in &mut p.branches {
+        let dialog = b
+            .session
+            .is_some_and(|s| s.status.state == AgentState::NeedsInput);
+        let yours = matches!(b.state, FlowState::NeedsYou | FlowState::Stopped);
+        let pr = b.item.pr.as_deref().and_then(pr_number);
+        if yours
+            && !dialog
+            && b.session.map(|s| s.id) != me
+            && !handed
+                .iter()
+                .any(|y| names(y, b.item.number) || pr.is_some_and(|n| names(y, n)))
+        {
+            (b.state, b.detail) = (FlowState::Waiting, "the orchestrator".into());
+        }
+    }
+}
+
+/// Whether `text` names `#n`, and not `#n` as the start of a longer number.
+fn names(text: &str, n: u32) -> bool {
+    let tag = format!("#{n}");
+    text.match_indices(&tag)
+        .any(|(at, _)| !text[at + tag.len()..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
 fn panel<'a>(head: Head<'a>, items: &[&'a Item], seen: &Seen<'a>) -> Panel<'a> {
     let mut going: Vec<&'a Item> = items.iter().copied().filter(|i| in_flight(i)).collect();
     going.sort_by_key(|i| i.id);
@@ -259,19 +335,24 @@ fn panel<'a>(head: Head<'a>, items: &[&'a Item], seen: &Seen<'a>) -> Panel<'a> {
         .collect();
     shipped.sort_by_key(|i| std::cmp::Reverse((i.updated, i.id)));
     shipped.truncate(FINISHED_DRAWN);
-    let unstarted: Vec<&&Item> = items
+    let mut ahead: Vec<Ahead<'a>> = items
         .iter()
         .filter(|i| !i.closed() && !in_flight(i))
+        .map(|i| {
+            let waits = i.waiting_on(seen.items);
+            let on = seen.items.iter().filter(|x| waits.contains(&x.id));
+            Ahead {
+                item: i,
+                after: on.map(|x| x.number).collect(),
+            }
+        })
         .collect();
-    let ready = unstarted
-        .iter()
-        .filter(|i| i.status == ItemStatus::Open && i.waiting_on(seen.items).is_empty())
-        .count();
+    let by_order = order(seen.items);
+    ahead.sort_by(|a, b| by_order(a.item, b.item));
     Panel {
         head,
         finished: closed - shipped.len(),
-        unstarted: unstarted.len(),
-        ready,
+        ahead,
         branches: going
             .into_iter()
             .chain(shipped)
@@ -312,12 +393,14 @@ fn still_on(item: &Item, session: SessionId, seen: &Seen) -> bool {
     })
 }
 
+fn pr_number(url: &str) -> Option<u32> {
+    let (_, n) = url.rsplit_once("/pull/")?;
+    n.trim_end_matches('/').parse().ok()
+}
+
 /// `PR #523` from its URL.
 fn pr_name(url: &str) -> String {
-    url.rsplit_once("/pull/")
-        .map(|(_, n)| n.trim_end_matches('/'))
-        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or_else(|| "the PR".into(), |n| format!("PR #{n}"))
+    pr_number(url).map_or_else(|| "the PR".into(), |n| format!("PR #{n}"))
 }
 
 fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) -> Branch<'a> {
@@ -561,7 +644,9 @@ mod tests {
             [2, 24, 23, 22],
             "under way, then the newest three finished"
         );
-        assert_eq!((p.finished, p.unstarted, p.ready), (2, 2, 1));
+        assert_eq!(p.finished, 2);
+        let ahead: Vec<_> = p.ahead.iter().map(|a| (a.item.id, a.word())).collect();
+        assert_eq!(ahead, [(3, "Next".into()), (4, "After #402".into())]);
         assert_eq!(p.tally(), [(FlowState::Working, 1)]);
         assert_eq!(
             (&panels[1].head, panels[1].root().id),
@@ -586,6 +671,58 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// While the orchestrator works, what its pieces' agents left is its to pick
+    /// up; what it handed over, and a dialog, stay the user's (backlog #427).
+    #[test]
+    fn a_piece_waits_on_an_orchestrator_at_work() {
+        let mut w = World::new(
+            vec![
+                on(1, 9),
+                piece(pr(on(2, 8), 12), 1),
+                piece(on(3, 7), 1),
+                piece(on(4, 6), 1),
+            ],
+            vec![
+                session(9, AgentState::Working),
+                session(8, AgentState::Idle),
+                session(7, AgentState::Idle),
+                session(6, AgentState::NeedsInput),
+            ],
+        );
+        w.prs = vec![watched(12, PrState::Green, "")];
+        let states = |w: &World| -> Vec<(FlowState, String)> {
+            let p = w.flow();
+            let b = p[0].branches.iter();
+            b.map(|b| (b.state, b.detail.clone())).collect()
+        };
+        let its = (FlowState::Waiting, "the orchestrator".to_owned());
+        let now = states(&w);
+        assert_eq!((&now[0], &now[1]), (&its, &its));
+        assert_eq!(now[2].0, FlowState::NeedsYou, "a dialog is the user's");
+        // It checked the PR and said so: the user's to merge. `#123` isn't `#12`.
+        for (you, left) in [
+            ("merge PR #123", FlowState::Waiting),
+            ("merge PR #12", FlowState::NeedsYou),
+        ] {
+            w.sessions[0].wrap = Some(Wrap {
+                you: vec![you.into()],
+                ..Default::default()
+            });
+            assert_eq!(states(&w)[0].0, left, "{you}");
+        }
+        // Its turn over, what it left is the user's, and it waits for news.
+        w.sessions[0].wrap = None;
+        w.sessions[0].status.state = AgentState::Idle;
+        let now = states(&w);
+        assert_eq!(now[0], (FlowState::NeedsYou, "merge PR #12".into()));
+        assert_eq!(now[1].0, FlowState::Stopped);
+        let panels = w.flow();
+        let Head::Feature { orchestrator, .. } = &panels[0].head else {
+            panic!()
+        };
+        assert_eq!(orchestrator.as_ref().unwrap().state, FlowState::Waiting);
     }
 
     #[test]
