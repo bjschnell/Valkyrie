@@ -35,7 +35,8 @@ Home can't add itself: Connections lists the *other* machines on your tailnet.
 On each machine you want to reach from home (not on home itself, unless home
 should be reachable from another machine too):
 
-- Web app: Settings → Web server → **Let my other machines connect**.
+- Web app: Settings, under Web server → Other machines, **Let my other
+  machines connect**.
 - TUI: `,` → Web server → Other machines, `↩` to switch it.
 
 That turns on a second listener beside the web app, on port 7879, bound only to
