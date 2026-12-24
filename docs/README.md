@@ -5,6 +5,7 @@
 - [Keys and the mouse](keys.md): every default key, remapping, Mac Option keys
 - [Settings](settings.md): themes, tabs, sounds, where settings are kept
 - [The phone app](phone.md): `valk web`, pairing, devices
+- [Connecting your machines](machines.md): one web app over every host, or SSH
 - [Project decisions](decisions.md): rules and skills agents start with, and how they're learned
 - [Repository wiki](wiki.md): pages agents write for agents on how the code is built
 - [Past sessions](past-sessions.md): search what failed and what fixed it here, with the retro's lessons on top
