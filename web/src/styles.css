@@ -8158,13 +8158,55 @@ html.with-tabs .composer-phone {
   stroke: var(--state);
   stroke-width: 2;
 }
-.flow-dots {
-  fill: var(--state);
+/* What's live moves: a turn running spins, a wait's clock hand goes round slowly,
+ * and what needs you gives off a ring now and then. The states at rest are still. */
+.flow-node.flow-working .flow-ring {
+  stroke-opacity: 0.25;
+  stroke-width: 4;
+}
+.flow-spin {
+  fill: none;
+  stroke: var(--state);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 30 70;
   transform-origin: 15px 15px;
-  animation: flow-turn 2.4s linear infinite;
+  animation: flow-turn 0.9s linear infinite;
+}
+.flow-hand {
+  stroke: var(--state);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transform-origin: 15px 15px;
+  animation: flow-turn 8s linear infinite;
+}
+.flow-halo {
+  fill: none;
+  stroke: var(--state);
+  stroke-width: 2;
+  transform-origin: 15px 15px;
+  animation: flow-halo 2.4s var(--ease-out) infinite;
 }
 @keyframes flow-turn {
   to { transform: rotate(360deg); }
+}
+@keyframes flow-halo {
+  from { opacity: 0.7; }
+  60%,
+  to { transform: scale(1.4); opacity: 0; }
+}
+@keyframes flow-breathe {
+  50% { opacity: 0.35; }
+}
+/* With less motion asked for, a running turn fades in and out in place: stopped, it
+ * would look stalled. */
+@media (prefers-reduced-motion: reduce) {
+  .flow-spin {
+    animation: flow-breathe 2s ease-in-out infinite !important;
+  }
+  .flow-halo {
+    display: none;
+  }
 }
 .flow-node.flow-passed .flow-ring { fill: var(--idle); }
 .flow-node.flow-ahead .flow-ring {
