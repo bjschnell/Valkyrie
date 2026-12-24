@@ -299,11 +299,14 @@ impl Registry {
             let launching = self.launching.locked().clone();
             // Pieces chain-continue handed on (#363) are that session's.
             let continuing = self.continuing();
+            // A feature's pieces are its orchestrator's to start (#427).
+            let driven = self.driven(&items);
             items
                 .iter()
                 .filter(|i| {
                     launching.contains(&i.id)
                         || continuing.contains(&i.id)
+                        || driven.contains_key(&i.id)
                         || !self.holders(i, None).is_empty()
                 })
                 .map(|i| i.id)

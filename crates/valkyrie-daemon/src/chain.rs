@@ -94,6 +94,14 @@ impl Registry {
         }) {
             return backlog::merged_own(url, Some(shipped), &After::Holding(on));
         }
+        // Another agent drives the feature: what's next is its call (#427).
+        if self
+            .driven(&items)
+            .get(&shipped.id)
+            .is_some_and(|by| *by != id)
+        {
+            return backlog::merged_own(url, Some(shipped), &After::Stop);
+        }
         let busy = self.busy_items(&items);
         let next = match chain::next(shipped, &items, &busy) {
             Next::End => return backlog::merged_own(url, Some(shipped), &After::Stop),
@@ -246,6 +254,13 @@ impl Registry {
             return;
         };
         let id = session.info().id;
+        if self
+            .driven(&items)
+            .get(&waiting.id)
+            .is_some_and(|by| *by != id)
+        {
+            return;
+        }
         let mine: Vec<&Item> = items
             .iter()
             .filter(|i| i.boot == self.boot && i.sessions.contains(&id))

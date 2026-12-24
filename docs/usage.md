@@ -215,31 +215,10 @@ start with). A worktree counts as its main checkout, however it's named.
 
 Your changes are kept in `~/.config/valkyrie/repos.json`.
 
-## Another machine over SSH
+## Another machine
 
-`valk --remote HOST` opens the TUI here on HOST's sessions. HOST is anything
-`ssh` takes: `box`, `me@box`, an alias from `~/.ssh/config`. Each connection
-runs `ssh HOST valk bridge`, which starts HOST's daemon if need be. Pings, the
-clipboard, desktop notifications and links happen on the machine you sit at.
-`ls`, `new`, `kill`, `rename`, `send` and `dump` work the same way
-(`valk --remote box ls`). Anything that reads a repository or this machine's
-settings doesn't: run it there with `ssh box valk …`.
-
-- Both machines need the same release. If they differ, `valk --remote` says so;
-  `valk upgrade` on each keeps every session.
-- `ssh` may ask for a password before the TUI starts. After that the TUI reuses
-  that connection, and if it drops, reconnecting needs a key or your SSH agent.
-- `valk` is found on HOST's `PATH`, else in `~/.local/bin`.
-- Editing a doc and adding a phone (`p`) need HOST's own TUI: `ssh -t box valk`.
-
-The web app works the same way. `valk remote web HOST` makes sure HOST's daemon
-runs its web app (`valk web up` there), forwards a local port to it, and opens it
-in your browser, paired. Each host keeps its own port (`valk remote ls`), so a
-browser stays paired with each. In the desktop app, the server icon at the foot
-of the rail switches hosts or connects to a new one, each in a window of its
-own. While a host's window is open, its agents count on the tray and notify
-you like this computer's, with the host in the title. The desktop app can't ask
-for a password, so it needs your SSH key or agent.
+Driving Valkyrie on your other machines, from one web app over Tailscale or
+over SSH, is its own page: [Connecting your machines](machines.md).
 
 ## Agents drive their panes
 

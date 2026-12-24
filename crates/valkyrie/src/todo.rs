@@ -333,6 +333,18 @@ impl Items {
     }
 }
 
+/// The feature `new`, filed with no parent from a session on `on`, may be a piece
+/// of (backlog #570): `on`, or what `on` is itself a piece of, since pieces go one
+/// level deep. Not for a bug: that's usually a find of its own (ADR-0018).
+fn could_be_piece_of(new: &Item, on: &Item) -> Option<u32> {
+    let related = new.id != on.id
+        && new.parent.is_none()
+        && new.kind != ItemKind::Bug
+        && new.project == on.project
+        && !on.closed();
+    related.then(|| on.parent.unwrap_or(on.id))
+}
+
 pub fn parse_priority(s: &str) -> Result<Priority, String> {
     Priority::parse(s).ok_or_else(|| "p0, p1, p2 or p3".into())
 }
@@ -438,6 +450,11 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                 priority,
                 blocked_by: names.ids(&after)?,
             };
+            // Before a take, which moves the session on to the new item.
+            let on = match new.parent {
+                None => client.my_item().await.ok(),
+                Some(_) => None,
+            };
             let item = match take {
                 true => client.add_and_take(new, branch, pr).await?,
                 false => client.add_item(new).await?,
@@ -458,6 +475,15 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                 item.title,
                 folder(&item)
             );
+            if let Some(parent) = on.and_then(|on| could_be_piece_of(&item, &on)) {
+                // Bare numbers in the command: a shell reads `#6` as a comment.
+                let (new, parent) = (items.tag(&item), items.tag_id(parent));
+                println!(
+                    "part of {parent}? `valk todo edit {} --parent {}` makes it a piece; work of its own stays as it is",
+                    new.trim_start_matches('#'),
+                    parent.trim_start_matches('#'),
+                );
+            }
             Ok(None)
         }
         TodoCmd::List {
@@ -967,6 +993,32 @@ mod tests {
             "project": project, "created": 0, "updated": 0,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_new_item_may_be_a_piece_of_the_one_its_session_is_on() {
+        let on = item(1, 1, Some("/r/a"));
+        let new = item(2, 2, Some("/r/a"));
+        assert_eq!(could_be_piece_of(&new, &on), Some(1));
+        // On a piece, a new one is its sibling: pieces go one level deep.
+        let piece = Item {
+            parent: Some(9),
+            ..on.clone()
+        };
+        assert_eq!(could_be_piece_of(&new, &piece), Some(9));
+        // A bug is a find of its own; the rest have a parent, or no feature to be in.
+        let bug = Item {
+            kind: ItemKind::Bug,
+            ..new.clone()
+        };
+        assert_eq!(could_be_piece_of(&bug, &on), None);
+        assert_eq!(could_be_piece_of(&piece, &new), None);
+        assert_eq!(could_be_piece_of(&item(2, 1, Some("/r/b")), &on), None);
+        let shipped = Item {
+            status: ItemStatus::Shipped,
+            ..on.clone()
+        };
+        assert_eq!(could_be_piece_of(&new, &shipped), None);
     }
 
     #[test]
