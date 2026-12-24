@@ -16,6 +16,15 @@ describe("moved", () => {
     expect(moved("#/supervisor")).toBe(HASH.supervisor);
   });
 
+  it("sends Watch, Flow and Features to Work (#575), a feature's address with its item", () => {
+    expect(moved("#/watch")).toBe(HASH.watch);
+    expect(moved("#/board")).toBe(HASH.watch);
+    expect(moved("#/backlog/flow")).toBe(HASH.flow);
+    expect(moved("#/backlog/features")).toBe(HASH.features);
+    expect(moved("#/backlog/features/12")).toBe(featureHash(12));
+    for (const h of [HASH.flow, HASH.features, HASH.watch, featureHash(12)]) expect(moved(h)).toBeNull();
+  });
+
   it("keeps a doc's key when its link moves", () => {
     expect(moved("#/docs/p1a2b")).toBe("#/memory/docs/p1a2b");
     expect(moved("#/docs/p1a2b")).toBe(docHash("p1a2b"));
@@ -94,7 +103,7 @@ describe("feature addresses (#484)", () => {
   it("name an item, or none for the bare tab", () => {
     expect(parseFeatureHash(featureHash(12))).toBe(12);
     expect(parseFeatureHash(HASH.features)).toBeNull();
-    expect(parseFeatureHash("#/backlog/features/x")).toBeUndefined();
+    expect(parseFeatureHash("#/work/features/x")).toBeUndefined();
     expect(parseFeatureHash(itemHash(12))).toBeUndefined();
     expect(parseThing(featureHash(12))).toBeNull();
   });

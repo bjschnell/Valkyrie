@@ -19,7 +19,6 @@ import { Chevron, Gear, Plus } from "./icons";
 import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
-import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
 import { isMove, isRecord, MoveRow, openFailed, openMove, RecordRow, triage, useAttention } from "./Attention";
 import { needsBlocks, sessionKind, sessionRows } from "../lib/attention";
@@ -236,7 +235,6 @@ export function Inbox({
           </button>
         )}
       </header>
-      <InboxTabs at={HASH.inbox} />
 
       <main className={`inbox ${phoneHome ? "with-composer" : ""}`}>
         {wide && (

@@ -27,6 +27,7 @@ export type PageKey =
   | "settings"
   | "connections"
   | "backlog"
+  | "work"
   | "decisions"
   | "decision-review"
   | "docs"
@@ -65,7 +66,7 @@ function everywhere(mac: boolean): Section {
       { keys: [[alt, "P"]], does: "Back to the last session" },
       { keys: [[alt, "H"]], does: "Home" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
-      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Inbox, Chat, Backlog, Jobs, Memory, History (not in a session)" },
+      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Inbox, Chat, Backlog, Work, Jobs, Memory, History (not in a session)" },
     ],
   };
 }
@@ -138,10 +139,21 @@ export const PAGE_KEYS = {
   backlog: {
     j: "Pick the next, previous item in a lane",
     k: "Pick the next, previous item in a lane",
-    h: "Pick from the lane to the left, right; in Features, the list or the tree",
-    l: "Pick from the lane to the left, right; in Features, the list or the tree",
+    h: "Pick from the lane to the left, right",
+    l: "Pick from the lane to the left, right",
     Enter: "Open or close it",
     Escape: "Close it",
+    n: "Write an item down",
+    a: "Write an item down",
+    q: "Back to the inbox",
+  },
+  work: {
+    j: "Pick the next, previous one",
+    k: "Pick the next, previous one",
+    h: "In Features, go to the list, the tree",
+    l: "In Features, go to the list, the tree",
+    Enter: "Open it (in Flow, on a feature with no orchestrator: start one)",
+    Escape: "Close it, or unpick",
     n: "Write an item down",
     a: "Write an item down",
     q: "Back to the inbox",
@@ -243,6 +255,7 @@ const TITLE: Record<PageKey, string> = {
   settings: "Settings",
   connections: "Connections",
   backlog: "Backlog",
+  work: "Work",
   decisions: "Memory",
   "decision-review": "Memory: Review",
   docs: "Docs",

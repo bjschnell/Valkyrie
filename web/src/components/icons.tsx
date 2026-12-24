@@ -88,6 +88,14 @@ export const Bubble = () => (
     <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
   </svg>
 );
+/** One line branching into two: the work under way. */
+export const Branches = () => (
+  <svg {...base}>
+    <path d="M3 12h5M8 12c4 0 4-6 8-6M8 12c4 0 4 6 8 6" />
+    <circle cx="18.5" cy="6" r="2" />
+    <circle cx="18.5" cy="18" r="2" />
+  </svg>
+);
 export const Clock = () => (
   <svg {...base}>
     <circle cx="12" cy="12" r="9" />
