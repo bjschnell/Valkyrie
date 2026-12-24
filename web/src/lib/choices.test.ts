@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { allowRows, choiceKeys, findChoices, plainYes, promptContext } from "./choices";
+import { allowRows, choiceKeys, findChoices, plainYes, promptContext, promptQuestion } from "./choices";
 import type { QueueItem } from "../proto";
 
 // Real screens recorded from Claude Code and Codex (crates/valkyrie-agents).
@@ -126,6 +126,44 @@ describe("promptContext", () => {
   });
   it("is nothing without a prompt", () => {
     expect(promptContext(["$ ls", "a b c"])).toBeNull();
+  });
+});
+
+describe("promptQuestion (#585)", () => {
+  it("reads a Claude question, under its chip or its tabs", () => {
+    expect(promptQuestion(fixture("claude_question.txt"))).toBe("How should the release branch go out?");
+    expect(promptQuestion(fixture("claude_question_tabs.txt"))).toBe(
+      "The installer and macOS port are ready. Your work laptop installs by cloning from GitHub, so should I commit and push to origin (github.com/bjschnell/Valkyrie)?",
+    );
+    expect(promptQuestion(fixture("claude_multiselect.txt"))).toBe("Which fruits?");
+  });
+  it("keeps a long one whole: wrapped rows joined, paragraphs apart", () => {
+    const long = Array.from({ length: 30 }, (_, i) => `row ${i} of the question`);
+    const lines = ["─".repeat(80), " ☐ Plan", "", ...long, "", "Which one?", "", "❯ 1. A", "  2. B", "─".repeat(80)];
+    expect(promptQuestion(lines)).toBe(`${long.join(" ")}\n\nWhich one?`);
+  });
+  it("shows the answers the Submit tab asks you to review", () => {
+    expect(promptQuestion(fixture("claude_multiselect_review.txt"))).toBe(
+      "Review your answers\n\n● Which fruits?\n→ Banana, Apple\n\nReady to submit your answers?",
+    );
+  });
+  it("names what a permission is for", () => {
+    expect(promptQuestion(fixture("claude_permission_bash.txt"))).toBe(
+      "touch acc.txt\nCreate empty acc.txt file\n\nDo you want to proceed?",
+    );
+    expect(promptQuestion(fixture("codex_approval.txt"))).toBe("$ touch b.txt");
+    expect(promptQuestion(fixture("copilot_approval.txt"))).toBe("Do you want to update /run/user/1000/v442/repo/calc.py?");
+  });
+  it("never drops the start of a command", () => {
+    expect(promptQuestion(fixture("copilot_approval_bash.txt"))).toBe(
+      "python3 - <<'PY'\nfrom calc import add\nassert add(2, 3) == 5\nprint('ok')\nPY\n\nDo you want to run this command?",
+    );
+  });
+  it("reads above an unnumbered picker wherever its cursor is", () => {
+    expect(promptQuestion(["Pick a color", "", "  Red", "❯ Blue"])).toBe("Pick a color");
+  });
+  it("is nothing without a prompt", () => {
+    expect(promptQuestion(["$ ls", "a b c"])).toBeNull();
   });
 });
 
