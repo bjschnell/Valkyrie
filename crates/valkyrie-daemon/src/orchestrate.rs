@@ -219,7 +219,10 @@ impl Registry {
             .filter(|info| {
                 self.item_of_in(items, info.id).is_some_and(|on| {
                     let lead = driven.get(&on.id).and_then(|id| self.get(*id).ok());
-                    lead.is_some_and(|l| flow::led(&on, Some(info), &l.info(), now))
+                    let review = on.pr.as_deref().and_then(|url| self.review_shown(url));
+                    lead.is_some_and(|l| {
+                        flow::led(&on, Some(info), review.as_ref(), &l.info(), now)
+                    })
                 })
             })
             .map(|info| info.id)
@@ -236,7 +239,7 @@ impl Registry {
         }
     }
 
-    fn may_type(&self) -> bool {
+    pub(crate) fn may_type(&self) -> bool {
         let sup = self.supervisor.locked();
         sup.on() && sup.context_on.unwrap_or(crate::supervise::context_on)()
     }
@@ -297,9 +300,15 @@ impl Registry {
             };
             live.insert(root.id);
             let prompts = |id| self.get(id).map_or(0, |s| s.prompts());
-            let now = news(root, me, &p.branches, &items, &prompts, &|id| {
+            let mut now = news(root, me, &p.branches, &items, &prompts, &|id| {
                 settling.contains(&id)
             });
+            for (id, (_, line)) in &mut now {
+                let piece = items.iter().find(|i| i.id == *id);
+                if let Some(said) = piece.and_then(|i| self.review_said(i)) {
+                    line.push_str(&format!("; {said}"));
+                }
+            }
             self.tell(root, me, now, &items, settle);
         }
         let mut book = self.orchestrators.locked();

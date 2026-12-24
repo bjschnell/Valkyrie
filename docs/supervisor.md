@@ -144,6 +144,36 @@ the whole feature and hand it to you.
   request, a question, or you looking at it stays.
 - Past `quota_hold`, or with the supervisor or Context off, nothing is typed.
 
+## A review before you merge a piece
+
+When the pull request of a feature's piece goes green, a second agent that didn't
+write it checks it against the piece, its "Done when" list above all, before you're
+asked to merge. If the change shows on screen, it opens the app as a throwaway copy,
+never the one you're using. It runs on the piece's agent and model, in a session of its
+own called `review PR #12` that you can watch, and a worktree beside the repository
+(`<repo>-review-pr-12`) that goes away once the pull request merges or closes.
+
+- What it finds is typed to the piece's agent and noted on the item. The fix, once
+  green, is reviewed again.
+- Meanwhile Flow says `Waiting: review of PR #12` and "merge PR #12" stays out of Needs
+  you. You can still merge it yourself at any time.
+- After two rounds with findings, when the piece's agent stops without a fix, or when
+  the reviewer ends without an answer, it's the feature's orchestrator's to settle, or
+  yours without one. The merge then says why: `merge PR #12 (its second review still
+  found problems)`.
+- Each head is reviewed once, one at a time in a repository. A head that only merges
+  the base branch in, with the pull request's own change the same, keeps its review.
+- It holds the merge for 45 minutes after the checks went green at most, waiting for
+  its turn included. After that you're asked, with `(not reviewed in time)`, and a
+  review already under way still reports.
+- A reviewer can't push or merge, and can't type into other sessions. That guards
+  against mistakes: it isn't a sandbox.
+
+Turn it off to save quota with **PR reviews** in the TUI's settings (`,`), or
+**Settings → Features** in the web app. Off, past `quota_hold`, or with the supervisor
+or Context off, no review starts and no merge waits for one; the orchestrator still
+checks each piece itself.
+
 ## A second look at a stuck agent
 
 When a live Claude, Codex, pi or Copilot agent keeps hitting the same wall, a cheap model takes one

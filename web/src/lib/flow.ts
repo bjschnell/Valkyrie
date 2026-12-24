@@ -1,7 +1,7 @@
 // Flow (backlog #538): the work in flight as a graph. Mirrors `valkyrie_proto::flow`:
 // each feature is an orchestrator with a branch for every piece under way, each item
 // on its own is one branch, and every branch runs through the same four stages.
-import type { Item, SessionInfo, Stage, WatchedPr } from "../proto";
+import type { Item, PieceReview, SessionInfo, Stage, WatchedPr } from "../proto";
 import { agentFiled, features, itemNo, liveSession, order, waitingOn } from "./backlog";
 
 /** Finished pieces a feature still draws; the rest are a count. */
@@ -94,7 +94,7 @@ export function flow(seen: Seen): Panel[] {
     if (closed(root) || (!live && !under.some(inFlight))) continue;
     const p = panel("feature", root, under, seen);
     p.orchestrator = live && branch(root, live, seen);
-    handToOrchestrator(p, seen.now);
+    handToOrchestrator(p, seen);
     const resting = live?.status.state === "review_ready" || live?.status.state === "idle";
     const any = (...states: FlowState[]) => p.branches.some((b) => states.includes(b.state));
     // Between turns while its pieces move: that's its job, not a stop.
@@ -121,23 +121,23 @@ const TAKES_MS = 6 * 60_000;
 
 /** Whether what a piece's agent left is for the feature's orchestrator to pick up, not
  * the user (#427, #574): while its turn runs, or for `TAKES_MS` after either stopped.
- * Not what it handed over in its wrap-up, nor a dialog. */
-function led(b: Branch, lead: SessionInfo, now: number): boolean {
+ * Not what it handed over in its wrap-up, nor a dialog. A review of its pull request that just settled is left for it too (#571). */
+function led(b: Branch, review: PieceReview | undefined, lead: SessionInfo, now: number): boolean {
   if (b.session?.id === lead.id || b.session?.status.state === "needs_input") return false;
   const pr = prNumber(b.item.pr ?? "");
   const named = (n: number) => (lead.wrap?.you ?? []).some((y) => new RegExp(`#${n}(?!\\d)`).test(y));
   if (named(b.item.number ?? b.item.id) || (pr !== null && named(pr))) return false;
   const { state, since_ms } = lead.status;
   if (state === "working") return true;
-  return (state === "review_ready" || state === "idle") && now - Math.max(b.session?.status.since_ms ?? 0, since_ms) < TAKES_MS;
+  return (state === "review_ready" || state === "idle") && now - Math.max(b.session?.status.since_ms ?? 0, review?.since_ms ?? 0, since_ms) < TAKES_MS;
 }
 
 /** A piece that stopped or asks for something waits on the orchestrator while it's `led`. */
-function handToOrchestrator(p: Panel, now: number) {
+function handToOrchestrator(p: Panel, seen: Seen) {
   const lead = p.orchestrator?.session;
   if (!lead) return;
   p.branches = p.branches.map((b) =>
-    (b.state === "needs" || b.state === "stopped") && led(b, lead, now) ? { ...b, state: "waiting", detail: "the orchestrator" } : b,
+    (b.state === "needs" || b.state === "stopped") && led(b, reviewOf(b.item, seen), lead, seen.now) ? { ...b, state: "waiting", detail: "the orchestrator" } : b,
   );
 }
 
@@ -177,6 +177,19 @@ const stillOn = (item: Item, session: number, seen: Seen) =>
       joinedAt(i, session) > joinedAt(item, session),
   );
 
+/** The review of `item`'s pull request (#571), as last heard. */
+const reviewOf = (item: Item, seen: Seen) => seen.prs.find((p) => p.url === item.pr)?.review ?? undefined;
+
+/** Whether `text` asks you for a merge that waits on a review: every pull request it
+ * names is held, or it names none and the item's own is. */
+function mergeWaits(text: string, item: Item, seen: Seen): boolean {
+  if (!/^\s*merge/i.test(text)) return false;
+  const held = seen.prs.filter((p) => p.project === item.project && p.review?.holds).map((p) => prNumber(p.url));
+  const named = [...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
+  const own = prNumber(item.pr ?? "");
+  return named.length ? named.every((n) => held.includes(n)) : own !== null && held.includes(own);
+}
+
 function prNumber(url: string): number | null {
   const n = /\/pull\/(\d+)\/*$/.exec(url)?.[1];
   return n ? Number(n) : null;
@@ -209,6 +222,7 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
   // The checked stage, then the PR, are facts; the wrap-up is what it said.
   const stage = work?.stage ? FOLD[work.stage] : openPr ? PR_OPEN : wrap?.stage ? FOLD[wrap.stage] : BUILDING;
   if (stage === DONE) return made(DONE, "done", "Merged");
+  const review = reviewOf(item, seen);
   const ofPr = (): [FlowState, string] | null => {
     if (!openPr) return null;
     const name = prName(openPr);
@@ -220,7 +234,8 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
       case "pending":
         return ["waiting", `checks on ${name}`];
       case "green":
-        return ["needs", `merge ${name}`];
+        if (review?.holds) return ["waiting", review.note];
+        return ["needs", review ? `merge ${name} (${review.note})` : `merge ${name}`];
       default:
         return ["waiting", `${name} open`];
     }
@@ -247,7 +262,8 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
       return say("stopped", "interrupted");
     default: {
       if (flag) return say("blocked", flag);
-      const you = (work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined)?.[0];
+      const first = (work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined)?.[0];
+      const you = first && mergeWaits(first, item, seen) ? undefined : first;
       if (you && work?.side === "asked_you") return say("needs", you);
       const pr = ofPr();
       if (pr?.[0] === "blocked") return say(...pr);

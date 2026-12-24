@@ -1220,6 +1220,29 @@ impl Client {
         }
     }
 
+    /// Whether pieces' pull requests are reviewed, after setting it when `on` is
+    /// `Some` (see `ClientMsg::PieceReviews`).
+    pub async fn piece_reviews(&self, on: Option<bool>) -> Result<bool> {
+        match self
+            .request(|req| ClientMsg::PieceReviews { req, on })
+            .await?
+        {
+            Reply::Text { text } => Ok(text == "on"),
+            other => bail!("unexpected reply to PieceReviews: {other:?}"),
+        }
+    }
+
+    /// A reviewer's answer (see `ClientMsg::ReviewVerdict`).
+    pub async fn review_verdict(&self, pass: bool, text: String) -> Result<String> {
+        match self
+            .request(|req| ClientMsg::ReviewVerdict { req, pass, text })
+            .await?
+        {
+            Reply::Text { text } => Ok(text),
+            other => bail!("unexpected reply to ReviewVerdict: {other:?}"),
+        }
+    }
+
     /// Whether the daemon follows main, after setting it when `on` is `Some`
     /// (see `ClientMsg::FollowMain`).
     pub async fn follow_main(&self, on: Option<bool>) -> Result<crate::FollowMainState> {

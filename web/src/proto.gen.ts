@@ -225,6 +225,8 @@ note?: string | null, }
   | { "t": "hosts", req: number, set?: Array<string> | null, }
   | { "t": "chat_host", req: number, set?: string | null, }
   | { "t": "follow_main", req: number, on?: boolean | null, }
+  | { "t": "piece_reviews", req: number, on?: boolean | null, }
+  | { "t": "review_verdict", req: number, pass: boolean, text: string, }
   | { "t": "supervisor_session", req: number, cwd: string, size: Size, env: Array<[string, string | null]>, }
   | { "t": "take_step", req: number, session: number, seq: number, action: StepAction, }
   | { "t": "untangle", req: number, session: number, why: string, }
@@ -1643,6 +1645,25 @@ chat?: boolean,
 job?: string | null, };
 
 /**
+ * The review a second agent gives a piece's green pull request (backlog #571),
+ * as far as it bears on asking you to merge.
+ */
+export type PieceReview = { 
+/**
+ * You aren't asked to merge yet.
+ */
+holds: boolean, 
+/**
+ * Held, what it waits for ("review of PR #12"); else how it ended
+ * ("reviewed", "not reviewed in time").
+ */
+note: string, 
+/**
+ * When that became so (ms since the epoch).
+ */
+since_ms: number, };
+
+/**
  * Which half of the app a report belongs to (backlog #526, decision #107): a
  * project's reports stay in the Inbox, personal ones live in Chat. The daemon
  * that owns the run decides when it starts the run, and the report keeps it.
@@ -2602,7 +2623,12 @@ order?: number | null,
  * One line on how it meets the repository's other open PRs: "merge after
  * #236: both change src/foo.rs"; `None` when it collides with none.
  */
-merge_note?: string | null, };
+merge_note?: string | null, 
+/**
+ * Where the review of a feature's piece is (backlog #571); `None` when it
+ * gets none (optional, so no protocol bump).
+ */
+review?: PieceReview | null, };
 
 /**
  * What the daemon's web server is doing.

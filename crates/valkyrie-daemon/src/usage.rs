@@ -34,6 +34,7 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
         ClientMsg::AnswerLaunch { .. } => "answer_launch",
         ClientMsg::Supervise { .. } => "supervise",
         ClientMsg::FollowMain { on: Some(_), .. } => "follow_main",
+        ClientMsg::PieceReviews { on: Some(_), .. } => "piece_reviews",
         ClientMsg::SupervisorSession { .. } => "supervisor_session",
         ClientMsg::TakeStep { .. } => "take_step",
         ClientMsg::TakeItem { .. } => "take_item",

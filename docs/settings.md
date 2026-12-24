@@ -42,6 +42,10 @@ Press `,` to open the settings panel. You can change:
   ([Automatic updates](install.md#automatic-updates)). The daemon keeps it, as it
   keeps the web server; the TUI calls it Auto-update, and the web app has it
   under Settings → Updates.
+- PR reviews (`piece_reviews`, `on`/`off`, on by default): a second agent
+  [reviews each piece's pull request](supervisor.md#a-review-before-you-merge-a-piece)
+  before you're asked to merge it. Off saves quota. The daemon keeps it; the web app
+  has it under Settings → Features.
 
 ## Steering per folder
 
@@ -104,8 +108,8 @@ to paired devices.
   tell an agent whose tool call failed [the call that got another session past
   the same failure](past-sessions.md#a-peers-fix-on-the-same-failure).
 - `quota_hold` (default 95): the percent of the week's quota past which work
-  Valkyrie starts on its own waits for the week to reset. For now that's only
-  the second look. In a Copilot session it's Copilot's plan that counts: any of
+  Valkyrie starts on its own waits for the week to reset: the second look, the
+  reviews of pieces, and what policies start or carry on. In a Copilot session it's Copilot's plan that counts: any of
   its monthly allowances at this percent holds it until the month resets.
 
 ## Where settings are kept
@@ -113,4 +117,4 @@ to paired devices.
 Settings are kept in `~/.config/valkyrie/settings.toml`
 (`%APPDATA%\Valkyrie\settings.toml` on Windows), which you can also edit by hand.
 `VALK_THEME`, `VALK_SESSION_COLORS`, `VALK_TABS`, `VALK_TAB_SIDE`, `VALK_TAB_DETAIL`, `VALK_SOUND`, `VALK_DESKTOP`, `VALK_PROPOSALS` and
-`VALK_PROJECT_CONTEXT`, `VALK_ANALYTICS`, `VALK_WEB_SERVER` and `VALK_FOLLOW_MAIN` override it for one run.
+`VALK_PROJECT_CONTEXT`, `VALK_ANALYTICS`, `VALK_WEB_SERVER`, `VALK_FOLLOW_MAIN` and `VALK_PIECE_REVIEWS` override it for one run.

@@ -36,6 +36,7 @@ mod overlap;
 mod overseer;
 mod pairing;
 mod peerfix;
+pub mod piece_review;
 mod promote;
 mod pty;
 mod quota;
@@ -407,6 +408,8 @@ struct Registry {
     dispatch_kick: Notify,
     /// What each feature's orchestrator was last told of its pieces (#427).
     orchestrators: Mutex<orchestrate::Book>,
+    /// The review of each piece's pull request (#571).
+    piece_reviews: Mutex<piece_review::Book>,
     /// The steps offered on flagged sessions.
     supervisor: Mutex<supervise::Supervisor>,
     /// Items a launch is starting a session on, not yet recorded on the item: a
@@ -594,6 +597,8 @@ impl Registry {
             // A chat's ended turn is a reply to read in Chat, not something
             // that needs you: only a question or a prompt does (backlog #452).
             .filter(|(info, s)| !s.is_chat() || chat_waits(&info.status))
+            // Nor is a reviewer's (backlog #571): its answer goes to the piece.
+            .filter(|(info, _)| !self.is_reviewer(info.id) || chat_waits(&info.status))
             .filter_map(|(info, s)| {
                 let flag = self.flag_of(s, info.id);
                 // A supervisor step waits on the user's answer, not their look:
@@ -629,6 +634,7 @@ impl Registry {
             .listed()
             .iter()
             .filter(|s| !s.exited() && !s.unattended() && !s.is_chat())
+            .filter(|s| !self.is_reviewer(s.id))
             .map(|s| {
                 let info = s.info();
                 let item = self.item_of(info.id);
@@ -646,7 +652,7 @@ impl Registry {
                     live: Live {
                         work: info.work,
                         fix_ci,
-                        waiting: s.waiting_prs(),
+                        waiting: self.unheld(s.waiting_prs()),
                         led: led.contains(&info.id),
                     },
                     last_ms: info.status.since_ms,
@@ -907,6 +913,11 @@ fn new_registry(
             &own_socket,
             "orchestrate",
         ))),
+        piece_reviews: Mutex::new(piece_review::Book::load(restore::per_daemon(
+            state_dir,
+            &own_socket,
+            "piece-reviews",
+        ))),
         quota: watch::Sender::new(quota::load(&quota::file(state_dir))),
         quota_file: quota::file(state_dir),
         plans: watch::Sender::new(quota::load_plans(&quota::plans_file(state_dir))),
@@ -982,6 +993,7 @@ async fn serve_forever(
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
     tokio::spawn(orchestrate::run(registry.clone()));
+    tokio::spawn(piece_review::run(registry.clone()));
     tokio::spawn(tick(registry.clone()));
     tokio::spawn(jobs::run(registry.clone()));
     #[cfg(unix)]
@@ -1552,6 +1564,8 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
     // it types into other sessions is checked and logged. Worked out the first
     // time it types.
     let mut overseer: Option<Option<Arc<session::Session>>> = None;
+    // The session this connection types from, worked out as `driver` is.
+    let mut typist: Option<Option<SessionId>> = None;
     let (mut rd, mut wr) = tokio::io::split(stream);
     let (out, mut out_rx) = mpsc::channel::<Arc<ServerMsg>>(OUT_CAPACITY);
     let writer = tokio::spawn(async move {
@@ -1660,6 +1674,18 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                                 "agent input dropped at a merge guard confirm"
                             );
                             s.log_refused_input(agent);
+                            continue;
+                        }
+                        // A reviewer (#571) answers with its verdict, not in others'
+                        // sessions.
+                        let from = typist
+                            .get_or_insert_with(|| registry.caller(peer).session.map(|c| c.id));
+                        if let Some(from) = *from
+                            && from != s.id
+                            && registry.is_reviewer(from)
+                            && !registry.same_tab(from, s.id)
+                        {
+                            tracing::warn!(session, from, "a reviewer's input dropped");
                             continue;
                         }
                         s.driven_by(agent);
@@ -2169,6 +2195,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 req,
                 registry.web_host_bound(web::HostBound { addrs, note }, peer),
             ),
+            ClientMsg::PieceReviews { req, on } => (req, registry.piece_reviews(on, peer)),
+            ClientMsg::ReviewVerdict { req, pass, text } => {
+                (req, registry.review_verdict(pass, &text, peer))
+            }
             ClientMsg::FollowMain { req, on } => (req, registry.follow_main(on, peer)),
             ClientMsg::WebServerConfig {
                 req,

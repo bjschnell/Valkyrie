@@ -73,7 +73,7 @@ pub use repos::{
 };
 pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Style};
 pub use search::{SearchField, SearchHit, SearchResults};
-pub use supervisor::{PrReview, PrState, SupervisorEntry, WatchedPr};
+pub use supervisor::{PieceReview, PrReview, PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
 pub use wrap::{CloseAct, CloseOut, Reentry, Stage, Work, WorkSide, Wrap};
 
@@ -834,6 +834,21 @@ pub enum ClientMsg {
         req: ReqId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<bool>,
+    },
+    /// Whether a second agent reviews each piece's green pull request (backlog
+    /// #571): `piece_reviews` in `settings.toml`, on by default. `None` only asks;
+    /// setting it is for the user only. Replies `Text`, "on" or "off".
+    PieceReviews {
+        req: ReqId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+    },
+    /// A reviewer's answer on the pull request it was started for (backlog #571):
+    /// what it checked, or what it found. Taken from its own session only.
+    ReviewVerdict {
+        req: ReqId,
+        pass: bool,
+        text: String,
     },
     /// Starts the supervisor session (backlog #236, protocol 45):
     /// one Claude session that reads every other agent session and prompts the

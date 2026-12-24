@@ -1649,6 +1649,14 @@ export async function webServerConfig(
   return reply.state;
 }
 
+/** Whether a second agent reviews each piece's pull request (#571), after setting it
+ * when `on` is given. Throws with the daemon's reason. */
+export async function pieceReviews(on?: boolean, host: string = HOME): Promise<boolean> {
+  const reply = await need(host).request(on === undefined ? { t: "piece_reviews" } : { t: "piece_reviews", on });
+  if (reply.t !== "text") throw new Error("unexpected reply");
+  return reply.text === "on";
+}
+
 /** Whether the daemon follows main (backlog #377), after setting it when `on`
  * is given. Throws with the daemon's reason (an agent asking, a versioned release). */
 export async function followMain(on?: boolean, host: string = HOME): Promise<FollowMainState> {
