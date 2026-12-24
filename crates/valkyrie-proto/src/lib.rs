@@ -19,6 +19,7 @@ pub mod ipc;
 pub mod job;
 pub mod labels;
 pub mod layout;
+pub mod memory;
 pub mod pastes;
 pub mod quota;
 pub mod remote;
@@ -66,6 +67,7 @@ pub use job::{
 };
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
+pub use memory::{HeldStart, LowMemory};
 pub use quota::{PlanQuota, Quota, QuotaLimit};
 pub use report::{Place, PushPolicy, RunReport, Unattended};
 pub use repos::{
@@ -758,6 +760,11 @@ pub enum ClientMsg {
     SupervisorWatch {
         req: ReqId,
     },
+    /// The agents held back for want of memory (backlog #593), as
+    /// `ServerMsg::Memory` pushes them. Replies `Memory`.
+    Memory {
+        req: ReqId,
+    },
     /// Whether the supervisor runs (protocol 26): off, it offers no
     /// steps and takes none on its own, though the PR poll still flags sessions.
     /// `None` only asks; setting it is for the user only. Replies `Text`, `on` or
@@ -1370,6 +1377,12 @@ pub enum ServerMsg {
     Disk {
         low: Vec<LowDisk>,
     },
+    /// The agents held back while the machine is low on memory (backlog #593),
+    /// `None` when none are; pushed to queue watchers after the first `Queue` and
+    /// whenever it changes. Older clients ignore it.
+    Memory {
+        low: Option<LowMemory>,
+    },
     /// Every kept report of an unattended run, newest first (backlog #450);
     /// pushed to queue watchers after the first `Queue` and whenever one is
     /// filed or read. Older clients ignore it.
@@ -1410,6 +1423,11 @@ pub enum Reply {
     Done,
     Prompted {
         sent: PromptSent,
+    },
+    /// What `ClientMsg::Memory` asked for.
+    Memory {
+        #[serde(default)]
+        low: Option<LowMemory>,
     },
     Hello {
         protocol: u32,

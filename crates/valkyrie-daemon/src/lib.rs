@@ -28,6 +28,7 @@ mod history;
 mod jobs;
 mod lifecycle;
 mod lock;
+mod memory;
 mod merge_order;
 mod merged;
 mod move_chat;
@@ -438,6 +439,10 @@ struct Registry {
     /// The disks running low on space (backlog #300), pushed with the queue, and
     /// the state folder, whose disk is one of those read.
     disk: watch::Sender<disk::Held>,
+    /// The agents held back for want of memory (backlog #593), pushed with the
+    /// queue, and what's kept to hold them.
+    low_memory: watch::Sender<memory::Held>,
+    memory: Mutex<memory::Book>,
     state_dir: PathBuf,
     /// When you last typed and when you were last gone, for the away digest
     /// (backlog #105), and where it's kept.
@@ -923,6 +928,8 @@ fn new_registry(
         plans: watch::Sender::new(quota::load_plans(&quota::plans_file(state_dir))),
         plans_file: quota::plans_file(state_dir),
         disk: watch::Sender::new(disk::Held::default()),
+        low_memory: watch::Sender::new(None),
+        memory: Mutex::default(),
         state_dir: state_dir.to_path_buf(),
         presence: Mutex::new(digest::load(&digest::file(state_dir))),
         presence_file: digest::file(state_dir),
@@ -991,6 +998,7 @@ async fn serve_forever(
     tokio::spawn(chat_life::watch_idle_chats(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
+    tokio::spawn(memory::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
     tokio::spawn(orchestrate::run(registry.clone()));
     tokio::spawn(piece_review::run(registry.clone()));
@@ -1653,7 +1661,21 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                         .get_or_insert_with(|| registry.caller(peer).agent)
                         .clone();
                     match registry.let_type(&s, from.as_deref(), by.as_deref(), &data) {
-                        Ok(()) => s.typed(data, by.as_deref()),
+                        Ok(()) => {
+                            // The user's Enter always goes; an agent's may wait.
+                            let held = match &by {
+                                Some(by) => registry.hold_keys(session, by, &data),
+                                None => {
+                                    if data.contains(&b'\r') && registry.wakes(session) {
+                                        registry.memory_taken(session);
+                                    }
+                                    false
+                                }
+                            };
+                            if !held {
+                                s.typed(data, by.as_deref());
+                            }
+                        }
                         Err(why) => tracing::warn!(session, %why, "input dropped"),
                     }
                 }
@@ -1994,7 +2016,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 spec,
             } => {
                 // Checked first too, so a bad target never costs a checkout.
+                let by = driver.get_or_insert_with(|| registry.caller(peer).agent);
+                let room = registry.spawn_room(by.is_some(), &spec);
                 let result = match registry.listed().iter().any(|s| s.id == session) {
+                    true if room.is_err() => room.map(|()| Reply::Done),
                     true => in_worktree(spec, |spec| split(&registry, session, side, spec)).await,
                     false => Err(anyhow::anyhow!("no session {session}")),
                 };
@@ -2044,7 +2069,11 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ),
             ClientMsg::Spawn { req, spec } => {
                 let hidden = spec.hidden;
-                let result = in_worktree(spec, |spec| spawn(&registry, spec)).await;
+                let by = driver.get_or_insert_with(|| registry.caller(peer).agent);
+                let result = match registry.spawn_room(by.is_some(), &spec) {
+                    Ok(()) => in_worktree(spec, |spec| spawn(&registry, spec)).await,
+                    Err(why) => Err(why),
+                };
                 if hidden && let Ok(Reply::Session { info }) = &result {
                     owned_hidden.push(info.id);
                 }
@@ -2229,6 +2258,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::Digest { req, since_ms, by } => (req, registry.digest(since_ms, by).await),
             ClientMsg::SupervisorLog { req } => (req, registry.supervisor_log()),
             ClientMsg::SupervisorWatch { req } => (req, registry.supervisor_watch()),
+            ClientMsg::Memory { req } => {
+                let low = registry.low_memory.borrow().as_deref().cloned();
+                (req, Ok(Reply::Memory { low }))
+            }
             ClientMsg::History { req } => (req, registry.history().await),
             ClientMsg::PastChat { req, key } => (req, registry.past_chat(&key).await),
             ClientMsg::Resume {
@@ -2238,7 +2271,18 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 env,
                 text,
             } => {
-                let result = match registry.resume(&key, size, env, &text).await {
+                let by = driver.get_or_insert_with(|| registry.caller(peer).agent);
+                let room = match by {
+                    Some(_) => {
+                        registry.memory_room(&format!("resume {key}"), "a session to resume")
+                    }
+                    None => Ok(()),
+                };
+                let resumed = match room {
+                    Ok(()) => registry.resume(&key, size, env, &text).await,
+                    Err(why) => Err(why),
+                };
+                let result = match resumed {
                     Ok((reply, started)) => {
                         let reply = Ok(reply);
                         if started {
@@ -2537,7 +2581,11 @@ fn spawn_with(
         "the daemon is upgrading; try again in a moment"
     );
     let id = registry.next_id.fetch_add(1, Ordering::Relaxed);
+    let agent = foreground::agent_of(&spec.command).is_some();
     let session = Session::spawn(id, spec, &registry.host)?;
+    if agent {
+        registry.memory_taken(id);
+    }
     if conversation.is_some() {
         session.set_conversation(conversation);
     }
@@ -2561,6 +2609,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     let mut quota = registry.quota.subscribe();
     let mut plans = registry.plans.subscribe();
     let mut disk = registry.disk.subscribe();
+    let mut memory = registry.low_memory.subscribe();
     let mut reports = registry.host.reports.subscribe();
     let mut jobs = registry.jobs.subscribe();
     drop(registry);
@@ -2610,6 +2659,12 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     if !send(disks(&mut disk)).await {
         return;
     }
+    let short = |memory: &mut watch::Receiver<memory::Held>| ServerMsg::Memory {
+        low: memory.borrow_and_update().as_deref().cloned(),
+    };
+    if !send(short(&mut memory)).await {
+        return;
+    }
     let filed = |reports: &mut watch::Receiver<reports::Held>| ServerMsg::Reports {
         items: (**reports.borrow_and_update()).clone(),
     };
@@ -2647,6 +2702,10 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
             },
             changed = plans.changed() => match changed {
                 Ok(()) => reading(&mut quota, &mut plans),
+                Err(_) => return,
+            },
+            changed = memory.changed() => match changed {
+                Ok(()) => short(&mut memory),
                 Err(_) => return,
             },
             changed = disk.changed() => match changed {
@@ -2734,6 +2793,12 @@ impl Registry {
             "session {id} needs input: it needs a human first"
         );
         self.let_type(&to, from, by, text.as_bytes())?;
+        if self.wakes(id) {
+            match by {
+                Some(_) => self.memory_wake(id, &to.info().name)?,
+                None => self.memory_taken(id),
+            }
+        }
         Ok(to.prompt_from(text, by))
     }
 

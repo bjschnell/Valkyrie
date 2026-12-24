@@ -1181,9 +1181,15 @@ impl Registry {
                 item.number
             );
         };
+        let caller = self.caller(peer);
+        // Low on memory, only the user starts one (backlog #593).
+        let key = format!("item {id}");
+        match caller.agent {
+            Some(_) => self.memory_room(&key, &format!("#{} {}", item.number, item.title))?,
+            None => self.memory_let(&key),
+        }
         // One session on an item at a time; held from here until the new one is
         // recorded on it, so a take or launch meanwhile is refused too.
-        let caller = self.caller(peer);
         // The user's own session doesn't count; an agent's does, so it can't put a
         // second live session on an item it holds.
         let mine = match caller.agent {

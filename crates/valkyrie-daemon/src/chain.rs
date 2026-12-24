@@ -123,7 +123,9 @@ impl Registry {
             return backlog::merged_own(url, Some(shipped), &After::Named(next));
         };
         let now = crate::session::now_ms() / 1000;
-        let held = self.quota_held(&session.agent_behind().unwrap_or_default(), now);
+        let held = self
+            .quota_held(&session.agent_behind().unwrap_or_default(), now)
+            .or_else(|| self.memory_short(Some(id)));
         if let Some(why) = held {
             tracing::info!(session = id, item = next.id, why, "chain continue held");
             return backlog::merged_own(url, Some(shipped), &After::Held(next, why));
@@ -306,9 +308,13 @@ impl Registry {
             return;
         }
         let now = crate::session::now_ms() / 1000;
-        let held = self.quota_held(&session.agent_behind().unwrap_or_default(), now);
+        let what = format!("#{} {}", next.number, next.title);
+        let held = self
+            .quota_held(&session.agent_behind().unwrap_or_default(), now)
+            .or_else(|| self.memory_held(&format!("item {}", next.id), &what, Some(id)));
         if let Some(why) = held {
-            // Looked at again on the next green read, once the week's quota allows.
+            // Looked at again on the next green read, once the week's quota or the
+            // machine's memory allows.
             tracing::info!(session = id, item = next.id, why, "continue in review held");
             self.in_review.locked().remove(url);
             return;
@@ -417,6 +423,16 @@ impl Registry {
     pub(crate) async fn start_fresh(self: &Arc<Self>) {
         let fresh: Vec<Fresh> = std::mem::take(&mut *self.chain_fresh.locked());
         for f in fresh {
+            // Looked at again on the next tick, its item kept for it meanwhile.
+            let what = match self.backlog.locked().get(f.item) {
+                Ok(i) => format!("#{} {}", i.number, i.title),
+                Err(_) => "a chain's next piece".to_owned(),
+            };
+            if (self.memory_held(&format!("item {}", f.item), &what, None)).is_some() {
+                self.continuing.locked().insert(f.item, Instant::now());
+                self.chain_fresh.locked().push(f);
+                continue;
+            }
             if let Err(e) = self.backlog.locked().note(
                 f.item,
                 "valkyrie",
