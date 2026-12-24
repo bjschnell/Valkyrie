@@ -11,6 +11,7 @@ valk todo launch 1         # claude in a worktree on fix/1-tab-rename-…, with 
 valk todo edit 1 -k chore  # reword it (-t, -b), change its kind or repository
 valk todo add -k spike "Can we drop sqlite?"  # explore and write up; no code, follow-ups once you accept a direction
 valk todo add -k debt "Split the big match in supervise"  # behaviour-preserving cleanup, on refactor/
+valk todo add --parent 12 "The settings page"  # a piece of #12, with its own branch and pull request
 valk todo ship 1           # done: the worktree goes if it's clean, the branch if merged
 valk todo take 4 -b fix/x  # an agent says it's on #4 (and --pr URL once it's open)
 valk todo take 4 --steal   # one session per item: hand #4 to your session anyway
@@ -38,6 +39,12 @@ and takes it in one go (`--take`), so its card follows the work; `ship --merged`
 lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
+
+Work that needs more than one pull request is filed as one feature item with a piece
+for each, and agents are told to do the same, with a short "Done when:" list in each
+piece. When an agent files an item without a parent while it's on another, `valk todo
+add` prints the command that makes it a piece; it never decides that itself, and says
+nothing for a bug, which is usually a separate find.
 
 A feature of several items reads best on Backlog's Features tab (web:
 Board · Features · Flow; TUI: `]` to Features). Each item hangs under the item it's a piece
