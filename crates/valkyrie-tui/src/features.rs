@@ -122,7 +122,7 @@ fn stands(item: &Item, lane: Lane, next: bool, seen: &Seen) -> Stands {
         Lane::Running => {
             let frame = seen.now / crate::SPIN_EVERY.as_millis() as u64;
             let mark = state_icon(AgentState::Working, frame as usize);
-            says(mark, "in progress", t.working)
+            says(mark, "running", t.working)
         }
         Lane::Review if item.pr_closed => says("○", "PR closed", t.muted),
         Lane::Review => match &item.pr {
@@ -269,7 +269,7 @@ fn heading(
     let (done, of) = f.progress();
     // Finished first, then by whose move it is, as the web draws them.
     let mut cells: Vec<(u8, Color)> = f
-        .nodes
+        .pieces()
         .iter()
         .map(|(_, i)| {
             let lane = crate::backlog::lane(i, seen.sessions, seen.boot);
