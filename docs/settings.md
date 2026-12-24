@@ -35,6 +35,19 @@ Press `,` to open the settings panel. You can change:
   doing: running, starting, off, stood aside for an old `valk-web` service it
   couldn't remove (`valk setup web --remove` takes it away), or port taken. A tailnet IP stays a `web_listen` you set in the file; the
   page shows it and keeps it until you pick another
+- other machines ([Connecting your machines](machines.md)):
+  - `host_listen` (`true`/`false`, off by default): Let my other machines
+    connect, the last row of the web server page. On, the web server also
+    listens on this machine's tailnet addresses, for your own machines only.
+  - `host_port` (default 7879): the port it listens on.
+  - `hosts`: the machines this one's web app connects to, by tailnet name, with
+    `:port` when it isn't 7879: `hosts = ["box", "laptop:7900"]`. Settings →
+    Connections in the web app, or Connections in valk, adds and removes them.
+    It holds no secrets; each browser keeps its own pairing with each machine.
+  - `chat_host` (empty for this machine): the machine new chats start on, one
+    of `hosts`. Settings → Chat host in the web app, or `,` on the Chat page in
+    valk ([Chatting on another machine](chat.md#chatting-on-another-machine)).
+    Taking that machine off `hosts` sets it back to this one.
 - automatically update (`follow_main`, `on`/`off`, off by default; Linux and
   macOS): the daemon brings itself up to date (a new release on stable, a new
   edge build on edge, main from a checkout) and switches to it once no agent is
