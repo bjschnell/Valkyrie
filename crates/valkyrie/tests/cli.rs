@@ -1,6 +1,8 @@
 //! The real binary: `valk hook` contract (ADR-0005), `valk setup codex` and `valk setup copilot`.
 #![cfg(unix)]
 
+mod common;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -73,15 +75,35 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// Every test starts `valk` with [`common::outside_session`]: one that doesn't
+/// writes to the user's real store when an agent runs it, and passes on CI, which
+/// has no session around it (backlog #557).
+#[test]
+fn tests_start_valk_outside_the_session_they_run_in() {
+    let raw = ["BIN", "\"setsid\""].map(|program| format!("Command::new({program})"));
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for entry in std::fs::read_dir(tests).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            assert!(
+                !raw.iter().any(|r| line.contains(r)),
+                "{}:{}: use common::outside_session",
+                path.display(),
+                n + 1
+            );
+        }
+    }
+}
+
 fn valk(socket: &Path, state: &Path) -> Command {
-    let mut cmd = Command::new(BIN);
+    let mut cmd = common::outside_session(BIN);
     cmd.env("VALK_SOCKET", socket)
         .env("XDG_STATE_HOME", state)
-        .env("XDG_CONFIG_HOME", state.join("config"))
-        .env_remove("VALK_SESSION")
-        .env_remove("VALK_SESSION_HOOKS")
-        .env_remove("VALK_PROFILE")
-        .env_remove("VALK_PROJECT_CONTEXT");
+        .env("XDG_CONFIG_HOME", state.join("config"));
     cmd
 }
 
@@ -334,7 +356,11 @@ fn hook_reaches_the_daemon_quickly() {
         .map(|e| e.unwrap().path())
         .find(|p| p.to_string_lossy().ends_with(".events.jsonl"))
         .unwrap();
-    let out = Command::new(BIN).arg("replay").arg(&log).output().unwrap();
+    let out = common::outside_session(BIN)
+        .arg("replay")
+        .arg(&log)
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{out:?}");
     let report = String::from_utf8(out.stdout).unwrap();
     assert!(report.contains("needs input"), "{report}");
@@ -407,7 +433,7 @@ fn setup_copilot_writes_its_own_file_and_remove_deletes_it() {
     // Another file in the folder is never touched.
     std::fs::write(hooks.join("mine.json"), r#"{"version":1,"hooks":{}}"#).unwrap();
     let setup = |exe: &str, extra: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .env("COPILOT_HOME", &dir)
             .args(["setup", "copilot", "--exe", exe])
             .args(extra)
@@ -462,7 +488,7 @@ fn setup_codex_installs_backs_up_and_removes() {
     )
     .unwrap();
     let setup = |extra: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .env("CODEX_HOME", &dir)
             .args(["setup", "codex", "--exe", "/opt/valk"])
             .args(extra)
@@ -503,7 +529,7 @@ fn setup_codex_installs_backs_up_and_removes() {
     setup(&["--remove"]);
     // Removing from a hooks.json that doesn't exist creates nothing.
     let empty = dir.join("empty");
-    let out = Command::new(BIN)
+    let out = common::outside_session(BIN)
         .env("CODEX_HOME", &empty)
         .args(["setup", "codex", "--remove"])
         .output()
@@ -528,7 +554,7 @@ fn setup_claude_installs_once_keeps_the_rest_and_removes() {
     let theirs = r#"{"model":"opus","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"theirs"}]}]}}"#;
     std::fs::write(&settings, theirs).unwrap();
     let setup = |exe: &str, extra: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .env("CLAUDE_CONFIG_DIR", &dir)
             .args(["setup", "claude", "--exe", exe])
             .args(extra)
@@ -581,7 +607,7 @@ fn setup_claude_installs_once_keeps_the_rest_and_removes() {
 
     // Taking it out where there is no settings file creates none.
     let empty = dir.join("empty");
-    let out = Command::new(BIN)
+    let out = common::outside_session(BIN)
         .env("CLAUDE_CONFIG_DIR", &empty)
         .args(["setup", "claude", "--remove"])
         .output()
@@ -808,7 +834,7 @@ fn recorded_sessions_meet_the_accuracy_gate() {
         let Some(stem) = name.strip_suffix(".events.jsonl") else {
             continue;
         };
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .arg("replay")
             .arg(&path)
             .arg("--labels")
@@ -858,11 +884,9 @@ fn auto_started_daemon_is_detached_and_found_without_a_runtime_dir() {
     let dir = temp("detach");
     let mut reap = Reap(None, dir.clone());
     let run = |args: &[&str]| {
-        let out = Command::new(BIN)
+        let out = common::outside_session(BIN)
             .args(args)
-            .env_remove("VALK_SOCKET")
             .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("VALK_SESSION")
             .env("XDG_STATE_HOME", &dir)
             .output()
             .unwrap();
@@ -923,13 +947,9 @@ fn the_daemon_keeps_its_web_app_across_an_upgrade() {
     let settings = config.join("valkyrie/settings.toml");
     std::fs::write(&settings, format!("web_listen = \"{addr}\"\n")).unwrap();
     let cmd = || {
-        let mut cmd = Command::new(BIN);
+        let mut cmd = common::outside_session(BIN);
         cmd.env("XDG_STATE_HOME", &dir)
-            .env("XDG_CONFIG_HOME", &config)
-            .env_remove("VALK_SOCKET")
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_SESSION_HOOKS")
-            .env_remove("VALK_WEB_SERVER");
+            .env("XDG_CONFIG_HOME", &config);
         cmd
     };
     let log = dir.join("daemon.log");
@@ -1310,7 +1330,7 @@ fn a_detached_valk_web_prints_no_pairing_link() {
     let d = Daemon::start_with("detached-web", &["--web", &addr]);
     let out = d.dir.join("web.out");
     // The shell leaves at once, so `valk web` is an orphan in a session of its own.
-    Command::new("sh")
+    common::outside_session("sh")
         .arg("-c")
         .arg(r#"setsid "$0" web >"$1" 2>&1 </dev/null &"#)
         .arg(BIN)
@@ -1318,7 +1338,6 @@ fn a_detached_valk_web_prints_no_pairing_link() {
         .env("VALK_SOCKET", &d.socket)
         .env("XDG_STATE_HOME", &d.dir)
         .env("XDG_CONFIG_HOME", d.dir.join("config"))
-        .env_remove("VALK_SESSION")
         .status()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(40);
@@ -2158,15 +2177,11 @@ fn the_daemon_retires_a_valk_web_unit_and_takes_its_address() {
         std::env::var("PATH").unwrap_or_default()
     );
     let mut daemon = KillOnDrop(
-        Command::new(BIN)
+        common::outside_session(BIN)
             .arg("daemon")
             .env("XDG_STATE_HOME", &dir)
             .env("XDG_CONFIG_HOME", &config)
             .env("PATH", path)
-            .env_remove("VALK_SOCKET")
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_SESSION_HOOKS")
-            .env_remove("VALK_WEB_SERVER")
             .stderr(std::fs::File::create(dir.join("daemon.log")).unwrap())
             .spawn()
             .unwrap(),
@@ -2248,13 +2263,9 @@ fn the_daemon_starts_the_web_app_on_localhost_until_it_is_turned_off() {
     let settings = config.join("valkyrie/settings.toml");
     std::fs::write(&settings, format!("web_listen = \"{addr}\"\n")).unwrap();
     let cmd = || {
-        let mut cmd = Command::new(BIN);
+        let mut cmd = common::outside_session(BIN);
         cmd.env("XDG_STATE_HOME", &dir)
-            .env("XDG_CONFIG_HOME", &config)
-            .env_remove("VALK_SOCKET")
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_SESSION_HOOKS")
-            .env_remove("VALK_WEB_SERVER");
+            .env("XDG_CONFIG_HOME", &config);
         cmd
     };
     let log = dir.join("daemon.log");

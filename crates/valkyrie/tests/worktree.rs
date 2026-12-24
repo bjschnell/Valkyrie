@@ -165,13 +165,12 @@ fn prunes_only_merged_clean_idle_worktrees_and_only_for_the_user() {
 
     // Every call names the throwaway daemon: VALK_SOCKET may point at a real one.
     let valk = |args: &[&str]| {
-        Command::new(BIN)
+        common::outside_session(BIN)
             .arg("--socket")
             .arg(&socket)
             .args(args)
             .current_dir(&repo)
             .env("XDG_STATE_HOME", &state)
-            .env_remove("VALK_SESSION")
             .output()
             .unwrap()
     };
@@ -272,12 +271,10 @@ fn prunes_only_merged_clean_idle_worktrees_and_only_for_the_user() {
             socket.display()
         );
         let (line, _go) = common::after_setsid(&line);
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("XDG_STATE_HOME", &state)
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

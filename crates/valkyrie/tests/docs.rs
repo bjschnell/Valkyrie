@@ -104,14 +104,12 @@ fn an_agent_writes_and_edits_docs_and_only_the_user_moves_them() {
     // A human: on a terminal of its own, outside every session (as in context.rs).
     let human = |line: &str| {
         let (line, _go) = common::after_setsid(line);
-        let status = Command::new("setsid")
+        let status = common::outside_session("setsid")
             .args(["-f", "script", "-qec", &line, "/dev/null"])
             .current_dir(&repo)
             .env("PATH", &path)
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("VALK_SOCKET", dir.join("run/v.sock"))
-            .env_remove("VALK_SESSION")
-            .env_remove("VALK_CONTEXT")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
