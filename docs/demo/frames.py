@@ -11,6 +11,7 @@ Needs rsvg-convert (librsvg), ImageMagick's `magick`, and ffmpeg.
 """
 
 import json
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,20 @@ FRAMES = [
     ("demo-3", 2.6, "Answered, here or with one tap on your phone. Back to work, out of the queue."),
     ("demo-4", 3.2, "♪ checkout-ui finishes and joins the queue, with a summary of what changed."),
 ]
+
+
+def scrub(rows):
+    """Put a made-up name in place of this machine's, which the header shows."""
+    host = socket.gethostname().split(".")[0]
+    fake = "home".ljust(len(host))[: len(host)]
+    for row in rows:
+        syms = "".join(c[0] if len(c[0]) == 1 else "\0" for c in row)
+        i = syms.find(host + " ·")
+        while i != -1:
+            for k, ch in enumerate(fake):
+                row[i + k][0] = ch
+            i = syms.find(host + " ·", i + 1)
+    return rows
 
 
 def svg(rows, caption):
@@ -88,7 +103,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         pngs, delays, colors = [], [], set()
         for name, seconds, caption in FRAMES:
-            rows = json.loads((frames_dir / f"{name}.json").read_text())
+            rows = scrub(json.loads((frames_dir / f"{name}.json").read_text()))
             colors |= {c for row in rows for cell in row for c in cell[1:3] if c}
             src, png = Path(tmp, f"{name}.svg"), Path(tmp, f"{name}.png")
             src.write_text(svg(rows, caption))
