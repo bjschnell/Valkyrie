@@ -350,7 +350,7 @@ mod tests {
     #[tokio::test]
     async fn a_closed_port_is_nothing() {
         let dir = scratch("nothing");
-        let (_held, addr) = crate::tests::refusing();
+        let addr = crate::tests::refusing();
         assert_eq!(check_in(&dir, addr).await.unwrap(), Local::Nothing);
         std::fs::remove_dir_all(&dir).unwrap();
     }

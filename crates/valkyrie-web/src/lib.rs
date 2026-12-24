@@ -2583,13 +2583,11 @@ mod tests {
         addr
     }
 
-    /// An address that refuses connections for as long as the socket is held: bound,
-    /// so no other test is handed its port, and never listening.
-    pub(crate) fn refusing() -> (tokio::net::TcpSocket, SocketAddr) {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let at = socket.local_addr().unwrap();
-        (socket, at)
+    /// An address that refuses connections. Port 1 is never handed out as a free
+    /// one, so no other test can be listening there. (A port held without listening
+    /// won't do: macOS leaves a caller waiting instead of refusing.)
+    pub(crate) fn refusing() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 1))
     }
 
     pub(crate) fn test_app(name: &str) -> App {

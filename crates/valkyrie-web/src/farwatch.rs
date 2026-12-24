@@ -302,7 +302,7 @@ mod tests {
     /// Nothing listening: said plainly, never with the token in it.
     #[tokio::test]
     async fn a_host_that_isnt_there_is_away() {
-        let (_held, at) = crate::tests::refusing();
+        let at = crate::tests::refusing();
         let held = Arc::new(Mutex::new(Some("s3cret".to_owned())));
         let mut news = follow_from(vec!["box:7900".into()], source(at, &held));
         let HostSaid::Away(why) = next(&mut news).await else {
