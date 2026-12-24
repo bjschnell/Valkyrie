@@ -9,6 +9,7 @@ import { ChatSection } from "./components/Chats";
 import { WikiView } from "./components/Wiki";
 import { SupervisorView } from "./components/Supervisor";
 import { Watch } from "./components/Watch";
+import { Work } from "./components/Work";
 import { DocView, DocsList } from "./components/Docs";
 import { Inbox } from "./components/Inbox";
 import { Launcher } from "./components/Launcher";
@@ -51,7 +52,8 @@ type Route =
   | { page: "start" }
   | { page: "settings" }
   | { page: "connections"; pair?: string }
-  | { page: "backlog"; tab?: "features" | "flow"; feature?: number }
+  | { page: "backlog" }
+  | { page: "work"; tab: "flow" | "features"; feature?: number }
   | { page: "decisions"; shelf: MemoryShelf | null }
   | { page: "docs" }
   | { page: "past"; find: boolean }
@@ -69,8 +71,8 @@ type Route =
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
  * beside the Inbox when there's room (the launcher when there isn't), `#/start` Start agents over the Inbox,
- * `#/settings` settings, `#/backlog` the backlog, `#/backlog/features` and `#/backlog/flow` its Features and Flow tabs
- * (`#/backlog/features/12`: the feature item 12 is in),
+ * `#/settings` settings, `#/backlog` the backlog, `#/work` the work under way (Flow), with `#/work/features`
+ * (`#/work/features/12`: the feature item 12 is in) and `#/work/watch`,
  * `#/backlog/new` and `#/backlog/3` writing an item down and changing item 3.
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
@@ -98,8 +100,8 @@ function route(): Route {
   if (hash === HASH.watch) return { page: "watch" };
   if (hash === HASH.backlog) return { page: "backlog" };
   const feature = parseFeatureHash(hash);
-  if (feature !== undefined) return { page: "backlog", tab: "features", feature: feature ?? undefined };
-  if (hash === HASH.flow) return { page: "backlog", tab: "flow" };
+  if (feature !== undefined) return { page: "work", tab: "features", feature: feature ?? undefined };
+  if (hash === HASH.flow) return { page: "work", tab: "flow" };
   const shelf = memoryShelf(hash);
   if (shelf !== undefined) return { page: "decisions", shelf };
   if (hash === HASH.docs) return { page: "docs" };
@@ -120,15 +122,17 @@ function route(): Route {
   return { page: "inbox" };
 }
 
-/** Which of the five sections a page is in. */
+/** Which of the seven sections a page is in. */
 function navKey(r: Route): NavKey | null {
   switch (r.page) {
     case "inbox":
     case "session":
     case "review":
     case "run":
-    case "watch":
       return "inbox";
+    case "work":
+    case "watch":
+      return "work";
     case "chat":
     case "chat-session":
     case "chat-past":
@@ -161,7 +165,7 @@ function navKey(r: Route): NavKey | null {
 
 /** Pages reached from the nav, where a phone shows its tab bar. Deeper pages
  * (a session, a doc, an item) keep their back arrow and the whole screen. */
-const TOP = new Set<Route["page"]>(["inbox", "chat", "watch", "backlog", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings", "connections"]);
+const TOP = new Set<Route["page"]>(["inbox", "chat", "watch", "backlog", "work", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings", "connections"]);
 
 /** How deep a page is, so a transition knows forward from back. */
 const depth = (r: Route) => (TOP.has(r.page) ? 0 : r.page === "review" ? 2 : 1);
@@ -350,7 +354,7 @@ export function App() {
     if (!desktop || !paired) setPalette(false);
   }, [desktop, paired]);
 
-  // g then i, b, j, m or h goes to a section (#249), when you aren't typing. Not on
+  // g then i, c, b, w, j, m or h goes to a section (#249), when you aren't typing. Not on
   // a session or its review, where g is the page's own (top of the screen).
   const page = at.page;
   useEffect(() => {
@@ -507,7 +511,8 @@ export function App() {
       {at.page === "chat-session" && <ChatSection open={at.id} host={at.host} />}
       {at.page === "chat-past" && <ChatSection open={null} past={at.key} host={at.host} />}
       {at.page === "connections" && <Settings connections pair={at.pair} />}
-      {at.page === "backlog" && <Backlog tab={at.tab} feature={at.feature} />}
+      {at.page === "backlog" && <Backlog />}
+      {at.page === "work" && <Work tab={at.tab} feature={at.feature} />}
       {at.page === "decisions" && <DecisionList shelf={at.shelf} />}
       {at.page === "docs" && <DocsList />}
       {at.page === "past" && <HistoryView find={at.find} />}

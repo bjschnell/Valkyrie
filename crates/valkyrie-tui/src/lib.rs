@@ -3796,6 +3796,9 @@ impl App {
             Section::Chat
         } else if self.jobs_page.is_some() && self.reports_page.is_none() {
             Section::Jobs
+        } else if self.watch.is_some() || self.backlog.as_ref().is_some_and(|p| p.filter.is_work())
+        {
+            Section::Work
         } else if self.backlog.is_some() || self.prs.is_some() {
             Section::Backlog
         } else if self.docs_shown() || self.wiki.is_some() || self.memory.is_some() {
@@ -3820,7 +3823,7 @@ impl App {
             && self.batch.is_none()
             && self.supervisor.is_none()
             && self.reports_page.is_none()
-            && self.watch.is_none()
+            && self.watch.as_ref().is_none_or(watch::Page::at_list)
             && self.jobs_page.as_ref().is_none_or(jobs::Page::at_list)
             && self.chats_page.as_ref().is_none_or(chats::Page::at_list)
             && self.backlog.as_ref().is_none_or(backlog::Page::at_list)
@@ -3831,7 +3834,7 @@ impl App {
             && self.prs.as_ref().is_none_or(prs::Page::at_list)
     }
 
-    /// `g i/c/b/j/m/h` go to a section and `[ ]` cycle the section's tabs, before
+    /// `g i/c/b/w/j/m/h` go to a section and `[ ]` cycle the section's tabs, before
     /// the page has the keys; `g g` is the page's own `g` (to the top). Returns
     /// the keys left for the page, from the first one that isn't these.
     async fn section_keys(&mut self, bytes: Vec<u8>) -> Option<Vec<u8>> {
@@ -3859,9 +3862,13 @@ impl App {
             } else if key == b"g" {
                 self.g_pending = true;
                 self.status =
-                    "g: i inbox · c chat · b backlog · j jobs · m memory · h history".into();
+                    "g: i inbox · c chat · b backlog · w work · j jobs · m memory · h history"
+                        .into();
             } else if (key == b"[" || key == b"]")
-                && matches!(self.section(), Section::Memory | Section::Backlog)
+                && matches!(
+                    self.section(),
+                    Section::Memory | Section::Backlog | Section::Work
+                )
             {
                 self.cycle_tab(key == b"]").await;
             } else {
@@ -4024,6 +4031,7 @@ impl App {
             Section::Inbox => {}
             Section::Chat => self.open_chats().await,
             Section::Backlog => self.open_backlog().await,
+            Section::Work => self.open_work(WORK_TABS[0]).await,
             Section::Jobs => self.open_jobs().await,
             Section::Memory => self.open_memory(memory::Tab::Decisions).await,
             Section::History => self.open_digest().await,
@@ -4031,10 +4039,20 @@ impl App {
     }
 
     /// `]` (forward) or `[` in Memory (Decisions, Skills, Docs, Wiki) or
-    /// Backlog (its filter row: All to Flow, then Pull
-    /// requests): the next or last stop. History's are its window, which its
+    /// Backlog (its filter row: All to Review, then Pull requests) or Work (Flow,
+    /// Features, Watch): the next or last stop. History's are its window, which its
     /// page keeps.
     async fn cycle_tab(&mut self, forward: bool) {
+        if self.section() == Section::Work {
+            let at = WORK_TABS
+                .iter()
+                .position(|&tab| tab == self.work_tab())
+                .unwrap_or(0);
+            let n = WORK_TABS.len();
+            let next = if forward { at + 1 } else { at + n - 1 } % n;
+            self.open_work(WORK_TABS[next]).await;
+            return;
+        }
         if self.section() == Section::Backlog {
             match backlog::Filter::step(self.backlog.as_ref().map(|p| p.filter), forward) {
                 Some(filter) => {
@@ -4047,7 +4065,6 @@ impl App {
                         page.cursor = 0;
                         page.armed = None;
                     }
-                    self.load_flow().await;
                 }
                 None => {
                     self.backlog = None;
@@ -4604,6 +4621,22 @@ impl App {
     /// one on screen bold and underlined, the Inbox count in the ask color.
     /// Under 100 columns the others are a letter. Also where each name is.
     fn strip_line(&self, width: u16, now: u64) -> (Line<'static>, Vec<(u16, u16, Section)>) {
+        let narrow = width < 100;
+        let full = self.strip_with(width, now, narrow);
+        // A letter for the other sections too, rather than cut this one's tabs.
+        if !narrow && full.0.width() > width as usize {
+            return self.strip_with(width, now, true);
+        }
+        full
+    }
+
+    /// The strip, the sections not on screen a letter each when `short`.
+    fn strip_with(
+        &self,
+        width: u16,
+        now: u64,
+        short: bool,
+    ) -> (Line<'static>, Vec<(u16, u16, Section)>) {
         let t = self.settings.theme;
         // The rune as an accent chip, then the name where there's room (#286).
         let rune = match &t.rain {
@@ -4621,7 +4654,7 @@ impl App {
             spans.push(if narrow { " " } else { "  " }.into());
             let from = Line::from(spans.clone()).width() as u16;
             let on = section == here;
-            let name = match (narrow && !on, section) {
+            let name = match (short && !on, section) {
                 (true, Section::Inbox) => "Inbox".to_string(),
                 (true, s) => s.name()[..1].to_string(),
                 (false, s) => s.name().to_string(),
@@ -4664,6 +4697,10 @@ impl App {
                     },
                     self.prs.is_some(),
                 )])
+                .collect(),
+            Section::Work => WORK_TABS
+                .iter()
+                .map(|&tab| (tab.label().to_string(), tab == self.work_tab()))
                 .collect(),
             Section::Memory => MEMORY_TABS
                 .iter()
@@ -7164,6 +7201,30 @@ impl App {
         page.launches = self.launches.clone();
         self.backlog = Some(page);
         self.backlog_facts().await;
+    }
+
+    /// Work's tab on screen (backlog #575).
+    fn work_tab(&self) -> WorkTab {
+        match &self.backlog {
+            Some(p) if p.filter.is_work() => WorkTab::Items(p.filter),
+            _ => WorkTab::Watch,
+        }
+    }
+
+    /// Opens one of Work's tabs in place of the one open.
+    async fn open_work(&mut self, tab: WorkTab) {
+        self.backlog = None;
+        self.watch = None;
+        match tab {
+            WorkTab::Items(filter) => {
+                self.open_backlog().await;
+                if let Some(page) = &mut self.backlog {
+                    page.filter = filter;
+                }
+                self.load_flow().await;
+            }
+            WorkTab::Watch => self.open_watch().await,
+        }
     }
 
     /// What the backlog's Flow stop shows besides the items and sessions: the PRs'
@@ -12035,23 +12096,26 @@ enum Hit {
     Section(Section),
 }
 
-/// The four sections of home (spec: Four sections), each a page; the Inbox is
+/// The sections of home (spec: Four sections; Chat, Jobs and Work came later), each a page; the Inbox is
 /// home itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Inbox,
     Chat,
     Backlog,
+    /// How what's under way is going (backlog #575).
+    Work,
     Jobs,
     Memory,
     History,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    const ALL: [Section; 7] = [
         Section::Inbox,
         Section::Chat,
         Section::Backlog,
+        Section::Work,
         Section::Jobs,
         Section::Memory,
         Section::History,
@@ -12062,6 +12126,7 @@ impl Section {
             Section::Inbox => "Inbox",
             Section::Chat => "Chat",
             Section::Backlog => "Backlog",
+            Section::Work => "Work",
             Section::Jobs => "Jobs",
             Section::Memory => "Memory",
             Section::History => "History",
@@ -12074,12 +12139,37 @@ impl Section {
             Section::Inbox => b"i",
             Section::Chat => b"c",
             Section::Backlog => b"b",
+            Section::Work => b"w",
             Section::Jobs => b"j",
             Section::Memory => b"m",
             Section::History => b"h",
         }
     }
 }
+
+/// One of Work's tabs: Flow and Features are the backlog page's rows drawn their
+/// own way; Watch is a page of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkTab {
+    Items(backlog::Filter),
+    Watch,
+}
+
+impl WorkTab {
+    fn label(self) -> &'static str {
+        match self {
+            WorkTab::Items(filter) => filter.label(),
+            WorkTab::Watch => "Watch",
+        }
+    }
+}
+
+/// Work's tabs in the order `]` goes through them, as on the web.
+const WORK_TABS: [WorkTab; 3] = [
+    WorkTab::Items(backlog::Filter::Flow),
+    WorkTab::Items(backlog::Filter::Features),
+    WorkTab::Watch,
+];
 
 /// One of Memory's tabs: Decisions and Skills are the memory page's;
 /// Docs and Wiki are pages of their own.
@@ -14818,7 +14908,9 @@ mod tests {
         let wide = strip(&app, 120);
         assert!(wide.contains("ᛒ") && wide.contains("Inbox 1"), "{wide}");
         assert!(
-            wide.contains("VALKYRIE   Inbox 1    Chat    Backlog    Jobs    Memory    History"),
+            wide.contains(
+                "VALKYRIE   Inbox 1    Chat    Backlog    Work    Jobs    Memory    History"
+            ),
             "{wide}"
         );
         assert!(
@@ -14828,7 +14920,10 @@ mod tests {
         );
         // Narrow, the others are a letter; the one on screen keeps its name.
         let narrow = strip(&app, 80);
-        assert!(narrow.contains("Inbox 1   C   B   J   M   H"), "{narrow}");
+        assert!(
+            narrow.contains("Inbox 1   C   B   W   J   M   H"),
+            "{narrow}"
+        );
         assert!(
             !narrow.contains("VALKYRIE"),
             "no room for the name: {narrow}"
@@ -14852,6 +14947,34 @@ mod tests {
         assert!(app.backlog.is_none());
         app.on_input(b"gb".to_vec()).await;
         assert_eq!(app.section(), Section::Backlog);
+        // `g w`: Work (backlog #575), Flow first, then Features and Watch by `]`.
+        app.on_input(b"gw".to_vec()).await;
+        assert_eq!(
+            (app.section(), app.work_tab()),
+            (Section::Work, WorkTab::Items(backlog::Filter::Flow))
+        );
+        assert!(strip(&app, 120).contains("Flow · Features · Watch"));
+        app.on_input(b"]".to_vec()).await;
+        assert_eq!(app.work_tab(), WorkTab::Items(backlog::Filter::Features));
+        app.on_input(b"]".to_vec()).await;
+        assert!(app.watch.is_some() && app.backlog.is_none());
+        assert_eq!(
+            (app.section(), app.work_tab()),
+            (Section::Work, WorkTab::Watch)
+        );
+        app.on_input(b"]".to_vec()).await;
+        assert_eq!(
+            app.work_tab(),
+            WorkTab::Items(backlog::Filter::Flow),
+            "round"
+        );
+        assert!(app.watch.is_none());
+        app.on_input(b"[".to_vec()).await;
+        assert!(app.watch.is_some(), "[ from Flow");
+        app.on_input(b"gb".to_vec()).await;
+        assert_eq!(app.section(), Section::Backlog, "from Watch too");
+        assert!(app.watch.is_none());
+        assert_eq!(app.backlog.as_ref().unwrap().filter, backlog::Filter::All);
         // Across reads: `g`, then `i`, goes home.
         app.on_input(b"g".to_vec()).await;
         assert!(app.g_pending);
@@ -14893,9 +15016,16 @@ mod tests {
             wide.contains("Decisions · Review · Skills · Docs · Wiki · Lessons  [ ]"),
             "{wide}"
         );
-        // Short of room, the `[ ]` hint goes before a tab is cut.
-        let tight = strip(&app, 120);
-        assert!(tight.trim_end().ends_with("Wiki · Lessons"), "{tight}");
+        // Short of room, the other sections are a letter before a tab is cut.
+        let tight = strip(&app, 110);
+        assert!(
+            tight.contains("Inbox 1    C    B    W    J    Memory    H"),
+            "{tight}"
+        );
+        assert!(
+            tight.contains("Decisions · Review · Skills · Docs · Wiki · Lessons"),
+            "{tight}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

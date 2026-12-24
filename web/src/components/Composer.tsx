@@ -18,7 +18,7 @@ import {
 } from "../lib/compose";
 import { repoChoices } from "../lib/repos";
 import { age } from "../lib/time";
-import { addItem, chatSettings, launchItem, startChat, startTask, statusOn, supervisorLog, supervisorWatch, toast, useApp } from "../store";
+import { addItem, chatSettings, launchItem, startChat, startShell, startTask, statusOn, supervisorLog, supervisorWatch, toast, useApp } from "../store";
 import { useCached } from "../cache";
 import { useRepos } from "./Repos";
 import { MAC } from "./Terminal";
@@ -92,6 +92,7 @@ export function useOffered(): Set<number> {
  * yours. A line and Enter starts a session, in its own worktree when it has a
  * repo (named in the line or picked; none otherwise, backlog #292); ⌘/Ctrl+Enter
  * files it to the backlog; `#` finds an item; several lines go to Start agents.
+ * Empty, it also offers a plain shell (#576), as the launcher does.
  * `phone` is the slim one pinned over the tab bar. `chat` starts its place on
  * Chat (#452): the line starts a chat in the home folder, nothing guesses a
  * repo, and it changes only when you change the place chip.
@@ -193,6 +194,18 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
         location.hash = `#/s/${id}`;
       } catch (e) {
         toast(`Couldn't start: ${(e as Error).message}`);
+      }
+    });
+
+  // No task and no agent: a plain shell, where the place chip says (#576).
+  const shell = () =>
+    run(async () => {
+      try {
+        const id = await startShell(repo);
+        navigator.vibrate?.(10);
+        location.hash = `#/s/${id}`;
+      } catch (e) {
+        toast(`Couldn't start the shell: ${(e as Error).message}`);
       }
     });
 
@@ -360,6 +373,18 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
               chips
             )}
             <span className="composer-gap" />
+            {what.kind === "empty" && !inChat && (
+              <button
+                className="ghost composer-shell"
+                disabled={busy || offline}
+                onClick={() => void shell()}
+                // The Inbox's Enter is for its list; this one presses the button.
+                onKeyDown={(e) => e.key === "Enter" && e.stopPropagation()}
+                title={`Open a terminal in ${repo ? base(repo) : "your home folder"}, no agent`}
+              >
+                Shell
+              </button>
+            )}
             {what.kind !== "empty" && !inChat && (
               <button className="ghost composer-file" disabled={busy || offline} onClick={() => void file()} title={`${mod}+Enter`}>
                 File to backlog <kbd>{mod}↵</kbd>
