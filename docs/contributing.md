@@ -21,7 +21,9 @@ valk web up    # waits for it, then prints 127.0.0.1:8833
 ```
 
 [DESIGN.md](../DESIGN.md) is the design and its history, and [docs/adr](adr)
-holds the architecture decisions. Commits follow Conventional Commits, and versions
+holds the architecture decisions: why each was made at the time, open to being
+reversed ([ADR-0027](adr/0027-decisions-are-past-reasoning.md)). Start a new one from
+[the template](adr/template.md). Commits follow Conventional Commits, and versions
 follow semver; [docs/releasing.md](releasing.md) says how both work and how a
 release is cut.
 
