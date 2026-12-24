@@ -105,7 +105,12 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
         return Ok(());
     }
     // Before `slim`, which cuts long commands short.
-    let guard = merge_guard(agent, &mut payload, &crate::guard::Git);
+    let reviewer = std::env::var_os(valkyrie_daemon::piece_review::REVIEWER_ENV).is_some();
+    let repo: &dyn crate::guard::Repo = match reviewer {
+        true => &crate::guard::ReadOnly,
+        false => &crate::guard::Git,
+    };
+    let guard = merge_guard(agent, &mut payload, repo);
     // What the agent sent, before a Codex failure is renamed.
     let event = payload["hook_event_name"]
         .as_str()
@@ -174,6 +179,14 @@ fn merge_guard(agent: &str, payload: &mut Value, repo: &dyn crate::guard::Repo) 
     let cwd = PathBuf::from(payload["cwd"].as_str()?);
     let hit = crate::guard::check(command, &cwd, repo)?;
     let (decision, reason) = match agent {
+        _ if repo.no_pushes() => (
+            "deny",
+            format!(
+                "{} You're reviewing this pull request: don't change or merge it. Answer with \
+                 `valk verdict` instead.",
+                hit.what()
+            ),
+        ),
         "claude" => (
             "ask",
             format!(
@@ -1302,6 +1315,27 @@ mod tests {
             payload["valk_merge_guard"],
             json!({"kind": "merge", "decision": "ask"})
         );
+    }
+
+    /// A reviewer (backlog #571) may push nothing, and gets no confirm to wait at.
+    #[test]
+    fn a_reviewers_pushes_and_merges_are_refused() {
+        let ask = |command: &str| {
+            let mut payload = serde_json::json!({
+                "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/w",
+                "tool_input": {"command": command},
+            });
+            merge_guard("claude", &mut payload, &crate::guard::ReadOnly)
+        };
+        for command in [
+            "git push origin HEAD:feat/x",
+            "gh pr merge 12",
+            "cd a && git push",
+        ] {
+            let out = ask(command).expect(command);
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+        }
+        assert!(ask("git fetch origin && git diff main...HEAD").is_none());
     }
 
     #[test]

@@ -13,7 +13,7 @@ import { HOME } from "../lib/fleet";
 import { SectionTabs, type Tab } from "./Nav";
 import { HASH } from "../lib/routes";
 import { usePageKeys } from "../lib/pageKeys";
-import { followMain, statusOn, useApp, webServerConfig } from "../store";
+import { followMain, pieceReviews, statusOn, useApp, webServerConfig } from "../store";
 import type { FollowMainState, WebServerState } from "../proto";
 
 const home = () => {
@@ -196,6 +196,7 @@ function DaemonSettings() {
       <HostGate host={host}>
         <WebServerSettings key={`web${host}`} host={host} />
         <FollowMainSettings key={`follow${host}`} host={host} />
+        <PieceReviewSettings key={`reviews${host}`} host={host} />
       </HostGate>
     </>
   );
@@ -460,6 +461,46 @@ function FollowMainSettings({ host }: { host: string }) {
             <span className="row-main">
               <span className="row-name">{error ? "Couldn't change it" : state?.status}</span>
               {error && <span className="row-sub">{error}</span>}
+            </span>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Whether a second agent reviews each piece's pull request before you're asked to
+ * merge it (#571): the daemon's setting, on unless turned off to save quota. */
+function PieceReviewSettings({ host }: { host: string }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const open = useApp((s) => statusOn(s, host) === "open");
+  const apply = (next: Promise<boolean>) =>
+    next
+      .then((now) => {
+        setOn(now);
+        setError(null);
+      })
+      .catch((e: unknown) => setError(String(e instanceof Error ? e.message : e)));
+  useEffect(() => {
+    if (open) void apply(pieceReviews(undefined, host));
+  }, [open, host]);
+  return (
+    <section>
+      <h2 className="section-title">Features</h2>
+      <div className="list">
+        <button className="row" role="switch" aria-checked={on ?? false} disabled={on === null} onClick={() => void apply(pieceReviews(!on, host))}>
+          <span className="row-main">
+            <span className="row-name">Review each piece's pull request</span>
+            <span className="row-sub">{on === false ? "Off, to save quota" : "A second agent checks it before you're asked to merge"}</span>
+          </span>
+          <span className="look-check">{on && <Check />}</span>
+        </button>
+        {error && (
+          <div className="row" role="status">
+            <span className="row-main">
+              <span className="row-name">Couldn't change it</span>
+              <span className="row-sub">{error}</span>
             </span>
           </div>
         )}

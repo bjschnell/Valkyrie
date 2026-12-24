@@ -19,7 +19,7 @@ use crate::work::Pr;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use valkyrie_proto::{PrState, Reply, WatchedPr};
+use valkyrie_proto::{PieceReview, PrState, Reply, WatchedPr};
 
 /// A prediction that a merge left a PR conflicting holds this long, unless
 /// GitHub settles it first.
@@ -142,6 +142,7 @@ impl Watching {
             read_at: now,
             order: None,
             merge_note: None,
+            review: None,
         };
         let entry = match (state, self.prs.remove(url)) {
             // Unread now: what it was last read as still says the most.
@@ -158,7 +159,8 @@ impl Watching {
                 pr: WatchedPr {
                     // Kept until the pass replans.
                     order: was.as_ref().and_then(|w| w.pr.order),
-                    merge_note: was.and_then(|w| w.pr.merge_note),
+                    merge_note: was.as_ref().and_then(|w| w.pr.merge_note.clone()),
+                    review: was.and_then(|w| w.pr.review),
                     ..fresh
                 },
                 head,
@@ -166,6 +168,22 @@ impl Watching {
             },
         };
         self.prs.insert(url.to_owned(), entry);
+    }
+
+    /// `set_reviews` for some, the rest left as they are.
+    pub(crate) fn add_reviews(&mut self, reviews: HashMap<String, PieceReview>) {
+        for (url, review) in reviews {
+            if let Some(e) = self.prs.get_mut(&url) {
+                e.pr.review = Some(review);
+            }
+        }
+    }
+
+    /// Where each piece's review is, by URL (backlog #571).
+    pub(crate) fn set_reviews(&mut self, reviews: &HashMap<String, PieceReview>) {
+        for (url, e) in &mut self.prs {
+            e.pr.review = reviews.get(url).cloned();
+        }
     }
 
     /// `gh` couldn't say which PR `branch` in `project` has: the one last read for

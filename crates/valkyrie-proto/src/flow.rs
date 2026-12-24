@@ -4,7 +4,7 @@
 //! from what clients already hold; the web app mirrors it (web/src/lib/flow.ts).
 
 use crate::backlog::{Item, ItemStatus, features, order};
-use crate::{AgentState, PrState, SessionId, SessionInfo, Stage, WatchedPr, WorkSide};
+use crate::{AgentState, PieceReview, PrState, SessionId, SessionInfo, Stage, WatchedPr, WorkSide};
 use std::collections::{HashMap, HashSet};
 
 /// Finished pieces a feature still draws; the rest are a count.
@@ -228,7 +228,7 @@ pub fn flow<'a>(seen: Seen<'a>) -> Vec<Panel<'a>> {
             continue;
         }
         let mut p = panel(Head::Feature { root, orchestrator }, under, &seen);
-        hand_to_orchestrator(&mut p, seen.now_ms);
+        hand_to_orchestrator(&mut p, &seen);
         let any = |s: &[FlowState]| p.branches.iter().any(|b| s.contains(&b.state));
         let busy = any(&[FlowState::Working]);
         let moving = busy || any(&[FlowState::Waiting, FlowState::NeedsYou]);
@@ -287,8 +287,15 @@ pub const TAKES_MS: u64 = 6 * 60_000;
 /// Whether what `piece`'s agent left on `item` is for the feature's orchestrator
 /// `lead` to pick up, not the user (backlog #427, #574): while its turn runs, or
 /// for `TAKES_MS` after either stopped. Not what it handed over in its wrap-up,
-/// nor a dialog, which only the user can answer.
-pub fn led(item: &Item, piece: Option<&SessionInfo>, lead: &SessionInfo, now_ms: u64) -> bool {
+/// nor a dialog, which only the user can answer. A `review` of its pull request
+/// that just settled is left for it too (backlog #571).
+pub fn led(
+    item: &Item,
+    piece: Option<&SessionInfo>,
+    review: Option<&PieceReview>,
+    lead: &SessionInfo,
+    now_ms: u64,
+) -> bool {
     if piece.is_some_and(|s| s.id == lead.id || s.status.state == AgentState::NeedsInput) {
         return false;
     }
@@ -304,7 +311,8 @@ pub fn led(item: &Item, piece: Option<&SessionInfo>, lead: &SessionInfo, now_ms:
     match lead.status.state {
         AgentState::Working => true,
         AgentState::ReviewReady | AgentState::Idle => {
-            let left = piece.map_or(0, |s| s.status.since_ms);
+            let stopped = piece.map_or(0, |s| s.status.since_ms);
+            let left = stopped.max(review.map_or(0, |r| r.since_ms));
             now_ms.saturating_sub(left.max(lead.status.since_ms)) < TAKES_MS
         }
         _ => false,
@@ -313,7 +321,7 @@ pub fn led(item: &Item, piece: Option<&SessionInfo>, lead: &SessionInfo, now_ms:
 
 /// A piece that stopped or asks for something waits on the orchestrator while it's
 /// `led`.
-fn hand_to_orchestrator(p: &mut Panel, now_ms: u64) {
+fn hand_to_orchestrator(p: &mut Panel, seen: &Seen) {
     let Head::Feature {
         orchestrator: Some(Branch {
             session: Some(lead),
@@ -326,14 +334,41 @@ fn hand_to_orchestrator(p: &mut Panel, now_ms: u64) {
     };
     for b in &mut p.branches {
         let yours = matches!(b.state, FlowState::NeedsYou | FlowState::Stopped);
-        if yours && led(b.item, b.session, lead, now_ms) {
+        let review = review_of(b.item, seen);
+        if yours && led(b.item, b.session, review, lead, seen.now_ms) {
             (b.state, b.detail) = (FlowState::Waiting, "the orchestrator".into());
         }
     }
 }
 
+/// The review of `item`'s pull request, as last heard.
+fn review_of<'a>(item: &Item, seen: &Seen<'a>) -> Option<&'a PieceReview> {
+    let url = item.pr.as_deref()?;
+    seen.prs.iter().find(|p| p.url == url)?.review.as_ref()
+}
+
+/// Whether `text` asks you for a merge ("merge PR #12") that waits on a review:
+/// every pull request it names is one of `held`, or it names none and `own` is.
+pub fn merge_waits(text: &str, own: Option<u32>, held: &[u32]) -> bool {
+    if held.is_empty() || !text.trim_start().to_lowercase().starts_with("merge") {
+        return false;
+    }
+    let mut named = text
+        .split('#')
+        .skip(1)
+        .filter_map(|t| {
+            let end = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+            t[..end].parse::<u32>().ok()
+        })
+        .peekable();
+    match named.peek() {
+        None => own.is_some_and(|n| held.contains(&n)),
+        Some(_) => named.all(|n| held.contains(&n)),
+    }
+}
+
 /// Whether `text` names `#n`, and not `#n` as the start of a longer number.
-fn names(text: &str, n: u32) -> bool {
+pub fn names(text: &str, n: u32) -> bool {
     let tag = format!("#{n}");
     text.match_indices(&tag)
         .any(|(at, _)| !text[at + tag.len()..].starts_with(|c: char| c.is_ascii_digit()))
@@ -408,7 +443,7 @@ fn still_on(item: &Item, session: SessionId, seen: &Seen) -> bool {
     })
 }
 
-fn pr_number(url: &str) -> Option<u32> {
+pub fn pr_number(url: &str) -> Option<u32> {
     let (_, n) = url.rsplit_once("/pull/")?;
     n.trim_end_matches('/').parse().ok()
 }
@@ -461,12 +496,23 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
             Some(p) => match p.state {
                 PrState::Red | PrState::Conflicting => (FlowState::Blocked, p.detail.clone()),
                 PrState::Pending => (FlowState::Waiting, format!("checks on {name}")),
-                PrState::Green => (FlowState::NeedsYou, format!("merge {name}")),
+                PrState::Green => match &p.review {
+                    Some(r) if r.holds => (FlowState::Waiting, r.note.clone()),
+                    Some(r) => (FlowState::NeedsYou, format!("merge {name} ({})", r.note)),
+                    None => (FlowState::NeedsYou, format!("merge {name}")),
+                },
                 PrState::Unknown => (FlowState::Waiting, format!("{name} open")),
             },
             None => (FlowState::Waiting, format!("{name} open")),
         })
     };
+    let held: Vec<u32> = seen
+        .prs
+        .iter()
+        .filter(|p| Some(&p.project) == item.project.as_ref())
+        .filter(|p| p.review.as_ref().is_some_and(|r| r.holds))
+        .filter_map(|p| pr_number(&p.url))
+        .collect();
     let Some(s) = on else {
         let (state, detail) = of_pr().unwrap_or_else(|| {
             let why = if item.pr_closed {
@@ -509,7 +555,8 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
                 .map(|w| &w.you)
                 .filter(|y| !y.is_empty())
                 .or(wrap.filter(|w| !w.was).map(|w| &w.you))
-                .and_then(|y| y.first().cloned());
+                .and_then(|y| y.first().cloned())
+                .filter(|y| !merge_waits(y, item.pr.as_deref().and_then(pr_number), &held));
             let asked = work.is_some_and(|w| w.side == Some(WorkSide::AskedYou));
             if let Some(why) = seen.flags.get(&s.id) {
                 (FlowState::Blocked, why.clone())
@@ -765,6 +812,59 @@ mod tests {
             vec![session(8, AgentState::Working)],
         );
         assert!(w.flow().is_empty());
+    }
+
+    /// Backlog #571: you aren't asked to merge a piece while it's reviewed, with an
+    /// orchestrator or without; settled, its orchestrator gets to it first.
+    #[test]
+    fn a_review_holds_the_merge_until_it_settles() {
+        let one = pr(piece(on(2, 8), 1), 12);
+        let mut w = World::new(
+            vec![on(1, 9), one],
+            vec![session(9, AgentState::Idle), session(8, AgentState::Idle)],
+        );
+        w.prs = vec![watched(12, PrState::Green, "")];
+        let review = |holds, note: &str, since_ms| {
+            Some(PieceReview {
+                holds,
+                note: note.into(),
+                since_ms,
+            })
+        };
+        let at = |w: &World| {
+            let b = w.flow()[0].branches[0].clone();
+            (b.state, b.detail)
+        };
+        w.prs[0].review = review(true, "review of PR #12", 590_000);
+        let waits = (FlowState::Waiting, "review of PR #12".to_owned());
+        assert_eq!(at(&w), waits);
+        // Its wrap-up asks for the merge all the same.
+        w.sessions[1].wrap = Some(Wrap {
+            you: vec!["merge PR #12".into()],
+            at_ms: 60_000,
+            ..Default::default()
+        });
+        assert_eq!(at(&w), waits);
+        // So does its orchestrator's, with another that's ready.
+        w.sessions[0].wrap = w.sessions[1].wrap.clone();
+        let lead_asks = |w: &World| match &w.flow()[0].head {
+            Head::Feature { orchestrator, .. } => orchestrator.as_ref().unwrap().state,
+            _ => panic!(),
+        };
+        assert_eq!(lead_asks(&w), FlowState::Waiting);
+        w.sessions[0].wrap.as_mut().unwrap().you = vec!["merge PR #12, then #13".into()];
+        assert_eq!(lead_asks(&w), FlowState::NeedsYou);
+        w.sessions[0].wrap = None;
+        let lead = w.sessions.remove(0);
+        assert_eq!(at(&w), waits);
+        w.sessions[0].wrap = None;
+        w.prs[0].review = review(false, "reviewed", 590_000);
+        let yours = (FlowState::NeedsYou, "merge PR #12 (reviewed)".to_owned());
+        assert_eq!(at(&w), yours);
+        w.sessions.push(lead);
+        assert_eq!(at(&w), (FlowState::Waiting, "the orchestrator".into()));
+        w.now_ms += TAKES_MS;
+        assert_eq!(at(&w), yours);
     }
 
     #[test]
