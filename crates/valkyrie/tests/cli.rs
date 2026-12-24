@@ -2156,7 +2156,7 @@ fn an_agent_drives_the_panes_of_its_tab() {
         .wait_with_output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3), "{out:?}");
-    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(started.elapsed() < Duration::from_secs(30));
     ok(pane(&["close", &agent]));
 
     ok(pane(&["close", &other]));
@@ -2165,6 +2165,65 @@ fn an_agent_drives_the_panes_of_its_tab() {
     assert_eq!(left[0]["where"], "whole tab");
 
     let _ = valk(&socket, &dir).args(["kill", &me]).output();
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    remove_test_dir(&dir);
+}
+
+/// Backlog #588: `valk pane prompt` sent its Enter in the same write as the text,
+/// so Claude took it for part of the paste, and it exited 0 all the same.
+#[cfg(unix)]
+#[test]
+fn a_pane_prompt_fails_when_no_turn_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp("unsent");
+    let socket = dir.join("run/o.sock");
+    let mut daemon = start_daemon(valk(&socket, &dir), &socket);
+    // A stand-in Claude at rest, which keeps what's typed into it.
+    let (claude, typed) = (dir.join("claude"), dir.join("typed"));
+    let script = format!(
+        "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h❯ '\nexec cat > '{}'\n",
+        typed.display()
+    );
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| valk(&socket, &dir).args(args).output().unwrap();
+    let new = run(&["new", "--", claude.to_str().unwrap()]);
+    assert!(new.status.success(), "{new:?}");
+    let id = String::from_utf8(new.stdout).unwrap().trim().to_string();
+    let ready = run(&["pane", "wait", &id, "--match", "❯", "--timeout", "10"]);
+    assert!(ready.status.success(), "{ready:?}");
+
+    let out = run(&["pane", "prompt", &id, "one\ntwo"]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let text = std::fs::read_to_string(&typed).unwrap();
+    assert!(
+        text.starts_with("\x1b[200~one\ntwo\x1b[201~\r"),
+        "the Enter is outside the paste: {text:?}"
+    );
+
+    // One whose turn begins is sent.
+    let sent = valk(&socket, &dir)
+        .args(["pane", "prompt", &id, "three"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&typed).unwrap().contains("three") {
+        assert!(Instant::now() < deadline, "never typed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let payload = serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "three",
+                                     "cwd": dir})
+    .to_string();
+    let mut cmd = valk(&socket, &dir);
+    cmd.env("VALK_SESSION", &id);
+    assert_silent_success(&hook(cmd, payload.as_bytes()));
+    let out = sent.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let _ = run(&["kill", &id]);
     daemon.kill().unwrap();
     daemon.wait().unwrap();
     remove_test_dir(&dir);

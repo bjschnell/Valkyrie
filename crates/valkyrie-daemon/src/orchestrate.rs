@@ -16,6 +16,7 @@
 
 use crate::Registry;
 use crate::lock::Locked;
+use crate::session::Typed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -25,7 +26,9 @@ use std::time::{Duration, Instant};
 use valkyrie_context::backlog::{self, Lead};
 use valkyrie_context::project;
 use valkyrie_proto::flow::{self, Branch, FlowState, Head, Seen};
-use valkyrie_proto::{AgentState, DocKind, Item, ItemStatus, SessionId, SessionInfo, WorkSide};
+use valkyrie_proto::{
+    AgentState, DocKind, Item, ItemStatus, PromptSent, SessionId, SessionInfo, WorkSide,
+};
 
 const EVERY: Duration = Duration::from_secs(5);
 /// How long news holds still before it's told, so a policy's step or a second
@@ -36,6 +39,9 @@ const TYPING: Duration = Duration::from_secs(60);
 /// How long its question to the user holds news back: longer, and one question
 /// would stop the whole feature.
 const ASKED: Duration = Duration::from_secs(5 * 60);
+/// How long news that didn't send waits before it's typed again: it may still be
+/// in the input box, for whoever looks to send.
+const UNSENT: Duration = Duration::from_secs(5 * 60);
 /// How long the orchestrator's row says what woke it.
 const SHOWN_SECS: u64 = 30 * 60;
 
@@ -65,6 +71,28 @@ struct Told {
     /// News not told yet, and since when it has read the same.
     #[serde(skip)]
     held: Option<(Vec<String>, Instant)>,
+    /// News typed in, not told until its turn begins (backlog #588).
+    #[serde(skip)]
+    typing: Option<Typing>,
+}
+
+struct Typing {
+    typed: Typed,
+    at: Instant,
+    /// The key of each piece in it.
+    pieces: Vec<(u32, String)>,
+    /// What it says, for the event log.
+    reason: String,
+    /// Its pieces' numbers, for the orchestrator's row.
+    on: String,
+}
+
+impl std::fmt::Debug for Typing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Typing")
+            .field("pieces", &self.pieces)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Book {
@@ -104,6 +132,7 @@ impl Book {
             briefed: true,
             pieces: ready.map(|c| (c.id, READY.to_owned())).collect(),
             held: None,
+            typing: None,
         };
         self.features.insert(item.id, told);
         self.save();
@@ -346,6 +375,28 @@ impl Registry {
             book.save();
         }
         let told = book.features.get_mut(&root.id).expect("just put there");
+        if let Some(t) = &told.typing {
+            match session.went(&t.typed) {
+                None => return,
+                Some(PromptSent::Began) => {
+                    let t = told.typing.take().expect("just seen");
+                    told.pieces.extend(t.pieces);
+                    told.briefed = true;
+                    book.save();
+                    session.report(Some(t.on), SHOWN_SECS);
+                    session.log_step(json!({
+                        "trigger": "pieces",
+                        "reason": t.reason,
+                        "action": "wake",
+                        "auto": true,
+                    }));
+                    tracing::info!(session = me, item = root.id, "woke an orchestrator");
+                }
+                Some(_) if t.at.elapsed() < UNSENT.min(settle * 20) => return,
+                Some(_) => told.typing = None,
+            }
+        }
+        let told = book.features.get_mut(&root.id).expect("just put there");
         let fresh: Vec<(&u32, &(String, String))> = now
             .iter()
             .filter(|(id, (key, _))| told.pieces.get(id) != Some(key))
@@ -403,23 +454,19 @@ impl Registry {
         if asked {
             text.push_str("The user hasn't answered your last question yet: it still stands.\n");
         }
-        for (id, (key, _)) in fresh {
-            told.pieces.insert(*id, key.clone());
-        }
-        told.briefed = true;
+        let pieces = fresh
+            .iter()
+            .map(|(id, (key, _))| (**id, key.clone()))
+            .collect();
         told.held = None;
-        book.save();
-        drop(book);
         // A flag it showed was about its own PR; this is the next thing it does.
-        session.prompt(&text);
-        session.report(Some(format!("on {}", numbers.join(" "))), SHOWN_SECS);
-        session.log_step(json!({
-            "trigger": "pieces",
-            "reason": lines.join("; "),
-            "action": "wake",
-            "auto": true,
-        }));
-        tracing::info!(session = me, item = root.id, "woke an orchestrator");
+        told.typing = Some(Typing {
+            typed: session.prompt(&text),
+            at: Instant::now(),
+            pieces,
+            reason: lines.join("; "),
+            on: format!("on {}", numbers.join(" ")),
+        });
     }
 
     /// Closes the sessions of driven features' finished pieces, with their clean
@@ -597,6 +644,13 @@ mod tests {
                 .collect()
         }
 
+        /// `s` takes up the news typed into it, for one turn.
+        fn take(&self, s: &Arc<Session>) {
+            work(s);
+            self.tick();
+            stop(s);
+        }
+
         fn tick(&self) {
             self.registry.orchestrate_tick(Duration::ZERO);
         }
@@ -635,6 +689,8 @@ mod tests {
         stop(&agent);
         w.tick();
         w.tick();
+        w.take(&lead);
+        w.tick();
         let said = w.woken(&lead);
         assert_eq!(said.len(), 1, "once: {said:?}");
         assert!(said[0].starts_with("#2 work: stopped"), "{said:?}");
@@ -648,11 +704,13 @@ mod tests {
         assert_eq!(w.woken(&lead).len(), 1);
         stop(&lead);
         w.tick();
+        w.take(&lead);
         assert_eq!(w.woken(&lead).len(), 2);
 
         // One ships and the next is ready: one message.
         w.ship(one);
         w.tick();
+        w.take(&lead);
         let said = w.woken(&lead);
         assert_eq!(said.len(), 3, "{said:?}");
         assert_eq!(said[2], "#2 work: shipped; #3 work: ready to start");
@@ -666,6 +724,7 @@ mod tests {
         assert_eq!(w.woken(&lead).len(), 3, "Context off");
         w.registry.supervisor.locked().context_on = Some(|| true);
         w.tick();
+        w.take(&lead);
         assert_eq!(w.woken(&lead)[3], "#3 work: shipped");
     }
 
@@ -693,6 +752,40 @@ mod tests {
         assert!(!from_piece());
         w.registry.sessions.locked().remove(&lead.info().id);
         assert!(from_piece(), "its orchestrator is gone");
+    }
+
+    /// Backlog #588: news typed into the orchestrator whose turn never began is
+    /// still news.
+    #[tokio::test]
+    async fn news_counts_as_told_once_its_turn_begins() {
+        let w = World::new("orchestrate-unsent");
+        let root = w.item(None, &[]);
+        let one = w.item(Some(root), &[]);
+        let (lead, agent) = (w.on(root), w.on(one));
+        work(&agent);
+        w.tick();
+        stop(&agent);
+        w.tick();
+        let told = |w: &World| {
+            let book = w.registry.orchestrators.locked();
+            book.features[&root].pieces.get(&one).cloned()
+        };
+        assert_eq!(told(&w), None, "typed, but no turn began");
+        // Given up on, it's typed again.
+        let at = || {
+            let book = w.registry.orchestrators.locked();
+            book.features[&root].typing.as_ref().map(|t| t.at)
+        };
+        let (first, from) = (at().unwrap(), Instant::now());
+        while at().is_none_or(|t| t == first) {
+            assert!(from.elapsed() < Duration::from_secs(10), "never again");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            w.tick();
+        }
+        assert_eq!(told(&w), None);
+        work(&lead);
+        w.tick();
+        assert!(told(&w).is_some_and(|k| k.starts_with("stopped")));
     }
 
     /// News that just changed, or a turn under way since, waits to settle.

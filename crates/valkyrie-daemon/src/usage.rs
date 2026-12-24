@@ -18,6 +18,7 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
         ClientMsg::CloseOut { .. } => "close_out",
         ClientMsg::MergePr { .. } => "merge_pr",
         ClientMsg::CommentPr { .. } => "comment_pr",
+        ClientMsg::Prompt { .. } => "prompt",
         ClientMsg::Split { .. } => "split",
         ClientMsg::Move { .. } => "move",
         ClientMsg::Rename { .. } => "rename",
