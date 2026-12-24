@@ -39,8 +39,11 @@ lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
 
-A feature of several items reads best on Backlog's Features tab (web:
-Board · Features · Flow; TUI: `]` to Features). Each item hangs under the item it's a piece
+The Backlog is what to pick up; **Work** (`g w`, on the web and in the TUI) is how
+what's under way is going. Its tabs are Flow, Features and
+[Watch](usage.md#watch-several-sessions-side-by-side) (`[` / `]` in the TUI).
+
+A feature of several items reads best on Work's Features tab. Each item hangs under the item it's a piece
 of (`--parent`), or else the first one it comes after (`--after`), so a chain of
 phases is one tree. The feature's own item is its heading, with a cell of progress
 for each item in it: done, needs you, blocked, running, in review, or not started.
@@ -50,7 +53,7 @@ into one row (`8 finished`) until you open it (`↩`, or a tap), unless there's
 unfinished work under them; finished features fold the same way. On the web the
 features are a list on the left and the open one is on the right (`h` and `l` move
 between them, `j` and `k` inside one; a phone shows the open one, then the others),
-and each has an address, `#/backlog/features/12` for the one item 12 is in. The TUI
+and each has an address, `#/work/features/12` for the one item 12 is in. The TUI
 lists every feature's tree on one page. An item's card, and the TUI's detail, show
 the tree it's in.
 

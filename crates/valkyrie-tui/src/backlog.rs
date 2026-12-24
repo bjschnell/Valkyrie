@@ -228,14 +228,14 @@ pub(crate) enum Filter {
 }
 
 impl Filter {
-    pub(crate) const ALL: [Filter; 6] = [
-        Filter::All,
-        Filter::Ready,
-        Filter::Running,
-        Filter::Review,
-        Filter::Features,
-        Filter::Flow,
-    ];
+    /// The Backlog's own stops, before Pull requests.
+    pub(crate) const ALL: [Filter; 4] =
+        [Filter::All, Filter::Ready, Filter::Running, Filter::Review];
+
+    /// Whether it's one of Work's tabs (backlog #575) rather than the Backlog's.
+    pub(crate) fn is_work(self) -> bool {
+        matches!(self, Filter::Flow | Filter::Features)
+    }
 
     /// The stop after (`forward`) or before `at` on the row, where `None` is
     /// Pull requests, the last stop, and round again.
@@ -1240,6 +1240,8 @@ impl Page {
             ""
         } else if self.reading && narrow {
             "esc back · j/k move"
+        } else if self.filter.is_work() {
+            "[ ] tabs · j/k move"
         } else {
             "[ ] filter · j/k move"
         };
@@ -1251,7 +1253,15 @@ impl Page {
         let block = crate::section_block(t)
             .title(Line::from(
                 [
-                    vec![" Backlog ".fg(t.fg).bold()],
+                    vec![
+                        if self.filter.is_work() {
+                            " Work "
+                        } else {
+                            " Backlog "
+                        }
+                        .fg(t.fg)
+                        .bold(),
+                    ],
                     // The filter row's stop: on the strip from 100 columns,
                     // which a narrow screen abbreviates, so here too.
                     match self.filter {
@@ -2909,7 +2919,7 @@ mod tests {
     fn brackets_step_through_the_filter_row_to_pull_requests_and_round() {
         let mut at = Some(Filter::All);
         let mut seen = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..4 {
             at = Filter::step(at, true);
             seen.push(at);
         }
@@ -2919,14 +2929,12 @@ mod tests {
                 Some(Filter::Ready),
                 Some(Filter::Running),
                 Some(Filter::Review),
-                Some(Filter::Features),
-                Some(Filter::Flow),
                 None,
             ]
         );
         assert_eq!(Filter::step(None, true), Some(Filter::All), "and round");
         assert_eq!(Filter::step(Some(Filter::All), false), None, "[ from All");
-        assert_eq!(Filter::step(None, false), Some(Filter::Flow));
+        assert_eq!(Filter::step(None, false), Some(Filter::Review));
     }
 
     #[test]
