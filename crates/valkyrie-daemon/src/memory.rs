@@ -31,9 +31,7 @@ const ASIDE: u64 = 2_000_000_000;
 const ASIDE_SHARE: u64 = 16;
 /// The default for `memory_hold`: this share of the machine's memory.
 const HOLD_SHARE: u64 = 8;
-/// With room again, a wait nobody has retried for this long is over.
-const FORGET: Duration = Duration::from_secs(90);
-/// As it is, whatever the room, after this long.
+/// A wait nobody has retried for this long is over.
 const GIVE_UP: Duration = Duration::from_secs(10 * 60);
 /// A free amount that moved less than this isn't pushed again.
 const MOVED: u64 = 500_000_000;
@@ -341,8 +339,10 @@ impl Registry {
         let waiting = {
             let mut book = self.memory.locked();
             let had = !book.waits.is_empty();
-            let after = if low.is_some() { GIVE_UP } else { FORGET };
-            book.waits.retain(|w| w.tried.elapsed() < after);
+            // With room, what's retried goes on its next look and what was refused
+            // is free to ask: nothing says memory is low any more.
+            book.waits
+                .retain(|w| low.is_some() && w.tried.elapsed() < GIVE_UP);
             had
         };
         if waiting && low.is_none() {
@@ -620,6 +620,12 @@ mod tests {
                 "{refused}"
             );
             assert_eq!(waiting(&registry), ["#1 Fix login"]);
+            registry.memory_tick();
+            assert_eq!(waiting(&registry), ["#1 Fix login"]);
+            set(&registry, ROOMY);
+            registry.memory_tick();
+            assert!(waiting(&registry).is_empty(), "said low with room");
+            set(&registry, LOW);
             assert!(registry.launching.locked().is_empty());
             assert!(registry.all().is_empty());
             let _ = std::fs::remove_dir_all(&dir);

@@ -113,6 +113,32 @@ session starts the piece by itself:
   while the agent works on the next piece. When it merges, the agent is told,
   and it carries on with the piece it's on.
 
+## When memory is low
+
+A few agents building at once can use up a machine's memory, and the daemon goes
+down with them. So before it starts or wakes an agent, it checks what's available
+(Linux's `MemAvailable`) and waits while less than `memory_hold` would be left: an
+eighth of the machine's memory unless `settings.toml` says `memory_hold = N`, in
+gigabytes, or `off`. A new agent's builds take a while to show in that number, so
+each one started or woken in the last five minutes has 2 GB set aside for it (a
+sixteenth of the machine's memory if that's less).
+
+- What Valkyrie starts on its own waits and goes once there's room: launches by a
+  policy, fresh sessions for a chain, reviews of pieces and what they found, an
+  orchestrator's news, scheduled jobs that run an agent.
+- A policy's CI fix or merge of the base is offered to you instead. A chain's next
+  item is left for you, as past `quota_hold`. There's no second look at a stuck
+  agent.
+- An agent that launches, resumes or prompts another is refused, and told why. What
+  it types with `valk send` waits: Enter is pressed once there's room, unless
+  someone typed there first. `valk send` says so.
+- What you start or type yourself always goes.
+
+While anything waits, Needs you has a **Memory low** row that says how much is free
+and what's waiting. A Mac or Windows machine holds nothing yet. Sessions that come
+back after the daemon restarts aren't held, and keys that are waiting when it
+restarts are dropped.
+
 ## Keeping the backlog moving
 
 When an accepted item nobody's on has every
