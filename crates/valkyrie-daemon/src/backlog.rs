@@ -1183,8 +1183,10 @@ impl Registry {
         env.push(("VALK_ITEM".into(), Some(id.to_string())));
         let items = self.backlog.locked().load();
         let on = |piece: &Item| self.running_on(piece);
+        let lead = self.lead_of(&item, &items);
+        let brief = backlog::brief_with(&item, &items, &on, &lead);
         let spec = SpawnSpec {
-            command: agent_command(agent, &model, backlog::brief_with(&item, &items, &on)),
+            command: agent_command(agent, &model, brief),
             cwd: Some(cwd),
             name: Some(name),
             size,
@@ -1207,6 +1209,7 @@ impl Registry {
             model,
         };
         self.backlog.locked().launched_with(id, launch)?;
+        self.orchestrators.locked().launched(&item, &items, info.id);
         tracing::info!(id, session = info.id, "launched a backlog item");
         self.refresh_items();
         Ok(reply)

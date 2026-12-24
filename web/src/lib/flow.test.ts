@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { flow, flowLine, handover, handoverUnstarted, readyCount, tally, type Seen } from "./flow";
+import { aheadWord, flow, flowLine, handover, handoverUnstarted, tally, type Seen } from "./flow";
 import type { AgentState, Item, SessionInfo, WatchedPr } from "../proto";
 
 const BOOT = 7;
@@ -61,7 +61,11 @@ describe("flow", () => {
     expect(rest).toEqual([]);
     expect([p.kind, p.root.id, p.orchestrator?.state]).toEqual(["feature", 1, "working"]);
     expect(p.branches.map((b) => b.item.id)).toEqual([2, 24, 23, 22]);
-    expect([p.finished, p.unstarted.length, readyCount(p, items)]).toEqual([2, 2, 1]);
+    expect(p.finished).toBe(2);
+    expect(p.unstarted.map((i) => [i.id, aheadWord(i, items)])).toEqual([
+      [3, "Next"],
+      [4, "After #402"],
+    ]);
     expect(tally(p)).toEqual([{ state: "working", text: "1 working" }]);
     expect([alone.kind, alone.root.id]).toEqual(["single", 6]);
   });
@@ -69,6 +73,28 @@ describe("flow", () => {
   it("shows a resting orchestrator as waiting while its agents work, and one that's gone as off", () => {
     expect(flow(seen(items, [session(9, "idle"), live[1]]))[0].orchestrator?.state).toBe("waiting");
     expect(flow(seen(items, [live[1]]))[0].orchestrator).toBeNull();
+  });
+
+  it("shows a piece as waiting on an orchestrator at work, but what it handed over and a dialog as yours", () => {
+    const led = [on(1, 9), on(2, 8, { parent: 1, pr: pr(12) }), on(3, 7, { parent: 1 }), on(4, 6, { parent: 1 })];
+    const at = (root: SessionInfo) => {
+      const live = [root, session(8, "idle"), session(7, "idle"), session(6, "needs_input")];
+      return flow(seen(led, live, { prs: [watched(12, "green")] }))[0];
+    };
+    const states = (root: SessionInfo) => at(root).branches.map((b) => [b.state, b.detail]);
+    const its = ["waiting", "the orchestrator"];
+    const now = states(session(9, "working"));
+    expect(now.slice(0, 2)).toEqual([its, its]);
+    expect(now[2][0]).toBe("needs");
+    // It checked the PR and said so. `#123` isn't `#12`.
+    const said = (you: string) => states(session(9, "working", { wrap: { you: [you], at_ms: 60_000 } as SessionInfo["wrap"] }))[0][0];
+    expect([said("merge PR #123"), said("merge PR #12")]).toEqual(["waiting", "needs"]);
+    // Its turn over, what it left is yours, and it waits for news.
+    expect(states(session(9, "idle")).slice(0, 2)).toEqual([
+      ["needs", "merge PR #12"],
+      ["stopped", "its turn ended"],
+    ]);
+    expect(at(session(9, "idle")).orchestrator?.state).toBe("waiting");
   });
 
   it("draws only work under way", () => {

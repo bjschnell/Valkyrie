@@ -8308,6 +8308,46 @@ html.with-tabs .composer-phone {
   stroke: var(--faint);
   stroke-dasharray: 5 5;
 }
+.flow-todo {
+  margin: 0;
+  padding: var(--space-3) 0 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.flow-todo button {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: none;
+  font: var(--type-label);
+  color: var(--soft);
+  text-align: left;
+}
+@media (hover: hover) {
+  .flow-todo button:hover .flow-title {
+    color: var(--accent);
+  }
+}
+@media (pointer: coarse) {
+  .flow-todo button {
+    min-height: 44px;
+    align-items: center;
+  }
+}
+.flow-todo-word {
+  flex: none;
+  min-width: 9ch;
+  color: var(--muted);
+}
+.flow-todo .flow-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .flow-foot {
   display: flex;
   flex-wrap: wrap;

@@ -124,6 +124,26 @@ is ready, a model is asked once whether the first waiting item really needs its
 unfinished blocker. Start two items this way and a `template: launch` / `on:
 ready` policy is proposed, and once accepted it starts them on its own.
 
+## A feature's orchestrator
+
+An agent on an item with pieces drives them ([Backlog](backlog.md)), but it only acts
+while its own turn runs. So when one of its pieces moves, Valkyrie types it a short
+message: which pieces stopped, asked something, went red or green, shipped or became
+ready, and how many agents are running. When the last piece is in, it's told to run
+the whole feature and hand it to you.
+
+- News is typed only while the orchestrator rests and nobody typed there in the last
+  minute. A question it asked you holds news back for five minutes, then the pieces
+  go on and the question still stands. It holds still for 15 seconds first, so a
+  policy's own step (`merge-base`, `ci-fix`) comes before it. Each state is told once.
+- A permission or a dialog in a piece's session is yours, and isn't told.
+- While it lives, its pieces are its own to start: the `launch` and `continue`
+  policies leave them alone, and carry on if it goes away.
+- Once a piece has shipped, its session is closed after ten clean, quiet minutes and
+  its worktree taken away. One with uncommitted or unpushed work, an open pull
+  request, a question, or you looking at it stays.
+- Past `quota_hold`, or with the supervisor or Context off, nothing is typed.
+
 ## A second look at a stuck agent
 
 When a live Claude, Codex, pi or Copilot agent keeps hitting the same wall, a cheap model takes one

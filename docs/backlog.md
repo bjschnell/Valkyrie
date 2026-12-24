@@ -74,10 +74,19 @@ A feature's branches fan out from its orchestrator: an agent on the feature's ow
 item, which drives the agents on its pieces. It's off until you start one (Start on
 the web, `↩` or `L` on its row in the TUI, or `valk todo launch N` on the feature),
 and you can start it with the feature half done. Its brief lists every piece as it
-is, with the session, branch or pull request on it. It leaves running agents to
-work, prompts idle ones, starts pieces that are ready, and tells you what to merge
-first. Merging, shipping and accepting stay yours. To keep a piece for yourself,
-tell it so. Items that aren't part of a feature each get a line of their own.
+is, with the session, branch or pull request on it. It starts pieces that are ready,
+answers their agents' plans and questions (and brings you the ones only you can
+decide), checks a green pull request against its piece's "Done when" list, and tells
+you what to merge first. Merging, shipping and accepting stay yours. To keep a piece
+for yourself, tell it so. Items that aren't part of a feature each get a line of
+their own.
+
+It keeps going until the feature is done: Valkyrie wakes it when a piece stops, asks
+something in its reply, goes red or green, ships, or is ready to start
+([supervisor](supervisor.md#a-features-orchestrator)). While it's at work, a piece
+that waits on it says `Waiting: the orchestrator`; `You` is left for what it handed
+you and for permissions and dialogs. Under the branches, the pieces nobody has
+started say what they wait for: `Next`, `After #12`, `To accept`.
 
 Once you approve a plan doc (a comment like "lgtm", "go" or "sounds good"), the
 pieces its session then files under the plan's item (`--parent`) come in already

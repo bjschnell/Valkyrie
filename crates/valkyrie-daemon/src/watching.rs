@@ -99,6 +99,11 @@ impl Watching {
         (self.pass, self.ended)
     }
 
+    /// Every PR as last read, unordered.
+    pub(crate) fn all(&self) -> Vec<WatchedPr> {
+        self.prs.values().map(|e| e.pr.clone()).collect()
+    }
+
     /// `url` as last read, while it's watched.
     pub(crate) fn get(&self, url: &str) -> Option<WatchedPr> {
         self.prs.get(url).map(|e| e.pr.clone())

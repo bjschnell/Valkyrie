@@ -31,6 +31,7 @@ mod lock;
 mod merge_order;
 mod merged;
 mod move_chat;
+mod orchestrate;
 mod overlap;
 mod overseer;
 mod pairing;
@@ -404,6 +405,8 @@ struct Registry {
     dispatch: Mutex<dispatch::Book>,
     /// Wakes the dispatch watcher: an item changed, or a blocker call came back.
     dispatch_kick: Notify,
+    /// What each feature's orchestrator was last told of its pieces (#427).
+    orchestrators: Mutex<orchestrate::Book>,
     /// The steps offered on flagged sessions.
     supervisor: Mutex<supervise::Supervisor>,
     /// Items a launch is starting a session on, not yet recorded on the item: a
@@ -897,6 +900,11 @@ fn new_registry(
             "dispatch",
         ))),
         dispatch_kick: Notify::new(),
+        orchestrators: Mutex::new(orchestrate::Book::load(restore::per_daemon(
+            state_dir,
+            &own_socket,
+            "orchestrate",
+        ))),
         quota: watch::Sender::new(quota::load(&quota::file(state_dir))),
         quota_file: quota::file(state_dir),
         plans: watch::Sender::new(quota::load_plans(&quota::plans_file(state_dir))),
@@ -971,6 +979,7 @@ async fn serve_forever(
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
+    tokio::spawn(orchestrate::run(registry.clone()));
     tokio::spawn(tick(registry.clone()));
     tokio::spawn(jobs::run(registry.clone()));
     #[cfg(unix)]

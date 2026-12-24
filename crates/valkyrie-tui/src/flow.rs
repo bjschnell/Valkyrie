@@ -9,7 +9,7 @@ use crate::{age, fit};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
-use valkyrie_proto::flow::{Branch, FlowStage, FlowState, Head, Panel};
+use valkyrie_proto::flow::{AHEAD_DRAWN, Branch, FlowStage, FlowState, Head, Panel};
 use valkyrie_proto::{AgentState, Item};
 
 /// Columns between two marks, wide enough for the longest stage name.
@@ -189,17 +189,21 @@ fn panel(p: &Panel, out: &mut Drawn, mut row: usize, cursor: usize, look: &Look)
         row += 1;
     }
     out.lines.extend(left);
-    let ready = match p.ready {
-        0 => String::new(),
-        n => format!(", {n} ready now"),
-    };
-    let rest = [
+    let mut rest: Vec<String> = p
+        .ahead
+        .iter()
+        .take(AHEAD_DRAWN)
+        .map(|a| format!("{}: #{} {}", a.word(), a.item.number, a.item.title))
+        .collect();
+    let more = [
+        (p.ahead.len() > AHEAD_DRAWN)
+            .then(|| format!("{} more not started", p.ahead.len() - AHEAD_DRAWN)),
         (p.finished > 0).then(|| format!("{} more finished", p.finished)),
-        (p.unstarted > 0).then(|| format!("{} not started{ready}", p.unstarted)),
     ];
-    let rest = rest.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    if !rest.is_empty() {
-        let said = format!("{}{rest}", " ".repeat(indent));
+    let more = more.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    rest.extend(Some(more).filter(|m| !m.is_empty()));
+    for said in rest {
+        let said = format!("{}{said}", " ".repeat(indent));
         out.lines
             .push(Line::from(fit(&said, look.width).fg(t.muted)));
     }
@@ -419,7 +423,7 @@ mod tests {
         assert_eq!(col(&text[4], "◷"), col(&text[1], "PR open"), "{all}");
         assert!(text[2].contains("orchestrator") && text[2].contains("─┬─"));
         assert!(text[3].contains("Working 5m") && text[4].contains("└─"));
-        assert!(all.contains("Waiting: PR #9 open") && all.contains("1 not started, 1 ready now"));
+        assert!(all.contains("Waiting: PR #9 open") && all.contains("Next: #4 item 4"));
         assert!(all.contains("On their own") && all.contains("Stopped 5m ago, interrupted"));
         assert_eq!(d.cursor_line, 5, "the second branch's second line");
         assert!(d.rows.contains(&(0, 0)) && d.rows.contains(&(4, 2)));

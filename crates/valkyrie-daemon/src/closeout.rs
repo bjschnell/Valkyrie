@@ -204,6 +204,9 @@ impl Registry {
                 due.push((s, id, since));
             }
         }
+        if running {
+            self.close_driven(now, wait).await;
+        }
         for (s, policy, since) in due {
             if let Err(e) = self.auto_close(&s, policy, since).await {
                 tracing::warn!(session = s.info().id, "couldn't auto-close: {e:#}");
@@ -269,7 +272,7 @@ impl Registry {
     /// Closes session `id`, then takes away the worktree of each item of its that
     /// shipped, once nothing runs there and it's clean (`take_checkout`). Says
     /// what happened.
-    async fn close_tidy(self: &Arc<Self>, id: SessionId) -> Result<String> {
+    pub(crate) async fn close_tidy(self: &Arc<Self>, id: SessionId) -> Result<String> {
         let session = self.get(id)?;
         let items: Vec<_> = self
             .backlog
