@@ -1,5 +1,5 @@
-//! Watch (backlog #378, #381): several sessions' work side by side, `F` from the
-//! Inbox. `f` on a session watches it or stops; the daemon keeps which sessions
+//! Watch (backlog #378, #381): several sessions' work side by side, a tab of Work
+//! (backlog #575), and `F` from the Inbox. `f` on a session watches it or stops; the daemon keeps which sessions
 //! you watch (the wire calls it the board), so the web app's Watch tab shows the
 //! same ones. Each tile is a session's state, what it says it's doing, and the
 //! bottom of its screen, kept live. One tile has the keys: ↩ attaches it, 1-9
@@ -128,6 +128,12 @@ impl Page {
     #[cfg(test)]
     pub(crate) fn typing_to(&self) -> Option<SessionId> {
         self.typing.as_ref().map(|(id, _)| *id)
+    }
+
+    /// Whether its keys are its own: nothing is being written to a tile, so `g`
+    /// and `[ ]` are the sections' (backlog #575).
+    pub(crate) fn at_list(&self) -> bool {
+        self.typing.is_none()
     }
 
     /// The tile at a point, from the last draw.
@@ -345,7 +351,13 @@ impl App {
             hints.extend(hint(" / ", "write "));
             hints.extend(hint(" f ", "stop watching "));
             hints.extend(hint(" esc ", "back "));
-            crate::page_footer(hints, "j/k move", rect.width.saturating_sub(2), t).left_aligned()
+            crate::page_footer(
+                hints,
+                "[ ] tabs · j/k move",
+                rect.width.saturating_sub(2),
+                t,
+            )
+            .left_aligned()
         };
         let block = crate::section_block(t).title(title).title_bottom(footer);
         let inner = block.inner(rect);

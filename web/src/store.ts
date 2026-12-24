@@ -1978,20 +1978,17 @@ export async function spawn(
   return reply.info.id;
 }
 
-let home: Promise<string> | null = null;
+let places: Promise<Places> | null = null;
 
-/** This machine's home folder, where a session with no repository starts. */
-function homeDir(): Promise<string> {
+/** This machine's home folder, where a session with no repository starts, and your shell. */
+function homePlaces(): Promise<Places> {
   const token = useApp.getState().token;
   if (!token) return Promise.reject(new Error("not signed in"));
-  home ??= getJson<Places>(token, "/api/places").then(
-    (p) => p.home,
-    (e: Error) => {
-      home = null;
-      throw e;
-    },
-  );
-  return home;
+  places ??= getJson<Places>(token, "/api/places").catch((e: Error) => {
+    places = null;
+    throw e;
+  });
+  return places;
 }
 
 /**
@@ -1999,7 +1996,14 @@ function homeDir(): Promise<string> {
  * folder when it names none (backlog #292). Returns the session's id.
  */
 export async function startTask(command: string[], repo: string | null, name: string): Promise<SessionId> {
-  return repo ? spawn(command, repo, name, "") : spawn(command, await homeDir(), name, null);
+  return repo ? spawn(command, repo, name, "") : spawn(command, (await homePlaces()).home, name, null);
+}
+
+/** Starts your shell in `repo` itself, or in the home folder with none (#576),
+ * as the TUI's composer does. Returns the session's id. */
+export async function startShell(repo: string | null): Promise<SessionId> {
+  const { home, shell } = await homePlaces();
+  return spawn([shell], repo ?? home, null);
 }
 
 /** Where chats run and on what (#452), on `host`: each has its own. */

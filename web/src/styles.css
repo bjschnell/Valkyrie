@@ -5627,7 +5627,7 @@ a.mem-reached-what {
 }
 
 /* The pages the nav reaches don't need a way back to the inbox. */
-html.with-rail:is([data-page="backlog"], [data-page="docs"], [data-page="decisions"], [data-page="digest"], [data-page="past"], [data-page="search"], [data-page="supervisor"], [data-page="wiki"], [data-page="settings"])
+html.with-rail:is([data-page="backlog"], [data-page="work"], [data-page="docs"], [data-page="decisions"], [data-page="digest"], [data-page="past"], [data-page="search"], [data-page="supervisor"], [data-page="wiki"], [data-page="settings"])
   .topbar
   > .icon-btn[aria-label="Back"]:first-child,
 html.with-tabs .topbar > .icon-btn[aria-label="Back"]:first-child {
@@ -5772,7 +5772,8 @@ html.with-tabs .page {
 }
 
 .tab .nav-icon {
-  width: 56px;
+  /* Seven sections leave a 390px phone 54px a tab (#575). */
+  width: min(48px, 100%);
   height: 28px;
   border-radius: var(--radius-full);
   transition: background var(--dur-base) var(--ease-out);
@@ -7308,8 +7309,10 @@ html.with-tabs .composer-phone {
   min-height: 0;
 }
 
-/* Full width, so its tabs line up with the tiles rather than a 720px column. */
-.watch-page .section-tabs {
+/* Full width, so its tabs line up with the tiles rather than a 720px column, and
+   Work's other tabs with them where they run as wide: the row never moves (#575). */
+.watch-page .section-tabs,
+.page:has(> .backlog-lanes) > .section-tabs {
   margin-left: var(--space-35);
 }
 

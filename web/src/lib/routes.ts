@@ -1,4 +1,4 @@
-// Where the six sections live (#249, #477, #452): Inbox, Chat, Backlog, Jobs, Memory, History. Docs and
+// Where the seven sections live (#249, #477, #452, #575): Inbox, Chat, Backlog, Work, Jobs, Memory, History. Docs and
 // Wiki are tabs in Memory; Summary, Search and Supervisor are tabs in History.
 // The pages they used to be at redirect, so old links and bookmarks still land.
 
@@ -9,10 +9,12 @@ export const HASH = {
   /** Chats (#452), a section of their own. One open is `#/chat/<session>`. */
   chat: "#/chat",
   backlog: "#/backlog",
-  /** The backlog's Features tab (#408): each multi-item feature as a tree. */
-  features: "#/backlog/features",
-  /** The backlog's Flow tab (#538): the work in flight, by stage. */
-  flow: "#/backlog/flow",
+  /** Work (#575), how the work under way is going. Flow (#538), by stage, is its first tab. */
+  flow: "#/work",
+  /** Work's Features tab (#408): each multi-item feature as a tree. */
+  features: "#/work/features",
+  /** Work's Watch tab (#378, #381): the sessions you watch, side by side. */
+  watch: "#/work/watch",
   memory: "#/memory",
   skills: "#/memory/skills",
   policies: "#/memory/policies",
@@ -34,8 +36,6 @@ export const HASH = {
   settings: "#/settings",
   /** Other machines' Valkyries: a tab of Settings. */
   connections: "#/settings/connections",
-  /** Watch (#378, #381): the sessions you watch, side by side; a tab of the Inbox. */
-  watch: "#/watch",
   /** The review run (#365): the merge-ready PRs one at a time, from the Inbox. */
   run: "#/run",
   /** Start agents (#282): several tasks, a session each. */
@@ -100,7 +100,7 @@ export const featureHash = (id: number) => `${HASH.features}/${id}`;
 /** The item a Features address names, null for the bare tab; undefined for any other. */
 export function parseFeatureHash(hash: string): number | null | undefined {
   if (hash === HASH.features) return null;
-  const m = /^#\/backlog\/features\/(\d+)$/.exec(hash);
+  const m = /^#\/work\/features\/(\d+)$/.exec(hash);
   return m ? Number(m[1]) : undefined;
 }
 
@@ -157,6 +157,10 @@ const MOVED: Record<string, string> = {
   "#/search": HASH.search,
   "#/supervisor": HASH.supervisor,
   "#/board": HASH.watch,
+  // Out of the Inbox and the Backlog, into Work (#575).
+  "#/watch": HASH.watch,
+  "#/backlog/flow": HASH.flow,
+  "#/backlog/features": HASH.features,
 };
 
 /** Where an old page's hash lives now, or null for one that hasn't moved. */
@@ -164,15 +168,18 @@ export function moved(hash: string): string | null {
   if (MOVED[hash]) return MOVED[hash];
   // Build orders are gone (backlog #285): a push or bookmark to one opens the backlog.
   if (hash.startsWith("#/backlog/order/")) return HASH.backlog;
+  const feature = /^#\/backlog\/features\/(\d+)$/.exec(hash);
+  if (feature) return featureHash(Number(feature[1]));
   const doc = /^#\/docs\/([^/]+)$/.exec(hash);
   return doc ? `${HASH.docs}/${doc[1]}` : null;
 }
 
-/** The six sections, by the second key of their `g` chord. */
+/** The seven sections, by the second key of their `g` chord. */
 export const SECTION_KEYS: Record<string, string> = {
   i: HASH.inbox,
   c: HASH.chat,
   b: HASH.backlog,
+  w: HASH.flow,
   j: HASH.jobs,
   m: HASH.memory,
   h: HASH.history,
