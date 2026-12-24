@@ -15,10 +15,10 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-type Posts = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
+pub(crate) type Posts = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
 
 /// A push service: `/<status>/...` is answered with that status.
-async fn service() -> (SocketAddr, Posts) {
+pub(crate) async fn service() -> (SocketAddr, Posts) {
     let posts = Posts::default();
     let kept = posts.clone();
     let take = move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| async move {
@@ -145,7 +145,7 @@ fn note() -> Note {
 }
 
 /// `app` with pushes on, and a device subscribed at each of `endpoints`.
-fn subscribed(app: &mut App, endpoints: &[String]) -> Vec<auth::Device> {
+pub(crate) fn subscribed(app: &mut App, endpoints: &[String]) -> Vec<auth::Device> {
     app.push = Some(sender());
     endpoints
         .iter()

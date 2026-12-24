@@ -736,11 +736,15 @@ async fn theme_file(Path((key, name, rest)): Path<(String, String, String)>) -> 
     let Some(bytes) = found else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    theme_response(&rest, bytes)
+}
+
+fn theme_response(rest: &str, bytes: Vec<u8>) -> Response {
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type(&rest)),
+        HeaderValue::from_static(content_type(rest)),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     headers.insert(
@@ -2577,6 +2581,15 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router(app)).await });
         addr
+    }
+
+    /// An address that refuses connections for as long as the socket is held: bound,
+    /// so no other test is handed its port, and never listening.
+    pub(crate) fn refusing() -> (tokio::net::TcpSocket, SocketAddr) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let at = socket.local_addr().unwrap();
+        (socket, at)
     }
 
     pub(crate) fn test_app(name: &str) -> App {

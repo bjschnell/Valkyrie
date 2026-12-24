@@ -379,3 +379,95 @@ fn hosts_are_refused_with_codes_the_app_tells_apart() {
     // web/src/lib/fleet.ts reads them by number.
     assert_eq!(codes, [4401, 4404, 4403, 4502, 4411]);
 }
+
+/// A theme's module runs in the app, but its files opened on their own do nothing.
+#[test]
+fn a_theme_file_opened_on_its_own_may_do_nothing() {
+    let res = crate::theme_response("img/a.png", b"png".to_vec());
+    let header = |name: &str| res.headers()[name].to_str().unwrap();
+    assert_eq!(header("content-type"), "image/png");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(header("referrer-policy"), "no-referrer");
+    let policy = header("content-security-policy");
+    assert!(
+        policy.contains("default-src 'none'") && policy.contains("sandbox"),
+        "{policy}"
+    );
+}
+
+/// A type the browser would guess at is named instead: with `nosniff`, a wrong one
+/// leaves a blank page.
+#[test]
+fn files_go_out_as_what_they_are() {
+    for (path, want) in [
+        ("index.html", "text/html; charset=utf-8"),
+        ("assets/index-abc.js", "text/javascript; charset=utf-8"),
+        ("a.css", "text/css; charset=utf-8"),
+        ("manifest.webmanifest", "application/manifest+json"),
+        ("icon.svg", "image/svg+xml"),
+        ("photo.jpeg", "image/jpeg"),
+        ("font.woff2", "font/woff2"),
+        ("m.wasm", "application/wasm"),
+        ("noext", "application/octet-stream"),
+        ("x.exe", "application/octet-stream"),
+    ] {
+        assert_eq!(crate::content_type(path), want, "{path}");
+    }
+}
+
+/// The daemon's sessions: their changes, and the folders they run in.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_phone_reads_a_sessions_changes_and_starts_beside_it() {
+    use crate::bridge_tests::Daemon;
+    let (at, app, auth) = phone("routesreview").await;
+    let repo = app.pastes.with_file_name("repo");
+    let plain = app.pastes.with_file_name("plain");
+    for dir in [&repo, &plain] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status();
+    assert!(git.unwrap().success());
+    std::fs::write(repo.join("new.txt"), "a line\n").unwrap();
+    let session = |id: u32, cwd: &std::path::Path, exited: Value| -> valkyrie_proto::SessionInfo {
+        serde_json::from_value(json!({
+            "id": id, "name": "s", "command": ["sh"], "cwd": cwd, "pid": null,
+            "created_unix": 0, "title": null, "clients": 0, "exited": exited,
+        }))
+        .unwrap()
+    };
+    let sessions = vec![
+        session(1, &repo, Value::Null),
+        session(2, &plain, Value::Null),
+        // The same folder again is listed once.
+        session(3, &repo, Value::Null),
+    ];
+    let _daemon = Daemon::start(&app, Vec::new(), move |m| {
+        (m["t"] == "list").then(|| valkyrie_proto::Reply::Sessions {
+            sessions: sessions.clone(),
+            layouts: Vec::new(),
+        })
+    });
+    let (code, body) = get_req(at, "/api/review/1", &auth).await;
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("new.txt"), "{body}");
+    // A folder with no repository, and a session there isn't.
+    assert_eq!(get_req(at, "/api/review/2", &auth).await.0, 422);
+    assert_eq!(get_req(at, "/api/review/9", &auth).await.0, 404);
+    let places: Value = serde_json::from_str(&get_req(at, "/api/places", &auth).await.1).unwrap();
+    assert_eq!(places["recent"].as_array().unwrap().len(), 2, "{places}");
+}
+
+/// What `valk web pair` prints opens a code a phone can use.
+#[test]
+fn a_printed_link_pairs_once() {
+    let app = test_app("routesprint");
+    crate::print_pairing(&app.store, "https://box.example/", true).unwrap();
+    let link = crate::pairing_link(&app.store, "https://box.example/").unwrap();
+    let code = link.strip_prefix("https://box.example/#pair=").unwrap();
+    assert!(app.store.pair(code, "phone").is_ok());
+    assert!(app.store.pair(code, "again").is_err());
+}

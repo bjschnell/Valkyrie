@@ -175,9 +175,7 @@ mod tests {
             }
         );
         // Nothing listening: refused, said plainly.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let gone = free.local_addr().unwrap();
-        drop(free);
+        let (_held, gone) = crate::tests::refusing();
         let answer = tokio::task::spawn_blocking(move || hello(gone, "box"))
             .await
             .unwrap();

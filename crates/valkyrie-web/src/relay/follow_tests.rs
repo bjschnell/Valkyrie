@@ -110,3 +110,21 @@ async fn home_says_when_you_last_typed_if_it_can() {
     let _daemon = Daemon::start(&app, Vec::new(), typed);
     assert_eq!(home_presence(&app, &mut kept).await, 42);
 }
+
+/// All the way: a far daemon's notice, over its link, to the phone's push service.
+#[tokio::test]
+async fn a_far_notice_reaches_the_phone_by_way_of_home() {
+    let (far, _, link) = far_with_tokens("relaypushfar");
+    let notice = valkyrie_proto::ServerMsg::Notice {
+        text: "backup done".into(),
+        sound: None,
+        disk: false,
+    };
+    let _daemon = Daemon::start(&far, vec![notice], |_| None);
+    let (service, posts) = crate::push_tests::service().await;
+    let mut home = home("relaypush", serve_host(far.clone()).await);
+    crate::push_tests::subscribed(&mut home, &[format!("http://{service}/201/phone")]);
+    home.store.set_watch_token("box", Some(&link)).unwrap();
+    let _relay = relaying(&Arc::new(home), Some(&["box"]));
+    until(|| posts.lock().unwrap().len() == 1).await;
+}
