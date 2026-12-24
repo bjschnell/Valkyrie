@@ -240,13 +240,14 @@ fn corrections_become_proposals() {
     .unwrap();
     std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
 
-    // The model: records each prompt, answers with one decision.
+    // The model: records each prompt, answers with a rule for the task only and
+    // one for the project, which it calls a constraint (backlog #535).
     let model = bin.join("model");
     std::fs::write(
         &model,
         format!(
             "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
-             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"kind\\\":\\\"constraint\\\",\\\"title\\\":\\\"Use pnpm, never npm\\\",\\\"body\\\":\\\"The repo is pnpm.\\\"}}]}}\"}}'\n",
+             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"applies\\\":\\\"task\\\",\\\"title\\\":\\\"Rerun this install\\\"}},{{\\\"applies\\\":\\\"project\\\",\\\"kind\\\":\\\"constraint\\\",\\\"title\\\":\\\"Use pnpm, never npm\\\",\\\"body\\\":\\\"The repo is pnpm.\\\"}}]}}\"}}'\n",
             calls = out.join("calls").display()
         ),
     )
@@ -320,7 +321,9 @@ fn corrections_become_proposals() {
         listed = valk(&["decisions"]);
     }
     assert!(
-        listed.contains("#1  constraint Use pnpm, never npm (proposed)"),
+        listed.contains("Use pnpm, never npm (proposed)")
+            && !listed.contains("constraint")
+            && !listed.contains("Rerun this install"),
         "{listed}"
     );
     let shown = stored(&dir, &repo, 1);
