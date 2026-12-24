@@ -21,6 +21,19 @@ fn open_pieces(item: &Item, items: &[Item]) -> usize {
     item.children(items).iter().filter(|c| !c.closed()).count()
 }
 
+/// Whether making `piece` wait on `after` instead only adds open pieces of its
+/// feature, and only takes away pieces of it (or items since deleted): a link to
+/// anything else is the user's, and stays as it is.
+fn orders_pieces(piece: &Item, after: &[u32], items: &[Item]) -> bool {
+    let find = |id: &u32| items.iter().find(|i| i.id == *id);
+    let added = after.iter().filter(|b| !piece.blocked_by.contains(b));
+    let mut removed = piece.blocked_by.iter().filter(|b| !after.contains(b));
+    added
+        .map(find)
+        .all(|i| i.is_some_and(|i| i.parent == piece.parent && !i.closed()))
+        && removed.all(|b| find(b).is_none_or(|i| i.parent == piece.parent))
+}
+
 fn closed(status: ItemStatus) -> bool {
     matches!(status, ItemStatus::Shipped | ItemStatus::Dropped)
 }
@@ -132,9 +145,10 @@ impl Registry {
     /// user's), and reword one it filed that's still proposed, which the user
     /// reads before accepting; the rest (accepting, shipping, rewording one the
     /// user will launch, touching the user's or another agent's card) is the
-    /// user's (ADR-0018). The caller is worked out first, and the change judged
-    /// on the item under the same lock that writes it: an accept or ship landing
-    /// meanwhile can't let through what it would refuse (backlog #61).
+    /// user's (ADR-0018). The agent driving a feature also orders its open pieces
+    /// among themselves (backlog #586). The caller is worked out first, and the
+    /// change judged on the item under the same lock that writes it: an accept or
+    /// ship landing meanwhile can't let through what it would refuse (backlog #61).
     pub(crate) async fn change_item(
         self: &Arc<Self>,
         id: u32,
@@ -155,6 +169,21 @@ impl Registry {
                     status: ItemStatus::Dropped,
                 } => caller.vouch("dropping a backlog item another filed, or a shipped one")?,
                 ItemChange::Edit { .. } if own && current.status == ItemStatus::Proposed => {}
+                ItemChange::Edit {
+                    blocked_by: Some(after),
+                    title: None,
+                    body: None,
+                    kind: None,
+                    cwd: None,
+                    priority: None,
+                    parent: None,
+                } if self.drives(session, &current, &backlog.load()) => {
+                    if !orders_pieces(&current, after, &backlog.load()) {
+                        caller.vouch(
+                            "ordering a piece against anything but its feature's open pieces",
+                        )?
+                    }
+                }
                 ItemChange::Edit { .. } if current.status == ItemStatus::Proposed => {
                     caller.vouch("rewording a proposal another filed")?
                 }

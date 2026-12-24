@@ -13,6 +13,12 @@ on:
       tag:
         type: string
         required: true
+    # Passed on to desktop.yml.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -93,4 +99,8 @@ jobs:
             | sort -V | tail -n 1)
           latest=false
           [ "$newest" = "$TAG" ] && latest=true
-          gh release edit "$TAG" --draft=false --latest="$latest"
+          # A hand-written page (docs/releasing.md) takes the place of the
+          # generated list of commits.
+          notes=()
+          [ ! -f "docs/releases/$TAG.md" ] || notes=(--notes-file "docs/releases/$TAG.md")
+          gh release edit "$TAG" --draft=false --latest="$latest" "${notes[@]}"
