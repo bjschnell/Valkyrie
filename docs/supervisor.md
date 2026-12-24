@@ -139,6 +139,9 @@ the whole feature and hand it to you.
 - A permission or a dialog in a piece's session is yours, and isn't told.
 - While it lives, its pieces are its own to start: the `launch` and `continue`
   policies leave them alone, and carry on if it goes away.
+- It may put its open pieces in order (`valk todo edit N --after M`, `--not-after M`),
+  accepted or not. Their text and priority, and any item outside the feature, stay
+  yours.
 - Once a piece has shipped, its session is closed after ten clean, quiet minutes and
   its worktree taken away. One with uncommitted or unpushed work, an open pull
   request, a question, or you looking at it stays.

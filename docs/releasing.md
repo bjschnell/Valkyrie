@@ -84,7 +84,17 @@ any error.
 2. On each push to `main`, `release-please.yml` opens or updates a release pull
    request (`chore(main): release …`). It bumps `version` in `Cargo.toml` and the
    workspace crates in `Cargo.lock`, and adds the release's section to
-   `CHANGELOG.md`. Edit the changelog in that PR if a line needs rewording.
+   `CHANGELOG.md`. The next push to `main` rewrites that PR, so an edit made in it
+   only lasts if you merge it before anything else. For a release worth
+   introducing, add `docs/releases/vx.y.z.md` on `main` first: it becomes the
+   release page, in place of the generated list.
+
+   release-please reads the last 500 commits, merges included. Past that it leaves
+   the older ones out without an error, breaking changes too, so cut a release
+   before then. Raising `commit-search-depth` costs about one API call per commit
+   on every push, and GitHub refuses release notes over 125,000 characters. To
+   list a breaking change that fell out, put it in a `BREAKING CHANGE:` footer on
+   a new commit.
 3. Merge the PR when you want the release out. release-please tags the merge commit
    `vx.y.z` and makes a draft release with the changelog as its notes.
 4. `release.yml` runs the full test workflow, builds every platform, uploads the
