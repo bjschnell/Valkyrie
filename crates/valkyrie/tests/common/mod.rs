@@ -8,12 +8,22 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// The `HOME` of what [`outside_session`] starts. Nothing creates it, so a shell has
+/// nowhere to save its history and leaves nothing behind.
+pub fn no_home() -> PathBuf {
+    std::env::temp_dir().join(format!("valk-no-home-{}", std::process::id()))
+}
+
 /// `program`, run as if started outside every Valkyrie session. An agent runs these
 /// tests from inside one, whose `VALK_*` name the user's real daemon and context
 /// store: 1000 fake handoffs ended up there (backlog #557). So none are inherited,
 /// and a test that needs one sets it. Without `VALK_SOCKET` and `VALK_CONTEXT` both
 /// are looked for under `XDG_STATE_HOME`; a test that doesn't set that either gets
 /// a folder of its own, not the user's.
+///
+/// Nor does it get the user's home: the shells tests type into saved it all to the
+/// real `~/.bash_history` (backlog #561). `HISTFILE` and the rest would lead a shell
+/// back there past `HOME`.
 pub fn outside_session(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
     for (key, _) in std::env::vars_os() {
@@ -22,7 +32,16 @@ pub fn outside_session(program: impl AsRef<OsStr>) -> Command {
         }
     }
     let state = std::env::temp_dir().join(format!("valk-no-state-{}", std::process::id()));
-    cmd.env("XDG_STATE_HOME", state);
+    cmd.env("XDG_STATE_HOME", state).env("HOME", no_home());
+    for key in [
+        "HISTFILE",
+        "ZDOTDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        cmd.env_remove(key);
+    }
     cmd
 }
 
