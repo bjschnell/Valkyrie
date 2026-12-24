@@ -572,7 +572,7 @@ pub(crate) struct Escalation {
 }
 
 /// The other agent's turns a conflict may stay open before it goes to the
-/// user (backlog #350). A setting or a learned policy (ADR-0013) can replace
+/// user (backlog #350). A setting or a learned policy can replace
 /// it once `supervisor.jsonl` shows what works.
 pub(crate) const ESCALATE_TURNS: u64 = 3;
 

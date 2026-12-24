@@ -224,7 +224,7 @@ pub fn state(
     Some((state, Some(branch), url))
 }
 
-/// The work at a stop of a session on `item` (ADR-0013 §1), with the directory it
+/// The work at a stop of a session on `item`, with the directory it
 /// was read in. A session that took another item and works it in a worktree of
 /// its own stops with its cwd where it began, so the item says where to look:
 /// its launch's checkout, or the worktree its branch is checked out in, and its
@@ -279,7 +279,7 @@ pub fn dir(cwd: &Path, item: Option<&Item>) -> PathBuf {
 }
 
 /// Whether a stop in `cwd` is the work of a session on `item` launched in
-/// `launch` (ADR-0013 §1): `cwd` is in the launch's checkout (or a checkout nested
+/// `launch`: `cwd` is in the launch's checkout (or a checkout nested
 /// in it: a submodule, a worktree kept inside the repository) or the item's, or
 /// has the item's branch checked out. A shell that moved into another session's
 /// checkout doesn't make that checkout's work this session's. A launch that's
@@ -897,7 +897,7 @@ mod tests {
     }
 
     /// A read is settled once every check finished and GitHub knows whether it
-    /// merges (ADR-0019 §3): only then does it judge a step a policy took.
+    /// merges: only then does it judge a step a policy took.
     #[test]
     fn an_open_pr_is_settled_once_its_checks_ran_and_mergeability_is_known() {
         let settled = |mergeable: &str, checks: Value| match parse_pr(&json!({

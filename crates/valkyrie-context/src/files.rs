@@ -143,7 +143,7 @@ pub fn readable_kind(rel: &str) -> bool {
         .is_some_and(|e| KINDS.iter().any(|k| e.eq_ignore_ascii_case(k)))
 }
 
-/// The one check (ADR-0021 item 9), on `path` in `repo`: a `.md`, `.markdown`
+/// The one check, on `path` in `repo`: a `.md`, `.markdown`
 /// or `.txt` file, under its top level with no symlink on the way, not hard
 /// linked, tracked by git or untracked and not ignored, a regular file of at
 /// most [`MAX_FILE`] bytes.

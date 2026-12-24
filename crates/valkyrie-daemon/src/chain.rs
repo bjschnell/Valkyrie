@@ -337,7 +337,7 @@ impl Registry {
     }
 
     /// The user said to go on after a wrap-up that named the next piece: a
-    /// `continue` taken, toward a policy (ADR-0019 §3).
+    /// `continue` taken, toward a policy.
     pub(crate) fn user_continued(&self, session: &Session, named: Named) {
         tracing::info!(
             session = session.info().id,

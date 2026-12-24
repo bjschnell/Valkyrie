@@ -93,7 +93,7 @@ pub struct Settings {
     pub desktop: bool,
     /// An agent's new backlog proposal pops up as a toast (#194).
     pub proposals: bool,
-    /// Agents in Valkyrie sessions get the project's decisions (ADR-0007).
+    /// Agents in Valkyrie sessions get the project's decisions.
     pub context: bool,
     /// The home screen says when a newer release is out (release builds; GitHub is
     /// asked at most once a day).
@@ -189,7 +189,7 @@ pub enum Field {
     Updates,
     Analytics,
     WebServer,
-    /// The user's other machines (ADR-0026 §4): a page of its own, kept by the
+    /// The user's other machines: a page of its own, kept by the
     /// daemon (`hosts`).
     Connections,
     FollowMain,

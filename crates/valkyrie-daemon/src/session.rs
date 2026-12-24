@@ -99,7 +99,7 @@ pub struct Host {
     pub cell_px: Mutex<Option<(u16, u16)>>,
     /// The last colors a client reported; new sessions answer color queries with them.
     pub colors: Mutex<Option<valkyrie_proto::TermColors>>,
-    /// The decision store (ADR-0007), exported so `valk context hook` reads this
+    /// The decision store, exported so `valk context hook` reads this
     /// daemon's.
     pub context_dir: PathBuf,
     /// Files agents load by path, a directory per agent (pi's extension and skill).
@@ -150,7 +150,7 @@ enum Reap {
     Pid(u32),
 }
 
-/// One session as it crosses an upgrade handoff (ADR-0006).
+/// One session as it crosses an upgrade handoff.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SavedSession {
     pub id: SessionId,
@@ -226,7 +226,7 @@ pub struct RestoreEntry {
     pub conversation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
-    /// It was the supervisor session (ADR-0019 §10), and comes back as it.
+    /// It was the supervisor session, and comes back as it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervisor: bool,
     /// It was on the board (backlog #378), and comes back on it.
@@ -288,7 +288,7 @@ pub struct Session {
     /// A chat (backlog #452): it waits on the user only with a question.
     kind: SessionKind,
     reports: Arc<crate::reports::Reports>,
-    /// The supervisor session (ADR-0019 §10): it sees every agent session and may
+    /// The supervisor session: it sees every agent session and may
     /// prompt the idle ones.
     supervisor: AtomicBool,
     /// On the board since, in ms since the epoch; 0: not on it (backlog #378).
@@ -382,12 +382,11 @@ struct State {
     /// What the agent says it is working on, from its terminal title: the name
     /// lists show when the session has none of its own.
     topic: Option<String>,
-    /// The merge guard's confirms that may be on screen (ADR-0015 §1).
+    /// The merge guard's confirms that may be on screen.
     guard: crate::guard::Pending,
-    /// Stops short of shipping, the replies to them and the blocks policies made
-    /// (ADR-0013 §2, §6).
+    /// Stops short of shipping, the replies to them and the blocks policies made.
     pairing: crate::pairing::Pairing,
-    /// What the agent ran, for the repository's facts (ADR-0016 §3).
+    /// What the agent ran, for the repository's facts.
     watch: crate::facts::Watch,
     /// The reason the PR poll last showed this session blocked with, so a new
     /// reason replaces its own flag but nothing else's (`flag_blocked`).
@@ -425,7 +424,7 @@ struct State {
     /// all clear long enough, as the close watcher last set it: its row says so.
     auto_close: Option<u32>,
     /// Prompts the agent's hooks have reported, the supervisor's own included:
-    /// how a policy's step sees the user prompting first (ADR-0019 §3).
+    /// how a policy's step sees the user prompting first.
     prompts: u64,
     /// The last [`SAID_KEPT`] prompts the user typed, quoted, by number: what
     /// they said when they overrode a policy's step (backlog #332). One they
@@ -475,7 +474,7 @@ pub struct Heard {
 }
 
 /// A reply to a stop short of shipping, and how far the work got by the next
-/// stop (ADR-0013 §2): for `habit` to classify.
+/// stop: for `habit` to classify.
 #[derive(Debug, Clone)]
 pub struct Answered {
     /// The block the stop followed, when the policy's work stopped short of
@@ -744,7 +743,7 @@ impl Session {
         Ok(session)
     }
 
-    /// Takes over a session saved by the previous daemon image (ADR-0006): the PTY
+    /// Takes over a session saved by the previous daemon image: the PTY
     /// fd came across the exec, the screen is rebuilt from the transcript, and the
     /// program is still our child, so `waitpid` keeps working.
     #[cfg(unix)]
@@ -1266,7 +1265,7 @@ impl Session {
         }
     }
 
-    /// Records where the agent left its work when a turn ended (ADR-0013 §1), for
+    /// Records where the agent left its work when a turn ended, for
     /// `valk pings`. Written after the turn end's own line, once git has been read.
     /// A key for this session that no other has, now or after a restart: its
     /// transcript's name (`<created ns>-<id>`), as `valk pings` names sessions.
@@ -1800,7 +1799,7 @@ impl Session {
         self.state.locked().log(now_ms(), "untangled", fields);
     }
 
-    /// Writes a supervisor step into the session's event log (ADR-0019 §6).
+    /// Writes a supervisor step into the session's event log.
     pub fn log_step(&self, fields: Value) {
         self.state.locked().log(now_ms(), "supervisor", fields);
     }
@@ -2283,8 +2282,7 @@ impl Session {
         );
     }
 
-    /// Notes typing the supervisor session sent that was dropped, and why
-    /// (ADR-0019 §10).
+    /// Notes typing the supervisor session sent that was dropped, and why.
     pub fn log_refused_supervisor(&self, why: &str) {
         self.state.locked().log(
             now_ms(),
@@ -2293,7 +2291,7 @@ impl Session {
         );
     }
 
-    /// Notes a prompt the supervisor session typed in (ADR-0019 §10).
+    /// Notes a prompt the supervisor session typed in.
     pub fn log_supervisor_prompt(&self, text: &str) {
         self.state.locked().log(
             now_ms(),
@@ -2467,7 +2465,7 @@ impl Session {
         }
     }
 
-    /// Marks it the supervisor session (ADR-0019 §10); it stays marked.
+    /// Marks it the supervisor session; it stays marked.
     pub fn make_supervisor(&self) {
         self.supervisor.store(true, Ordering::Relaxed);
     }

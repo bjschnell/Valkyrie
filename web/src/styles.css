@@ -625,7 +625,7 @@ h1[tabindex="-1"]:focus {
   margin-top: var(--space-15);
 }
 
-/* A flagged session's offered step (ADR-0019 §2). */
+/* A flagged session's offered step. */
 .step-offer {
   margin: var(--space-2) 0 var(--space-05);
   padding: var(--space-2) var(--space-25);
@@ -2825,7 +2825,7 @@ html.with-tabs .offline-banner {
   margin: 0;
 }
 
-/* Decisions to review (ADR-0007) --------------------------------------------- */
+/* Decisions to review --------------------------------------------- */
 
 .decision-card {
   --state: var(--accent);
@@ -2859,7 +2859,7 @@ html.with-tabs .offline-banner {
   color: var(--muted);
 }
 
-/* Where a decision applies (ADR-0014 §2): globs, so mono. */
+/* Where a decision applies: globs, so mono. */
 .decision-scope {
   margin-top: var(--space-15);
   font-family: var(--mono);
@@ -4685,7 +4685,7 @@ html.with-tabs .offline-banner {
   min-width: 0;
 }
 
-/* Every active decision, to pin (ADR-0014 §1) --------------------------------- */
+/* Every active decision, to pin --------------------------------- */
 
 .decisions-about {
   margin: var(--space-1) 0 var(--space-3);
@@ -4709,7 +4709,7 @@ button.as-text {
   cursor: pointer;
 }
 
-/* Docs (ADR-0021 §5). */
+/* Docs. */
 
 .doc-row:disabled {
   opacity: 0.6;
@@ -4753,7 +4753,7 @@ button.as-text {
   line-height: 1.5;
 }
 
-/* Comments on a doc (ADR-0021 §6). */
+/* Comments on a doc. */
 .md-c {
   position: relative;
   border-radius: var(--radius-xs);
@@ -4814,7 +4814,7 @@ button.as-text {
   opacity: 0.5;
 }
 
-/* Light editing, history and delete (ADR-0021 §7). */
+/* Light editing, history and delete. */
 .doc-editor,
 .doc-history {
   display: flex;
@@ -7283,7 +7283,7 @@ html.with-tabs .composer-phone {
   }
 }
 
-/* A session's files beside it (ADR-0021 item 9). */
+/* A session's files beside it. */
 .session-docs-section {
   margin: var(--space-4) var(--space-1) var(--space-2);
   font-size: var(--text-sm);
@@ -7819,7 +7819,7 @@ html.with-tabs .composer-phone {
   margin-left: var(--space-1);
 }
 
-/* A session's machine (ADR-0026 §3): a word, like any kind. */
+/* A session's machine: a word, like any kind. */
 .row-sub .host-tag::after,
 .title-sub .host-tag::after {
   content: " · ";

@@ -49,7 +49,7 @@ function byline(d: Doc): string {
 }
 
 /**
- * Docs agents wrote for you (ADR-0021 §5): agent-level ones, then each
+ * Docs agents wrote for you: agent-level ones, then each
  * repository's, newest first. Opening the list marks what's in it read.
  */
 export function DocsList() {
@@ -194,7 +194,7 @@ type Mode = "read" | "edit" | "history";
 
 /**
  * One doc, with `[[wikilinks]]` to the others. A doc with a valk-id takes
- * comments (ADR-0021 §6): tap a block, or comment on the whole doc, and the
+ * comments: tap a block, or comment on the whole doc, and the
  * session that wrote it hears it at its next prompt. Light editing, history and
  * delete (§7): heavy editing belongs in Obsidian.
  */
@@ -504,7 +504,7 @@ function Lines({ text, other }: { text: string; other: string }) {
 }
 
 /**
- * Light editing (ADR-0021 §7): the body in a textarea, with a preview, saved
+ * Light editing: the body in a textarea, with a preview, saved
  * with the hash it loaded. If an agent or Obsidian saved in between, the save
  * is refused and both versions are shown side by side.
  */
@@ -644,7 +644,7 @@ function kb(bytes: number): string {
 }
 
 /**
- * A doc's past versions (ADR-0021 §4), newest first: each is the file as it was
+ * A doc's past versions, newest first: each is the file as it was
  * before an edit replaced it. Tap one to see it; Restore puts it back, and what
  * it replaces joins the list, so a restore is undone the same way.
  */

@@ -233,7 +233,7 @@ export function Connections({ pair }: { pair?: string }) {
   );
 }
 
-/** Add: a machine name and the code it showed (ADR-0026 §2). One primary button. */
+/** Add: a machine name and the code it showed. One primary button. */
 function AddHost({
   input,
   entry,

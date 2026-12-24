@@ -88,17 +88,17 @@ pub struct Ping {
     /// Where a turn end's reply was read from: `hook`, `transcript`, `summary`, or
     /// `none` when nothing recorded one.
     pub source: Option<&'static str>,
-    /// Where a turn end left its work (ADR-0013 §1): `clean`, `uncommitted`,
+    /// Where a turn end left its work: `clean`, `uncommitted`,
     /// `unpushed`, `no-pr` or `pr-red`; `None` before the daemon recorded it.
     pub work: Option<String>,
     pub(crate) cwd: Option<PathBuf>,
 }
 
-/// A Claude stop a `ship` policy kept going (ADR-0013 §5): the hook answered it,
+/// A Claude stop a `ship` policy kept going: the hook answered it,
 /// so it never reached you. Not one of [`KINDS`].
 pub const KEPT_GOING: &str = "kept going";
 
-/// A step the supervisor took on a flagged session (ADR-0019 §6): `source` is
+/// A step the supervisor took on a flagged session: `source` is
 /// `policy` when it took it without asking, `you` when you tapped it. Not one of
 /// [`KINDS`].
 pub const SUPERVISED: &str = "supervisor step";
@@ -307,7 +307,7 @@ fn read_log(
                     // policy's doing.
                     last_end = None;
                 } else if p["hook_event_name"] == "Stop" && !p["valk_continued"].is_null() {
-                    // A stop a policy answered for you (ADR-0013): not a turn end,
+                    // A stop a policy answered for you: not a turn end,
                     // but what the policy saved you.
                     if line["t"].as_u64().unwrap_or(0) >= since_ms {
                         last_end = None;

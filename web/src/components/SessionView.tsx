@@ -57,7 +57,7 @@ function defaultView(): "reflow" | "grid" {
   return window.innerWidth < 760 ? "reflow" : "grid";
 }
 
-/** `host`: the session's machine (ADR-0026 §3); home unless said. Another
+/** `host`: the session's machine; home unless said. Another
  * host's session has its screen, chat, docs, answers, changes and uploads
  * (#494), and Watch, its work card, close-out and Add to the backlog, all on
  * its own host (#507). */
@@ -113,7 +113,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [docsFailed, setDocsFailed] = useState<string | null>(null);
   const [pane, setPane] = useState<Beside["pane"]>(() => besideKept.get(id)?.pane ?? null);
-  // Its markdown and text files (ADR-0021 item 9), and what the daemon said of
+  // Its markdown and text files, and what the daemon said of
   // each path mentioned in its chat: the file it names, or null when refused.
   const [files, setFiles] = useState<SessionFile[] | null>(null);
   const [passing, setPassing] = useState<ReadonlyMap<string, TermLink | null>>(new Map());

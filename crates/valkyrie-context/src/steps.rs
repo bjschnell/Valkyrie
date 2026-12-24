@@ -10,9 +10,9 @@ use crate::policy::{self, LEARNABLE, StepPolicy, Trigger};
 use std::collections::HashSet;
 use valkyrie_proto::{Decision, DecisionKind, DecisionStatus, StepAction};
 
-/// How long an answer counts (ADR-0019 §3).
+/// How long an answer counts.
 pub const STEP_DAYS: u64 = 90;
-/// A rejected step policy isn't offered again for this long (ADR-0013 §4).
+/// A rejected step policy isn't offered again for this long.
 pub const REJECTED_DAYS: u64 = 30;
 /// Sessions the same step must be taken in before it's offered as a policy.
 pub const SESSIONS: usize = 2;
@@ -24,7 +24,7 @@ pub const CLOSE_SESSIONS: usize = 3;
 /// auto-close policy (backlog #404). A slower close isn't recorded.
 pub const CLOSE_WITHIN_MS: u64 = 15 * 60 * 1000;
 
-/// How the supervisor found a flagged pull request (ADR-0019 §7): recorded with
+/// How the supervisor found a flagged pull request: recorded with
 /// each step so `valk decisions health` can say whether watching branches with
 /// no backlog item overreaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,8 +123,8 @@ impl Record {
     }
 }
 
-/// A prompt the supervisor session typed into another agent's session
-/// (ADR-0019 §10), a line in the project's `supervisor-prompts.jsonl`. Kept apart
+/// A prompt the supervisor session typed into another agent's session,
+/// a line in the project's `supervisor-prompts.jsonl`. Kept apart
 /// from `Record`: it's never learned into a policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
@@ -198,7 +198,7 @@ pub fn said(r: &Record) -> String {
 }
 
 /// How the supervisor fares on pull requests it found from a branch against
-/// ones on backlog items (ADR-0019 §7): the user's answers and how often they
+/// ones on backlog items: the user's answers and how often they
 /// left the flag, and how policies' steps turned out. `None` until it has
 /// flagged one by branch. Launch offers aren't about a pull request, so they
 /// don't count.

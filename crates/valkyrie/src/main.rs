@@ -70,7 +70,7 @@ enum Cmd {
         #[arg(long)]
         dev: bool,
         /// Keep a web server of its own on this address, whatever `settings.toml`
-        /// says: a verify run's or a demo's daemon, beside yours (ADR-0023).
+        /// says: a verify run's or a demo's daemon, beside yours.
         #[arg(long, value_name = "ADDR")]
         web: Option<std::net::SocketAddr>,
         /// Started by the boot service `valk setup service` installs: with
@@ -80,7 +80,7 @@ enum Cmd {
         service: bool,
     },
     /// Update valk to the latest release, then switch the running daemon to it,
-    /// keeping every session (ADR-0006). A build from source skips the download.
+    /// keeping every session. A build from source skips the download.
     /// An edge build follows edge, the rolling build of main, instead.
     Upgrade {
         /// Switch the daemon to this valk binary instead; nothing is downloaded.
@@ -216,7 +216,7 @@ enum Cmd {
         #[arg(long)]
         ambient: bool,
     },
-    /// Print the project's decisions for an agent's session start (ADR-0007). Agents
+    /// Print the project's decisions for an agent's session start. Agents
     /// run this; like `hook`, it never fails.
     #[command(hide = true, name = "context-hook")]
     ContextHook {
@@ -369,12 +369,12 @@ enum Cmd {
         /// else this machine's tailnet name).
         #[arg(long)]
         url: Option<String>,
-        /// The server itself, as the daemon runs it (ADR-0023): no pairing code,
+        /// The server itself, as the daemon runs it: no pairing code,
         /// and it stops once the setting goes off or the daemon goes away.
         #[arg(long, hide = true)]
         managed: bool,
         /// With --managed: also listen on this port on this machine's tailnet
-        /// addresses, for your other machines (`host_listen`, ADR-0026).
+        /// addresses, for your other machines (`host_listen`).
         #[arg(long, hide = true, requires = "managed")]
         host_port: Option<u16>,
         #[command(subcommand)]
@@ -483,8 +483,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Whether the supervisor offers and takes steps on flagged sessions
-    /// (ADR-0019): on (the default) or off. Off, the PR poll still flags them.
+    /// Whether the supervisor offers and takes steps on flagged sessions:
+    /// on (the default) or off. Off, the PR poll still flags them.
     /// Without one, shows which. `session` starts the supervisor session: one
     /// Claude session that reads every agent session and prompts the idle ones
     /// (or finds the one already running) and prints its id.
@@ -627,7 +627,7 @@ enum SetupCmd {
         #[arg(long, conflicts_with = "uninstall")]
         force: bool,
     },
-    /// Retired (ADR-0023): the daemon runs the web app itself, so this runs
+    /// Retired: the daemon runs the web app itself, so this runs
     /// `valk web`. `--remove` takes away a service an older valk set up, which
     /// the daemon also does by itself.
     #[command(hide = true)]
@@ -1125,7 +1125,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 for d in valkyrie_web::store()?.devices() {
                     let by = d.added_by.as_deref().unwrap_or("this machine");
                     // A watch link only reads this host's notices, for another
-                    // machine's pushes (ADR-0026 §5).
+                    // machine's pushes.
                     let what = match d.scope {
                         valkyrie_web::auth::Scope::Watch => "watch link",
                         valkyrie_web::auth::Scope::Full => "paired",

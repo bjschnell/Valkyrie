@@ -332,7 +332,7 @@ fn an_item_launches_in_its_own_worktree_and_ships_clean() {
         "a folder outside git names no repository"
     );
     // Its own find, filed plainly: it may take it once the user says go ahead
-    // in that session (ADR-0018), and then the card follows it.
+    // in that session, and then the card follows it.
     assert!(wait_for(&out.join("add-later")).starts_with("#6 For later"));
     let took = wait_for(&out.join("take-later"));
     assert!(took.contains("#6 For later taken"), "{took}");

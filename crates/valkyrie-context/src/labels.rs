@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use valkyrie_proto::{Label, LabelTombstone};
 
-/// Longest lesson kept (ADR-0025 §2).
+/// Longest lesson kept.
 pub const MAX_LABEL: usize = 1000;
 
 const LABELS: &str = "labels.json";
@@ -54,7 +54,7 @@ pub fn buried<'a>(
     })
 }
 
-/// Why a label may be out of date (ADR-0025 §5): a file it names was deleted, or
+/// Why a label may be out of date: a file it names was deleted, or
 /// changed a lot since the commit it was written at. Runs `git` in `root`.
 pub fn staleness(root: &Path, l: &Label) -> Option<String> {
     match stale::changed(root, &l.anchors, l.commit.as_deref())? {
@@ -219,7 +219,7 @@ impl Store {
     }
 
     /// Moves the retro's live notes onto the moments they came from, once a
-    /// project (#417, ADR-0025 §2). A note names its conversation and failure
+    /// project (#417). A note names its conversation and failure
     /// signature; `failures.jsonl` gives the call that failed with it there, the
     /// one recorded nearest before the note. A note that can't be placed is
     /// dropped. Nothing else reads the note files since `valk note` went (#419);

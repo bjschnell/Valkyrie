@@ -10,7 +10,7 @@ use valkyrie_context::served::{FoundServe, Layer};
 use valkyrie_proto::PastSession;
 
 /// What's left of `valk notes`: its search, the same as `valk sessions search`.
-/// Hidden, and gone after a release (ADR-0025 §3).
+/// Hidden, and gone after a release.
 #[derive(Subcommand)]
 pub enum NotesCmd {
     /// The same as `valk sessions search`.
@@ -107,9 +107,9 @@ pub fn pick<'a>(sessions: &'a [PastSession], which: &'a str) -> Result<&'a str> 
 }
 
 /// Searches this repository's past sessions for `query`, each moment headed by
-/// its lesson (ADR-0025 §3), and logs each hit returned as served to the asking
-/// session (ADR-0017 rule 3). Outside a Valkyrie session it's you reading, not
-/// an agent, so nothing is logged, as for a decision search (ADR-0014 §5).
+/// its lesson, and logs each hit returned as served to the asking
+/// session. Outside a Valkyrie session it's you reading, not
+/// an agent, so nothing is logged, as for a decision search.
 pub(crate) fn search(cwd: &Path, query: &str) -> String {
     let root = valkyrie_context::project::root(cwd);
     let store = valkyrie_context::Store::new(crate::context::store_base());

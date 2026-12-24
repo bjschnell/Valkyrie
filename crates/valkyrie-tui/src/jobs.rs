@@ -430,7 +430,7 @@ impl Page {
                     self.open = None;
                     continue;
                 };
-                // Another host's job is read here and changed there (ADR-0026 §4).
+                // Another host's job is read here and changed there.
                 if let Some(host) = &o.host {
                     let host = crate::connections::name(host).to_owned();
                     match key {

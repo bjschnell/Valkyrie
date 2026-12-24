@@ -192,7 +192,7 @@ pub struct Item {
     /// The daemon `boot` and session of the agent that wrote it down (`valk todo
     /// add`, with or without `--take`). That session may take it while it's still
     /// proposed: its own find, which the user said to go ahead with in that
-    /// session (ADR-0018), or its own work tracked (ADR-0012).
+    /// session, or its own work tracked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filed_by: Option<(u64, SessionId)>,
     /// Shipped or dropped while still proposed: the user never accepted it, so
@@ -776,7 +776,7 @@ pub enum ItemChange {
     Return,
 }
 
-/// A ready item the supervisor offers to start (ADR-0019 §1, §2 `launch`): open,
+/// A ready item the supervisor offers to start: open,
 /// nobody on it, its blockers shipped or dropped (or the model judged it doesn't
 /// need the one left), with room under the repository's `max_running`. One per
 /// repository at most. The user starts it or leaves it (`ClientMsg::AnswerLaunch`);

@@ -42,7 +42,7 @@ export type ServerMsg =
   | { t: "ok"; req: number; reply: Reply }
   | WebMsg;
 
-/** What the supervisor can do for a flagged session (ADR-0019 §2). */
+/** What the supervisor can do for a flagged session. */
 export const STEP_LABEL: Record<StepAction, string> = {
   "merge-base": "Ask its agent to merge the base in",
   "ci-fix": "Ask its agent to fix CI",

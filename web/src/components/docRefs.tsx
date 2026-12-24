@@ -10,7 +10,7 @@ import type { TermLink } from "../lib/termLinks";
 export const DocOpener = createContext<((key: string) => void) | null>(null);
 
 /**
- * A session's markdown and text files (ADR-0021 item 9): a path mentioned in its
+ * A session's markdown and text files: a path mentioned in its
  * chat links only once the daemon says it passes the checks. Only the session
  * view gives one.
  */

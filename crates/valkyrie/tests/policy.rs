@@ -558,7 +558,7 @@ fn ci_fix_keeps_the_agent_on_a_red_pull_request_twice_then_lets_it_stop() {
     std::fs::write(&answer, red.to_string()).unwrap();
     assert!(block(stop(false)).contains("block 2 of 2"));
     // The stop after the last block, still red: through, and marked for the
-    // queue as the user's (ADR-0013 §3).
+    // queue as the user's.
     let (out, payload) = stop_heard(&dir.0, &repo, true, Some(&bin));
     assert_eq!(out, "");
     assert_eq!(payload["valk_ci_fix_spent"]["pr"], pr, "{payload}");

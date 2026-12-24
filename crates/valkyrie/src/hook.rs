@@ -157,7 +157,7 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     sent
 }
 
-/// On a shell `PreToolUse`, the merge guard's answer (ADR-0015 §1): Claude's "ask",
+/// On a shell `PreToolUse`, the merge guard's answer: Claude's "ask",
 /// so the user approves at their own terminal, or Codex's "deny", which has no
 /// confirm of its own. The payload is marked so the daemon knows the confirm on
 /// screen is the guard's and keeps other agents from answering it.
@@ -365,7 +365,7 @@ fn send(
 }
 
 /// Whether `agent`'s `Stop` hook can keep a turn going, so the policies answer
-/// its stops (ADR-0013 §5): Claude's, Codex's since 0.177.0 (backlog #356),
+/// its stops: Claude's, Codex's since 0.177.0 (backlog #356),
 /// which takes the same `{"decision": "block", "reason": …}` and marks the next
 /// stop `stop_hook_active`, pi's, whose extension sends Stop from
 /// `agent_before_settle` and continues the run with the reason (backlog #429),
@@ -375,7 +375,7 @@ fn polices(agent: &str) -> bool {
     matches!(agent, "claude" | "codex" | "pi" | "copilot")
 }
 
-/// On a main-thread `Stop`, the user's accepted policies (ADR-0013): the text to
+/// On a main-thread `Stop`, the user's accepted policies: the text to
 /// keep the turn going, with the payload marked so the daemon doesn't count a turn
 /// end. `ship` (the user's habit with the project's settings over it, ADR-0016)
 /// answers work short of where the user ships it; `ci-fix`, on where the
@@ -397,7 +397,7 @@ fn policy_block(payload: &mut Value) -> Option<String> {
     let active = payload["stop_hook_active"] == true;
     let cwd = PathBuf::from(payload["cwd"].as_str()?);
     // A session that took another item works it where that item's branch is,
-    // which its cwd may not be (ADR-0013 §1); the policies are that project's. A
+    // which its cwd may not be; the policies are that project's. A
     // cwd in another session's checkout (its shell moved there) isn't its work.
     let item = my_item();
     let launch = std::env::var_os(work::LAUNCH_ENV).map(PathBuf::from);
@@ -516,7 +516,7 @@ fn policy_block(payload: &mut Value) -> Option<String> {
         return Some(policy::ci_rerun(source, &url, &branch, &failed, rerun));
     }
     // Past the limit the stop goes through, marked so the queue shows the PR as
-    // the user's to look at (ADR-0013 §3) rather than finished.
+    // the user's to look at rather than finished.
     let spent = |payload: &mut Value| {
         payload["valk_ci_fix_spent"] =
             serde_json::json!({"pr": url, "blocks": policy::CI_FIX_LIMIT});
@@ -705,7 +705,7 @@ pub fn codex_command(exe: &Path) -> String {
     format!("{} hook codex 2>/dev/null || true", quote(exe))
 }
 
-/// The context hook's command line (ADR-0007), as stable as `codex_command`.
+/// The context hook's command line, as stable as `codex_command`.
 pub fn codex_context_command(exe: &Path) -> String {
     format!("{} context-hook codex 2>/dev/null || true", quote(exe))
 }

@@ -17,7 +17,7 @@ export const HASH = {
   skills: "#/memory/skills",
   policies: "#/memory/policies",
   habits: "#/memory/habits",
-  /** The retro's lessons on past-session moments (ADR-0025, #425). */
+  /** The retro's lessons on past-session moments (#425). */
   lessons: "#/memory/lessons",
   /** The accepted decisions with their evidence, to keep or retire (#550). */
   decisionReview: "#/memory/review",
@@ -32,7 +32,7 @@ export const HASH = {
   /** Every unattended run's report (#450), read or not. One is `#/report/<id>`. */
   reports: "#/history/reports",
   settings: "#/settings",
-  /** Other machines' Valkyries (ADR-0026 §3): a tab of Settings. */
+  /** Other machines' Valkyries: a tab of Settings. */
   connections: "#/settings/connections",
   /** Watch (#378, #381): the sessions you watch, side by side; a tab of the Inbox. */
   watch: "#/watch",
@@ -147,7 +147,7 @@ export function parseThing(hash: string): Thing | null {
 
 const MOVED: Record<string, string> = {
   "#/decisions": HASH.memory,
-  // Agent notes went (ADR-0025, #419); the retro's lessons took their place (#425).
+  // Agent notes went (#419); the retro's lessons took their place (#425).
   "#/memory/notes": HASH.lessons,
   "#/docs": HASH.docs,
   "#/wiki": HASH.wiki,

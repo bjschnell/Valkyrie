@@ -11,7 +11,7 @@ import { pageBuild } from "../lib/build";
 import { mismatch, type Mismatch } from "../lib/protocol";
 
 /** `updated`: the server now has a newer build of this app (after an upgrade).
- * `unreachable`: another host (ADR-0026 §3) the home server can't get to. */
+ * `unreachable`: another host the home server can't get to. */
 export type Status =
   | "connecting"
   | "open"
@@ -44,7 +44,7 @@ export interface ConnOptions {
   /** Every `hello` the daemon answers, outdated or not: its version, its protocol. */
   onHello?: (hello: Hello) => void;
   /**
-   * Another host, through the home server (ADR-0026 §3): its `/hosts/{name}/ws`
+   * Another host, through the home server: its `/hosts/{name}/ws`
    * and token. Its `valk web` isn't the one that served this page, so its
    * build never reloads the page, and its daemon is held to `appProtocol`, the
    * protocol this app speaks (null until the home server said).

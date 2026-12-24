@@ -65,7 +65,7 @@ impl Link {
 pub const KNOWN: u32 = 0;
 
 /// Which labels count toward [`SESSIONS`]: their failure is in `failures.jsonl`
-/// within `FAILURE_DAYS`, and their text isn't known to be stale (ADR-0025 §5).
+/// within `FAILURE_DAYS`, and their text isn't known to be stale.
 #[derive(Debug, Default, Clone)]
 pub struct Counting {
     /// Failed calls recorded lately, by id.

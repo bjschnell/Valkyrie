@@ -29,7 +29,7 @@ pub struct Activity {
     prompt: Option<(String, u64)>,
     /// What this session's agent was last told, so it isn't told again.
     told: Option<u64>,
-    /// Tool calls that failed since the last retro (ADR-0011).
+    /// Tool calls that failed since the last retro.
     failures: u32,
     /// The backlog item the user just adopted this session into, until its agent
     /// is told on its next prompt: it has no `VALK_ITEM` to find it by.
@@ -41,7 +41,7 @@ pub struct Activity {
     /// each, until its agent is told (backlog #121).
     merged: Vec<String>,
     /// Comments the user left on docs this session wrote, as (doc, comment),
-    /// until its agent is told on its next prompt (ADR-0021 §6).
+    /// until its agent is told on its next prompt.
     comments: Vec<(u32, u32)>,
 }
 

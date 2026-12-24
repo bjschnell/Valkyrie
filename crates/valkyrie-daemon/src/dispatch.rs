@@ -551,7 +551,7 @@ impl Registry {
 
     /// Records an answer to a launch offer; the user's may make a policy worth
     /// proposing. Answers count per item, so two items started are two sessions'
-    /// worth (ADR-0019 §3).
+    /// worth.
     fn record_launch(&self, offer: &LaunchOffer, taken: StepAction, by: Option<u32>, key: &str) {
         let root = project::root(&offer.project);
         let now = crate::session::now_ms() / 1000;

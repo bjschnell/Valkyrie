@@ -60,7 +60,7 @@ pub fn render_with(src: &str, width: u16, t: &Theme, wiki: Option<Wiki>) -> Rend
 }
 
 /// As [`render_with`], and a link that isn't to the web goes where `rel` says:
-/// a key makes it a link (a session's file, ADR-0021 item 9), else it opens
+/// a key makes it a link (a session's file), else it opens
 /// nowhere.
 pub fn render_linked(
     src: &str,

@@ -163,7 +163,7 @@ impl Registry {
     /// reads all clear in a project with an active auto-close policy, so its row
     /// says it'll close, and closes the ones that have read all clear for
     /// [`auto_close_after_ms`]. Stopped by the Context setting and by `valk
-    /// supervise off` (ADR-0019 §6).
+    /// supervise off`.
     pub(crate) async fn watch_closes(self: &Arc<Self>) {
         let running = {
             let sup = self.supervisor.locked();
@@ -219,7 +219,7 @@ impl Registry {
     /// Closes `session` by its auto-close `policy`, as closing it from its row
     /// does, and logs it: a `supervisor` step and an auto `closeout` in its event
     /// log (the away digest's line), the step in `supervisor.jsonl`, and the
-    /// outcome, handled, in `policy.jsonl` (ADR-0019 §3).
+    /// outcome, handled, in `policy.jsonl`.
     async fn auto_close(
         self: &Arc<Self>,
         session: &Arc<Session>,
@@ -253,7 +253,7 @@ impl Registry {
             policy,
             scope: "project".into(),
             project: root.display().to_string(),
-            // Nobody's left to override a closed session (ADR-0019 §3).
+            // Nobody's left to override a closed session.
             overridden: false,
             how: "closed".into(),
             via: Some(steps::Via::Item.as_str().to_owned()),

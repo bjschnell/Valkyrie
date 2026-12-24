@@ -483,7 +483,7 @@ pub fn quote(text: &str) -> String {
 }
 
 /// A lesson on an earlier moment with the same failure signature, shown to the
-/// model before it writes one (ADR-0025 §4).
+/// model before it writes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prior {
     /// Its number in the prompt, from 1.

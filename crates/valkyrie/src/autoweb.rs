@@ -43,7 +43,7 @@ pub struct Place {
     /// `web_url`: the name phones open (a proxy, a tunnel, a MagicDNS alias).
     /// None leaves it to `valk web`: the tailnet name, else the listen address.
     pub url: Option<String>,
-    /// `host_port` while `host_listen` is on (ADR-0026 §1): the host listener on
+    /// `host_port` while `host_listen` is on: the host listener on
     /// this machine's tailnet addresses. Only the server kept from the settings
     /// has one; a pinned or `--dev` daemon's never does.
     pub host: Option<u16>,

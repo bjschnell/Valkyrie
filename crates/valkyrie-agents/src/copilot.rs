@@ -35,9 +35,9 @@ pub const EVENTS: &[&str] = &[
     "ErrorOccurred",
 ];
 
-/// Events the context hook answers (ADR-0007): decisions at session start, what
+/// Events the context hook answers: decisions at session start, what
 /// other sessions are doing with each prompt, and the decisions scoped to a file
-/// before a tool reads or edits it (ADR-0014 §2). Copilot reads a top-level
+/// before a tool reads or edits it. Copilot reads a top-level
 /// `additionalContext` from all three (checked live, backlog #442/#444).
 pub const CONTEXT_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse"];
 
@@ -213,7 +213,7 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
         // Valkyrie's hook blocked this stop and the turn goes on, as for Codex.
         // `valk hook copilot` doesn't block stops yet, so this is for later.
         "Stop" if !p["valk_continued"].is_null() => return None,
-        // `ci-fix` gave up on a red pull request (ADR-0013 §3): the user's now.
+        // `ci-fix` gave up on a red pull request: the user's now.
         "Stop" if !p["valk_ci_fix_spent"].is_null() => E::TurnFailed {
             summary: crate::claude::ci_fix_spent(&p["valk_ci_fix_spent"]),
         },

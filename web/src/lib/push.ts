@@ -26,7 +26,7 @@ export const isStandalone = () =>
   (navigator as Navigator & { standalone?: boolean }).standalone === true;
 
 /**
- * The desktop app's window (ADR-0020 §3): its shell sets this before the page
+ * The desktop app's window: its shell sets this before the page
  * loads. Web push may not arrive in a system webview, and the shell notifies by
  * itself, so the page leaves notifications to it.
  */

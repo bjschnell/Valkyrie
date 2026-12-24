@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// The retro's lesson on one past-session moment (ADR-0025 §2), stored in
+/// The retro's lesson on one past-session moment, stored in
 /// `<state dir>/context/<project>/labels.json`. Keyed by the failed tool call:
 /// relabelling a moment replaces its lesson, so two never sit side by side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,7 +25,7 @@ pub struct Label {
     /// The checkout's `HEAD` when it was written.
     #[serde(default)]
     pub commit: Option<String>,
-    /// The files its text names, found when it was written (ADR-0017 §6).
+    /// The files its text names, found when it was written.
     #[serde(default)]
     pub anchors: Vec<String>,
     pub created: u64,
@@ -42,7 +42,7 @@ impl Label {
 }
 
 /// What forgetting a label leaves in `labels-forgotten.jsonl`, so the retro
-/// doesn't write it again (ADR-0025 §4). The text is gone: only hashes of its
+/// doesn't write it again. The text is gone: only hashes of its
 /// words are kept, enough to recognise it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

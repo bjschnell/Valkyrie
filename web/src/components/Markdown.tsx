@@ -6,7 +6,7 @@ import { quoteOf } from "../lib/docs";
 import { DocRefs } from "./docRefs";
 
 /** Where a link that isn't to the web goes, as a path in the session's
- * repository, or null to leave it text (ADR-0021 item 9). */
+ * repository, or null to leave it text. */
 export type RelResolver = (href: string) => string | null;
 
 /** Where a `[[wikilink]]` goes: a doc's key, or null when no doc goes by that name. */
@@ -15,7 +15,7 @@ export type WikiResolver = (target: string) => string | null;
 type Wiki = { find: WikiResolver; host: string };
 
 /**
- * Commenting on blocks (ADR-0021 §6): headings, paragraphs, list items and code
+ * Commenting on blocks: headings, paragraphs, list items and code
  * blocks can be picked, each by its quote, and show how many comments they have.
  */
 export interface BlockComments {

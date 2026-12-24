@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// What sort of thing a decision records. Constraints rank first when injected; a
-/// skill is a procedure, listed by title and read in full when needed (ADR-0011);
-/// a policy picks a template Valkyrie's hooks enforce (ADR-0013), its body
+/// skill is a procedure, listed by title and read in full when needed;
+/// a policy picks a template Valkyrie's hooks enforce, its body
 /// settings, not prose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -110,7 +110,7 @@ pub struct Provenance {
     pub cwd: Option<PathBuf>,
 }
 
-/// One session a decision reached (ADR-0014 §5), from the project's serving log,
+/// One session a decision reached, from the project's serving log,
 /// for the decision's detail (backlog #256, protocol 50). Every serve to one
 /// session is one of these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,7 +248,7 @@ fn is_zero(n: &usize) -> bool {
 pub struct Decision {
     /// Numbered from 1 within its project.
     pub id: u32,
-    /// The project's root (ADR-0007 §2).
+    /// The project's root.
     pub project: PathBuf,
     pub title: String,
     #[serde(default)]
@@ -262,16 +262,16 @@ pub struct Decision {
     pub supersedes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<u32>,
-    /// The user wants its body in every session's block (ADR-0014 §1). Only a
+    /// The user wants its body in every session's block. Only a
     /// human sets it, as only a human accepts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
     /// Path globs relative to the project root (`crates/valkyrie-tui/**`) it
-    /// applies to (ADR-0014 §2): its body reaches an agent when it first touches
+    /// applies to: its body reaches an agent when it first touches
     /// a file in them. Empty: it holds everywhere, and has no file of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope: Vec<String>,
-    /// A scope proposed for it once, waiting on the user (ADR-0014 §2).
+    /// A scope proposed for it once, waiting on the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed_scope: Option<Vec<String>>,
     /// Its scope is settled: it was recorded with one, or a scope was proposed
@@ -329,7 +329,7 @@ pub struct NewDecision {
     /// agent can only propose (ADR-0007 §4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<crate::SessionId>,
-    /// Path globs it applies to (ADR-0014 §2); `None`: the paths its text names.
+    /// Path globs it applies to; `None`: the paths its text names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Vec<String>>,
 }
@@ -392,7 +392,7 @@ pub enum ReviewAction {
     Reopen,
     /// It still holds: an active decision flagged for review is confirmed as of now.
     Confirm,
-    /// Put an active decision's body in every session's block (ADR-0014 §1).
+    /// Put an active decision's body in every session's block.
     Pin,
     /// Back to a title in the block, its body read when needed.
     Unpin,
@@ -416,7 +416,7 @@ pub enum ReviewAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<Vec<String>>,
     },
-    /// Set the paths it applies to (ADR-0014 §2), settling any proposed scope;
+    /// Set the paths it applies to, settling any proposed scope;
     /// empty: everywhere.
     Scope {
         scope: Vec<String>,

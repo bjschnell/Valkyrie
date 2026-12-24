@@ -98,7 +98,7 @@ pub struct Note {
 }
 
 impl Note {
-    /// This note as one from host `host` (ADR-0026 §5): its title says so, its
+    /// This note as one from host `host`: its title says so, its
     /// tags (its own and those it closes) are that host's, so they never close or
     /// replace home's, and a tap opens that host's session, or its report's page
     /// (`#/report/7@box`, backlog #503), or its chat (backlog #530). A notice opens the Inbox.
@@ -491,7 +491,7 @@ impl Watch {
         self.moves_len = n;
     }
 
-    /// The decisions waiting on review (ADR-0007): new ones are pending, as
+    /// The decisions waiting on review: new ones are pending, as
     /// sessions are, so you hear about them once you're away.
     pub fn proposals(&mut self, items: &[Decision], visible: bool, now_ms: u64) {
         let keys: std::collections::HashSet<_> = items
@@ -519,7 +519,7 @@ impl Watch {
         self.decisions_started = true;
     }
 
-    /// The ready items the supervisor offers to start (ADR-0019 §2): a new one is
+    /// The ready items the supervisor offers to start: a new one is
     /// news once, after the same grace, so one you start or leave at once, or that
     /// the next look replaces, stays quiet.
     pub fn launches(&mut self, offers: &[LaunchOffer], visible: bool, now_ms: u64) {

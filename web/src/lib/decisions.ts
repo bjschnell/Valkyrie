@@ -12,7 +12,7 @@ const RANK: Record<DecisionKind, number> = {
   skill: 6,
 };
 
-/** Whether its body goes in every session's block (ADR-0014 §1). */
+/** Whether its body goes in every session's block. */
 export const inFull = (d: Decision) => d.kind === "constraint" || !!d.pinned;
 
 /** Whether you can pin it: a constraint always has its body, a skill or policy
@@ -27,7 +27,7 @@ export const parseScope = (text: string) =>
     .map((g) => g.trim())
     .filter(Boolean);
 
-/** Whether `d` waits on you for a scope (ADR-0014 §2): active, with one proposed,
+/** Whether `d` waits on you for a scope: active, with one proposed,
  * and not also flagged as out of date, which comes first. */
 export const scoping = (d: Decision) => d.status === "active" && !d.fresh?.review && !!d.proposed_scope?.length;
 
@@ -92,7 +92,7 @@ export function served(d: Decision): { word: string; line: string; full: boolean
   return { word: "title", line: "Its title is in every session's block; agents read the rest when they need it.", full: false };
 }
 
-/** How a decision reached a session, from the serving log's layers (ADR-0014). */
+/** How a decision reached a session, from the serving log's layers. */
 const LAYER: Record<string, string> = {
   block: "in full at start",
   title: "title at start",

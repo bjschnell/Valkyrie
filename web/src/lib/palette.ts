@@ -45,7 +45,7 @@ export interface Page {
 
 export interface Sources {
   sessions: SessionInfo[];
-  /** Each connected far host's sessions (#495, ADR-0026 §3), tagged by host. */
+  /** Each connected far host's sessions (#495), tagged by host. */
   far?: { host: string; sessions: SessionInfo[] }[];
   /** Sessions that need you, first first. */
   needs: number[];

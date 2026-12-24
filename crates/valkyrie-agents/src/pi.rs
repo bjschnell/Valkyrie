@@ -123,7 +123,7 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
         "Stop" if p["aborted"] == true => E::Interrupted,
         // A policy or the wrap-up nudge kept the run going (backlog #429).
         "Stop" if !p["valk_continued"].is_null() => return None,
-        // `ci-fix` gave up on a red pull request (ADR-0013 §3): the user's now.
+        // `ci-fix` gave up on a red pull request: the user's now.
         "Stop" if !p["valk_ci_fix_spent"].is_null() => E::TurnFailed {
             summary: crate::claude::ci_fix_spent(&p["valk_ci_fix_spent"]),
         },

@@ -80,7 +80,7 @@ impl Registry {
             .locked()
             .edit(id, base, body, &author, now_secs())?;
         tracing::info!(id, path = doc.path, by = author.by, "doc edited");
-        // An edit by the session a comment was told to answers it (ADR-0021 §6).
+        // An edit by the session a comment was told to answers it.
         if author.session.is_some() || author.conversation.is_some() {
             let docs = self.docs.locked();
             match docs.comments().edited_by(
@@ -97,7 +97,7 @@ impl Registry {
         Ok(Reply::Doc { doc: Box::new(doc) })
     }
 
-    /// The user's save from the web app's editor (ADR-0021 §7). Only a human
+    /// The user's save from the web app's editor. Only a human
     /// saves this way; agents edit by id with a base hash (`edit_doc`).
     pub(crate) fn save_doc(
         &self,
@@ -181,7 +181,7 @@ impl Registry {
         Ok(Reply::DocComments { comments, to: None })
     }
 
-    /// The user's comment on a doc (ADR-0021 §6). Only a human comments. If the
+    /// The user's comment on a doc. Only a human comments. If the
     /// session that wrote the doc is still running, it hears it at its next
     /// prompt; otherwise the comment stays open on the doc.
     pub(crate) fn comment_doc(
@@ -270,7 +270,7 @@ impl Registry {
             .collect()
     }
 
-    /// The web app's read: by the key a list gave out, writing nothing (ADR-0021 §5).
+    /// The web app's read: by the key a list gave out, writing nothing.
     pub(crate) fn open_doc(&self, key: &str) -> Result<Reply> {
         let doc = self.docs.locked().open(key)?;
         Ok(Reply::Doc { doc: Box::new(doc) })
