@@ -1,8 +1,8 @@
 //! Catching decisions in your corrections (DESIGN §6.3). When an agent's turn ends,
 //! the daemon reads the exchange around your last message. If that message reads
 //! like a correction, a locked-down `claude -p --model haiku` is asked for the
-//! lasting rule in it, which is then proposed for you to review. Never anything
-//! more: its proposals wait on you like an agent's.
+//! lasting rule in it, which is then proposed for you to review, unless it's only
+//! about the task at hand. Never anything more: its proposals wait on you like an agent's.
 //!
 //! A turn that ended after a tool failed also gets a retro (ADR-0011): the failed
 //! calls and what worked next are read for the lasting lesson in them, under the
@@ -194,9 +194,13 @@ async fn look(
     if !again.is_empty() {
         record_restated(registry, &root, &again, &info.name, &quote);
     }
+    if !found.task.is_empty() {
+        let dropped = found.task.len();
+        tracing::debug!(session = id, dropped, "about the task only: not proposed");
+    }
     let mut known = known;
     let mut proposed = 0;
-    for f in found {
+    for f in found.project {
         // A match to an active decision was recorded above; to any other, a
         // silent drop.
         if extract::already_known(&f.title, &known) {
