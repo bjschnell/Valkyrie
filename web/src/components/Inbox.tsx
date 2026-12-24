@@ -19,7 +19,6 @@ import { Chevron, Gear, Plus } from "./icons";
 import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
-import { InboxTabs } from "./Nav";
 import { EmptyState } from "./states";
 import { isMove, isRecord, MoveRow, openFailed, openMove, RecordRow, triage, useAttention } from "./Attention";
 import { needsBlocks, sessionKind, sessionRows } from "../lib/attention";
@@ -236,7 +235,6 @@ export function Inbox({
           </button>
         )}
       </header>
-      <InboxTabs at={HASH.inbox} />
 
       <main className={`inbox ${phoneHome ? "with-composer" : ""}`}>
         {wide && (
@@ -497,6 +495,9 @@ function QueueCard({
         </div>
         {wrapShown(s.state, item.wrap, item.work) ? (
           <p className="card-summary">{wrapShown(s.state, item.wrap, item.work)}</p>
+        ) : s.ask === "question" && choices.length > 0 && prompt?.question ? (
+          // In full: the daemon's line for it is cut at 160 characters (#585).
+          <p className="card-summary asked">{prompt.question}</p>
         ) : weakSummary(s.summary) && prompt?.context ? (
           <p className="card-summary">{prompt.context}</p>
         ) : (

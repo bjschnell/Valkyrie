@@ -113,11 +113,23 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: WebKitGTK and the tray's library
         if: runner.os == 'Linux'
-        # A stalled apt mirror fails fast here instead of eating the job timeout.
+        # Takes about 20 seconds. The runner's apt tries Azure's mirror first and the
+        # others in its list only on an error, which a mirror that trickles never
+        # gives. So Azure gets 90 seconds to download, then it's dropped from the
+        # list; what it did deliver is kept. desktop.yml has the same step.
         timeout-minutes: 10
+        env:
+          PACKAGES: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
         run: |
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+          download='apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30'
+          download="$download update && $download install -y --download-only $PACKAGES"
+          if ! sudo timeout -k 10 90 sh -c "$download"; then
+            echo "::warning::Azure's apt mirror is slow or down; using the next one"
+            sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt
+            sudo sh -c "$download"
+          fi
+          # shellcheck disable=SC2086
+          sudo apt-get install -y $PACKAGES
       - uses: Swatinem/rust-cache@v2
         with:
           key: desktop

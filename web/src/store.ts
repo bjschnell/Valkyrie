@@ -62,7 +62,7 @@ import { applyChat, type Chat } from "./lib/chat";
 import { ALL, HOME, hostName, reach, SEEN_KEY, sessionKey, tokenKey } from "./lib/fleet";
 import { watchedAll, watchFull, type Watched } from "./lib/watch";
 import { mergeSearch, skipReason, type HostAnswer, type MergedSearch } from "./lib/search";
-import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choices";
+import { choiceKeys, findChoices, promptContext, promptQuestion, type Choice } from "./lib/choices";
 import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
@@ -148,6 +148,8 @@ export interface Prompt {
   choices: Choice[];
   /** What it asks about, read off the screen (the command, the file). */
   context: string | null;
+  /** The question its choices answer, in full. */
+  question: string | null;
 }
 
 interface State {
@@ -1080,6 +1082,7 @@ async function refreshPrompts(items: QueueItem[], host: string = HOME): Promise<
         seq: item.status.seq,
         choices: findChoices(lines),
         context: promptContext(lines),
+        question: promptQuestion(lines),
       };
     } catch {
       /* shown without buttons */
@@ -1943,6 +1946,11 @@ export function openChoices(screen: Screen | null): Choice[] {
   return screen ? findChoices(screenText(screen)) : [];
 }
 
+/** What those choices answer, off the same screen. */
+export function openQuestion(screen: Screen | null): string | null {
+  return screen ? promptQuestion(screenText(screen)) : null;
+}
+
 /** Tells a session we started the colors it is shown in, so its programs can tell a light look from a dark one. */
 function reportColors(session: SessionId, host: string = HOME): void {
   const colors = termColors();
@@ -1970,20 +1978,17 @@ export async function spawn(
   return reply.info.id;
 }
 
-let home: Promise<string> | null = null;
+let places: Promise<Places> | null = null;
 
-/** This machine's home folder, where a session with no repository starts. */
-function homeDir(): Promise<string> {
+/** This machine's home folder, where a session with no repository starts, and your shell. */
+function homePlaces(): Promise<Places> {
   const token = useApp.getState().token;
   if (!token) return Promise.reject(new Error("not signed in"));
-  home ??= getJson<Places>(token, "/api/places").then(
-    (p) => p.home,
-    (e: Error) => {
-      home = null;
-      throw e;
-    },
-  );
-  return home;
+  places ??= getJson<Places>(token, "/api/places").catch((e: Error) => {
+    places = null;
+    throw e;
+  });
+  return places;
 }
 
 /**
@@ -1991,7 +1996,14 @@ function homeDir(): Promise<string> {
  * folder when it names none (backlog #292). Returns the session's id.
  */
 export async function startTask(command: string[], repo: string | null, name: string): Promise<SessionId> {
-  return repo ? spawn(command, repo, name, "") : spawn(command, await homeDir(), name, null);
+  return repo ? spawn(command, repo, name, "") : spawn(command, (await homePlaces()).home, name, null);
+}
+
+/** Starts your shell in `repo` itself, or in the home folder with none (#576),
+ * as the TUI's composer does. Returns the session's id. */
+export async function startShell(repo: string | null): Promise<SessionId> {
+  const { home, shell } = await homePlaces();
+  return spawn([shell], repo ?? home, null);
 }
 
 /** Where chats run and on what (#452), on `host`: each has its own. */

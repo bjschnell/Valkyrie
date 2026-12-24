@@ -176,7 +176,15 @@ pub fn injected(text: &str) -> bool {
         let body = whole_paste(text).or_else(|| after.split_once("\">").map(|(_, b)| b));
         return body.is_some_and(|b| from_valkyrie(b.trim_start()));
     }
-    text.starts_with('<') || NOT_TYPED.iter().any(|p| text.starts_with(p)) || from_valkyrie(text)
+    harness(text) || from_valkyrie(text)
+}
+
+/// Whether the agent itself put this in as a user turn (a background task's end,
+/// a resume or interrupt marker): nobody typed it, not even Valkyrie.
+pub fn harness(text: &str) -> bool {
+    let text = text.trim_start();
+    !text.starts_with("<pasted_content id=\"")
+        && (text.starts_with('<') || NOT_TYPED.iter().any(|p| text.starts_with(p)))
 }
 
 /// How what rides in a user turn without being typed starts, tags aside.

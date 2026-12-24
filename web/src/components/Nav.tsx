@@ -1,5 +1,5 @@
-// One place to move between the app's six sections (#104, #249, #477, #452):
-// Inbox, Chat, Backlog, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
+// One place to move between the app's seven sections (#104, #249, #477, #452, #575):
+// Inbox, Chat, Backlog, Work, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
 // desktop as a rail with New at its head and Settings at its foot. The pages
 // inside a section are tabs at the top of it (SectionTabs).
 
@@ -10,10 +10,10 @@ import { allDocs, decisionCards, pastSessions, supervisorLog, useApp, watchedNow
 import { fetchMemory } from "./DecisionList";
 import { HostButton } from "./Hosts";
 import { useAttention } from "./Attention";
-import { Bubble, Clock, Gear, List, Pin, Plus, Rewind, Tray } from "./icons";
+import { Branches, Bubble, Clock, Gear, List, Pin, Plus, Rewind, Tray } from "./icons";
 import { focusComposer } from "./Composer";
 
-export type NavKey = "inbox" | "chat" | "backlog" | "jobs" | "memory" | "history" | "settings";
+export type NavKey = "inbox" | "chat" | "backlog" | "work" | "jobs" | "memory" | "history" | "settings";
 
 interface Dest {
   key: NavKey;
@@ -28,16 +28,18 @@ const DESTS: Record<NavKey, Dest> = {
   inbox: { key: "inbox", hash: HASH.inbox, label: "Inbox", icon: Tray },
   chat: { key: "chat", hash: HASH.chat, label: "Chat", icon: Bubble },
   backlog: { key: "backlog", hash: HASH.backlog, label: "Backlog", icon: List },
+  work: { key: "work", hash: HASH.flow, label: "Work", icon: Branches },
   jobs: { key: "jobs", hash: HASH.jobs, label: "Jobs", icon: Clock },
   memory: { key: "memory", hash: HASH.memory, label: "Memory", icon: Pin, warm: () => prefetch("memory", fetchMemory) },
   history: { key: "history", hash: HASH.history, label: "History", icon: Rewind, warm: () => prefetch("past", pastSessions) },
   settings: { key: "settings", hash: HASH.settings, label: "Settings", icon: Gear },
 };
 
-/** The six sections, down the rail and along the phone's tab bar. Jobs (#477)
+/** The seven sections, down the rail and along the phone's tab bar. Jobs (#477)
  * are schedules you manage going forward, where History looks back. Chat
- * (#452) is the assistant's, apart from the Inbox's work. */
-export const SECTIONS: NavKey[] = ["inbox", "chat", "backlog", "jobs", "memory", "history"];
+ * (#452) is the assistant's, apart from the Inbox's work. Work (#575) is how what's
+ * under way is going, where the Backlog is what to pick up. */
+export const SECTIONS: NavKey[] = ["inbox", "chat", "backlog", "work", "jobs", "memory", "history"];
 
 /** A section's tabs: what each one is called and where it lives. */
 export interface Tab {
@@ -46,9 +48,11 @@ export interface Tab {
   warm?: () => void;
 }
 
-/** The Inbox's tabs (#381): its sessions, and the ones you watch side by side. */
-export const INBOX_TABS: Tab[] = [
-  { label: "Sessions", hash: HASH.inbox },
+/** Work's tabs (#575): what's in flight by stage, each feature as a tree, and
+ * the sessions you watch side by side. */
+export const WORK_TABS: Tab[] = [
+  { label: "Flow", hash: HASH.flow },
+  { label: "Features", hash: HASH.features },
   { label: "Watch", hash: HASH.watch },
 ];
 
@@ -72,9 +76,9 @@ export const HISTORY_TABS: Tab[] = [
 /** Every page, for the command palette. */
 export const PAGES = [
   { label: "Inbox", hash: HASH.inbox },
-  { label: "Inbox: Watch", hash: HASH.watch },
   { label: "Chat", hash: HASH.chat },
   { label: "Backlog", hash: HASH.backlog },
+  ...WORK_TABS.map((t) => ({ label: `Work: ${t.label}`, hash: t.hash })),
   { label: "Jobs", hash: HASH.jobs },
   { label: "Jobs: New job", hash: HASH.newJob },
   ...MEMORY_TABS.map((t) => ({ label: t.label === "Decisions" ? "Memory" : `Memory: ${t.label}`, hash: t.hash })),
@@ -118,7 +122,7 @@ function NavButton({ d, at, badge, className }: { d: Dest; at: NavKey | null; ba
   );
 }
 
-/** The desktop's rail: the six sections, New at the top, Settings at the foot.
+/** The desktop's rail: the seven sections, New at the top, Settings at the foot.
  * New opens the one composer: in Chat its place is Chat (#452). */
 export function Rail({ at }: { at: NavKey | null }) {
   const badges = useBadges();
@@ -148,7 +152,7 @@ export function Rail({ at }: { at: NavKey | null }) {
   );
 }
 
-/** The phone's tab bar: exactly the six sections. Settings is a gear on the Inbox. */
+/** The phone's tab bar: exactly the seven sections. Settings is a gear on the Inbox. */
 export function TabBar({ at }: { at: NavKey | null }) {
   const badges = useBadges();
   return (
@@ -215,11 +219,11 @@ export function MemoryTabs() {
   return <SectionTabs tabs={MEMORY_TABS} label="Memory" counts={{ Docs: unread }} />;
 }
 
-/** The Inbox's tabs (#381). `at` is the one showing; Watch counts the sessions on it. */
-export function InboxTabs({ at }: { at: string }) {
+/** Work's tabs (#575). `features` is how many are unfinished; Watch counts the sessions on it. */
+export function WorkTabs({ features }: { features: number }) {
   // Every connected host's (#507): a host that drops has its list emptied.
   const watched = useApp((s) => watchedNow(s).length);
-  return <SectionTabs tabs={INBOX_TABS} label="Inbox" at={at} counts={{ Watch: watched }} />;
+  return <SectionTabs tabs={WORK_TABS} label="Work" counts={{ Features: features, Watch: watched }} />;
 }
 
 /** History's tabs: the timeline (#254) and what the supervisor watches. */

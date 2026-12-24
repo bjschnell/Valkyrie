@@ -171,6 +171,72 @@ export function plainYes(choices: Choice[]): Choice | null {
 const GENERIC = /^(do you want|would you like|press enter|select an option|esc to|enter to|tip:)/i;
 const BORDER = /^[\s│┃║╭╮╰╯─━═┌┐└┘]+|[\s│┃║╭╮╰╯─━═┌┐└┘]+$/gu;
 
+/** The row of a prompt's first option: its 1, or the top of an unnumbered picker. -1 without one. */
+function firstOption(lines: string[]): number {
+  let pointed = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (NUMBERED.exec(lines[i])?.[3] === "1") return i;
+    if (pointed < 0 && POINTED.test(lines[i])) pointed = i;
+  }
+  if (pointed < 0) return -1;
+  // The cursor may be further down: its options start at the same column.
+  const column = lines[pointed].indexOf(POINTED.exec(lines[pointed])![2]);
+  while (pointed > 0 && lines[pointed - 1].trim() && lines[pointed - 1].search(/\S/) === column) pointed--;
+  return pointed;
+}
+
+/** The chip or tab bar over a Claude question: ` ☐ Ship it`, `←  ☒ Fruit  ✔ Submit  →`. */
+const QUESTION_HEAD = /^\s*[☐☒←✔]\s/u;
+/** Asks about the command over it, which has to show with it. */
+const BARE_ASK = /^do you want to (proceed|run this command)\b/i;
+/** A row that starts its own line, not the wrap of the one above. */
+const OWN_LINE = /^([●•→*-]|\d+[.)])\s/u;
+
+/**
+ * What the choices on screen answer, in full, to show above their buttons (#585):
+ * a Claude question whole, however many rows or paragraphs it takes; for any other
+ * prompt the paragraph over its options, with the command above that when it only
+ * asks whether to run it. Read off the screen the choices are read off, so the two
+ * always match.
+ */
+export function promptQuestion(screen: string[], lookback = 25): string | null {
+  const lines = screen.map((l) => l.replace(LEFT_EDGE, " "));
+  const from = Math.max(0, lines.length - lookback);
+  const at = firstOption(lines.slice(from));
+  if (at < 0) return null;
+  const text = (i: number) => lines[i].replace(BORDER, "").trim();
+  /** The rows [start, end) of the paragraph that ends above `below`. */
+  const above = (below: number): [number, number] => {
+    let end = below;
+    while (end > 0 && !text(end - 1)) end--;
+    let start = end;
+    while (start > 0 && text(start - 1)) start--;
+    return [start, end];
+  };
+  const rows = ([start, end]: [number, number]) => Array.from({ length: end - start }, (_, i) => text(start + i));
+
+  const first = from + at;
+  let head = first - 1;
+  while (head >= 0 && !RULE.test(lines[head]) && !QUESTION_HEAD.test(lines[head])) head--;
+  if (head >= 0 && QUESTION_HEAD.test(lines[head])) return unwrap(rows([head + 1, first])) || null;
+
+  const ask = above(first);
+  const asked = unwrap(rows(ask));
+  if (!BARE_ASK.test(asked)) return asked || null;
+  // A command keeps its rows: joined, it would read as another one.
+  return [rows(above(ask[0])).join("\n"), asked].filter(Boolean).join("\n\n");
+}
+
+/** Prose rows as lines: a wrapped row joins the one above, blank rows part paragraphs. */
+function unwrap(rows: string[]): string {
+  const out: string[] = [];
+  rows.forEach((row, i) => {
+    if (row && i > 0 && rows[i - 1] && !OWN_LINE.test(row)) out[out.length - 1] += ` ${row}`;
+    else out.push(row);
+  });
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 /**
  * What a prompt on screen is about, in a line: the paragraph just above its
  * choices (the command, the file), past generic lines like "Do you want to
@@ -178,12 +244,7 @@ const BORDER = /^[\s│┃║╭╮╰╯─━═┌┐└┘]+|[\s│┃║╭
  */
 export function promptContext(lines: string[], lookback = 25): string | null {
   const tail = lines.slice(Math.max(0, lines.length - lookback));
-  let first = -1;
-  for (let i = tail.length - 1; i >= 0; i--) {
-    const numbered = NUMBERED.exec(tail[i]);
-    if ((numbered && numbered[3] === "1") || (first < 0 && POINTED.test(tail[i]))) first = i;
-    if (numbered && numbered[3] === "1") break;
-  }
+  const first = firstOption(tail);
   if (first < 0) return null;
   const para: string[] = [];
   for (let i = first - 1; i >= 0 && para.length < 3; i--) {

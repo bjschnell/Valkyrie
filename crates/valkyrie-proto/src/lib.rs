@@ -107,6 +107,19 @@ pub enum NoticeSound {
     Done,
 }
 
+/// How a prompt typed into an agent went (`Prompt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PromptSent {
+    /// A turn began on it.
+    Began,
+    /// The agent was mid-turn: it takes the prompt up in its own time.
+    Queued,
+    /// No turn began: it may still be in the input box.
+    Unsent,
+}
+
 pub type ReqId = u64;
 pub type SessionId = u32;
 
@@ -935,6 +948,13 @@ pub enum ClientMsg {
         req: ReqId,
         url: String,
     },
+    /// Types `text` into the agent in `session` as a prompt and submits it, and
+    /// replies `Prompted` once a turn begins or none has after a few more Enters.
+    Prompt {
+        req: ReqId,
+        session: SessionId,
+        text: String,
+    },
     /// The user's comment on a pull request in a review run, to its session as
     /// its next prompt; an ended session is resumed with it (backlog #365).
     /// Not a GitHub comment. Replies `Text`.
@@ -1373,6 +1393,9 @@ pub enum ServerMsg {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Reply {
     Done,
+    Prompted {
+        sent: PromptSent,
+    },
     Hello {
         protocol: u32,
         /// How many upgrade handoffs this daemon's sessions have been through.
