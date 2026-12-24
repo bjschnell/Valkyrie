@@ -40,6 +40,8 @@ const seen = (items: Item[], sessions: SessionInfo[] = [], over: Partial<Seen> =
   boot: BOOT,
   flags: new Map(),
   prs: [],
+  // Long after every session's last move.
+  now: 600_000,
   ...over,
 });
 /** The only branch: its stage, state and line, five minutes in. */
@@ -77,9 +79,9 @@ describe("flow", () => {
 
   it("shows a piece as waiting on an orchestrator at work, but what it handed over and a dialog as yours", () => {
     const led = [on(1, 9), on(2, 8, { parent: 1, pr: pr(12) }), on(3, 7, { parent: 1 }), on(4, 6, { parent: 1 })];
-    const at = (root: SessionInfo) => {
+    const at = (root: SessionInfo, now = 600_000) => {
       const live = [root, session(8, "idle"), session(7, "idle"), session(6, "needs_input")];
-      return flow(seen(led, live, { prs: [watched(12, "green")] }))[0];
+      return flow(seen(led, live, { prs: [watched(12, "green")], now }))[0];
     };
     const states = (root: SessionInfo) => at(root).branches.map((b) => [b.state, b.detail]);
     const its = ["waiting", "the orchestrator"];
@@ -95,6 +97,10 @@ describe("flow", () => {
       ["stopped", "its turn ended"],
     ]);
     expect(at(session(9, "idle")).orchestrator?.state).toBe("waiting");
+    // Just stopped, it can still be woken for them; not at a dialog of its own.
+    const soon = (state: AgentState) => at(session(9, state), 60_000 + 5 * 60_000).branches.map((b) => b.state);
+    expect(soon("idle")).toEqual(["waiting", "waiting", "needs"]);
+    expect(soon("needs_input")).toEqual(["needs", "stopped", "needs"]);
   });
 
   it("draws only work under way", () => {
