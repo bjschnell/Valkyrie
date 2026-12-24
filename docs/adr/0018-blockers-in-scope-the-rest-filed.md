@@ -23,6 +23,7 @@ The backlog should work with the agent's default, not against it: hold what's ou
    - The daemon can't read the chat, so "the user told me to drop #N" can't be checked. A drop of someone else's card stays a board action. If that proves too strict, the PreToolUse "ask" answer that ADR-0015 §1 uses for merges could relax it later.
    - Accepted and own: allowed. The filer reporting "this turned out not to be a bug" is its own work state. Shipped and own: refused, since shipping was the user's call.
    - A daemon restart changes `boot`, so an agent loses its own cards across one; that fails closed.
+   - Outcome, 2026-12-24 (backlog #586): the agent driving a feature may set and clear what that feature's open pieces wait on among themselves, accepted or not. Order isn't text the user launches.
    - Covered by `agents_drop_and_reword_only_their_own_items` in `crates/valkyrie/tests/backlog.rs`: one stand-in agent rewords and drops its own cards, another is refused dropping the user's item and dropping or rewording the first agent's proposal.
 
 ## Consequences
