@@ -495,6 +495,9 @@ function QueueCard({
         </div>
         {wrapShown(s.state, item.wrap, item.work) ? (
           <p className="card-summary">{wrapShown(s.state, item.wrap, item.work)}</p>
+        ) : s.ask === "question" && choices.length > 0 && prompt?.question ? (
+          // In full: the daemon's line for it is cut at 160 characters (#585).
+          <p className="card-summary asked">{prompt.question}</p>
         ) : weakSummary(s.summary) && prompt?.context ? (
           <p className="card-summary">{prompt.context}</p>
         ) : (

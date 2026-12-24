@@ -11,7 +11,7 @@ import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
 import { HostTag } from "./Connections";
 import { HOME, sessionHash } from "../lib/fleet";
-import { adoptSession, answer, bootOn, findSession, itemsOn, closeOut, kill, openChoices, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
+import { adoptSession, answer, bootOn, findSession, itemsOn, closeOut, kill, openChoices, openQuestion, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -93,6 +93,9 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const choices = useMemo(() => openChoices(screen), [screen]);
+  // What they answer: the screen's own words, else the daemon's line for the wait.
+  const onScreen = useMemo(() => openQuestion(screen), [screen]);
+  const question = onScreen ?? (info?.status.state === "needs_input" ? info.status.summary : null);
   const sent = useApp((s) => answeringLabel(s.answering[id], choices, info?.status.seq));
   const state = exited || info?.exited != null ? "exited" : (info?.status.state ?? "idle");
   const hasChat = !!info?.chat;
@@ -450,8 +453,18 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
 
       {!exited && (dock.composer || dock.keybar || (dock.choices && choices.length > 0)) && (
         <footer className="dock">
+          {dock.choices && choices.length > 0 && question && (
+            <p className="dock-question" id="dock-question">
+              {question}
+            </p>
+          )}
           {dock.choices && choices.length > 0 && (
-            <div className={`choices dock-choices ${sent !== null ? "answering" : ""}`} aria-busy={sent !== null}>
+            <div
+              className={`choices dock-choices ${sent !== null ? "answering" : ""}`}
+              role="group"
+              aria-labelledby={question ? "dock-question" : undefined}
+              aria-busy={sent !== null}
+            >
               {choices.map((c, i) => (
                 <button
                   key={i}

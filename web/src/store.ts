@@ -62,7 +62,7 @@ import { applyChat, type Chat } from "./lib/chat";
 import { ALL, HOME, hostName, reach, SEEN_KEY, sessionKey, tokenKey } from "./lib/fleet";
 import { watchedAll, watchFull, type Watched } from "./lib/watch";
 import { mergeSearch, skipReason, type HostAnswer, type MergedSearch } from "./lib/search";
-import { choiceKeys, findChoices, promptContext, type Choice } from "./lib/choices";
+import { choiceKeys, findChoices, promptContext, promptQuestion, type Choice } from "./lib/choices";
 import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
@@ -148,6 +148,8 @@ export interface Prompt {
   choices: Choice[];
   /** What it asks about, read off the screen (the command, the file). */
   context: string | null;
+  /** The question its choices answer, in full. */
+  question: string | null;
 }
 
 interface State {
@@ -1080,6 +1082,7 @@ async function refreshPrompts(items: QueueItem[], host: string = HOME): Promise<
         seq: item.status.seq,
         choices: findChoices(lines),
         context: promptContext(lines),
+        question: promptQuestion(lines),
       };
     } catch {
       /* shown without buttons */
@@ -1941,6 +1944,11 @@ export async function refreshUnreadDocs(): Promise<void> {
 /** The choices on the open session's screen right now. */
 export function openChoices(screen: Screen | null): Choice[] {
   return screen ? findChoices(screenText(screen)) : [];
+}
+
+/** What those choices answer, off the same screen. */
+export function openQuestion(screen: Screen | null): string | null {
+  return screen ? promptQuestion(screenText(screen)) : null;
 }
 
 /** Tells a session we started the colors it is shown in, so its programs can tell a light look from a dark one. */
