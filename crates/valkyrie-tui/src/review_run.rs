@@ -326,6 +326,7 @@ mod tests {
                 read_at: 1,
                 order: Some(n),
                 merge_note: None,
+                review: None,
             },
             handoff: None,
             session: Some(1),

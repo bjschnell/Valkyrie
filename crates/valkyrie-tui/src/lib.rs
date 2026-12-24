@@ -13137,7 +13137,7 @@ mod tests {
                         }
                     }
                     ClientMsg::PieceReviews { on, .. } => Reply::Text {
-                        text: if *on == Some(false) { "off" } else { "on" }.into(),
+                        text: if on == Some(false) { "off" } else { "on" }.into(),
                     },
                     ClientMsg::FollowMain { on, .. } => Reply::FollowMain {
                         state: valkyrie_proto::FollowMainState {
