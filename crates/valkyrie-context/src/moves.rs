@@ -24,6 +24,8 @@ pub struct Live {
     /// Green pull requests of its other open items, waiting on your review while
     /// it works on the next piece of its chain (backlog #366).
     pub waiting: Vec<String>,
+    /// Its feature's orchestrator has what it asks for (backlog #574).
+    pub led: bool,
 }
 
 /// The run's agent is mid-turn or waiting at a prompt: what its wrap-up said is
@@ -201,7 +203,7 @@ fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: boo
         return out;
     }
     let stage = e.work.as_ref().and_then(|w| w.stage);
-    if let Some(w) = &e.work {
+    if let Some(w) = e.work.as_ref().filter(|_| !live.is_some_and(|l| l.led)) {
         out.extend(w.you.iter().map(|y| read_you(y, e, item)));
     }
     // A session that ended can't be answered or told anything: its line says
@@ -669,9 +671,21 @@ mod tests {
                 work: Some(work),
                 fix_ci: false,
                 waiting: Vec::new(),
+                led: false,
             },
             last_ms: u64::from(id),
         }
+    }
+
+    #[test]
+    fn what_a_piece_asks_its_orchestrator_is_no_move_but_shipping_it_is() {
+        let mut asks = running(1, false, work(None, &["answer: go ahead?", "merge PR #12"]));
+        assert_eq!(live(std::slice::from_ref(&asks)).len(), 2);
+        asks.live.led = true;
+        assert!(live(std::slice::from_ref(&asks)).is_empty());
+        asks.item = Some(item(ItemStatus::Open));
+        asks.live.work = Some(work(Some(Stage::Merged), &[]));
+        assert_eq!(live(&[asks])[0].kind, MoveKind::Ship);
     }
 
     #[test]

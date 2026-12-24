@@ -399,6 +399,7 @@ mod tests {
             boot: 7,
             flags: &flags,
             prs: &[],
+            now_ms: 300_000,
         });
         let ids: Vec<u32> = rows(&panels, &items, |_| Lane::Running)
             .iter()
