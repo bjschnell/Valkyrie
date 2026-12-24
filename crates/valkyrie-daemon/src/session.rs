@@ -2703,6 +2703,11 @@ impl Session {
         self.state.locked().facts.pr = Some(pr);
     }
 
+    /// Where the reviews of its repository's pull requests are (backlog #571).
+    pub fn saw_reviews(&self, reviews: Vec<(u32, valkyrie_proto::PieceReview)>) {
+        self.state.locked().facts.reviews = reviews;
+    }
+
     /// The pull request of another of its open items, as the PR poll read it: one
     /// it left in review to take the next piece (backlog #366). Open, it's kept,
     /// and the row's own PR is cleared if it was this one; otherwise it goes.

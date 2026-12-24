@@ -96,6 +96,10 @@ fn render(registry: &Registry) -> Option<String> {
     let mut sessions: Vec<RestoreEntry> = registry.unrestored.locked().clone();
     let mut place = HashMap::new();
     for s in registry.all() {
+        // A reviewer (#571) isn't resumed: its pull request takes its turn again.
+        if registry.is_reviewer(s.id) {
+            continue;
+        }
         if let Some(entry) = s.restore_entry(now, EXIT_GRACE_MS) {
             place.insert(s.id, sessions.len() as SessionId);
             sessions.push(entry);
