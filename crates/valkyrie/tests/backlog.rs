@@ -333,7 +333,15 @@ fn an_item_launches_in_its_own_worktree_and_ships_clean() {
     );
     // Its own find, filed plainly: it may take it once the user says go ahead
     // in that session, and then the card follows it.
-    assert!(wait_for(&out.join("add-later")).starts_with("#6 For later"));
+    let later = wait_for(&out.join("add-later"));
+    assert!(later.starts_with("#6 For later"), "{later}");
+    // Filed while on #5 with no parent: how to make it a piece (backlog #570). The
+    // bug filed before it is a find of its own.
+    assert!(
+        later.contains("part of #5? `valk todo edit 6 --parent 5`"),
+        "{later}"
+    );
+    assert!(!wait_for(&out.join("add-take")).contains("part of"));
     let took = wait_for(&out.join("take-later"));
     assert!(took.contains("#6 For later taken"), "{took}");
     let seven = list.lines().find(|l| l.starts_with("#6 ")).unwrap_or("");
