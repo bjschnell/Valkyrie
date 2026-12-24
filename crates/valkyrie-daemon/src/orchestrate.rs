@@ -47,6 +47,10 @@ type News = BTreeMap<u32, (String, String)>;
 pub(crate) struct Book {
     /// By feature.
     features: HashMap<u32, Told>,
+    /// The sessions `Registry::led` last named, to publish the moves when one
+    /// becomes the user's just by time passing.
+    #[serde(skip)]
+    led: HashSet<SessionId>,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -200,6 +204,38 @@ impl Registry {
             .collect()
     }
 
+    /// The sessions on pieces whose orchestrator has what they ask for, as Flow
+    /// shows it (`flow::led`).
+    pub(crate) fn led(&self, items: &[Item]) -> HashSet<SessionId> {
+        let driven = self.driven(items);
+        if driven.is_empty() {
+            return HashSet::new();
+        }
+        let now = crate::session::now_ms();
+        self.listed()
+            .iter()
+            .filter(|s| !s.exited())
+            .map(|s| s.info())
+            .filter(|info| {
+                self.item_of_in(items, info.id).is_some_and(|on| {
+                    let lead = driven.get(&on.id).and_then(|id| self.get(*id).ok());
+                    lead.is_some_and(|l| flow::led(&on, Some(info), &l.info(), now))
+                })
+            })
+            .map(|info| info.id)
+            .collect()
+    }
+
+    /// Publishes the moves again when a piece became the user's, or stopped being.
+    fn hand_back(&self, items: &[Item]) {
+        let led = self.led(items);
+        let mut book = self.orchestrators.locked();
+        if book.led != led {
+            book.led = led;
+            self.host.changed.notify_one();
+        }
+    }
+
     fn may_type(&self) -> bool {
         let sup = self.supervisor.locked();
         sup.on() && sup.context_on.unwrap_or(crate::supervise::context_on)()
@@ -223,10 +259,11 @@ impl Registry {
 
     /// One look at every feature with an orchestrator: tells it what moved.
     pub(crate) fn orchestrate_tick(&self, settle: Duration) {
+        let items = self.backlog.locked().load();
+        self.hand_back(&items);
         if !self.may_type() {
             return;
         }
-        let items = self.backlog.locked().load();
         let sessions: Vec<SessionInfo> = self.listed().iter().map(|s| s.info()).collect();
         let mut settling = HashSet::new();
         let mut flags = HashMap::new();
@@ -246,6 +283,9 @@ impl Registry {
             boot: self.boot,
             flags: &flags,
             prs: &prs,
+            // Past the time a piece's stop reads as the orchestrator's: that stop
+            // is the news.
+            now_ms: u64::MAX,
         });
         let mut live = HashSet::new();
         for p in &panels {
@@ -610,6 +650,32 @@ mod tests {
         w.registry.supervisor.locked().context_on = Some(|| true);
         w.tick();
         assert_eq!(w.woken(&lead)[3], "#3 work: shipped");
+    }
+
+    /// What a piece asks is its orchestrator's, not a move of the user's, until it
+    /// hands it over or goes away (#574).
+    #[tokio::test]
+    async fn a_piece_asks_its_orchestrator_before_the_user() {
+        let w = World::new("orchestrate-led");
+        let root = w.item(None, &[]);
+        let one = w.item(Some(root), &[]);
+        let (lead, agent) = (w.on(root), w.on(one));
+        work(&agent);
+        let asks =
+            json!({"hook_event_name": "Stop", "last_assistant_message": "Shall I go ahead?"});
+        agent.hook("claude", 1, asks);
+        w.registry.reclassify(&agent);
+        let from_piece = || {
+            let moves = w.registry.compute_moves();
+            moves.iter().any(|m| m.from.contains(&agent.key()))
+        };
+        assert!(!from_piece(), "{:?}", w.registry.compute_moves());
+        w.registry.supervisor.locked().context_on = Some(|| false);
+        assert!(from_piece(), "nothing would wake the orchestrator");
+        w.registry.supervisor.locked().context_on = Some(|| true);
+        assert!(!from_piece());
+        w.registry.sessions.locked().remove(&lead.info().id);
+        assert!(from_piece(), "its orchestrator is gone");
     }
 
     /// News that just changed, or a turn under way since, waits to settle.
