@@ -263,7 +263,7 @@ impl Registry {
     pub(crate) fn running(&self, items: &[Item]) -> HashMap<PathBuf, usize> {
         let mut out: HashMap<PathBuf, usize> = HashMap::new();
         for s in self.all() {
-            if s.exited() || s.agent_behind().is_none() {
+            if s.exited() || s.agent_behind().is_none() || self.is_reviewer(s.id) {
                 continue;
             }
             *out.entry(project::root(&s.info().cwd)).or_default() += 1;

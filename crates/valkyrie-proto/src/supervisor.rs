@@ -50,6 +50,24 @@ pub struct WatchedPr {
     /// #236: both change src/foo.rs"; `None` when it collides with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_note: Option<String>,
+    /// Where the review of a feature's piece is (backlog #571); `None` when it
+    /// gets none (optional, so no protocol bump).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<PieceReview>,
+}
+
+/// The review a second agent gives a piece's green pull request (backlog #571),
+/// as far as it bears on asking you to merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PieceReview {
+    /// You aren't asked to merge yet.
+    pub holds: bool,
+    /// Held, what it waits for ("review of PR #12"); else how it ended
+    /// ("reviewed", "not reviewed in time").
+    pub note: String,
+    /// When that became so (ms since the epoch).
+    pub since_ms: u64,
 }
 
 /// An open pull request, as the poll read it.

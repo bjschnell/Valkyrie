@@ -15,13 +15,15 @@ pub enum Hit {
     Merge,
     /// `git push` of the default branch, or onto it; holds the branch's name.
     Push(String),
+    /// Any `git push`, for an agent that may push nothing (a reviewer).
+    AnyPush,
 }
 
 impl Hit {
     pub fn kind(&self) -> &'static str {
         match self {
             Hit::Merge => "merge",
-            Hit::Push(_) => "push",
+            Hit::Push(_) | Hit::AnyPush => "push",
         }
     }
 
@@ -29,6 +31,7 @@ impl Hit {
     pub fn what(&self) -> String {
         match self {
             Hit::Merge => "This command merges a pull request.".to_owned(),
+            Hit::AnyPush => "This command pushes.".to_owned(),
             Hit::Push(branch) => format!("This command pushes to the default branch ({branch})."),
         }
     }
@@ -38,6 +41,25 @@ impl Hit {
 pub trait Repo {
     fn default_branch(&self, dir: &Path) -> Option<String>;
     fn current_branch(&self, dir: &Path) -> Option<String>;
+    /// Every push is refused, wherever it goes.
+    fn no_pushes(&self) -> bool {
+        false
+    }
+}
+
+/// The real repository, for a reviewer (backlog #571): it pushes nothing.
+pub struct ReadOnly;
+
+impl Repo for ReadOnly {
+    fn default_branch(&self, dir: &Path) -> Option<String> {
+        Git.default_branch(dir)
+    }
+    fn current_branch(&self, dir: &Path) -> Option<String> {
+        Git.current_branch(dir)
+    }
+    fn no_pushes(&self) -> bool {
+        true
+    }
 }
 
 /// The real repository on disk.
@@ -241,6 +263,9 @@ fn git(args: &[String], cwd: &Path, repo: &dyn Repo) -> Option<Hit> {
             a if a.starts_with('-') => {}
             a => positional.push(a),
         }
+    }
+    if repo.no_pushes() {
+        return Some(Hit::AnyPush);
     }
     // A folder git can't read (`cd -`, a typo): a refspec naming main or master
     // still counts.

@@ -95,6 +95,7 @@ impl Registry {
             items,
             boot: self.boot,
         };
+        session.saw_reviews(self.reviews_around(&session.info().cwd));
         if session.reclassify(chain.work.item, &plans, &chain) {
             self.host.changed.notify_one();
         }

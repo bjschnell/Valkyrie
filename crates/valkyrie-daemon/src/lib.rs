@@ -36,6 +36,7 @@ mod overlap;
 mod overseer;
 mod pairing;
 mod peerfix;
+pub mod piece_review;
 mod promote;
 mod pty;
 mod quota;
@@ -407,6 +408,8 @@ struct Registry {
     dispatch_kick: Notify,
     /// What each feature's orchestrator was last told of its pieces (#427).
     orchestrators: Mutex<orchestrate::Book>,
+    /// The review of each piece's pull request (#571).
+    piece_reviews: Mutex<piece_review::Book>,
     /// The steps offered on flagged sessions.
     supervisor: Mutex<supervise::Supervisor>,
     /// Items a launch is starting a session on, not yet recorded on the item: a
@@ -594,6 +597,8 @@ impl Registry {
             // A chat's ended turn is a reply to read in Chat, not something
             // that needs you: only a question or a prompt does (backlog #452).
             .filter(|(info, s)| !s.is_chat() || chat_waits(&info.status))
+            // Nor is a reviewer's (backlog #571): its answer goes to the piece.
+            .filter(|(info, _)| !self.is_reviewer(info.id) || chat_waits(&info.status))
             .filter_map(|(info, s)| {
                 let flag = self.flag_of(s, info.id);
                 // A supervisor step waits on the user's answer, not their look:
@@ -629,6 +634,7 @@ impl Registry {
             .listed()
             .iter()
             .filter(|s| !s.exited() && !s.unattended() && !s.is_chat())
+            .filter(|s| !self.is_reviewer(s.id))
             .map(|s| {
                 let info = s.info();
                 let item = self.item_of(info.id);
@@ -646,7 +652,7 @@ impl Registry {
                     live: Live {
                         work: info.work,
                         fix_ci,
-                        waiting: s.waiting_prs(),
+                        waiting: self.unheld(s.waiting_prs()),
                         led: led.contains(&info.id),
                     },
                     last_ms: info.status.since_ms,
@@ -907,6 +913,11 @@ fn new_registry(
             &own_socket,
             "orchestrate",
         ))),
+        piece_reviews: Mutex::new(piece_review::Book::load(restore::per_daemon(
+            state_dir,
+            &own_socket,
+            "piece-reviews",
+        ))),
         quota: watch::Sender::new(quota::load(&quota::file(state_dir))),
         quota_file: quota::file(state_dir),
         plans: watch::Sender::new(quota::load_plans(&quota::plans_file(state_dir))),
@@ -982,6 +993,7 @@ async fn serve_forever(
     tokio::spawn(disk::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
     tokio::spawn(orchestrate::run(registry.clone()));
+    tokio::spawn(piece_review::run(registry.clone()));
     tokio::spawn(tick(registry.clone()));
     tokio::spawn(jobs::run(registry.clone()));
     #[cfg(unix)]
@@ -1634,7 +1646,8 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::Input { session, data } => {
                 if let Ok(s) = registry.get(session) {
                     let from = overseer.get_or_insert_with(|| {
-                        registry.caller(peer).session.filter(|c| c.is_supervisor())
+                        let from = registry.caller(peer).session;
+                        from.filter(|c| registry.types_gated(c))
                     });
                     let by = driver
                         .get_or_insert_with(|| registry.caller(peer).agent)
@@ -2097,7 +2110,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::MergePr { req, url } => (req, registry.merge_pr(url, peer).await),
             ClientMsg::Prompt { req, session, text } => {
                 let caller = registry.caller(peer);
-                let from = caller.session.filter(|c| c.is_supervisor());
+                let from = caller.session.filter(|c| registry.types_gated(c));
                 let by = caller.agent.as_deref();
                 match registry.type_prompt(session, &text, from.as_deref(), by) {
                     // Answered when it's known, without holding up the connection.
@@ -2161,6 +2174,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 req,
                 registry.web_host_bound(web::HostBound { addrs, note }, peer),
             ),
+            ClientMsg::PieceReviews { req, on } => (req, registry.piece_reviews(on, peer)),
+            ClientMsg::ReviewVerdict { req, pass, text } => {
+                (req, registry.review_verdict(pass, &text, peer))
+            }
             ClientMsg::FollowMain { req, on } => (req, registry.follow_main(on, peer)),
             ClientMsg::WebServerConfig {
                 req,
@@ -2655,8 +2672,15 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
 const NOTICE_MAX: usize = 200;
 
 impl Registry {
+    /// Whether what `from` types into other sessions is checked first: the
+    /// supervisor session's, and a reviewer's (backlog #571).
+    fn types_gated(&self, from: &Session) -> bool {
+        from.is_supervisor() || self.is_reviewer(from.id)
+    }
+
     /// Whether a client may type `data` into `to`, noted either way: the supervisor
-    /// session (`from`) only where it may, and an agent (`by`) never at a merge
+    /// session (`from`) only where it may, a reviewer only in its own tab (it answers
+    /// with its verdict), and an agent (`by`) never at a merge
     /// guard's confirm, which is the user's to answer (ADR-0015 §1).
     fn let_type(
         &self,
@@ -2666,6 +2690,13 @@ impl Registry {
         data: &[u8],
     ) -> Result<()> {
         let from = from.filter(|f| f.id != to.id);
+        if let Some(reviewer) = from.filter(|f| self.is_reviewer(f.id)) {
+            anyhow::ensure!(
+                self.same_tab(reviewer.id, to.id),
+                "a reviewer can't type into other sessions: answer with `valk verdict`"
+            );
+        }
+        let from = from.filter(|f| f.is_supervisor());
         if let Some(from) = from
             && let Err(why) = self.overseer_may_type(from, to)
         {

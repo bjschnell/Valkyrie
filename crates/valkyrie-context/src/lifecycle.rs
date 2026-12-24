@@ -3,14 +3,17 @@
 //! the backlog item, the plan docs it wrote, its last reply), set against what
 //! its agent said in its wrap-up (`valk wrap`). The facts set the stage. Where the
 //! wrap-up says otherwise, a mark says so ("⚠ no PR found") beside the agent's own
-//! words, which are never rewritten. With no wrap-up, the facts fill in.
+//! words, which are never rewritten, but for a merge it asks of you while the pull
+//! request is reviewed (backlog #571), which waits. With no wrap-up, the facts fill in.
 //!
 //! The rules are the away digest's `Outcome` reasoning (`digest::classify`) in
 //! doc 14's stages, plus two: a reply ending on a question is "asked you", and a
 //! plan doc with no approving comment is the user's to approve. Pure: the daemon
 //! gathers the facts, this decides.
 
-use valkyrie_proto::{CloseOut, Item, ItemStatus, SessionWork, Stage, Work, WorkSide, Wrap, order};
+use valkyrie_proto::{
+    CloseOut, Item, ItemStatus, PieceReview, SessionWork, Stage, Work, WorkSide, Wrap, flow, order,
+};
 
 /// A pull request as last read: at a turn end, or by the PR poll.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +53,36 @@ pub struct Facts {
     /// When the user last typed a prompt (ms): a plan written before it was
     /// already answered in the chat.
     pub prompt_ms: u64,
+    /// The reviews of its repository's pull requests (backlog #571), by number.
+    pub reviews: Vec<(u32, PieceReview)>,
+}
+
+impl Facts {
+    /// What `you` asks, less the merges a review holds, the rest saying how it went.
+    fn reviewed(&self, you: Vec<String>) -> Vec<String> {
+        let own = match &self.pr {
+            Some(PrSeen::Open { url, .. }) => flow::pr_number(url),
+            _ => None,
+        };
+        let held: Vec<u32> = self
+            .reviews
+            .iter()
+            .filter(|(_, r)| r.holds)
+            .map(|(n, _)| *n)
+            .collect();
+        you.into_iter()
+            .filter(|y| !flow::merge_waits(y, own, &held))
+            .map(|y| {
+                let done = self.reviews.iter().find(|(n, r)| {
+                    !r.holds && flow::merge_waits(&y, own, &[*n]) && !y.contains(&r.note)
+                });
+                match done {
+                    Some((_, r)) => format!("{y} ({})", r.note),
+                    None => y,
+                }
+            })
+            .collect()
+    }
 }
 
 /// A plan doc the session wrote.
@@ -205,10 +238,17 @@ fn read(facts: &Facts, item: Option<&Item>, plans: &[Plan]) -> Read {
         } else if *conflicts {
             r.stage = Some(Stage::InPr);
             r.said = Some(format!("{label} conflicts with its base"));
+        } else if let Some((_, review)) = facts
+            .reviews
+            .iter()
+            .find(|(n, r)| *green && r.holds && flow::pr_number(url) == Some(*n))
+        {
+            r.stage = Some(Stage::InPr);
+            r.said = Some(format!("waiting on {}", review.note));
         } else if *green {
             r.stage = Some(Stage::YourReview);
-            r.you.push(format!("merge {label}"));
-            r.said = Some(format!("you: merge {label}"));
+            r.you = facts.reviewed(vec![format!("merge {label}")]);
+            r.said = Some(format!("you: {}", r.you.join(", ")));
         } else {
             r.stage = Some(Stage::InPr);
             r.said = Some(format!("waiting on CI · {label}"));
@@ -348,6 +388,13 @@ pub fn classify(
         };
     };
     let marks = check(facts, wrap);
+    let asked = wrap.you.len();
+    let wrap = &Wrap {
+        you: facts.reviewed(wrap.you.clone()),
+        ..wrap.clone()
+    };
+    let held = facts.reviews.iter().find(|(_, r)| r.holds);
+    let held = held.filter(|_| wrap.you.len() < asked);
     // A merge, a ship or a close since the wrap-up moves the stage: the wrap-up
     // is from before it.
     let moved = r.firm
@@ -371,6 +418,9 @@ pub fn classify(
     } else {
         wrap.line()
     };
+    if let Some((_, review)) = held {
+        line = format!("waiting on {} · {line}", review.note);
+    }
     for m in &marks {
         line.push_str(" · ");
         line.push_str(m.text());
@@ -1296,5 +1346,43 @@ mod tests {
         ] {
             assert!(!ships(c), "{c}");
         }
+    }
+
+    /// Backlog #571: a merge isn't asked for while its review is under way, the
+    /// wrap-up's words included; settled, the ask says how the review went.
+    #[test]
+    fn a_review_under_way_holds_the_merge_back() {
+        let review = |holds, note: &str| PieceReview {
+            holds,
+            note: note.into(),
+            since_ms: 1,
+        };
+        let mut facts = Facts {
+            pr: Some(PrSeen::Open {
+                url: "https://github.com/o/r/pull/12".into(),
+                red: false,
+                conflicts: false,
+                green: true,
+            }),
+            reviews: vec![(12, review(true, "review of PR #12"))],
+            ..Default::default()
+        };
+        let wrap = Wrap {
+            stage: Some(Stage::YourReview),
+            you: vec!["merge PR #12".into(), "ship #3".into()],
+            ..Default::default()
+        };
+        let work = |f: &Facts, w: Option<&Wrap>| classify(f, None, &[], w).work.unwrap();
+        let bare = work(&facts, None);
+        assert_eq!((bare.stage, bare.you), (Some(Stage::InPr), vec![]));
+        assert_eq!(bare.line, "waiting on review of PR #12");
+        let said = work(&facts, Some(&wrap));
+        assert_eq!(said.you, ["ship #3"]);
+        assert!(said.line.starts_with("waiting on review of PR #12 · "));
+
+        facts.reviews[0].1 = review(false, "not reviewed in time");
+        let asks = "merge PR #12 (not reviewed in time)";
+        assert_eq!(work(&facts, None).you, [asks]);
+        assert_eq!(work(&facts, Some(&wrap)).you, [asks, "ship #3"]);
     }
 }

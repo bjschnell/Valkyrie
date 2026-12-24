@@ -3014,12 +3014,17 @@ impl App {
                 b"h" | b"\x1b[D" | b"\x1bOD" | b"l" | b"\x1b[C" | b"\x1bOC" | b" "
                     if matches!(
                         Field::ALL[cursor],
-                        Field::Context | Field::WebServer | Field::FollowMain
+                        Field::Context | Field::WebServer | Field::FollowMain | Field::PieceReviews
                     ) =>
                 {
                     self.change_daemons(Field::ALL[cursor]).await
                 }
-                b"\r" if matches!(Field::ALL[cursor], Field::Context | Field::FollowMain) => {
+                b"\r"
+                    if matches!(
+                        Field::ALL[cursor],
+                        Field::Context | Field::FollowMain | Field::PieceReviews
+                    ) =>
+                {
                     self.change_daemons(Field::ALL[cursor]).await
                 }
                 b"h" | b"\x1b[D" | b"\x1bOD" => self.change(Field::ALL[cursor], -1),
@@ -3051,7 +3056,7 @@ impl App {
         }
     }
 
-    /// Flips Context, Web server or Auto-update through the daemon, which keeps
+    /// Flips Context, Web server, Auto-update or PR reviews through the daemon, which keeps
     /// them on its own machine: under `--remote`, this machine's file isn't the
     /// one it reads.
     async fn change_daemons(&mut self, field: Field) {
@@ -3070,6 +3075,28 @@ impl App {
                     Ok(Ok(on)) => self.settings.context = on,
                     Ok(Err(e)) => self.say(format!("Context: {e:#}")),
                     Err(_) => self.say("Context: the daemon didn't answer".into()),
+                }
+            }
+            Field::PieceReviews => {
+                let asked = tokio::time::timeout(
+                    PREVIEW_WAIT * 4,
+                    self.client
+                        .piece_reviews(Some(!self.settings.piece_reviews)),
+                )
+                .await;
+                match asked {
+                    Ok(Ok(on)) => {
+                        self.settings.piece_reviews = on;
+                        self.say(match on {
+                            true => {
+                                "PR reviews: a second agent checks each piece before you merge it"
+                                    .into()
+                            }
+                            false => "PR reviews: off, to save quota".into(),
+                        });
+                    }
+                    Ok(Err(e)) => self.say(format!("PR reviews: {e:#}")),
+                    Err(_) => self.say("PR reviews: the daemon didn't answer".into()),
                 }
             }
             Field::FollowMain => {
@@ -3115,6 +3142,11 @@ impl App {
         }
         if let Ok(Ok(on)) = tokio::time::timeout(PREVIEW_WAIT, self.client.context(None)).await {
             self.settings.context = on;
+        }
+        if let Ok(Ok(on)) =
+            tokio::time::timeout(PREVIEW_WAIT, self.client.piece_reviews(None)).await
+        {
+            self.settings.piece_reviews = on;
         }
         if let Ok(Ok(state)) = tokio::time::timeout(
             PREVIEW_WAIT,
@@ -13201,6 +13233,9 @@ mod tests {
                             chat_host: chat_host.clone(),
                         }
                     }
+                    ClientMsg::PieceReviews { on, .. } => Reply::Text {
+                        text: if on == Some(false) { "off" } else { "on" }.into(),
+                    },
                     ClientMsg::FollowMain { on, .. } => Reply::FollowMain {
                         state: valkyrie_proto::FollowMainState {
                             on: on.unwrap_or(false),
@@ -17438,6 +17473,10 @@ mod tests {
         assert!(screen.contains("on main abc1234"), "{screen}");
         app.on_input(b"l".to_vec()).await;
         assert!(app.settings.follow_main);
+        // Backlog #571: so are the reviews of pieces.
+        app.on_input(b"j".to_vec()).await;
+        app.on_input(b"l".to_vec()).await;
+        assert!(!app.settings.piece_reviews);
         let asked: Vec<serde_json::Value> = sent
             .lock()
             .unwrap()
@@ -17466,7 +17505,8 @@ mod tests {
         assert!(
             !saved.contains("context")
                 && !saved.contains("web_server")
-                && !saved.contains("follow_main"),
+                && !saved.contains("follow_main")
+                && !saved.contains("piece_reviews"),
             "wrote the daemon's settings here: {saved}"
         );
         let _ = std::fs::remove_dir_all(&dir);

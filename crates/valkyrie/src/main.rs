@@ -55,6 +55,13 @@ struct Cli {
     cmd: Option<Cmd>,
 }
 
+/// What a reviewer answers.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Answer {
+    Pass,
+    Findings,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the daemon in the foreground.
@@ -196,6 +203,15 @@ enum Cmd {
         /// The session it's about, when not run inside one.
         #[arg(long, short)]
         session: Option<SessionId>,
+    },
+    /// From an agent Valkyrie started to review a pull request: its answer, once.
+    /// `valk verdict pass "<what you ran and opened>"`, or `valk verdict findings -`
+    /// with the problems on stdin.
+    Verdict {
+        #[arg(value_enum)]
+        answer: Answer,
+        /// What you checked, or what goes wrong and how to see it; `-` reads stdin.
+        text: String,
     },
     /// Print a session's visible screen as plain text.
     Dump { session: SessionId },
@@ -1260,6 +1276,16 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 );
             }
             connect(&socket).await?.0.wrap(session, wrap).await
+        }
+        Some(Cmd::Verdict { answer, text }) => {
+            let text = match text.as_str() {
+                "-" => std::io::read_to_string(std::io::stdin())?,
+                _ => text,
+            };
+            let client = connect(&socket).await?.0;
+            let said = client.review_verdict(answer == Answer::Pass, text).await?;
+            println!("{said}");
+            Ok(())
         }
         Some(Cmd::Dump { session }) => {
             print!("{}", connect(&socket).await?.0.dump(session).await?);

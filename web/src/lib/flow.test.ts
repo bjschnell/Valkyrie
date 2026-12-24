@@ -103,6 +103,27 @@ describe("flow", () => {
     expect(soon("needs_input")).toEqual(["needs", "stopped", "needs"]);
   });
 
+  it("holds the merge of a piece until its review settles, then its orchestrator gets to it first", () => {
+    const wrap = { you: ["merge PR #12"], at_ms: 60_000 } as SessionInfo["wrap"];
+    const pieces = [on(1, 9), on(2, 8, { parent: 1, pr: pr(12) })];
+    const lead = (over: Partial<SessionInfo> = {}) => session(9, "idle", over);
+    const at = (holds: boolean, note: string, live: SessionInfo[], now = 600_000) =>
+      flow(seen(pieces, live, { prs: [{ ...watched(12, "green"), review: { holds, note, since_ms: 590_000 } }], now }))[0];
+    const piece = (...of: Parameters<typeof at>) => at(...of).branches.map((b) => [b.state, b.detail])[0];
+    const waits = ["waiting", "review of PR #12"];
+    expect(piece(true, waits[1], [lead(), session(8, "idle")])).toEqual(waits);
+    expect(piece(true, waits[1], [lead(), session(8, "idle", { wrap })])).toEqual(waits);
+    expect(piece(true, waits[1], [session(8, "idle", { wrap })])).toEqual(waits);
+    // Its orchestrator's wrap-up too, unless another that's ready is in it.
+    expect(at(true, waits[1], [lead({ wrap }), session(8, "idle")]).orchestrator?.state).toBe("waiting");
+    const both = { you: ["merge PR #12, then #13"], at_ms: 60_000 } as SessionInfo["wrap"];
+    expect(at(true, waits[1], [lead({ wrap: both }), session(8, "idle")]).orchestrator?.state).toBe("needs");
+    const yours = ["needs", "merge PR #12 (reviewed)"];
+    expect(piece(false, "reviewed", [session(8, "idle")])).toEqual(yours);
+    expect(piece(false, "reviewed", [lead(), session(8, "idle")])).toEqual(["waiting", "the orchestrator"]);
+    expect(piece(false, "reviewed", [lead(), session(8, "idle")], 600_000 + 6 * 60_000)).toEqual(yours);
+  });
+
   it("draws only work under way", () => {
     const s = seen([item(1), item(2, { parent: 1 }), on(3, 8, { status: "proposed" }), on(4, 8, { status: "dropped" })], [session(8, "working")]);
     expect(flow(s)).toEqual([]);
