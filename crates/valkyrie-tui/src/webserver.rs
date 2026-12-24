@@ -292,6 +292,10 @@ impl Page {
     fn host_line(&self) -> Option<String> {
         let s = self.state.as_ref()?;
         let h = &s.host;
+        // A `--web` daemon's is off with port 0, and says why (#568).
+        if let (false, Some(why)) = (h.on, &h.note) {
+            return (self.row() == Row::Host).then(|| format!("not listening: {why}"));
+        }
         if !h.on {
             return (self.row() == Row::Host).then(|| {
                 format!(
