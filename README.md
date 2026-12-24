@@ -136,6 +136,8 @@ calls on your own Claude login. `valk decisions auto off` stops the automatic on
 ## Docs
 
 [Install](docs/install.md) · [Using Valkyrie](docs/usage.md) ·
+[Many agents](docs/working-with-many.md) · [pi and Copilot](docs/agents.md) ·
+[Chat](docs/chat.md) · [Jobs and reports](docs/jobs.md) ·
 [Your machines](docs/machines.md) · [Phone app](docs/phone.md) ·
 [Project decisions](docs/decisions.md) · [Policies](docs/policies.md) ·
 [Supervisor](docs/supervisor.md) · [Backlog](docs/backlog.md) ·
