@@ -583,6 +583,25 @@ mod tests {
     }
 
     #[test]
+    fn a_web_daemons_other_machines_row_says_why_not_port_0() {
+        // A `valk daemon --web ADDR` daemon has no host listener (#568).
+        let mut p = page("127.0.0.1:8790", true);
+        p.state.as_mut().unwrap().host = valkyrie_proto::HostListenState {
+            on: false,
+            port: 0,
+            addrs: vec![],
+            note: Some("a server started with --web has none".into()),
+        };
+        p.cursor = 4;
+        assert_eq!(
+            p.host_line().as_deref(),
+            Some("not listening: a server started with --web has none")
+        );
+        p.cursor = 0;
+        assert_eq!(p.host_line(), None);
+    }
+
+    #[test]
     fn esc_goes_back_even_before_the_daemon_answers() {
         let mut p = Page::default();
         assert_eq!(p.key(b"j", true), Do::Nothing);
