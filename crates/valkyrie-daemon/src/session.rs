@@ -28,18 +28,16 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-#[cfg(unix)]
-use std::time::Duration;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::{Notify, broadcast};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{Notify, broadcast, watch};
 use valkyrie_agents::{Adapter, AgentEvent, Screen, Tracker};
 use valkyrie_proto::AgentStatus;
 use valkyrie_proto::JobEnv;
 use valkyrie_proto::{
-    AgentState, ContextProfile, Moved, Origin, Reply, ScrollAnchor, ServerMsg, SessionId,
-    SessionInfo, SessionKind, Size, SpawnSpec, Unattended,
+    AgentState, ContextProfile, Moved, Origin, PromptSent, Reply, ScrollAnchor, ServerMsg,
+    SessionId, SessionInfo, SessionKind, Size, SpawnSpec, Unattended,
 };
 use valkyrie_term::{Signal, VtScreen, graphics};
 
@@ -83,6 +81,31 @@ const SCAN_EVERY_MS: u64 = 500;
 const GRAPHICS_LIMIT: usize = 32 << 20;
 /// At most one output offset mark per this interval in the event log.
 const MARK_EVERY_MS: u64 = 250;
+
+/// How long a paste gets before its Enter, so the agent reads that as a key.
+const ENTER_AFTER: Duration = Duration::from_millis(300);
+/// How long a prompt's turn gets to begin before Enter is pressed again, and
+/// again after each (backlog #588). Short in this crate's own tests.
+const ENTER_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
+/// How many more times Enter is pressed before the prompt counts as unsent.
+const ENTERS: u32 = 3;
+
+/// A prompt typed into an agent (`Session::prompt`), to see how it went.
+pub struct Typed {
+    /// `State::turns` when it was typed.
+    turns: u64,
+    sent: watch::Receiver<Option<PromptSent>>,
+}
+
+impl Typed {
+    /// How it went, once that's known.
+    pub async fn sent(mut self) -> PromptSent {
+        match self.sent.wait_for(Option::is_some).await {
+            Ok(sent) => sent.unwrap_or(PromptSent::Unsent),
+            Err(_) => PromptSent::Unsent,
+        }
+    }
+}
 
 /// What every session needs from the daemon.
 pub struct Host {
@@ -356,6 +379,12 @@ struct State {
     /// prompt takes it or the user types: that prompt is the agent's, not the
     /// user's (backlog #548).
     sent_by: Option<String>,
+    /// How often a client typed here (`typed`), focus reports aside: whether
+    /// anyone has since a prompt was typed in.
+    keys: u64,
+    /// Turns begun on a prompt someone typed, Valkyrie included, and not on the
+    /// agent's own messages (a background task's end).
+    turns: u64,
     /// Whether an agent typed in the last prompt (not a harness tag or
     /// Valkyrie's own): the correction reader then counts no restatement, since
     /// it isn't you saying a decision again (backlog #549).
@@ -643,6 +672,8 @@ impl Session {
             moved_to: Vec::new(),
             driven_by: None,
             sent_by: None,
+            keys: 0,
+            turns: 0,
             last_prompt_sent: false,
             activity: Default::default(),
             worked: false,
@@ -795,6 +826,8 @@ impl Session {
             moved_to: saved.moved_to,
             driven_by: saved.driven_by,
             sent_by: None,
+            keys: 0,
+            turns: 0,
             last_prompt_sent: false,
             activity: Default::default(),
             worked: false,
@@ -1416,6 +1449,12 @@ impl Session {
         }
         if ours && events.contains(&AgentEvent::PromptSubmitted) {
             state.prompts += 1;
+            if !payload["prompt"]
+                .as_str()
+                .is_some_and(valkyrie_context::extract::harness)
+            {
+                state.turns += 1;
+            }
             state.worked = false;
             // Answered or moved on: the question the last turn ended on is done,
             // and the row's checked line is the last turn's.
@@ -1766,31 +1805,101 @@ impl Session {
     /// Whether the agent is sitting between turns: idle, finished, or showing a
     /// flag, not working or waiting on the human.
     pub fn resting(&self) -> bool {
-        let state = self.state.locked();
-        let status = state.tracker.status();
-        state.exited.is_none()
-            && (matches!(status.state, AgentState::Idle | AgentState::ReviewReady)
-                || (status.state == AgentState::Blocked
-                    && status.summary.is_some()
-                    && status.summary == state.flagged))
+        rests(&self.state.locked())
     }
 
     /// Types `text` into the agent as a prompt and submits it: pasted whole when
     /// the program takes bracketed paste (else on one line), then Enter after a
     /// moment, so the agent reads the paste as typed text and not as the submit.
-    pub fn prompt(&self, text: &str) {
-        let bracketed = self.state.locked().screen.snapshot().modes.bracketed_paste;
+    ///
+    /// An Enter can still be lost, so if no turn begins it's pressed again, up to
+    /// [`ENTERS`] times: only while the agent sits at its input box, and never once
+    /// someone has typed there. `Session::went` says how it ended.
+    pub fn prompt(self: &Arc<Self>, text: &str) -> Typed {
+        self.type_prompt(self.state.locked(), text)
+    }
+
+    /// `prompt`, for a client: an agent's (`by`), or the user's.
+    pub fn prompt_from(self: &Arc<Self>, text: &str, by: Option<&str>) -> Typed {
+        let mut state = self.state.locked();
+        state.sent_by = by.map(str::to_owned);
+        self.last_input_ms.store(now_ms(), Ordering::Relaxed);
+        self.type_prompt(state, text)
+    }
+
+    fn type_prompt(self: &Arc<Self>, state: MutexGuard<'_, State>, text: &str) -> Typed {
+        let bracketed = state.screen.snapshot().modes.bracketed_paste;
         let paste = if bracketed {
             format!("\x1b[200~{text}\x1b[201~")
         } else {
             text.split_whitespace().collect::<Vec<_>>().join(" ")
         };
         self.write_input(paste.into_bytes());
-        let input = self.input.clone();
+        let (turns, keys) = (state.turns, state.keys);
+        let busy = matches!(
+            state.tracker.status().state,
+            AgentState::Working | AgentState::Stale
+        );
+        drop(state);
+        let (tx, sent) = watch::channel(None);
+        let session = self.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            input.push(b"\r".to_vec());
+            std::thread::sleep(ENTER_AFTER);
+            session.write_input(b"\r".to_vec());
+            let how = match busy {
+                true => PromptSent::Queued,
+                false => session.see_it_begin(turns, keys),
+            };
+            let _ = tx.send(Some(how));
         });
+        Typed { turns, sent }
+    }
+
+    /// Waits for a prompt's turn to begin, pressing Enter again while it hasn't.
+    fn see_it_begin(&self, turns: u64, keys: u64) -> PromptSent {
+        for tries in 0..=ENTERS {
+            let from = Instant::now();
+            while from.elapsed() < ENTER_AGAIN {
+                std::thread::sleep(Duration::from_millis(50));
+                let state = self.state.locked();
+                let status = state.tracker.status();
+                // An agent without hooks reports no prompt: its screen says it's busy.
+                let busy = !status.hooked && status.state == AgentState::Working;
+                if state.turns > turns || busy {
+                    return PromptSent::Began;
+                }
+                if state.exited.is_some() {
+                    return PromptSent::Unsent;
+                }
+            }
+            // Under the lock `typed` takes: a key can't come between look and press.
+            let mut state = self.state.locked();
+            if tries < ENTERS && state.keys == keys && self.at_input_box(&state) {
+                state.log(now_ms(), "enter_again", json!({"try": tries + 1}));
+                self.write_input(b"\r".to_vec());
+            }
+        }
+        self.state.locked().log(now_ms(), "unsent", json!({}));
+        tracing::warn!(session = self.id, "a prompt was typed but no turn began");
+        PromptSent::Unsent
+    }
+
+    /// Whether the agent rests at its input box, as its screen reads right now: a
+    /// dialog no hook told of, or a screen its adapter can't read, is not it.
+    fn at_input_box(&self, state: &State) -> bool {
+        let screen = || self.agent(state).scan(&state.screen.unwrapped_text());
+        rests(state)
+            && !state.guard.on_screen(state.tracker.status().state)
+            && matches!(screen(), Some(Screen::Idle | Screen::Background))
+    }
+
+    /// How a prompt typed here went; `None` while that's still open. One given up
+    /// on has begun after all once a later turn does: it was still in the box.
+    pub fn went(&self, typed: &Typed) -> Option<PromptSent> {
+        if self.state.locked().turns > typed.turns {
+            return Some(PromptSent::Began);
+        }
+        *typed.sent.borrow()
     }
 
     /// Writes into the event log that a conflict with another live agent is
@@ -1937,9 +2046,11 @@ impl Session {
         let mut state = self.state.locked();
         if let Some(agent) = by {
             state.sent_by = Some(agent.to_owned());
-        } else if !matches!(data.as_slice(), b"\x1b[I" | b"\x1b[O") {
-            // A focus report is a window changing hands, not you typing.
+        } else if !focus_report(&data) {
             state.sent_by = None;
+        }
+        if !focus_report(&data) {
+            state.keys += 1;
         }
         drop(state);
         self.last_input_ms.store(now_ms(), Ordering::Relaxed);
@@ -2885,6 +2996,21 @@ fn scan_kind(due: bool, now: u64, last_output_ms: u64, last_scan_ms: u64) -> Opt
     (quiet || now.saturating_sub(last_scan_ms) >= SCAN_EVERY_MS).then_some(quiet)
 }
 
+/// A window changing hands, as the terminal tells the program: not you typing.
+pub(crate) fn focus_report(data: &[u8]) -> bool {
+    matches!(data, b"\x1b[I" | b"\x1b[O")
+}
+
+/// Between turns: idle, finished, or showing the PR poll's flag.
+fn rests(state: &State) -> bool {
+    let status = state.tracker.status();
+    state.exited.is_none()
+        && (matches!(status.state, AgentState::Idle | AgentState::ReviewReady)
+            || (status.state == AgentState::Blocked
+                && status.summary.is_some()
+                && status.summary == state.flagged))
+}
+
 fn screen_label(verdict: &Option<Screen>) -> Value {
     match verdict {
         None => Value::Null,
@@ -3153,6 +3279,8 @@ fn default_name(command: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::sync::{Arc, Mutex};
 
     /// Backlog #548: a prompt an agent typed in (an orchestrator's `valk send`)
     /// isn't the user overriding the policy that kept the session going.
@@ -3160,7 +3288,6 @@ mod tests {
     #[test]
     fn a_prompt_an_agent_sent_is_not_an_override() {
         use serde_json::json;
-        use std::sync::{Arc, Mutex};
         let dir = std::env::temp_dir().join(format!("valkyrie-sent-{}", std::process::id()));
         let host = super::Host {
             transcript_dir: dir.join("sessions"),
@@ -3219,6 +3346,121 @@ mod tests {
         session.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A stand-in Claude at rest: it draws an empty input box and keeps every
+    /// byte typed into it in the file returned.
+    #[cfg(unix)]
+    fn composer(dir: &std::path::Path, screen: &str) -> (Arc<super::Session>, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let (claude, typed) = (dir.join("claude"), dir.join("typed"));
+        let script = format!(
+            "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h{screen}'\nexec cat > '{}'\n",
+            typed.display()
+        );
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = super::Host {
+            transcript_dir: dir.join("sessions"),
+            hook_exe: "valk".into(),
+            socket: dir.join("o.sock"),
+            changed: Arc::default(),
+            stop: Mutex::new(Arc::new(super::StopPipe::new().unwrap())),
+            cell_px: Mutex::default(),
+            colors: Mutex::default(),
+            context_dir: dir.join("context"),
+            agents_dir: dir.join("agents"),
+            reports: Arc::new(crate::reports::Reports::load(dir.join("reports.json"))),
+        };
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec![claude.display().to_string()],
+            cwd: Some(dir.to_owned()),
+            size: valkyrie_proto::Size { cols: 60, rows: 10 },
+            ..Default::default()
+        };
+        let session = super::Session::spawn(1, spec, &host).unwrap();
+        let first = screen.split('\\').next().unwrap().trim_end();
+        until("its screen", || session.text().contains(first));
+        (session, typed)
+    }
+
+    #[cfg(unix)]
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let from = std::time::Instant::now();
+        while !done() {
+            assert!(from.elapsed().as_secs() < 10, "never saw {what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn enters(typed: &std::path::Path) -> usize {
+        let bytes = std::fs::read(typed).unwrap_or_default();
+        bytes.iter().filter(|b| **b == b'\r').count()
+    }
+
+    #[cfg(unix)]
+    fn submitted(session: &Arc<super::Session>, prompt: &str) {
+        let at = super::now_ms() * 1000;
+        let v = serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt});
+        session.hook("claude", at, v);
+    }
+
+    /// Longer than every Enter a prompt may get, in a test.
+    #[cfg(unix)]
+    const SETTLED: std::time::Duration = std::time::Duration::from_millis(2500);
+
+    /// Backlog #588: the first Enter was lost, so the prompt sat in the input box.
+    #[cfg(unix)]
+    #[test]
+    fn a_prompt_left_in_the_input_box_gets_enter_again() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-unsent-{}", std::process::id()));
+        let (session, typed) = composer(&dir, "❯ ");
+        session.prompt("two\nlines");
+        until("a second Enter", || enters(&typed) >= 2);
+        // A background task's message isn't the prompt's turn; the prompt is.
+        submitted(&session, "<task-notification>done</task-notification>");
+        submitted(&session, "two\nlines");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let n = enters(&typed);
+        std::thread::sleep(SETTLED);
+        assert_eq!(enters(&typed), n, "its turn began: no more");
+        let text = String::from_utf8(std::fs::read(&typed).unwrap()).unwrap();
+        assert_eq!(text.matches("two").count(), 1, "pasted once: {text:?}");
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Enter would answer a dialog, or send what the user is writing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn enter_is_never_pressed_again_into_a_dialog_or_over_typing() {
+        use valkyrie_proto::PromptSent;
+        let dir = std::env::temp_dir().join(format!("valkyrie-dialog-{}", std::process::id()));
+        // A dialog only the screen shows: the session still counts as at rest.
+        let (session, typed) = composer(&dir, "Do you want to proceed?\\r\\n❯ 1. Yes");
+        assert!(session.resting());
+        assert_eq!(session.prompt("go").sent().await, PromptSent::Unsent);
+        assert_eq!(enters(&typed), 1, "into a dialog");
+        session.kill();
+
+        let (session, typed) = composer(&dir, "❯ ");
+        let sent = session.prompt("go");
+        until("its Enter", || enters(&typed) == 1);
+        session.typed(b"wait".to_vec(), None);
+        assert_eq!(sent.sent().await, PromptSent::Unsent);
+        assert_eq!(enters(&typed), 1, "over the user's typing");
+
+        // With nobody there it's tried a bounded number of times.
+        let sent = session.prompt("again");
+        assert_eq!(session.went(&sent), None);
+        let how = sent.sent().await;
+        assert_eq!(how, PromptSent::Unsent);
+        assert_eq!(enters(&typed), 1 + 1 + super::ENTERS as usize);
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_wrap_is_cleaned_capped_and_stamped_by_the_daemon() {
         use super::{WRAP_ENTRIES, clean_wrap};
