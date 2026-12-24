@@ -20,10 +20,18 @@ on:
 permissions:
   contents: write
 
-# A newer push supersedes a build still running; the newer one uploads everything.
+# One build at a time, and a running one finishes: macOS takes about 25 minutes,
+# longer than the gap between merges on a busy day, so cancelling it for each newer
+# push left edge unpublished. Only the newest run waits its turn. A run `prepare`
+# would skip (the same condition) gets a group of its own, or it would push the
+# waiting one out.
 concurrency:
-  group: edge
-  cancel-in-progress: true
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' ||
+         (github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push'))
+        && 'edge' || format('edge-skipped-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   prepare:
