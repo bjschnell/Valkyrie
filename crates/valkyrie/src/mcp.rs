@@ -559,13 +559,14 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
             for o in crate::context::overridden(&store, &root, &list, &habits, now) {
                 text.push_str(&format!("\n{}", o.line));
             }
-            for (line, quotes) in crate::context::restated_lines(&store, &root, &list, now) {
+            for (line, quotes) in crate::context::restated_lines(&store, &root, &list, &habits, now)
+            {
                 text.push_str(&format!("\n{line}"));
                 for q in quotes {
                     text.push_str(&format!("\n    {q}"));
                 }
             }
-            if let Some(line) = crate::context::unwatched_line(&list) {
+            for line in crate::context::unwatched_lines(&root, &list, &habits) {
                 text.push_str(&format!("\n{line}"));
             }
             for (id, days) in store.unserved(&root, &list, now) {

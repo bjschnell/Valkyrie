@@ -835,14 +835,14 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
         println!("  {line}");
     }
     // Corrections that told an agent again what an active decision says (#549).
-    let restated = restated_lines(&store, root, list, now);
+    let restated = restated_lines(&store, root, list, habits, now);
     for (line, quotes) in &restated {
         println!("  {line}");
         for q in quotes {
             println!("      {q}");
         }
     }
-    if let Some(line) = unwatched_line(list) {
+    for line in unwatched_lines(root, list, habits) {
         println!("  {line}");
     }
     let unserved = store.unserved(root, list, now);
@@ -1033,47 +1033,71 @@ pub(crate) fn overridden(
     out
 }
 
-/// Health's lines for the decisions in `root` that keep being restated (#549):
-/// a line each, with the latest quotes under it.
+/// Health's lines for the decisions in `root` and the user's habits (#551) that
+/// keep being restated (#549): a line each, with the latest quotes under it.
 pub(crate) fn restated_lines(
     store: &valkyrie_context::Store,
     root: &Path,
     list: &[Decision],
+    habits: &[Decision],
     now: u64,
 ) -> Vec<(String, Vec<String>)> {
     use valkyrie_context::restated;
-    let records = store.restated(root, now);
+    let user = valkyrie_context::project::user();
     let tz = jiff::tz::TimeZone::system();
-    restated::flagged(&records, list)
-        .into_iter()
-        .map(|(id, times)| {
-            let since = list
-                .iter()
-                .find(|d| d.id == id)
-                .map_or(0, valkyrie_context::stale::confirmed);
-            let quotes = restated::quotes(&records, id, since, restated::HEALTH_QUOTED, &tz);
-            (restated::says(id, times), quotes)
-        })
-        .collect()
+    let scoped = |scope: &Path, decisions: &[Decision]| -> Vec<(String, Vec<String>)> {
+        let records = store.restated(scope, now);
+        restated::flagged(&records, decisions)
+            .into_iter()
+            .map(|(id, times)| {
+                let since = decisions
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map_or(0, valkyrie_context::stale::confirmed);
+                let quotes = restated::quotes(&records, id, since, restated::HEALTH_QUOTED, &tz);
+                let line = match scope == user {
+                    true => restated::says_habit(id, times),
+                    false => restated::says(id, times),
+                };
+                (line, quotes)
+            })
+            .collect()
+    };
+    let mut out = scoped(root, list);
+    if root != user {
+        out.extend(scoped(&user, habits));
+    }
+    out
 }
 
-/// Health's note on the oldest active decisions the correction reader can't
-/// watch for restatements (#549): only [`extract::MAX_KNOWN`] fit its prompt.
-/// For the user to know, not to act on, so it isn't counted as waiting.
-pub(crate) fn unwatched_line(list: &[Decision]) -> Option<String> {
+/// Health's notes on the oldest active decisions in `root` and habits the
+/// correction reader can't watch for restatements (#549): only
+/// [`extract::MAX_KNOWN`] and [`extract::MAX_HABITS`] fit its prompt. For the
+/// user to know, not to act on, so they aren't counted as waiting.
+pub(crate) fn unwatched_lines(root: &Path, list: &[Decision], habits: &[Decision]) -> Vec<String> {
     use valkyrie_context::extract;
-    let cut = extract::unwatched(list);
-    if cut.is_empty() {
-        return None;
-    }
-    let ids: Vec<String> = cut.iter().map(|d| format!("#{}", d.id)).collect();
-    Some(format!(
-        "{} of the oldest active decisions aren't watched for restatements (only the {} \
-         newest fit): {}",
-        cut.len(),
-        extract::MAX_KNOWN,
-        ids.join(", ")
-    ))
+    let note = |decisions: &[Decision], what: &str, most: usize| {
+        let cut = extract::unwatched(decisions);
+        let ids: Vec<String> = cut.iter().map(|d| format!("#{}", d.id)).collect();
+        (!cut.is_empty()).then(|| {
+            format!(
+                "{} of {what} aren't watched for restatements (only the {most} newest fit): {}",
+                cut.len(),
+                ids.join(", ")
+            )
+        })
+    };
+    let (ours, yours): (&[Decision], _) = match valkyrie_context::project::is_user(root) {
+        true => (&[], list),
+        false => (list, habits),
+    };
+    [
+        note(ours, "the oldest active decisions", extract::MAX_KNOWN),
+        note(yours, "your oldest habits", extract::MAX_HABITS),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// `valk decisions show` on an active decision: the corrections that told an

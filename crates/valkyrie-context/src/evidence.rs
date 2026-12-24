@@ -342,6 +342,7 @@ mod tests {
             session: session.into(),
             at,
             said: format!("said in {session}"),
+            project: None,
         };
         let logs = Logs {
             // The one before it was confirmed doesn't count.

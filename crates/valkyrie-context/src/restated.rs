@@ -3,7 +3,8 @@
 //! correction reader records each one here instead of dropping it, and `health`
 //! flags a decision restated in [`RESTATED`] sessions since it was accepted. A
 //! match to a decision that isn't active (a rejected proposal, say) is never
-//! recorded. Kept per project, in `restated.jsonl` beside its other logs.
+//! recorded. Kept per project, in `restated.jsonl` beside its other logs; the
+//! user's habits (#551) have theirs in the user scope, from every project.
 
 use crate::stale;
 use std::collections::BTreeSet;
@@ -31,14 +32,21 @@ pub struct Restated {
     pub at: u64,
     /// What the user said, redacted and clipped.
     pub said: String,
+    /// A habit's: the repository the session worked in, since its log holds
+    /// every project's sessions and their names may repeat.
+    pub project: Option<String>,
 }
 
 impl Restated {
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "decision": self.decision, "session": self.session,
             "at": self.at, "said": self.said,
-        })
+        });
+        if let Some(project) = &self.project {
+            v["project"] = project.as_str().into();
+        }
+        v
     }
 
     pub fn from_json(v: &serde_json::Value) -> Option<Restated> {
@@ -47,6 +55,7 @@ impl Restated {
             session: v["session"].as_str()?.to_owned(),
             at: v["at"].as_u64()?,
             said: v["said"].as_str().unwrap_or_default().to_owned(),
+            project: v["project"].as_str().map(str::to_owned),
         })
     }
 }
@@ -104,7 +113,7 @@ pub fn for_decision(records: &[Restated], id: u32, since: u64) -> Vec<&Restated>
 pub fn sessions(records: &[Restated], id: u32, since: u64) -> usize {
     for_decision(records, id, since)
         .iter()
-        .map(|r| r.session.as_str())
+        .map(|r| (r.project.as_deref(), r.session.as_str()))
         .collect::<BTreeSet<_>>()
         .len()
 }
@@ -136,8 +145,17 @@ pub fn says(id: u32, times: usize) -> String {
     )
 }
 
+/// Health's line for the user's habit `id`: [`says`], without the scope and pin a
+/// habit doesn't have.
+pub fn says_habit(id: u32, times: usize) -> String {
+    format!(
+        "your habit #{id} isn't landing: you said it again in {times} sessions since you \
+         accepted it; reword it or retire it (`valk decisions --user`)"
+    )
+}
+
 /// The `most` latest restatements of `id` after `since`, a line each with the
-/// date and session, then one line counting older ones.
+/// date and session (a habit's with its repository), then one line counting older ones.
 pub fn quotes(
     records: &[Restated],
     id: u32,
@@ -161,7 +179,12 @@ pub fn quotes(
                             .to_string()
                     },
                 );
-            format!("{date} · session {}: \"{}\"", r.session, r.said)
+            let repo = r
+                .project
+                .as_deref()
+                .and_then(|p| Path::new(p).file_name())
+                .map_or_else(String::new, |n| format!("{}, ", n.to_string_lossy()));
+            format!("{date} · {repo}session {}: \"{}\"", r.session, r.said)
         })
         .collect();
     let older = all.len().saturating_sub(most);
@@ -204,7 +227,29 @@ mod tests {
             session: session.into(),
             at,
             said: format!("said at {at}"),
+            project: None,
         }
+    }
+
+    /// Backlog #551: a habit's log holds every project's sessions.
+    #[test]
+    fn two_projects_sessions_with_one_name_are_two() {
+        let list = [decision(1, DecisionStatus::Active, 100)];
+        let at = |project: &str, at| Restated {
+            project: Some(project.into()),
+            ..said(1, "main", at)
+        };
+        assert!(flagged(&[at("/r/a", 150), at("/r/a", 160)], &list).is_empty());
+        let log = [at("/r/a", 150), at("/r/b", 160)];
+        assert_eq!(flagged(&log, &list), [(1, 2)]);
+        assert_eq!(
+            Restated::from_json(&log[0].to_json()).as_ref(),
+            Some(&log[0])
+        );
+        assert_eq!(
+            quotes(&log, 1, 0, 1, &jiff::tz::TimeZone::UTC)[0],
+            "1970-01-01 · b, session main: \"said at 160\""
+        );
     }
 
     #[test]
