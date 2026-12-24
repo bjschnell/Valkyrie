@@ -98,7 +98,8 @@ const HOST: &[(&str, Wants)] = &[
 fn routed(signature: &str) -> Vec<&'static str> {
     let source = include_str!("lib.rs");
     let body = &source[source.find(signature).expect(signature)..];
-    let body = &body[..body.find("\n}\n").unwrap()];
+    // Not "\n}\n": a Windows checkout ends its lines in \r\n.
+    let body = &body[..body.find("\n}").unwrap()];
     body.split(".route(")
         .skip(1)
         .map(|r| {
