@@ -694,6 +694,11 @@ impl Registry {
                     }
                 }
             }
+            // Turned off, or past the quota: no fix would be reviewed, so none is
+            // waited for.
+            State::Found { .. } if !self.may_review(item, now) => {
+                t.to(State::Unsettled("its review found problems".into()), now)
+            }
             State::Found { told } => self.tell_found(url, item, &mut t, told.clone(), now),
             _ => {}
         }
@@ -1224,6 +1229,18 @@ mod tests {
         assert!(w.registry.review_shown(URL).is_none());
         w.tick(2 * MINUTE).await;
         assert!(w.registry.get(reviewer.id).is_err(), "still open");
+
+        // Findings already in are still told of, but hold nothing.
+        set(true);
+        let fixed = w.commit("a", "1.5\n");
+        w.read(&fixed, true).await;
+        w.tick(0).await;
+        w.answer(&w.reviewer().unwrap(), false, "dead").unwrap();
+        assert!(w.shown().0);
+        set(false);
+        w.tick(0).await;
+        assert_eq!(w.shown(), (false, "its review found problems".into()));
+
         let two = w.commit("a", "2\n");
         w.read(&two, true).await;
         assert!(w.registry.review_shown(URL).is_none());
