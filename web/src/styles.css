@@ -812,6 +812,60 @@ h1[tabindex="-1"]:focus {
   transition: visibility 0s linear var(--dur-slow);
 }
 
+/* Watch, on a session's row: over the chevron while the row is under the mouse
+   or the keyboard is on it. Never on a touch screen, where an unseen button
+   would take the row's taps and swipes. */
+.row-watch {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row-watch {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    margin-top: -16px;
+    border-radius: var(--radius-md);
+    color: var(--soft);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .row-watch svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .row-watch.lit {
+    color: var(--accent);
+  }
+
+  .row-watch.lit svg {
+    fill: color-mix(in srgb, currentColor 35%, transparent);
+  }
+
+  .row-watch:hover {
+    background: var(--raised);
+  }
+
+  .row-watch:focus-visible {
+    outline-offset: var(--focus-ring-inset);
+  }
+
+  .row-slot:is(:hover, :has(:focus-visible)) > .row-watch {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .row-slot:has(> .row-watch):is(:hover, :has(:focus-visible)) > .row > .row-age + svg {
+    visibility: hidden;
+  }
+}
+
 .row:active {
   background: var(--card);
 }
@@ -5938,6 +5992,7 @@ html[data-vt="glide"]::view-transition-group(*) {
 
 @media (hover: hover) and (pointer: fine) {
   button.row:hover:not(:disabled),
+  .row-slot:has(> .row-watch:hover) > button.row,
   a.row:hover {
     background: color-mix(in srgb, var(--card) 70%, transparent);
     color: var(--fg);
