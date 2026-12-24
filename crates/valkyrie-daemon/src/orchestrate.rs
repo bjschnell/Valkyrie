@@ -186,6 +186,23 @@ impl Registry {
         })
     }
 
+    /// Whether `session` (its boot and id) drives the feature `item` is an open
+    /// piece of. The supervisor being off only stops the waking.
+    pub(crate) fn drives(
+        &self,
+        session: Option<(u64, SessionId)>,
+        item: &Item,
+        items: &[Item],
+    ) -> bool {
+        let root = item.parent.and_then(|p| items.iter().find(|i| i.id == p));
+        !item.closed()
+            && session.is_some()
+            && root
+                .and_then(|r| self.orchestrator_of(r, items))
+                .map(|id| (self.boot, id))
+                == session
+    }
+
     /// Every piece of a feature a live agent drives, with that agent's session.
     /// None with the supervisor or Context off: nothing would wake it then.
     pub(crate) fn driven(&self, items: &[Item]) -> HashMap<u32, SessionId> {
@@ -709,6 +726,97 @@ mod tests {
         assert_eq!(agent.info().status.state, AgentState::NeedsInput);
         w.tick();
         assert!(w.woken(&lead).is_empty(), "a permission is the user's");
+    }
+
+    /// Backlog #586: the agent driving a feature orders its open pieces, accepted
+    /// or not. Their words and priority, and every other item, stay the user's.
+    #[tokio::test]
+    async fn an_orchestrator_orders_its_own_open_pieces_and_nothing_else() {
+        let w = World::new("orchestrate-order");
+        let root = w.item(None, &[]);
+        let outside = w.item(None, &[]);
+        let one = w.item(Some(root), &[]);
+        let two = w.item(Some(root), &[outside]);
+        let done = w.item(Some(root), &[]);
+        w.ship(done);
+        let proposed = {
+            let new = NewItem {
+                title: "found".into(),
+                cwd: Some(w.repo.clone()),
+                parent: Some(root),
+                ..Default::default()
+            };
+            let b = w.registry.backlog.locked();
+            b.add(&new, "claude", 1).unwrap().id
+        };
+        let other = w.item(None, &[]);
+        let theirs = w.item(Some(other), &[]);
+        let (lead, agent) = (w.on(root), w.on(one));
+
+        let edit = async |by: &Arc<Session>, id: u32, v: serde_json::Value| {
+            let mut v = v;
+            v["do"] = "edit".into();
+            let change: ItemChange = serde_json::from_value(v).unwrap();
+            let by = Arc::clone(by);
+            crate::context::AS_CALLER.with(|c| {
+                *c.borrow_mut() = Some(Box::new(move || crate::context::Caller {
+                    agent: Some("claude".into()),
+                    session: Some(Arc::clone(&by)),
+                    bridge: false,
+                    desktop: false,
+                }))
+            });
+            let said = w.registry.change_item(id, change, None).await;
+            crate::context::AS_CALLER.with(|c| *c.borrow_mut() = None);
+            said.map(|_| ()).map_err(|e| e.to_string())
+        };
+        let after = |id: u32| w.registry.backlog.locked().get(id).unwrap().blocked_by;
+
+        // Set and cleared, keeping the link the user made to an item outside.
+        edit(&lead, two, json!({"blocked_by": [outside, one]}))
+            .await
+            .unwrap();
+        assert_eq!(after(two), [outside, one]);
+        edit(&lead, two, json!({"blocked_by": [outside]}))
+            .await
+            .unwrap();
+        assert_eq!(after(two), [outside]);
+        edit(&lead, proposed, json!({"blocked_by": [two]}))
+            .await
+            .unwrap();
+        assert_eq!(after(proposed), [two]);
+        // The supervisor off stops the waking, not the driving.
+        w.registry.supervisor.locked().context_on = Some(|| false);
+        edit(&lead, proposed, json!({"blocked_by": []}))
+            .await
+            .unwrap();
+        assert!(after(proposed).is_empty());
+
+        for (by, id, change) in [
+            (&lead, two, json!({"title": "x"})),
+            (&lead, two, json!({"body": "x"})),
+            (&lead, two, json!({"kind": "bug"})),
+            (&lead, two, json!({"priority": "p0"})),
+            (&lead, two, json!({"parent": 0})),
+            (
+                &lead,
+                two,
+                json!({"blocked_by": [outside, one], "title": "x"}),
+            ),
+            (&lead, two, json!({"blocked_by": []})),
+            (&lead, one, json!({"blocked_by": [outside]})),
+            (&lead, one, json!({"blocked_by": [done]})),
+            (&lead, one, json!({"blocked_by": [theirs]})),
+            (&lead, done, json!({"blocked_by": [one]})),
+            (&lead, theirs, json!({"blocked_by": [one]})),
+            (&lead, outside, json!({"blocked_by": [one]})),
+            (&lead, root, json!({"blocked_by": [outside]})),
+            // A piece's own agent doesn't drive the feature.
+            (&agent, two, json!({"blocked_by": [outside, one]})),
+        ] {
+            let said = edit(by, id, change.clone()).await.unwrap_err();
+            assert!(said.contains("is for the user"), "#{id} {change}: {said}");
+        }
     }
 
     /// A finished piece's session goes once it's been clean a while; one with
