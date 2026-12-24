@@ -1694,7 +1694,7 @@ mod tests {
             conflicted.summary.as_deref(),
             Some("PR #4 conflicts with main")
         );
-        // Each flag offers its step (ADR-0019 §2): red outside Actions can only be
+        // Each flag offers its step: red outside Actions can only be
         // fixed, a conflict merges the base in; nothing on a busy session.
         {
             use crate::context::{AS_CALLER, Caller};

@@ -26,7 +26,7 @@ export type Decide =
   | { what: "job"; proposal: JobProposal };
 
 export type Attn =
-  /** `host`: the session's machine (ADR-0026 §3), `HOME` for this one. */
+  /** `host`: the session's machine, `HOME` for this one. */
   | { kind: "ask" | "stuck" | "done"; key: string; since: number; item: QueueItem; host: string }
   /** Something only you can do that a session's work leaves (#359), most urgent
    * first. `host` here and below: whose it is, and who hears the answer (#524). */
@@ -81,7 +81,7 @@ export interface HostWaiting {
 
 /** Home's, and what every other connected host has waiting. */
 export interface Waiting extends HostWaiting {
-  /** Other hosts' (ADR-0026 §3, #524), connected ones only. */
+  /** Other hosts' (#524), connected ones only. */
   far?: ({ host: string } & HostWaiting)[];
   /** Failed job runs waiting (#527), every connected host's (`waitingReports`). */
   failed?: HostReport[];
@@ -196,7 +196,7 @@ export function moveOpens(m: Move, host: string = HOME): string {
  * agent proposed from a ready item the supervisor offers to start (#338).
  */
 export function recordLine(a: RecordAttn): { word: string; name: string; where: string; ask: string } {
-  // Another host's row says which (ADR-0026 §3), after where it's from there.
+  // Another host's row says which, after where it's from there.
   const from = (where = "") => [where, a.host === HOME ? "" : `on ${a.host}`].filter(Boolean).join(" · ");
   if (a.kind === "filed")
     return { word: "Filed", name: filedLine(a), where: from(), ask: a.items.map((i) => i.title).join(" · ") };

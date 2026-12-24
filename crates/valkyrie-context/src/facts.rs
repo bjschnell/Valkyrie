@@ -14,7 +14,7 @@ use valkyrie_proto::{Decision, DecisionKind, DecisionStatus};
 pub const SESSIONS: usize = 2;
 /// How long a sighting counts.
 pub const FACT_DAYS: u64 = 90;
-/// A rejected fact isn't offered again for this long (ADR-0013 §4).
+/// A rejected fact isn't offered again for this long.
 pub const REJECTED_DAYS: u64 = 30;
 /// Most checks remembered between two pushes.
 pub const MAX_RAN: usize = 20;
@@ -197,7 +197,7 @@ const CI_WORDS: &[&str] = &[
     "builds",
 ];
 
-/// Whether a tool call checks CI with the agent's own tools (ADR-0016 §3): an MCP
+/// Whether a tool call checks CI with the agent's own tools: an MCP
 /// tool or a web request about builds. `gh` is left out: a PR's checks on GitHub
 /// are `ci: gh`, read by code.
 pub fn is_ci_check(tool: &str, input: &serde_json::Value) -> bool {

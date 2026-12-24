@@ -23,8 +23,8 @@ const EVENTS: &[&str] = &[
 ];
 /// Seconds; the hook itself returns in milliseconds.
 const HOOK_TIMEOUT: u64 = 5;
-/// The events the context hook answers (ADR-0007), and on `PreToolUse` only
-/// for the tools that open a file (ADR-0014 §2), so a shell command never
+/// The events the context hook answers, and on `PreToolUse` only
+/// for the tools that open a file, so a shell command never
 /// starts it.
 const CONTEXT_EVENTS: &[(&str, Option<&str>)] = &[
     ("SessionStart", None),
@@ -96,7 +96,7 @@ impl Adapter for Claude {
 }
 
 /// `command` observes every event; `context`, at session start, prints the
-/// project's decisions as added context (ADR-0007).
+/// project's decisions as added context.
 pub(crate) fn hook_settings(command: &str, context: Option<&str>) -> Value {
     let hook =
         |command: &str| json!({ "type": "command", "command": command, "timeout": HOOK_TIMEOUT });
@@ -304,9 +304,9 @@ fn normalize(p: &Value) -> Option<AgentEvent> {
                 _ => return None,
             }
         }
-        // A policy blocked this stop (ADR-0013 §5): the turn goes on.
+        // A policy blocked this stop: the turn goes on.
         "Stop" if !p["valk_continued"].is_null() => return None,
-        // `ci-fix` gave up on a red pull request (ADR-0013 §3): the user's now.
+        // `ci-fix` gave up on a red pull request: the user's now.
         "Stop" if !p["valk_ci_fix_spent"].is_null() => E::TurnFailed {
             summary: ci_fix_spent(&p["valk_ci_fix_spent"]),
         },
@@ -883,8 +883,8 @@ mod tests {
             .as_array()
             .unwrap();
         assert_eq!(prompt[1]["command"], start[1]["command"]);
-        // On a tool call, only one that opens a file starts the context hook
-        // (ADR-0014 §2); every call still reaches the observer.
+        // On a tool call, only one that opens a file starts the context hook;
+        // every call still reaches the observer.
         let pre = settings["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(pre.len(), 2);
         assert!(pre[0].get("matcher").is_none());

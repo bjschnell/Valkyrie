@@ -59,7 +59,7 @@ pub struct Doc {
     pub title: String,
     /// Relative to the docs folder.
     pub path: String,
-    /// What the web app opens it by (ADR-0021 §5): its `valk-id`, or for one of the
+    /// What the web app opens it by: its `valk-id`, or for one of the
     /// user's own docs with no id, a handle the daemon made from its path. Never a
     /// path itself. Only in a list or a web read.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -93,7 +93,7 @@ pub struct Doc {
 }
 
 /// A markdown or text file in a session's repository, as its side pane lists it
-/// (ADR-0021 item 9, protocol 57).
+/// (protocol 57).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionFile {
@@ -131,7 +131,7 @@ pub struct DocsListing {
     pub at: u64,
 }
 
-/// One of a doc's past versions (ADR-0021 §4): the file as it was before an edit
+/// One of a doc's past versions: the file as it was before an edit
 /// replaced it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -161,7 +161,7 @@ pub struct DeletedDoc {
     pub title: String,
 }
 
-/// Where a comment on a doc stands (ADR-0021 §6).
+/// Where a comment on a doc stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]

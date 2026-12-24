@@ -160,7 +160,7 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Records how the session's blocks turned out (ADR-0013 §6), in each policy's
+/// Records how the session's blocks turned out, in each policy's
 /// own scope: the user's for a habit, the repository's for its own policy.
 pub(crate) fn record_outcomes(registry: &Registry, session: &crate::session::Session) {
     let outcomes = session.take_outcomes();

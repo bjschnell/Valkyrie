@@ -307,7 +307,7 @@ pub fn pairing_code(line: &str) -> Option<&str> {
 const WEB_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Makes sure the other machine's web app runs, as the desktop app does for its
-/// own: `valk web up` there, which waits for its daemon's server (ADR-0023). A
+/// own: `valk web up` there, which waits for its daemon's server. A
 /// `valk` there from before that doesn't know `up` (clap's usage error, exit
 /// 2) is asked the old way, `valk setup web --local`. Where it listens, as it
 /// says there. What it says goes to stderr: stdout may be a program's.

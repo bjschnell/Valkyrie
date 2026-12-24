@@ -41,7 +41,7 @@ const LOG_TIMEOUT: Duration = Duration::from_secs(30);
 const LOG_KEEP: usize = 20_000;
 
 /// The work a flagged pull request belongs to: a backlog item's, or a session's
-/// branch with no item behind it (ADR-0019 §7, backlog #80).
+/// branch with no item behind it (backlog #80).
 #[derive(Debug, Clone)]
 pub(crate) struct Watched {
     /// The item, when the PR was read from one.
@@ -113,8 +113,7 @@ impl Offer {
     }
 }
 
-/// A step a policy took, until the PR poll can say how it turned out
-/// (ADR-0013 §6, ADR-0019 §3).
+/// A step a policy took, until the PR poll can say how it turned out.
 #[derive(Debug, Clone)]
 pub(crate) struct Taken {
     policy: u32,
@@ -631,7 +630,7 @@ impl Registry {
         })
     }
 
-    /// Whether `pr`'s rerun at `head` is spent (ADR-0019 §2): the supervisor reran
+    /// Whether `pr`'s rerun at `head` is spent: the supervisor reran
     /// it, or a failed check's run is past its first attempt, so someone already
     /// did (an agent following ci-fix's text, or the user). The latter is kept as
     /// spent too, so `gh` isn't asked again for this head.
@@ -914,7 +913,7 @@ impl Registry {
     }
 
     /// Proposes a policy for each step the user's answers in `root` say to take
-    /// without asking (ADR-0019 §3).
+    /// without asking.
     pub(crate) fn learn(&self, root: &Path, session: &str, now: u64) {
         let store = self.context.locked();
         let offers = steps::offers(&store.steps(root, now), &store.load(root), now);
@@ -960,7 +959,7 @@ impl Registry {
 
     /// Judges the steps policies took on `url`'s sessions by the poll's read of
     /// it, and records each outcome in the project's `policy.jsonl` for `valk
-    /// decisions health` (ADR-0013 §6).
+    /// decisions health`.
     pub(crate) fn judge_steps(&self, url: &str, pr: &Pr) {
         let taken: Vec<(SessionId, Taken)> = self
             .supervisor
@@ -1061,7 +1060,7 @@ impl Registry {
         })
     }
 
-    /// `ClientMsg::Hosts` (ADR-0026 §3): asks or sets `hosts`, the user's other
+    /// `ClientMsg::Hosts`: asks or sets `hosts`, the user's other
     /// machines. Setting checks every entry before anything is written.
     pub(crate) fn hosts(&self, set: Option<Vec<String>>, peer: Option<Peer>) -> Result<Reply> {
         if let Some(set) = set {
@@ -1177,7 +1176,7 @@ impl Registry {
         self.host.changed.notify_one();
     }
 
-    /// The project's recorded checks command (ADR-0016 §3), for the templates.
+    /// The project's recorded checks command, for the templates.
     fn checks_of(&self, dir: &Path) -> Option<String> {
         let root = valkyrie_context::project::root(dir);
         let decisions = self.context.locked().load(&root);
@@ -1199,7 +1198,7 @@ pub fn on_context_change(f: fn(bool)) {
     let _ = ON_CONTEXT_CHANGE.set(f);
 }
 
-/// Whether the Context setting is on (ADR-0019 §6): off, policies stop, the
+/// Whether the Context setting is on: off, policies stop, the
 /// supervisor's with them. It's kept in `settings.toml`, which the daemon reads as
 /// the hooks do, at the moment it matters.
 pub(crate) fn context_on() -> bool {

@@ -73,7 +73,7 @@ export function fieldLabel(f: SearchField): string {
   return f === "you" ? "you said" : f === "agent" ? "agent said" : f === "file" ? "wrote" : "about";
 }
 
-// ---- Every connected host (#495, ADR-0026 §3) ----
+// ---- Every connected host (#495) ----
 
 /** What one far host made of a search: its results, the reason it failed, or
  * why it wasn't asked (not connected: down, unpaired, on another protocol). */

@@ -18,7 +18,7 @@ type Entry = { doc: Doc } | { file: SessionFile };
 
 /**
  * The docs a session wrote, read beside it (backlog #311), and the markdown and
- * text files its branch changed (ADR-0021 item 9): the list, then one, without
+ * text files its branch changed: the list, then one, without
  * leaving the session. Beside the chat or terminal on a desktop, over it on a
  * phone. Comments, editing and history stay on the Docs page, a link away.
  * Files are read-only; the daemon checks every one.
@@ -38,7 +38,7 @@ export function SessionDocs({
   onChanges,
 }: {
   session: SessionId;
-  /** The session's machine (ADR-0026 §3): its docs and files are read there. */
+  /** The session's machine: its docs and files are read there. */
   host?: string;
   /** The session's docs, null while they load. */
   docs: Doc[] | null;
@@ -198,7 +198,7 @@ function same(a: Reading | null, b: Reading | null): boolean {
 }
 
 /**
- * One of the session's files, read-only (ADR-0021 item 9). Markdown renders like
+ * One of the session's files, read-only. Markdown renders like
  * a doc, and a relative link to another markdown file opens it here, subject to
  * the daemon's checks again. A `.txt` file shows as preformatted text.
  */

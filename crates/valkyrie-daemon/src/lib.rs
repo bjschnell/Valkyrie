@@ -353,7 +353,7 @@ struct Registry {
     /// Tabs split into panes (DESIGN §8.9). Panes whose session left the lists are
     /// pruned by `layouts`.
     layouts: Mutex<Vec<Pane>>,
-    /// Docs (ADR-0021): the lock keeps their ids from colliding.
+    /// Docs: the lock keeps their ids from colliding.
     docs: Mutex<valkyrie_context::docs::Docs>,
     /// Project decisions (ADR-0007). The lock makes the daemon their only writer,
     /// one change at a time, so ids can't collide.
@@ -368,7 +368,7 @@ struct Registry {
     stale_checked: Mutex<HashMap<PathBuf, (Instant, Option<String>)>>,
     stale_check: tokio::sync::Mutex<()>,
     /// Held while the supervisor session is looked for and started, so there's
-    /// only ever one (ADR-0019 §10).
+    /// only ever one.
     overseer_start: Mutex<()>,
     /// Sessions whose agent just ended a turn, for `extract` to look at.
     turns: mpsc::UnboundedSender<SessionId>,
@@ -378,7 +378,7 @@ struct Registry {
     notice_viewers: AtomicU32,
     turns_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionId>>>,
     /// Projects the retro just labelled a moment in, for `promote` to check
-    /// for a recurring failure (ADR-0025 §6).
+    /// for a recurring failure.
     labels_written: mpsc::UnboundedSender<PathBuf>,
     labels_written_rx: Mutex<Option<mpsc::UnboundedReceiver<PathBuf>>>,
     /// Replies to stops short of shipping, for `habit` to learn from.
@@ -398,13 +398,13 @@ struct Registry {
     /// Live agents' conflicts and who owns each, kept between overlap polls
     /// (backlog #349).
     untangling: Mutex<overlap::Untangling>,
-    /// Ready items the supervisor offers to start (ADR-0019 §2 `launch`), pushed
+    /// Ready items the supervisor offers to start, pushed
     /// with the items.
     launches: watch::Sender<dispatch::Launches>,
     dispatch: Mutex<dispatch::Book>,
     /// Wakes the dispatch watcher: an item changed, or a blocker call came back.
     dispatch_kick: Notify,
-    /// The steps offered on flagged sessions (ADR-0019 §2).
+    /// The steps offered on flagged sessions.
     supervisor: Mutex<supervise::Supervisor>,
     /// Items a launch is starting a session on, not yet recorded on the item: a
     /// second launch or a take meanwhile would put two sessions on one.
@@ -757,7 +757,7 @@ async fn bind(socket: &Path) -> Result<Listener> {
 const RESTART_WAIT: Duration = Duration::from_secs(5);
 
 /// The new image after an upgrade exec: adopt the listener and every session from
-/// the handoff memfd `fd`, then serve as usual (ADR-0006).
+/// the handoff memfd `fd`, then serve as usual.
 #[cfg(unix)]
 pub async fn resume(fd: RawFd, state_dir: &Path, hook_exe: &Path) -> Result<()> {
     // SAFETY: the previous image passed this memfd to us and nothing else owns it.
@@ -941,7 +941,7 @@ async fn serve_forever(
     if let Some(written) = registry.labels_written_rx.locked().take() {
         tokio::spawn(promote::run(registry.clone(), written));
     }
-    // The retro's notes become labels on their moments, once (ADR-0025, #417).
+    // The retro's notes become labels on their moments, once (#417).
     let migrating = registry.clone();
     tokio::task::spawn_blocking(move || {
         let store = migrating.context.locked();
@@ -1013,7 +1013,7 @@ async fn serve_forever(
 }
 
 /// Freezes every session, saves it to a memfd and execs `exe` with the PTYs and the
-/// listener inherited (ADR-0006). Only returns if that failed, after unfreezing.
+/// listener inherited. Only returns if that failed, after unfreezing.
 #[cfg(unix)]
 fn hand_off(registry: &Registry, listener: &Listener, exe: &Path) -> anyhow::Error {
     registry.frozen.store(true, Ordering::SeqCst);
@@ -1350,7 +1350,7 @@ async fn watch_stale(registry: Arc<Registry>) {
     }
 }
 
-/// How often backlog items' pull requests are read for a merge (ADR-0015 §2).
+/// How often backlog items' pull requests are read for a merge.
 const PRS_EVERY: Duration = Duration::from_secs(300);
 
 /// Notes agents that changed the same files (`overlap`), then ships items whose
@@ -1537,7 +1537,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
     // first time it starts or types into a session: those sessions then count as
     // the agent's doing, so it can't launder a decision through them.
     let mut driver: Option<Option<String>> = None;
-    // The supervisor session, when this connection is its (ADR-0019 §10): what
+    // The supervisor session, when this connection is its: what
     // it types into other sessions is checked and logged. Worked out the first
     // time it types.
     let mut overseer: Option<Option<Arc<session::Session>>> = None;
@@ -1712,7 +1712,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 sent_us,
                 payload,
             } => {
-                // A Stop a policy kept going (ADR-0013 §5) isn't the end of a turn: the
+                // A Stop a policy kept going isn't the end of a turn: the
                 // agent is still at it, and nothing should say it finished.
                 let turn_ended =
                     payload["hook_event_name"] == "Stop" && payload["valk_continued"].is_null();

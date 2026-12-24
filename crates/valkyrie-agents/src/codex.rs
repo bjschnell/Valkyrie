@@ -169,7 +169,7 @@ fn failed(item: &Value) -> Option<String> {
 
 /// `hooks.json` with our entry for every event added, replacing any older copy of
 /// it (matched by `command`). Everything else in the file is kept.
-/// Events the context hook answers (ADR-0007): decisions at session start, what
+/// Events the context hook answers: decisions at session start, what
 /// other sessions are doing with each prompt. Codex reads `additionalContext` from
 /// both, as Claude Code does.
 pub const CONTEXT_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit"];

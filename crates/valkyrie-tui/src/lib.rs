@@ -102,7 +102,7 @@ struct NeedingRun {
 }
 
 /// How long the TUI keeps trying to reach the daemon after the connection drops. An
-/// upgrade handoff (ADR-0006) takes milliseconds; a daemon restart is not coming back.
+/// upgrade handoff takes milliseconds; a daemon restart is not coming back.
 const RECONNECT_FOR: Duration = Duration::from_secs(10);
 
 static UPDATE_CHECK: std::sync::OnceLock<fn() -> Option<String>> = std::sync::OnceLock::new();
@@ -117,7 +117,7 @@ pub fn on_update_check(f: fn() -> Option<String>) {
 static ADD_DEVICE: std::sync::OnceLock<fn() -> Result<String, String>> = std::sync::OnceLock::new();
 
 /// Sets how `p` on the home screen adds a device to the web app: `f` makes a short
-/// pairing code (`KQ7-4M2`) for its pairing screen (ADR-0009).
+/// pairing code (`KQ7-4M2`) for its pairing screen.
 pub fn on_add_device(f: fn() -> Result<String, String>) {
     let _ = ADD_DEVICE.set(f);
 }
@@ -127,7 +127,7 @@ type ProbeHosts = fn(&[String]) -> Vec<valkyrie_proto::HostProbe>;
 
 static PROBE_HOSTS: std::sync::OnceLock<ProbeHosts> = std::sync::OnceLock::new();
 
-/// Sets how the connections page (ADR-0026 §4) asks each of `hosts` what it
+/// Sets how the connections page asks each of `hosts` what it
 /// runs, without a token: `f` blocks for a few seconds, on its own thread.
 pub fn on_probe_hosts(f: ProbeHosts) {
     let _ = PROBE_HOSTS.set(f);
@@ -139,7 +139,7 @@ pub(crate) type FollowHosts =
 
 static FOLLOW_HOSTS: std::sync::OnceLock<FollowHosts> = std::sync::OnceLock::new();
 
-/// Sets how the lists that show other machines (ADR-0026 §4-5) follow `hosts`,
+/// Sets how the lists that show other machines follow `hosts`,
 /// read-only: `f` starts it, and it goes on until the receiver is dropped.
 pub fn on_follow_hosts(f: FollowHosts) {
     let _ = FOLLOW_HOSTS.set(f);
@@ -3023,7 +3023,7 @@ impl App {
                     self.change_daemons(Field::ALL[cursor]).await
                 }
                 b"h" | b"\x1b[D" | b"\x1bOD" => self.change(Field::ALL[cursor], -1),
-                // The user's other machines (ADR-0026 §4).
+                // The user's other machines.
                 b"\r" | b"l" | b"\x1b[C" | b"\x1bOC" | b" "
                     if Field::ALL[cursor] == Field::Connections =>
                 {
@@ -3137,7 +3137,7 @@ impl App {
         self.web_loaded(asked);
     }
 
-    /// Turns the host listener (ADR-0026 §1) on or off, for the web server page.
+    /// Turns the host listener on or off, for the web server page.
     async fn load_web_host(&mut self, on: bool) {
         let asked = tokio::time::timeout(PREVIEW_WAIT * 4, self.client.web_server_host(on)).await;
         self.web_loaded(asked);
@@ -4216,7 +4216,7 @@ impl App {
     }
 
     /// `x` twice on a lesson: forgotten, with a tombstone so the retro doesn't
-    /// write it again (ADR-0025 §4).
+    /// write it again.
     async fn forget_lesson(&mut self, project: PathBuf, moment: String) {
         match self.client.forget_label(project, moment).await {
             Ok(t) => self.say(format!(
@@ -4396,7 +4396,7 @@ impl App {
                 ));
             }
         };
-        // A scope sent settles it (ADR-0014 §2): only one you changed goes, and
+        // A scope sent settles it: only one you changed goes, and
         // only then does `z` put the old one back. No `scope:` line: left as is.
         let mut was = was;
         if w.scope.is_none() || w.scope == was.scope {
@@ -5272,7 +5272,7 @@ impl App {
     async fn review_at(&mut self, i: usize, yes: bool) -> Option<String> {
         let d = self.proposals.get(i)?;
         let (project, id, title, seen) = (d.project.clone(), d.id, d.title.clone(), d.updated);
-        // A scope proposed for an active decision (ADR-0014 §2): `a` takes it,
+        // A scope proposed for an active decision: `a` takes it,
         // `d` leaves the decision where it was, everywhere.
         if let Some(scope) = scoping(d) {
             let scope = scope.to_vec();
@@ -5480,7 +5480,7 @@ impl App {
                     _ => {}
                 }
             }
-            // Another host's: nothing here can answer it (ADR-0026 §5).
+            // Another host's: nothing here can answer it.
             HomeKey::Accept | HomeKey::Reject | HomeKey::Answer(_) if self.far_host().is_some() => {
                 let name = self.far_host().map(|h| h.name().to_owned());
                 let name = name.unwrap_or_default();
@@ -5605,8 +5605,7 @@ impl App {
         }
     }
 
-    /// The selected queue row's flag and the step the supervisor offers on it
-    /// (ADR-0019 §2).
+    /// The selected queue row's flag and the step the supervisor offers on it.
     fn offered(&self) -> Option<(SessionId, u64, valkyrie_proto::Step)> {
         let q = self.queue.get(self.queue_index()?)?;
         let flag = q.flag.as_ref()?;
@@ -6713,7 +6712,7 @@ impl App {
             b.page.named(all);
         }
         let mut got = self.client.session_docs(session).await;
-        // Its markdown and text files after its docs (ADR-0021 item 9).
+        // Its markdown and text files after its docs.
         if let Ok(listing) = &mut got {
             match self.client.session_files(session, Vec::new()).await {
                 Ok((files, _)) => listing
@@ -10878,7 +10877,7 @@ fn proposal_table<'a>(rows: impl IntoIterator<Item = TableRow<'a>>, t: &Theme) -
     .highlight_spacing(HighlightSpacing::Always)
 }
 
-/// The scope proposed for `d`, when that's what it waits on (ADR-0014 §2): an
+/// The scope proposed for `d`, when that's what it waits on: an
 /// active decision not also flagged as out of date, which comes first.
 fn scoping(d: &Decision) -> Option<&[String]> {
     if d.status != valkyrie_proto::DecisionStatus::Active || d.fresh.review.is_some() {
@@ -11303,7 +11302,7 @@ fn inbox_queue_row(
         .or_else(|| s.summary.clone())
         .unwrap_or_default();
     let mut text = hosted(host, said, t);
-    // The supervisor's offer on a flag (ADR-0019 §2): `a` takes it, here only.
+    // The supervisor's offer on a flag: `a` takes it, here only.
     if host.is_none()
         && let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref())
     {
@@ -11393,7 +11392,7 @@ fn inbox_session_row(
         text.push("  · ".fg(t.muted));
         text.push(ghost.clone().fg(t.secondary()));
     }
-    // Another live agent's work conflicts with this one's (ADR-0019 §1). Being
+    // Another live agent's work conflicts with this one's. Being
     // untangled carries its own ⇄ (backlog #349); a bare overlap gets ⚠.
     if let Some(overlap) = &s.overlap {
         // A warning, not a state: the glyph says so, the stuck color would lie.
@@ -11605,7 +11604,7 @@ fn attached_bar(
 }
 
 /// `~/repos/x` for paths under `$HOME`.
-/// The user scope's root (ADR-0016 §1): habits that hold in every project, not a
+/// The user scope's root: habits that hold in every project, not a
 /// directory. Matches `valkyrie_context::project::USER`.
 const USER_SCOPE: &str = "~user";
 
@@ -15574,7 +15573,7 @@ mod tests {
     }
 
     /// A flagged session's row says what the supervisor offers, and with it
-    /// selected the footer names the keys that take it (ADR-0019 §2).
+    /// selected the footer names the keys that take it.
     #[tokio::test]
     async fn a_flagged_row_offers_its_step_on_a_key() {
         use ratatui::Terminal;

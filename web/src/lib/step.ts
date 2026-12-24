@@ -8,7 +8,7 @@ export interface StepChoice {
 }
 
 /**
- * The buttons a flagged session's card shows (ADR-0019 §2): the step offered, the
+ * The buttons a flagged session's card shows: the step offered, the
  * other that would fit, and leave. None until the supervisor has picked its step.
  */
 export function stepChoices(flag: Flag | undefined): StepChoice[] {

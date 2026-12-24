@@ -166,7 +166,7 @@ pub struct QueueItem {
     pub cwd: PathBuf,
     pub status: AgentStatus,
     /// What the supervisor flagged on this session's pull request after its last
-    /// stop, and the step it offers (ADR-0019 §1, §2). Only while the session still
+    /// stop, and the step it offers. Only while the session still
     /// shows that flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flag: Option<Flag>,
@@ -181,7 +181,7 @@ pub struct QueueItem {
     pub work: Option<crate::Work>,
 }
 
-/// A watcher's flag on an idle session (ADR-0019 §1): the reason the queue shows,
+/// A watcher's flag on an idle session: the reason the queue shows,
 /// and the one step the supervisor proposes for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -235,7 +235,7 @@ pub struct ConflictSide {
     pub text: String,
 }
 
-/// The step offered for a flag (ADR-0019 §2): one action from a fixed list, why
+/// The step offered for a flag: one action from a fixed list, why
 /// it was picked, and the other one that would fit, if any. `leave` is always
 /// there besides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,13 +256,13 @@ pub struct Step {
 pub enum StepAction {
     /// Types skill #25's text into the idle session: merge the base in.
     MergeBase,
-    /// Types ci-fix's text into the idle session (ADR-0013 §3).
+    /// Types ci-fix's text into the idle session.
     CiFix,
     /// Reruns the failed jobs (`gh run rerun --failed`) without waking the agent.
     Rerun,
     /// Does nothing; the flag stays for the user.
     Leave,
-    /// Starts a ready backlog item on its last agent and model (ADR-0019 §2).
+    /// Starts a ready backlog item on its last agent and model.
     Launch,
     /// A conflict between live agents (backlog #350): the flagged session takes
     /// over the lines from their owner.

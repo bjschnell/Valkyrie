@@ -306,7 +306,7 @@ pub struct SessionInfo {
     /// conflict with this one's, e.g. "⇄ untangling src/foo.rs lines 40–72 with
     /// #3 api (#3 owns it)" until the two merge cleanly (backlog #347, #349), or
     /// "overlaps session api on src/foo.rs" when only the files are known
-    /// (ADR-0019 §1, protocol 31). Shown beside the state, which it never
+    /// (protocol 31). Shown beside the state, which it never
     /// changes; clients mark a line not starting with ⇄ as a warning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlap: Option<String>,
@@ -333,7 +333,7 @@ pub struct SessionInfo {
     /// re-entry card calls the goal when it isn't on a backlog item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
-    /// The supervisor session (ADR-0019 §10, protocol 45): there's at most one
+    /// The supervisor session (protocol 45): there's at most one
     /// running, and clients mark its tab.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervisor: bool,
@@ -473,7 +473,7 @@ pub enum ClientMsg {
         session: Option<SessionId>,
         colors: Option<TermColors>,
     },
-    /// An agent hook event, forwarded by `valk hook <agent>` (ADR-0005). No reply:
+    /// An agent hook event, forwarded by `valk hook <agent>`. No reply:
     /// the hook never waits on the daemon.
     Hook {
         session: SessionId,
@@ -617,14 +617,14 @@ pub enum ClientMsg {
         session: SessionId,
         name: Option<String>,
     },
-    /// Re-exec the daemon as `exe`, keeping every session (ADR-0006). Only a refusal
+    /// Re-exec the daemon as `exe`, keeping every session. Only a refusal
     /// is answered; on success the connection simply closes and the next `Hello`
     /// reports a higher `generation`.
     Upgrade {
         req: ReqId,
         exe: PathBuf,
     },
-    /// Record a project decision (ADR-0007). Replies `Decision`. From a session
+    /// Record a project decision. Replies `Decision`. From a session
     /// running an agent it is only ever proposed.
     Decide {
         req: ReqId,
@@ -723,7 +723,7 @@ pub enum ClientMsg {
         id: u32,
     },
     /// Starts or leaves the repository's ready item the supervisor offers
-    /// (ADR-0019 §2 `launch`, protocol 27): the user only, and only the offer
+    /// (protocol 27): the user only, and only the offer
     /// waiting (`id`). `launch` starts it as the board's Launch would; false leaves
     /// it, and the next ready item is offered instead. Replies `Session` when
     /// started, `Text` when left.
@@ -745,7 +745,7 @@ pub enum ClientMsg {
     SupervisorWatch {
         req: ReqId,
     },
-    /// Whether the supervisor runs (ADR-0019 §6, protocol 26): off, it offers no
+    /// Whether the supervisor runs (protocol 26): off, it offers no
     /// steps and takes none on its own, though the PR poll still flags sessions.
     /// `None` only asks; setting it is for the user only. Replies `Text`, `on` or
     /// `off`.
@@ -761,7 +761,7 @@ pub enum ClientMsg {
         req: ReqId,
         on: Option<bool>,
     },
-    /// Whether Context is on (ADR-0019 §6): `context` in `settings.toml` on the
+    /// Whether Context is on: `context` in `settings.toml` on the
     /// daemon's machine, which its policies and hooks read (backlog #317,
     /// protocol 58). `None` only asks; setting it is for the user only, and the
     /// daemon then adds or removes its machine's Claude Code hook. Replies
@@ -784,7 +784,7 @@ pub enum ClientMsg {
         listen: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
-        /// `host_listen` (ADR-0026 §1): the host listener for the user's other
+        /// `host_listen`: the host listener for the user's other
         /// machines, on this machine's tailnet addresses only. Off by default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_listen: Option<bool>,
@@ -792,7 +792,7 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_port: Option<u16>,
     },
-    /// The daemon's own `valk web` says where its host listener (ADR-0026 §1)
+    /// The daemon's own `valk web` says where its host listener
     /// bound, so the web server page names only addresses that listen (backlog
     /// #489). Sent again each time it looks at the tailnet. Taken only from the
     /// server the daemon runs. Replies `Done`.
@@ -805,7 +805,7 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
-    /// The user's other machines (ADR-0026 §3): `hosts` in `settings.toml`, the
+    /// The user's other machines: `hosts` in `settings.toml`, the
     /// list `valk web`'s `/hosts/{name}/ws` proxy and the connections screens
     /// read. Names only, never tokens. `None` only asks; setting it is for the
     /// user only, and each entry must be a tailnet machine name with an optional
@@ -835,7 +835,7 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<bool>,
     },
-    /// Starts the supervisor session (ADR-0019 §10, backlog #236, protocol 45):
+    /// Starts the supervisor session (backlog #236, protocol 45):
     /// one Claude session that reads every other agent session and prompts the
     /// idle ones. With one already running, replies with it instead of starting
     /// another. The user only, and not while `valk supervise off`. `size` and
@@ -848,7 +848,7 @@ pub enum ClientMsg {
         #[serde(default)]
         env: Vec<(String, Option<String>)>,
     },
-    /// Takes a step on a flagged session (ADR-0019 §2, protocol 25): the user
+    /// Takes a step on a flagged session (protocol 25): the user
     /// only, and only while the session still shows the flag raised at `seq`.
     /// `action` is the one offered, its `alt`, or `leave`, which drops the offer
     /// and keeps the flag. Replies `StepTaken`.
@@ -989,7 +989,7 @@ pub enum ClientMsg {
         remote: bool,
         remove: bool,
     },
-    /// Writes a doc into the docs folder (ADR-0021, protocol 32). Replies `Doc`,
+    /// Writes a doc into the docs folder (protocol 32). Replies `Doc`,
     /// with its text and hash.
     WriteDoc {
         req: ReqId,
@@ -1021,7 +1021,7 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionId>,
     },
-    /// A session's markdown and text files (ADR-0021 item 9, protocol 57): those
+    /// A session's markdown and text files (protocol 57): those
     /// its branch and working tree changed, each checked. With `check`, paths
     /// mentioned in its chat or pane; the reply's `passing` names the ones that
     /// pass the same checks. Only the user or that session's own process asks.
@@ -1033,13 +1033,13 @@ pub enum ClientMsg {
         check: Vec<String>,
     },
     /// One of a session's files by its path in the repository, checked, cleaned
-    /// like a doc's body (ADR-0021 item 9, protocol 57). Replies `SessionFileText`.
+    /// like a doc's body (protocol 57). Replies `SessionFileText`.
     ReadSessionFile {
         req: ReqId,
         session: SessionId,
         path: String,
     },
-    /// The web app's read (ADR-0021 §5, protocol 33): a doc by the `key` a list
+    /// The web app's read (protocol 33): a doc by the `key` a list
     /// gave it, never by path, and never writing to the file (a doc with no id
     /// stays without one). Replies `Doc`.
     OpenDoc {
@@ -1052,7 +1052,7 @@ pub enum ClientMsg {
         req: ReqId,
         at: u64,
     },
-    /// The comments on the doc with this `key` (ADR-0021 §6, protocol 34).
+    /// The comments on the doc with this `key` (protocol 34).
     /// Replies `DocComments`.
     DocComments {
         req: ReqId,
@@ -1074,7 +1074,7 @@ pub enum ClientMsg {
         key: String,
         comment: u32,
     },
-    /// The user's save from the web app's editor (ADR-0021 §7, protocol 35): the
+    /// The user's save from the web app's editor (protocol 35): the
     /// doc with this key gets `body`, if `base` is still the hash of what's on
     /// disk; the version replaced is kept. One of the user's own docs gets a
     /// `valk-id` here. Replies `DocSaved`, refused (`conflict`) with what's on
@@ -1085,7 +1085,7 @@ pub enum ClientMsg {
         base: String,
         body: String,
     },
-    /// A doc's past versions, newest first (ADR-0021 §4); with `version`, that
+    /// A doc's past versions, newest first; with `version`, that
     /// one's text too. Replies `DocHistory`.
     DocHistory {
         req: ReqId,
@@ -1150,7 +1150,7 @@ pub enum ClientMsg {
         limit: Option<u32>,
     },
     /// Removes the retro's lesson from a past-session moment and leaves a
-    /// tombstone, so the retro doesn't write it again (ADR-0025 §4). `moment` is
+    /// tombstone, so the retro doesn't write it again. `moment` is
     /// the ref a search hit prints ([`Label::moment_ref`]), or any prefix of the
     /// conversation and call id that names one label. Anyone may. Replies
     /// `LabelForgotten`.
@@ -1308,7 +1308,7 @@ pub enum ServerMsg {
         replies: Vec<ChatReply>,
     },
     /// Every project's decisions waiting on review, oldest first; pushed to queue
-    /// watchers after the first `Queue` and whenever they change (ADR-0007).
+    /// watchers after the first `Queue` and whenever they change.
     Proposals {
         items: Vec<Decision>,
     },
@@ -1397,7 +1397,7 @@ pub enum Reply {
         /// where that's unknown (Windows).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         binary: Option<(u64, u64)>,
-        /// The daemon's release, `CARGO_PKG_VERSION` (ADR-0026 §3): what a
+        /// The daemon's release, `CARGO_PKG_VERSION`: what a
         /// connections screen shows for a host. `None` from a daemon before it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
@@ -1656,12 +1656,12 @@ pub struct WebServerState {
     /// here, else the listen address.
     pub default_url: String,
     pub run: WebRun,
-    /// The host listener (ADR-0026 §1). Off from a daemon before it.
+    /// The host listener. Off from a daemon before it.
     #[serde(default)]
     pub host: HostListenState,
 }
 
-/// The host listener for the user's other machines (ADR-0026 §1): `host_listen`
+/// The host listener for the user's other machines: `host_listen`
 /// and `host_port`, and where it listens or why it doesn't.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1679,7 +1679,7 @@ pub struct HostListenState {
     pub note: Option<String>,
 }
 
-/// `host_port`'s default (ADR-0026 §1).
+/// `host_port`'s default.
 pub const HOST_PORT: u16 = 7879;
 
 /// Whether the daemon updates itself (backlog #377, #473), and how it's going.
@@ -1712,7 +1712,7 @@ pub enum WebRun {
     /// Serving on `listen`.
     Running,
     /// An old `valk setup web` service runs the web app, and the daemon couldn't
-    /// remove it (ADR-0023).
+    /// remove it.
     Service,
     /// Something else holds the address: another program on the port.
     Taken,
@@ -2089,7 +2089,7 @@ pub fn set_settings(pairs: &[(&str, &str)]) -> std::io::Result<()> {
     std::fs::rename(&new, &path)
 }
 
-/// The `settings.toml` key that lists the user's other machines (ADR-0026 §3).
+/// The `settings.toml` key that lists the user's other machines.
 pub const HOSTS_KEY: &str = "hosts";
 
 /// The `settings.toml` key naming the machine new chats start on (backlog #530).
@@ -2142,7 +2142,7 @@ pub fn valid_host_entry(entry: &str) -> bool {
 }
 
 /// What a connections screen learns of one of `hosts` without a token of its
-/// own (ADR-0026 §4): the TUI's, which opens a host over `valk --remote`. Not on
+/// own: the TUI's, which opens a host over `valk --remote`. Not on
 /// the wire: `valk` fills it in from the tailnet for the TUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProbe {
@@ -2166,7 +2166,7 @@ pub enum HostAnswer {
 }
 
 /// News of one of `hosts`, followed read-only over the watch link home holds
-/// for it (ADR-0026 §4-5). Not on the wire: `valk` follows the hosts for the
+/// for it. Not on the wire: `valk` follows the hosts for the
 /// TUI, which never sees the link's token.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostNews {

@@ -65,7 +65,7 @@ pub struct Options {
     /// itself once the `web_server` setting goes off or the daemon goes away.
     pub managed: bool,
     /// Also listen on this port on this machine's tailnet addresses, for the
-    /// user's other machines (`host_listen`, ADR-0026). The daemon passes it only
+    /// user's other machines (`host_listen`). The daemon passes it only
     /// to the server it keeps from the settings, never a `--dev` one's.
     pub host_port: Option<u16>,
 }
@@ -168,7 +168,7 @@ pub(crate) struct App {
     /// The Host names it answers to (`host`).
     hosts: host::Allowed,
     /// Where `/hosts/{name}/ws` goes for each of the user's other machines
-    /// (`hostproxy`, ADR-0026 §3).
+    /// (`hostproxy`).
     far: hostproxy::Locate,
     /// What waits on you on each host, home's under `None`, for the badge every
     /// push carries (`badge_total`).
@@ -276,7 +276,7 @@ pub async fn run(opts: Options) -> Result<()> {
         }
     }
     // Never a pairing code: the daemon starts it, and `valk web` (the front
-    // door) shows one to the user at their own terminal (ADR-0023).
+    // door) shows one to the user at their own terminal.
     if opts.restarted {
         println!("  restarted after an upgrade");
     } else {
@@ -375,7 +375,7 @@ pub(crate) fn host_router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// `/api/hello` over the host listener (ADR-0026 §4): this host's release and
+/// `/api/hello` over the host listener: this host's release and
 /// protocol, for a connections screen that holds no token here (the TUI's).
 /// The gate already let in only the user's own machines, and nothing here
 /// says more than the version.
@@ -417,7 +417,7 @@ async fn host_pair(
     Json(serde_json::json!({ "token": token, "watch": watch })).into_response()
 }
 
-/// `/api/watch` over the host listener (ADR-0026 §5): a full device's token
+/// `/api/watch` over the host listener: a full device's token
 /// (`Authorization: Bearer`) makes a watch link for the calling machine, which
 /// replaces its older one. A watch link's own token can't make one.
 async fn host_watch(
@@ -551,7 +551,7 @@ async fn known_host(
 
 /// The name the desktop app's page pairs under (`deviceName` in
 /// `web/src/components/Pair.tsx`). Its installers' uninstall hooks revoke it with
-/// `valk web revoke`, and the app revokes it before it pairs again (ADR-0020).
+/// `valk web revoke`, and the app revokes it before it pairs again.
 pub const DESKTOP_DEVICE: &str = "Desktop app";
 
 /// A link that pairs whichever browser opens it, once, with a fresh code.
@@ -621,8 +621,8 @@ pub fn public_url(given: Option<String>, listen: SocketAddr) -> String {
 struct PairRequest {
     code: String,
     name: String,
-    /// Over the host listener: also make a watch link for the calling machine
-    /// (ADR-0026 §5). The home server asks for one on every host pairing.
+    /// Over the host listener: also make a watch link for the calling machine.
+    /// The home server asks for one on every host pairing.
     #[serde(default)]
     watch: bool,
 }
@@ -646,7 +646,7 @@ async fn proof_route(State(app): State<Arc<App>>, Path(id): Path<String>) -> Res
     }
 }
 
-/// A short code for another device, made by a paired one (ADR-0009).
+/// A short code for another device, made by a paired one.
 async fn new_short_code(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let Some(device) = device(&app, &headers) else {
         return unpaired();
@@ -1018,7 +1018,7 @@ async fn far_host(app: &Arc<App>, name: &str) -> Result<SocketAddr, hostproxy::R
         })
 }
 
-/// `/hosts/{name}/api/pair` (ADR-0026 §2): the browser pairs with a far host it
+/// `/hosts/{name}/api/pair`: the browser pairs with a far host it
 /// can't reach itself (an https page can't call its plain-http listener). The
 /// checks are `/hosts/{name}/ws`'s; then the body goes to that host's
 /// `/api/pair`, asking for a watch link as well (§5), and its answer comes back
@@ -1109,7 +1109,7 @@ struct WatchRequest {
     token: String,
 }
 
-/// `/hosts/{name}/api/watch` (ADR-0026 §5, backlog #456): turns on pushes from a
+/// `/hosts/{name}/api/watch` (backlog #456): turns on pushes from a
 /// host paired before watch links. The browser's far token asks the far host
 /// for one; it's kept here and the answer says only whether that worked.
 async fn host_proxy_watch(
@@ -1323,7 +1323,7 @@ fn same_origin(headers: &HeaderMap) -> bool {
 /// the session the caller runs in: here that's `valk web`'s own, if it was started
 /// in one.
 ///
-/// Docs (ADR-0021 §5): the web app reads with `OpenDoc`, by the key a list gave
+/// Docs: the web app reads with `OpenDoc`, by the key a list gave
 /// out, never by path, and writes nothing. `ReadDoc` takes a path and gives an
 /// id-less doc an id (a write into the user's file), so it's the CLI's only.
 /// Comments (§6) go through: they're the user's, kept beside the doc, not in it.
@@ -1331,7 +1331,7 @@ fn same_origin(headers: &HeaderMap) -> bool {
 /// takes from a human only. `WriteDoc` and `EditDoc` are the agents' path, and
 /// moving the folder is the CLI's.
 ///
-/// A session's markdown and text files (ADR-0021 item 9) are read by session and
+/// A session's markdown and text files are read by session and
 /// path, with every check in the daemon.
 fn allowed(msg: &ClientMsg) -> bool {
     !matches!(
@@ -2712,7 +2712,7 @@ mod tests {
                 retry: false,
             },
         }));
-        // A session's files (ADR-0021 item 9): a device already sees the Review page.
+        // A session's files: a device already sees the Review page.
         assert!(allowed(&ClientMsg::SessionFiles {
             req: 1,
             session: 1,
@@ -2744,7 +2744,7 @@ mod tests {
             key: "3".into(),
             comment: 1,
         }));
-        // The editor (ADR-0021 §7): by key, with the hash it loaded.
+        // The editor: by key, with the hash it loaded.
         assert!(allowed(&ClientMsg::SaveDoc {
             req: 1,
             key: "3".into(),

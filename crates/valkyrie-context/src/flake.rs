@@ -227,7 +227,7 @@ pub fn parse_reply(reply: &str, bugs: &[Bug]) -> Option<(bool, String)> {
     Some((flake, format!("the model: {why}")))
 }
 
-/// `merge-base`'s text (ADR-0019 §2, skill #25): typed into the idle session of a
+/// `merge-base`'s text (skill #25): typed into the idle session of a
 /// pull request that conflicts with its base.
 pub fn merge_base(pr: &str, base: &str, checks: Option<&str>) -> String {
     let number = pr

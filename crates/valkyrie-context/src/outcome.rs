@@ -16,7 +16,7 @@ use valkyrie_proto::{Decision, DecisionKind, DecisionStatus};
 /// How long an outcome counts.
 pub const OUTCOME_DAYS: u64 = 90;
 /// In how many sessions a policy is overridden, since it was accepted, before
-/// health says to reword or retire it (ADR-0013 §6).
+/// health says to reword or retire it.
 pub const OVERRIDDEN: usize = 3;
 
 /// A stop a policy kept going: the hook's `valk_continued`.

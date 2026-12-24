@@ -82,7 +82,7 @@ pub(crate) enum Do {
         accept: bool,
     },
     Say(String),
-    /// Open the supervisor session, starting it if none runs (ADR-0019 §10).
+    /// Open the supervisor session, starting it if none runs.
     OpenSession,
 }
 

@@ -1,4 +1,4 @@
-/** The user scope's root (ADR-0016 §1): habits that hold in every project, not a
+/** The user scope's root: habits that hold in every project, not a
  * directory. Matches `valkyrie_context::project::USER`. */
 export const USER_SCOPE = "~user";
 

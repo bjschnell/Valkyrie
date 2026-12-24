@@ -123,7 +123,7 @@ function StaleCard({ d, host }: { d: Decision; host: string }) {
   );
 }
 
-/** An active decision with a scope proposed for it (ADR-0014 §2): once you take
+/** An active decision with a scope proposed for it: once you take
  * it, agents get its body when they first open a file in it. Until then, and if
  * you keep it everywhere, it stays a title in every session's block. */
 function ScopeCard({ d, host }: { d: Decision; host: string }) {

@@ -38,7 +38,7 @@ pub enum Layer {
     /// Given to a ghost reading a stuck moment for the session (backlog #352).
     Ghost,
     /// Told to an agent whose tool call failed the way it had for another
-    /// session, which then got past it (backlog #353, ADR-0024).
+    /// session, which then got past it (backlog #353).
     Failure,
 }
 
@@ -217,7 +217,7 @@ pub fn reached(serves: &[Serve], id: u32) -> Vec<Reached> {
 /// [`UNSERVED_SESSIONS`] sessions worked in the project, each with how many
 /// days. Counted from when the log starts, a decision's acceptance or last
 /// confirmation, and its last serve, whichever is latest. Skills are measured
-/// by reads (ADR-0011 §6), and a policy is served as a title on purpose since
+/// by reads, and a policy is served as a title on purpose since
 /// its hook does the work, so neither is flagged.
 pub fn unserved(decisions: &[Decision], serves: &[Serve], now: u64) -> Vec<(u32, u64)> {
     let Some(start) = serves.iter().map(|s| s.at).min() else {

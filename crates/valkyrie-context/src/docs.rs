@@ -92,7 +92,7 @@ struct Config {
     /// The next `valk-id` to give out.
     #[serde(default)]
     next_id: u32,
-    /// When the user last opened the Docs list (ADR-0021 §5), in seconds.
+    /// When the user last opened the Docs list, in seconds.
     #[serde(default)]
     seen: u64,
 }
@@ -101,7 +101,7 @@ pub struct Docs {
     state: PathBuf,
     config: Config,
     /// Each file's front matter as last read, by path, while its mtime and size
-    /// hold (ADR-0021 §5): listing and finding by id stat files instead of
+    /// hold: listing and finding by id stat files instead of
     /// reading them.
     cache: BTreeMap<PathBuf, Cached>,
     /// The last unread count and when it was taken, for the Inbox's poll.
@@ -138,7 +138,7 @@ impl Docs {
         )
     }
 
-    /// The comments on docs (ADR-0021 §6), kept beside them in the state dir.
+    /// The comments on docs, kept beside them in the state dir.
     pub fn comments(&self) -> crate::comments::Comments {
         crate::comments::Comments::new(&self.state)
     }
@@ -199,7 +199,7 @@ impl Docs {
 
     /// The folder for docs about `repo` (a project root), or the root for
     /// agent-level ones. A name another repository already has gets its project
-    /// hash (ADR-0021 §2), decided once.
+    /// hash, decided once.
     fn folder(&mut self, root: &Path, repo: Option<&Path>) -> Result<PathBuf> {
         let Some(repo) = repo else {
             return Ok(root.to_path_buf());
@@ -406,7 +406,7 @@ impl Docs {
         }
     }
 
-    /// The web app's read (ADR-0021 §5): a doc by the key a list gave out, its
+    /// The web app's read: a doc by the key a list gave out, its
     /// `valk-id` or the handle of one of the user's own. Never a path, and never
     /// a write: a doc with no id is sent as it is.
     pub fn open(&mut self, key: &str) -> Result<Doc> {
@@ -476,7 +476,7 @@ impl Docs {
         })
     }
 
-    /// Where the doc with this key came from, for its comments (ADR-0021 §6): a
+    /// Where the doc with this key came from, for its comments: a
     /// doc without a `valk-id` can't take any.
     pub fn origin(&mut self, key: &str) -> Result<Origin> {
         let doc = self.open(key)?;
@@ -532,8 +532,8 @@ impl Docs {
         Ok(real)
     }
 
-    /// Replaces a doc's body with `body`, if `base` is the hash of what's on disk
-    /// (ADR-0021 §4). The version it replaces goes into the doc's history.
+    /// Replaces a doc's body with `body`, if `base` is the hash of what's on disk.
+    /// The version it replaces goes into the doc's history.
     pub fn edit(
         &mut self,
         id: u32,
@@ -595,7 +595,7 @@ impl Docs {
         Ok(doc(root, path, &front, text))
     }
 
-    /// The user's save from the web app (ADR-0021 §7): `body` over the doc with
+    /// The user's save from the web app: `body` over the doc with
     /// this key, if `base` is still the hash of what's on disk. Refused with the
     /// doc as it is now if anyone saved in between, so both can be shown. One of
     /// the user's own docs gets a `valk-id` here, and its key becomes that id.
@@ -627,7 +627,7 @@ impl Docs {
         let front = Front::parse(&found.text).0;
         // A copy carrying another file's id is listed by a path handle; its
         // history would mix with the other's, so, as an agent's edit is, it's
-        // refused until the copy loses the id (ADR-0021 §5).
+        // refused until the copy loses the id.
         if found.key.starts_with('p') && front.as_ref().is_some_and(|f| f.id_opt().is_some()) {
             bail!(
                 "this doc shares its valk-id with another file (a copy or a sync conflict): \
@@ -1311,7 +1311,7 @@ fn read_head(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// A file's hash for edits (ADR-0021 §4): it tells versions apart, not secrets.
+/// A file's hash for edits: it tells versions apart, not secrets.
 pub fn hash(text: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.as_bytes() {

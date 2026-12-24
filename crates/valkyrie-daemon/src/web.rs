@@ -22,7 +22,7 @@ pub const ON: &str = "web_server";
 pub const ON_ENV: &str = "VALK_WEB_SERVER";
 pub const LISTEN: &str = "web_listen";
 pub const URL: &str = "web_url";
-/// The host listener for the user's other machines (ADR-0026 §1): off by
+/// The host listener for the user's other machines: off by
 /// default, on `host_port` (7879) when on.
 pub const HOST_ON: &str = "host_listen";
 pub const HOST_PORT: &str = "host_port";

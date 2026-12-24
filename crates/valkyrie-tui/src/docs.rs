@@ -181,7 +181,7 @@ impl Page {
     }
 }
 
-/// A session's file listed beside it (ADR-0021 item 9) goes by `file:` and its
+/// A session's file listed beside it goes by `file:` and its
 /// path in the repository; the daemon checks it every time it's read.
 pub(crate) const FILE: &str = "file:";
 
@@ -924,7 +924,7 @@ impl Page {
         };
         let page = i32::from(reader.rows.get().saturating_sub(1).max(1));
         // A session's file is read-only here: editing it is the agent's job, or
-        // yours in your editor (ADR-0021 item 9).
+        // yours in your editor.
         if file_path(&reader.key).is_some() && matches!(key, b"h" | b"x" | b"c" | b"e") {
             out.push(Do::Say("a session's file is read-only here".into()));
             return;

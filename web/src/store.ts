@@ -104,7 +104,7 @@ const ANSWERED_DIM_MS = 4000;
 /** Between a message and its Enter: long enough that the two can't arrive as one read. */
 const ENTER_GAP_MS = 150;
 
-/** One of the user's other machines (ADR-0026 §3), as its own connection has it. */
+/** One of the user's other machines, as its own connection has it. */
 export interface FarHost {
   /** Its `hosts` entry: the machine name, maybe with `:port`. */
   entry: string;
@@ -159,15 +159,15 @@ interface State {
   queue: QueueItem[];
   /** What the running sessions' work leaves on you, most urgent first (#359). */
   moves: Move[];
-  /** Decisions agents proposed, waiting on the human (ADR-0007). */
+  /** Decisions agents proposed, waiting on the human. */
   proposals: Decision[];
   /** Counts the daemon's proposal pushes: one lands after an accept takes effect. */
   proposalPushes: number;
-  /** Docs an agent wrote since the Docs list was last opened (ADR-0021 §5): a count, never cards. */
+  /** Docs an agent wrote since the Docs list was last opened: a count, never cards. */
   unreadDocs: number;
   /** The backlog (DESIGN §8.12), as the daemon pushes it. */
   items: Item[];
-  /** Ready items the supervisor offers to start (ADR-0019 §2), pushed with the items. */
+  /** Ready items the supervisor offers to start, pushed with the items. */
   launches: LaunchOffer[];
   /** The plan's quota (protocol 30), pushed with the queue. */
   quota: Quota | null;
@@ -197,7 +197,7 @@ interface State {
   /** Home said which that is, or can't: until then a new chat waits, so it
    * never starts on the wrong machine. */
   chatHostKnown: boolean;
-  /** The other hosts by machine name (ADR-0026 §3). */
+  /** The other hosts by machine name. */
   hosts: Record<string, FarHost>;
   /** The host the per-host screens (backlog, docs, decisions, jobs, the
    * daemon's own settings) show and send to, ADR-0026 §3; one pick for all
@@ -296,7 +296,7 @@ const set = useApp.setState;
 const get = useApp.getState;
 type Action = { label: string; run: () => void };
 let conn: Conn | null = null;
-/** One connection per other host, through the home server (ADR-0026 §3). */
+/** One connection per other host, through the home server. */
 const farConns = new Map<string, Conn>();
 
 /** The connection to `host`: home's, or a far one's. */
@@ -671,7 +671,7 @@ function onSessionPush(host: string, msg: Extract<ServerMsg, { t: "screen" | "ch
   else set({ exited: { code: msg.code } });
 }
 
-// ---- Other hosts (ADR-0026 §3) ----
+// ---- Other hosts ----
 
 function readSeen(): Record<string, number> {
   try {
@@ -759,7 +759,7 @@ async function loadWatching(): Promise<void> {
 }
 
 /**
- * Has host `name` push to this phone through the home server (ADR-0026 §5): this
+ * Has host `name` push to this phone through the home server: this
  * browser's token for it asks it for a watch link, which the home server keeps.
  * New pairings get one on their own; this is for a host paired before.
  */
@@ -897,7 +897,7 @@ async function writeHosts(list: string[]): Promise<void> {
 
 /**
  * Adds `entry` (a machine name, maybe `:port`) and pairs with it by the code it
- * showed (ADR-0026 §2). The name goes into `hosts` first: the home server
+ * showed. The name goes into `hosts` first: the home server
  * only reaches a listed host. The far token comes back through the home server
  * (#490) and is kept in this browser only.
  */
@@ -1559,7 +1559,7 @@ export async function allLessons(host: string = HOME): Promise<Lesson[] | null> 
 }
 
 /** Forgets lesson `l`: gone from its moment, and its tombstone keeps the retro
- * from writing it again (ADR-0025 §4). */
+ * from writing it again. */
 export async function forgetLesson(l: Lesson, host: string = HOME): Promise<boolean> {
   try {
     await need(host).request({ t: "forget_label", cwd: l.project, moment: `${l.label.conversation}:${l.label.call}` });
@@ -1572,7 +1572,7 @@ export async function forgetLesson(l: Lesson, host: string = HOME): Promise<bool
 }
 
 /** Every doc, newest first, and how many an agent wrote since the list was last
- * opened (ADR-0021 §5); null when it can't be asked. */
+ * opened; null when it can't be asked. */
 export async function allDocs(host: string = HOME): Promise<{ docs: Doc[]; unread: number; at: number } | null> {
   try {
     const c = connOf(host);
@@ -1594,7 +1594,7 @@ export async function sessionDocs(id: SessionId, host: string = HOME): Promise<D
 }
 
 /** Session `id`'s markdown and text files, and which of `check` (paths it
- * mentioned) pass the daemon's checks (ADR-0021 item 9). Throws with its reason. */
+ * mentioned) pass the daemon's checks. Throws with its reason. */
 export async function sessionFiles(
   id: SessionId,
   check: string[] = [],
@@ -1693,7 +1693,7 @@ export async function commentPr(url: string, text: string): Promise<string> {
   return reply.text;
 }
 
-/** Opens the supervisor session, starting it if none runs (ADR-0019 §10), in
+/** Opens the supervisor session, starting it if none runs, in
  * the daemon's default directory. Throws with the daemon's reason. */
 export async function supervisorSession(): Promise<SessionId> {
   if (!conn) throw new Error("not connected");
@@ -1825,7 +1825,7 @@ export async function openDoc(key: string, host: string = HOME): Promise<Doc> {
   return reply.doc;
 }
 
-/** A doc's comments (ADR-0021 §6); none on one without a valk-id. Throws with the daemon's reason. */
+/** A doc's comments; none on one without a valk-id. Throws with the daemon's reason. */
 export async function docComments(key: string, host: string = HOME): Promise<DocComment[]> {
   const reply = await need(host).request({ t: "doc_comments", key });
   if (reply.t !== "doc_comments") throw new Error("unexpected reply");
@@ -1869,7 +1869,7 @@ export async function resolveComment(key: string, comment: number, host: string 
 /** A save or restore: the doc as written, or with `conflict`, as it is on disk now. */
 export type Saved = { doc: Doc; conflict: boolean };
 
-/** The user's save from the editor (ADR-0021 §7), over the version whose hash
+/** The user's save from the editor, over the version whose hash
  * `base` is. Throws with the daemon's reason. */
 export async function saveDoc(key: string, base: string, body: string, host: string = HOME): Promise<Saved> {
   const reply = await need(host).request({ t: "save_doc", key, base, body });
@@ -2307,7 +2307,7 @@ export async function answerLaunch(offer: LaunchOffer, launch: boolean, host: st
   }
 }
 
-/** Takes a step on a flagged session (ADR-0019 §2): the one offered, its alternative, or leave. */
+/** Takes a step on a flagged session: the one offered, its alternative, or leave. */
 export async function takeStep(
   session: SessionId,
   seq: number,

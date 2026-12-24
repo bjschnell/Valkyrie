@@ -210,7 +210,7 @@ export function SectionTabs({
 
 /** Memory's tabs (#253): Decisions, Skills, Policies, Your habits, Notes, Wiki, Docs. */
 export function MemoryTabs() {
-  // Docs agents wrote since you last looked: a count on the tab (ADR-0021 §5).
+  // Docs agents wrote since you last looked: a count on the tab.
   const unread = useApp((s) => s.unreadDocs);
   return <SectionTabs tabs={MEMORY_TABS} label="Memory" counts={{ Docs: unread }} />;
 }

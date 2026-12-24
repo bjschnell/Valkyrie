@@ -8,7 +8,7 @@ use valkyrie_proto::NoWindow;
 /// where agents in other projects report its bugs.
 pub const VALKYRIE_REPO: &str = "bjschnell/Valkyrie";
 
-/// The user's own scope (ADR-0016 §1): decisions that hold in every project, kept
+/// The user's own scope: decisions that hold in every project, kept
 /// beside the projects' as if it were one. Not a real path, so no directory is
 /// ever taken for it, and [`root`] and [`key`] pass it through.
 pub const USER: &str = "~user";

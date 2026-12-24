@@ -79,7 +79,7 @@ function useMemory() {
 
 /**
  * Everything Valkyrie remembers for agents, to review, reword, retire or bring
- * back: decisions, skills, policies and your habits (ADR-0007, ADR-0016), each a
+ * back: decisions, skills, policies and your habits, each a
  * tab (#253). Proposals wait on top, under To
  * review. A phone lands on an overview of the shelves instead of on Decisions.
  */

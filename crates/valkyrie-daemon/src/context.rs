@@ -192,7 +192,7 @@ impl Registry {
             None if closed => Some("a process from a closed session".into()),
             // A terminal of its own: someone at a keyboard.
             None if tty.is_some() => None,
-            // The daemon's own web server (ADR-0023), pinned by its start.
+            // The daemon's own web server, pinned by its start.
             None if crate::web::is_server(peer.pid, peer.started) => {
                 bridge = true;
                 None
@@ -301,8 +301,8 @@ impl Registry {
         })
     }
 
-    /// Forgets the retro's lesson on a past-session moment, leaving a tombstone
-    /// (ADR-0025 §4). Anyone may; who did is recorded.
+    /// Forgets the retro's lesson on a past-session moment, leaving a tombstone.
+    /// Anyone may; who did is recorded.
     pub(crate) fn forget_label(
         &self,
         cwd: &Path,
@@ -512,8 +512,8 @@ impl Registry {
             }
             text = said.join("\n");
         }
-        // The supervisor session hears the whole roster on every prompt
-        // (ADR-0019 §10): it's what it works from.
+        // The supervisor session hears the whole roster on every prompt:
+        // it's what it works from.
         if me.is_supervisor() {
             let roster = self.roster(id);
             text = match text.is_empty() {
@@ -671,7 +671,7 @@ impl Registry {
             return;
         }
         let now = now_secs();
-        // Skills no agent read while the project was worked in (ADR-0011 §6):
+        // Skills no agent read while the project was worked in:
         // asked about first, and retired only once the question went unanswered
         // for long, so they don't pile up. Counting only: no model.
         let mut idle = Vec::new();

@@ -13,7 +13,7 @@ type CodeState = { state: "open" } | { state: "paired"; device: string } | { sta
 /** How often the panel asks whether its code was used. */
 const POLL_MS = 2000;
 
-/** Settings' Add a device section: a short code for another device to type (ADR-0009). */
+/** Settings' Add a device section: a short code for another device to type. */
 export function AddDeviceSettings() {
   const token = useApp((s) => s.token);
   const [short, setShort] = useState<ShortCode | null>(null);

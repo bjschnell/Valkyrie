@@ -62,7 +62,7 @@ pub const MAX_BODY: usize = 4000;
 /// A skill's body holds a procedure: steps, pitfalls and how to verify.
 pub const MAX_SKILL_BODY: usize = 12_000;
 
-/// How long a failure counts (ADR-0011 §2).
+/// How long a failure counts.
 pub const FAILURE_DAYS: u64 = 90;
 /// Size past which `failures.jsonl` drops what no longer counts.
 const FAILURES_COMPACT: u64 = 1 << 20;
@@ -70,7 +70,7 @@ const FAILURES_COMPACT: u64 = 1 << 20;
 /// health says it isn't working.
 pub const RECURRED: usize = 2;
 
-/// How a project's skills are used (ADR-0011 §6), so one nobody needs is found.
+/// How a project's skills are used, so one nobody needs is found.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SkillUse {
     /// When this started being recorded: nothing before it is known.
@@ -150,7 +150,7 @@ pub struct FailureLine {
     pub decision: Option<u32>,
 }
 
-/// What a project's sessions' failures have been (ADR-0011 §2).
+/// What a project's sessions' failures have been.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Failures {
     /// How often each signature was seen.
@@ -356,7 +356,7 @@ impl Store {
         let mut reopening = false;
         // A pin changes where it's shown, not what it says: it isn't a
         // confirmation, so `updated` (which stands in for one) stays.
-        // Nor is where it applies (ADR-0014 §2).
+        // Nor is where it applies.
         let pinning = matches!(
             action,
             ReviewAction::Pin
@@ -588,7 +588,7 @@ impl Store {
         Ok(())
     }
 
-    /// What `root`'s sessions' failures have been (ADR-0011 §2) over the last
+    /// What `root`'s sessions' failures have been over the last
     /// [`FAILURE_DAYS`] days.
     pub fn failures(&self, root: &Path, now: u64) -> Failures {
         let mut out = Failures::default();
@@ -678,8 +678,8 @@ impl Store {
         self.append_failures(root, &[line], now)
     }
 
-    /// Active decisions whose failure kept happening after they were accepted
-    /// (ADR-0011 §6): each with in how many sessions since. A session started
+    /// Active decisions whose failure kept happening after they were accepted:
+    /// each with in how many sessions since. A session started
     /// before the acceptance never got it, so it takes [`RECURRED`] sessions.
     pub fn recurred(&self, root: &Path, decisions: &[Decision]) -> Vec<(u32, usize)> {
         let text = std::fs::read_to_string(self.failures_file(root)).unwrap_or_default();
@@ -718,7 +718,7 @@ impl Store {
         out
     }
 
-    /// How `root`'s skills are used (ADR-0011 §6); empty before anything was
+    /// How `root`'s skills are used; empty before anything was
     /// recorded.
     pub fn skill_use(&self, root: &Path) -> SkillUse {
         let path = self.base.join(project::key(root)).join("skill-use.json");
@@ -762,7 +762,7 @@ impl Store {
         entry["blocks"].as_u64().unwrap_or(0) as u32
     }
 
-    /// Counts one more `ci-fix` block on the pull request at `pr` (ADR-0013 §3)
+    /// Counts one more `ci-fix` block on the pull request at `pr`
     /// and returns the new count, or `None` when it has already been blocked
     /// `limit` times. Pull requests not blocked for [`FAILURE_DAYS`] are forgotten,
     /// so one left at the limit starts over then. Two sessions stopping on one pull
@@ -795,7 +795,7 @@ impl Store {
     }
 
     /// Counts one `ci: agent` block on the pull request at `pr` when its branch is
-    /// at `head` (ADR-0016 §5) and returns the new count, or `None` when this head
+    /// at `head` and returns the new count, or `None` when this head
     /// was already blocked or the pull request has been blocked `limit` times. Kept
     /// apart from [`Store::record_ci_fix`]: a different mode, its own count.
     pub fn record_ci_agent(
@@ -942,7 +942,7 @@ impl Store {
             .unwrap_or_else(|| serde_json::json!({}))
     }
 
-    /// Records a reply to a stop short of shipping (ADR-0013 §2). Kept in the
+    /// Records a reply to a stop short of shipping. Kept in the
     /// user scope: habits are learned across repositories (ADR-0016 §2). Past
     /// [`FAILURES_COMPACT`] bytes, what no longer counts is dropped first.
     pub fn record_reply(&self, record: &reply::Record, now: u64) -> Result<()> {
@@ -984,8 +984,8 @@ impl Store {
             .join("replies.jsonl")
     }
 
-    /// Records how a block of a policy kept in `root`'s scope turned out
-    /// (ADR-0013 §6). Past [`FAILURES_COMPACT`] bytes, what no longer counts is
+    /// Records how a block of a policy kept in `root`'s scope turned out.
+    /// Past [`FAILURES_COMPACT`] bytes, what no longer counts is
     /// dropped first.
     pub fn record_outcome(&self, root: &Path, record: &outcome::Record, now: u64) -> Result<()> {
         use std::io::Write;
@@ -1020,7 +1020,7 @@ impl Store {
             .collect()
     }
 
-    /// `root`'s active policies the user keeps overriding (ADR-0013 §6).
+    /// `root`'s active policies the user keeps overriding.
     pub fn overridden(&self, root: &Path, decisions: &[Decision], now: u64) -> Vec<outcome::Flag> {
         outcome::flagged(&self.outcomes(root, now), decisions)
     }
@@ -1030,7 +1030,7 @@ impl Store {
     }
 
     /// Records a supervisor step offered in `root` and how it was answered, or
-    /// taken by a policy (ADR-0019 §3). Past [`FAILURES_COMPACT`] bytes, what no
+    /// taken by a policy. Past [`FAILURES_COMPACT`] bytes, what no
     /// longer counts is dropped first.
     pub fn record_step(&self, root: &Path, record: &steps::Record, now: u64) -> Result<()> {
         self.append_supervisor(root, &record.to_json(), now)
@@ -1134,8 +1134,8 @@ impl Store {
         self.base.join(project::key(root)).join("supervisor.jsonl")
     }
 
-    /// Records a prompt the supervisor session typed into a session in `root`
-    /// (ADR-0019 §10). Past [`FAILURES_COMPACT`] bytes, what no longer counts is
+    /// Records a prompt the supervisor session typed into a session in `root`.
+    /// Past [`FAILURES_COMPACT`] bytes, what no longer counts is
     /// dropped first.
     pub fn record_prompt(&self, root: &Path, prompt: &steps::Prompt, now: u64) -> Result<()> {
         use std::io::Write;
@@ -1176,7 +1176,7 @@ impl Store {
             .join("supervisor-prompts.jsonl")
     }
 
-    /// Records decisions served to a session in `root` (ADR-0014 §5). Written
+    /// Records decisions served to a session in `root`. Written
     /// by the hooks themselves, so appends from two sessions can meet; each
     /// batch is one small write. Once the oldest line is a week past
     /// [`served::SERVED_DAYS`], what no longer counts is dropped first: only
@@ -1187,7 +1187,7 @@ impl Store {
         self.record_lines(root, serves.iter().map(served::Serve::to_json), now)
     }
 
-    /// Records the transcript lines a search served (ADR-0017 rule 3), in
+    /// Records the transcript lines a search served, in
     /// the same log as decisions, the same way.
     pub fn record_found(&self, root: &Path, found: &[served::FoundServe], now: u64) -> Result<()> {
         self.record_lines(root, found.iter().map(served::FoundServe::to_json), now)
@@ -1272,7 +1272,7 @@ impl Store {
             .collect()
     }
 
-    /// `root`'s active decisions no session got lately (ADR-0014 §5), with how
+    /// `root`'s active decisions no session got lately, with how
     /// many days.
     pub fn unserved(&self, root: &Path, decisions: &[Decision], now: u64) -> Vec<(u32, u64)> {
         served::unserved(decisions, &self.served(root, now), now)
@@ -1298,7 +1298,7 @@ impl Store {
         self.base.join(project::key(root)).join("served.jsonl")
     }
 
-    /// Records what ran in `root` (ADR-0016 §3). Past [`FAILURES_COMPACT`]
+    /// Records what ran in `root`. Past [`FAILURES_COMPACT`]
     /// bytes, what no longer counts is dropped first.
     pub fn record_fact(&self, root: &Path, seen: &facts::Sighting, now: u64) -> Result<()> {
         use std::io::Write;
@@ -1423,7 +1423,7 @@ impl Store {
 }
 
 /// Active skills as `<checkout>/.claude/skills/<name>/SKILL.md`, where Claude Code
-/// loads them (ADR-0011 §4); directories an earlier export made are replaced.
+/// loads them; directories an earlier export made are replaced.
 fn export_skills(all: &[Decision], checkout: &Path) -> Result<Vec<PathBuf>> {
     let into = checkout.join(".claude/skills");
     if let Ok(entries) = std::fs::read_dir(&into) {

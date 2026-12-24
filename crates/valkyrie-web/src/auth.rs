@@ -57,7 +57,7 @@ pub enum Scope {
     /// Everything a paired browser may do.
     #[default]
     Full,
-    /// Only the read-only notice stream, over the host listener (ADR-0026 §5).
+    /// Only the read-only notice stream, over the host listener.
     Watch,
 }
 
@@ -280,7 +280,7 @@ impl Store {
         Ok(token)
     }
 
-    /// A watch link for another of the user's machines (ADR-0026 §5), made at
+    /// A watch link for another of the user's machines, made at
     /// `by`'s word (a full device, which the caller has checked). `name` names the
     /// machine; an older link of that name goes, so asking again replaces it.
     pub fn new_watch(&self, name: &str, by: &Device) -> Result<String> {

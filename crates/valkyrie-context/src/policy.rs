@@ -51,7 +51,7 @@ impl Until {
     }
 }
 
-/// Where CI runs, as far as Valkyrie can see it (ADR-0016 §3): a repository fact,
+/// Where CI runs, as far as Valkyrie can see it: a repository fact,
 /// for the `ci-fix` template.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ci {
@@ -82,7 +82,7 @@ impl Ci {
 }
 
 /// One `ship` policy decision's settings, each optional: the user's habit sets
-/// `until`, a repository's facts set `checks` and `ci` (ADR-0016 §1).
+/// `until`, a repository's facts set `checks` and `ci`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub until: Option<Until>,
@@ -141,7 +141,7 @@ pub fn parse(body: &str) -> Result<Settings, String> {
 
 /// Reads a policy's body for the scope it's recorded in: the user's habits are
 /// how far they ship, never a repository's facts (ADR-0016 §1). A supervisor
-/// step (ADR-0019 §3) is a repository's, and has no `ship` settings.
+/// step is a repository's, and has no `ship` settings.
 pub fn check(body: &str, user: bool) -> Result<Settings, String> {
     if let Some(step) = step(body) {
         step?;
@@ -168,14 +168,14 @@ pub fn check(body: &str, user: bool) -> Result<Settings, String> {
     Ok(settings)
 }
 
-/// The watcher's flag a supervisor step answers (ADR-0019 §1).
+/// The watcher's flag a supervisor step answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Trigger {
     /// The item's pull request conflicts with its base.
     Conflicting,
     /// The item's pull request has failed checks.
     Red,
-    /// An open item nobody's on is free to start (ADR-0019 §1, phase 4).
+    /// An open item nobody's on is free to start.
     Ready,
     /// A session's item shipped, and the next piece of its chain is ready
     /// (backlog #363).
@@ -213,7 +213,7 @@ impl Trigger {
     }
 }
 
-/// A supervisor step the user let run without asking (ADR-0019 §3): `template:
+/// A supervisor step the user let run without asking: `template:
 /// <action>` and `on: <trigger>`, nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepPolicy {
@@ -378,7 +378,7 @@ fn settings(decisions: &[Decision]) -> Vec<(u32, Settings)> {
     found.into_iter().map(|(d, s)| (d.id, s)).collect()
 }
 
-/// The `ship` policy in a project (ADR-0016 §1): the user's habit, with the
+/// The `ship` policy in a project: the user's habit, with the
 /// project's settings laid over it, so a project that sets `until` itself still
 /// decides. No `until` in either: no policy.
 pub fn ship(project: &[Decision], user: &[Decision]) -> Option<Ship> {
@@ -472,7 +472,7 @@ pub fn reason(ship: &Ship, state: &str, branch: &str) -> String {
     )
 }
 
-/// The `ci-fix` template (ADR-0013 §3): how many times it keeps an agent going on
+/// The `ci-fix` template: how many times it keeps an agent going on
 /// one pull request before its stops go through to the user.
 pub const CI_FIX_LIMIT: u32 = 2;
 
@@ -527,7 +527,7 @@ pub fn checks(project: &[Decision]) -> Option<(String, Source)> {
 }
 
 /// A failed check on a pull request, named the way GitHub shows it, with the link
-/// to its logs (ADR-0013 §3): a check run's `detailsUrl`, or a commit status's
+/// to its logs: a check run's `detailsUrl`, or a commit status's
 /// `targetUrl` for CI that runs outside GitHub Actions (Jenkins, Bamboo).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
@@ -580,7 +580,7 @@ pub fn ci_fix(
 }
 
 /// `ci-fix` as a supervisor step the user took on a red pull request after its
-/// session's last stop (ADR-0019 §2): the same text, counted against the same
+/// session's last stop: the same text, counted against the same
 /// [`CI_FIX_LIMIT`].
 pub fn ci_fix_step(
     checks: Option<&str>,

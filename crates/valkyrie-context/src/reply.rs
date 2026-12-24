@@ -10,9 +10,9 @@ use crate::policy::{self, Until};
 use std::collections::HashSet;
 use valkyrie_proto::{Decision, DecisionKind, DecisionStatus};
 
-/// How long a reply counts (ADR-0013 §2).
+/// How long a reply counts.
 pub const REPLY_DAYS: u64 = 90;
-/// A rejected habit isn't offered again for this long (ADR-0013 §4).
+/// A rejected habit isn't offered again for this long.
 pub const REJECTED_DAYS: u64 = 30;
 /// Routine replies, in as many sessions, before a habit is offered.
 pub const ROUTINE: usize = 2;
@@ -201,7 +201,7 @@ pub fn offer(replies: &[Record], habits: &[Decision], now: u64) -> Option<Offer>
     if routine.len() < ROUTINE || sessions.len() < ROUTINE {
         return None;
     }
-    // When they disagree, the nearest step wins (ADR-0013 §3).
+    // When they disagree, the nearest step wins.
     let until = routine.iter().filter_map(|r| r.step).min()?;
     if active.is_some_and(|(_, s)| s.until == Some(until)) {
         return None;

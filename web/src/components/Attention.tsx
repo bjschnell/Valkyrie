@@ -30,7 +30,7 @@ export function useAttention(): Attn[] {
   const jobProposals = useApp((s) => s.jobProposals);
   const reports = useApp((s) => s.reports);
   return useMemo(() => {
-    // Another host waits here only while it's connected (ADR-0026 §3).
+    // Another host waits here only while it's connected.
     const open = Object.entries(hosts).filter(([, h]) => h.status === "open");
     const far = open.map(([host, h]) => ({
       host,

@@ -76,7 +76,7 @@ impl Pushes {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonInfo {
     pub protocol: u32,
-    /// Upgrade handoffs so far (ADR-0006).
+    /// Upgrade handoffs so far.
     pub generation: u32,
     /// Same across handoffs, different after a restart.
     pub boot: u64,
@@ -629,7 +629,7 @@ impl Client {
         }
     }
 
-    /// Forgets the lesson on a past-session moment (ADR-0025 §4).
+    /// Forgets the lesson on a past-session moment.
     pub async fn forget_label(
         &self,
         cwd: PathBuf,
@@ -785,7 +785,7 @@ impl Client {
     }
 
     /// Session `id`'s markdown and text files, and which of `check` (paths it
-    /// mentioned) pass the same checks (ADR-0021 item 9).
+    /// mentioned) pass the same checks.
     pub async fn session_files(
         &self,
         id: crate::SessionId,
@@ -804,7 +804,7 @@ impl Client {
         }
     }
 
-    /// One of session `id`'s files, checked and cleaned (ADR-0021 item 9).
+    /// One of session `id`'s files, checked and cleaned.
     pub async fn read_session_file(
         &self,
         id: crate::SessionId,
@@ -1234,7 +1234,7 @@ impl Client {
 
     /// The daemon's web server: sets what's `Some`, then says what it's doing
     /// (see `ClientMsg::WebServerConfig`).
-    /// Turns the host listener (ADR-0026 §1) on or off, then says what the web
+    /// Turns the host listener on or off, then says what the web
     /// server is doing. For the user only.
     pub async fn web_server_host(&self, on: bool) -> Result<crate::WebServerState> {
         let msg = |req| ClientMsg::WebServerConfig {
@@ -1263,7 +1263,7 @@ impl Client {
         }
     }
 
-    /// `hosts` in the daemon's `settings.toml` (ADR-0026 §3); `set` replaces it.
+    /// `hosts` in the daemon's `settings.toml`; `set` replaces it.
     pub async fn hosts(&self, set: Option<Vec<String>>) -> Result<Vec<String>> {
         match self.request(|req| ClientMsg::Hosts { req, set }).await? {
             Reply::Hosts { hosts, .. } => Ok(hosts),
@@ -1408,7 +1408,7 @@ impl Client {
         }
     }
 
-    /// The ready items the supervisor offers to start (ADR-0019 §2 `launch`).
+    /// The ready items the supervisor offers to start.
     pub async fn launch_offers(&self) -> Result<Vec<crate::LaunchOffer>> {
         match self.request(|req| ClientMsg::Items { req }).await? {
             Reply::Items { launches, .. } => Ok(launches),
@@ -1439,7 +1439,7 @@ impl Client {
         }
     }
 
-    /// Takes a step on a flagged session (ADR-0019 §2); says what it did.
+    /// Takes a step on a flagged session; says what it did.
     pub async fn take_step(
         &self,
         session: crate::SessionId,

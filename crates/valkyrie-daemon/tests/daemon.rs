@@ -1296,7 +1296,7 @@ async fn splits_come_back_after_a_restart() {
     }
 }
 
-// ---- M2: project decisions (ADR-0007) ----
+// ---- M2: project decisions ----
 
 use valkyrie_proto::{DecisionKind, DecisionStatus, NewDecision, ReviewAction};
 

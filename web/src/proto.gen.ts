@@ -205,7 +205,7 @@ take?: boolean, branch?: string | null, pr?: string | null, }
  */
 listen?: string | null, url?: string | null, 
 /**
- * `host_listen` (ADR-0026 §1): the host listener for the user's other
+ * `host_listen`: the host listener for the user's other
  * machines, on this machine's tailnet addresses only. Off by default.
  */
 host_listen?: boolean | null, 
@@ -341,7 +341,7 @@ export type Color = "default" | { "indexed": number }
   | { "rgb": [number, number, number] };
 
 /**
- * Where a comment on a doc stands (ADR-0021 §6).
+ * Where a comment on a doc stands.
  */
 export type CommentState = "open" | "sent" | "answered" | "resolved";
 
@@ -402,7 +402,7 @@ export type Decision = {
  */
 id: number, 
 /**
- * The project's root (ADR-0007 §2).
+ * The project's root.
  */
 project: string, title: string, body: string, kind: DecisionKind, status: DecisionStatus, 
 /**
@@ -410,18 +410,18 @@ project: string, title: string, body: string, kind: DecisionKind, status: Decisi
  */
 created: number, updated: number, supersedes?: number | null, superseded_by?: number | null, 
 /**
- * The user wants its body in every session's block (ADR-0014 §1). Only a
+ * The user wants its body in every session's block. Only a
  * human sets it, as only a human accepts.
  */
 pinned?: boolean, 
 /**
  * Path globs relative to the project root (`crates/valkyrie-tui/**`) it
- * applies to (ADR-0014 §2): its body reaches an agent when it first touches
+ * applies to: its body reaches an agent when it first touches
  * a file in them. Empty: it holds everywhere, and has no file of its own.
  */
 scope?: Array<string>, 
 /**
- * A scope proposed for it once, waiting on the user (ADR-0014 §2).
+ * A scope proposed for it once, waiting on the user.
  */
 proposed_scope?: Array<string> | null, 
 /**
@@ -480,8 +480,8 @@ unserved?: number | null, };
 
 /**
  * What sort of thing a decision records. Constraints rank first when injected; a
- * skill is a procedure, listed by title and read in full when needed (ADR-0011);
- * a policy picks a template Valkyrie's hooks enforce (ADR-0013), its body
+ * skill is a procedure, listed by title and read in full when needed;
+ * a policy picks a template Valkyrie's hooks enforce, its body
  * settings, not prose.
  */
 export type DecisionKind = "decision" | "constraint" | "pattern" | "gotcha" | "fix" | "skill" | "policy";
@@ -609,7 +609,7 @@ id: number, kind: DocKind, title: string,
  */
 path: string, 
 /**
- * What the web app opens it by (ADR-0021 §5): its `valk-id`, or for one of the
+ * What the web app opens it by: its `valk-id`, or for one of the
  * user's own docs with no id, a handle the daemon made from its path. Never a
  * path itself. Only in a list or a web read.
  */
@@ -667,7 +667,7 @@ changed: number, };
 export type DocKind = "plan" | "research" | "report" | "note";
 
 /**
- * One of a doc's past versions (ADR-0021 §4): the file as it was before an edit
+ * One of a doc's past versions: the file as it was before an edit
  * replaced it.
  */
 export type DocVersion = { 
@@ -719,7 +719,7 @@ export type FileMention = { given: string, path: string,
 doc?: string | null, };
 
 /**
- * A watcher's flag on an idle session (ADR-0019 §1): the reason the queue shows,
+ * A watcher's flag on an idle session: the reason the queue shows,
  * and the one step the supervisor proposes for it.
  */
 export type Flag = { 
@@ -804,7 +804,7 @@ anchors?: Array<string>,
 review?: string | null, };
 
 /**
- * The host listener for the user's other machines (ADR-0026 §1): `host_listen`
+ * The host listener for the user's other machines: `host_listen`
  * and `host_port`, and where it listens or why it doesn't.
  */
 export type HostListenState = { 
@@ -911,7 +911,7 @@ pr_closed?: boolean,
  * The daemon `boot` and session of the agent that wrote it down (`valk todo
  * add`, with or without `--take`). That session may take it while it's still
  * proposed: its own find, which the user said to go ahead with in that
- * session (ADR-0018), or its own work tracked (ADR-0012).
+ * session, or its own work tracked.
  */
 filed_by?: [number, number] | null, 
 /**
@@ -1253,7 +1253,7 @@ label: string,
 added: boolean, };
 
 /**
- * The retro's lesson on one past-session moment (ADR-0025 §2), stored in
+ * The retro's lesson on one past-session moment, stored in
  * `<state dir>/context/<project>/labels.json`. Keyed by the failed tool call:
  * relabelling a moment replaces its lesson, so two never sit side by side.
  */
@@ -1287,13 +1287,13 @@ session: string,
  */
 commit: string | null, 
 /**
- * The files its text names, found when it was written (ADR-0017 §6).
+ * The files its text names, found when it was written.
  */
 anchors: Array<string>, created: number, };
 
 /**
  * What forgetting a label leaves in `labels-forgotten.jsonl`, so the retro
- * doesn't write it again (ADR-0025 §4). The text is gone: only hashes of its
+ * doesn't write it again. The text is gone: only hashes of its
  * words are kept, enough to recognise it.
  */
 export type LabelTombstone = { conversation: string, call: string, sig: string, 
@@ -1312,7 +1312,7 @@ by: string, session: string, at: number, };
 export type Lane = "in_flight" | "waiting_on_ci" | "finished";
 
 /**
- * A ready item the supervisor offers to start (ADR-0019 §1, §2 `launch`): open,
+ * A ready item the supervisor offers to start: open,
  * nobody on it, its blockers shipped or dropped (or the model judged it doesn't
  * need the one left), with room under the repository's `max_running`. One per
  * repository at most. The user starts it or leaves it (`ClientMsg::AnswerLaunch`);
@@ -1459,7 +1459,7 @@ review_every?: number | null,
  */
 session?: number | null, 
 /**
- * Path globs it applies to (ADR-0014 §2); `None`: the paths its text names.
+ * Path globs it applies to; `None`: the paths its text names.
  */
 scope?: Array<string> | null, };
 
@@ -1774,7 +1774,7 @@ export type QueueItem = { session: number, name: string,
 auto_name?: boolean, cwd: string, status: AgentStatus, 
 /**
  * What the supervisor flagged on this session's pull request after its last
- * stop, and the step it offers (ADR-0019 §1, §2). Only while the session still
+ * stop, and the step it offers. Only while the session still
  * shows that flag.
  */
 flag?: Flag | null, 
@@ -1854,7 +1854,7 @@ exe?: string | null,
  */
 binary?: [number, number] | null, 
 /**
- * The daemon's release, `CARGO_PKG_VERSION` (ADR-0026 §3): what a
+ * The daemon's release, `CARGO_PKG_VERSION`: what a
  * connections screen shows for a host. `None` from a daemon before it.
  */
 version?: string | null, }
@@ -2221,7 +2221,7 @@ hits: Array<SearchHit>,
 total: number, };
 
 /**
- * One session a decision reached (ADR-0014 §5), from the project's serving log,
+ * One session a decision reached, from the project's serving log,
  * for the decision's detail (backlog #256, protocol 50). Every serve to one
  * session is one of these.
  */
@@ -2295,7 +2295,7 @@ proposals?: Array<JobProposal>, }
 
 /**
  * A markdown or text file in a session's repository, as its side pane lists it
- * (ADR-0021 item 9, protocol 57).
+ * (protocol 57).
  */
 export type SessionFile = { 
 /**
@@ -2336,7 +2336,7 @@ chat?: string | null,
  * conflict with this one's, e.g. "⇄ untangling src/foo.rs lines 40–72 with
  * #3 api (#3 owns it)" until the two merge cleanly (backlog #347, #349), or
  * "overlaps session api on src/foo.rs" when only the files are known
- * (ADR-0019 §1, protocol 31). Shown beside the state, which it never
+ * (protocol 31). Shown beside the state, which it never
  * changes; clients mark a line not starting with ⇄ as a warning.
  */
 overlap?: string | null, 
@@ -2369,7 +2369,7 @@ work?: Work | null,
  */
 goal?: string | null, 
 /**
- * The supervisor session (ADR-0019 §10, protocol 45): there's at most one
+ * The supervisor session (protocol 45): there's at most one
  * running, and clients mark its tab.
  */
 supervisor?: boolean, 
@@ -2489,7 +2489,7 @@ origin?: Origin | null, };
 export type Stage = "shaping" | "planning" | "building" | "verifying" | "in_pr" | "your_review" | "merged" | "shipped";
 
 /**
- * The step offered for a flag (ADR-0019 §2): one action from a fixed list, why
+ * The step offered for a flag: one action from a fixed list, why
  * it was picked, and the other one that would fit, if any. `leave` is always
  * there besides.
  */
@@ -2631,7 +2631,7 @@ url?: string | null,
  */
 default_url: string, run: WebRun, 
 /**
- * The host listener (ADR-0026 §1). Off from a daemon before it.
+ * The host listener. Off from a daemon before it.
  */
 host: HostListenState, };
 

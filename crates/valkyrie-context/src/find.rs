@@ -94,7 +94,7 @@ const SHORT_FILLER: &[&str] = &[
 
 /// A search's words: lowercase, two characters or more, without the words every
 /// sentence has unless that leaves none. Past sessions are searched with them
-/// too (ADR-0017 §4).
+/// too.
 pub fn query_words(query: &str) -> Vec<String> {
     let mut words: Vec<String> = query
         .to_lowercase()

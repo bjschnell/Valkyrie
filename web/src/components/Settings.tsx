@@ -20,7 +20,7 @@ const home = () => {
   location.hash = "#/";
 };
 
-/** Settings' tabs: this app and machine, and the other hosts (ADR-0026 §3). */
+/** Settings' tabs: this app and machine, and the other hosts. */
 export const SETTINGS_TABS: Tab[] = [
   { label: "General", hash: HASH.settings },
   { label: "Connections", hash: HASH.connections },
@@ -398,7 +398,7 @@ function WebServerSettings({ host: daemon }: { host: string }) {
   );
 }
 
-/** The host listener's line (ADR-0026 §1): where your other machines reach this
+/** The host listener's line: where your other machines reach this
  * one, or why they can't. */
 function hostText(s: WebServerState): string {
   const h = s.host;

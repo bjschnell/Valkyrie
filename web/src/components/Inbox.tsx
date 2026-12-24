@@ -86,7 +86,7 @@ export function Inbox({
   const needs = useAttention();
   const records = needs.filter(isRecord);
   const moves = needs.filter(isMove);
-  // Other hosts' sessions follow home's, each tagged (ADR-0026 §3).
+  // Other hosts' sessions follow home's, each tagged.
   const rows = sessionRows(
     sessions,
     Object.entries(hosts)
@@ -461,7 +461,7 @@ function QueueCard({
   current,
 }: {
   item: QueueItem;
-  /** The session's machine (ADR-0026 §3). */
+  /** The session's machine. */
   host: string;
   info?: SessionInfo;
   picked: boolean;
@@ -537,7 +537,7 @@ function QueueCard({
 }
 
 /**
- * The supervisor's offer on a flagged session (ADR-0019 §2): why it picked its
+ * The supervisor's offer on a flagged session: why it picked its
  * step, and one tap to take it, the other that would fit, or leave the flag.
  */
 function StepOffer({ item, host }: { item: QueueItem; host: string }) {
@@ -618,7 +618,7 @@ function SessionRow({
 }: {
   s: SessionInfo;
   n: number;
-  /** The session's machine (ADR-0026 §3). */
+  /** The session's machine. */
   host: string;
   picked: boolean;
   /** Open in the pane beside the list. */
