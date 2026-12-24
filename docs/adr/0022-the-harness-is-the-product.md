@@ -1,6 +1,7 @@
 # ADR-0022: Valkyrie is the harness over the agents, not an editor or an agent manager
 
 Status: accepted (2026-11-11), the direction decision #62 records
+Superseded in part by [ADR-0028](0028-no-gatekeeping-clauses.md) (2026-12-23): the clause in Consequences that a proposal for an editor "needs to amend" this ADR.
 Date: 2026-11-10
 
 ## Context
