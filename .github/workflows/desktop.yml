@@ -50,7 +50,10 @@ jobs:
           - os: ubuntu-22.04
             valk: valk-x86_64-unknown-linux-musl.tar.gz
             bundles: deb,appimage
-          - os: macos-latest
+          # Cross-built on Intel for Apple silicon, like build.yml: the arm64
+          # macOS pool is short. Tauri signs the .app ad hoc either way.
+          - os: macos-26-intel
+            target: aarch64-apple-darwin
             valk: valk-aarch64-apple-darwin.tar.gz
             # The .app is what the updater replaces; only the .dmg is uploaded.
             bundles: app,dmg
@@ -78,6 +81,9 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf file
+      - name: cross target
+        if: matrix.target
+        run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: desktop-bundle
@@ -115,14 +121,29 @@ jobs:
             jq '.bundle.createUpdaterArtifacts = false' tauri.bundle.conf.json > "$RUNNER_TEMP/bundle.json"
             config="$RUNNER_TEMP/bundle.json"
           fi
-          cargo tauri build --features window --config "$config" --bundles "${{ matrix.bundles }}" -- --locked
+          target=()
+          [ -z "${{ matrix.target }}" ] || target=(--target "${{ matrix.target }}")
+          cargo tauri build --features window --config "$config" --bundles "${{ matrix.bundles }}" "${target[@]}" -- --locked
+      # The cross-built app can't be opened here: check it's arm64 and signed.
+      - name: architecture and signature
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          app=$(echo target/${{ matrix.target }}/release/bundle/macos/*.app)
+          for bin in "$app"/Contents/MacOS/* "$app/Contents/Resources/resources/valk"; do
+            file "$bin"
+            [ "$(lipo -archs "$bin")" = arm64 ]
+          done
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc'
       - name: publish
+        env:
+          # A cross build lands under target/<triple>/.
+          OUT: target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/bundle
         run: |
           # sha256sum on Linux and in Git Bash on Windows; macOS has shasum.
           sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
           shopt -s nullglob
-          files=(target/release/bundle/deb/*.deb target/release/bundle/appimage/*.AppImage
-                 target/release/bundle/dmg/*.dmg target/release/bundle/msi/*.msi)
+          files=("$OUT"/deb/*.deb "$OUT"/appimage/*.AppImage "$OUT"/dmg/*.dmg "$OUT"/msi/*.msi)
           [ "${#files[@]}" -gt 0 ] || { echo "::error::no installer was built"; exit 1; }
           for file in "${files[@]}"; do
             (cd "$(dirname "$file")" && sha256 "$(basename "$file")" > "$(basename "$file").sha256")
@@ -137,8 +158,7 @@ jobs:
           done
           # What the app's updater downloads, each beside its signature: the
           # AppImage and the .msi themselves, and the .app as a tarball.
-          updates=(target/release/bundle/appimage/*.AppImage.sig target/release/bundle/macos/*.app.tar.gz.sig
-                   target/release/bundle/msi/*.msi.sig)
+          updates=("$OUT"/appimage/*.AppImage.sig "$OUT"/macos/*.app.tar.gz.sig "$OUT"/msi/*.msi.sig)
           for sig in "${updates[@]}"; do
             gh release upload "$TAG" "$sig" --clobber
             case "$sig" in *.app.tar.gz.sig) gh release upload "$TAG" "${sig%.sig}" --clobber ;; esac
