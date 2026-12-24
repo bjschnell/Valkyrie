@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use valkyrie_proto::client::Client;
 use valkyrie_proto::layout::{Area, RATIO_SCALE};
 use valkyrie_proto::{
-    AgentState, Pane, ScrollAnchor, SessionId, SessionInfo, Side, Size, SpawnSpec,
+    AgentState, Pane, PromptSent, ScrollAnchor, SessionId, SessionInfo, Side, Size, SpawnSpec,
 };
 
 #[derive(Subcommand)]
@@ -39,11 +39,12 @@ pub enum PaneCmd {
     },
     /// Type TEXT into a pane and press Enter. `valk send` sends keys without Enter.
     Run { session: SessionId, text: String },
-    /// Send TEXT to the agent in a pane, as `run` does, refusing a pane that is
-    /// blocked or needs input. With --wait, wait for the turn it starts to end and
-    /// print how it ended. Exits 1 when the turn stops on a human (blocked or
-    /// needs input), 3 when nothing happened within 5s (the prompt never landed),
-    /// 124 when the timeout runs out first.
+    /// Send TEXT to the agent in a pane and see that its turn begins, refusing a
+    /// pane that is blocked or needs input. Exits 3 when no turn began within some
+    /// 12s, pressing Enter again meanwhile. An agent mid-turn takes it up later,
+    /// unchecked. With --wait, wait for the turn to end and print how it ended:
+    /// exits 1 when it stops on a human (blocked or needs input), 124 when the
+    /// timeout runs out first.
     Prompt {
         session: SessionId,
         text: String,
@@ -292,10 +293,8 @@ pub async fn run(client: &Client, cmd: PaneCmd) -> Result<()> {
     }
 }
 
-/// How long a prompt gets to move the pane's status before it counts as lost.
-const LANDED_WITHIN: Duration = Duration::from_secs(5);
-/// `prompt --wait`'s exit when the prompt never landed.
-const STALLED: i32 = 3;
+/// `prompt`'s exit when no turn began on it.
+const UNSENT: i32 = 3;
 
 /// Where a prompted turn stands, from the pane's status after the prompt went in.
 #[derive(Debug, PartialEq, Eq)]
@@ -308,30 +307,22 @@ enum Turn {
     Stuck(AgentState),
     /// The pane's program exited.
     Exited,
-    /// The status never moved: the prompt didn't land.
-    Stalled,
 }
 
-/// `seq` is the status transition before the prompt went in; `waited`, how long
-/// ago that was; `worked`, whether the pane was seen working since. A turn counts
-/// once the status moved past `seq`, so the state the pane was already in (an idle
-/// prompt, `done` from the last turn) never matches. Idle only ends a turn that
-/// was seen working: a `/clear` or restart also lands on idle, without one.
-fn turn(seq: u64, s: &SessionInfo, waited: Duration, worked: bool) -> Turn {
+/// `seq` is the status transition before the prompt went in. A turn counts once
+/// the status moved past it, so the state the pane was already in (an idle prompt,
+/// `done` from the last turn) never matches.
+fn turn(seq: u64, s: &SessionInfo) -> Turn {
     if s.exited.is_some() {
         return Turn::Exited;
     }
     if s.status.seq == seq {
-        return match waited >= LANDED_WITHIN {
-            true => Turn::Stalled,
-            false => Turn::Going,
-        };
+        return Turn::Going;
     }
     match s.status.state {
         AgentState::Working | AgentState::Stale => Turn::Going,
         state @ (AgentState::Blocked | AgentState::NeedsInput) => Turn::Stuck(state),
         AgentState::Exited => Turn::Exited,
-        AgentState::Idle if !worked => Turn::Going,
         state => Turn::Over(state),
     }
 }
@@ -352,8 +343,7 @@ async fn prompt(
     wait: bool,
     timeout: u64,
 ) -> Result<()> {
-    let mut data = crate::unescape(text)?;
-    data.push(b'\r');
+    let text = String::from_utf8(crate::unescape(text)?).context("TEXT isn't UTF-8")?;
     let find = |sessions: Vec<SessionInfo>| {
         sessions
             .into_iter()
@@ -376,19 +366,34 @@ async fn prompt(
         _ => {}
     }
     let seq = before.status.seq;
-    client.input(session, data)?;
-    if !wait {
-        // A round trip, so the input is flushed before exit.
-        return client.list().await.map(drop);
+    let deadline = Instant::now() + Duration::from_secs(timeout);
+    let sent = client.prompt(session, text);
+    let sent = match wait {
+        false => sent.await?,
+        true => match tokio::time::timeout(Duration::from_secs(timeout), sent).await {
+            Ok(sent) => sent?,
+            Err(_) => timed_out(session, timeout),
+        },
+    };
+    match sent {
+        PromptSent::Unsent => {
+            eprintln!(
+                "valk: no turn began in pane {session}: the prompt may still be in its input \
+                 box; look with `valk pane read {session}` before sending it again"
+            );
+            std::process::exit(UNSENT);
+        }
+        PromptSent::Queued if !wait => {
+            eprintln!("valk: pane {session} is mid-turn; it takes the prompt up later");
+            return Ok(());
+        }
+        PromptSent::Began if !wait => return Ok(()),
+        PromptSent::Queued | PromptSent::Began => {}
     }
-    let sent = Instant::now();
-    let deadline = sent + Duration::from_secs(timeout);
-    let mut worked = false;
     loop {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let now = find(client.list().await?)?;
-        worked |= now.status.seq != seq && now.status.state == AgentState::Working;
-        match turn(seq, &now, sent.elapsed(), worked) {
+        match turn(seq, &now) {
             Turn::Going => {}
             Turn::Over(_) => {
                 println!("{}", outcome(&now));
@@ -400,20 +405,16 @@ async fn prompt(
                 std::process::exit(1);
             }
             Turn::Exited => bail!("pane {session} {} during the turn", state_label(&now)),
-            Turn::Stalled => {
-                eprintln!(
-                    "valk: pane {session} didn't react within {}s; the prompt never landed \
-                     (no agent there, or it isn't reporting hooks)",
-                    LANDED_WITHIN.as_secs()
-                );
-                std::process::exit(STALLED);
-            }
         }
         if Instant::now() >= deadline {
-            eprintln!("valk: timed out after {timeout}s waiting on pane {session}'s turn");
-            std::process::exit(124);
+            timed_out(session, timeout);
         }
     }
+}
+
+fn timed_out(session: SessionId, timeout: u64) -> ! {
+    eprintln!("valk: timed out after {timeout}s waiting on pane {session}'s turn");
+    std::process::exit(124);
 }
 
 async fn send(client: &Client, session: SessionId, data: Vec<u8>) -> Result<()> {
@@ -599,54 +600,22 @@ mod tests {
 
     #[test]
     fn a_prompted_turn_counts_only_once_the_status_moves() {
-        let soon = Duration::from_millis(400);
+        use AgentState as S;
         // Still on the transition before the prompt: `done` from the last turn
         // isn't this turn's end.
-        assert_eq!(
-            turn(4, &pane(AgentState::ReviewReady, 4), soon, true),
-            Turn::Going
-        );
-        assert_eq!(
-            turn(4, &pane(AgentState::Idle, 4), LANDED_WITHIN, true),
-            Turn::Stalled
-        );
-        assert_eq!(
-            turn(4, &pane(AgentState::Working, 5), LANDED_WITHIN, true),
-            Turn::Going
-        );
-        assert_eq!(
-            turn(4, &pane(AgentState::Stale, 6), soon, true),
-            Turn::Going
-        );
+        assert_eq!(turn(4, &pane(S::ReviewReady, 4)), Turn::Going);
+        assert_eq!(turn(4, &pane(S::Working, 5)), Turn::Going);
+        assert_eq!(turn(4, &pane(S::Stale, 6)), Turn::Going);
         // A fast turn, over between two looks, still counts.
-        assert_eq!(
-            turn(4, &pane(AgentState::ReviewReady, 6), soon, false),
-            Turn::Over(AgentState::ReviewReady)
-        );
-        assert_eq!(
-            turn(4, &pane(AgentState::Interrupted, 6), soon, true),
-            Turn::Over(AgentState::Interrupted)
-        );
-        assert_eq!(
-            turn(4, &pane(AgentState::NeedsInput, 6), soon, true),
-            Turn::Stuck(AgentState::NeedsInput)
-        );
-        assert_eq!(
-            turn(4, &pane(AgentState::Blocked, 6), soon, true),
-            Turn::Stuck(AgentState::Blocked)
-        );
-        // Idle from a restart before the turn began isn't its end.
-        assert_eq!(
-            turn(4, &pane(AgentState::Idle, 5), soon, false),
-            Turn::Going
-        );
-        assert_eq!(
-            turn(4, &pane(AgentState::Idle, 7), soon, true),
-            Turn::Over(AgentState::Idle)
-        );
-        let mut gone = pane(AgentState::Working, 4);
+        for state in [S::ReviewReady, S::Interrupted, S::Idle] {
+            assert_eq!(turn(4, &pane(state, 6)), Turn::Over(state));
+        }
+        for state in [S::NeedsInput, S::Blocked] {
+            assert_eq!(turn(4, &pane(state, 6)), Turn::Stuck(state));
+        }
+        let mut gone = pane(S::Working, 4);
         gone.exited = Some(Some(1));
-        assert_eq!(turn(4, &gone, soon, true), Turn::Exited);
+        assert_eq!(turn(4, &gone), Turn::Exited);
     }
 
     #[test]

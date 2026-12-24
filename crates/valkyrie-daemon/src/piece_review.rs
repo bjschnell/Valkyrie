@@ -1082,8 +1082,15 @@ mod tests {
         w.tick(0).await;
         assert_eq!(w.reviewer().unwrap().id, reviewer.id);
 
-        // Only its own session answers, and once.
+        // It types into no other session, by keys or by prompt.
         let other = w.agent(false);
+        let (from, by) = (Some(&*reviewer), Some("claude"));
+        assert!(w.registry.types_gated(&reviewer) && !w.registry.types_gated(&other));
+        assert!(w.registry.let_type(&other, from, by, b"x").is_err());
+        assert!(w.registry.type_prompt(other.id, "x", from, by).is_err());
+        assert!(w.registry.let_type(&reviewer, from, by, b"x").is_ok());
+
+        // Only its own session answers, and once.
         assert!(w.answer(&other, true, "fine").is_err());
         w.answer(&reviewer, true, "ran it").unwrap();
         assert!(w.answer(&reviewer, false, "wait").is_err());

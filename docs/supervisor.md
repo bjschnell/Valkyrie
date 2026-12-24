@@ -135,7 +135,10 @@ the whole feature and hand it to you.
 - News is typed only while the orchestrator rests and nobody typed there in the last
   minute. A question it asked you holds news back for five minutes, then the pieces
   go on and the question still stands. It holds still for 15 seconds first, so a
-  policy's own step (`merge-base`, `ci-fix`) comes before it. Each state is told once.
+  policy's own step (`merge-base`, `ci-fix`) comes before it. Each state is told once,
+  and counts as told when a turn begins on it. If none does, Enter is pressed again up
+  to three times (never into a dialog, or once you've typed there), and the news is
+  typed again after five minutes.
 - A permission or a dialog in a piece's session is yours, and isn't told.
 - While it lives, its pieces are its own to start: the `launch` and `continue`
   policies leave them alone, and carry on if it goes away.

@@ -1564,8 +1564,6 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
     // it types into other sessions is checked and logged. Worked out the first
     // time it types.
     let mut overseer: Option<Option<Arc<session::Session>>> = None;
-    // The session this connection types from, worked out as `driver` is.
-    let mut typist: Option<Option<SessionId>> = None;
     let (mut rd, mut wr) = tokio::io::split(stream);
     let (out, mut out_rx) = mpsc::channel::<Arc<ServerMsg>>(OUT_CAPACITY);
     let writer = tokio::spawn(async move {
@@ -1648,52 +1646,16 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::Input { session, data } => {
                 if let Ok(s) = registry.get(session) {
                     let from = overseer.get_or_insert_with(|| {
-                        registry.caller(peer).session.filter(|c| c.is_supervisor())
+                        let from = registry.caller(peer).session;
+                        from.filter(|c| registry.types_gated(c))
                     });
-                    if let Some(from) = from
-                        && from.id != s.id
-                    {
-                        match registry.overseer_may_type(from, &s) {
-                            Ok(()) => registry.log_overseer_input(&s, &data),
-                            Err(why) => {
-                                tracing::warn!(session, %why, "supervisor session input dropped");
-                                s.log_refused_supervisor(&why);
-                                continue;
-                            }
-                        }
-                    }
                     let by = driver
                         .get_or_insert_with(|| registry.caller(peer).agent)
                         .clone();
-                    if let Some(agent) = &by {
-                        // The merge guard's confirm is the user's to answer (ADR-0015 §1).
-                        if s.at_guard_confirm() {
-                            tracing::warn!(
-                                session,
-                                agent,
-                                "agent input dropped at a merge guard confirm"
-                            );
-                            s.log_refused_input(agent);
-                            continue;
-                        }
-                        // A reviewer (#571) answers with its verdict, not in others'
-                        // sessions.
-                        let from = typist
-                            .get_or_insert_with(|| registry.caller(peer).session.map(|c| c.id));
-                        if let Some(from) = *from
-                            && from != s.id
-                            && registry.is_reviewer(from)
-                            && !registry.same_tab(from, s.id)
-                        {
-                            tracing::warn!(session, from, "a reviewer's input dropped");
-                            continue;
-                        }
-                        s.driven_by(agent);
-                    } else if !matches!(data.as_slice(), b"\x1b[I" | b"\x1b[O") {
-                        // A focus report is a window changing hands, not you.
-                        registry.you_typed();
+                    match registry.let_type(&s, from.as_deref(), by.as_deref(), &data) {
+                        Ok(()) => s.typed(data, by.as_deref()),
+                        Err(why) => tracing::warn!(session, %why, "input dropped"),
                     }
-                    s.typed(data, by.as_deref());
                 }
                 continue;
             }
@@ -2146,6 +2108,23 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             }
             ClientMsg::ReviewPr { req, url } => (req, registry.review_pr(url).await),
             ClientMsg::MergePr { req, url } => (req, registry.merge_pr(url, peer).await),
+            ClientMsg::Prompt { req, session, text } => {
+                let caller = registry.caller(peer);
+                let from = caller.session.filter(|c| registry.types_gated(c));
+                let by = caller.agent.as_deref();
+                match registry.type_prompt(session, &text, from.as_deref(), by) {
+                    // Answered when it's known, without holding up the connection.
+                    Ok(typed) => {
+                        let out = out.clone();
+                        tokio::spawn(async move {
+                            let sent = typed.sent().await;
+                            reply(&out, req, Ok(Reply::Prompted { sent })).await;
+                        });
+                        continue;
+                    }
+                    Err(e) => (req, Err(e)),
+                }
+            }
             ClientMsg::CommentPr { req, url, text } => {
                 (req, registry.comment_pr(url, text, peer).await)
             }
@@ -2693,6 +2672,71 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
 const NOTICE_MAX: usize = 200;
 
 impl Registry {
+    /// Whether what `from` types into other sessions is checked first: the
+    /// supervisor session's, and a reviewer's (backlog #571).
+    fn types_gated(&self, from: &Session) -> bool {
+        from.is_supervisor() || self.is_reviewer(from.id)
+    }
+
+    /// Whether a client may type `data` into `to`, noted either way: the supervisor
+    /// session (`from`) only where it may, a reviewer only in its own tab (it answers
+    /// with its verdict), and an agent (`by`) never at a merge
+    /// guard's confirm, which is the user's to answer (ADR-0015 §1).
+    fn let_type(
+        &self,
+        to: &Session,
+        from: Option<&Session>,
+        by: Option<&str>,
+        data: &[u8],
+    ) -> Result<()> {
+        let from = from.filter(|f| f.id != to.id);
+        if let Some(reviewer) = from.filter(|f| self.is_reviewer(f.id)) {
+            anyhow::ensure!(
+                self.same_tab(reviewer.id, to.id),
+                "a reviewer can't type into other sessions: answer with `valk verdict`"
+            );
+        }
+        let from = from.filter(|f| f.is_supervisor());
+        if let Some(from) = from
+            && let Err(why) = self.overseer_may_type(from, to)
+        {
+            to.log_refused_supervisor(&why);
+            anyhow::bail!("the supervisor session can't type there: {why}");
+        }
+        if from.is_some() {
+            self.log_overseer_input(to, data);
+        }
+        if let Some(agent) = by {
+            if to.at_guard_confirm() {
+                to.log_refused_input(agent);
+                anyhow::bail!("it's at a merge confirm, which is the user's to answer");
+            }
+            to.driven_by(agent);
+        } else if !session::focus_report(data) {
+            self.you_typed();
+        }
+        Ok(())
+    }
+
+    /// `ClientMsg::Prompt`: refused while the agent waits on the user, whose
+    /// question or dialog it would answer.
+    fn type_prompt(
+        &self,
+        id: SessionId,
+        text: &str,
+        from: Option<&Session>,
+        by: Option<&str>,
+    ) -> Result<session::Typed> {
+        let to = self.get(id)?;
+        anyhow::ensure!(!to.exited(), "session {id} has exited");
+        anyhow::ensure!(
+            to.info().status.state != valkyrie_proto::AgentState::NeedsInput,
+            "session {id} needs input: it needs a human first"
+        );
+        self.let_type(&to, from, by, text.as_bytes())?;
+        Ok(to.prompt_from(text, by))
+    }
+
     /// Marks a report read (backlog #450), and its session's state seen while
     /// it's still there: reading the report is looking at the run.
     fn read_report(&self, id: u64) -> Result<Reply> {

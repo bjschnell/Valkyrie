@@ -243,6 +243,7 @@ checkout?: string | null, }
   | { "t": "close_out", req: number, session: number, act: CloseAct, }
   | { "t": "review_pr", req: number, url: string, }
   | { "t": "merge_pr", req: number, url: string, }
+  | { "t": "prompt", req: number, session: number, text: string, }
   | { "t": "comment_pr", req: number, url: string, text: string, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }
   | { "t": "launch_item", req: number, id: number, 
@@ -1759,6 +1760,11 @@ export type PrState = "green" | "pending" | "red" | "conflicting" | "unknown";
 export type Priority = "p0" | "p1" | "p2" | "p3";
 
 /**
+ * How a prompt typed into an agent went (`Prompt`).
+ */
+export type PromptSent = "began" | "queued" | "unsent";
+
+/**
  * Where a decision came from.
  */
 export type Provenance = { 
@@ -1846,6 +1852,7 @@ used: number,
 resets_at?: number | null, };
 
 export type Reply = { "t": "done" }
+  | { "t": "prompted", sent: PromptSent, }
   | { "t": "hello", protocol: number, 
 /**
  * How many upgrade handoffs this daemon's sessions have been through.

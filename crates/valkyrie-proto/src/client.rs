@@ -353,6 +353,18 @@ impl Client {
             .map(drop)
     }
 
+    /// Types `text` into the agent in `session` and says whether a turn began on
+    /// it, which takes some seconds to say when none does.
+    pub async fn prompt(&self, session: SessionId, text: String) -> Result<crate::PromptSent> {
+        match self
+            .request(|req| ClientMsg::Prompt { req, session, text })
+            .await?
+        {
+            Reply::Prompted { sent } => Ok(sent),
+            other => Err(anyhow!("unexpected reply: {other:?}")),
+        }
+    }
+
     /// Acts on `session`'s close-out (backlog #362); says what happened.
     pub async fn close_out(&self, session: SessionId, act: crate::CloseAct) -> Result<String> {
         match self
