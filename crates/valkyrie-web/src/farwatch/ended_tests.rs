@@ -60,3 +60,19 @@ async fn a_host_whose_daemon_stops_went_away() {
     assert_eq!(end, HostSaid::Away("box went away".into()));
     assert_eq!(said, [HostSaid::Linked]);
 }
+
+#[tokio::test]
+async fn a_lookup_that_dies_or_a_host_that_isnt_one_is_away() {
+    let dies: Locate = Box::new(|_| panic!("lookup died (this test means it to)"));
+    let away = HostSaid::Away("the lookup failed".into());
+    assert_eq!(once(dies, "link").await, (away, vec![]));
+    // It takes the call and hangs up, as the gate does. The link stays out of it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+    let away = HostSaid::Away("box didn't answer on the tailnet".into());
+    assert_eq!(
+        once(Box::new(move |_| Ok(at)), "s3cret").await,
+        (away, vec![])
+    );
+}

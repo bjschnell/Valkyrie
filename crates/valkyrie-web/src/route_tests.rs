@@ -2,7 +2,10 @@
 //! The tables are checked against the routers' source, so a new route fails here
 //! until it says who may use it.
 
-use crate::tests::{far_with_tokens, get_req, post_json, proxy_app, serve, serve_host, test_app};
+use crate::tests::{
+    browser, far_with_tokens, get_req, next_frame, post_json, proxy_app, serve, serve_host,
+    test_app,
+};
 use crate::{App, auth, hostproxy};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -19,7 +22,7 @@ use Wants::{Anyone, Device};
 
 const SUBSCRIPTION: &str =
     r#"{"endpoint":"https://push.example/x","keys":{"p256dh":"a","auth":"b"}}"#;
-const WS: &str = "a WebSocket is closed with 4401 (bridge_tests, tests)";
+const WS: &str = "a WebSocket is closed with 4401 (`no_websocket_opens_without_a_devices_token`)";
 
 const WEB: &[(&str, Wants)] = &[
     ("/api/pair", Anyone("takes only an open pairing code")),
@@ -167,6 +170,28 @@ async fn no_route_answers_without_a_devices_token() {
         !pastes.exists() && !host_pastes.exists(),
         "a refused upload landed"
     );
+}
+
+/// Both listeners' WebSockets, and the one to a far host, close with the code the
+/// app reads as "pair again". Over the network the development token is no good even
+/// on a development daemon.
+#[tokio::test]
+async fn no_websocket_opens_without_a_devices_token() {
+    let (app, _) = proxy_app(
+        "routesws",
+        Box::new(|_| panic!("looked up a host for a refused device")),
+    );
+    let web = serve(app).await;
+    let host_app = test_app("routeswshost");
+    host_app.set_dev(true);
+    let host = serve_host(Arc::new(host_app)).await;
+    for (at, path) in [(web, "/ws"), (web, "/hosts/box/ws"), (host, "/ws")] {
+        for token in ["", ", bearer.nonsense", ", bearer.dev-token"] {
+            let mut ws = browser(at, path, &format!("valk.v1{token}")).await;
+            let end = next_frame(&mut ws).await;
+            assert_eq!(end, Err(crate::CLOSE_UNPAIRED), "{path} with {token:?}");
+        }
+    }
 }
 
 /// The open ones give a stranger nothing.
@@ -408,6 +433,11 @@ fn files_go_out_as_what_they_are() {
         ("photo.jpeg", "image/jpeg"),
         ("font.woff2", "font/woff2"),
         ("m.wasm", "application/wasm"),
+        ("a.json", "application/json"),
+        ("a.webp", "image/webp"),
+        ("a.gif", "image/gif"),
+        ("favicon.ico", "image/x-icon"),
+        ("robots.txt", "text/plain; charset=utf-8"),
         ("noext", "application/octet-stream"),
         ("x.exe", "application/octet-stream"),
     ] {
@@ -470,4 +500,39 @@ fn a_printed_link_pairs_once() {
     let code = link.strip_prefix("https://box.example/#pair=").unwrap();
     assert!(app.store.pair(code, "phone").is_ok());
     assert!(app.store.pair(code, "again").is_err());
+}
+
+/// The page itself is checked on every load, so an upgrade shows; its hashed files
+/// are kept for good.
+#[tokio::test]
+async fn only_hashed_files_are_kept_by_the_browser() {
+    let cached = async |path: &str| {
+        let res = crate::asset(path.parse().unwrap()).await;
+        assert_eq!(res.status(), 200, "{path}");
+        res.headers()["cache-control"].to_str().unwrap().to_owned()
+    };
+    let hashed = crate::BUILD.split(' ').next().unwrap();
+    assert!(cached(hashed).await.contains("immutable"));
+    for page in [
+        "/",
+        "/index.html",
+        "/s/7",
+        "/assets/gone-from-this-build.js",
+    ] {
+        assert_eq!(cached(page).await, "no-cache", "{page}");
+    }
+}
+
+/// The key a browser subscribes with is the one pushes are signed with.
+#[tokio::test]
+async fn a_phone_gets_the_key_pushes_are_signed_with() {
+    let (mut app, token) = proxy_app("routeskey", Box::new(|_| unreachable!("no hosts")));
+    let sender = crate::push::Sender::new(&crate::push::new_secret().unwrap()).unwrap();
+    let want = json!({ "key": sender.public });
+    app.push = Some(sender);
+    let (code, body) = get_req(serve(app).await, "/api/push", &bearer(&token)).await;
+    assert_eq!(
+        (code, serde_json::from_str::<Value>(&body).unwrap()),
+        (200, want)
+    );
 }

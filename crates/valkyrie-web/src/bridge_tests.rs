@@ -259,3 +259,55 @@ async fn a_far_host_that_isnt_there_closes_with_its_own_code() {
     let mut ws = browser(addr, "/hosts/box/ws", &protocols).await;
     assert_eq!(next_frame(&mut ws).await, Err(hostproxy::CLOSE_UNREACHABLE));
 }
+
+/// A far host that says hello, then drops the line without a word.
+async fn drops_the_line() -> std::net::SocketAddr {
+    use axum::extract::ws::WebSocketUpgrade;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let ws = |ws: WebSocketUpgrade| async move {
+        ws.protocols([crate::SUBPROTOCOL])
+            .on_upgrade(|mut ws| async move {
+                let _ = ws.recv().await;
+            })
+    };
+    let routes = axum::Router::new().route("/ws", axum::routing::get(ws));
+    tokio::spawn(async move { axum::serve(listener, routes).await });
+    at
+}
+
+/// The app is told which host it lost, not left with a dead connection; and the
+/// two that follow a host on their own see the same line go.
+#[tokio::test]
+async fn a_far_host_lost_midway_is_said_to_be() {
+    let at = drops_the_line().await;
+    let (app, token) = proxy_app("bridgelost", Box::new(move |_| Ok(at)));
+    let app = Arc::new(app);
+    let addr = serve(app.clone()).await;
+    let protocols = format!("valk.v1, bearer.{token}, host.far");
+    let mut ws = browser(addr, "/hosts/box/ws", &protocols).await;
+    ws.send("{}".into()).await.unwrap();
+    assert_eq!(next_frame(&mut ws).await, Err(hostproxy::CLOSE_UNREACHABLE));
+
+    let far = hostproxy::connect(at, Some("link")).await.unwrap();
+    let (client, _pushes, closed) = crate::relay::over_ws(far);
+    let hello = client.hello_as(valkyrie_proto::ClientBuild::this("web"));
+    let hello = tokio::time::timeout(Duration::from_secs(5), hello).await;
+    assert!(hello.expect("ends in time").is_err());
+    assert_eq!(closed.await.unwrap(), None, "no code to go by");
+}
+
+/// Finding the host can fail outright: that's a host not reached, not a
+/// connection that hangs.
+#[tokio::test]
+async fn a_lookup_that_dies_reads_as_unreachable() {
+    let dies: hostproxy::Locate = Box::new(|_| panic!("lookup died (this test means it to)"));
+    let (app, token) = proxy_app("bridgedies", dies);
+    let addr = serve(app).await;
+    let auth = format!("Authorization: Bearer {token}\r\n");
+    let got = crate::tests::post_json(addr, "/hosts/box/api/pair", &auth, "{}").await;
+    assert_eq!(got, (502, "the lookup failed".into()));
+    let protocols = format!("valk.v1, bearer.{token}, host.far");
+    let mut ws = browser(addr, "/hosts/box/ws", &protocols).await;
+    assert_eq!(next_frame(&mut ws).await, Err(hostproxy::CLOSE_UNREACHABLE));
+}
