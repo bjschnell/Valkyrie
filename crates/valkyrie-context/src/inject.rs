@@ -37,7 +37,10 @@ fn how_to_propose(valk: &str) -> String {
          list --json` for an open item it matches; if one does, say which and take it with \
          `{valk} todo take N --branch <branch>` as you start. A take is refused while another \
          session is on the item: leave that one to it. If none matches, track the work with \
-         `{valk} todo add --take -k <kind> \"<title>\" --branch <branch>`. Either way, \
+         `{valk} todo add --take -k <kind> \"<title>\" --branch <branch>`. Work that needs \
+         more than one pull request is one feature item with a piece for each: `{valk} todo \
+         add --parent N`, `--after M` where order matters, each body ending in a short \"Done \
+         when:\" list. Work for one pull request stays one item. Either way, \
          `{valk} todo take N --pr <url>` once the pull request is open and `{valk} todo note \
          -i N` for what's left, so the user can follow and ship it. Never ship, accept or \
          merge on your own: those are the user's.\n\nYou run in a Valkyrie tab: `{valk} \
@@ -606,6 +609,8 @@ mod tests {
         // The skill itself still has all of it.
         let skill = skill_file("valk");
         assert!(skill.contains("valk pane") && skill.contains("todo take N --pr"));
+        // How work of several pull requests is filed (backlog #570).
+        assert!(skill.contains("valk todo add --parent N") && skill.contains("Done when:"));
     }
 
     #[test]

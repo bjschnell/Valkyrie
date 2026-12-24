@@ -6,6 +6,8 @@ import { agentFiled, features, itemNo, liveSession, order, waitingOn } from "./b
 
 /** Finished pieces a feature still draws; the rest are a count. */
 export const FINISHED_DRAWN = 3;
+/** Pieces nobody has started that a panel names; the rest are a count. */
+export const AHEAD_DRAWN = 5;
 
 export const STAGES = ["Design", "In progress", "PR open", "Done"] as const;
 const DESIGN = 0;
@@ -52,7 +54,7 @@ export interface Panel {
   branches: Branch[];
   /** Finished pieces not drawn. */
   finished: number;
-  /** Pieces nobody has started. */
+  /** Pieces nobody has started, in the order to work them. */
   unstarted: Item[];
 }
 
@@ -69,7 +71,6 @@ export interface Seen {
 const closed = (i: Item) => i.status === "shipped" || i.status === "dropped";
 /** Under way: started or with a pull request, accepted, and not finished. */
 const inFlight = (i: Item) => (i.status === "open" || agentFiled(i)) && (!!i.pr || !!i.sessions?.length);
-const isReady = (i: Item, items: Item[]) => i.status === "open" && waitingOn(i, items).length === 0;
 
 /** Every panel: the features first, then the items on their own, each in the order
  * to work them. */
@@ -92,10 +93,12 @@ export function flow(seen: Seen): Panel[] {
     if (closed(root) || (!live && !under.some(inFlight))) continue;
     const p = panel("feature", root, under, seen);
     p.orchestrator = live && branch(root, live, seen);
+    handToOrchestrator(p);
     const resting = live?.status.state === "review_ready" || live?.status.state === "idle";
-    // Between turns while its agents work: that's its job, not a stop.
-    if (p.orchestrator?.state === "stopped" && resting && p.branches.some((b) => b.state === "working")) {
-      p.orchestrator = { ...p.orchestrator, state: "waiting", detail: "its agents are working" };
+    const any = (...states: FlowState[]) => p.branches.some((b) => states.includes(b.state));
+    // Between turns while its pieces move: that's its job, not a stop.
+    if (p.orchestrator?.state === "stopped" && resting && any("working", "waiting", "needs")) {
+      p.orchestrator = { ...p.orchestrator, state: "waiting", detail: any("working") ? "its agents are working" : "news on its pieces" };
     }
     heads.push(p);
   }
@@ -111,6 +114,26 @@ export function flow(seen: Seen): Panel[] {
   return [...heads, ...singles.map((i) => panel("single", i, [i], seen))];
 }
 
+/** While a feature's orchestrator is at work, a piece that stopped or asks for
+ * something waits on it, not on the user (#427), except what it already handed over
+ * in its wrap-up and a dialog only the user can answer. */
+function handToOrchestrator(p: Panel) {
+  const o = p.orchestrator;
+  if (o?.state !== "working") return;
+  const handed = o.session?.wrap?.you ?? [];
+  const named = (n: number) => handed.some((y) => new RegExp(`#${n}(?!\\d)`).test(y));
+  p.branches = p.branches.map((b) => {
+    const yours = b.state === "needs" || b.state === "stopped";
+    const pr = prNumber(b.item.pr ?? "");
+    const kept =
+      b.session?.status.state === "needs_input" ||
+      b.session?.id === o.session?.id ||
+      named(b.item.number ?? b.item.id) ||
+      (pr !== null && named(pr));
+    return yours && !kept ? { ...b, state: "waiting", detail: "the orchestrator" } : b;
+  });
+}
+
 function panel(kind: Panel["kind"], root: Item, items: Item[], seen: Seen): Panel {
   const going = items.filter(inFlight).sort((a, b) => a.id - b.id);
   const shipped = items
@@ -123,12 +146,16 @@ function panel(kind: Panel["kind"], root: Item, items: Item[], seen: Seen): Pane
     orchestrator: null,
     branches: [...going, ...shipped].map((i) => branch(i, liveSession(i, seen.sessions, seen.boot), seen)),
     finished: items.filter(closed).length - shipped.length,
-    unstarted: items.filter((i) => !closed(i) && !inFlight(i)),
+    unstarted: items.filter((i) => !closed(i) && !inFlight(i)).sort(order(seen.items)),
   };
 }
 
-/** How many of a panel's unstarted pieces wait on nothing. */
-export const readyCount = (p: Panel, items: Item[]) => p.unstarted.filter((i) => isReady(i, items)).length;
+/** Where a piece nobody has started stands: "Next", "After #402", "To accept". */
+export function aheadWord(i: Item, items: Item[]): string {
+  if (i.status === "proposed") return "To accept";
+  const waits = waitingOn(i, items);
+  return waits.length ? `After ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "Next";
+}
 
 const joinedAt = (i: Item, session: number) => i.joined?.find(([s]) => s === session)?.[1] ?? 0;
 
@@ -143,10 +170,15 @@ const stillOn = (item: Item, session: number, seen: Seen) =>
       joinedAt(i, session) > joinedAt(item, session),
   );
 
+function prNumber(url: string): number | null {
+  const n = /\/pull\/(\d+)\/*$/.exec(url)?.[1];
+  return n ? Number(n) : null;
+}
+
 /** `PR #523` from its URL. */
 function prName(url: string): string {
-  const n = /\/pull\/(\d+)\/*$/.exec(url)?.[1];
-  return n ? `PR #${n}` : "the PR";
+  const n = prNumber(url);
+  return n !== null ? `PR #${n}` : "the PR";
 }
 
 function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
@@ -266,7 +298,7 @@ export function handover(b: Branch): string {
     case "waiting":
       return "Watches it, and tells you when it's yours";
     case "needs":
-      return "Waits for you, as now";
+      return "Answers its agent, or brings it to you";
     case "blocked":
     case "stopped":
       return b.session ? "Prompts its agent to carry on" : "Starts an agent on it again";

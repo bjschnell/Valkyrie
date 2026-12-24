@@ -11,6 +11,7 @@ valk todo launch 1         # claude in a worktree on fix/1-tab-rename-…, with 
 valk todo edit 1 -k chore  # reword it (-t, -b), change its kind or repository
 valk todo add -k spike "Can we drop sqlite?"  # explore and write up; no code, follow-ups once you accept a direction
 valk todo add -k debt "Split the big match in supervise"  # behaviour-preserving cleanup, on refactor/
+valk todo add --parent 12 "The settings page"  # a piece of #12, with its own branch and pull request
 valk todo ship 1           # done: the worktree goes if it's clean, the branch if merged
 valk todo take 4 -b fix/x  # an agent says it's on #4 (and --pr URL once it's open)
 valk todo take 4 --steal   # one session per item: hand #4 to your session anyway
@@ -38,6 +39,12 @@ and takes it in one go (`--take`), so its card follows the work; `ship --merged`
 lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
+
+Work that needs more than one pull request is filed as one feature item with a piece
+for each, and agents are told to do the same, with a short "Done when:" list in each
+piece. When an agent files an item without a parent while it's on another, `valk todo
+add` prints the command that makes it a piece; it never decides that itself, and says
+nothing for a bug, which is usually a separate find.
 
 The Backlog is what to pick up; **Work** (`g w`, on the web and in the TUI) is how
 what's under way is going. Its tabs are Flow, Features and
@@ -70,10 +77,19 @@ A feature's branches fan out from its orchestrator: an agent on the feature's ow
 item, which drives the agents on its pieces. It's off until you start one (Start on
 the web, `↩` or `L` on its row in the TUI, or `valk todo launch N` on the feature),
 and you can start it with the feature half done. Its brief lists every piece as it
-is, with the session, branch or pull request on it. It leaves running agents to
-work, prompts idle ones, starts pieces that are ready, and tells you what to merge
-first. Merging, shipping and accepting stay yours. To keep a piece for yourself,
-tell it so. Items that aren't part of a feature each get a line of their own.
+is, with the session, branch or pull request on it. It starts pieces that are ready,
+answers their agents' plans and questions (and brings you the ones only you can
+decide), checks a green pull request against its piece's "Done when" list, and tells
+you what to merge first. Merging, shipping and accepting stay yours. To keep a piece
+for yourself, tell it so. Items that aren't part of a feature each get a line of
+their own.
+
+It keeps going until the feature is done: Valkyrie wakes it when a piece stops, asks
+something in its reply, goes red or green, ships, or is ready to start
+([supervisor](supervisor.md#a-features-orchestrator)). While it's at work, a piece
+that waits on it says `Waiting: the orchestrator`; `You` is left for what it handed
+you and for permissions and dialogs. Under the branches, the pieces nobody has
+started say what they wait for: `Next`, `After #12`, `To accept`.
 
 Once you approve a plan doc (a comment like "lgtm", "go" or "sounds good"), the
 pieces its session then files under the plan's item (`--parent`) come in already

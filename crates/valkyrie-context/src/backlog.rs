@@ -828,16 +828,72 @@ pub fn is_brief(text: &str) -> bool {
 /// agent drives the ones who build them.
 const ORCHESTRATE: &str = "Orchestrate this feature from my backlog. It's split into pieces that other agents build, each on its own branch and pull request, and you drive it until they're all done. It may well be under way already: pick it up where it is, don't start it over.";
 
-/// How an orchestrator works, after the list of its pieces.
-const DRIVE: &str = "
+/// How an orchestrator works, after the list of its pieces. What to get done and
+/// what's off limits, not how: over-steering costs more than it saves (#427).
+pub const DRIVE: &str = "
 How to drive it:
-- Start by reading where each piece is (`valk ls`, `valk todo show N`, its pull request). Then tell me in a few lines what's running, what's stuck, what you'll start next and the order to merge in, and carry on without waiting for me.
-- A piece with a session on it keeps that session. When its agent is idle with work left, prompt it: `valk pane prompt <session> \"<text>\"`. Leave it alone while it's working, or waiting on an answer from me.
-- Start a ready piece with `valk todo launch N`, once what it comes after is done. Launch only pieces I've accepted, and keep to what I can follow: a few at a time. One that stopped with no session on it starts again the same way.
-- I may be driving some pieces myself. When I've prompted a piece's agent or told you a piece is mine, leave that piece to me.
+- Read where each piece is, then tell me in a few lines what's running, what's stuck and what's next, and carry on without waiting for me.
+- What the pieces must agree on belongs in one plan doc (`valk doc write -k plan`), written before the pieces that need it start; their briefs point to it. Pieces that change the same files go one after another (`--after`).
+- Start a ready piece with `valk todo launch N`: only ones I've accepted, a few at a time. A session already on a piece keeps it.
+- Pieces' agents end their turn with their plan or question for you. Answer with `valk pane prompt <session> \"<text>\"`: approve a plan that fits, and bring me only what's mine to decide. Leave an agent alone while it's working, and leave me a piece I've taken over.
 - Don't build a piece yourself. Work on this item that no piece covers is yours to do or to file as one.
-- Merging, shipping and accepting are mine. Tell me when one is ready, and which goes first.
+- Before you ask me to merge a green pull request, check it does what its piece asks (its \"Done when\" list, if it has one), and send gaps back to its agent. Each merge has to leave the main branch usable.
+- Merging, shipping and accepting are mine. Name what's ready, first to merge first: `valk wrap --you \"merge PR #N\"`.
+- Then end your turn. Valkyrie wakes you when a piece stops, goes red or green, merges, or is ready to start, so don't poll.
+- Once every piece is in, run the whole feature as a user would before you tell me it's done.
 ";
+
+/// A piece's brief while an agent drives its feature (#427): who answers it, and
+/// the feature's plan docs.
+#[derive(Debug, Default)]
+pub struct Lead {
+    /// The orchestrator's session.
+    pub session: Option<SessionId>,
+    pub docs: Vec<(u32, String)>,
+}
+
+impl Lead {
+    fn text(&self) -> String {
+        let mut text = String::new();
+        if !self.docs.is_empty() {
+            text.push_str("\nThe feature's plan docs (`valk doc read N`):\n");
+            for (id, title) in &self.docs {
+                text.push_str(&format!("- {id}: {}\n", one_line(title)));
+            }
+        }
+        if let Some(id) = self.session {
+            text.push_str(&format!(
+                "\nAnother agent (session {id}) drives the feature for me. Where this brief says to show me a plan or ask me something, end your turn with it as plain text: that agent reads it and answers, and brings me what only I can decide.\n"
+            ));
+        }
+        text
+    }
+}
+
+/// What woke an orchestrator (#427): what changed on its pieces since it was last
+/// told. `Valkyrie: ` marks it as not the user's words (`extract::injected`).
+pub fn woken(root: &Item, news: &[String], room: &str, briefed: bool, done: bool) -> String {
+    let mut text = format!(
+        "Valkyrie: news on the pieces of #{} “{}”, which you drive.\n",
+        root.number,
+        one_line(&root.title)
+    );
+    for line in news {
+        text.push_str(&format!("- {line}\n"));
+    }
+    if done {
+        text.push_str(&format!(
+            "Every piece is shipped or dropped. Run the whole feature as a user would, file what's broken as a piece of it (`valk todo add --parent {n}`), and do what's left on #{n} itself. When nothing is, tell the user it's ready: `valk wrap --you \"ship #{n}\"`.\n",
+            n = root.number
+        ));
+    } else {
+        text.push_str(&format!("{room}\n"));
+        if !briefed {
+            text.push_str(DRIVE);
+        }
+    }
+    text
+}
 
 /// A piece as an orchestrator's brief lists it: its status, its pull request or
 /// branch, and `on`, what the daemon knows of the session on it.
@@ -877,7 +933,7 @@ fn how(kind: ItemKind) -> &'static str {
             "Pay down this tech debt from my backlog. Behaviour must stay exactly the same: this is cleanup, not a feature or a fix. Read the code first and check that tests cover what you're about to touch; if they don't, add characterization tests that pass on the current code before you change anything. Then work in small steps, keeping the tests green after each. Don't mix in features or bug fixes: if you find a bug, file it with `valk todo add -k bug` instead of fixing it here. If the cleanup turns out bigger than the item says, stop and tell me what you found before going further."
         }
         ItemKind::Spike => {
-            "Explore this spike from my backlog. Read the relevant code and any docs first, and keep it time-boxed: answer the question, don't build the thing. Don't ship production code; a throwaway prototype is fine if it settles the question, but leave it out of the change. Write what you found up with `valk doc write \"<title>\" -k research -` (what you tried, what you learned, a recommendation with the alternatives you rejected), and say where the doc is. If the answer needs a decision from me or you're unsure what I'm after, ask before digging further. Don't file follow-up backlog items on your own guess: once I've accepted a direction, propose the work it implies as backlog items with `valk todo add`, one per piece, and tell me which you filed."
+            "Explore this spike from my backlog. Read the relevant code and any docs first, and keep it time-boxed: answer the question, don't build the thing. Don't ship production code; a throwaway prototype is fine if it settles the question, but leave it out of the change. Write what you found up with `valk doc write \"<title>\" -k research -` (what you tried, what you learned, a recommendation with the alternatives you rejected), and say where the doc is. If the answer needs a decision from me or you're unsure what I'm after, ask before digging further. Don't file follow-up backlog items on your own guess: once I've accepted a direction, propose the work it implies with `valk todo add`: one item if one pull request does it, else a feature item with a piece per pull request (`--parent N`). Tell me which you filed."
         }
     }
 }
@@ -887,12 +943,18 @@ fn how(kind: ItemKind) -> &'static str {
 /// before code; a bug asks for a reproduction before a fix. `items` are the rest
 /// of the backlog, for what this one still waits on.
 pub fn brief(item: &Item, items: &[Item]) -> String {
-    brief_with(item, items, &|_| None)
+    brief_with(item, items, &|_| None, &Lead::default())
 }
 
 /// `brief`, with `on` saying what session is on a piece ("session 12, working").
 /// An item with pieces still open is briefed to orchestrate them (backlog #538).
-pub fn brief_with(item: &Item, items: &[Item], on: &dyn Fn(&Item) -> Option<String>) -> String {
+/// `lead` is who drives the feature it's a piece of.
+pub fn brief_with(
+    item: &Item,
+    items: &[Item],
+    on: &dyn Fn(&Item) -> Option<String>,
+    lead: &Lead,
+) -> String {
     let pieces = item.children(items);
     let orchestrates = pieces.iter().any(|c| !c.closed());
     let how = if orchestrates {
@@ -939,6 +1001,7 @@ pub fn brief_with(item: &Item, items: &[Item], on: &dyn Fn(&Item) -> Option<Stri
                 ));
             }
         }
+        text.push_str(&lead.text());
     }
     if !pieces.is_empty() {
         text.push_str(if orchestrates {
@@ -1728,9 +1791,18 @@ mod tests {
         it.pr = Some("https://github.com/o/r/pull/9".into());
         let after = going.iter_mut().find(|i| i.id == two.id).unwrap();
         after.blocked_by = vec![one.id];
-        let text = brief_with(&b.get(parent.id).unwrap(), &going, &|c| {
-            (c.id == one.id).then(|| "session 12, working".into())
-        });
+        let lead = Lead {
+            session: Some(12),
+            docs: vec![(7, "the contracts".into())],
+        };
+        let piece = brief_with(&b.get(two.id).unwrap(), &going, &|_| None, &lead);
+        assert!(piece.contains("- 7: the contracts") && piece.contains("(session 12) drives"));
+        let text = brief_with(
+            &b.get(parent.id).unwrap(),
+            &going,
+            &|c| (c.id == one.id).then(|| "session 12, working".into()),
+            &Lead::default(),
+        );
         assert!(is_brief(&text), "{text}");
         assert!(
             text.contains(

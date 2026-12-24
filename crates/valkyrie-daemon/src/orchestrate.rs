@@ -1,0 +1,662 @@
+//! A feature's orchestrator, kept driving (backlog #427). The agent on an item
+//! with pieces acts only during its own turn, so the daemon wakes it when one of
+//! its pieces needs a move: it stopped, asked something in its reply, went red or
+//! green, finished, or became ready to start. What it's told is what Flow shows
+//! (`valkyrie_proto::flow`), so it and the user see the same thing.
+//!
+//! The changes of a moment go in one message, typed only while the orchestrator
+//! rests, five minutes after a question to the user at the soonest, never with the supervisor or Context off
+//! or the week's quota spent. A state is told once, so nothing repeats while
+//! nothing moves. A piece waiting on a permission or a dialog is the user's and
+//! isn't told.
+//!
+//! While it lives, its pieces are its own to start (`driven`): the ready watcher
+//! and chain-continue leave them. The sessions of its finished pieces are closed
+//! once they've been clean for as long as auto-close waits.
+
+use crate::Registry;
+use crate::lock::Locked;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use valkyrie_context::backlog::{self, Lead};
+use valkyrie_context::project;
+use valkyrie_proto::flow::{self, Branch, FlowState, Head, Seen};
+use valkyrie_proto::{AgentState, DocKind, Item, ItemStatus, SessionId, SessionInfo, WorkSide};
+
+const EVERY: Duration = Duration::from_secs(5);
+/// How long news holds still before it's told, so a policy's step or a second
+/// piece's stop comes first.
+const SETTLE: Duration = Duration::from_secs(15);
+/// After a key in the orchestrator's session, its composer may hold a draft.
+const TYPING: Duration = Duration::from_secs(60);
+/// How long its question to the user holds news back: longer, and one question
+/// would stop the whole feature.
+const ASKED: Duration = Duration::from_secs(5 * 60);
+/// How long the orchestrator's row says what woke it.
+const SHOWN_SECS: u64 = 30 * 60;
+
+/// By piece: what to tell of it, and the key that says whether it was told.
+type News = BTreeMap<u32, (String, String)>;
+
+/// Kept in `<state>/orchestrate.json`, so a restart doesn't tell it all again.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Book {
+    /// By feature.
+    features: HashMap<u32, Told>,
+    #[serde(skip)]
+    path: PathBuf,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Told {
+    session: SessionId,
+    /// It has been told how to drive: by its launch's brief, or its first wake.
+    briefed: bool,
+    /// The key last told of each piece.
+    pieces: HashMap<u32, String>,
+    /// News not told yet, and since when it has read the same.
+    #[serde(skip)]
+    held: Option<(Vec<String>, Instant)>,
+}
+
+impl Book {
+    pub(crate) fn load(path: PathBuf) -> Self {
+        let mut book: Book = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        book.path = path;
+        book
+    }
+
+    fn save(&self) {
+        let write = || -> anyhow::Result<()> {
+            if let Some(dir) = self.path.parent() {
+                valkyrie_proto::ensure_private_dir(dir)?;
+            }
+            let tmp = self.path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+            Ok(std::fs::rename(&tmp, &self.path)?)
+        };
+        if let Err(e) = write() {
+            tracing::warn!("couldn't save what orchestrators were told: {e:#}");
+        }
+    }
+
+    /// `session` was launched on `item`: with pieces open, its brief said how to
+    /// drive them and which were ready.
+    pub(crate) fn launched(&mut self, item: &Item, items: &[Item], session: SessionId) {
+        let pieces = item.children(items);
+        if pieces.iter().all(|c| c.closed()) {
+            return;
+        }
+        let ready = pieces.iter().filter(|c| ready(c, items));
+        let told = Told {
+            session,
+            briefed: true,
+            pieces: ready.map(|c| (c.id, READY.to_owned())).collect(),
+            held: None,
+        };
+        self.features.insert(item.id, told);
+        self.save();
+    }
+}
+
+const READY: &str = "ready";
+
+/// Accepted, nobody on it, waiting on nothing.
+fn ready(i: &Item, items: &[Item]) -> bool {
+    i.status == ItemStatus::Open
+        && i.sessions.is_empty()
+        && i.pr.is_none()
+        && i.waiting_on(items).is_empty()
+}
+
+/// What there is to say of each piece of `root` now. `prompts` counts a session's
+/// prompts, so a second stop after another prompt is news again; `settling` says
+/// a step on it is still being worked out.
+fn news(
+    root: &Item,
+    me: SessionId,
+    branches: &[Branch],
+    items: &[Item],
+    prompts: &dyn Fn(SessionId) -> u64,
+    settling: &dyn Fn(SessionId) -> bool,
+) -> News {
+    let mut out = News::new();
+    for c in root.children(items) {
+        let name = format!("#{} {}", c.number, backlog::one_line(&c.title));
+        if c.closed() {
+            let is = c.status.as_str();
+            out.insert(c.id, (is.to_owned(), format!("{name}: {is}")));
+            continue;
+        }
+        if ready(c, items) {
+            out.insert(c.id, (READY.to_owned(), format!("{name}: ready to start")));
+            continue;
+        }
+        let Some(b) = branches.iter().find(|b| b.item.id == c.id) else {
+            continue;
+        };
+        let on = b.session.map(|s| s.id);
+        if on == Some(me)
+            || on.is_some_and(settling)
+            || b.session
+                .is_some_and(|s| s.status.state == AgentState::NeedsInput)
+        {
+            continue;
+        }
+        let word = match b.state {
+            FlowState::Stopped => "stopped",
+            FlowState::NeedsYou => "waits",
+            FlowState::Blocked => "blocked",
+            FlowState::Working | FlowState::Waiting | FlowState::Done => continue,
+        };
+        let detail: String = backlog::one_line(&b.detail).chars().take(200).collect();
+        let at = on.map_or(String::new(), |id| format!(" (session {id})"));
+        let key = format!("{word}: {detail} {}", on.map_or(0, prompts));
+        out.insert(c.id, (key, format!("{name}: {word}: {detail}{at}")));
+    }
+    out
+}
+
+impl Registry {
+    /// The orchestrator of each feature with one: the live agent session on the
+    /// feature's own item, by the item's id. One that went on to a piece of the
+    /// feature still drives it.
+    fn orchestrator_of(&self, root: &Item, items: &[Item]) -> Option<SessionId> {
+        if root.closed() || root.boot != self.boot || root.children(items).is_empty() {
+            return None;
+        }
+        root.sessions.iter().rev().copied().find(|id| {
+            let live = self
+                .get(*id)
+                .is_ok_and(|s| !s.exited() && s.agent_behind().is_some());
+            live && self
+                .item_of_in(items, *id)
+                .is_some_and(|on| on.id == root.id || on.parent == Some(root.id))
+        })
+    }
+
+    /// Every piece of a feature a live agent drives, with that agent's session.
+    /// None with the supervisor or Context off: nothing would wake it then.
+    pub(crate) fn driven(&self, items: &[Item]) -> HashMap<u32, SessionId> {
+        if !self.may_type() {
+            return HashMap::new();
+        }
+        let roots: HashSet<u32> = items.iter().filter_map(|i| i.parent).collect();
+        let by: HashMap<u32, SessionId> = items
+            .iter()
+            .filter(|i| roots.contains(&i.id))
+            .filter_map(|r| Some((r.id, self.orchestrator_of(r, items)?)))
+            .collect();
+        items
+            .iter()
+            .filter_map(|i| Some((i.id, *by.get(&i.parent?)?)))
+            .collect()
+    }
+
+    fn may_type(&self) -> bool {
+        let sup = self.supervisor.locked();
+        sup.on() && sup.context_on.unwrap_or(crate::supervise::context_on)()
+    }
+
+    /// Who drives the feature `item` is a piece of, for its brief.
+    pub(crate) fn lead_of(&self, item: &Item, items: &[Item]) -> Lead {
+        let Some(root) = item.parent.and_then(|p| items.iter().find(|i| i.id == p)) else {
+            return Lead::default();
+        };
+        let docs = self.docs.locked().list().unwrap_or_default();
+        Lead {
+            session: self.driven(items).get(&item.id).copied(),
+            docs: docs
+                .into_iter()
+                .filter(|d| d.kind == DocKind::Plan && d.id > 0 && d.item == Some(root.id))
+                .map(|d| (d.id, d.title))
+                .collect(),
+        }
+    }
+
+    /// One look at every feature with an orchestrator: tells it what moved.
+    pub(crate) fn orchestrate_tick(&self, settle: Duration) {
+        if !self.may_type() {
+            return;
+        }
+        let items = self.backlog.locked().load();
+        let sessions: Vec<SessionInfo> = self.listed().iter().map(|s| s.info()).collect();
+        let mut settling = HashSet::new();
+        let mut flags = HashMap::new();
+        for s in &sessions {
+            let flag = self.get(s.id).ok().and_then(|x| self.flag_of(&x, s.id));
+            if let Some(flag) = flag {
+                if flag.working {
+                    settling.insert(s.id);
+                }
+                flags.insert(s.id, flag.reason);
+            }
+        }
+        let prs = self.watching.locked().all();
+        let panels = flow::flow(Seen {
+            items: &items,
+            sessions: &sessions,
+            boot: self.boot,
+            flags: &flags,
+            prs: &prs,
+        });
+        let mut live = HashSet::new();
+        for p in &panels {
+            let Head::Feature { root, .. } = &p.head else {
+                continue;
+            };
+            let Some(me) = self.orchestrator_of(root, &items) else {
+                continue;
+            };
+            live.insert(root.id);
+            let prompts = |id| self.get(id).map_or(0, |s| s.prompts());
+            let now = news(root, me, &p.branches, &items, &prompts, &|id| {
+                settling.contains(&id)
+            });
+            self.tell(root, me, now, &items, settle);
+        }
+        let mut book = self.orchestrators.locked();
+        let before = book.features.len();
+        // A feature between orchestrators starts over with the next one.
+        book.features.retain(|id, _| live.contains(id));
+        if book.features.len() != before {
+            book.save();
+        }
+    }
+
+    /// Wakes `me` with what of `now` it hasn't been told, once that has held
+    /// still and it can be typed into.
+    fn tell(&self, root: &Item, me: SessionId, now: News, items: &[Item], settle: Duration) {
+        let Ok(session) = self.get(me) else { return };
+        let mut book = self.orchestrators.locked();
+        if book.features.get(&root.id).is_none_or(|t| t.session != me) {
+            // It took the item, or an older daemon launched it. It knows where
+            // things stand but not that the pieces nobody's on are its to start.
+            let pieces = now.iter().filter(|(_, (key, _))| key != READY);
+            let told = Told {
+                session: me,
+                pieces: pieces.map(|(id, (key, _))| (*id, key.clone())).collect(),
+                ..Default::default()
+            };
+            book.features.insert(root.id, told);
+            book.save();
+        }
+        let told = book.features.get_mut(&root.id).expect("just put there");
+        let fresh: Vec<(&u32, &(String, String))> = now
+            .iter()
+            .filter(|(id, (key, _))| told.pieces.get(id) != Some(key))
+            .collect();
+        if fresh.is_empty() {
+            told.held = None;
+            return;
+        }
+        let keys: Vec<String> = fresh
+            .iter()
+            .map(|(id, n)| format!("{id} {}", n.0))
+            .collect();
+        let since = match &told.held {
+            Some((held, since)) if *held == keys => *since,
+            _ => {
+                let at = Instant::now();
+                told.held = Some((keys, at));
+                at
+            }
+        };
+        let info = session.info();
+        let asked = info
+            .work
+            .as_ref()
+            .is_some_and(|w| w.side == Some(WorkSide::AskedYou));
+        let drafting = crate::session::now_ms().saturating_sub(info.last_input_ms)
+            < TYPING.min(settle * 4).as_millis() as u64;
+        let resting = crate::session::now_ms().saturating_sub(info.status.since_ms);
+        let hold = asked && resting < ASKED.as_millis() as u64;
+        if since.elapsed() < settle || !session.resting() || hold || drafting {
+            return;
+        }
+        let agent = session.agent_behind().unwrap_or_default();
+        if let Some(why) = self.quota_held(&agent, crate::session::now_ms() / 1000) {
+            tracing::debug!(session = me, why, "orchestrator's news held");
+            return;
+        }
+        let root_dir = project::root(&info.cwd);
+        let running = self.running(items).get(&root_dir).copied().unwrap_or(0);
+        let max = self
+            .dispatch
+            .locked()
+            .max
+            .unwrap_or_else(crate::dispatch::max_running);
+        let room = format!("{running} of {max} agent sessions running here, you included.");
+        let lines: Vec<String> = fresh.iter().map(|(_, (_, line))| line.clone()).collect();
+        let numbers: Vec<String> = root
+            .children(items)
+            .iter()
+            .filter(|c| fresh.iter().any(|(id, _)| **id == c.id))
+            .map(|c| format!("#{}", c.number))
+            .collect();
+        let done = root.children(items).iter().all(|c| c.closed());
+        let mut text = backlog::woken(root, &lines, &room, told.briefed, done);
+        if asked {
+            text.push_str("The user hasn't answered your last question yet: it still stands.\n");
+        }
+        for (id, (key, _)) in fresh {
+            told.pieces.insert(*id, key.clone());
+        }
+        told.briefed = true;
+        told.held = None;
+        book.save();
+        drop(book);
+        // A flag it showed was about its own PR; this is the next thing it does.
+        session.prompt(&text);
+        session.report(Some(format!("on {}", numbers.join(" "))), SHOWN_SECS);
+        session.log_step(json!({
+            "trigger": "pieces",
+            "reason": lines.join("; "),
+            "action": "wake",
+            "auto": true,
+        }));
+        tracing::info!(session = me, item = root.id, "woke an orchestrator");
+    }
+
+    /// Closes the sessions of driven features' finished pieces, with their clean
+    /// worktrees, once they've been clean and at rest for `wait` ms. One with work
+    /// left in it (uncommitted, unpushed, a PR open, a question) has no close-out
+    /// and stays.
+    pub(crate) async fn close_driven(self: &Arc<Self>, now: u64, wait: u64) {
+        let items = self.backlog.locked().load();
+        let driven = self.driven(&items);
+        let mut due = Vec::new();
+        for s in self.listed() {
+            let info = s.info();
+            let id = info.id;
+            if s.exited() || s.agent_behind().is_none() || info.clients > 0 {
+                continue;
+            }
+            let on: Vec<&Item> = items
+                .iter()
+                .filter(|i| i.boot == self.boot && i.sessions.contains(&id))
+                .collect();
+            let finished = !on.is_empty()
+                && on.iter().all(|i| {
+                    i.status == ItemStatus::Shipped && driven.get(&i.id).is_some_and(|by| *by != id)
+                });
+            let shipped = on.iter().map(|i| i.updated * 1000).max().unwrap_or(0);
+            let since = shipped.max(info.status.since_ms).max(info.last_input_ms);
+            let rests = matches!(
+                info.status.state,
+                AgentState::Idle | AgentState::ReviewReady
+            );
+            if finished && rests && s.close_out().0.is_some() && now.saturating_sub(since) >= wait {
+                due.push(s);
+            }
+        }
+        for s in due {
+            let id = s.info().id;
+            s.log_step(json!({
+                "trigger": "clear",
+                "reason": "its piece shipped and nothing is left in it",
+                "action": "close",
+                "auto": true,
+            }));
+            match self.close_tidy(id).await {
+                Ok(said) => tracing::info!(session = id, said, "closed a finished piece's session"),
+                Err(e) => tracing::warn!(session = id, "couldn't close a piece's session: {e:#}"),
+            }
+        }
+    }
+}
+
+pub(crate) async fn run(registry: Arc<Registry>) {
+    // In a debug build, `$VALK_ORCHESTRATE_MS` for trying it out.
+    let settle = std::env::var("VALK_ORCHESTRATE_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|ms| ms.parse().ok())
+        .map_or(SETTLE, Duration::from_millis);
+    let mut interval = tokio::time::interval(EVERY.min(settle));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        registry.orchestrate_tick(settle);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::session::Session;
+    use std::path::Path;
+    use valkyrie_proto::{ItemChange, NewItem, Reply, Size, SpawnSpec};
+
+    struct World {
+        dir: PathBuf,
+        repo: PathBuf,
+        registry: Arc<Registry>,
+    }
+
+    impl World {
+        fn new(tag: &str) -> World {
+            let dir = std::env::temp_dir().join(format!("valkyrie-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("app")).unwrap();
+            let dir = valkyrie_proto::canonical(&dir).unwrap();
+            let repo = dir.join("app");
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["commit", "-q", "--allow-empty", "-m", "init"],
+            ] {
+                let ok = std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(&repo)
+                    .status()
+                    .unwrap();
+                assert!(ok.success());
+            }
+            let (registry, _) = crate::new_registry(
+                dir.join("v.sock"),
+                &dir.join("state"),
+                Path::new("/bin/true"),
+                1,
+                0,
+                7,
+                false,
+            )
+            .unwrap();
+            crate::extract::set_mode(&registry.host.context_dir, valkyrie_proto::AutoMode::Off)
+                .unwrap();
+            registry.supervisor.locked().context_on = Some(|| true);
+            World {
+                dir,
+                repo,
+                registry,
+            }
+        }
+
+        fn item(&self, parent: Option<u32>, after: &[u32]) -> u32 {
+            let b = self.registry.backlog.locked();
+            let new = NewItem {
+                title: "work".into(),
+                cwd: Some(self.repo.clone()),
+                parent,
+                blocked_by: after.to_vec(),
+                ..Default::default()
+            };
+            let id = b.add(&new, "human", 1).unwrap().id;
+            let status = ItemStatus::Open;
+            b.change(id, &ItemChange::Status { status }, 1).unwrap();
+            id
+        }
+
+        /// A stand-in agent on item `id`, at rest.
+        fn on(&self, id: u32) -> Arc<Session> {
+            let spec = SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                cwd: Some(self.repo.clone()),
+                name: None,
+                size: Size { cols: 80, rows: 10 },
+                env: Vec::new(),
+                worktree: None,
+                hidden: false,
+                ..Default::default()
+            };
+            let Reply::Session { info } = crate::spawn(&self.registry, spec).unwrap() else {
+                panic!("no session");
+            };
+            let b = self.registry.backlog.locked();
+            b.launched(id, info.id, self.registry.boot, &[], None, 1)
+                .unwrap();
+            drop(b);
+            let s = self.registry.get(info.id).unwrap();
+            s.driven_by("claude");
+            stop(&s);
+            s
+        }
+
+        fn ship(&self, id: u32) {
+            let status = ItemStatus::Shipped;
+            let b = self.registry.backlog.locked();
+            b.change(id, &ItemChange::Status { status }, 2).unwrap();
+        }
+
+        /// What `s` was woken with, each time.
+        fn woken(&self, s: &Session) -> Vec<String> {
+            let log = self
+                .dir
+                .join(format!("state/sessions/{}.events.jsonl", s.key()));
+            std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .filter(|v| v["k"] == "supervisor" && v["action"] == "wake")
+                .map(|v| v["reason"].as_str().unwrap().to_owned())
+                .collect()
+        }
+
+        fn tick(&self) {
+            self.registry.orchestrate_tick(Duration::ZERO);
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn event(s: &Arc<Session>, name: &str) {
+        let v = json!({"hook_event_name": name, "prompt": "go", "last_assistant_message": "ok"});
+        s.hook("claude", 1, v);
+    }
+    fn work(s: &Arc<Session>) {
+        event(s, "UserPromptSubmit");
+    }
+    fn stop(s: &Arc<Session>) {
+        event(s, "Stop");
+    }
+
+    /// Each move of a piece wakes the orchestrator once, and only at rest: a stop,
+    /// a piece now ready, and the end.
+    #[tokio::test]
+    async fn an_orchestrator_is_woken_once_for_each_move_of_its_pieces() {
+        let w = World::new("orchestrate");
+        let root = w.item(None, &[]);
+        let one = w.item(Some(root), &[]);
+        let two = w.item(Some(root), &[one]);
+        let (lead, agent) = (w.on(root), w.on(one));
+        work(&agent);
+        w.tick();
+        assert!(w.woken(&lead).is_empty(), "nothing moved");
+
+        stop(&agent);
+        w.tick();
+        w.tick();
+        let said = w.woken(&lead);
+        assert_eq!(said.len(), 1, "once: {said:?}");
+        assert!(said[0].starts_with("#2 work: stopped"), "{said:?}");
+        // The same words after another prompt are another stop.
+        work(&agent);
+        w.tick();
+        stop(&agent);
+        // Not into its own turn: told when that ends.
+        work(&lead);
+        w.tick();
+        assert_eq!(w.woken(&lead).len(), 1);
+        stop(&lead);
+        w.tick();
+        assert_eq!(w.woken(&lead).len(), 2);
+
+        // One ships and the next is ready: one message.
+        w.ship(one);
+        w.tick();
+        let said = w.woken(&lead);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(said[2], "#2 work: shipped; #3 work: ready to start");
+        // The ready one is its to start, not the ready watcher's.
+        w.registry.dispatch_tick().await;
+        let offered = w.registry.dispatch.locked().pending();
+        assert!(offered.is_empty(), "{offered:?}");
+        w.registry.supervisor.locked().context_on = Some(|| false);
+        w.ship(two);
+        w.tick();
+        assert_eq!(w.woken(&lead).len(), 3, "Context off");
+        w.registry.supervisor.locked().context_on = Some(|| true);
+        w.tick();
+        assert_eq!(w.woken(&lead)[3], "#3 work: shipped");
+    }
+
+    /// News that just changed, or a turn under way since, waits to settle.
+    #[tokio::test]
+    async fn news_holds_still_before_its_told_and_a_dialog_isnt_told() {
+        let w = World::new("orchestrate-hold");
+        let root = w.item(None, &[]);
+        let one = w.item(Some(root), &[]);
+        let (lead, agent) = (w.on(root), w.on(one));
+        work(&agent);
+        w.tick();
+        stop(&agent);
+        w.registry.orchestrate_tick(Duration::from_secs(60));
+        assert!(w.woken(&lead).is_empty());
+        work(&agent);
+        agent.hook(
+            "claude",
+            1,
+            json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                   "tool_input": {"command": "rm x"}}),
+        );
+        assert_eq!(agent.info().status.state, AgentState::NeedsInput);
+        w.tick();
+        assert!(w.woken(&lead).is_empty(), "a permission is the user's");
+    }
+
+    /// A finished piece's session goes once it's been clean a while; one with
+    /// work left in it stays.
+    #[tokio::test]
+    async fn a_finished_pieces_clean_session_is_closed() {
+        let w = World::new("orchestrate-close");
+        let root = w.item(None, &[]);
+        let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
+        w.item(Some(root), &[]);
+        let (lead, clean, left) = (w.on(root), w.on(one), w.on(two));
+        w.ship(one);
+        w.ship(two);
+        clean.read_clean();
+        for s in [&clean, &left] {
+            w.registry.reclassify(s);
+        }
+        let now = crate::session::now_ms();
+        w.registry.close_driven(now, 60_000).await;
+        assert!(w.registry.get(clean.info().id).is_ok(), "too soon");
+        w.registry.close_driven(now + 61_000, 60_000).await;
+        assert!(w.registry.get(clean.info().id).is_err(), "still open");
+        assert!(w.registry.get(left.info().id).is_ok(), "never read clean");
+        assert!(w.registry.get(lead.info().id).is_ok());
+    }
+}

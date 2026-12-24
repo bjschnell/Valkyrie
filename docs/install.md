@@ -290,6 +290,9 @@ short code it shows into the new device's pairing screen. `valk web pair` prints
 one too. `valk web devices` lists paired devices, and `valk web revoke <name>`
 unpairs one (and stops its notifications).
 
+**More than one machine.** One web app can show and drive every machine you run
+Valkyrie on: see [Connecting your machines](machines.md).
+
 **Chat.** A Claude Code, Codex, pi or Copilot session opens on its Chat tab: the conversation from the
 agent's own transcript, with each tool call as a card you can open for the command, diff
 or output. The Terminal tab is the live screen. A `claude` typed at a shell prompt is

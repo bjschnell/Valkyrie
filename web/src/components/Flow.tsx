@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BRIEF_AGENTS, base, inRepo, startAgent, type BriefAgent, type RepoFilter } from "../lib/backlog";
-import { STAGES, flow, flowLine, handover, handoverUnstarted, readyCount, tally, type Branch, type FlowState, type Panel } from "../lib/flow";
+import { AHEAD_DRAWN, STAGES, aheadWord, flow, flowLine, handover, handoverUnstarted, tally, type Branch, type FlowState, type Panel } from "../lib/flow";
 import { HOME, sessionHash } from "../lib/fleet";
 import { featureHash, HASH } from "../lib/routes";
 import { age } from "../lib/time";
@@ -102,11 +102,8 @@ function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null;
   const host = usePicked();
   const items = useApp((s) => itemsOn(s, host));
   const { root, branches, orchestrator, finished, unstarted } = panel;
-  const ready = readyCount(panel, items);
-  const rest = [
-    finished ? `${finished} more finished` : "",
-    unstarted.length ? `${unstarted.length} not started${ready ? `, ${ready} ready now` : ""}` : "",
-  ].filter(Boolean);
+  const hidden = unstarted.length - AHEAD_DRAWN;
+  const rest = [hidden > 0 ? `${hidden} more not started` : "", finished ? `${finished} more finished` : ""].filter(Boolean);
   const led = panel.kind === "feature";
   return (
     <section className="flow-panel" aria-label={`${led ? "Feature" : "Chain"}: ${root.title}`}>
@@ -136,9 +133,22 @@ function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null;
           </div>
         )}
       </div>
+      {unstarted.length > 0 && (
+        <ul className="flow-todo" aria-label="Not started">
+          {unstarted.slice(0, AHEAD_DRAWN).map((i) => (
+            <li key={i.id}>
+              <button onClick={() => openFlow(i, undefined, host)}>
+                <span className="flow-todo-word">{aheadWord(i, items)}</span>
+                <span className="flow-num">#{i.number}</span>
+                <span className="flow-title">{i.title}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {(rest.length > 0 || (led && !orchestrator)) && (
         <footer className="flow-foot">
-          <a href={featureHash(root.id)}>{rest.join(" · ")}</a>
+          {rest.length > 0 && <a href={featureHash(root.id)}>{rest.join(" · ")}</a>}
           {led && !orchestrator && <span>An orchestrator starts pieces, chases stalls and lines up merges.</span>}
         </footer>
       )}
