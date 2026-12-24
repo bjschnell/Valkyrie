@@ -618,6 +618,10 @@ h1[tabindex="-1"]:focus {
   word-break: break-word;
 }
 
+.card-summary.asked {
+  white-space: pre-line;
+}
+
 .card-actions {
   display: flex;
   justify-content: flex-end;
@@ -1291,6 +1295,19 @@ html.with-tabs .offline-banner {
   padding: 0 4px 6px;
   font-size: 13px;
 }
+/* What the choices under it answer (#585). Outside their scroller, so it stays put
+   while they scroll; a very long one scrolls by itself. */
+.dock-question {
+  flex: none;
+  margin: 0;
+  max-height: 25dvh;
+  overflow-y: auto;
+  font: var(--type-body);
+  color: var(--fg);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .dock-choices {
   margin-top: 0;
   max-height: 40dvh;
