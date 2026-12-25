@@ -4,6 +4,8 @@
 //! serve` puts HTTPS in front of it, reachable only on the tailnet.
 
 pub mod auth;
+#[cfg(all(test, unix))]
+mod bridge_tests;
 pub mod chat;
 pub mod farwatch;
 pub mod gate;
@@ -15,7 +17,11 @@ pub mod places;
 pub mod probe;
 pub mod proof;
 pub mod push;
+#[cfg(all(test, unix))]
+mod push_tests;
 mod relay;
+#[cfg(test)]
+mod route_tests;
 pub mod tailscale;
 pub mod themes;
 #[cfg(test)]
@@ -730,11 +736,15 @@ async fn theme_file(Path((key, name, rest)): Path<(String, String, String)>) -> 
     let Some(bytes) = found else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    theme_response(&rest, bytes)
+}
+
+fn theme_response(rest: &str, bytes: Vec<u8>) -> Response {
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type(&rest)),
+        HeaderValue::from_static(content_type(rest)),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     headers.insert(
@@ -1963,7 +1973,7 @@ mod tests {
     }
 
     /// A browser's WebSocket to the home server's `path`, with these subprotocols.
-    async fn browser(
+    pub(crate) async fn browser(
         home: SocketAddr,
         path: &str,
         protocols: &str,
@@ -1977,7 +1987,7 @@ mod tests {
     }
 
     /// The next text frame, or the close code.
-    async fn next_frame(
+    pub(crate) async fn next_frame(
         ws: &mut tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
         >,
@@ -1997,7 +2007,7 @@ mod tests {
         }
     }
 
-    fn proxy_app(name: &str, far: hostproxy::Locate) -> (App, String) {
+    pub(crate) fn proxy_app(name: &str, far: hostproxy::Locate) -> (App, String) {
         let mut app = test_app(name);
         let token = app
             .store
@@ -2127,7 +2137,12 @@ mod tests {
 
     /// A POST of `body` to the home server's `path`, as a browser on it sends
     /// one, with `extra` headers; the status and body that come back.
-    async fn post_json(addr: SocketAddr, path: &str, extra: &str, body: &str) -> (u16, String) {
+    pub(crate) async fn post_json(
+        addr: SocketAddr,
+        path: &str,
+        extra: &str,
+        body: &str,
+    ) -> (u16, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         let req = format!(
@@ -2299,7 +2314,7 @@ mod tests {
     }
 
     /// A GET of the server's `path` with `extra` headers; the status and body.
-    async fn get_req(addr: SocketAddr, path: &str, extra: &str) -> (u16, String) {
+    pub(crate) async fn get_req(addr: SocketAddr, path: &str, extra: &str) -> (u16, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         let req =
@@ -2314,7 +2329,7 @@ mod tests {
     }
 
     /// A far app with a paired phone: its full token and a watch link's token.
-    fn far_with_tokens(name: &str) -> (Arc<App>, String, String) {
+    pub(crate) fn far_with_tokens(name: &str) -> (Arc<App>, String, String) {
         let app = test_app(name);
         let full = app
             .store
@@ -2560,11 +2575,19 @@ mod tests {
     }
 
     /// A served router on a free port, and its address.
-    async fn serve(app: App) -> SocketAddr {
+    pub(crate) async fn serve(app: impl Into<Arc<App>>) -> SocketAddr {
+        let app = app.into();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router(Arc::new(app))).await });
+        tokio::spawn(async move { axum::serve(listener, router(app)).await });
         addr
+    }
+
+    /// An address that refuses connections. Port 1 is never handed out as a free
+    /// one, so no other test can be listening there. (A port held without listening
+    /// won't do: macOS leaves a caller waiting instead of refusing.)
+    pub(crate) fn refusing() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 1))
     }
 
     pub(crate) fn test_app(name: &str) -> App {
