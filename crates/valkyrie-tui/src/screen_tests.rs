@@ -2,14 +2,15 @@
 //! tests leave out (backlog #610).
 
 use crate::tests::{answering_app, info, queued};
-use crate::{chats, digest, reports, review_run, supervisor, watch};
+use crate::{backlog, chats, digest, jobs, reports, review_run, supervisor, watch};
 use jiff::tz::TimeZone;
 use ratatui::{Frame, Terminal, backend::TestBackend};
 use serde_json::{Value, from_value, json};
 use valkyrie_proto::supervisor::Watch;
 use valkyrie_proto::{
-    AgentState, AskKind, ChatSettings, ClientMsg, Digest, DigestEntry, JobEnv, PastSession,
-    PrReview, RunReport, SearchHit, SessionInfo, SessionKind, SupervisorEntry,
+    AgentState, AskKind, ChatSettings, ClientMsg, Digest, DigestEntry, Item, Job, JobEnv,
+    JobProposal, JobRunRecord, JobView, PastSession, PrReview, RunReport, SearchHit, SessionInfo,
+    SessionKind, SupervisorEntry,
 };
 
 const T: &crate::theme::Theme = &crate::theme::VALKYRIE;
@@ -1110,4 +1111,307 @@ fn historys_moves_say_what_opens_and_who_said_them() {
     assert_eq!(p.keys(b"k\r", tz), [digest::Do::Item(4)]);
     // A move resumes the session it came from.
     assert_eq!(p.keys(b"jR", tz), [digest::Do::Resume("k1".into())]);
+}
+
+// Jobs.
+
+fn a_job(name: &str, paused: bool, run: Value) -> Job {
+    of(
+        json!({"name": name, "cron": "0 7 * * *", "folder": "/srv/news", "paused": paused,
+        "quiet": true, "reports": "personal", "run": run}),
+    )
+}
+
+fn jobs_list() -> Vec<JobView> {
+    let agent = json!({"kind": "agent", "agent": "claude", "model": "haiku", "prompt": "read\nthe news",
+        "env": "inherit", "permission": "plan", "allowed_tools": ["Read", "Grep"]});
+    let command = json!({"kind": "command", "argv": ["df", "-h"], "env": {"file": "/srv/me.env"}});
+    let failed = a_run(3, "now", Some((HOUR, false)));
+    [
+        json!({"job": a_job("news", false, agent), "next_ms": NOW + HOUR, "last": failed}),
+        json!({"job": a_job("disk", true, command)}),
+    ]
+    .map(of)
+    .into()
+}
+
+/// A run that started two hours ago; `end`, how long it took and whether it was ok.
+fn a_run(id: u64, trigger: &str, end: Option<(u64, bool)>) -> JobRunRecord {
+    let start = NOW - 2 * HOUR;
+    of(
+        json!({"id": id, "job": "news", "trigger": trigger, "started_ms": start,
+        "ended_ms": end.map(|(took, _)| start + took), "ok": end.map(|(_, ok)| ok),
+        "report": (id == 3).then_some(9)}),
+    )
+}
+
+#[test]
+fn jobs_draws_the_list_a_job_and_its_runs() {
+    let list = jobs_list();
+    let show = |p: &jobs::Page, list: &[JobView], size| {
+        drawn(size, |f| p.draw(f, Some(list), |r| r.id == 3, NOW, T))
+    };
+    let none = |_: &JobRunRecord| None;
+    let mut page = jobs::Page::list();
+    for size in [WIDE, NARROW] {
+        has(&show(&page, &[], size), &["None yet: n adds one"]);
+        has(&show(&page, &list, size), &["news", "disk"]);
+    }
+    has(&show(&page, &list, WIDE), &["paused", "last failed"]);
+
+    assert_eq!(
+        page.keys(b"\r", &list, none),
+        [jobs::Do::Runs("news".into())]
+    );
+    has(
+        &show(&page, &list, WIDE),
+        &[
+            "0 7 * * *",
+            "read ⏎ the news",
+            "the daemon's login (inherit)",
+            "plan, Read, Grep",
+            "quiet if it says nothing: no report",
+            "in chat, whatever its folder",
+            "reading…",
+            "r run now R retry p pause e edit esc back",
+        ],
+    );
+    page.runs_read("news", vec![]);
+    has(&show(&page, &list, WIDE), &["None yet: r runs it now."]);
+    let say = |s: &str| [jobs::Do::Say(s.into())];
+    assert_eq!(
+        page.keys(b"\r", &list, none),
+        say("no runs yet: r runs it now")
+    );
+    page.runs_read(
+        "news",
+        vec![
+            a_run(4, "retry", None),
+            a_run(3, "now", Some((HOUR + 120_000, false))),
+            a_run(2, "missed", Some((5_000, true))),
+            a_run(1, "fallback", Some((65_000, true))),
+        ],
+    );
+    let runs = show(&page, &list, WIDE);
+    has(
+        &runs,
+        &[
+            "Runs · 4",
+            "running",
+            "retry",
+            "1h 02m",
+            "by hand",
+            "report · session",
+            "missed while down",
+            "on the fallback model",
+            "1m 05s",
+        ],
+    );
+    has(&show(&page, &list, NARROW), &["news", "Runs"]);
+    assert_eq!(
+        page.keys(b"\r", &list, none),
+        say("it's starting: no session yet")
+    );
+    assert_eq!(page.keys(b"j\r", &list, none), [jobs::Do::Report(9)]);
+    assert_eq!(
+        page.keys(b"jjjk\r", &list, none),
+        say("that run left no report")
+    );
+    assert_eq!(
+        page.keys(b"k\r", &list, |r| (r.id == 3).then_some(5)),
+        [jobs::Do::Report(9)],
+        "a report before its session"
+    );
+
+    // The command job, and the forms over each.
+    page.keys(b"\x1b", &list, none);
+    page.keys(b"j\r", &list, none);
+    let disk = show(&page, &list, WIDE);
+    has(&disk, &["df -h", "/srv/me.env", "p resume"]);
+    lacks(&disk, &["R retry"]);
+    page.keys(b"e", &list, none);
+    has(&show(&page, &list, WIDE), &["Edit disk", "df -h"]);
+    page.keys(b"\x03", &list, none);
+    page.keys(b"n", &list, none);
+    has(&show(&page, &list, WIDE), &["New job", "↩ save"]);
+    page.keys(b"\x1b", &list, none);
+    page.keys(b"\x1b", &list, none);
+    assert_eq!(page.keys(b"q", &list, none), [jobs::Do::Close]);
+}
+
+#[test]
+fn a_proposed_jobs_dialog_explains_each_field_and_approves() {
+    let news = jobs_list().remove(0).job;
+    let proposal = |was: Option<&Job>| -> JobProposal {
+        of(json!({"id": 6, "job": &news, "was": was, "by": "claude", "made_ms": 0}))
+    };
+    let none = |_: &JobRunRecord| None;
+    let show = |p: &jobs::Page| drawn(WIDE, |f| p.draw(f, Some(&[]), |_| false, NOW, T));
+    let change = jobs::Page::answer(&proposal(Some(&news)));
+    has(&show(&change), &["Approve the change to news", "↩ approve"]);
+    let mut page = jobs::Page::answer(&proposal(None));
+    has(&show(&page), &["Approve new job news"]);
+    let mut seen = String::new();
+    for _ in 0..20 {
+        seen += &show(&page);
+        page.keys(b"\t", &[], none);
+    }
+    has(
+        &seen,
+        &[
+            "unique among the jobs",
+            "five fields (min hour day month weekday, local)",
+            "where it runs: an absolute path",
+            "space or ←/→ to change",
+            "pinned for every run",
+            "@file reads it from the folder at each run",
+            "claude's --permission-mode",
+            "comma-separated",
+            "claude's --mcp-config",
+            "minutes before a run is killed",
+        ],
+    );
+    let mut page = jobs::Page::answer(&proposal(None));
+    // Back past the first field to the last, and a paste into the name.
+    page.keys(b"\x1b[Z\t\x1b[200~er\ns\x1b[201~", &[], none);
+    let [jobs::Do::Answer { id: 6, job }] = &page.keys(b"\r", &[], none)[..] else {
+        panic!("not approved")
+    };
+    assert_eq!(job.name, "newser s");
+    assert_eq!(page.keys(b"\x1b", &[], none), [jobs::Do::Close]);
+}
+
+// The Backlog and Work.
+
+fn item(id: u32, more: Value) -> Item {
+    let mut v = json!({"id": id, "number": id, "title": format!("item {id}"),
+        "project": "/r/app", "by": "human", "boot": 7, "created": 0, "updated": 1});
+    let all = v.as_object_mut().unwrap();
+    all.extend(more.as_object().unwrap().clone());
+    of(v)
+}
+
+fn board(p: &backlog::Page, all: &[Item], live: &[SessionInfo], size: (u16, u16)) -> String {
+    let rows = match p.filter {
+        backlog::Filter::Flow => p.flow_rows(all, live, 7),
+        backlog::Filter::Features => p.feature_rows(all, live, 7),
+        _ => {
+            let mut rows = backlog::rows(all, live, 7);
+            rows.retain(|(l, i)| p.filter.shows(*l, i) && p.holds(i));
+            rows
+        }
+    };
+    drawn(size, |f| p.draw(f, &rows, all, live, 7, NOW, T))
+}
+
+#[test]
+fn each_backlog_and_work_tab_draws_empty_loaded_and_narrow() {
+    use backlog::Filter::{All, Features, Flow, Ready, Review, Running};
+    let on = |filter| {
+        let mut p = backlog::Page::default();
+        p.filter = filter;
+        p
+    };
+    for (tab, says) in [
+        (All, "nothing written down: n adds a bug or an idea"),
+        (Ready, "nothing ready: every open item waits"),
+        (Running, "no agent is on an item"),
+        (Review, "nothing in review"),
+        (Flow, "nothing in flight"),
+        (Features, "no features: one is an item"),
+    ] {
+        has(&board(&on(tab), &[], &[], WIDE), &[says]);
+    }
+    let mut agent = info(3);
+    agent.status.state = AgentState::Working;
+    let live = [agent];
+    let all = [
+        item(1, json!({"title": "the login"})),
+        item(
+            2,
+            json!({"title": "its form", "parent": 1, "sessions": [3]}),
+        ),
+        item(
+            3,
+            json!({"title": "its tests", "parent": 1, "blocked_by": [2]}),
+        ),
+        item(4, json!({"title": "the docs"})),
+    ];
+    for tab in [All, Flow, Features] {
+        let wide = board(&on(tab), &all, &live, WIDE);
+        has(&wide, &["the login", "its form"]);
+        has(&board(&on(tab), &all, &live, (80, 24)), &["its form"]);
+        has(&board(&on(tab), &all, &live, NARROW), &["#2"]);
+    }
+    let running = board(&on(Running), &all, &live, WIDE);
+    has(&running, &["its form", "tab 3 working"]);
+    lacks(&running, &["the docs"]);
+    let mut p = on(All);
+    p.search.query = "zebra".into();
+    has(
+        &board(&p, &all, &live, WIDE),
+        &["nothing matches “zebra”: esc clears it"],
+    );
+}
+
+#[test]
+fn an_items_detail_shows_its_work_files_and_notes() {
+    let one = item(
+        1,
+        json!({"body": "the long story", "attachments": ["/a/shot.png"],
+            "launch": {"agent": "codex", "model": "gpt-5"},
+            "notes": [{"at": NOW / 1000 - 7200, "by": "human", "text": "mind the gap"},
+                {"at": NOW / 1000 - 60, "by": "claude", "text": "half done"}]}),
+    );
+    let mut p = backlog::Page::default();
+    let facts = of(
+        json!({"branch": "fix/x", "ahead": 1, "commits": ["abc12 the form"],
+        "diff": "3 files changed", "dirty": 2}),
+    );
+    p.facts = Some((1, 1, Some(facts)));
+    has(
+        &board(&p, &[one], &[], WIDE),
+        &[
+            "launches codex on gpt-5",
+            "1 commit · 3 files changed · 2 not committed",
+            "abc12 the form",
+            "the long story",
+            "⎘ shot.png",
+            "claude · 1m",
+            "half done",
+            "you · 2h",
+            "mind the gap",
+        ],
+    );
+}
+
+#[test]
+fn the_backlogs_prompts_say_what_they_take_and_their_keys() {
+    let all = [item(1, json!({"title": "the login"}))];
+    let rows = backlog::rows(&all, &[], 7);
+    let mut p = backlog::Page::default();
+    let mut press = |keys: &[u8]| {
+        p.keys(keys, &rows, &[], 7);
+        board(&p, &all, &[], WIDE)
+    };
+    has(&press(b"nslow"), &["slow", "↩ add tab kind esc cancel"]);
+    press(b"\x1b");
+    has(&press(b"Nmind"), &["note on #1 mind", "↩ note esc cancel"]);
+    press(b"\x1b");
+    has(&press(b"e"), &["#1 feature the login", "↩ save tab kind"]);
+    press(b"\x1b");
+    has(
+        &press(b"L"),
+        &[
+            "Launch #1",
+            "agent ● claude",
+            "› model",
+            "worktree its own",
+            "empty is the default",
+        ],
+    );
+    has(&press(b"\x1b[B "), &["the repository itself"]);
+    has(&press(b"\x1b[A\x1b[A"), &["the model follows the agent"]);
+    has(&press(b"l\x1b[B"), &["● codex", "as codex names it"]);
+    lacks(&press(b"\x1b"), &["Launch #1"]);
 }
