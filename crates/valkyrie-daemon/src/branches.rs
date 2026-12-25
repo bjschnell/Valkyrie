@@ -490,6 +490,7 @@ mod tests {
                 return Pr::Merged {
                     url,
                     base: "main".into(),
+                    head: "h1".into(),
                     author: author.into(),
                 };
             }

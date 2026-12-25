@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { editPatch, landed, overlay, statusDone, statusToast, type Lists } from "./optimistic";
+import { editPatch, landed, overlay, statusDone, statusToast, type Change, type Lists } from "./optimistic";
 import type { Decision, Item, QueueItem } from "../proto";
 
 const item = (id: number, over: Partial<Item> = {}): Item => ({
   id,
+  number: id,
   title: "t",
   body: "",
   kind: "bug",
   status: "open",
+  priority: "p2",
   by: "human",
   boot: 7,
   created: 0,
@@ -75,7 +77,7 @@ describe("landed", () => {
   });
 
   it("knows an item change landed once its fields match", () => {
-    const c = { t: "item", id: 2, patch: { title: "new", blocked_by: [1, 3] } } as const;
+    const c: Change = { t: "item", id: 2, patch: { title: "new", blocked_by: [1, 3] } };
     expect(landed(raw(), c)).toBe(false);
     const r = raw();
     r.items[1] = item(2, { title: "new", blocked_by: [1, 3] });

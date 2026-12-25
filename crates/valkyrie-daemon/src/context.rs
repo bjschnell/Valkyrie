@@ -120,6 +120,11 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// `AS_CALLER` for every thread, since some requests are answered off the
+/// connection's. Only for a test in a process of its own (`requests_tests`).
+#[cfg(test)]
+pub(crate) static EVERY_CALLER: std::sync::Mutex<Option<Caller>> = std::sync::Mutex::new(None);
+
 impl Registry {
     /// Works out who `peer` is (ADR-0007 §4), failing closed: anything it can't
     /// show is a human's counts as an agent's. A human is a process outside every
@@ -128,6 +133,10 @@ impl Registry {
     pub(crate) fn caller(&self, peer: Option<Peer>) -> Caller {
         #[cfg(test)]
         if let Some(caller) = AS_CALLER.with(|c| c.borrow().as_ref().map(|f| f())) {
+            return caller;
+        }
+        #[cfg(test)]
+        if let Some(caller) = EVERY_CALLER.locked().clone() {
             return caller;
         }
         let Some(peer) = peer.filter(|p| p.pid > 0) else {
