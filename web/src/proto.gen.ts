@@ -857,6 +857,11 @@ id: number,
  */
 number: number, title: string, body: string, kind: ItemKind, status: ItemStatus, priority: Priority, 
 /**
+ * Where the user put it by hand (backlog #579), which it sorts by instead of
+ * its priority; the priority stays as it is, and changing it clears this.
+ */
+place?: Placed | null, 
+/**
  * Items to finish first. Advisory: one still open sorts this below the ready
  * ones and is named in its brief, but nothing refuses a take or launch.
  */
@@ -975,7 +980,8 @@ blocked_by?: Array<number> | null,
 parent?: number | null, }
   | { "do": "status", status: ItemStatus, }
   | { "do": "return" }
-  | { "do": "mine", on: boolean, };
+  | { "do": "mine", on: boolean, }
+  | { "do": "place", to: PlaceAt, };
 
 /**
  * What an item's checkout holds, read from git rather than taken from the agent.
@@ -1715,6 +1721,28 @@ since_ms: number, };
  * that owns the run decides when it starts the run, and the report keeps it.
  */
 export type Place = "project" | "personal";
+
+/**
+ * Where to put an item (`ItemChange::Place`), named by an item the user sees: the
+ * daemon works out the position, so a list that's filtered or a moment old is enough.
+ */
+export type PlaceAt = { "at": "top" }
+  | { "at": "before", id: number, }
+  | { "at": "after", id: number, }
+  | { "at": "priority" };
+
+/**
+ * Where an item sorts instead of by its priority and age.
+ */
+export type Placed = { 
+/**
+ * 0 above every priority, else 1 to 4: among the p0s to the p3s.
+ */
+band: number, 
+/**
+ * Lower is earlier. An unplaced item is at its id times 2^20.
+ */
+at: number, };
 
 /**
  * Another agent's plan, apart from Claude's (backlog #468): `copilot` for the
