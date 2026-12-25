@@ -8,9 +8,9 @@
 //!
 //! Until then nobody is asked to merge it (`PieceReview::holds`), for `HOLD` from
 //! the green read at most, the wait for a turn included. A head that only merges
-//! its base in keeps its verdict. `piece_reviews = off`, the week's quota past
-//! `quota_hold`, and the supervisor or Context off start no review and hold
-//! nothing.
+//! its base in keeps its verdict. It costs quota, so it's off unless
+//! `piece_reviews = on` (backlog #634). Off, the week's quota past `quota_hold`,
+//! and the supervisor or Context off start no review and hold nothing.
 
 use crate::Registry;
 use crate::context::Peer;
@@ -217,12 +217,13 @@ impl Book {
     }
 }
 
-/// Whether pieces are reviewed: only `off` or `false` turns it off.
+/// Whether pieces are reviewed. Off unless the file (or `$VALK_PIECE_REVIEWS`)
+/// says `on` or `true`: each review costs quota, so it's asked for.
 pub(crate) fn on() -> bool {
-    let off = |v: &str| matches!(v.trim().trim_matches('"'), "false" | "off");
+    let yes = |v: &str| matches!(v.trim().trim_matches('"'), "true" | "on");
     match std::env::var(ENV) {
-        Ok(v) => !off(&v),
-        Err(_) => !valkyrie_proto::setting(KEY).is_some_and(|v| off(&v)),
+        Ok(v) => yes(&v),
+        Err(_) => valkyrie_proto::setting(KEY).is_some_and(|v| yes(&v)),
     }
 }
 
@@ -1305,6 +1306,65 @@ mod tests {
         w.tick(0).await;
         assert!(w.registry.review_shown(URL).is_none());
         assert!(w.reviewer().is_none());
+    }
+
+    /// Backlog #634: reviews cost quota, so with no setting none starts and no
+    /// merge is held; the file or the environment turns them on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_reviewed_or_held_unless_its_turned_on() {
+        const CHILD: &str = "VALK_TEST_REVIEWS_CHILD";
+        let name = "piece_review::tests::nothing_is_reviewed_or_held_unless_its_turned_on";
+        let Ok(want) = std::env::var(CHILD) else {
+            // The config dir and the environment are the process's: run alone.
+            let base = std::env::temp_dir().join(format!("valk-634-{}", std::process::id()));
+            for (i, (file, env, want)) in [
+                ("", None, "off"),
+                ("piece_reviews = maybe\n", None, "off"),
+                ("piece_reviews = off\n", None, "off"),
+                ("piece_reviews = on\n", None, "on"),
+                ("piece_reviews = \"true\"\n", None, "on"),
+                ("", Some("on"), "on"),
+                ("piece_reviews = on\n", Some("off"), "off"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let dir = base.join(i.to_string());
+                std::fs::create_dir_all(dir.join("valkyrie")).unwrap();
+                std::fs::write(dir.join("valkyrie/settings.toml"), file).unwrap();
+                let mut child = Command::new(std::env::current_exe().unwrap());
+                child
+                    .args([name, "--exact", "--nocapture"])
+                    .env(CHILD, want)
+                    .env("XDG_CONFIG_HOME", &dir)
+                    .env_remove(ENV);
+                if let Some(v) = env {
+                    child.env(ENV, v);
+                }
+                let out = child.output().unwrap();
+                let said = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    out.status.success() && said.contains("1 passed"),
+                    "{file:?} with {env:?} should be {want}: {said}{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        };
+        let w = World::new("unset");
+        w.registry.piece_reviews.locked().on = None;
+        let Reply::Text { text } = w.registry.piece_reviews(None, None).unwrap() else {
+            panic!("not a text");
+        };
+        assert_eq!(text, want);
+        let one = w.commit("a", "1\n");
+        w.read(&one, true).await;
+        w.tick(0).await;
+        let on = want == "on";
+        assert_eq!(w.reviewer().is_some(), on, "a reviewer started");
+        assert_eq!(!w.registry.held_merges().is_empty(), on, "a merge is held");
     }
 
     #[test]

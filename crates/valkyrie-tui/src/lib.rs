@@ -3092,10 +3092,10 @@ impl App {
                         self.settings.piece_reviews = on;
                         self.say(match on {
                             true => {
-                                "PR reviews: a second agent checks each piece before you merge it"
+                                "PR reviews: a second agent checks each piece, using more quota"
                                     .into()
                             }
-                            false => "PR reviews: off, to save quota".into(),
+                            false => "PR reviews: off".into(),
                         });
                     }
                     Ok(Err(e)) => self.say(format!("PR reviews: {e:#}")),
@@ -10534,12 +10534,14 @@ impl App {
             });
         }
         lines.push(Line::default());
-        // On Auto-update, what it's doing stands where the file's name is.
+        // On Auto-update, what it's doing stands where the file's name is; on PR
+        // reviews, what they cost.
         let under = match (Field::ALL.get(cursor), &self.follow_status) {
             (Some(Field::FollowMain), Some(status)) => status
                 .chars()
                 .take((width as usize).saturating_sub(4))
                 .collect(),
+            (Some(Field::PieceReviews), _) => "a second agent per piece: uses more quota".into(),
             _ => file.to_string(),
         };
         lines.push(Line::from(format!("  {under}").fg(t.muted)));
@@ -17652,8 +17654,18 @@ mod tests {
         assert!(app.settings.follow_main);
         // Backlog #571: so are the reviews of pieces.
         app.on_input(b"j".to_vec()).await;
+        // Backlog #634: they cost quota, which the panel says before you turn them on.
+        terminal
+            .draw(|frame| app.draw_settings(frame, row(Field::PieceReviews)))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let screen: String = (0..30)
+            .flat_map(|y| (0..100).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol().to_string())
+            .collect();
+        assert!(screen.contains("uses more quota"), "{screen}");
         app.on_input(b"l".to_vec()).await;
-        assert!(!app.settings.piece_reviews);
+        assert!(app.settings.piece_reviews);
         let asked: Vec<serde_json::Value> = sent
             .lock()
             .unwrap()
