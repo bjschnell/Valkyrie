@@ -128,7 +128,7 @@ enum Cmd {
         #[arg(long, value_parser = parse_profile)]
         profile: Option<valkyrie_proto::ContextProfile>,
         /// Start it as a run of JOB with nobody watching: its end, or a question
-        /// it asks, files a report in the inbox instead of waiting on you, and it
+        /// it asks, files a report on Home instead of waiting on you, and it
         /// never counts toward needs-you or the tray.
         #[arg(long, value_name = "JOB")]
         unattended: Option<String>,
@@ -335,7 +335,7 @@ enum Cmd {
         action: Option<todo::TodoCmd>,
     },
     /// Scheduled runs: a cron line starts a headless agent turn or a plain
-    /// command, and its end lands in the inbox as a report. Lists them without
+    /// command, and its end lands on Home as a report. Lists them without
     /// a command.
     Jobs {
         #[command(subcommand)]

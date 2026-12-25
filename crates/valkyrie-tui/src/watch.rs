@@ -375,7 +375,7 @@ impl App {
                 Line::from("Not watching anything.".fg(t.secondary())),
                 Line::from(
                     format!(
-                        "f on a session in the Inbox watches it here, beside the others ({BOARD_MAX} at most)."
+                        "On Home, f on a session watches it here, beside the others ({BOARD_MAX} at most)."
                     )
                     .fg(t.muted),
                 ),

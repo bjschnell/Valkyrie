@@ -64,9 +64,9 @@ function everywhere(mac: boolean): Section {
       { keys: [[alt, "J"], [alt, "K"]], does: "Next, previous session" },
       { keys: [[alt, "N"]], does: "Go to whoever needs you" },
       { keys: [[alt, "P"]], does: "Back to the last session" },
-      { keys: [[alt, "H"]], does: "Home" },
+      { keys: [[alt, "H"]], does: "Home, from a session" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
-      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Inbox, Chat, Backlog, Work, Jobs, Memory, History (not in a session)" },
+      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Home, Chat, Backlog, Work, Jobs, Memory, History (not in a session)" },
     ],
   };
 }
@@ -102,8 +102,8 @@ export const PAGE_KEYS = {
     Enter: "Open it",
     f: "Stop watching it",
     "/": "Write to it",
-    Escape: "Back to the inbox",
-    q: "Back to the inbox",
+    Escape: "Back to Home",
+    q: "Back to Home",
   },
   session: {
     j: "Scroll down, up",
@@ -117,7 +117,7 @@ export const PAGE_KEYS = {
     D: "Docs this session wrote and files its branch changed, beside it: j and k pick one (in one, scroll), Enter reads it, Esc goes back, then closes; C swaps to its changes",
     C: "Its changes since the last commit, beside it, read again as they land: j and k pick a file, Enter opens or closes it, Esc closes; D swaps to its docs",
     m: "A chat: move it to a project, where a session in the repo starts on its summary",
-    q: "Back to the inbox",
+    q: "Back to Home",
   },
   run: {
     m: "Merge it, as you",
@@ -127,7 +127,7 @@ export const PAGE_KEYS = {
     j: "Next, previous file",
     k: "Next, previous file",
     Enter: "Open or close the file",
-    Escape: "Back to the Inbox",
+    Escape: "Back to Home",
   },
   review: {
     j: "Next, previous file",
@@ -143,10 +143,11 @@ export const PAGE_KEYS = {
     h: "Pick from the lane to the left, right",
     l: "Pick from the lane to the left, right",
     Enter: "Open or close it",
-    Escape: "Close it",
+    "/": "Search (Enter goes to what it found, Esc in the box clears it)",
+    Escape: "Close it, then clear the search",
     n: "Write an item down",
     a: "Write an item down",
-    q: "Back to the inbox",
+    q: "Back to Home",
   },
   work: {
     j: "Pick the next, previous one",
@@ -157,7 +158,7 @@ export const PAGE_KEYS = {
     Escape: "Close it, or unpick",
     n: "Write an item down",
     a: "Write an item down",
-    q: "Back to the inbox",
+    q: "Back to Home",
   },
   decisions: {
     j: "Pick the next, previous one",
@@ -179,7 +180,7 @@ export const PAGE_KEYS = {
     Escape: "Close it, or go back",
     q: "Go back",
   },
-  docs: { q: "Back to the inbox", Escape: "Back to the inbox" },
+  docs: { q: "Back to Home", Escape: "Back to Home" },
   doc: { q: "Back to the list", Escape: "Back to the list" },
   settings: { q: "Go back", Escape: "Go back" },
   connections: {
@@ -249,7 +250,7 @@ export const PAGE_KEYS = {
 export type KeyedPage = keyof typeof PAGE_KEYS;
 
 const TITLE: Record<PageKey, string> = {
-  inbox: "Inbox",
+  inbox: "Home",
   chat: "Chat",
   new: "New session",
   start: "Start agents",

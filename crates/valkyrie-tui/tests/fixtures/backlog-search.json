@@ -1,0 +1,34 @@
+{
+  "about": "What a backlog search finds, run by the TUI (backlog.rs) and the web app (lib/backlogSearch.test.ts), so both follow the same rules. finds: the ids left. named: the ids a number in the query names, which go first.",
+  "items": [
+    { "id": 1, "number": 12, "title": "Login drops the token", "body": "Seen after a restart.\nThe cookie is gone.", "kind": "bug", "project": "/w/api" },
+    { "id": 2, "number": 120, "title": "Dark mode", "body": "Follow-up of #12.", "kind": "feature", "project": "/w/api" },
+    { "id": 3, "number": 3, "title": "Toasts overlap by 12px", "body": "", "kind": "bug", "project": "/w/web" },
+    { "id": 4, "number": 12, "title": "Tidy the scripts", "body": "ÉTÉ 日本語", "kind": "chore", "project": null },
+    { "id": 5, "number": 5, "title": "Port to C#", "body": "", "kind": "spike", "project": "/w/web" }
+  ],
+  "cases": [
+    { "query": "", "finds": [1, 2, 3, 4, 5], "named": [] },
+    { "query": "   ", "finds": [1, 2, 3, 4, 5], "named": [] },
+    { "query": "TOKEN", "finds": [1], "named": [] },
+    { "query": "cookie", "finds": [1], "named": [] },
+    { "query": "restart token", "finds": [1], "named": [] },
+    { "query": "restart  mode", "finds": [], "named": [] },
+    { "query": "api bug", "finds": [1], "named": [] },
+    { "query": "web", "finds": [3, 5], "named": [] },
+    { "query": "no folder", "finds": [4], "named": [] },
+    { "query": "été", "finds": [4], "named": [] },
+    { "query": "日本", "finds": [4], "named": [] },
+    { "query": "#12", "finds": [1, 4], "named": [1, 4] },
+    { "query": "12", "finds": [1, 2, 3, 4], "named": [1, 4] },
+    { "query": "#1", "finds": [], "named": [] },
+    { "query": "#120", "finds": [2], "named": [2] },
+    { "query": "api#12", "finds": [1], "named": [1] },
+    { "query": "API#12", "finds": [1], "named": [1] },
+    { "query": "web#12", "finds": [], "named": [] },
+    { "query": "bug 12", "finds": [1, 3], "named": [1] },
+    { "query": "#012", "finds": [], "named": [] },
+    { "query": "#", "finds": [1, 2, 3, 4, 5], "named": [] },
+    { "query": "C#", "finds": [5], "named": [] }
+  ]
+}
