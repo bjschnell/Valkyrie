@@ -154,7 +154,8 @@ def web():
     out = OUT / "web"
     cmd = [
         "npx", "vitest", "run", "--coverage", "--coverage.include=src/**/*.{ts,tsx}",
-        "--coverage.exclude=**/*.test.ts", "--coverage.exclude=**/*.gen.ts",
+        "--coverage.exclude=**/*.test.ts", "--coverage.exclude=**/*.testkit.ts",
+        "--coverage.exclude=**/*.gen.ts",
         "--coverage.reporter=json", f"--coverage.reportsDirectory={out}", "--reporter=dot",
         "--coverage.reportOnFailure",
     ]
