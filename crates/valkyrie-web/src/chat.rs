@@ -1267,6 +1267,24 @@ impl Tail {
         })
     }
 
+    /// Whether the file at `path` isn't the one being read any more: cut shorter
+    /// than what was read of it, or another file under the same name. One that's
+    /// gone hasn't been replaced.
+    fn replaced(&self, path: &Path) -> bool {
+        let Ok(now) = std::fs::metadata(path) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let id = |m: &std::fs::Metadata| (m.dev(), m.ino());
+            if self.file.metadata().is_ok_and(|open| id(&open) != id(&now)) {
+                return true;
+            }
+        }
+        now.len() < self.offset
+    }
+
     /// Whatever was written since the last read, up to `READ_CHUNK`.
     pub fn read(&mut self) -> Result<Vec<Item>> {
         self.file.seek(SeekFrom::Start(self.offset))?;
@@ -1468,7 +1486,11 @@ async fn follow_once(
                 .await?;
                 return Ok(());
             };
-            let current = tail.as_ref().map(|(path, _)| path);
+            // Written over, it's opened again: reading on would find nothing.
+            let current = tail
+                .as_ref()
+                .filter(|(path, t)| !t.replaced(path))
+                .map(|(path, _)| path);
             match look(info.chat, current, told_missing) {
                 Look::Open(path) => {
                     let repo = info.cwd.to_string_lossy().into_owned();
@@ -1517,6 +1539,11 @@ async fn follow_once(
     }
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod follow_tests;
+#[cfg(test)]
+mod item_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1696,7 +1723,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn feed(agent: Agent, lines: &[Value]) -> Vec<Item> {
+    pub(super) fn feed(agent: Agent, lines: &[Value]) -> Vec<Item> {
         let mut m = Mapper::new(agent, "/w/app");
         collapse(
             lines
@@ -1706,7 +1733,7 @@ mod tests {
         )
     }
 
-    fn kinds(items: &[Item]) -> Vec<String> {
+    pub(super) fn kinds(items: &[Item]) -> Vec<String> {
         items
             .iter()
             .map(|i| match i {
