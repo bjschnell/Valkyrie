@@ -140,6 +140,32 @@ impl Book {
         self.features.insert(item.id, told);
         self.save();
     }
+
+    /// The daemon restarted: what each orchestrator was told goes on under the id
+    /// it came back as. `relinked` and `was` are as `Backlog::restored` has them.
+    pub(crate) fn restored(
+        &mut self,
+        relinked: &[(u32, u64)],
+        was: &HashMap<(u64, SessionId), SessionId>,
+    ) {
+        self.features.retain(|id, told| {
+            let of = relinked.iter().find(|(item, _)| item == id);
+            let now = of.and_then(|(_, boot)| was.get(&(*boot, told.session)));
+            if let Some(now) = now {
+                told.session = *now;
+            }
+            now.is_some()
+        });
+        self.save();
+    }
+}
+
+/// Whether `now`, the key of a piece's news, only says that a turn ended which
+/// `told` was already about: a restored session doesn't know what it last said,
+/// so its stop reads plainer than it did (backlog #615).
+fn same_stop(told: &str, now: &str) -> bool {
+    let turn = now.strip_prefix("stopped: its turn ended ");
+    turn.is_some_and(|n| told.rsplit_once(' ').is_some_and(|(_, was)| was == n))
 }
 
 const READY: &str = "ready";
@@ -454,7 +480,10 @@ impl Registry {
         }
         let fresh: Vec<(&u32, &(String, String))> = now
             .iter()
-            .filter(|(id, (key, _))| told.pieces.get(id) != Some(key))
+            .filter(|(id, (key, _))| {
+                let was = told.pieces.get(id);
+                !was.is_some_and(|was| was == key || same_stop(was, key))
+            })
             .collect();
         if fresh.iter().all(|(_, (key, _))| key == KEPT) {
             told.held = None;
@@ -662,8 +691,59 @@ mod tests {
 
         /// A stand-in agent on item `id`, at rest.
         fn on(&self, id: u32) -> Arc<Session> {
+            self.start(id, vec!["sleep".into(), "30".into()])
+        }
+
+        /// One a restarted daemon resumes: its program is called `claude`.
+        fn resumable(&self, id: u32) -> Arc<Session> {
+            use std::os::unix::fs::PermissionsExt;
+            let program = self.dir.join("claude");
+            if !program.exists() {
+                std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+                let runs = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&program, runs).unwrap();
+            }
+            let s = self.start(id, vec![program.to_str().unwrap().into()]);
+            s.set_conversation(Some(format!("c{id}")));
+            s
+        }
+
+        /// The daemon restarts, not by an upgrade: another boot, and session ids
+        /// from 1 again.
+        fn restart(&mut self) {
+            crate::restore::save_now(&self.registry).unwrap();
+            for s in self.registry.all() {
+                s.kill();
+            }
+            let (registry, _) = crate::new_registry(
+                self.dir.join("v.sock"),
+                &self.dir.join("state"),
+                Path::new("/bin/true"),
+                1,
+                0,
+                self.registry.boot + 1,
+                false,
+            )
+            .unwrap();
+            registry.supervisor.locked().context_on = Some(|| true);
+            crate::restore::restore(&registry, &registry.restore_file);
+            self.registry = registry;
+        }
+
+        /// The one session on item `id` now.
+        fn session_on(&self, id: u32) -> Arc<Session> {
+            let item = self.registry.backlog.locked().get(id).unwrap();
+            assert_eq!(
+                item.boot, self.registry.boot,
+                "still linked to the old boot"
+            );
+            assert_eq!(item.sessions.len(), 1, "{:?}", item.sessions);
+            self.registry.get(item.sessions[0]).unwrap()
+        }
+
+        fn start(&self, id: u32, command: Vec<String>) -> Arc<Session> {
             let spec = SpawnSpec {
-                command: vec!["sleep".into(), "30".into()],
+                command,
                 cwd: Some(self.repo.clone()),
                 name: None,
                 size: Size { cols: 80, rows: 10 },
@@ -1230,6 +1310,106 @@ mod tests {
         )
         .unwrap();
         assert_eq!(named(&again), ["from its launch", "on the feature"]);
+    }
+
+    /// A restart gives every session another id; the restored orchestrator still
+    /// drives its feature, and its pieces' agents are still on them (#615).
+    #[tokio::test]
+    async fn a_restored_orchestrator_still_drives_its_feature() {
+        let mut w = World::new("orchestrate-restart");
+        let root = w.item(None, &[]);
+        let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
+        let other = w.item(None, &[]);
+        // Doesn't come back, so the ids after it shift.
+        w.on(other);
+        let (lead, agent) = (w.resumable(root), w.resumable(one));
+        let was = lead.info().id;
+        let items = w.registry.backlog.locked().load();
+        assert_eq!(w.registry.driven(&items).get(&two), Some(&was));
+
+        w.restart();
+        let items = w.registry.backlog.locked().load();
+        let by = w.registry.driven(&items).get(&two).copied();
+        assert!(by.is_some(), "nobody drives the feature");
+        assert_ne!(by, Some(was), "the ids didn't shift");
+        assert_eq!(by, Some(w.session_on(root).info().id));
+        let piece = items.iter().find(|i| i.id == two).unwrap();
+        assert_eq!(w.registry.lead_of(piece, &items).session, by);
+        assert_eq!(w.session_on(one).conversation(), agent.conversation());
+    }
+
+    /// A restart isn't news: what the orchestrator was told stays told, though the
+    /// pieces' sessions no longer know what they last said. A turn it cut off is.
+    #[tokio::test]
+    async fn a_restart_repeats_no_old_news() {
+        let mut w = World::new("orchestrate-old-news");
+        let root = w.item(None, &[]);
+        let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
+        w.item(Some(root), &[]);
+        w.on(w.item(None, &[]));
+        let (lead, asks, cut) = (w.resumable(root), w.resumable(one), w.resumable(two));
+        work(&cut);
+        w.tick();
+        w.take(&lead);
+        work(&asks);
+        w.tick();
+        let question =
+            json!({"hook_event_name": "Stop", "last_assistant_message": "Shall I go ahead?"});
+        asks.hook("claude", 1, question);
+        w.registry.reclassify(&asks);
+        w.tick();
+        w.take(&lead);
+        let said = w.woken(&lead);
+        let last = said.last().unwrap();
+        assert!(last.contains("Shall I go ahead?"), "{said:?}");
+        w.tick();
+        assert_eq!(w.woken(&lead).len(), said.len());
+        // Told of no stop of `cut`'s turn: it's still at it.
+        work(&cut);
+
+        w.restart();
+        let on = |id| w.session_on(id);
+        let (lead, asks, cut) = (on(root), on(one), on(two));
+        for s in [&lead, &asks, &cut] {
+            let v = json!({"hook_event_name": "SessionStart", "source": "resume"});
+            s.hook("claude", 1, v);
+        }
+        w.tick();
+        w.take(&lead);
+        let said = w.woken(&lead);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("#3 work: stopped"), "{said:?}");
+        assert!(!said[0].contains("; "), "old news again: {said:?}");
+        // The next stop of the piece is news as ever.
+        work(&asks);
+        w.tick();
+        stop(&asks);
+        w.tick();
+        w.take(&lead);
+        assert!(w.woken(&lead)[1].starts_with("#2 work: stopped"));
+    }
+
+    /// A session that couldn't come back keeps its item for the restart it does,
+    /// and is never taken for a newer one with its number.
+    #[tokio::test]
+    async fn a_session_that_comes_back_a_restart_later_finds_its_item() {
+        let mut w = World::new("orchestrate-late");
+        let (one, two) = (w.item(None, &[]), w.item(None, &[]));
+        // The try that fails uses up the first number.
+        w.on(w.item(None, &[]));
+        let late = w.resumable(one);
+        // Its program is away while the daemon starts.
+        let (program, away) = (w.dir.join("claude"), w.dir.join("away"));
+        std::fs::rename(&program, &away).unwrap();
+        w.restart();
+        assert!(w.registry.all().is_empty());
+        std::fs::rename(&away, &program).unwrap();
+        let newer = w.resumable(two);
+        assert_eq!(newer.info().id, late.info().id, "the same number");
+
+        w.restart();
+        assert_eq!(w.session_on(one).conversation(), late.conversation());
+        assert_eq!(w.session_on(two).conversation(), newer.conversation());
     }
 
     /// A finished piece's session goes once it's been clean a while; one with

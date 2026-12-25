@@ -209,6 +209,9 @@ pub struct SavedSession {
     /// upgrade, and the correction reader mustn't take it for yours (#552).
     #[serde(default)]
     last_prompt_sent: bool,
+    /// Its prompts so far: what an orchestrator was told of it is known by them.
+    #[serde(default)]
+    prompts: u64,
     #[serde(default)]
     hidden: bool,
     #[serde(default)]
@@ -279,6 +282,13 @@ pub struct RestoreEntry {
     /// moved out of it (backlog #497) are renumbered with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<SessionId>,
+    /// The daemon `boot` that `id` is of, to find the backlog items it was on
+    /// (backlog #615). None in a list an older daemon wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<u64>,
+    /// Its prompts so far, counted on from (`Session::prompts`).
+    #[serde(default)]
+    pub prompts: u64,
     /// The chat it was moved out of (backlog #497).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
@@ -857,7 +867,7 @@ impl Session {
             checked: None,
             clear_since: None,
             auto_close: None,
-            prompts: 0,
+            prompts: saved.prompts,
             said: Default::default(),
             chain_named: None,
             waiting: Default::default(),
@@ -1096,6 +1106,7 @@ impl Session {
             account: state.account.clone(),
             driven_by: state.driven_by.clone(),
             last_prompt_sent: state.last_prompt_sent,
+            prompts: state.prompts,
             hidden: self.hidden,
             topic: state.topic.clone(),
             supervisor: self.is_supervisor(),
@@ -1790,9 +1801,15 @@ impl Session {
         self.state.locked().keys
     }
 
-    /// Prompts the agent has reported since the session started.
+    /// Prompts the agent has reported since the session started, before a restart
+    /// of the daemon included.
     pub fn prompts(&self) -> u64 {
         self.state.locked().prompts
+    }
+
+    /// Counts a restored session's prompts on from `n`.
+    pub fn set_prompts(&self, n: u64) {
+        self.state.locked().prompts = n;
     }
 
     /// Whether an agent typed in the session's last prompt (`valk send`), so
@@ -2528,6 +2545,8 @@ impl Session {
             kind: self.kind,
             account: state.account.clone(),
             id: Some(self.id),
+            boot: None,
+            prompts: state.prompts,
             origin: state.origin.clone(),
             moved_to: state.moved_to.clone(),
         })

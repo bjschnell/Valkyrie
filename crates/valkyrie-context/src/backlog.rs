@@ -4,6 +4,7 @@
 
 use crate::{MAX_TITLE, file, project, shown, write_atomic};
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use valkyrie_proto::{
     Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, SessionId,
@@ -591,6 +592,49 @@ impl Backlog {
         item.updated = now;
         self.write(&item)?;
         Ok(item)
+    }
+
+    /// Links the items to their sessions again after the daemon restarted as `boot`:
+    /// `was` has the id each came back as, by the boot and id it had. An item
+    /// another session took since is of another boot, so it stays with that one;
+    /// one none of whose sessions came back stays as it was. Returns each item
+    /// linked again with the boot it was of, or why it couldn't be written.
+    pub fn restored(
+        &self,
+        was: &HashMap<(u64, SessionId), SessionId>,
+        boot: u64,
+    ) -> Vec<(u32, Result<u64>)> {
+        let mut relinked = Vec::new();
+        if was.is_empty() {
+            return relinked;
+        }
+        for mut item in self.load() {
+            let of = item.boot;
+            let now = |s: SessionId| was.get(&(of, s)).copied();
+            let back = item.sessions.iter().any(|&s| now(s).is_some());
+            if back {
+                item.sessions = item.sessions.iter().filter_map(|&s| now(s)).collect();
+                item.taken = item.taken.iter().filter_map(|&s| now(s)).collect();
+                item.joined = item
+                    .joined
+                    .iter()
+                    .filter_map(|&(s, at)| Some((now(s)?, at)))
+                    .collect();
+                item.boot = boot;
+            }
+            let filer = item.filed_by.and_then(|by| was.get(&by));
+            if let Some(&id) = filer {
+                item.filed_by = Some((boot, id));
+            } else if !back {
+                continue;
+            }
+            match self.write(&item) {
+                Ok(()) if back => relinked.push((item.id, Ok(of))),
+                Ok(()) => {}
+                Err(e) => relinked.push((item.id, Err(e))),
+            }
+        }
+        relinked
     }
 
     /// Records `dir` as the item's checkout: a worktree its taker made itself
@@ -1931,6 +1975,49 @@ mod tests {
         assert!(text.contains("- #2 one (shipped)") && !text.contains("How to drive"));
         b.delete(parent.id).unwrap();
         assert!(b.load().iter().all(|i| i.parent.is_none()));
+    }
+
+    /// Session ids start over with each boot, so only one of the item's own boot is
+    /// the session that was on it (#615).
+    #[test]
+    fn restored_sessions_go_back_to_their_own_items() {
+        let dir = Temp::new();
+        let b = Backlog::new(dir.path().join("b"));
+        let add = |title| {
+            b.add(&new(title, "", ItemKind::Bug), "human", 1)
+                .unwrap()
+                .id
+        };
+        let (own, stolen, gone) = (add("own"), add("stolen"), add("gone"));
+        b.launched(own, 5, 7, &[], None, 10).unwrap();
+        b.launched(own, 6, 7, &[], None, 11).unwrap();
+        b.taken(own, 4, 7, &[], None, None, None, 12).unwrap();
+        // Another boot's session 5, on it since.
+        b.launched(stolen, 5, 7, &[], None, 10).unwrap();
+        b.launched(stolen, 5, 8, &[], None, 20).unwrap();
+        b.launched(gone, 9, 7, &[], None, 10).unwrap();
+        let filed = b
+            .add_filed(&new("filed", "", ItemKind::Bug), "claude", Some((7, 5)), 1)
+            .unwrap()
+            .id;
+
+        // 6 and 9 didn't come back.
+        let was = HashMap::from([((7, 5), 1), ((7, 4), 2)]);
+        let relinked = b.restored(&was, 30);
+        assert!(
+            matches!(relinked[..], [(id, Ok(7))] if id == own),
+            "{relinked:?}"
+        );
+        let item = b.get(own).unwrap();
+        assert_eq!((item.boot, item.sessions.as_slice()), (30, &[1, 2][..]));
+        assert_eq!(item.taken, [2]);
+        assert_eq!(item.joined, [(1, 10), (2, 12)]);
+        assert_eq!(item.updated, 12, "a restart isn't news on the item");
+        let item = b.get(stolen).unwrap();
+        assert_eq!((item.boot, item.sessions.as_slice()), (8, &[5][..]));
+        let item = b.get(gone).unwrap();
+        assert_eq!((item.boot, item.sessions.as_slice()), (7, &[9][..]));
+        assert_eq!(b.get(filed).unwrap().filed_by, Some((30, 1)));
     }
 
     #[test]
