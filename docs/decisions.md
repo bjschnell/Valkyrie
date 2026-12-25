@@ -76,7 +76,7 @@ How it works:
    steps on stdin), from agents, from `valk decisions mine` when what you repeat is
    a procedure, and from `valk decisions learn <session>`, which reads what a
    session did. The daemon does that by itself when you approve a long job ("perfect,
-   ship it" after 15+ tool calls). When what you type matches a skill's title, the
+   ship it" after 15+ tool calls); an agent's `valk send` saying so doesn't count. When what you type matches a skill's title, the
    agent is told the skill may bear on it. Only what you typed is matched, not a
    task notification or a prompt Valkyrie sent itself. When a session that followed a skill hits a
    failure, the retro may propose the skill rewritten; accepting it replaces the old

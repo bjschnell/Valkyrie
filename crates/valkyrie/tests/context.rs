@@ -1211,6 +1211,130 @@ fn skills_are_indexed_patched_learned_and_exported() {
     drop(daemon);
 }
 
+/// Backlog #621: a long job is learned from when you approve it. The same words
+/// typed in with `valk send` (an orchestrator's "looks good, merge it") aren't your
+/// approval: no skill is proposed quoting them as yours.
+#[test]
+fn a_job_an_agent_approved_is_not_learned_from() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-approved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("repo"), dir.join("out"));
+    for d in [&bin, &repo.join(".git"), &out, &dir.join("run")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let exec: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(
+        dir.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+
+    let calls = out.join("calls");
+    let model = bin.join("model");
+    std::fs::write(
+        &model,
+        format!(
+            "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
+             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"kind\\\":\\\"skill\\\",\\\"title\\\":\\\"Ship the web bundle\\\",\\\"body\\\":\\\"1. npm run build.\\\"}}]}}\"}}'\n",
+            calls = calls.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&model, exec.clone()).unwrap();
+
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let said = "looks good, merge it";
+    // An agent that did a long job, approved by an agent's `valk send` or by you.
+    let run = |name: &str, send: bool| {
+        let transcript = out.join(format!("{name}.jsonl"));
+        let mut lines =
+            vec![serde_json::json!({"type":"user","message":{"content":"build the web bundle"}})];
+        for i in 0..valkyrie_context::skill::LEARN_MIN_CALLS {
+            let id = format!("w{i}");
+            lines.push(serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"npm run build"}}]}}));
+            lines.push(serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]}}));
+        }
+        lines.push(serde_json::json!({"type":"user","uuid":name,"message":{"content":said}}));
+        let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+        let hook = |event: &str, extra: &str| {
+            let payload = format!(
+                "{{\"hook_event_name\":\"{event}\",\"source\":\"startup\",\"session_id\":\"{name}\",\"transcript_path\":\"{}\"{extra}}}",
+                transcript.display()
+            );
+            sure_hook(&payload, &out.join(format!("{name}-hook.log")))
+        };
+        let mut prompt = hook("UserPromptSubmit", &format!(",\"prompt\":\"{said}\""));
+        if send {
+            // Sent again with each try: the daemon marks one prompt per send.
+            prompt = prompt.replacen(
+                "do ",
+                &format!(
+                    "do valk send \"$VALK_SESSION\" '{said}'; valk send \"$VALK_SESSION\" '\\r'; "
+                ),
+                1,
+            );
+        }
+        let script = bin.join(name).join("claude");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n{}sleep 0.3\n{prompt}sleep 0.3\n{}echo done > {}\nsleep 30\n",
+                hook("SessionStart", ""),
+                hook("Stop", ""),
+                out.join(format!("{name}-done")).display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, exec.clone()).unwrap();
+        let started = common::outside_session(BIN)
+            .args(["new", "--name", name, "--cwd"])
+            .args([&repo, Path::new("--"), &script])
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("VALK_SOCKET", dir.join("run/v.sock"))
+            .env("VALK_EXTRACTOR", &model)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+        wait_for(&out.join(format!("{name}-done")));
+    };
+    let store = valkyrie_context::Store::new(dir.join("state/valkyrie/context"));
+    let bodies = || -> Vec<String> { store.load(&repo).into_iter().map(|d| d.body).collect() };
+
+    run("sent", true);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(bodies(), [""; 0], "an agent's approval (#621)");
+
+    // The same words from you: learned from.
+    run("yours", false);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) && bodies().is_empty() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let got = bodies();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].contains(&format!(
+            "Learned from the session yours after you said “{said}”"
+        )),
+        "{got:?}"
+    );
+    // The learner takes turns in order: this is yours, the agent's never was asked about.
+    let asked = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(asked.matches("---").count(), 1, "{asked}");
+    drop(daemon);
+}
+
 /// DESIGN §6.5: an agent hears, with its next prompt, what the other agents in the
 /// same repository are doing, once, and which files they both edited.
 #[test]
