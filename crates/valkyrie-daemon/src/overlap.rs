@@ -35,9 +35,9 @@
 //! author date, or the poll that first saw it changed); then the lower session
 //! number. The owner hears nothing and its edit warnings about those lines go
 //! quiet; the other agent is told on its next prompt to build on the owner's
-//! version or keep out of those lines, and to ask the user if it can't. Only a
-//! later poll's clean merge of the two snapshots resolves it (or one session
-//! ending); that leaves an `untangled` line in both event logs and a record in
+//! version or keep out of those lines, and to ask the user if it can't. It's over
+//! once a later poll merges the two snapshots cleanly, one side's change lands
+//! with its pull request, or one session ends; that leaves an `untangled` line in both event logs and a record in
 //! the repository's `supervisor.jsonl`.
 //!
 //! One that won't settle goes to the user (backlog #350): still conflicting
@@ -45,7 +45,8 @@
 //! can't work around the owner's lines (`valk untangle`). The non-owner is
 //! flagged once it rests, both versions side by side, and the user picks:
 //! reassign the owner, fold its work into the owner's, or let both run until
-//! their pull requests meet ([`Registry::untangle_step`]).
+//! their pull requests meet ([`Registry::untangle_step`]). A conflict that's
+//! over takes its flag back, and the session rests as before (backlog #619).
 //!
 //! The same poll lays contract tripwires (backlog #351, [`crate::contract`]):
 //! new calls on one agent's branch to a definition another is changing, which
@@ -85,6 +86,29 @@ struct Place {
     /// Where its branch left the default one.
     fork: String,
     files: BTreeSet<String>,
+    /// Its branch's pull request merged: `files` leaves out what landed with it.
+    landed: bool,
+}
+
+/// Leaves out of `p` what merged with its pull request at commit `head`: only
+/// what the checkout changed since can still conflict (backlog #619). A squash
+/// merge, or a default branch not fetched since, doesn't show in the history
+/// `changes` reads. Nothing when the branch doesn't hold `head`.
+fn land(p: &mut Place, head: &str) {
+    if git_out(&p.checkout, &["merge-base", "--is-ancestor", head, "HEAD"]).is_err() {
+        return;
+    }
+    let args = ["diff", "--name-only", "--no-renames", "-z", head];
+    let untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let (Ok(since), Ok(new)) = (
+        git_raw(&p.checkout, &args),
+        git_raw(&p.checkout, &untracked),
+    ) else {
+        return;
+    };
+    let since: BTreeSet<&str> = since.split('\0').chain(new.split('\0')).collect();
+    p.files.retain(|f| since.contains(f.as_str()));
+    p.landed = true;
 }
 
 /// Session `session`'s place, from its `cwd`, and what differs there from the
@@ -128,6 +152,7 @@ fn changes(cwd: &Path, session: SessionId, name: String) -> Option<Place> {
         branch,
         fork,
         files,
+        landed: false,
     })
 }
 
@@ -1197,8 +1222,18 @@ fn judge<F: FnMut(&Path) -> Option<String>>(
         .map(|(i, j, shared)| {
             let verdict = match (snap(&places[i]), snap(&places[j])) {
                 (Some(a), Some(b)) => match conflicts(&places[i].checkout, &a, &b) {
-                    Some(c) if c.is_empty() => Verdict::Clean,
-                    Some(c) => Verdict::Clashes(c),
+                    Some(mut c) => {
+                        // The snapshots hold what landed too: that's a conflict
+                        // with the default branch now, not between these two.
+                        for p in [&places[i], &places[j]].into_iter().filter(|p| p.landed) {
+                            c.retain(|c| p.files.contains(&c.file));
+                        }
+                        if c.is_empty() {
+                            Verdict::Clean
+                        } else {
+                            Verdict::Clashes(c)
+                        }
+                    }
                     None => Verdict::Unknown,
                 },
                 _ => Verdict::Unknown,
@@ -1358,12 +1393,21 @@ impl Registry {
                 (info.id, info.name, info.cwd)
             })
             .collect();
-        let open_pr = self.watching.locked().open_branches();
+        let (open_pr, merged) = {
+            let w = self.watching.locked();
+            (w.open_branches(), w.merged_heads())
+        };
         let now = crate::session::now_ms() / 1000;
         let polled = tokio::task::spawn_blocking(move || {
             let places: Vec<Place> = asked
                 .into_iter()
-                .filter_map(|(session, name, cwd)| changes(&cwd, session, name))
+                .filter_map(|(session, name, cwd)| {
+                    let mut p = changes(&cwd, session, name)?;
+                    if let Some(head) = merged.get(&(p.repo.clone(), p.branch.clone())) {
+                        land(&mut p, head);
+                    }
+                    Some(p)
+                })
                 .collect();
             let mut snaps = Snaps::new(snapshot);
             let pairs = judge(&places, &mut snaps);
@@ -1420,12 +1464,32 @@ impl Registry {
         }
         for c in &closed {
             self.untangled(c, now);
+            self.lower_flag(c);
         }
         self.raise_tangles();
         if changed {
             self.host.changed.notify_one();
         }
         notes.len()
+    }
+
+    /// Takes back the flag a conflict that's over raised, if its session still
+    /// shows it (backlog #619). Another of that session's conflicts whose flag
+    /// this one replaced is raised again by the next `raise_tangles`.
+    fn lower_flag(&self, c: &Closed) {
+        let Some(seq) = c.tangle.escalated.as_ref().and_then(|e| e.seq) else {
+            return;
+        };
+        let other = c.tangle.other();
+        if !self.get(other).is_ok_and(|s| s.unflag(seq)) {
+            return;
+        }
+        let mut u = self.untangling.locked();
+        for t in u.tangles.values_mut().filter(|t| t.other() == other) {
+            if let Some(esc) = &mut t.escalated {
+                esc.seq = None;
+            }
+        }
     }
 
     /// Raises each conflict that went to the user on its non-owner, once that
@@ -1711,6 +1775,7 @@ mod tests {
             branch: format!("feat/{name}"),
             fork: "f0rk".into(),
             files: files.iter().map(|f| (*f).to_owned()).collect(),
+            landed: false,
         }
     }
 
@@ -2291,7 +2356,7 @@ fn the_poll_runs_nothing_a_checkout_names() {
 mod watch_tests {
     use std::path::Path;
     use std::process::Command;
-    use valkyrie_proto::{Reply, Size, SpawnSpec, StepAction};
+    use valkyrie_proto::{AgentState, Reply, Size, SpawnSpec, StepAction};
 
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
@@ -2856,6 +2921,107 @@ mod watch_tests {
                 &"leave".into(),
                 &"resolved".into()
             )
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A repository with `src/foo.rs` on main and two worktrees that changed it:
+    /// feat/api, which committed first and so owns the conflict, and feat/web.
+    fn tangled(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let _ = std::fs::remove_dir_all(dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        write(&repo, "src/foo.rs", "one\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let wt = |name: &str| {
+            let path = dir.join(name);
+            let branch = format!("feat/{name}");
+            let at = path.to_str().unwrap();
+            git(&repo, &["worktree", "add", "-q", "-b", &branch, at]);
+            write(&path, "src/foo.rs", &format!("{name}\n"));
+            path
+        };
+        let (api, web) = (wt("api"), wt("web"));
+        git(
+            &api,
+            &["commit", "-q", "-am", "api", "--date=@1000000000 +0000"],
+        );
+        (api, web)
+    }
+
+    /// Backlog #619: the owner's session ends, so nobody is left to conflict
+    /// with: the other one's flag goes, and it can be prompted again.
+    #[tokio::test]
+    async fn a_conflicts_flag_goes_when_the_other_session_ends() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-unflag-{}", std::process::id()));
+        let (api, web) = tangled(&dir);
+        let registry = registry(&dir);
+        let (a, w) = (agent(&registry, &api, "api"), agent(&registry, &web, "web"));
+        let before = w.info().status.state;
+        registry.watch_overlaps().await;
+        registry.untangle(w.info().id, "stuck on it").unwrap();
+        assert_eq!(w.info().status.state, AgentState::Blocked);
+
+        a.kill();
+        for _ in 0..200 {
+            if a.exited() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(a.exited());
+        registry.watch_overlaps().await;
+        assert_eq!(w.info().status.state, before, "{:?}", w.info().status);
+        assert_eq!((w.flag(), w.info().overlap), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #619: the owner's pull request merged and its session stays open.
+    /// Its commits are on main, though a squash merge (or a main not fetched yet)
+    /// leaves them off the branch's history: no conflict between the two agents.
+    /// What it changes after that counts again.
+    #[tokio::test]
+    async fn a_conflicts_flag_goes_when_the_others_pr_merges() {
+        use crate::lock::Locked;
+        use crate::work::Pr;
+        let dir = std::env::temp_dir().join(format!("valkyrie-landed-{}", std::process::id()));
+        let (api, web) = tangled(&dir);
+        let registry = registry(&dir);
+        let (a, w) = (agent(&registry, &api, "api"), agent(&registry, &web, "web"));
+        let before = w.info().status.state;
+        registry.watch_overlaps().await;
+        registry.untangle(w.info().id, "stuck on it").unwrap();
+        assert_eq!(w.info().status.state, AgentState::Blocked);
+
+        let url = "https://github.com/o/r/pull/1";
+        let root = valkyrie_context::project::root(&api);
+        let saw = |pr: &Pr| {
+            let branch = Some("feat/api".to_owned());
+            let mut watching = registry.watching.locked();
+            watching.saw(url, root.clone(), None, branch, pr, 100);
+        };
+        saw(&Pr::Open {
+            url: url.into(),
+            failed: Vec::new(),
+            conflicts: None,
+            head: crate::work::head_commit(&api).unwrap(),
+            settled: true,
+            author: "me".into(),
+        });
+        registry.watch_overlaps().await;
+        assert_eq!(w.info().status.state, AgentState::Blocked, "only open");
+        saw(&Pr::merged(url));
+        registry.watch_overlaps().await;
+        assert_eq!(w.info().status.state, before, "{:?}", w.info().status);
+        assert_eq!((a.info().overlap, w.info().overlap), (None, None));
+
+        write(&api, "src/foo.rs", "api again\n");
+        assert_eq!(
+            registry.watch_overlaps().await,
+            2,
+            "new work conflicts anew"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
