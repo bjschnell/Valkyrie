@@ -55,10 +55,11 @@ Press `,` to open the settings panel. You can change:
   ([Automatic updates](install.md#automatic-updates)). The daemon keeps it, as it
   keeps the web server; the TUI calls it Auto-update, and the web app has it
   under Settings → Updates.
-- PR reviews (`piece_reviews`, `on`/`off`, on by default): a second agent
+- PR reviews (`piece_reviews`, `on`/`off`, off by default): a second agent
   [reviews each piece's pull request](supervisor.md#a-review-before-you-merge-a-piece)
-  before you're asked to merge it. Off saves quota. The daemon keeps it; the web app
-  has it under Settings → Features.
+  before you're asked to merge it. Each review is
+  another agent's run on your quota, so you turn it on yourself. The daemon keeps it;
+  the web app has it under Settings → Features.
 
 ## Steering per folder
 

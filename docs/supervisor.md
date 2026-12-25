@@ -181,9 +181,21 @@ the whole feature and hand it to you.
 
 ## A review before you merge a piece
 
-When the pull request of a feature's piece goes green, a second agent that didn't
-write it checks it against the piece, its "Done when" list above all, before you're
-asked to merge. If the change shows on screen, it opens the app as a throwaway copy,
+Off by default, because each review is another agent's run on your quota. You choose per
+feature:
+
+- **Web**: tick **Have a second agent review each PR** when you start its feature
+  orchestrator, or later on the feature's item.
+- **TUI**: starting a feature orchestrator (`↩` or `L`) opens a window with a
+  **reviews** row, and `V` on the feature turns them on or off later.
+
+Only you can change it, not an agent. A feature you haven't chosen for follows
+**PR reviews** in the TUI's settings (`,`), **Settings → Features** in the web app, or
+`piece_reviews` in `settings.toml`.
+
+With it on, when the pull request of a feature's piece goes green, a second agent that
+didn't write it checks it against the piece, its "Done when" list above all, before
+you're asked to merge. If the change shows on screen, it opens the app as a throwaway copy,
 never the one you're using. It runs on the piece's agent and model, in a session of its
 own called `review PR #12` that you can watch, and a worktree beside the repository
 (`<repo>-review-pr-12`) that goes away once the pull request merges or closes.
@@ -205,27 +217,15 @@ own called `review PR #12` that you can watch, and a worktree beside the reposit
 - A reviewer can't push or merge, and can't type into other sessions. That guards
   against mistakes: it isn't a sandbox.
 
-Each review is another agent's run, so it uses more quota. You choose per feature:
-
-- **Web**: tick **Have a second agent review each PR** when you start its feature
-  orchestrator, or later on the feature's item.
-- **TUI**: starting a feature orchestrator (`↩` or `L`) opens a window with a
-  **reviews** row, and `V` on the feature turns them on or off later.
-
-Only you can change it, not an agent. A feature you haven't chosen for follows the
-**PR reviews** setting.
-
 None starts once the 5-hour window is at 70%, by the last reading Valkyrie has. That
 pull request goes to you without a review, and its next head can have one after the
 window resets. With no reading yet, nothing holds it. To spend less on each, set
 `review_model` in `settings.toml` (`sonnet`, say): Claude reviewers then run on it in
 place of the piece's model.
 
-For every feature that doesn't say, turn it off to save quota with **PR reviews** in the TUI's settings (`,`), or
-**Settings → Features** in the web app. Off, past `quota_hold`, or with the supervisor
-or Context off, no review starts and no merge waits for one; the feature orchestrator still
-checks each piece itself. A piece you keep for yourself is never reviewed, and a review
-under way stops when you keep it.
+Off, past `quota_hold`, or with the supervisor or Context off, no review starts and no
+merge waits for one; the feature orchestrator still checks each piece itself. A piece
+you keep for yourself is never reviewed, and a review under way stops when you keep it.
 
 ## A second look at a stuck agent
 
