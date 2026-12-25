@@ -98,3 +98,6 @@ Constraints:
   - Bodies lose control characters and bidi overrides, as decisions do.
 - **Open:** whether Valkyrie-launched Claude sessions should also load active skills natively, through a per-session plugin directory, so the `Skill` tool sees them. The index works without it.
 - **Reads are seen in Claude transcripts of Valkyrie sessions only.** A skill only Codex sessions, a `claude` outside Valkyrie, or you read looks unread, as does every skill with the Context setting off (agents never see the index); the question comes first, so keeping it is one key.
+
+## Outcome: an agent's approval isn't yours (2026-12-24)
+An approval typed in with `valk send` (an orchestrator's "looks good, merge it") was read as yours, and the skill it proposed quoted it as your words. A job is now learned from only when you typed the approval (#621), as the correction reader has done since #552.

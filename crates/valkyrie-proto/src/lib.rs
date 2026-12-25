@@ -21,6 +21,7 @@ pub mod labels;
 pub mod layout;
 pub mod memory;
 pub mod pastes;
+pub mod place;
 pub mod quota;
 pub mod remote;
 pub mod report;
@@ -70,6 +71,7 @@ pub use job::{
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use memory::{HeldStart, LowMemory};
+pub use place::{PlaceAt, Placed, place};
 pub use quota::{PlanQuota, Quota, QuotaLimit};
 pub use report::{Place, PushPolicy, RunReport, Unattended};
 pub use repos::{

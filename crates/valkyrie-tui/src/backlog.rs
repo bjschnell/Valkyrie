@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use valkyrie_proto::flow::{Panel, Seen, flow};
 use valkyrie_proto::{
     AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
-    Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
+    PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -806,6 +806,8 @@ pub(crate) enum Do {
     Return(u32),
     /// Keep a piece for the user (`true`) or hand it back: `ItemChange::Mine`.
     Mine(u32, bool),
+    /// Somewhere else in its lane, or back in priority order: `ItemChange::Place`.
+    Place(u32, PlaceAt),
     Delete(u32),
     Add {
         kind: ItemKind,
@@ -1157,6 +1159,17 @@ impl Page {
                 }),
                 b"q" | b"b" | [0x03] => out.push(Do::Close),
                 b"\x1b" if whole => out.push(Do::Close),
+                // A held key's presses can come in one read: one move of that many.
+                b"<" | b">" => {
+                    let more = keys.iter().take_while(|k| **k == key[0]).count();
+                    keys = &keys[more..];
+                    if here.is_none() {
+                        continue;
+                    }
+                    out.push(self.reorder(rows, key == b"<", more + 1));
+                    // The rows change under the cursor, as a fold's do.
+                    break;
+                }
                 _ => {
                     let Some((lane, item)) = here.filter(|(l, _)| *l != Lane::Fold) else {
                         continue;
@@ -1176,6 +1189,51 @@ impl Page {
             None => {}
         }
         out
+    }
+
+    /// Moves the selected item `by` rows up or down its part of the board: a lane, and
+    /// of the backlog's the ready ones or the waiting ones, which stay apart.
+    fn reorder(&self, rows: &[(Lane, Item)], up: bool, by: usize) -> Do {
+        if self.filter.is_work() {
+            return Do::Say("the order is changed on the Backlog page".into());
+        }
+        if !self.search.query.is_empty() {
+            return Do::Say("clear the search to move it: esc".into());
+        }
+        let part = |(l, i): &(Lane, Item)| (*l, *l == Lane::Backlog && !i.blocked_by.is_empty());
+        let (lane, item) = &rows[self.cursor];
+        let num = item.number;
+        match lane {
+            Lane::Done => return Do::Say(format!("#{num} is done: the newest are first")),
+            Lane::Proposed => return Do::Say("accept it first: a".into()),
+            _ => {}
+        }
+        let mine = part(&rows[self.cursor]);
+        let start = rows.iter().position(|r| part(r) == mine).unwrap_or(0);
+        let mut rest: Vec<&Item> = rows
+            .iter()
+            .filter(|r| part(r) == mine)
+            .map(|(_, i)| i)
+            .collect();
+        let from = self.cursor - start;
+        let to = match up {
+            true => from.saturating_sub(by),
+            false => (from + by).min(rest.len() - 1),
+        };
+        if to == from {
+            let end = if up { "first" } else { "last" };
+            return Do::Say(format!("#{num} is already {end} here"));
+        }
+        rest.remove(from);
+        let at = match rest.get(to) {
+            // The top of what's ready is the top of everything.
+            Some(_) if to == 0 && mine == (Lane::Backlog, false) => PlaceAt::Top,
+            Some(next) => PlaceAt::Before { id: next.id },
+            None => PlaceAt::After {
+                id: rest[to - 1].id,
+            },
+        };
+        Do::Place(item.id, at)
     }
 
     /// The repository a launch offer is about: the selected item's.
@@ -1270,6 +1328,11 @@ impl Page {
                 Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
             }
             b"K" => Do::Mine(id, !item.kept()),
+            b"P" if item.place.is_none() => Do::Say(format!("#{num} is in priority order")),
+            b"P" if item.closed() => {
+                Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
+            }
+            b"P" => Do::Place(id, PlaceAt::Priority),
             // Up toward p0, down toward p3; nothing past either end.
             b"+" | b"=" | b"-" if lane != Lane::Done => {
                 let at = Priority::ALL.iter().position(|&p| p == item.priority);
@@ -1466,7 +1529,7 @@ impl Page {
         } else if self.filter.is_work() {
             "[ ] tabs · j/k move"
         } else {
-            "[ ] filter · j/k move"
+            "[ ] filter · j/k move · </> reorder"
         };
         let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
         let open = rows
@@ -2132,6 +2195,12 @@ fn detail_lines(
             " K keeps it for yourself, with no separate review of its PR".fg(t.muted),
         ));
     }
+    // Not on Work's tabs (`said` is None there): the order is the board's.
+    if said.is_some() && item.place.is_some() && !item.closed() {
+        out.push(Line::from(
+            " placed by you: P puts it back in priority order".fg(t.muted),
+        ));
+    }
     if !blocked.is_empty() {
         out.push(Line::from(
             format!(" after {}, not finished yet", blocked.join(", ")).fg(t.muted),
@@ -2219,6 +2288,7 @@ mod tests {
 
     fn item(id: u32, updated: u64) -> Item {
         Item {
+            place: None,
             parent: None,
             pr_merged: false,
             priority: Default::default(),
@@ -3677,5 +3747,71 @@ mod tests {
         assert!(
             matches!(&page.keys(b"+", &rows, &[], 7)[..], [Do::Say(s)] if s.contains("already p0"))
         );
+    }
+
+    /// Backlog #579.
+    #[test]
+    fn angle_brackets_move_an_item_within_its_part_of_the_board() {
+        let mut waits = item(4, 1);
+        waits.blocked_by = vec![1];
+        let mut waits_too = item(5, 1);
+        waits_too.blocked_by = vec![1];
+        let mut done = item(6, 1);
+        done.status = ItemStatus::Shipped;
+        let all = [item(1, 1), item(2, 1), item(3, 1), waits, waits_too, done];
+        let rows = rows(&all, &[], 7);
+        let ids: Vec<u32> = rows.iter().map(|(_, i)| i.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6]);
+        let mut page = Page::default();
+        let mut press = |at: usize, keys: &[u8]| {
+            page.cursor = at;
+            page.keys(keys, &rows, &[], 7)
+        };
+        assert_eq!(press(2, b"<"), [Do::Place(3, PlaceAt::Before { id: 2 })]);
+        // Held down, and past the end: as far as its part goes.
+        assert_eq!(press(2, b"<<<<"), [Do::Place(3, PlaceAt::Top)]);
+        assert_eq!(press(0, b">"), [Do::Place(1, PlaceAt::Before { id: 3 })]);
+        assert_eq!(press(0, b">>>"), [Do::Place(1, PlaceAt::After { id: 3 })]);
+        // The top of what waits isn't the top of everything.
+        assert_eq!(press(4, b"<"), [Do::Place(5, PlaceAt::Before { id: 4 })]);
+        for (at, key, says) in [
+            (0, b"<", "already first"),
+            (2, b">", "already last"),
+            (3, b"<", "already first"),
+            (5, b"<", "is done"),
+        ] {
+            assert!(matches!(&press(at, key)[..], [Do::Say(s)] if s.contains(says)));
+        }
+        page.cursor = 1;
+        page.search.query = "x".into();
+        assert!(
+            matches!(&page.keys(b"<", &rows, &[], 7)[..], [Do::Say(s)] if s.contains("search"))
+        );
+    }
+
+    #[test]
+    fn a_placed_item_says_so_and_p_puts_it_back() {
+        let mut i = item(1, 1);
+        let said = |i: &Item| -> String {
+            detail_lines(
+                i,
+                Lane::Backlog,
+                Some("ready"),
+                None,
+                None,
+                &[],
+                0,
+                &crate::theme::DRACULA,
+            )
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect()
+        };
+        let press = |i: &Item| Page::default().keys(b"P", &[(Lane::Backlog, i.clone())], &[], 7);
+        assert!(!said(&i).contains("placed by you"));
+        assert!(matches!(&press(&i)[..], [Do::Say(_)]));
+        i.place = Some(valkyrie_proto::Placed { band: 0, at: 1 });
+        assert!(said(&i).contains("P puts it back in priority order"));
+        assert_eq!(press(&i), [Do::Place(1, PlaceAt::Priority)]);
     }
 }

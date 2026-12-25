@@ -2,6 +2,7 @@
 // rather than dragged between columns, so it can't fall out of step.
 
 import { ITEM_KINDS } from "../proto";
+import { bySpot, spot } from "./place";
 import type { Item, ItemChange, ItemFacts, ItemKind, ItemNote, KeptItem, LaunchOffer, Priority, SessionInfo, ShippedItem } from "../proto";
 
 export type Lane = "proposed" | "needs" | "running" | "review" | "backlog" | "done";
@@ -234,10 +235,10 @@ export function progress(item: Item, items: Item[]): [number, number] {
 export const itemNo = (items: Item[], id: number): number => items.find((i) => i.id === id)?.number ?? id;
 
 /** The order to work items in, as the daemon's `order`: those waiting on nothing,
- * then by priority, then the oldest. */
+ * then by priority, then the oldest, one the user placed where they put it. */
 export function order(items: Item[]): (a: Item, b: Item) => number {
   const waits = (i: Item) => (waitingOn(i, items).length ? 1 : 0);
-  return (a, b) => waits(a) - waits(b) || priority(a).localeCompare(priority(b)) || a.id - b.id;
+  return (a, b) => waits(a) - waits(b) || bySpot(spot(a), spot(b));
 }
 
 /** Items by lane, each in the order to work it (`order`); the done ones newest

@@ -39,6 +39,7 @@ import type {
   ItemFacts,
   Modes,
   NewItem,
+  PlaceAt,
   LaunchOffer,
   LowMemory,
   PlanQuota,
@@ -70,6 +71,7 @@ import { shrinkImage } from "./lib/shrink";
 import { HASH, itemHash } from "./lib/routes";
 import { diskPushed, type DiskLow } from "./lib/attention";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
+import { placed } from "./lib/place";
 import { editPatch, landed, overlay, statusToast, type Change, type Lists, type StatusSaid } from "./lib/optimistic";
 import { answeringLabel, batchSummary, choicesKey, type Answering } from "./lib/answering";
 import {
@@ -2168,6 +2170,22 @@ export function editItem(id: number, change: Extract<ItemChange, { do: "edit" }>
     },
   };
   hold(`Saved #${itemNo(itemsOn(get(), host), id)}`, { t: "item", id, patch: editPatch(change) }, () => sendChange(id, change, host), retry, host);
+}
+
+/** Moves a backlog item within its lane, or back to priority order (#579), at once
+ * and with Undo, since a drag is easily made by accident on a phone. */
+export function placeItem(id: number, to: PlaceAt, host: string = HOME): void {
+  const items = itemsOn(get(), host);
+  const places = placed(items, id, to);
+  if (!places) return toast("That item is gone from the list");
+  const no = `#${itemNo(items, id)}`;
+  hold(
+    to.at === "priority" ? `${no} back in priority order` : `Moved ${no}`,
+    places.map(([id, place]) => ({ t: "item", id, patch: { place } })),
+    () => sendChange(id, { do: "place", to }, host),
+    undefined,
+    host,
+  );
 }
 
 const failedKey = (id: number, host: string) => (host === HOME ? `${id}` : `${id}@${host}`);

@@ -1,7 +1,7 @@
 //! The backlog (DESIGN §8.12): bugs, features, chores, spikes and tech debt written down for later,
 //! each of which can start an agent session on itself.
 
-use crate::SessionId;
+use crate::{PlaceAt, Placed, SessionId};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -132,6 +132,10 @@ pub struct Item {
     pub status: ItemStatus,
     #[serde(default)]
     pub priority: Priority,
+    /// Where the user put it by hand (backlog #579), which it sorts by instead of
+    /// its priority; the priority stays as it is, and changing it clears this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Placed>,
     /// Items to finish first. Advisory: one still open sorts this below the ready
     /// ones and is named in its brief, but nothing refuses a take or launch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -282,15 +286,14 @@ impl Item {
 }
 
 /// The order to work items in, the first first: those waiting on nothing, then by
-/// priority, then the oldest. Every client sorts a lane by it, so the top of the
+/// priority, then the oldest, one the user placed where they put it. Every client sorts a lane by it, so the top of the
 /// backlog is the same wherever you look.
 pub fn order(items: &[Item]) -> impl Fn(&Item, &Item) -> std::cmp::Ordering + '_ {
     move |a, b| {
         let waits = |i: &Item| !i.waiting_on(items).is_empty();
         waits(a)
             .cmp(&waits(b))
-            .then(a.priority.cmp(&b.priority))
-            .then(a.id.cmp(&b.id))
+            .then_with(|| a.sorts_at().cmp(&b.sorts_at()))
     }
 }
 
@@ -850,6 +853,9 @@ pub enum ItemChange {
     /// Keeps an unfinished piece of a feature for the user, or hands it back to the
     /// feature's orchestrator (backlog #572): the user only.
     Mine { on: bool },
+    /// Puts an unfinished item somewhere else in its lane, or back where its priority
+    /// has it (backlog #579): the user only.
+    Place { to: PlaceAt },
 }
 
 /// A ready item the supervisor offers to start: open,

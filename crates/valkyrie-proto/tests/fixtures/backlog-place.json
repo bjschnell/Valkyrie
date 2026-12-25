@@ -1,0 +1,15 @@
+[
+  { "name": "nothing placed: priority, then the oldest", "items": [[1, "p2"], [2, "p0"], [3, "p1"], [4, "p1"]], "steps": [], "order": [2, 3, 4, 1] },
+  { "name": "a drop before an item sits right there, over a higher priority", "items": [[1, "p1"], [2, "p1"], [3, "p3"]], "steps": [{ "id": 3, "to": { "at": "before", "id": 2 } }], "order": [1, 3, 2] },
+  { "name": "a new p0 goes above an item dropped among the p2s", "items": [[1, "p2"], [2, "p2"], [3, "p3"]], "steps": [{ "id": 3, "to": { "at": "before", "id": 1 } }, { "add": [4, "p0"] }], "order": [4, 3, 1, 2] },
+  { "name": "a new p0 goes above one dropped between the p0s and the p2s", "items": [[1, "p0"], [2, "p2"], [3, "p3"]], "steps": [{ "id": 3, "to": { "at": "before", "id": 2 } }, { "add": [4, "p0"] }], "order": [1, 4, 3, 2] },
+  { "name": "a new p0 stays below one dragged to the very top", "items": [[1, "p2"], [2, "p2"], [3, "p3"]], "steps": [{ "id": 3, "to": { "at": "top" } }, { "add": [4, "p0"] }], "order": [3, 4, 1, 2] },
+  { "name": "a new p0 stays below one dragged above a p0", "items": [[1, "p0"], [2, "p0"], [3, "p3"]], "steps": [{ "id": 3, "to": { "at": "before", "id": 2 } }, { "add": [4, "p0"] }], "order": [1, 3, 2, 4] },
+  { "name": "the last one put on top is on top", "items": [[1, "p2"], [2, "p2"], [3, "p2"]], "steps": [{ "id": 2, "to": { "at": "top" } }, { "id": 3, "to": { "at": "top" } }], "order": [3, 2, 1] },
+  { "name": "dropped last, below lower priorities", "items": [[1, "p0"], [2, "p2"], [3, "p3"]], "steps": [{ "id": 1, "to": { "at": "after", "id": 3 } }], "order": [2, 3, 1] },
+  { "name": "dropped last under a p0, a p3 lets a new p0 go above it", "items": [[1, "p0"], [3, "p3"]], "steps": [{ "id": 3, "to": { "at": "top" } }, { "id": 3, "to": { "at": "after", "id": 1 } }, { "add": [4, "p0"] }], "order": [1, 4, 3] },
+  { "name": "dropped last, one written down later goes after it", "items": [[1, "p2"], [2, "p2"]], "steps": [{ "id": 1, "to": { "at": "after", "id": 2 } }, { "add": [3, "p2"] }], "order": [2, 1, 3] },
+  { "name": "back to priority order", "items": [[1, "p1"], [2, "p2"], [3, "p3"]], "steps": [{ "id": 3, "to": { "at": "top" } }, { "id": 3, "to": { "at": "priority" } }], "order": [1, 2, 3] },
+  { "name": "beside a placed one", "items": [[1, "p2"], [2, "p2"], [3, "p2"], [4, "p2"]], "steps": [{ "id": 4, "to": { "at": "before", "id": 1 } }, { "id": 3, "to": { "at": "before", "id": 4 } }, { "id": 2, "to": { "at": "before", "id": 1 } }], "order": [3, 4, 2, 1] },
+  { "name": "a filter hides #2 and #4: dropping #5 before #3 leaves them where they were", "items": [[1, "p1"], [2, "p1"], [3, "p2"], [4, "p2"], [5, "p3"]], "steps": [{ "id": 5, "to": { "at": "before", "id": 3 } }], "order": [1, 2, 5, 3, 4] }
+]

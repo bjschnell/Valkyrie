@@ -194,6 +194,8 @@ impl Registry {
                 }
                 ItemChange::Edit { .. } => caller.vouch("rewording an accepted backlog item")?,
                 ItemChange::Return => caller.vouch("returning a backlog item")?,
+                // Even one it filed: the order is the user's, as priority is.
+                ItemChange::Place { .. } => caller.vouch("moving a backlog item in its lane")?,
                 ItemChange::Status { status } => caller.vouch(match (current.status, status) {
                     (ItemStatus::Proposed, ItemStatus::Open) => "accepting a backlog item",
                     (_, ItemStatus::Shipped) => "shipping a backlog item",
