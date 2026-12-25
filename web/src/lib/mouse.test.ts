@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { Modes } from "../proto";
 import { cellAt, mouseBytes, wantsMouse, type MouseReport } from "./mouse";
+import { modes } from "./modes.testkit";
 
-const modes = (m: Partial<Modes> = {}): Modes => ({ app_cursor: false, bracketed_paste: false, alt_screen: false, ...m });
 const text = (bytes: number[] | null) => (bytes === null ? null : String.fromCharCode(...bytes));
 const at = (action: MouseReport["action"], x: number, y: number, more: Partial<MouseReport> = {}): MouseReport => ({
   action,

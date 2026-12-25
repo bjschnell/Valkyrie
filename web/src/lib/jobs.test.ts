@@ -65,7 +65,7 @@ describe("jobs", () => {
   });
 
   it("shows a job's fallback model beside its model, and the form sets and clears it", () => {
-    const pi: Job = { ...agentJob, run: { ...agentJob.run, agent: "pi", model: "qwen", fallback_model: "claude-haiku-5-5" } };
+    const pi: Job = { ...agentJob, run: { ...(agentJob.run as Extract<Job["run"], { kind: "agent" }>), agent: "pi", model: "qwen", fallback_model: "claude-haiku-5-5" } };
     expect(agentModel(pi)).toBe("pi qwen (fallback claude-haiku-5-5)");
     expect(describeRun(pi)).toMatch(/^pi qwen \(fallback claude-haiku-5-5\) as /);
     const d = toDraft(pi);
