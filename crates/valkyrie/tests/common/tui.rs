@@ -1,0 +1,334 @@
+//! The real TUI on a screen of its own, driven by the keys a person presses.
+//!
+//! Two throwaway daemons: one is the terminal, with `valk` running in a session of
+//! it, and the other is the one that `valk` is on. So what a test reads is the
+//! screen as the terminal has it, and the second daemon can be killed under the TUI.
+
+// Each test file compiles its own copy and uses what it needs of it.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+use tokio::runtime::Runtime;
+use valkyrie_proto::client::{Client, Pushes};
+use valkyrie_proto::{SessionId, Size, SpawnSpec};
+
+const BIN: &str = env!("CARGO_BIN_EXE_valk");
+/// The socket of the daemon the TUI is on, and of the terminal's.
+pub const ON: &str = "run/v.sock";
+const TERMINAL: &str = "run/term.sock";
+
+pub struct Tui {
+    /// The daemon the TUI is on.
+    pub on: Setup,
+    rt: Runtime,
+    terminal: Client,
+    _pushes: Pushes,
+    id: SessionId,
+}
+
+impl Tui {
+    /// The TUI on a fresh daemon, once `ready` has set that up, on its first screen.
+    pub fn open(name: &str, size: (u16, u16), ready: impl FnOnce(&Setup)) -> Tui {
+        let dir = std::env::temp_dir().join(format!("valk-tui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let setup = Setup {
+            repo: dir.join("app"),
+            dir,
+        };
+        for d in ["app/src", "run", "bin", "config/valkyrie"] {
+            std::fs::create_dir_all(setup.dir.join(d)).unwrap();
+        }
+        for d in ["", "run"] {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(setup.dir.join(d), mode).unwrap();
+        }
+        // Its web server would take the port the user's own listens on.
+        let settings = setup.dir.join("config/valkyrie/settings.toml");
+        std::fs::write(settings, "web_server = off\nupdates = off\n").unwrap();
+        // An agent is known by its program's name.
+        setup.program("claude", "exec sleep 600\n");
+        for quiet in ["notify-send", "xdg-open", "pw-play", "paplay", "aplay"] {
+            setup.program(quiet, "exit 0\n");
+        }
+        for gone in ["gh", "tailscale", "ssh", "curl"] {
+            setup.program(gone, "exit 1\n");
+        }
+        setup.git(&["init", "-q", "-b", "main"]);
+        std::fs::write(setup.repo.join("src/lib.rs"), "// lib\n").unwrap();
+        setup.git(&["add", "."]);
+        setup.git(&["commit", "-qm", "first"]);
+        // Each daemon is started by a `valk` that has gone by the time the TUI
+        // runs, so whatever ran the tests isn't an ancestor: it's a person's.
+        setup.valk(&["ls"]);
+        ready(&setup);
+        let rt = Runtime::new().unwrap();
+        let socket = setup.dir.join(TERMINAL);
+        let started = setup.command(TERMINAL).arg("ls").output().unwrap();
+        assert!(started.status.success(), "{started:?}");
+        let (terminal, pushes) = rt.block_on(Client::connect(&socket)).unwrap();
+        let id = rt
+            .block_on(terminal.spawn(setup.spec(size)))
+            .expect("the TUI starts")
+            .id;
+        let tui = Tui {
+            on: setup,
+            rt,
+            terminal,
+            _pushes: pushes,
+            id,
+        };
+        // Keys pressed before it has the terminal would be the shell's.
+        tui.sees(&["Home"]);
+        tui
+    }
+
+    /// The screen as it is, each run of spaces as one: a column moves, words don't.
+    pub fn screen(&self) -> String {
+        let text = self.rt.block_on(self.terminal.dump(self.id)).unwrap();
+        let line = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+        text.lines().map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Presses `keys`, as one read of the terminal.
+    pub fn keys(&self, keys: &str) {
+        self.terminal
+            .input(self.id, keys.as_bytes().to_vec())
+            .unwrap();
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        self.terminal.resize(self.id, Size { cols, rows }).unwrap();
+    }
+
+    /// Presses `keys` and waits for a screen with every one of `want`.
+    #[track_caller]
+    pub fn press(&self, keys: &str, want: &[&str]) -> String {
+        self.keys(keys);
+        self.until(&format!("{keys:?}"), |s| want.iter().all(|w| s.contains(w)))
+            .unwrap_or_else(|s| panic!("after {keys:?}, no {want:?} on:\n{s}"))
+    }
+
+    #[track_caller]
+    pub fn sees(&self, want: &[&str]) -> String {
+        self.press("", want)
+    }
+
+    /// Presses `keys` and waits until none of `gone` is on the screen.
+    #[track_caller]
+    pub fn leaves(&self, keys: &str, gone: &[&str]) -> String {
+        self.keys(keys);
+        self.until(keys, |s| !gone.iter().any(|w| s.contains(w)))
+            .unwrap_or_else(|s| panic!("after {keys:?}, still one of {gone:?} on:\n{s}"))
+    }
+
+    fn until(&self, _what: &str, ready: impl Fn(&str) -> bool) -> Result<String, String> {
+        let since = Instant::now();
+        loop {
+            let screen = self.screen();
+            if ready(&screen) {
+                return Ok(screen);
+            }
+            if since.elapsed() > Duration::from_secs(20) {
+                return Err(screen);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Setup {
+    /// Kills the daemons with their sessions, and deletes the folder.
+    fn drop(&mut self) {
+        kill_daemon(&self.dir, "daemon");
+        for _ in 0..5 {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The folder a test's daemon lives in, to set up before the TUI opens.
+pub struct Setup {
+    pub dir: PathBuf,
+    pub repo: PathBuf,
+}
+
+impl Setup {
+    pub fn valk(&self, args: &[&str]) -> String {
+        let ran = self.run(args);
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    }
+
+    pub fn run(&self, args: &[&str]) -> Output {
+        self.command(ON).args(args).output().unwrap()
+    }
+
+    /// Waits until the daemon's list of sessions to bring back has `name`.
+    pub fn saved(&self, name: &str) {
+        let since = Instant::now();
+        let state = self.dir.join("state/valkyrie");
+        while !std::fs::read_dir(&state).unwrap().flatten().any(|f| {
+            f.file_name().to_string_lossy().starts_with("restore")
+                && std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains(name))
+        }) {
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "{name} not saved"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn command(&self, socket: &str) -> Command {
+        let mut cmd = crate::common::outside_session(BIN);
+        cmd.current_dir(&self.repo)
+            .stdin(std::process::Stdio::null())
+            .env("VALK_SOCKET", self.dir.join(socket));
+        for (key, value) in self.env() {
+            cmd.env(key, value);
+        }
+        // A state folder is one daemon's.
+        if socket != ON {
+            cmd.env("XDG_STATE_HOME", self.dir.join("term-state"));
+        }
+        cmd
+    }
+
+    fn env(&self) -> Vec<(String, String)> {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let at = |d: &str| self.dir.join(d).display().to_string();
+        [
+            ("PATH", format!("{}:{path}", at("bin"))),
+            ("XDG_STATE_HOME", at("state")),
+            ("XDG_CONFIG_HOME", at("config")),
+            ("CLAUDE_CONFIG_DIR", at("claude")),
+            ("CODEX_HOME", at("codex")),
+            ("VALK_FOLLOW_MAIN", "off".into()),
+            ("VALK_JOBS_EVERY_MS", "50".into()),
+            ("SHELL", "/bin/sh".into()),
+            ("EDITOR", at("bin/ed")),
+            ("VISUAL", at("bin/ed")),
+            // Not there until something makes it, and gone with the rest.
+            ("HOME", at("home")),
+        ]
+        .map(|(k, v)| (k.to_owned(), v))
+        .into()
+    }
+
+    /// The TUI, as the terminal's session. It isn't told it is in one.
+    fn spec(&self, (cols, rows): (u16, u16)) -> SpawnSpec {
+        let line = format!(
+            "for v in $(env | grep -o '^VALK_[A-Z_]*'); do unset $v; done; \
+             export VALK_FOLLOW_MAIN=off VALK_SOCKET={}; exec {BIN}",
+            self.dir.join(ON).display()
+        );
+        let env = self.env();
+        SpawnSpec {
+            command: ["sh", "-c", &line].map(str::to_owned).into(),
+            cwd: Some(self.repo.clone()),
+            env: env.into_iter().map(|(k, v)| (k, Some(v))).collect(),
+            size: Size { cols, rows },
+            ..Default::default()
+        }
+    }
+
+    pub fn program(&self, name: &str, body: &str) {
+        let path = self.dir.join("bin").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(path, mode).unwrap();
+    }
+
+    pub fn git(&self, args: &[&str]) {
+        let status = crate::common::outside_session("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&self.repo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
+/// Kills each daemon of `dir` whose command line has `which`.
+pub fn kill_daemon(dir: &Path, which: &str) {
+    let within = format!("{}/", dir.display());
+    for pid in std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+    {
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let cmdline = String::from_utf8_lossy(&cmdline);
+        if cmdline.contains(&within) && cmdline.contains("daemon") && cmdline.contains(which) {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .status();
+        }
+    }
+}
+
+/// A session called `name` whose agent said each of `events` through its hooks.
+pub fn agent(s: &Setup, name: &str, events: &[&str]) {
+    let hooks: String = events
+        .iter()
+        .map(|e| format!("printf '%s\\n' '{e}' | {} hook claude\n", BIN))
+        .collect();
+    s.program(
+        &format!("{name}/claude"),
+        &format!("{hooks}echo '{name} here'\nexec cat\n"),
+    );
+    let program = s.dir.join("bin").join(name).join("claude");
+    s.valk(&["new", "--name", name, "--", program.to_str().unwrap()]);
+}
+
+pub const PROMPT: &str =
+    r#"{"hook_event_name":"UserPromptSubmit","session_id":"c1","prompt":"fix the login page"}"#;
+pub const ASKS: &str = r#"{"hook_event_name":"PermissionRequest","session_id":"c1","tool_name":"Bash","tool_input":{"command":"rm -r build"}}"#;
+pub const DONE: &str = r#"{"hook_event_name":"Stop","session_id":"c1","last_assistant_message":"The login page works again."}"#;
+
+/// Two items and a decision to review, a doc, and four sessions: one that asks, one
+/// at work, one that finished and a plain shell.
+pub fn busy(s: &Setup) {
+    s.valk(&[
+        "todo",
+        "add",
+        "-k",
+        "bug",
+        "The login page is blank",
+        "--body",
+        "On Safari.",
+    ]);
+    s.valk(&[
+        "todo",
+        "add",
+        "-k",
+        "feature",
+        "Export to CSV",
+        "--body",
+        "From the report.",
+    ]);
+    s.valk(&[
+        "doc",
+        "write",
+        "Rollout plan",
+        "-k",
+        "plan",
+        "Ship the canary first.",
+    ]);
+    s.valk(&[
+        "decide",
+        "--kind",
+        "gotcha",
+        "Clear the cache first",
+        "Else the old page shows.",
+    ]);
+    agent(s, "asker", &[PROMPT, ASKS]);
+    agent(s, "worker", &[PROMPT]);
+    agent(s, "finished", &[PROMPT, DONE]);
+    s.valk(&["new", "--name", "plain", "--", "sh"]);
+}
