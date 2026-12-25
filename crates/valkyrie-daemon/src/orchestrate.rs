@@ -811,6 +811,85 @@ mod tests {
         assert!(from_piece(), "its orchestrator is gone");
     }
 
+    /// Backlog #592: a wrap-up's "merge PR #12" is nobody's move until the poll read
+    /// the PR green: neither before its first read nor while its checks run. A
+    /// question beside it is.
+    #[tokio::test]
+    async fn a_merge_is_news_once_its_checks_pass() {
+        const URL: &str = "https://github.com/o/r/pull/12";
+        let w = World::new("orchestrate-checks");
+        let r = &w.registry;
+        let root = w.item(None, &[]);
+        let one = w.item(Some(root), &[]);
+        let (lead, agent) = (w.on(root), w.on(one));
+        work(&agent);
+        w.tick();
+        let pr = Some(URL);
+        let id = agent.info().id;
+        r.backlog
+            .locked()
+            .taken(one, id, r.boot, &[], None, pr, None, 2)
+            .unwrap();
+        let wraps = |you: &[&str]| {
+            agent.set_wrap(Some(valkyrie_proto::Wrap {
+                you: you.iter().map(|y| (*y).to_owned()).collect(),
+                ..Default::default()
+            }));
+        };
+        let poll = async |settled| {
+            let read = move |_: &Path, url: &str| crate::work::Pr::Open {
+                url: url.into(),
+                failed: Vec::new(),
+                conflicts: None,
+                head: String::new(),
+                settled,
+                author: String::new(),
+            };
+            r.ship_merged_prs(Arc::new(read)).await;
+        };
+        // The user's moves as they'd be with nobody driving the piece.
+        let yours = || {
+            r.reclassify(&agent);
+            r.supervisor.locked().context_on = Some(|| false);
+            let moves = r.compute_moves();
+            r.supervisor.locked().context_on = Some(|| true);
+            moves.into_iter().map(|m| m.text).collect::<Vec<_>>()
+        };
+        let none = Vec::<String>::new();
+        wraps(&["merge PR #12"]);
+        stop(&agent);
+        w.tick();
+        w.take(&lead);
+        assert_eq!(w.woken(&lead), none, "not read yet");
+        assert_eq!(yours(), none);
+        poll(false).await;
+        w.tick();
+        w.take(&lead);
+        assert_eq!(w.woken(&lead), none, "checks running");
+        assert_eq!(yours(), none);
+
+        poll(true).await;
+        for _ in 0..2 {
+            w.tick();
+            w.take(&lead);
+        }
+        let said = w.woken(&lead);
+        assert_eq!(said.len(), 1, "once: {said:?}");
+        assert!(said[0].starts_with("#2 work: waits: merge PR #12"));
+        assert_eq!(yours(), ["merge PR #12"]);
+
+        // Running again, with a question beside the merge.
+        poll(false).await;
+        work(&agent);
+        wraps(&["merge PR #12", "decide: pnpm or npm"]);
+        stop(&agent);
+        w.tick();
+        w.take(&lead);
+        let said = w.woken(&lead);
+        assert!(said[1].starts_with("#2 work: waits: decide: pnpm or npm"));
+        assert_eq!(yours(), ["decide: pnpm or npm"]);
+    }
+
     /// Backlog #588: news typed into the orchestrator whose turn never began is
     /// still news.
     #[tokio::test]
