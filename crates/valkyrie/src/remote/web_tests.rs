@@ -91,6 +91,9 @@ fn the_other_machines_web_app_opens_here_paired_until_the_tunnel_goes() {
                 "web --listen 127.0.0.1:8799 open --print"
             ]
         );
+        // It pairs only for a person at a terminal, so it's given one.
+        let paired = calls(dir).into_iter().find(|c| c.ends_with("open --print"));
+        assert!(paired.unwrap().contains(" -tt box "));
         let forward = format!(" -N -L 127.0.0.1:{port}:127.0.0.1:8799 box");
         assert!(calls(dir).iter().any(|c| c.ends_with(&forward)));
         println!("on {port}");
@@ -227,5 +230,32 @@ fn a_host_that_refuses_is_quoted_and_a_newer_one_is_named() {
         let socket = proxy.socket.clone();
         drop(proxy);
         assert!(!socket.exists());
+    });
+}
+
+/// The terminal is the TUI's once a connection got through: a password asked
+/// for on a reconnect would be typed into it.
+#[test]
+fn ssh_never_asks_on_the_terminal_once_connected() {
+    let test = concat!(
+        module_path!(),
+        "::ssh_never_asks_on_the_terminal_once_connected"
+    );
+    there(test, &[], async |dir, host| {
+        let hello = serde_json::json!({
+            "t": "ok", "req": 1,
+            "reply": { "t": "hello", "protocol": valkyrie_proto::PROTOCOL, "generation": 0 },
+        });
+        let reply = valkyrie_proto::codec::encode(&hello).unwrap();
+        std::fs::write(dir.join("home/reply"), reply).unwrap();
+        let proxy = Proxy::start(host, None).unwrap();
+        for _ in 0..2 {
+            proxy.handle().connect(&proxy.socket).await.unwrap();
+        }
+        let quiet: Vec<bool> = calls(dir)
+            .iter()
+            .map(|c| c.contains("BatchMode=yes"))
+            .collect();
+        assert_eq!(quiet, [false, true]);
     });
 }
