@@ -605,6 +605,11 @@ async fn a_rerun_that_cant_be_done_is_still_offered() {
     let why = w.refused(&p, seq, StepAction::Rerun).await;
     assert_eq!(why, "this commit was rerun once already");
     assert!(w.recorded().is_empty());
+
+    // Its other choice is still the user's.
+    w.take(&p, seq, StepAction::CiFix).await.unwrap();
+    let other = (StepAction::Rerun, StepAction::CiFix, None);
+    assert_eq!(w.recorded(), [other]);
 }
 
 /// Checks cancelled before they ran say nothing of the code: no log is read and
@@ -780,9 +785,9 @@ async fn a_step_from_elsewhere_or_not_ready_is_refused() {
     assert!(format!("{:#}", step_now.await.unwrap_err()).contains("has moved on"));
     assert!(w.recorded().is_empty() && w.calls("run rerun").is_empty());
 
-    let mut sup = w.registry.supervisor.locked();
-    sup.offers.get_mut(&p.id).unwrap().step = None;
-    drop(sup);
+    if let Some(offer) = w.registry.supervisor.locked().offers.get_mut(&p.id) {
+        offer.step = None;
+    }
     assert!(w.registry.flag_of(&p.session, p.id).unwrap().working);
     let why = w.refused(&p, seq, StepAction::CiFix).await;
     assert!(why.contains("still working out its step"), "{why}");
@@ -802,7 +807,7 @@ fn a_failures_log_is_its_own_jobs_and_its_end() {
     let long = format!("start{}end", "€".repeat(LOG_KEEP));
     put(
         "log-7",
-        &format!("test\ts\tmine\nlint\ts\ttheirs\ntest\ts\tmine too\n"),
+        "test\ts\tmine\nlint\ts\ttheirs\ntest\ts\tmine too\n",
     );
     put("log-8", &long);
     let failed = [
