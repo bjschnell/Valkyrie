@@ -27,7 +27,7 @@ use valkyrie_context::backlog::{self, Lead};
 use valkyrie_context::project;
 use valkyrie_proto::flow::{self, Branch, FlowState, Head, Seen};
 use valkyrie_proto::{
-    AgentState, DocKind, Item, ItemStatus, PromptSent, SessionId, SessionInfo, WorkSide,
+    AgentState, Doc, DocKind, Item, ItemStatus, PromptSent, SessionId, SessionInfo, WorkSide,
 };
 
 const EVERY: Duration = Duration::from_secs(5);
@@ -126,20 +126,53 @@ impl Book {
         if pieces.iter().all(|c| c.closed()) {
             return;
         }
-        let ready = pieces.iter().filter(|c| ready(c, items));
+        let keyed = pieces.iter().filter_map(|c| match c.kept() {
+            true => Some((c.id, KEPT.to_owned())),
+            false => ready(c, items).then(|| (c.id, READY.to_owned())),
+        });
         let told = Told {
             session,
             briefed: true,
-            pieces: ready.map(|c| (c.id, READY.to_owned())).collect(),
+            pieces: keyed.collect(),
             held: None,
             typing: None,
         };
         self.features.insert(item.id, told);
         self.save();
     }
+
+    /// The daemon restarted: what each orchestrator was told goes on under the id
+    /// it came back as. `relinked` and `was` are as `Backlog::restored` has them.
+    pub(crate) fn restored(
+        &mut self,
+        relinked: &[(u32, u64)],
+        was: &HashMap<(u64, SessionId), SessionId>,
+    ) {
+        self.features.retain(|id, told| {
+            let of = relinked.iter().find(|(item, _)| item == id);
+            let now = of.and_then(|(_, boot)| was.get(&(*boot, told.session)));
+            if let Some(now) = now {
+                told.session = *now;
+            }
+            now.is_some()
+        });
+        self.save();
+    }
+}
+
+/// Whether `now`, the key of a piece's news, only says that a turn ended which
+/// `told` was already about: a restored session doesn't know what it last said,
+/// so its stop reads plainer than it did (backlog #615).
+fn same_stop(told: &str, now: &str) -> bool {
+    let turn = now.strip_prefix("stopped: its turn ended ");
+    turn.is_some_and(|n| told.rsplit_once(' ').is_some_and(|(_, was)| was == n))
 }
 
 const READY: &str = "ready";
+/// A piece the user keeps (backlog #572): told along with other news, never on
+/// its own. Handed back, it's news.
+const KEPT: &str = "kept";
+const HANDED_BACK: &str = "handed back";
 
 /// Accepted, nobody on it, waiting on nothing.
 fn ready(i: &Item, items: &[Item]) -> bool {
@@ -166,6 +199,11 @@ fn news(
         if c.closed() {
             let is = c.status.as_str();
             out.insert(c.id, (is.to_owned(), format!("{name}: {is}")));
+            continue;
+        }
+        if c.kept() {
+            let line = format!("{name}: {}, leave it to them", backlog::KEPT);
+            out.insert(c.id, (KEPT.to_owned(), line));
             continue;
         }
         if ready(c, items) {
@@ -295,12 +333,32 @@ impl Registry {
         let Some(root) = item.parent.and_then(|p| items.iter().find(|i| i.id == p)) else {
             return Lead::default();
         };
+        // A doc is tied to the item its session joined last, so one the
+        // orchestrator wrote may sit under a piece it took (#587). It's known by
+        // its conversation, or by the name its launch gave it: a restart renumbers
+        // sessions and leaves the feature linked to none.
+        let wrote: Vec<u32> = self
+            .orchestrator_of(root, items)
+            .and_then(|id| self.get(id).ok())
+            .map(|s| self.plans_of(&s).iter().map(|p| p.id).collect())
+            .unwrap_or_default();
+        let launched_as = format!("#{} ", root.number);
+        let of_feature = |d: &Doc| {
+            d.item == Some(root.id)
+                || (root.children(items).iter().any(|c| d.item == Some(c.id))
+                    && (wrote.contains(&d.id)
+                        || d.session
+                            .as_ref()
+                            .is_some_and(|s| s.starts_with(&launched_as))))
+        };
         let docs = self.docs.locked().list().unwrap_or_default();
         Lead {
-            session: self.driven(items).get(&item.id).copied(),
+            session: (!item.kept())
+                .then(|| self.driven(items).get(&item.id).copied())
+                .flatten(),
             docs: docs
                 .into_iter()
-                .filter(|d| d.kind == DocKind::Plan && d.id > 0 && d.item == Some(root.id))
+                .filter(|d| d.kind == DocKind::Plan && d.id > 0 && of_feature(d))
                 .map(|d| (d.id, d.title))
                 .collect(),
         }
@@ -368,13 +426,15 @@ impl Registry {
 
     /// Wakes `me` with what of `now` it hasn't been told, once that has held
     /// still and it can be typed into.
-    fn tell(&self, root: &Item, me: SessionId, now: News, items: &[Item], settle: Duration) {
+    fn tell(&self, root: &Item, me: SessionId, mut now: News, items: &[Item], settle: Duration) {
         let Ok(session) = self.get(me) else { return };
         let mut book = self.orchestrators.locked();
         if book.features.get(&root.id).is_none_or(|t| t.session != me) {
             // It took the item, or an older daemon launched it. It knows where
             // things stand but not that the pieces nobody's on are its to start.
-            let pieces = now.iter().filter(|(_, (key, _))| key != READY);
+            let pieces = now
+                .iter()
+                .filter(|(_, (key, _))| key != READY && key != KEPT);
             let told = Told {
                 session: me,
                 pieces: pieces.map(|(id, (key, _))| (*id, key.clone())).collect(),
@@ -406,11 +466,26 @@ impl Registry {
             }
         }
         let told = book.features.get_mut(&root.id).expect("just put there");
+        for c in root.children(items) {
+            if told.pieces.get(&c.id).is_some_and(|k| k == KEPT) {
+                now.entry(c.id).or_insert_with(|| {
+                    let line = format!(
+                        "#{} {}: the user handed it back to you",
+                        c.number,
+                        backlog::one_line(&c.title)
+                    );
+                    (HANDED_BACK.to_owned(), line)
+                });
+            }
+        }
         let fresh: Vec<(&u32, &(String, String))> = now
             .iter()
-            .filter(|(id, (key, _))| told.pieces.get(id) != Some(key))
+            .filter(|(id, (key, _))| {
+                let was = told.pieces.get(id);
+                !was.is_some_and(|was| was == key || same_stop(was, key))
+            })
             .collect();
-        if fresh.is_empty() {
+        if fresh.iter().all(|(_, (key, _))| key == KEPT) {
             told.held = None;
             return;
         }
@@ -441,6 +516,10 @@ impl Registry {
         let agent = session.agent_behind().unwrap_or_default();
         if let Some(why) = self.quota_held(&agent, crate::session::now_ms() / 1000) {
             tracing::debug!(session = me, why, "orchestrator's news held");
+            return;
+        }
+        let what = format!("news for {}", info.name);
+        if (self.memory_held(&format!("news {me}"), &what, Some(me))).is_some() {
             return;
         }
         let root_dir = project::root(&info.cwd);
@@ -498,7 +577,9 @@ impl Registry {
                 .collect();
             let finished = !on.is_empty()
                 && on.iter().all(|i| {
-                    i.status == ItemStatus::Shipped && driven.get(&i.id).is_some_and(|by| *by != id)
+                    i.status == ItemStatus::Shipped
+                        && !i.mine
+                        && driven.get(&i.id).is_some_and(|by| *by != id)
                 });
             let shipped = on.iter().map(|i| i.updated * 1000).max().unwrap_or(0);
             let since = shipped.max(info.status.since_ms).max(info.last_input_ms);
@@ -610,8 +691,59 @@ mod tests {
 
         /// A stand-in agent on item `id`, at rest.
         fn on(&self, id: u32) -> Arc<Session> {
+            self.start(id, vec!["sleep".into(), "30".into()])
+        }
+
+        /// One a restarted daemon resumes: its program is called `claude`.
+        fn resumable(&self, id: u32) -> Arc<Session> {
+            use std::os::unix::fs::PermissionsExt;
+            let program = self.dir.join("claude");
+            if !program.exists() {
+                std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+                let runs = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&program, runs).unwrap();
+            }
+            let s = self.start(id, vec![program.to_str().unwrap().into()]);
+            s.set_conversation(Some(format!("c{id}")));
+            s
+        }
+
+        /// The daemon restarts, not by an upgrade: another boot, and session ids
+        /// from 1 again.
+        fn restart(&mut self) {
+            crate::restore::save_now(&self.registry).unwrap();
+            for s in self.registry.all() {
+                s.kill();
+            }
+            let (registry, _) = crate::new_registry(
+                self.dir.join("v.sock"),
+                &self.dir.join("state"),
+                Path::new("/bin/true"),
+                1,
+                0,
+                self.registry.boot + 1,
+                false,
+            )
+            .unwrap();
+            registry.supervisor.locked().context_on = Some(|| true);
+            crate::restore::restore(&registry, &registry.restore_file);
+            self.registry = registry;
+        }
+
+        /// The one session on item `id` now.
+        fn session_on(&self, id: u32) -> Arc<Session> {
+            let item = self.registry.backlog.locked().get(id).unwrap();
+            assert_eq!(
+                item.boot, self.registry.boot,
+                "still linked to the old boot"
+            );
+            assert_eq!(item.sessions.len(), 1, "{:?}", item.sessions);
+            self.registry.get(item.sessions[0]).unwrap()
+        }
+
+        fn start(&self, id: u32, command: Vec<String>) -> Arc<Session> {
             let spec = SpawnSpec {
-                command: vec!["sleep".into(), "30".into()],
+                command,
                 cwd: Some(self.repo.clone()),
                 name: None,
                 size: Size { cols: 80, rows: 10 },
@@ -763,6 +895,85 @@ mod tests {
         assert!(from_piece(), "its orchestrator is gone");
     }
 
+    /// Backlog #592: a wrap-up's "merge PR #12" is nobody's move until the poll read
+    /// the PR green: neither before its first read nor while its checks run. A
+    /// question beside it is.
+    #[tokio::test]
+    async fn a_merge_is_news_once_its_checks_pass() {
+        const URL: &str = "https://github.com/o/r/pull/12";
+        let w = World::new("orchestrate-checks");
+        let r = &w.registry;
+        let root = w.item(None, &[]);
+        let one = w.item(Some(root), &[]);
+        let (lead, agent) = (w.on(root), w.on(one));
+        work(&agent);
+        w.tick();
+        let pr = Some(URL);
+        let id = agent.info().id;
+        r.backlog
+            .locked()
+            .taken(one, id, r.boot, &[], None, pr, None, 2)
+            .unwrap();
+        let wraps = |you: &[&str]| {
+            agent.set_wrap(Some(valkyrie_proto::Wrap {
+                you: you.iter().map(|y| (*y).to_owned()).collect(),
+                ..Default::default()
+            }));
+        };
+        let poll = async |settled| {
+            let read = move |_: &Path, url: &str| crate::work::Pr::Open {
+                url: url.into(),
+                failed: Vec::new(),
+                conflicts: None,
+                head: String::new(),
+                settled,
+                author: String::new(),
+            };
+            r.ship_merged_prs(Arc::new(read)).await;
+        };
+        // The user's moves as they'd be with nobody driving the piece.
+        let yours = || {
+            r.reclassify(&agent);
+            r.supervisor.locked().context_on = Some(|| false);
+            let moves = r.compute_moves();
+            r.supervisor.locked().context_on = Some(|| true);
+            moves.into_iter().map(|m| m.text).collect::<Vec<_>>()
+        };
+        let none = Vec::<String>::new();
+        wraps(&["merge PR #12"]);
+        stop(&agent);
+        w.tick();
+        w.take(&lead);
+        assert_eq!(w.woken(&lead), none, "not read yet");
+        assert_eq!(yours(), none);
+        poll(false).await;
+        w.tick();
+        w.take(&lead);
+        assert_eq!(w.woken(&lead), none, "checks running");
+        assert_eq!(yours(), none);
+
+        poll(true).await;
+        for _ in 0..2 {
+            w.tick();
+            w.take(&lead);
+        }
+        let said = w.woken(&lead);
+        assert_eq!(said.len(), 1, "once: {said:?}");
+        assert!(said[0].starts_with("#2 work: waits: merge PR #12"));
+        assert_eq!(yours(), ["merge PR #12"]);
+
+        // Running again, with a question beside the merge.
+        poll(false).await;
+        work(&agent);
+        wraps(&["merge PR #12", "decide: pnpm or npm"]);
+        stop(&agent);
+        w.tick();
+        w.take(&lead);
+        let said = w.woken(&lead);
+        assert!(said[1].starts_with("#2 work: waits: decide: pnpm or npm"));
+        assert_eq!(yours(), ["decide: pnpm or npm"]);
+    }
+
     /// Backlog #588: news typed into the orchestrator whose turn never began is
     /// still news.
     #[tokio::test]
@@ -821,6 +1032,175 @@ mod tests {
         assert!(w.woken(&lead).is_empty(), "a permission is the user's");
     }
 
+    /// Backlog #572: a piece the user keeps. No agent off it launches it, types into
+    /// it or drops it; only its feature's agents are kept from taking it; and only
+    /// the user says whose it is.
+    #[tokio::test]
+    async fn a_kept_piece_is_left_to_the_user() {
+        use crate::context::{AS_CALLER, Caller};
+        *crate::backlog::AGENT_STANDIN.locked() = Some(vec!["sleep".into(), "30".into()]);
+        let w = World::new("orchestrate-kept");
+        let r = &w.registry;
+        let root = w.item(None, &[]);
+        let mine = w.item(Some(root), &[]);
+        let two = w.item(Some(root), &[]);
+        let side = w.item(None, &[]);
+        let (lead, helper) = (w.on(root), w.on(two));
+        let (stranger, agent) = (w.on(side), w.on(mine));
+        let act_as = |agent: Option<&'static str>, by: Option<&Arc<Session>>| {
+            let session = by.cloned();
+            AS_CALLER.with(|c| {
+                *c.borrow_mut() = Some(Box::new(move || Caller {
+                    agent: agent.map(str::to_owned),
+                    session: session.clone(),
+                    bridge: false,
+                    desktop: false,
+                }))
+            });
+        };
+        let keep = async |on| r.change_item(mine, ItemChange::Mine { on }, None).await;
+        let types = |by: &Arc<Session>| {
+            let keys = r.let_type(&agent, Some(by), Some("claude"), b"x").is_ok();
+            let prompt = r.type_prompt(agent.info().id, "x", Some(by), Some("claude"));
+            assert_eq!(keys, prompt.is_ok());
+            keys
+        };
+        act_as(Some("claude"), Some(&lead));
+        assert!(keep(true).await.is_err(), "not an agent's to say");
+        assert!(types(&lead), "not kept yet");
+        act_as(None, None);
+        keep(true).await.unwrap();
+        act_as(Some("claude"), Some(&agent));
+        assert!(keep(false).await.is_err(), "nor to hand back");
+
+        assert!(!types(&lead) && !types(&helper) && !types(&stranger));
+        assert!(types(&agent), "its own agent");
+        assert!(r.let_type(&agent, None, Some("unknown"), b"x").is_err());
+        assert!(r.let_type(&agent, None, None, b"x").is_ok(), "the user");
+        assert!(
+            r.let_type(&helper, Some(&lead), Some("claude"), b"x")
+                .is_ok()
+        );
+
+        // Nobody on it: the user launches it, agents and policies don't.
+        r.sessions.locked().remove(&agent.info().id);
+        let size = Size { cols: 80, rows: 10 };
+        let launch = async || {
+            r.launch_item(mine, "claude", None, false, size, Vec::new(), None)
+                .await
+        };
+        let drops = ItemChange::Status {
+            status: ItemStatus::Dropped,
+        };
+        for by in [&lead, &helper, &stranger] {
+            act_as(Some("claude"), Some(by));
+            let said = launch().await.unwrap_err().to_string();
+            assert!(said.contains("the user keeps #2"), "{said}");
+            assert!(r.change_item(mine, drops.clone(), None).await.is_err());
+        }
+        // Even the one that filed it.
+        act_as(Some("claude"), Some(&lead));
+        let filed = NewItem {
+            title: "filed".into(),
+            parent: Some(root),
+            ..Default::default()
+        };
+        let Reply::Item { item: filed, .. } = r.add_item(&filed, None, None).unwrap() else {
+            panic!("no item");
+        };
+        act_as(None, None);
+        let on = ItemChange::Mine { on: true };
+        r.change_item(filed.id, on, None).await.unwrap();
+        act_as(Some("claude"), Some(&lead));
+        assert!(r.change_item(filed.id, drops.clone(), None).await.is_err());
+
+        // Its feature's agents can't take it, one whose piece has shipped included.
+        let take = async || r.take_item(mine, None, None, None, false, None).await;
+        for by in [&lead, &helper] {
+            act_as(Some("claude"), Some(by));
+            let said = take().await.unwrap_err().to_string();
+            assert!(said.contains("the user keeps #2"), "{said}");
+        }
+        w.ship(two);
+        act_as(Some("claude"), Some(&helper));
+        assert!(take().await.is_err());
+        // One the user started by hand may, and then it's the piece's own.
+        act_as(Some("claude"), Some(&stranger));
+        take().await.unwrap();
+        take().await.unwrap();
+        r.let_type(&stranger, Some(&stranger), Some("claude"), b"x")
+            .unwrap();
+        assert!(
+            r.let_type(&stranger, Some(&lead), Some("claude"), b"x")
+                .is_err()
+        );
+        r.sessions.locked().remove(&stranger.info().id);
+        act_as(None, None);
+        assert!(launch().await.is_ok(), "the user's launch");
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+    }
+
+    /// Backlog #572: what a kept piece does is no news, and handing it back is. The
+    /// ready watcher doesn't start it either, with or without an orchestrator.
+    #[tokio::test]
+    async fn a_kept_piece_wakes_nobody_until_its_handed_back() {
+        let w = World::new("orchestrate-kept-news");
+        let root = w.item(None, &[]);
+        let mine = w.item(Some(root), &[]);
+        let next = w.item(Some(root), &[mine]);
+        let keep = |id, on| {
+            let b = w.registry.backlog.locked();
+            b.change(id, &ItemChange::Mine { on }, 2).unwrap();
+        };
+        keep(mine, true);
+        w.registry.dispatch_tick().await;
+        let offered = w.registry.dispatch.locked().pending();
+        assert!(offered.iter().all(|o| o.item != mine), "{offered:?}");
+
+        let (lead, agent) = (w.on(root), w.on(mine));
+        w.tick();
+        work(&agent);
+        w.tick();
+        stop(&agent);
+        w.tick();
+        assert!(w.woken(&lead).is_empty(), "{:?}", w.woken(&lead));
+        let items = w.registry.backlog.locked().load();
+        assert!(w.registry.led(&items).is_empty());
+        let item = items.iter().find(|i| i.id == mine).unwrap();
+        assert_eq!(w.registry.lead_of(item, &items).session, None);
+
+        // It goes along with other news; what waited on it is news once it ships.
+        let other = w.item(Some(root), &[]);
+        w.tick();
+        w.take(&lead);
+        let said = w.woken(&lead);
+        assert_eq!(
+            said,
+            ["#2 work: kept by the user, leave it to them; #4 work: ready to start"]
+        );
+        work(&agent);
+        keep(mine, false);
+        w.tick();
+        w.take(&lead);
+        assert_eq!(
+            w.woken(&lead)[1..],
+            ["#2 work: the user handed it back to you"]
+        );
+        stop(&agent);
+        w.tick();
+        w.take(&lead);
+        assert!(w.woken(&lead)[2].starts_with("#2 work: stopped"));
+        keep(mine, true);
+        w.ship(mine);
+        w.tick();
+        w.take(&lead);
+        assert_eq!(
+            w.woken(&lead)[3],
+            "#2 work: shipped; #3 work: ready to start"
+        );
+        let _ = (next, other);
+    }
+
     /// Backlog #586: the agent driving a feature orders its open pieces, accepted
     /// or not. Their words and priority, and every other item, stay the user's.
     #[tokio::test]
@@ -848,7 +1228,9 @@ mod tests {
 
         let edit = async |by: &Arc<Session>, id: u32, v: serde_json::Value| {
             let mut v = v;
-            v["do"] = "edit".into();
+            if v.get("do").is_none() {
+                v["do"] = "edit".into();
+            }
             let change: ItemChange = serde_json::from_value(v).unwrap();
             let by = Arc::clone(by);
             crate::context::AS_CALLER.with(|c| {
@@ -891,6 +1273,8 @@ mod tests {
             (&lead, two, json!({"kind": "bug"})),
             (&lead, two, json!({"priority": "p0"})),
             (&lead, two, json!({"parent": 0})),
+            // Where it goes in its lane is the user's, as its priority is (#579).
+            (&lead, two, json!({"do": "place", "to": {"at": "top"}})),
             (
                 &lead,
                 two,
@@ -910,6 +1294,205 @@ mod tests {
             let said = edit(by, id, change.clone()).await.unwrap_err();
             assert!(said.contains("is for the user"), "#{id} {change}: {said}");
         }
+    }
+
+    /// Backlog #587: a doc is tied to the item its session joined last, so the
+    /// feature's plan may sit under a piece its orchestrator took. It's in the
+    /// brief all the same, after a daemon restart too; a piece's own plan isn't.
+    #[tokio::test]
+    async fn a_brief_names_the_orchestrators_plan_whichever_piece_it_was_on() {
+        let w = World::new("orchestrate-plan");
+        let root = w.item(None, &[]);
+        let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
+        let three = w.item(Some(root), &[]);
+        let (lead, builder) = (w.on(root), w.on(two));
+        lead.set_conversation(Some("conv-lead".into()));
+        builder.set_conversation(Some("conv-builder".into()));
+        let write = |by: &Arc<Session>, title: &str| {
+            let by = Arc::clone(by);
+            crate::context::AS_CALLER.with(|c| {
+                *c.borrow_mut() = Some(Box::new(move || crate::context::Caller {
+                    agent: Some("claude".into()),
+                    session: Some(Arc::clone(&by)),
+                    bridge: false,
+                    desktop: false,
+                }))
+            });
+            let new = valkyrie_proto::NewDoc {
+                cwd: w.repo.clone(),
+                title: title.into(),
+                kind: DocKind::Plan,
+                global: false,
+                body: "# Plan\n".into(),
+            };
+            let said = w.registry.write_doc(new, None).unwrap();
+            crate::context::AS_CALLER.with(|c| *c.borrow_mut() = None);
+            let Reply::Doc { doc } = said else {
+                panic!("no doc");
+            };
+            doc.item
+        };
+        let named = |registry: &Registry| {
+            let items = registry.backlog.locked().load();
+            let piece = items.iter().find(|i| i.id == three).unwrap();
+            let docs = registry.lead_of(piece, &items).docs;
+            let mut titles: Vec<String> = docs.into_iter().map(|(_, t)| t).collect();
+            titles.sort();
+            titles
+        };
+
+        assert_eq!(write(&lead, "on the feature"), Some(root));
+        // The orchestrator takes a piece, and plans the feature from there.
+        w.registry
+            .backlog
+            .locked()
+            .taken(
+                one,
+                lead.info().id,
+                w.registry.boot,
+                &[],
+                None,
+                None,
+                None,
+                5,
+            )
+            .unwrap();
+        assert_eq!(write(&lead, "on a piece"), Some(one));
+        assert_eq!(write(&builder, "the piece's own"), Some(two));
+        assert_eq!(named(&w.registry), ["on a piece", "on the feature"]);
+        w.ship(one);
+        assert_eq!(named(&w.registry), ["on a piece", "on the feature"]);
+
+        // Restarted: its session has another id, and the feature isn't linked to
+        // it. The name its launch gave it is what says whose plan it was.
+        let number = w.registry.backlog.locked().get(root).unwrap().number;
+        w.registry
+            .backlog
+            .locked()
+            .taken(
+                two,
+                lead.info().id,
+                w.registry.boot,
+                &[],
+                None,
+                None,
+                None,
+                6,
+            )
+            .unwrap();
+        lead.rename(Some(format!("#{number} work")));
+        assert_eq!(write(&lead, "from its launch"), Some(two));
+        let (again, _) = crate::new_registry(
+            w.dir.join("v2.sock"),
+            &w.dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            8,
+            false,
+        )
+        .unwrap();
+        assert_eq!(named(&again), ["from its launch", "on the feature"]);
+    }
+
+    /// A restart gives every session another id; the restored orchestrator still
+    /// drives its feature, and its pieces' agents are still on them (#615).
+    #[tokio::test]
+    async fn a_restored_orchestrator_still_drives_its_feature() {
+        let mut w = World::new("orchestrate-restart");
+        let root = w.item(None, &[]);
+        let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
+        let other = w.item(None, &[]);
+        // Doesn't come back, so the ids after it shift.
+        w.on(other);
+        let (lead, agent) = (w.resumable(root), w.resumable(one));
+        let was = lead.info().id;
+        let items = w.registry.backlog.locked().load();
+        assert_eq!(w.registry.driven(&items).get(&two), Some(&was));
+
+        w.restart();
+        let items = w.registry.backlog.locked().load();
+        let by = w.registry.driven(&items).get(&two).copied();
+        assert!(by.is_some(), "nobody drives the feature");
+        assert_ne!(by, Some(was), "the ids didn't shift");
+        assert_eq!(by, Some(w.session_on(root).info().id));
+        let piece = items.iter().find(|i| i.id == two).unwrap();
+        assert_eq!(w.registry.lead_of(piece, &items).session, by);
+        assert_eq!(w.session_on(one).conversation(), agent.conversation());
+    }
+
+    /// A restart isn't news: what the orchestrator was told stays told, though the
+    /// pieces' sessions no longer know what they last said. A turn it cut off is.
+    #[tokio::test]
+    async fn a_restart_repeats_no_old_news() {
+        let mut w = World::new("orchestrate-old-news");
+        let root = w.item(None, &[]);
+        let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
+        w.item(Some(root), &[]);
+        w.on(w.item(None, &[]));
+        let (lead, asks, cut) = (w.resumable(root), w.resumable(one), w.resumable(two));
+        work(&cut);
+        w.tick();
+        w.take(&lead);
+        work(&asks);
+        w.tick();
+        let question =
+            json!({"hook_event_name": "Stop", "last_assistant_message": "Shall I go ahead?"});
+        asks.hook("claude", 1, question);
+        w.registry.reclassify(&asks);
+        w.tick();
+        w.take(&lead);
+        let said = w.woken(&lead);
+        let last = said.last().unwrap();
+        assert!(last.contains("Shall I go ahead?"), "{said:?}");
+        w.tick();
+        assert_eq!(w.woken(&lead).len(), said.len());
+        // Told of no stop of `cut`'s turn: it's still at it.
+        work(&cut);
+
+        w.restart();
+        let on = |id| w.session_on(id);
+        let (lead, asks, cut) = (on(root), on(one), on(two));
+        for s in [&lead, &asks, &cut] {
+            let v = json!({"hook_event_name": "SessionStart", "source": "resume"});
+            s.hook("claude", 1, v);
+        }
+        w.tick();
+        w.take(&lead);
+        let said = w.woken(&lead);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("#3 work: stopped"), "{said:?}");
+        assert!(!said[0].contains("; "), "old news again: {said:?}");
+        // The next stop of the piece is news as ever.
+        work(&asks);
+        w.tick();
+        stop(&asks);
+        w.tick();
+        w.take(&lead);
+        assert!(w.woken(&lead)[1].starts_with("#2 work: stopped"));
+    }
+
+    /// A session that couldn't come back keeps its item for the restart it does,
+    /// and is never taken for a newer one with its number.
+    #[tokio::test]
+    async fn a_session_that_comes_back_a_restart_later_finds_its_item() {
+        let mut w = World::new("orchestrate-late");
+        let (one, two) = (w.item(None, &[]), w.item(None, &[]));
+        // The try that fails uses up the first number.
+        w.on(w.item(None, &[]));
+        let late = w.resumable(one);
+        // Its program is away while the daemon starts.
+        let (program, away) = (w.dir.join("claude"), w.dir.join("away"));
+        std::fs::rename(&program, &away).unwrap();
+        w.restart();
+        assert!(w.registry.all().is_empty());
+        std::fs::rename(&away, &program).unwrap();
+        let newer = w.resumable(two);
+        assert_eq!(newer.info().id, late.info().id, "the same number");
+
+        w.restart();
+        assert_eq!(w.session_on(one).conversation(), late.conversation());
+        assert_eq!(w.session_on(two).conversation(), newer.conversation());
     }
 
     /// A finished piece's session goes once it's been clean a while; one with

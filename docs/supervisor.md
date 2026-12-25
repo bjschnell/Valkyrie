@@ -109,9 +109,35 @@ session starts the piece by itself:
 
 - A session has one PR waiting on review at a time, and stops at three items.
 - Past `quota_hold`, it waits, and tries again on the next green read.
-- The PR left in review stays a "merge PR #N" in your Inbox and review run
+- The PR left in review stays a "merge PR #N" on Home and in the review run
   while the agent works on the next piece. When it merges, the agent is told,
   and it carries on with the piece it's on.
+
+## When memory is low
+
+A few agents building at once can use up a machine's memory, and the daemon goes
+down with them. So before it starts or wakes an agent, it checks what's available
+(Linux's `MemAvailable`) and waits while less than `memory_hold` would be left: an
+eighth of the machine's memory unless `settings.toml` says `memory_hold = N`, in
+gigabytes, or `off`. A new agent's builds take a while to show in that number, so
+each one started or woken in the last five minutes has 2 GB set aside for it (a
+sixteenth of the machine's memory if that's less).
+
+- What Valkyrie starts on its own waits and goes once there's room: launches by a
+  policy, fresh sessions for a chain, reviews of pieces and what they found, a
+  feature orchestrator's news, scheduled jobs that run an agent.
+- A policy's CI fix or merge of the base is offered to you instead. A chain's next
+  item is left for you, as past `quota_hold`. There's no second look at a stuck
+  agent.
+- An agent that launches, resumes or prompts another is refused, and told why. What
+  it types with `valk send` waits: Enter is pressed once there's room, unless
+  someone typed there first. `valk send` says so.
+- What you start or type yourself always goes.
+
+While anything waits, Needs you has a **Memory low** row that says how much is free
+and what's waiting. A Mac or Windows machine holds nothing yet. Sessions that come
+back after the daemon restarts aren't held, and keys that are waiting when it
+restarts are dropped.
 
 ## Keeping the backlog moving
 
@@ -124,7 +150,7 @@ is ready, a model is asked once whether the first waiting item really needs its
 unfinished blocker. Start two items this way and a `template: launch` / `on:
 ready` policy is proposed, and once accepted it starts them on its own.
 
-## A feature's orchestrator
+## The feature orchestrator
 
 An agent on an item with pieces drives them ([Backlog](backlog.md)), but it only acts
 while its own turn runs. So when one of its pieces moves, Valkyrie types it a short
@@ -132,7 +158,7 @@ message: which pieces stopped, asked something, went red or green, shipped or be
 ready, and how many agents are running. When the last piece is in, it's told to run
 the whole feature and hand it to you.
 
-- News is typed only while the orchestrator rests and nobody typed there in the last
+- News is typed only while the feature orchestrator rests and nobody typed there in the last
   minute. A question it asked you holds news back for five minutes, then the pieces
   go on and the question still stands. It holds still for 15 seconds first, so a
   policy's own step (`merge-base`, `ci-fix`) comes before it. Each state is told once,
@@ -142,6 +168,9 @@ the whole feature and hand it to you.
 - A permission or a dialog in a piece's session is yours, and isn't told.
 - While it lives, its pieces are its own to start: the `launch` and `continue`
   policies leave them alone, and carry on if it goes away.
+- A piece you keep for yourself ([Backlog](backlog.md)) is left out: its stops and
+  questions don't wake the feature orchestrator, but shipping it does, and so does handing it
+  back.
 - It may put its open pieces in order (`valk todo edit N --after M`, `--not-after M`),
   accepted or not. Their text and priority, and any item outside the feature, stay
   yours.
@@ -164,7 +193,7 @@ own called `review PR #12` that you can watch, and a worktree beside the reposit
 - Meanwhile Flow says `Waiting: review of PR #12` and "merge PR #12" stays out of Needs
   you. You can still merge it yourself at any time.
 - After two rounds with findings, when the piece's agent stops without a fix, or when
-  the reviewer ends without an answer, it's the feature's orchestrator's to settle, or
+  the reviewer ends without an answer, it's the feature orchestrator's to settle, or
   yours without one. The merge then says why: `merge PR #12 (its second review still
   found problems)`.
 - Each head is reviewed once, one at a time in a repository. A head that only merges
@@ -177,8 +206,9 @@ own called `review PR #12` that you can watch, and a worktree beside the reposit
 
 Turn it off to save quota with **PR reviews** in the TUI's settings (`,`), or
 **Settings → Features** in the web app. Off, past `quota_hold`, or with the supervisor
-or Context off, no review starts and no merge waits for one; the orchestrator still
-checks each piece itself.
+or Context off, no review starts and no merge waits for one; the feature orchestrator still
+checks each piece itself. A piece you keep for yourself is never reviewed, and a review
+under way stops when you keep it.
 
 ## A second look at a stuck agent
 
@@ -234,9 +264,9 @@ the result of its next tool call only, not with your next prompt.
 
 Everything the supervisor waits on you for, and what it did, in one place.
 Press `s` on the TUI's home screen; the header counts what waits ("3 for the
-supervisor: s"). On the web, what it waits on you for is in the Inbox's Needs
+supervisor: s"). On the web, what it waits on you for is in Home's Needs
 you queue with everything else, what it did is in History's timeline, and
-History's Supervisor tab (`s` from the Inbox's keyboard) shows the pull
+History's Supervisor tab (`s` on Home's keyboard) shows the pull
 requests it watches and opens its session.
 
 - **Waiting on you** (TUI): flagged pull requests with the step offered, ready
@@ -244,7 +274,7 @@ requests it watches and opens its session.
   Each is answered right there (`a` takes, `o` the other step, `d` leaves or
   rejects). They still show
   where they always did, on the session and the board, too. On the web a flag is
-  on its session's card, and the rest are Decide rows in the Inbox.
+  on its session's card, and the rest are Decide rows on Home.
 - **Pull requests:** each open pull request of yours the poll read on its last
   pass, each repository's in the order to merge them (numbered when there are
   two or more), with why, whom each collides with, and when it reads them next. One
@@ -257,19 +287,31 @@ requests it watches and opens its session.
 The page is opened on purpose and closed again; it never stays up beside your
 sessions.
 
-## The supervisor session
+## The orchestrator
+
+The orchestrator is one agent over **all** your sessions. (The agent that drives the
+pieces of a single feature is a [feature orchestrator](#the-feature-orchestrator);
+the supervisor is the background watcher the rest of this page is about.)
 
 Some things no fixed step covers: an agent that stopped short of its PR, two
 agents whose work meets, or simply "what's everyone doing?". For those you can
-open one Claude session that oversees all the others
+open it: a Claude session that oversees all the others
 ([ADR-0019 §10](adr/0019-supervisor.md)):
 
 ```sh
-valk supervise session            # start it (or find the one running); prints its id
-valk supervise session --attach   # and open it in the TUI
+valk supervise orchestrator            # start it (or find the one running); prints its id
+valk supervise orchestrator --attach   # and open it in the TUI
 ```
 
-Or press `c` on the TUI's supervisor page, or Session on the web one.
+- **Web:** **Start the orchestrator** at the top of Home (`O`). It's also on the phone's
+  New session screen, on History → Supervisor, and in the command palette (`Ctrl+K`),
+  which finds it by "orchestrator" or "supervisor".
+- **TUI:** **Start the orchestrator** under New session on Home, or `O` from any row
+  there. `c` on the supervisor page opens it too.
+
+The row on Home is there while none runs. Once one does, it's a session named
+`orchestrator` in your list, and `O` goes to it. (It was called the supervisor session
+before 0.6; `valk supervise session` still works.)
 
 - There's only ever one. Starting it again opens the one already running, and
   only you can start it, not an agent.
@@ -281,7 +323,7 @@ Or press `c` on the TUI's supervisor page, or Session on the web one.
   agent is idle or done and the supervisor is on. A working agent, one waiting
   on you, or your own shell refuses its typing.
 - Like every agent, it can't merge, ship, accept or drop anything.
-- Every prompt it sends shows under "What it did" (`supervisor session to api:
+- Every prompt it sends shows under "What it did" (`orchestrator to api:
   "…"`) and in the session's event log.
 
 It runs only while you keep it open, so it costs tokens only then. For now it's
@@ -294,7 +336,7 @@ valk supervise off    # no steps offered or taken; the flags still show
 valk supervise on
 ```
 
-Off also stops the supervisor session from prompting other sessions, and from
+Off also stops the orchestrator from prompting other sessions, and from
 being started.
 
 Turning Context off in the settings stops only the automatic steps.

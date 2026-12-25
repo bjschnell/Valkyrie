@@ -1,8 +1,9 @@
 //! Catching decisions in your corrections (DESIGN §6.3). When an agent's turn ends,
-//! the daemon reads the exchange around your last message. If that message reads
-//! like a correction, a locked-down `claude -p --model haiku` is asked for the
-//! lasting rule in it, which is then proposed for you to review, unless it's only
-//! about the task at hand. Never anything more: its proposals wait on you like an agent's.
+//! the daemon reads the exchange around your last message, unless an agent typed it
+//! (`valk send`). If that message reads like a correction, a locked-down
+//! `claude -p --model haiku` is asked for the lasting rule in it, which is then
+//! proposed for you to review, unless it's only about the task at hand. Never
+//! anything more: its proposals wait on you like an agent's.
 //!
 //! A turn that ended after a tool failed also gets a retro (ADR-0011): the failed
 //! calls and what worked next are read for the lasting lesson in them, under the
@@ -136,8 +137,12 @@ async fn look(
     let Ok(tail) = tokio::task::spawn_blocking(move || read_tail(&chat)).await else {
         return false;
     };
-    // Read with the transcript: whether the prompt it ends was an agent's.
-    let sent = session.last_prompt_sent();
+    // An agent's `valk send` (an orchestrator's brief) isn't your correction:
+    // nothing in it is proposed as yours (#552), nor is it you restating a
+    // decision (#549). Asked once the transcript is read, so the two agree.
+    if session.last_prompt_sent() {
+        return false;
+    }
     let messages = extract::messages(&tail);
     let Some(exchange) = extract::last_exchange(&messages) else {
         return false;
@@ -197,12 +202,7 @@ async fn look(
     };
     // What the user told the agent again that an active decision already says
     // (#549): the model names it, or a proposal it made anyway matches one.
-    // An agent's `valk send` (an orchestrator's brief citing a constraint)
-    // isn't you saying it again.
-    let again = match sent {
-        true => Vec::new(),
-        false => extract::restated(&reply, &found, &known),
-    };
+    let again = extract::restated(&reply, &found, &known);
     if !again.is_empty() {
         record_restated(registry, &root, &again, &info.name, &quote);
     }
@@ -580,6 +580,11 @@ async fn learn(registry: &Registry, id: SessionId, mode: AutoMode, command: &[St
     let Ok(tail) = tokio::task::spawn_blocking(move || read_tail(&chat)).await else {
         return false;
     };
+    // An agent's `valk send` ("looks good, merge it") isn't your approval: nothing
+    // is learned from it or quoted as yours (#621). Asked after the read, as in `look`.
+    if session.last_prompt_sent() {
+        return false;
+    }
     let Some((work, said, approval)) = skill::finished(&tail) else {
         return false;
     };

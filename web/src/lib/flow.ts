@@ -2,7 +2,7 @@
 // each feature is an orchestrator with a branch for every piece under way, each item
 // on its own is one branch, and every branch runs through the same four stages.
 import type { Item, PieceReview, SessionInfo, Stage, WatchedPr } from "../proto";
-import { agentFiled, features, itemNo, liveSession, order, waitingOn } from "./backlog";
+import { agentFiled, features, itemNo, kept, liveSession, order, waitingOn } from "./backlog";
 
 /** Finished pieces a feature still draws; the rest are a count. */
 export const FINISHED_DRAWN = 3;
@@ -121,9 +121,9 @@ const TAKES_MS = 6 * 60_000;
 
 /** Whether what a piece's agent left is for the feature's orchestrator to pick up, not
  * the user (#427, #574): while its turn runs, or for `TAKES_MS` after either stopped.
- * Not what it handed over in its wrap-up, nor a dialog. A review of its pull request that just settled is left for it too (#571). */
+ * Not what it handed over in its wrap-up, nor a dialog, nor a piece the user keeps (#572). A review of its pull request that just settled is left for it too (#571). */
 function led(b: Branch, review: PieceReview | undefined, lead: SessionInfo, now: number): boolean {
-  if (b.session?.id === lead.id || b.session?.status.state === "needs_input") return false;
+  if (kept(b.item) || b.session?.id === lead.id || b.session?.status.state === "needs_input") return false;
   const pr = prNumber(b.item.pr ?? "");
   const named = (n: number) => (lead.wrap?.you ?? []).some((y) => new RegExp(`#${n}(?!\\d)`).test(y));
   if (named(b.item.number ?? b.item.id) || (pr !== null && named(pr))) return false;
@@ -137,7 +137,7 @@ function handToOrchestrator(p: Panel, seen: Seen) {
   const lead = p.orchestrator?.session;
   if (!lead) return;
   p.branches = p.branches.map((b) =>
-    (b.state === "needs" || b.state === "stopped") && led(b, reviewOf(b.item, seen), lead, seen.now) ? { ...b, state: "waiting", detail: "the orchestrator" } : b,
+    (b.state === "needs" || b.state === "stopped") && led(b, reviewOf(b.item, seen), lead, seen.now) ? { ...b, state: "waiting", detail: "the feature orchestrator" } : b,
   );
 }
 
@@ -157,11 +157,13 @@ function panel(kind: Panel["kind"], root: Item, items: Item[], seen: Seen): Pane
   };
 }
 
-/** Where a piece nobody has started stands: "Next", "After #402", "To accept". */
+/** Where a piece nobody has started stands: "Next", "Yours", "After #402", "To accept". */
 export function aheadWord(i: Item, items: Item[]): string {
   if (i.status === "proposed") return "To accept";
   const waits = waitingOn(i, items);
-  return waits.length ? `After ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "Next";
+  const after = waits.map((id) => `#${itemNo(items, id)}`).join(", ");
+  if (kept(i)) return after ? `Yours, after ${after}` : "Yours";
+  return after ? `After ${after}` : "Next";
 }
 
 const joinedAt = (i: Item, session: number) => i.joined?.find(([s]) => s === session)?.[1] ?? 0;
@@ -180,11 +182,21 @@ const stillOn = (item: Item, session: number, seen: Seen) =>
 /** The review of `item`'s pull request (#571), as last heard. */
 const reviewOf = (item: Item, seen: Seen) => seen.prs.find((p) => p.url === item.pr)?.review ?? undefined;
 
-/** Whether `text` asks you for a merge that waits on a review: every pull request it
- * names is held, or it names none and the item's own is. */
+/** The open pull requests in `project` nobody is asked to merge yet, whatever their
+ * review says (#592): their checks are running, or the poll hasn't read them since an
+ * item recorded them. One it can't read is no reason to wait: that may never end. */
+function unchecked(project: Item["project"], { items, prs }: Seen): string[] {
+  const running = prs.filter((p) => p.project === project && p.state === "pending").map((p) => p.url);
+  const recorded = items.flatMap((i) => (i.project === project && i.pr && !closed(i) && !i.pr_merged && !i.pr_closed ? [i.pr] : []));
+  return [...running, ...recorded.filter((url) => !prs.some((p) => p.url === url))];
+}
+
+/** Whether `text` asks you for a merge that waits on a review or on checks: every pull
+ * request it names is held, or it names none and the item's own is. */
 function mergeWaits(text: string, item: Item, seen: Seen): boolean {
   if (!/^\s*merge/i.test(text)) return false;
-  const held = seen.prs.filter((p) => p.project === item.project && p.review?.holds).map((p) => prNumber(p.url));
+  const reviewed = seen.prs.filter((p) => p.project === item.project && p.review?.holds).map((p) => p.url);
+  const held = [...reviewed, ...unchecked(item.project, seen)].map(prNumber);
   const named = [...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
   const own = prNumber(item.pr ?? "");
   return named.length ? named.every((n) => held.includes(n)) : own !== null && held.includes(own);
@@ -262,8 +274,8 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
       return say("stopped", "interrupted");
     default: {
       if (flag) return say("blocked", flag);
-      const first = (work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined)?.[0];
-      const you = first && mergeWaits(first, item, seen) ? undefined : first;
+      const asks = work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined;
+      const you = asks?.find((y) => !mergeWaits(y, item, seen));
       if (you && work?.side === "asked_you") return say("needs", you);
       const pr = ofPr();
       if (pr?.[0] === "blocked") return say(...pr);
@@ -312,9 +324,13 @@ export function tally(p: Panel): { state: FlowState; text: string }[] {
   });
 }
 
+/** What it does with a piece the user keeps, and what keeping it costs (#571, #572). */
+export const KEPT_DOES = "Leaves it to you. Its PR gets no separate review";
+
 /** What an orchestrator started now does first with a piece under way: what its
  * brief asks of it (`DRIVE` in crates/valkyrie-context/src/backlog.rs). */
 export function handover(b: Branch): string {
+  if (kept(b.item) && b.state !== "done") return KEPT_DOES;
   switch (b.state) {
     case "working":
       return "Leaves its agent to work";
@@ -333,6 +349,7 @@ export function handover(b: Branch): string {
 /** And with one nobody has started. */
 export function handoverUnstarted(i: Item, items: Item[]): string {
   if (i.status === "proposed") return "Waits for you to accept it";
+  if (kept(i)) return KEPT_DOES;
   const waits = waitingOn(i, items);
   return waits.length ? `Starts an agent after ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "Starts an agent on it";
 }

@@ -401,12 +401,12 @@ impl Registry {
         }
     }
 
-    /// Whether Valkyrie may start or type a review for `item` now. Where a piece
-    /// the user keeps for themselves (backlog #572) says no.
+    /// Whether Valkyrie may start or type a review for `item` now: never for a
+    /// piece the user keeps for themselves (backlog #572).
     fn may_review(&self, item: &Item, now: u64) -> bool {
         let (agent, _) = reviewer_for(item);
         let on = self.piece_reviews.locked().enabled();
-        on && self.may_type() && self.quota_held(&agent, now / 1000).is_none()
+        on && !item.kept() && self.may_type() && self.quota_held(&agent, now / 1000).is_none()
     }
 
     /// The PR poll read `pr` at `url` for `item`, asked at `asked_ms`: a new green
@@ -641,6 +641,10 @@ impl Registry {
             queued.into_values().map(|(_, url)| url.clone()).collect()
         };
         for url in next {
+            let what = format!("a review of {}", pr_label(&url));
+            if (self.memory_held(&format!("review {url}"), &what, None)).is_some() {
+                continue;
+            }
             if let Err(e) = self.start_review(&url, &items, now).await {
                 tracing::warn!(url, "couldn't start a review: {e:#}");
                 let mut book = self.piece_reviews.locked();
@@ -674,7 +678,7 @@ impl Registry {
                     .ok()
                     .filter(|s| !s.exited())
                     .map(|s| (s.resting(), s.info().status.since_ms));
-                if !self.piece_reviews.locked().enabled() {
+                if item.kept() || !self.piece_reviews.locked().enabled() {
                     t.to(State::Skipped, now);
                 } else if was.boot != self.boot {
                     // It went with the daemon, unanswered: it takes its turn again.
@@ -736,6 +740,10 @@ impl Registry {
         let working = info.status.state == AgentState::Working;
         let Some(mut told) = told else {
             if agent.resting() && now.saturating_sub(info.last_input_ms) >= TYPING {
+                let what = format!("what a review of {} found", pr_label(url));
+                if (self.memory_held(&format!("found {url}"), &what, Some(agent.id))).is_some() {
+                    return;
+                }
                 let found = t.found.clone().unwrap_or_default();
                 let prompts = agent.prompts();
                 agent.prompt(&backlog::review_found(url, &found));
@@ -1085,7 +1093,6 @@ mod tests {
         // It types into no other session, by keys or by prompt.
         let other = w.agent(false);
         let (from, by) = (Some(&*reviewer), Some("claude"));
-        assert!(w.registry.types_gated(&reviewer) && !w.registry.types_gated(&other));
         assert!(w.registry.let_type(&other, from, by, b"x").is_err());
         assert!(w.registry.type_prompt(other.id, "x", from, by).is_err());
         assert!(w.registry.let_type(&reviewer, from, by, b"x").is_ok());
@@ -1120,6 +1127,43 @@ mod tests {
 
         w.see(&Pr::merged(URL)).await;
         assert!(w.registry.review_shown(URL).is_none());
+    }
+
+    /// Backlog #572: a piece the user keeps is never reviewed, one under way stops,
+    /// and findings aren't typed to its agent.
+    #[tokio::test]
+    async fn a_kept_piece_is_not_reviewed() {
+        let w = World::new("kept");
+        let keep = |on| {
+            let b = w.registry.backlog.locked();
+            b.change(w.piece, &ItemChange::Mine { on }, 2).unwrap();
+        };
+        let one = w.commit("a", "1\n");
+        w.read(&one, true).await;
+        w.tick(0).await;
+        assert!(w.reviewer().is_some() && w.shown().0);
+        keep(true);
+        w.tick(0).await;
+        assert_eq!(w.track().state, State::Skipped);
+        assert!(w.registry.held_merges().is_empty());
+        let two = w.commit("a", "2\n");
+        w.read(&two, true).await;
+        assert_eq!(w.track().state, State::Skipped);
+
+        // Handed back, the next head is reviewed; kept with findings, they stay
+        // on the card.
+        keep(false);
+        let three = w.commit("a", "3\n");
+        w.read(&three, true).await;
+        w.tick(0).await;
+        let agent = w.agent(true);
+        let prompts = agent.prompts();
+        w.answer(&w.reviewer().unwrap(), false, "broken").unwrap();
+        keep(true);
+        w.tick(TYPING * 2).await;
+        assert_eq!(agent.prompts(), prompts);
+        assert!(matches!(w.track().state, State::Unsettled(_)));
+        assert!(w.registry.held_merges().is_empty());
     }
 
     /// Findings go to the piece's agent once; its fix is reviewed again, and a

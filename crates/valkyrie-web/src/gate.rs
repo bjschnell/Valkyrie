@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -167,9 +168,9 @@ impl Gate {
     }
 }
 
-/// `tailscale whois --json` on the real CLI.
-pub fn whois(peer: SocketAddr) -> Option<Caller> {
-    let out = crate::tailscale::command()
+/// `tailscale whois --json`, through `cli` (`tailscale::command()`).
+pub fn whois(mut cli: Command, peer: SocketAddr) -> Option<Caller> {
+    let out = cli
         .args(["whois", "--json", &peer.to_string()])
         .stderr(std::process::Stdio::null())
         .output()
@@ -180,9 +181,9 @@ pub fn whois(peer: SocketAddr) -> Option<Caller> {
     parse_whois(&serde_json::from_slice(&out.stdout).ok()?)
 }
 
-/// This machine, from the real CLI.
-pub fn me() -> Option<Me> {
-    let out = crate::tailscale::command()
+/// This machine, through `cli` (`tailscale::command()`).
+pub fn me(mut cli: Command) -> Option<Me> {
+    let out = cli
         .args(["status", "--json"])
         .stderr(std::process::Stdio::null())
         .output()

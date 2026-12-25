@@ -350,6 +350,7 @@ impl Registry {
             return Some(why);
         }
         self.quota_held(&agent, crate::context::now_secs())
+            .or_else(|| self.memory_short(Some(s.id)))
     }
 
     /// Starts a ghost on `moment` in session `s`, unless one is held back.

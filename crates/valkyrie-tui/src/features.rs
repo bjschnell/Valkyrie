@@ -122,7 +122,7 @@ fn stands(item: &Item, lane: Lane, next: bool, seen: &Seen) -> Stands {
         Lane::Running => {
             let frame = seen.now / crate::SPIN_EVERY.as_millis() as u64;
             let mark = state_icon(AgentState::Working, frame as usize);
-            says(mark, "in progress", t.working)
+            says(mark, "running", t.working)
         }
         Lane::Review if item.pr_closed => says("○", "PR closed", t.muted),
         Lane::Review => match &item.pr {
@@ -269,7 +269,7 @@ fn heading(
     let (done, of) = f.progress();
     // Finished first, then by whose move it is, as the web draws them.
     let mut cells: Vec<(u8, Color)> = f
-        .nodes
+        .pieces()
         .iter()
         .map(|(_, i)| {
             let lane = crate::backlog::lane(i, seen.sessions, seen.boot);
@@ -346,8 +346,9 @@ fn tree_line(
     let used: usize = right.iter().map(Span::width).sum();
     let left = 1 + branches.width() + 2;
     let room = width.saturating_sub(left + used + 1);
-    let title = fit(&item.title, room);
-    let gap = " ".repeat(room.saturating_sub(title.width()) + 1);
+    let yours = if item.kept() { " yours" } else { "" };
+    let title = fit(&item.title, room.saturating_sub(yours.len()));
+    let gap = " ".repeat(room.saturating_sub(title.width() + yours.len()) + 1);
     let title = match (item.closed(), next) {
         (true, _) => title.fg(t.muted),
         (_, true) => title.fg(t.fg).bold(),
@@ -357,6 +358,7 @@ fn tree_line(
         format!(" {branches}").fg(t.dim()),
         format!("{} ", s.mark).fg(s.color).bold(),
         title,
+        yours.fg(t.muted),
         gap.into(),
     ];
     spans.extend(right);
@@ -534,5 +536,12 @@ mod tests {
             "{lines}"
         );
         assert!(lines.contains("merge after #3"), "{lines}");
+        // A piece the user keeps, at any width.
+        let waits = all.iter_mut().find(|i| i.id == 10).unwrap();
+        (waits.parent, waits.mine) = (Some(1), true);
+        for width in [56, 72, 99] {
+            let lines = drawn(&all, &listed(&all, &[]), width).join("\n");
+            assert!(lines.contains("item 10 yours"), "{width}: {lines}");
+        }
     }
 }

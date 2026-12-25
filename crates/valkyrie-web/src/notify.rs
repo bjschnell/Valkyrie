@@ -199,6 +199,9 @@ pub struct Watch {
     disks_known: HashMap<std::path::PathBuf, Option<u64>>,
     disks_started: bool,
     disk_low: bool,
+    /// Whether agents wait for memory (backlog #593): one row in the app, so one
+    /// on the badge. Never a push: they go by themselves.
+    memory_low: bool,
     disk_shown: bool,
 }
 
@@ -228,6 +231,7 @@ impl Watch {
             ServerMsg::Disk { low } => {
                 return self.disks(low, visible, now_ms).into_iter().collect();
             }
+            ServerMsg::Memory { low } => self.memory_low = low.is_some(),
             // `Disk` says it too.
             ServerMsg::Notice { disk: true, .. } => {}
             ServerMsg::Notice { text, sound, .. } => {
@@ -564,6 +568,7 @@ impl Watch {
             + self.jobs_len
             + self.failed_len
             + usize::from(self.disk_low)
+            + usize::from(self.memory_low)
     }
 
     pub fn has_pending(&self) -> bool {
@@ -934,6 +939,9 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+
+#[cfg(test)]
+mod wording_tests;
 
 #[cfg(test)]
 mod tests {

@@ -39,7 +39,9 @@ import type {
   ItemFacts,
   Modes,
   NewItem,
+  PlaceAt,
   LaunchOffer,
+  LowMemory,
   PlanQuota,
   Quota,
   RunReport,
@@ -69,6 +71,7 @@ import { shrinkImage } from "./lib/shrink";
 import { HASH, itemHash } from "./lib/routes";
 import { diskPushed, type DiskLow } from "./lib/attention";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
+import { placed } from "./lib/place";
 import { editPatch, landed, overlay, statusToast, type Change, type Lists, type StatusSaid } from "./lib/optimistic";
 import { answeringLabel, batchSummary, choicesKey, type Answering } from "./lib/answering";
 import {
@@ -135,13 +138,15 @@ export interface FarHost {
   jobProposals: JobProposal[];
   /** Its disks running low (#542), a row in Needs you. Empty while it isn't connected. */
   disk: DiskLow;
+  /** Its agents held back for want of memory (#593). */
+  memory: LowMemory | null;
   /** Its daemon's `boot`, which its items' session ids belong to. */
   boot: number;
 }
 
-type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals" | "disk">;
+type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals" | "disk" | "memory">;
 /** A far host's lists as they are before it connects, and after it drops. */
-const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [], disk: { low: [], since: 0 } });
+const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [], disk: { low: [], since: 0 }, memory: null });
 
 export interface Prompt {
   seq: number;
@@ -178,6 +183,8 @@ interface State {
   /** The disks running low on space (#300), pushed with the queue, and when this
    * app first saw one low (ms). */
   disk: DiskLow;
+  /** Agents held back for want of memory (#593), pushed with the queue. */
+  memory: LowMemory | null;
   /** Unattended runs' reports (#450), newest first, pushed with the queue. Apart
    * from Needs you: they never count on the badge. */
   reports: RunReport[];
@@ -264,6 +271,7 @@ export const useApp = create<State>(() => ({
   quota: null,
   plans: [],
   disk: { low: [], since: 0 },
+  memory: null,
   reports: [],
   jobs: null,
   jobProposals: [],
@@ -637,6 +645,9 @@ function onPush(msg: ServerMsg): void {
       set({ disk: diskPushed(get().disk, msg.low) });
       break;
     }
+    case "memory":
+      set({ memory: msg.low });
+      break;
     case "chat":
       onChatPush(HOME, msg);
       break;
@@ -869,6 +880,9 @@ function onFarPush(name: string, msg: ServerMsg): void {
       patchHost(name, { disk: diskPushed(was, msg.low) });
       break;
     }
+    case "memory":
+      patchHost(name, { memory: msg.low });
+      break;
   }
 }
 
@@ -1063,35 +1077,36 @@ export async function refresh(): Promise<void> {
   }
 }
 
-/** Reads the choices off each waiting session's screen, when its turn changed. */
+/** Reads the choices off each waiting session's screen, when its turn changed.
+ * Two pushes close together have two of these reading at once, so what each
+ * shows is checked against the queue as it is now: a tap on an older prompt's
+ * button would answer the newer one (#624). */
 async function refreshPrompts(items: QueueItem[], host: string = HOME): Promise<void> {
-  const prompts: Record<string, Prompt> = {};
-  for (const item of items) {
-    if (item.status.state !== "needs_input") continue;
+  const mine = (k: string) => (host === HOME ? !k.includes("@") : k.endsWith(`@${host}`));
+  const waiting = items.filter((i) => i.status.state === "needs_input");
+  const turns = new Map(waiting.map((i) => [sessionKey(i.session, host), i.status.seq]));
+  // Gone at once, not when the new ones are read. Another host's stay.
+  set({ prompts: Object.fromEntries(Object.entries(get().prompts).filter(([k, p]) => !mine(k) || turns.get(k) === p.seq)) });
+  for (const item of waiting) {
+    const { seq } = item.status;
     const key = sessionKey(item.session, host);
-    const known = get().prompts[key];
-    if (known && known.seq === item.status.seq && known.choices.length) {
-      prompts[key] = known;
-      continue;
-    }
+    if (get().prompts[key]?.choices.length) continue;
+    const current = () => {
+      // As the daemon last said: the one shown can wait for the cards to glide.
+      const now = (host === HOME ? raw.queue : get().hosts[host]?.queue)?.find((q) => q.session === item.session)?.status;
+      return now?.state === "needs_input" && now.seq === seq;
+    };
+    if (!current()) continue;
     try {
       const reply = await connOf(host)?.request({ t: "dump", session: item.session });
-      if (reply?.t !== "text") continue;
+      if (reply?.t !== "text" || !current()) continue;
       const lines = reply.text.split("\n");
-      prompts[key] = {
-        seq: item.status.seq,
-        choices: findChoices(lines),
-        context: promptContext(lines),
-        question: promptQuestion(lines),
-      };
+      const prompt = { seq, choices: findChoices(lines), context: promptContext(lines), question: promptQuestion(lines) };
+      set({ prompts: { ...get().prompts, [key]: prompt } });
     } catch {
       /* shown without buttons */
     }
   }
-  // Each host's push replaces only its own prompts.
-  const mine = (k: string) => (host === HOME ? !k.includes("@") : k.endsWith(`@${host}`));
-  const others = Object.entries(get().prompts).filter(([k]) => !mine(k));
-  set({ prompts: { ...Object.fromEntries(others), ...prompts } });
 }
 
 /** Opens session `id` on `host`. */
@@ -1185,12 +1200,12 @@ export function resizeOpen(size: Size): void {
 export async function scrollback(
   anchor: ScrollAnchor,
 ): Promise<{ from_top: number; history: number; rows: Row[] } | null> {
-  const id = get().openId;
-  const c = connOf(get().openHost);
+  const { openId: id, openHost: host } = get();
+  const c = connOf(host);
   if (id === null || !c) return null;
   try {
     const reply = await c.request({ t: "scrollback", session: id, anchor });
-    return reply.t === "scrollback" && get().openId === id ? reply : null;
+    return reply.t === "scrollback" && isOpen(id, host) ? reply : null;
   } catch {
     return null;
   }
@@ -1704,8 +1719,8 @@ export async function commentPr(url: string, text: string): Promise<string> {
   return reply.text;
 }
 
-/** Opens the supervisor session, starting it if none runs, in
- * the daemon's default directory. Throws with the daemon's reason. */
+/** The orchestrator's session (`supervisor_session` on the wire), started if none
+ * runs, in the daemon's default directory. Throws with the daemon's reason. */
 export async function supervisorSession(): Promise<SessionId> {
   if (!conn) throw new Error("not connected");
   const reply = await conn.request({ t: "supervisor_session", cwd: "", size: SPAWN_SIZE, env: [] });
@@ -1713,6 +1728,15 @@ export async function supervisorSession(): Promise<SessionId> {
   void refresh();
   reportColors(reply.info.id);
   return reply.info.id;
+}
+
+/** Goes to the orchestrator, starting it if none runs, or says why it can't. */
+export async function openOrchestrator(): Promise<void> {
+  try {
+    location.hash = `#/s/${await supervisorSession()}`;
+  } catch (e) {
+    toast(`Orchestrator: ${(e as Error).message}`);
+  }
 }
 
 /** Agent sessions that have ended, newest first (backlog #150). Throws with the
@@ -2118,9 +2142,11 @@ export function setStatuses(ids: number[], status: "open" | "dropped", host: str
     return { t: "item", id, patch: { status: status === "open" && item?.unaccepted ? "proposed" : status } };
   });
   hold(`${status === "open" ? "Kept" : "Dropped"} ${ids.length}`, changes, async () => {
-    const notes = [];
-    for (const id of ids) notes.push(await sendChange(id, { do: "status", status }, host));
-    return notes.filter(Boolean).join(" · ") || null;
+    // All at once: a page going away sends what it can now, and never sees a reply.
+    const said = await Promise.allSettled(ids.map((id) => sendChange(id, { do: "status", status }, host)));
+    const refused = said.find((r) => r.status === "rejected");
+    if (refused) throw refused.reason;
+    return said.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : [])).join(" · ") || null;
   }, undefined, host);
 }
 
@@ -2155,6 +2181,22 @@ export function editItem(id: number, change: Extract<ItemChange, { do: "edit" }>
     },
   };
   hold(`Saved #${itemNo(itemsOn(get(), host), id)}`, { t: "item", id, patch: editPatch(change) }, () => sendChange(id, change, host), retry, host);
+}
+
+/** Moves a backlog item within its lane, or back to priority order (#579), at once
+ * and with Undo, since a drag is easily made by accident on a phone. */
+export function placeItem(id: number, to: PlaceAt, host: string = HOME): void {
+  const items = itemsOn(get(), host);
+  const places = placed(items, id, to);
+  if (!places) return toast("That item is gone from the list");
+  const no = `#${itemNo(items, id)}`;
+  hold(
+    to.at === "priority" ? `${no} back in priority order` : `Moved ${no}`,
+    places.map(([id, place]) => ({ t: "item", id, patch: { place } })),
+    () => sendChange(id, { do: "place", to }, host),
+    undefined,
+    host,
+  );
 }
 
 const failedKey = (id: number, host: string) => (host === HOME ? `${id}` : `${id}@${host}`);
@@ -2316,7 +2358,7 @@ export async function answerLaunch(offer: LaunchOffer, launch: boolean, host: st
   try {
     const reply = await need(host).request({ t: "answer_launch", project: offer.project, id: offer.id, launch });
     if (reply.t === "session") {
-      reportColors(reply.info.id);
+      reportColors(reply.info.id, host);
       return reply.info.id;
     }
     if (reply.t === "text") toast(reply.text);

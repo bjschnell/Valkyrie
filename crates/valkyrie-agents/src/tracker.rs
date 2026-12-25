@@ -237,6 +237,19 @@ impl Tracker {
         }
     }
 
+    /// Takes back a `Blocked` the daemon raised on a resting session (a
+    /// `TurnFailed` of its own), when what blocked it is gone: it rests as `was`
+    /// again, since when it did. Seen if either was. Returns whether it changed.
+    pub fn unblock(&mut self, was: &AgentStatus, now: u64) -> bool {
+        if self.ended || self.status.state != AgentState::Blocked {
+            return false;
+        }
+        let seen = was.seen || self.status.seen;
+        let changed = self.set(was.state, was.ask, was.summary.clone(), now, seen);
+        self.status.since_ms = was.since_ms;
+        changed
+    }
+
     /// PTY output arrived.
     pub fn output(&mut self, now: u64) -> bool {
         self.last_activity_ms = now;
@@ -994,6 +1007,27 @@ mod tests {
         let mut t = tracker();
         t.apply(&E::Exited { code: Some(0) }, 1, false);
         assert_eq!(t.status().state, S::Exited);
+    }
+
+    #[test]
+    fn unblocking_rests_it_as_it_was_and_only_when_blocked() {
+        let mut t = tracker();
+        let summary = Some("Done.".to_owned());
+        hook(&mut t, E::TurnEnded { summary }, 1);
+        let was = t.status().clone();
+        let failed = E::TurnFailed {
+            summary: "conflict".into(),
+        };
+        t.apply(&failed, 5, false);
+        let flagged = t.status().seq;
+        assert!(t.unblock(&was, 9));
+        let s = t.status();
+        assert_eq!((s.state, &s.summary), (S::ReviewReady, &was.summary));
+        assert_eq!((s.since_ms, s.seen), (was.since_ms, false));
+        assert!(s.seq > flagged, "clients hear of it");
+        hook(&mut t, E::PromptSubmitted, 10);
+        assert!(!t.unblock(&was, 11));
+        assert_eq!(t.status().state, S::Working);
     }
 
     #[test]

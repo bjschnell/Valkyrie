@@ -4,9 +4,10 @@
 
 use crate::{MAX_TITLE, file, project, shown, write_atomic};
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use valkyrie_proto::{
-    Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, SessionId,
+    Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, PlaceAt, SessionId,
 };
 
 /// Longest body kept: room for a bug report with its logs, not a whole file.
@@ -167,6 +168,7 @@ impl Backlog {
             body,
             kind: new.kind,
             priority: new.priority,
+            place: None,
             blocked_by,
             parent,
             pr_merged: false,
@@ -188,6 +190,7 @@ impl Backlog {
             filed_by,
             unaccepted: false,
             via_plan,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -323,6 +326,32 @@ impl Backlog {
         Ok(kept)
     }
 
+    /// Puts `item` at `to` in the order. `updated` stays: nothing about the item
+    /// itself changed, and its age is on every row.
+    fn place(&self, mut item: Item, to: PlaceAt) -> Result<Item> {
+        if item.closed() {
+            bail!(
+                "#{} is {}; reopen it first",
+                item.number,
+                item.status.as_str()
+            );
+        }
+        let mut items = self.load();
+        let Some(places) = valkyrie_proto::place(&items, item.id, to) else {
+            bail!("the item to put #{} beside is gone", item.number);
+        };
+        for (id, place) in places {
+            if id == item.id {
+                item.place = place;
+                self.write(&item)?;
+            } else if let Some(other) = items.iter_mut().find(|i| i.id == id) {
+                other.place = place;
+                self.write(other)?;
+            }
+        }
+        Ok(item)
+    }
+
     pub fn change(&self, id: u32, change: &ItemChange, now: u64) -> Result<Item> {
         let mut item = self.get(id)?;
         match change {
@@ -353,7 +382,10 @@ impl Backlog {
                     );
                 }
                 if let Some(parent) = parent {
+                    let was = item.parent;
                     item.parent = parent_of(id, Some(*parent), &items)?;
+                    // Kept from that feature's orchestrator; another starts over.
+                    item.mine &= item.parent == was;
                     if let Some(p) = item.parent.and_then(|p| items.iter().find(|i| i.id == p))
                         && p.project != item.project
                     {
@@ -364,8 +396,12 @@ impl Backlog {
                         );
                     }
                 }
-                if let Some(priority) = priority {
+                if let Some(priority) = priority
+                    && item.priority != *priority
+                {
                     item.priority = *priority;
+                    // The newer word on where it goes.
+                    item.place = None;
                 }
                 if let Some(ids) = blocked_by {
                     item.blocked_by = blockers(id, ids, &item.blocked_by, &items)?;
@@ -422,6 +458,23 @@ impl Backlog {
                 item.taken.clear();
                 item.joined.clear();
             }
+            ItemChange::Mine { on } => {
+                if item.parent.is_none() {
+                    bail!(
+                        "#{} isn't a piece of a feature: there's no feature orchestrator to keep it from",
+                        item.number
+                    );
+                }
+                if item.closed() {
+                    bail!(
+                        "#{} is {}; reopen it first",
+                        item.number,
+                        item.status.as_str()
+                    );
+                }
+                item.mine = *on;
+            }
+            ItemChange::Place { to } => return self.place(item, *to),
             ItemChange::Status { status } => {
                 // Shipped or dropped before the user accepted it (an agent's own
                 // work, shipped by the user's confirm): reopened, it's proposed
@@ -571,6 +624,49 @@ impl Backlog {
         item.updated = now;
         self.write(&item)?;
         Ok(item)
+    }
+
+    /// Links the items to their sessions again after the daemon restarted as `boot`:
+    /// `was` has the id each came back as, by the boot and id it had. An item
+    /// another session took since is of another boot, so it stays with that one;
+    /// one none of whose sessions came back stays as it was. Returns each item
+    /// linked again with the boot it was of, or why it couldn't be written.
+    pub fn restored(
+        &self,
+        was: &HashMap<(u64, SessionId), SessionId>,
+        boot: u64,
+    ) -> Vec<(u32, Result<u64>)> {
+        let mut relinked = Vec::new();
+        if was.is_empty() {
+            return relinked;
+        }
+        for mut item in self.load() {
+            let of = item.boot;
+            let now = |s: SessionId| was.get(&(of, s)).copied();
+            let back = item.sessions.iter().any(|&s| now(s).is_some());
+            if back {
+                item.sessions = item.sessions.iter().filter_map(|&s| now(s)).collect();
+                item.taken = item.taken.iter().filter_map(|&s| now(s)).collect();
+                item.joined = item
+                    .joined
+                    .iter()
+                    .filter_map(|&(s, at)| Some((now(s)?, at)))
+                    .collect();
+                item.boot = boot;
+            }
+            let filer = item.filed_by.and_then(|by| was.get(&by));
+            if let Some(&id) = filer {
+                item.filed_by = Some((boot, id));
+            } else if !back {
+                continue;
+            }
+            match self.write(&item) {
+                Ok(()) if back => relinked.push((item.id, Ok(of))),
+                Ok(()) => {}
+                Err(e) => relinked.push((item.id, Err(e))),
+            }
+        }
+        relinked
     }
 
     /// Records `dir` as the item's checkout: a worktree its taker made itself
@@ -836,7 +932,8 @@ How to drive it:
 - Read where each piece is, then tell me in a few lines what's running, what's stuck and what's next, and carry on without waiting for me.
 - What the pieces must agree on belongs in one plan doc (`valk doc write -k plan`), written before the pieces that need it start; their briefs point to it. Pieces that change the same files go one after another (`--after`).
 - Start a ready piece with `valk todo launch N`: only ones I've accepted, a few at a time. A session already on a piece keeps it.
-- Pieces' agents end their turn with their plan or question for you. Answer with `valk pane prompt <session> \"<text>\"`: approve a plan that fits, and bring me only what's mine to decide. Leave an agent alone while it's working, and leave me a piece I've taken over.
+- A piece marked kept by the user is mine to build, review and merge: Valkyrie refuses your launching it or typing into it. Plan the others around it.
+- Pieces' agents end their turn with their plan or question for you. Answer with `valk pane prompt <session> \"<text>\"`: approve a plan that fits, and bring me only what's mine to decide. Leave an agent alone while it's working.
 - Don't build a piece yourself. Work on this item that no piece covers is yours to do or to file as one.
 - Before you ask me to merge a green pull request, check it does what its piece asks (its \"Done when\" list, if it has one), and send gaps back to its agent. When Valkyrie's news says another agent reviewed it, that check is done; a review that didn't settle is yours to settle. Each merge has to leave the main branch usable.
 - Merging, shipping and accepting are mine. Name what's ready, first to merge first: `valk wrap --you \"merge PR #N\"`.
@@ -941,11 +1038,17 @@ pub fn woken(root: &Item, news: &[String], room: &str, briefed: bool, done: bool
     text
 }
 
+/// How a piece the user keeps (`Item::kept`) is marked where agents read it.
+pub const KEPT: &str = "kept by the user";
+
 /// A piece as an orchestrator's brief lists it: its status, its pull request or
 /// branch, and `on`, what the daemon knows of the session on it.
 fn piece_line(c: &Item, items: &[Item], on: Option<String>) -> String {
     let mut facts = vec![c.status.as_str().to_owned()];
     if !c.closed() {
+        if c.kept() {
+            facts.push(KEPT.to_owned());
+        }
         facts.extend(on);
         match (&c.pr, &c.branch) {
             (Some(pr), _) => facts.push(pr.clone()),
@@ -1775,6 +1878,43 @@ mod tests {
         assert_eq!((notes.len(), notes[19].text.as_str()), (MAX_NOTES, "29"));
     }
 
+    /// Backlog #572: a piece is kept while it's an open piece of that feature, and
+    /// the orchestrator's brief says so.
+    #[test]
+    fn a_piece_is_kept_until_it_leaves_its_feature() {
+        let dir = Temp::new();
+        let b = Backlog::new(dir.path().join("b"));
+        let root = b.add(&new("group", "", ItemKind::Feature), "human", 1);
+        let root = root.unwrap().id;
+        let other = b.add(&new("other", "", ItemKind::Feature), "human", 1);
+        let other = other.unwrap().id;
+        let piece = NewItem {
+            parent: Some(root),
+            ..new("one", "", ItemKind::Feature)
+        };
+        let id = b.add(&piece, "human", 1).unwrap().id;
+        let mine = |id, on| b.change(id, &ItemChange::Mine { on }, 2);
+        assert!(mine(root, true).is_err(), "no piece of anything");
+        assert!(!b.get(id).unwrap().kept());
+        assert!(mine(id, true).unwrap().kept());
+        let text = brief(&b.get(root).unwrap(), &b.load());
+        assert!(text.contains("one (open, kept by the user"), "{text}");
+        assert!(text.contains("refuses your launching it"), "{text}");
+        // Set again as it is, its feature keeps the mark; another doesn't.
+        let under = |to: u32| -> ItemChange {
+            serde_json::from_value(serde_json::json!({"do": "edit", "parent": to})).unwrap()
+        };
+        assert!(b.change(id, &under(root), 3).unwrap().kept());
+        assert!(!b.change(id, &under(other), 3).unwrap().mine);
+        mine(id, true).unwrap();
+        assert!(!mine(id, false).unwrap().kept());
+        mine(id, true).unwrap();
+        let status = ItemStatus::Shipped;
+        let shipped = b.change(id, &ItemChange::Status { status }, 4).unwrap();
+        assert!(!shipped.kept());
+        assert!(mine(id, false).is_err(), "finished");
+    }
+
     /// Backlog #235: groups go one level deep, a piece's brief names its group,
     /// and a deleted parent leaves its pieces standing alone.
     #[test]
@@ -1867,6 +2007,49 @@ mod tests {
         assert!(text.contains("- #2 one (shipped)") && !text.contains("How to drive"));
         b.delete(parent.id).unwrap();
         assert!(b.load().iter().all(|i| i.parent.is_none()));
+    }
+
+    /// Session ids start over with each boot, so only one of the item's own boot is
+    /// the session that was on it (#615).
+    #[test]
+    fn restored_sessions_go_back_to_their_own_items() {
+        let dir = Temp::new();
+        let b = Backlog::new(dir.path().join("b"));
+        let add = |title| {
+            b.add(&new(title, "", ItemKind::Bug), "human", 1)
+                .unwrap()
+                .id
+        };
+        let (own, stolen, gone) = (add("own"), add("stolen"), add("gone"));
+        b.launched(own, 5, 7, &[], None, 10).unwrap();
+        b.launched(own, 6, 7, &[], None, 11).unwrap();
+        b.taken(own, 4, 7, &[], None, None, None, 12).unwrap();
+        // Another boot's session 5, on it since.
+        b.launched(stolen, 5, 7, &[], None, 10).unwrap();
+        b.launched(stolen, 5, 8, &[], None, 20).unwrap();
+        b.launched(gone, 9, 7, &[], None, 10).unwrap();
+        let filed = b
+            .add_filed(&new("filed", "", ItemKind::Bug), "claude", Some((7, 5)), 1)
+            .unwrap()
+            .id;
+
+        // 6 and 9 didn't come back.
+        let was = HashMap::from([((7, 5), 1), ((7, 4), 2)]);
+        let relinked = b.restored(&was, 30);
+        assert!(
+            matches!(relinked[..], [(id, Ok(7))] if id == own),
+            "{relinked:?}"
+        );
+        let item = b.get(own).unwrap();
+        assert_eq!((item.boot, item.sessions.as_slice()), (30, &[1, 2][..]));
+        assert_eq!(item.taken, [2]);
+        assert_eq!(item.joined, [(1, 10), (2, 12)]);
+        assert_eq!(item.updated, 12, "a restart isn't news on the item");
+        let item = b.get(stolen).unwrap();
+        assert_eq!((item.boot, item.sessions.as_slice()), (8, &[5][..]));
+        let item = b.get(gone).unwrap();
+        assert_eq!((item.boot, item.sessions.as_slice()), (7, &[9][..]));
+        assert_eq!(b.get(filed).unwrap().filed_by, Some((30, 1)));
     }
 
     #[test]
@@ -2171,6 +2354,7 @@ mod tests {
             parent: None,
             pr_merged: false,
             priority: Default::default(),
+            place: None,
             blocked_by: Vec::new(),
             id,
             number: id,
@@ -2191,6 +2375,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -2399,5 +2584,86 @@ mod tests {
         // Not the user's words, either of them.
         assert!(is_brief(&text));
         assert!(crate::extract::injected(&review_found(url, "x")));
+    }
+
+    /// Backlog #579.
+    #[test]
+    fn a_place_wins_over_priority_until_the_priority_changes() {
+        let t = Temp::new();
+        let b = Backlog::new(t.path().join("backlog"));
+        let add = |priority| {
+            let new = NewItem {
+                priority,
+                ..new("x", "", ItemKind::Bug)
+            };
+            b.add(&new, "human", 1).unwrap().id
+        };
+        let (one, two, low) = (add(Priority::P1), add(Priority::P1), add(Priority::P3));
+        let ids = || {
+            let mut items = b.load();
+            let all = items.clone();
+            items.sort_by(valkyrie_proto::order(&all));
+            items.iter().map(|i| i.id).collect::<Vec<_>>()
+        };
+        let put = |id, to| b.change(id, &ItemChange::Place { to }, 9);
+        let edit = |id, priority| {
+            let edit = ItemChange::Edit {
+                title: None,
+                body: None,
+                kind: None,
+                cwd: None,
+                priority: Some(priority),
+                blocked_by: None,
+                parent: None,
+            };
+            b.change(id, &edit, 9).unwrap()
+        };
+        assert_eq!(ids(), [one, two, low]);
+        let placed = put(low, PlaceAt::Before { id: two }).unwrap();
+        assert_eq!(ids(), [one, low, two]);
+        // Its priority and its age stay.
+        assert_eq!((placed.priority, placed.updated), (Priority::P3, 1));
+        // The same priority again is no change; another clears the place.
+        assert!(edit(low, Priority::P3).place.is_some());
+        assert_eq!(ids(), [one, low, two]);
+        assert_eq!(edit(low, Priority::P2).place, None);
+        assert_eq!(ids(), [one, two, low]);
+
+        put(low, PlaceAt::Top).unwrap();
+        assert_eq!(ids(), [low, one, two]);
+        assert_eq!(put(low, PlaceAt::Priority).unwrap().place, None);
+        assert_eq!(ids(), [one, two, low]);
+
+        let gone = put(low, PlaceAt::Before { id: 99 }).unwrap_err();
+        assert!(gone.to_string().contains("is gone"), "{gone}");
+        let ship = ItemChange::Status {
+            status: ItemStatus::Shipped,
+        };
+        b.change(low, &ship, 9).unwrap();
+        assert!(put(low, PlaceAt::Top).is_err(), "a done one has no order");
+    }
+
+    /// Drops that fill a gap spread the placed items around it, on disk too.
+    #[test]
+    fn a_full_gap_is_spread_out_and_written() {
+        let t = Temp::new();
+        let b = Backlog::new(t.path().join("backlog"));
+        for _ in 0..40 {
+            b.add(&new("x", "", ItemKind::Bug), "human", 1).unwrap();
+        }
+        let all = b.load();
+        for i in &all[2..] {
+            let to = PlaceAt::Before { id: all[1].id };
+            b.change(i.id, &ItemChange::Place { to }, 9).unwrap();
+        }
+        let mut items = b.load();
+        items.sort_by(valkyrie_proto::order(&b.load()));
+        let got: Vec<u32> = items.iter().map(|i| i.id).collect();
+        let want: Vec<u32> = [&all[..1], &all[2..], &all[1..2]]
+            .concat()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(got, want);
     }
 }

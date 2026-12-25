@@ -148,14 +148,14 @@ impl Prompt {
         })
     }
 
-    /// One line for the supervisor page: `supervisor session to api: "merge main in"`.
+    /// One line for the supervisor page: `orchestrator to api: "merge main in"`.
     pub fn said(&self) -> String {
         const SHOWN: usize = 80;
         let text = match self.text.char_indices().nth(SHOWN) {
             Some((cut, _)) => format!("{}…", &self.text[..cut]),
             None => self.text.clone(),
         };
-        format!("supervisor session to {}: \"{text}\"", self.session)
+        format!("orchestrator to {}: \"{text}\"", self.session)
     }
 }
 

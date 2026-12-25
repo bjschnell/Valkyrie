@@ -27,7 +27,12 @@ valk todo accept 5         # also: show, drop, reopen, rm
 
 In the web app, Backlog is four swim lanes, Up next, In progress, In review and
 Done (one at a time on a phone: swipe or tap the switch), each item a row with where it stands (`needs you`, `PR #41 open`,
-`after #3`) and its pieces indented under it. Items move on their own as their
+`after #3`) and its pieces indented under it. Up next is in two parts, Ready and
+Waiting on another. A waiting item names the one that starts its chain (`Start #3
+first`, or `#3 is running` once it's under way), and that one says what comes after
+it (`First of 3, before #4, #6`), whether the chain is a feature's or only made with
+`--after`. The TUI's page has the same two parts. Starting a waiting item takes a
+second tap, or the same key again; a ready one starts at once. Items move on their own as their
 agent works, waits on you or finishes; one with a pull request open waits in In
 review unless its agent needs you. What agents filed waits in a tray at the top:
 tick them and Keep or Drop. Tap a row for its card, then Edit (a panel beside the
@@ -39,6 +44,31 @@ and takes it in one go (`--take`), so its card follows the work; `ship --merged`
 lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
+
+### The order of a lane
+
+A lane is sorted by priority, then the oldest first, and you can put an item where you
+want it. On the web, drag it by the dots on its row, press `<` or `>` on the one `j` / `k`
+picked, or use **Move up** and **Move down** on its open card; **Undo** in the toast takes
+it back, and the move is saved once that toast goes or you leave the page. In the TUI,
+`<` and `>` move the selected item.
+
+- The item keeps its priority. It sits by the one you dropped it above, so a new `p0`
+  still goes above it, unless you put it above a `p0` or at the very top.
+- This is also the order `valk todo next` and the supervisor go by, so moving an item up
+  can change what's offered or started next. Features and Flow follow the same order.
+- Its card says **Placed by you**. **Back to priority order** there (`P` in the TUI)
+  undoes it, and so does giving it another priority.
+- Items stay in their lane, and ready ones above those waiting on another. Done is always
+  newest first, and nothing moves while you search. Only you can move items, not an agent.
+
+`/` searches the backlog, on the web board (the box in the filter row) and in the
+TUI: every word has to be in an item's title, description, kind or repository. `#12`
+is item 12 and nothing else, `api#12` the one in `api`, and `12` also finds text with
+a 12 in it. The item a number names goes to the top of its part of the board; the
+rest keep their order. On the web, the search looks inside the repository and kind
+you picked, and offers what it found outside them when it finds nothing there.
+`Enter` goes to what it found, `Esc` clears it.
 
 Work that needs more than one pull request is filed as one feature item with a piece
 for each, and agents are told to do the same, with a short "Done when:" list in each
@@ -53,7 +83,7 @@ what's under way is going. Its tabs are Flow, Features and
 A feature of several items reads best on Work's Features tab. Each item hangs under the item it's a piece
 of (`--parent`), or else the first one it comes after (`--after`), so a chain of
 phases is one tree. The feature's own item is its heading, with a cell of progress
-for each item in it: done, needs you, blocked, running, in review, or not started.
+for each piece of it (or each item, in a chain made with `--after` alone): done, needs you, blocked, running, in review, or not started.
 Each row says where its item stands, who's on it and whose pull request should
 merge before its own, and the one to start next stands out. Finished items fold
 into one row (`8 finished`) until you open it (`↩`, or a tap), unless there's
@@ -73,22 +103,37 @@ The words by it say more: `Working 12m, tests 41/50`, `You: merge PR #523`. Desi
 and In progress are what the agent last said in a wrap-up; PR open and Done are
 checked.
 
-A feature's branches fan out from its orchestrator: an agent on the feature's own
+A feature's branches fan out from its **feature orchestrator**: an agent on the feature's own
 item, which drives the agents on its pieces. It's off until you start one (Start on
 the web, `↩` or `L` on its row in the TUI, or `valk todo launch N` on the feature),
 and you can start it with the feature half done. Its brief lists every piece as it
 is, with the session, branch or pull request on it. It starts pieces that are ready,
 answers their agents' plans and questions (and brings you the ones only you can
 decide), checks a green pull request against its piece's "Done when" list, and tells
-you what to merge first. Merging, shipping and accepting stay yours. To keep a piece
-for yourself, tell it so. Items that aren't part of a feature each get a line of
-their own.
+you what to merge first. Merging, shipping and accepting stay yours. Items that aren't
+part of a feature each get a line of their own.
+
+To keep a piece for yourself, choose **Me** on its card in the web app (or beside it
+when you start a feature orchestrator), or press `K` on it in the TUI's Backlog, Features or
+Flow. The piece then says `yours`, and:
+
+- No agent can launch it, type into it or drop it, except the agent already on it,
+  which keeps working and answers to you. The feature's own agents can't take it
+  either; an agent you start by hand can (`valk todo take N`).
+- Valkyrie doesn't start it by itself, and what it asks reaches you at once.
+- **Its pull request gets no [separate review](supervisor.md#a-review-before-you-merge-a-piece)**:
+  that check is yours too.
+
+Choose **Feature orchestrator**, or press `K` again, to hand it back; the feature
+orchestrator is told.
+Only you can change it. It guards against mistakes and isn't a sandbox: an agent can
+still edit files in the piece's worktree.
 
 It keeps going until the feature is done: Valkyrie wakes it when a piece stops, asks
 something in its reply, goes red or green, ships, or is ready to start
-([supervisor](supervisor.md#a-features-orchestrator)). What a piece asks goes to it
-first: the piece says `Waiting: the orchestrator` and stays out of your Inbox. It
-comes to you when the orchestrator hands it over, goes away, or leaves it for six
+([supervisor](supervisor.md#the-feature-orchestrator)). What a piece asks goes to it
+first: the piece says `Waiting: the feature orchestrator` and stays out of Home. It
+comes to you when the feature orchestrator hands it over, goes away, or leaves it for six
 minutes. Permissions and dialogs are yours at once. Under the branches, the pieces nobody has
 started say what they wait for: `Next`, `After #12`, `To accept`.
 

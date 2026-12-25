@@ -8,10 +8,12 @@ use crate::Registry;
 use crate::lock::Locked;
 use crate::session::{Chain, Session};
 use crate::work::Pr;
+use std::path::Path;
 use std::sync::Arc;
 use valkyrie_context::docs::Writer;
 use valkyrie_context::lifecycle::{Plan, PrSeen, approves};
-use valkyrie_proto::{DocKind, Item, session_work};
+use valkyrie_context::project;
+use valkyrie_proto::{DocKind, Item, flow, session_work};
 
 /// A PR poll read as the classifier takes it; `None` when `gh` couldn't say.
 pub(crate) fn seen(pr: &Pr) -> Option<PrSeen> {
@@ -95,10 +97,26 @@ impl Registry {
             items,
             boot: self.boot,
         };
-        session.saw_reviews(self.reviews_around(&session.info().cwd));
+        let cwd = session.info().cwd;
+        session.saw_reviews(self.reviews_around(&cwd));
+        session.saw_unchecked(self.unchecked_around(&cwd, items));
         if session.reclassify(chain.work.item, &plans, &chain) {
             self.host.changed.notify_one();
         }
+    }
+
+    /// The pull requests of the repository `cwd` is in that nobody is asked to merge
+    /// until their checks are done (backlog #592), by number.
+    fn unchecked_around(&self, cwd: &Path, items: &[Item]) -> Vec<u32> {
+        let prs = self.watching.locked().all();
+        let mut all = flow::unchecked(items, &prs).peekable();
+        if all.peek().is_none() {
+            return Vec::new();
+        }
+        let root = project::root(cwd);
+        all.filter(|(p, _)| p.is_some_and(|p| p == root || project::root(p) == root))
+            .filter_map(|(_, url)| flow::pr_number(url))
+            .collect()
     }
 
     /// Classifies every live agent session's work again.

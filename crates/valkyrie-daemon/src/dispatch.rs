@@ -77,6 +77,10 @@ pub(crate) struct Book {
     /// Items a policy started this boot: once each, then they're the user's.
     #[serde(skip)]
     automatic: HashSet<u32>,
+    /// Items a policy would have started but for the machine's memory (backlog
+    /// #593): tried again each look.
+    #[serde(skip)]
+    short: HashSet<u32>,
     /// Tests set `max_running` here instead of in settings.
     #[serde(skip)]
     pub(crate) max: Option<usize>,
@@ -307,6 +311,7 @@ impl Registry {
                     launching.contains(&i.id)
                         || continuing.contains(&i.id)
                         || driven.contains_key(&i.id)
+                        || i.kept()
                         || !self.holders(i, None).is_empty()
                 })
                 .map(|i| i.id)
@@ -352,7 +357,10 @@ impl Registry {
                     }
                     continue;
                 }
-                if at.is_some_and(|at| book.pending[at].item == id) {
+                if let Some(at) = at.filter(|at| book.pending[*at].item == id) {
+                    if book.short.remove(&id) {
+                        starts.push(book.pending[at].clone());
+                    }
                     continue;
                 }
                 let Some(item) = items.iter().find(|i| i.id == id) else {
@@ -422,6 +430,11 @@ impl Registry {
         else {
             return;
         };
+        let what = format!("#{} {}", offer.number, offer.title);
+        if (self.memory_held(&format!("item {}", offer.item), &what, None)).is_some() {
+            self.dispatch.locked().short.insert(offer.item);
+            return;
+        }
         self.dispatch.locked().automatic.insert(offer.item);
         match self.start(&offer, Some(policy), None).await {
             Ok(id) => tracing::info!(
@@ -935,7 +948,26 @@ mod tests {
                 now,
             )
             .unwrap();
+        // Low on memory it's only offered, and says why; with room, it starts.
+        let memory = |available| {
+            let now = crate::memory::Reading {
+                available,
+                total: 32_000_000_000,
+            };
+            registry.memory.locked().test = Some((now, 4_000_000_000));
+        };
+        memory(3_000_000_000);
         registry.dispatch_tick().await;
+        registry.dispatch_tick().await;
+        let fourth = registry.backlog.locked().get(ids[3]).unwrap();
+        assert!(fourth.sessions.is_empty(), "started while low on memory");
+        assert_eq!(offered()[0].item, ids[3]);
+        let low = registry.low_memory.borrow().clone().unwrap();
+        assert_eq!(low.held.len(), 1);
+        assert_eq!(low.held[0].what, "#4 item 4");
+        memory(30_000_000_000);
+        registry.dispatch_tick().await;
+        assert!(registry.low_memory.borrow().is_none());
         let fourth = registry.backlog.locked().get(ids[3]).unwrap();
         assert!(!fourth.sessions.is_empty(), "the policy didn't start #4");
         assert!(offered().iter().all(|o| o.item != ids[3]));

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use valkyrie_proto::flow::{Panel, Seen, flow};
 use valkyrie_proto::{
     AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
-    Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
+    PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +47,7 @@ impl Lane {
             // What the user does with it, not where it came from (#435).
             Lane::Proposed => "to accept",
             Lane::Needs => "needs you",
-            Lane::Running => "in progress",
+            Lane::Running => "running",
             Lane::Review => "review",
             Lane::Backlog => "backlog",
             Lane::Done => "done",
@@ -132,24 +132,151 @@ pub(crate) fn lane(item: &Item, sessions: &[SessionInfo], boot: u64) -> Lane {
     }
 }
 
-/// Where an item in a session's work stands (backlog #346): the board's lane in a
-/// word, in that lane's color.
+/// Where an item stands, in the words the web board has (`rowState`, backlog #578),
+/// and in its lane's color.
 pub(crate) fn work_state(
     item: &Item,
+    all: &[Item],
     sessions: &[SessionInfo],
     boot: u64,
     t: &Theme,
-) -> (&'static str, style::Color) {
+) -> (String, style::Color) {
     let lane = lane(item, sessions, boot);
-    let word = match lane {
-        Lane::Done => item.status.as_str(),
-        Lane::Backlog if item.status == ItemStatus::Proposed => "to accept",
-        Lane::Backlog => "open",
-        Lane::Review if item.pr_closed => "PR closed",
-        Lane::Review if item.pr.is_some() => "PR open",
-        _ => lane.title(),
+    (state_word(item, lane, all), lane.color(t))
+}
+
+fn state_word(item: &Item, lane: Lane, all: &[Item]) -> String {
+    match lane {
+        Lane::Done => item.status.as_str().into(),
+        Lane::Backlog if item.status == ItemStatus::Proposed => Lane::Proposed.title().into(),
+        Lane::Backlog => match &tags(item, &item.waiting_on(all), all)[..] {
+            [] => "ready".into(),
+            [one] => format!("after {one}"),
+            [one, rest @ ..] => format!("after {one} +{}", rest.len()),
+        },
+        Lane::Review if item.pr_closed => "PR closed".into(),
+        Lane::Review => match item.pr.as_deref().map(pr_number) {
+            Some(n) if n.starts_with('#') => format!("PR {n} open"),
+            Some(_) => "PR open".into(),
+            None => "to review".into(),
+        },
+        _ => lane.title().into(),
+    }
+}
+
+/// The first of what `item`'s chain waits on (`valkyrie_proto::start_first`) to name:
+/// one that can start now, else one to accept, else one already under way.
+fn first_to_start<'a>(
+    item: &Item,
+    all: &'a [Item],
+    sessions: &[SessionInfo],
+    boot: u64,
+) -> Option<(Lane, &'a Item)> {
+    valkyrie_proto::start_first(item, all)
+        .into_iter()
+        .map(|i| (lane(i, sessions, boot), i))
+        .min_by_key(|(l, _)| match l {
+            Lane::Backlog => 0,
+            Lane::Proposed => 1,
+            _ => 2,
+        })
+}
+
+/// `start #3 first`, or where #3 stands when it's already under way.
+fn first_says(item: &Item, (lane, first): (Lane, &Item), all: &[Item]) -> String {
+    let tag = tag(item, first.id, all);
+    match lane {
+        Lane::Backlog => format!("start {tag} first"),
+        Lane::Proposed => format!("accept {tag} first"),
+        Lane::Needs => format!("{tag} needs you"),
+        Lane::Review => format!("{tag} is in review"),
+        Lane::Running | Lane::Done | Lane::Fold => format!("{tag} is {}", lane.title()),
+    }
+}
+
+/// What a waiting `item` waits on, for a launch of it: `#6 waits on #3`, and where #3
+/// stands when it's under way (`#6 waits on #3, which is running`).
+fn waits_says(item: &Item, all: &[Item], sessions: &[SessionInfo], boot: u64) -> Option<String> {
+    let waits = item.waiting_on(all);
+    // A loop has no first.
+    let first = first_to_start(item, all, sessions, boot);
+    let on = tag(item, first.map_or(*waits.first()?, |(_, i)| i.id), all);
+    let stands = match first {
+        Some((Lane::Running, _)) => ", which is running",
+        Some((Lane::Needs, _)) => ", which needs you",
+        Some((Lane::Review, _)) => ", which is in review",
+        _ => "",
     };
-    (word, lane.color(t))
+    Some(format!("#{} waits on {on}{stands}", item.number))
+}
+
+/// What `↩` or `c` (`key`) says on a waiting item before a second press starts it.
+pub(crate) fn early_says(
+    id: u32,
+    key: &str,
+    all: &[Item],
+    sessions: &[SessionInfo],
+    boot: u64,
+) -> Option<String> {
+    let item = all.iter().find(|i| i.id == id)?;
+    let waits = waits_says(item, all, sessions, boot)?;
+    Some(format!("{waits}: {key} again starts it anyway"))
+}
+
+/// The detail pane's say on `item`'s chain (backlog #578): what it waits on, by title,
+/// and what to start first; or, for the one that starts a chain, what comes after.
+fn chain_lines(
+    item: &Item,
+    at: Lane,
+    all: &[Item],
+    sessions: &[SessionInfo],
+    boot: u64,
+    t: &Theme,
+) -> Vec<Line<'static>> {
+    if matches!(at, Lane::Done | Lane::Proposed | Lane::Fold) {
+        return Vec::new();
+    }
+    let waits = item.waiting_on(all);
+    if waits.is_empty() {
+        let after: Vec<u32> = valkyrie_proto::chain_after(item, all)
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        if after.is_empty() {
+            return Vec::new();
+        }
+        let more = match after.len() {
+            0..=3 => String::new(),
+            n => format!(" +{}", n - 3),
+        };
+        let first = tags(item, &after[..after.len().min(3)], all).join(", ");
+        let n = after.len() + 1;
+        return vec![Line::from(
+            format!(" first of {n}, before {first}{more}").fg(t.secondary()),
+        )];
+    }
+    if at != Lane::Backlog {
+        let after = tags(item, &waits, all).join(", ");
+        return vec![Line::from(
+            format!(" meant to come after {after}").fg(t.muted),
+        )];
+    }
+    let title = |id: u32| {
+        all.iter()
+            .find(|i| i.id == id)
+            .map_or("", |i| i.title.as_str())
+    };
+    let mut out: Vec<Line> = waits
+        .iter()
+        .map(|&id| Line::from(format!(" after {} {}", tag(item, id, all), title(id)).fg(t.muted)))
+        .collect();
+    if let Some(first) = first_to_start(item, all, sessions, boot) {
+        out.push(Line::from(vec![
+            format!(" {}", first_says(item, first, all)).fg(t.fg).bold(),
+            format!(": {}", first.1.title).fg(t.fg),
+        ]));
+    }
+    out
 }
 
 /// Items in page order, each with its lane: by lane, then in the order to work
@@ -157,17 +284,19 @@ pub(crate) fn work_state(
 /// done ones.
 #[cfg(test)]
 pub(crate) fn rows(items: &[Item], sessions: &[SessionInfo], boot: u64) -> Vec<(Lane, Item)> {
-    rows_of(items, items, sessions, boot)
+    rows_of(items, items, sessions, boot, |_| false)
 }
 
 /// `rows` for `shown`, those of `all` the page lists: what an item waits on may be
 /// in a repository it doesn't show. Each row's `blocked_by` is cut to the items it
-/// still waits on, which is all a row says of them.
+/// still waits on, which is all a row says of them. The ones `first` picks are at the
+/// top of their lane, and of the ready or the waiting ones in the backlog's.
 pub(crate) fn rows_of(
     shown: &[Item],
     all: &[Item],
     sessions: &[SessionInfo],
     boot: u64,
+    first: impl Fn(&Item) -> bool,
 ) -> Vec<(Lane, Item)> {
     let mut out: Vec<(Lane, Item)> = shown
         .iter()
@@ -175,11 +304,16 @@ pub(crate) fn rows_of(
         .collect();
     let rank = |l: Lane| Lane::ORDER.iter().position(|&o| o == l).unwrap_or(0);
     let order = valkyrie_proto::order(all);
+    let waits = |l: Lane, i: &Item| l == Lane::Backlog && !i.waiting_on(all).is_empty();
     out.sort_by(|(la, a), (lb, b)| {
-        rank(*la).cmp(&rank(*lb)).then_with(|| match la {
-            Lane::Done => b.updated.cmp(&a.updated).then(b.id.cmp(&a.id)),
-            _ => order(a, b),
-        })
+        rank(*la)
+            .cmp(&rank(*lb))
+            .then_with(|| waits(*la, a).cmp(&waits(*lb, b)))
+            .then_with(|| first(b).cmp(&first(a)))
+            .then_with(|| match la {
+                Lane::Done => b.updated.cmp(&a.updated).then(b.id.cmp(&a.id)),
+                _ => order(a, b),
+            })
     });
     // A done item waits on nothing worth showing, as the web card has it.
     for (lane, item) in &mut out {
@@ -293,20 +427,62 @@ impl Filter {
     }
 }
 
-/// What `/` matches an item by: its title, `#number`, kind and repository.
-fn said(item: &Item) -> String {
-    let repo = item
-        .project
+/// The repository `/` finds an item by, in lower case.
+fn repo_of(item: &Item) -> String {
+    item.project
         .as_ref()
         .and_then(|p| p.file_name())
-        .map_or_else(|| "no folder".into(), |n| n.to_string_lossy().into_owned());
-    format!(
-        "{} #{} {} {}",
-        item.title,
-        item.number,
+        .map_or_else(
+            || "no folder".into(),
+            |n| n.to_string_lossy().to_lowercase(),
+        )
+}
+
+/// `word` as an item's number, with the repository before its `#`, if any: `12`,
+/// `#12`, `api#12`.
+fn as_number(word: &str) -> Option<(&str, &str)> {
+    let (repo, n) = word.rsplit_once('#').unwrap_or(("", word));
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((repo, n))
+}
+
+/// Whether `word`, in lower case, is `item`'s number.
+fn names(word: &str, item: &Item) -> bool {
+    as_number(word).is_some_and(|(repo, n)| {
+        n == item.number.to_string() && (repo.is_empty() || repo == repo_of(item))
+    })
+}
+
+/// Whether `/` with `query` finds `item`: every word is in its title, description,
+/// kind or repository, or is its number. A word with a `#` and a number is only ever
+/// a number: `#12` isn't #120. The web board follows the same rules
+/// (`web/src/lib/backlogSearch.ts`), tested on the same cases.
+fn finds(query: &str, item: &Item) -> bool {
+    let query = query.to_lowercase();
+    // Every row asks on every draw: no text to build when nothing is searched.
+    if query.trim().is_empty() {
+        return true;
+    }
+    let text = [
+        item.title.as_str(),
+        &item.body,
         item.kind.as_str(),
-        repo
-    )
+        &repo_of(item),
+    ]
+    .join("\n")
+    .to_lowercase();
+    query.split_whitespace().all(|w| {
+        let number = w.contains('#') && as_number(w).is_some();
+        w == "#" || names(w, item) || (!number && text.contains(w))
+    })
+}
+
+/// Whether `query` finds `item` by its number: it's the one asked for, so it goes first.
+fn named(query: &str, item: &Item) -> bool {
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .any(|w| names(w, item))
+        && finds(query, item)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,6 +665,9 @@ pub(crate) struct Page {
     /// `B` was pressed once on this item with an agent running on it: sending it
     /// back stops that agent, so it takes two.
     pub(crate) returning: Option<u32>,
+    /// `↩` or `c` was pressed once on this item, which waits on another (backlog #578):
+    /// starting it before its turn takes the same key twice.
+    pub(crate) early: Option<(u32, u8)>,
     /// What `S` found merged, waiting on a second `S` to ship exactly these.
     pub(crate) ship_armed: Option<Vec<u32>>,
     /// The selected item's facts, for `(id, updated)`, read when the cursor lands.
@@ -625,6 +804,10 @@ pub(crate) enum Do {
     Status(u32, ItemStatus),
     /// Back to the backlog: stops its sessions, `ItemChange::Return`.
     Return(u32),
+    /// Keep a piece for the user (`true`) or hand it back: `ItemChange::Mine`.
+    Mine(u32, bool),
+    /// Somewhere else in its lane, or back in priority order: `ItemChange::Place`.
+    Place(u32, PlaceAt),
     Delete(u32),
     Add {
         kind: ItemKind,
@@ -661,6 +844,11 @@ pub(crate) enum Do {
         item: u32,
         launch: bool,
     },
+    /// Say what this waiting item waits on, and that `key` again starts it anyway.
+    Early {
+        id: u32,
+        key: &'static str,
+    },
     Say(String),
 }
 
@@ -673,10 +861,24 @@ impl Page {
         }
     }
 
-    /// Whether `/` leaves `item` in: every word typed is in its title,
-    /// number, kind or repository.
+    /// Whether `/` leaves `item` in (`finds`).
     pub(crate) fn holds(&self, item: &Item) -> bool {
-        self.search.matches(&said(item))
+        finds(&self.search.query, item)
+    }
+
+    /// Whether `/` finds `item` by its number.
+    pub(crate) fn names(&self, item: &Item) -> bool {
+        named(&self.search.query, item)
+    }
+
+    /// Puts the cursor on the first of `rows` a search names, if it names one.
+    pub(crate) fn land(&mut self, rows: &[(Lane, Item)]) {
+        if let Some(at) = rows
+            .iter()
+            .position(|(l, i)| *l != Lane::Fold && self.names(i))
+        {
+            self.cursor = at;
+        }
     }
 
     /// Handles `keys` against `rows` (from `rows`), returning what to do, in order.
@@ -926,6 +1128,9 @@ impl Page {
             if key != b"B" {
                 self.returning = None;
             }
+            if self.early.is_some_and(|(_, k)| key != [k]) {
+                self.early = None;
+            }
             match key {
                 b"k" | b"\x1b[A" | b"\x1bOA" => self.cursor = self.cursor.saturating_sub(1),
                 b"j" | b"\x1b[B" | b"\x1bOB" => {
@@ -954,6 +1159,17 @@ impl Page {
                 }),
                 b"q" | b"b" | [0x03] => out.push(Do::Close),
                 b"\x1b" if whole => out.push(Do::Close),
+                // A held key's presses can come in one read: one move of that many.
+                b"<" | b">" => {
+                    let more = keys.iter().take_while(|k| **k == key[0]).count();
+                    keys = &keys[more..];
+                    if here.is_none() {
+                        continue;
+                    }
+                    out.push(self.reorder(rows, key == b"<", more + 1));
+                    // The rows change under the cursor, as a fold's do.
+                    break;
+                }
                 _ => {
                     let Some((lane, item)) = here.filter(|(l, _)| *l != Lane::Fold) else {
                         continue;
@@ -975,6 +1191,51 @@ impl Page {
         out
     }
 
+    /// Moves the selected item `by` rows up or down its part of the board: a lane, and
+    /// of the backlog's the ready ones or the waiting ones, which stay apart.
+    fn reorder(&self, rows: &[(Lane, Item)], up: bool, by: usize) -> Do {
+        if self.filter.is_work() {
+            return Do::Say("the order is changed on the Backlog page".into());
+        }
+        if !self.search.query.is_empty() {
+            return Do::Say("clear the search to move it: esc".into());
+        }
+        let part = |(l, i): &(Lane, Item)| (*l, *l == Lane::Backlog && !i.blocked_by.is_empty());
+        let (lane, item) = &rows[self.cursor];
+        let num = item.number;
+        match lane {
+            Lane::Done => return Do::Say(format!("#{num} is done: the newest are first")),
+            Lane::Proposed => return Do::Say("accept it first: a".into()),
+            _ => {}
+        }
+        let mine = part(&rows[self.cursor]);
+        let start = rows.iter().position(|r| part(r) == mine).unwrap_or(0);
+        let mut rest: Vec<&Item> = rows
+            .iter()
+            .filter(|r| part(r) == mine)
+            .map(|(_, i)| i)
+            .collect();
+        let from = self.cursor - start;
+        let to = match up {
+            true => from.saturating_sub(by),
+            false => (from + by).min(rest.len() - 1),
+        };
+        if to == from {
+            let end = if up { "first" } else { "last" };
+            return Do::Say(format!("#{num} is already {end} here"));
+        }
+        rest.remove(from);
+        let at = match rest.get(to) {
+            // The top of what's ready is the top of everything.
+            Some(_) if to == 0 && mine == (Lane::Backlog, false) => PlaceAt::Top,
+            Some(next) => PlaceAt::Before { id: next.id },
+            None => PlaceAt::After {
+                id: rest[to - 1].id,
+            },
+        };
+        Do::Place(item.id, at)
+    }
+
     /// The repository a launch offer is about: the selected item's.
     fn scope(&self, rows: &[(Lane, Item)]) -> Option<PathBuf> {
         rows.get(self.cursor).and_then(|(_, i)| i.project.clone())
@@ -993,6 +1254,12 @@ impl Page {
         let live = live(item, sessions, boot).map(|s| s.id);
         let hand_over = taken_only(item, sessions, boot);
         let launchable = item.status == ItemStatus::Open && (live.is_none() || hand_over);
+        // One that waits on another starts on the second press (`rows_of` cut
+        // `blocked_by` to what's unfinished); a ready one on the first.
+        let asks = lane == Lane::Backlog
+            && !item.blocked_by.is_empty()
+            && item.project.is_some()
+            && self.early != key.first().map(|&k| (id, k));
         let act = match key {
             b"\r" | b"\n" => match live {
                 Some(s) if !hand_over => Do::Attach(s),
@@ -1003,6 +1270,10 @@ impl Page {
                 _ if item.project.is_none() => {
                     Do::Say(format!("#{num} has no folder yet: pick one in the web app"))
                 }
+                _ if asks => {
+                    self.early = Some((id, key[0]));
+                    Do::Early { id, key: "↩" }
+                }
                 _ => Do::Launch {
                     id,
                     agent: last_agent(item),
@@ -1010,6 +1281,10 @@ impl Page {
                     worktree: true,
                 },
             },
+            b"c" if launchable && asks => {
+                self.early = Some((id, b'c'));
+                Do::Early { id, key: "c" }
+            }
             b"c" if launchable && item.project.is_some() => Do::Launch {
                 id,
                 agent: "codex",
@@ -1048,6 +1323,16 @@ impl Page {
                 self.returning = None;
                 Do::Return(id)
             }
+            b"K" if item.parent.is_none() => Do::Say(format!("#{num} isn't a piece of a feature")),
+            b"K" if item.closed() => {
+                Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
+            }
+            b"K" => Do::Mine(id, !item.kept()),
+            b"P" if item.place.is_none() => Do::Say(format!("#{num} is in priority order")),
+            b"P" if item.closed() => {
+                Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
+            }
+            b"P" => Do::Place(id, PlaceAt::Priority),
             // Up toward p0, down toward p3; nothing past either end.
             b"+" | b"=" | b"-" if lane != Lane::Done => {
                 let at = Priority::ALL.iter().position(|&p| p == item.priority);
@@ -1196,7 +1481,7 @@ impl Page {
                     && item.children(all).iter().any(|c| !c.closed()) =>
             {
                 [
-                    hint(" ↩ ", "start orchestrator "),
+                    hint(" ↩ ", "start feature orchestrator "),
                     hint(" L ", "with… "),
                     hint(" e ", "edit "),
                     hint(" N ", "note "),
@@ -1244,7 +1529,7 @@ impl Page {
         } else if self.filter.is_work() {
             "[ ] tabs · j/k move"
         } else {
-            "[ ] filter · j/k move"
+            "[ ] filter · j/k move · </> reorder"
         };
         let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
         let open = rows
@@ -1340,26 +1625,45 @@ impl Page {
             lines.extend(drawn.lines);
         }
         for (i, (lane, item)) in rows.iter().enumerate().filter(|_| !in_flow && !trees) {
-            if last != Some(*lane) {
+            // The backlog in two: what's ready, then what waits on another (#578).
+            let waits = *lane == Lane::Backlog && !item.blocked_by.is_empty();
+            if last != Some((*lane, waits)) {
                 if last.is_some() {
                     lines.push(Line::default());
                 }
-                let n = rows.iter().filter(|(l, _)| l == lane).count();
+                let n = rows
+                    .iter()
+                    .filter(|(l, i)| {
+                        l == lane && (*l != Lane::Backlog || waits != i.blocked_by.is_empty())
+                    })
+                    .count();
+                let title = match (lane, waits) {
+                    (Lane::Backlog, true) => "waiting on another",
+                    (Lane::Backlog, false) => "ready",
+                    _ => lane.title(),
+                };
                 lines.push(Line::from(vec![
-                    format!(" {} ", lane.title()).fg(t.dim()).bold(),
+                    format!(" {title} ").fg(t.dim()).bold(),
                     format!("{n}").fg(t.muted),
                 ]));
-                last = Some(*lane);
+                last = Some((*lane, waits));
             }
             if i == self.cursor {
                 cursor_line = lines.len();
             }
             clickable.push((lines.len(), i as isize - self.cursor as isize));
+            // `after #4` says it already when #4 is the one to start.
+            let hint = first_to_start(item, all, sessions, boot)
+                .filter(|(l, first)| {
+                    waits && (*l != Lane::Backlog || item.blocked_by != [first.id])
+                })
+                .map(|first| first_says(item, first, all));
             lines.push(item_line(
                 item,
                 *lane,
+                &state_word(item, *lane, all),
                 &group_tag(item, &feats),
-                &tags(item, &item.blocked_by, all),
+                hint.as_deref().unwrap_or(""),
                 i == self.cursor,
                 list.width,
                 t,
@@ -1404,10 +1708,16 @@ impl Page {
                 .as_ref()
                 .filter(|(id, updated, _)| *id == item.id && *updated == item.updated)
                 .and_then(|(_, _, f)| f.as_ref());
-            let blocked = tags(item, &item.blocked_by, all);
+            // Work's Features tab keeps its own words; the board says the chain below.
+            let (said, blocked) = if trees {
+                (None, tags(item, &item.blocked_by, all))
+            } else {
+                (Some(state_word(item, *lane, all)), Vec::new())
+            };
             let mut text = detail_lines(
                 item,
                 *lane,
+                said.as_deref(),
                 live(item, sessions, boot),
                 facts,
                 &blocked,
@@ -1424,6 +1734,9 @@ impl Page {
             };
             let at = text.len().min(2);
             text.splice(at..at, group);
+            if !trees {
+                text.splice(at..at, chain_lines(item, *lane, all, sessions, boot, t));
+            }
             // A column's width from the rule `list_and_detail` drew.
             let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
             frame.render_widget(
@@ -1432,7 +1745,12 @@ impl Page {
             );
         }
         if let Some(Typing::Launch(form)) = &self.typing {
-            launch_window(frame, rect, form, t);
+            let waits = all
+                .iter()
+                .find(|i| i.id == form.id)
+                .filter(|i| lane(i, sessions, boot) == Lane::Backlog)
+                .and_then(|i| waits_says(i, all, sessions, boot));
+            launch_window(frame, rect, form, waits.as_deref(), t);
         }
     }
 
@@ -1464,11 +1782,17 @@ pub(crate) fn fit_hints(hints: Vec<Span<'static>>, room: usize) -> Vec<Span<'sta
 
 /// `L`'s window, over the middle of the page: a row per field, the one being
 /// changed marked, and a line on what it does.
-fn launch_window(frame: &mut ratatui::Frame, over: Rect, form: &LaunchForm, t: &Theme) {
+fn launch_window(
+    frame: &mut ratatui::Frame,
+    over: Rect,
+    form: &LaunchForm,
+    waits: Option<&str>,
+    t: &Theme,
+) {
     crate::dim(frame, over, t);
     let fields = form.fields();
     let width = over.width.saturating_sub(4).min(56);
-    let height = (fields.len() as u16 + 4).min(over.height);
+    let height = (fields.len() as u16 + 4 + u16::from(waits.is_some())).min(over.height);
     let rect = Rect::new(
         over.x + (over.width - width) / 2,
         over.y + over.height.saturating_sub(height) / 2,
@@ -1536,6 +1860,10 @@ fn launch_window(frame: &mut ratatui::Frame, over: Rect, form: &LaunchForm, t: &
         Field::Worktree => "a new worktree on its branch, or none",
     };
     lines.push(Line::from(format!("   {note}").fg(t.muted)));
+    if let Some(waits) = waits {
+        let says = format!("   {waits}; ↩ starts it anyway");
+        lines.push(Line::from(fit(&says, inner.width as usize).fg(t.fg)));
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -1650,13 +1978,14 @@ fn feature_lines(
     }
     let mut out = vec![Line::from(head.fg(t.accent).bold())];
     for (depth, i) in &f.nodes {
-        let (word, color) = work_state(i, sessions, boot, t);
+        let (word, color) = work_state(i, all, sessions, boot, t);
         let mark = if i.id == item.id { "›" } else { " " };
         let fg = if i.closed() { t.muted } else { t.fg };
         out.push(Line::from(vec![
             format!(" {mark} {}#{} ", "  ".repeat(*depth), i.number).fg(t.muted),
             i.title.clone().fg(fg),
             format!(" {word}").fg(color),
+            if i.kept() { " · yours" } else { "" }.fg(t.muted),
         ]));
     }
     out
@@ -1665,29 +1994,38 @@ fn feature_lines(
 /// What people call the items `ids` name, seen from `item` (decision #73): `#3`
 /// for one in its repository, `repo#3` for one in another, `#id` for one gone.
 fn tags(item: &Item, ids: &[u32], all: &[Item]) -> Vec<String> {
-    ids.iter()
-        .map(|id| match all.iter().find(|i| i.id == *id) {
-            Some(i) if i.project == item.project => format!("#{}", i.number),
-            Some(i) => {
-                let repo = i
-                    .project
-                    .as_deref()
-                    .and_then(|p| p.file_name())
-                    .map_or("no-folder".into(), |n| n.to_string_lossy().into_owned());
-                format!("{repo}#{}", i.number)
-            }
-            None => format!("#{id}"),
-        })
-        .collect()
+    ids.iter().map(|&id| tag(item, id, all)).collect()
 }
 
-/// `after`: what it still waits on, as `tags` names them.
+fn tag(item: &Item, id: u32, all: &[Item]) -> String {
+    match all.iter().find(|i| i.id == id) {
+        Some(i) if i.project == item.project => format!("#{}", i.number),
+        Some(i) => {
+            let repo = i
+                .project
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .map_or("no-folder".into(), |n| n.to_string_lossy().into_owned());
+            format!("{repo}#{}", i.number)
+        }
+        None => format!("#{id}"),
+    }
+}
+
+/// The columns of a row's state: `PR #1234 open`, and a space.
+const STATE: usize = 14;
+/// The least of a title a row keeps to say what to start first.
+const TITLE_MIN: usize = 16;
+
+/// `state`: where it stands, as `state_word` has it. `hint`: what to start first, said
+/// where the title keeps `TITLE_MIN` columns, without the folder if it must.
 #[allow(clippy::too_many_arguments)]
 fn item_line(
     item: &Item,
     lane: Lane,
+    state: &str,
     group: &str,
-    after: &[String],
+    hint: &str,
     selected: bool,
     width: u16,
     t: &Theme,
@@ -1700,33 +2038,38 @@ fn item_line(
     let head = format!(" #{:<4}", item.number);
     let prio = format!("{:<3}", item.priority.as_str());
     let kind = format!("{:<8}", item.kind.as_str());
-    // The lane as a column too, so a row still says its state when the heading scrolls away.
     // One nobody accepted says so whatever its lane: an agent's own filed work
     // runs and goes to review before the user accepts it (#435).
     let (state, state_fg) = if item.status == ItemStatus::Proposed {
         (Lane::Proposed.title(), Lane::Proposed.color(t))
     } else {
-        (lane.title(), lane.color(t))
+        (state, lane.color(t))
     };
-    let state = format!("{state:<12}");
-    let folder = format!("  {}", fit(&folder, 16));
-    // What it still waits on (`rows_of` cut `blocked_by` to that), before the folder.
-    let after = match after {
-        [] => String::new(),
-        [one] => format!(" after {one}"),
-        [one, rest @ ..] => format!(" after {one} +{}", rest.len()),
+    let state = format!("{:<STATE$}", fit(state, STATE - 1));
+    let mut folder = format!("  {}", fit(&folder, 16));
+    let mut hint = match hint {
+        "" => String::new(),
+        hint => format!("  {hint}"),
     };
-    let room = (width as usize).saturating_sub(
-        head.len()
-            + prio.len()
-            + kind.len()
-            + state.len()
-            + group.chars().count()
-            + after.len()
-            + folder.chars().count()
-            + 1,
-    );
-    let title_fg = if lane == Lane::Done { t.muted } else { t.fg };
+    let yours = if item.kept() { " yours" } else { "" };
+    let fixed =
+        head.len() + prio.len() + kind.len() + STATE + group.chars().count() + yours.len() + 1;
+    let room = |hint: &str, folder: &str| {
+        (width as usize).saturating_sub(fixed + hint.chars().count() + folder.chars().count())
+    };
+    if !hint.is_empty() && room(&hint, &folder) < TITLE_MIN {
+        if room(&hint, "") >= TITLE_MIN {
+            folder.clear();
+        } else {
+            hint.clear();
+        }
+    }
+    let room = room(&hint, &folder);
+    let title_fg = match lane {
+        Lane::Done => t.muted,
+        Lane::Backlog if !item.blocked_by.is_empty() => t.secondary(),
+        _ => t.fg,
+    };
     let mut line = Line::from(vec![
         head.fg(t.muted),
         prio.fg(t.muted),
@@ -1735,7 +2078,8 @@ fn item_line(
         // Padded, so the folders line up at the right.
         format!("{:<room$}", fit(&item.title, room)).fg(title_fg),
         group.to_owned().fg(t.accent),
-        after.fg(t.muted),
+        yours.fg(t.fg),
+        hint.fg(t.secondary()),
         folder.fg(t.muted),
     ]);
     if selected {
@@ -1784,10 +2128,13 @@ fn typing_line(typing: &Typing, width: usize, t: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The selected item in full: its state, body, facts and notes.
+/// The selected item in full: its state (`said`, or its lane's name), body, facts and
+/// notes.
+#[allow(clippy::too_many_arguments)]
 fn detail_lines(
     item: &Item,
     lane: Lane,
+    said: Option<&str>,
     live: Option<&SessionInfo>,
     facts: Option<&ItemFacts>,
     blocked: &[String],
@@ -1800,8 +2147,13 @@ fn detail_lines(
             item.title.clone().fg(t.fg).bold(),
         ]),
         Line::from(vec![
-            format!(" {} ", lane.title()).fg(t.dim()).bold(),
-            match (lane == Lane::Review && item.pr.is_some(), item.pr_closed) {
+            format!(" {} ", said.unwrap_or(lane.title()))
+                .fg(t.dim())
+                .bold(),
+            match (
+                said.is_none() && lane == Lane::Review && item.pr.is_some(),
+                item.pr_closed,
+            ) {
                 (true, true) => "· PR closed ".fg(t.muted),
                 (true, false) => "· PR open ".fg(t.muted),
                 (false, _) => "".into(),
@@ -1834,7 +2186,22 @@ fn detail_lines(
             format!(" by {}, accepted via plan (doc {d})", item.by).fg(t.muted),
         ));
     }
-    if !item.blocked_by.is_empty() {
+    if item.kept() {
+        out.push(Line::from(
+            " yours, its PR gets no separate review: K hands it back".fg(t.fg),
+        ));
+    } else if item.parent.is_some() && !item.closed() {
+        out.push(Line::from(
+            " K keeps it for yourself, with no separate review of its PR".fg(t.muted),
+        ));
+    }
+    // Not on Work's tabs (`said` is None there): the order is the board's.
+    if said.is_some() && item.place.is_some() && !item.closed() {
+        out.push(Line::from(
+            " placed by you: P puts it back in priority order".fg(t.muted),
+        ));
+    }
+    if !blocked.is_empty() {
         out.push(Line::from(
             format!(" after {}, not finished yet", blocked.join(", ")).fg(t.muted),
         ));
@@ -1905,10 +2272,11 @@ mod tests {
         let piece = Item {
             by: "claude".into(),
             via_plan: Some(21),
+            mine: false,
             ..item(4, 0)
         };
         let t = crate::theme::DRACULA;
-        let text: Vec<String> = detail_lines(&piece, Lane::Backlog, None, None, &[], 0, &t)
+        let text: Vec<String> = detail_lines(&piece, Lane::Backlog, None, None, None, &[], 0, &t)
             .iter()
             .map(|l| l.to_string())
             .collect();
@@ -1920,6 +2288,7 @@ mod tests {
 
     fn item(id: u32, updated: u64) -> Item {
         Item {
+            place: None,
             parent: None,
             pr_merged: false,
             priority: Default::default(),
@@ -1943,6 +2312,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -2378,6 +2748,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             ..filed.clone()
@@ -2391,18 +2762,27 @@ mod tests {
         };
         assert_eq!(lane(&untaken, &[], 7), Lane::Proposed);
         let t = crate::theme::DRACULA;
-        let text: Vec<String> = detail_lines(&filed, Lane::Running, None, None, &[], 0, &t)
+        let text: Vec<String> = detail_lines(&filed, Lane::Running, None, None, None, &[], 0, &t)
             .iter()
             .map(|l| l.to_string())
             .collect();
         assert!(text[2].contains("agent-filed by claude"), "{text:?}");
         // Its row says it still waits on the user's accept, in any lane (#435).
         let row = |item: &Item, lane| -> String {
-            item_line(item, lane, "", &[], false, 90, &t)
-                .spans
-                .iter()
-                .map(|s| s.content.as_ref())
-                .collect()
+            item_line(
+                item,
+                lane,
+                &state_word(item, lane, &[]),
+                "",
+                "",
+                false,
+                90,
+                &t,
+            )
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect()
         };
         for l in [Lane::Running, Lane::Review, Lane::Needs] {
             assert!(
@@ -2416,7 +2796,7 @@ mod tests {
             status: ItemStatus::Open,
             ..filed.clone()
         };
-        assert!(row(&accepted, Lane::Running).contains("in progress"));
+        assert!(row(&accepted, Lane::Running).contains("running"));
         // Never launched before it's accepted; accepting it is a key away.
         let rows = rows(&[filed], &[], 7);
         assert_eq!(rows[0].0, Lane::Review, "taken: it waits on review");
@@ -2477,7 +2857,7 @@ mod tests {
         };
         assert_eq!(lane(&shipped, &[], 7), Lane::Done);
         let t = crate::theme::DRACULA;
-        let text: Vec<String> = detail_lines(&pr(1), Lane::Review, None, None, &[], 0, &t)
+        let text: Vec<String> = detail_lines(&pr(1), Lane::Review, None, None, None, &[], 0, &t)
             .iter()
             .map(|l| l.to_string())
             .collect();
@@ -2523,6 +2903,45 @@ mod tests {
         );
         assert_eq!(press(&mut page, b"s"), [Do::Status(1, ItemStatus::Shipped)]);
         assert_eq!(press(&mut page, b"\x1b"), [Do::Close]);
+    }
+
+    #[test]
+    fn capital_k_keeps_a_piece_and_hands_it_back() {
+        let mut piece = item(2, 1);
+        piece.parent = Some(1);
+        let press = |i: &Item| {
+            let lane = lane(i, &[], 7);
+            Page::default().keys(b"K", &[(lane, i.clone())], &[], 7)
+        };
+        let said = |i: &Item| -> String {
+            detail_lines(
+                i,
+                Lane::Backlog,
+                None,
+                None,
+                None,
+                &[],
+                1,
+                &crate::theme::DRACULA,
+            )
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect()
+        };
+        assert_eq!(press(&piece), [Do::Mine(2, true)]);
+        assert!(said(&piece).contains("K keeps it for yourself, with no separate review"));
+        piece.mine = true;
+        assert_eq!(press(&piece), [Do::Mine(2, false)]);
+        assert!(said(&piece).contains("no separate review: K hands it"));
+        for width in [60, 80] {
+            let t = crate::theme::DRACULA;
+            let line = item_line(&piece, Lane::Backlog, "ready", " ↳#1", "", true, width, &t);
+            assert!(line.to_string().contains(" yours"), "{line}");
+            assert_eq!(line.width(), width as usize);
+        }
+        piece.status = ItemStatus::Shipped;
+        assert!(matches!(press(&piece)[..], [Do::Say(_)]));
+        assert!(matches!(press(&item(1, 1))[..], [Do::Say(_)]), "no piece");
     }
 
     #[test]
@@ -2833,7 +3252,7 @@ mod tests {
             pr: Some(pr.into()),
             ..item(1, 1)
         };
-        let text: Vec<String> = detail_lines(&taken, Lane::Review, None, None, &[], 0, &t)
+        let text: Vec<String> = detail_lines(&taken, Lane::Review, None, None, None, &[], 0, &t)
             .iter()
             .map(|l| l.to_string())
             .collect();
@@ -2852,6 +3271,86 @@ mod tests {
         };
         assert_eq!(label(ItemKind::Bug), Some(t.accent));
         assert_eq!(label(ItemKind::Feature), Some(t.accent));
+    }
+
+    #[test]
+    fn slash_finds_what_the_web_boards_search_does() {
+        #[derive(serde::Deserialize)]
+        struct Row {
+            id: u32,
+            number: u32,
+            title: String,
+            body: String,
+            kind: ItemKind,
+            project: Option<PathBuf>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            query: String,
+            finds: Vec<u32>,
+            named: Vec<u32>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            items: Vec<Row>,
+            cases: Vec<Case>,
+        }
+        // `web/src/lib/backlogSearch.test.ts` runs the same ones.
+        let Cases { items, cases } =
+            serde_json::from_str(include_str!("../tests/fixtures/backlog-search.json")).unwrap();
+        let items: Vec<Item> = items
+            .into_iter()
+            .map(|r| Item {
+                number: r.number,
+                title: r.title,
+                body: r.body,
+                kind: r.kind,
+                project: r.project,
+                ..item(r.id, 1)
+            })
+            .collect();
+        let ids = |keep: &dyn Fn(&Item) -> bool| -> Vec<u32> {
+            items.iter().filter(|i| keep(i)).map(|i| i.id).collect()
+        };
+        for c in cases {
+            assert_eq!(ids(&|i| finds(&c.query, i)), c.finds, "“{}”", c.query);
+            assert_eq!(ids(&|i| named(&c.query, i)), c.named, "“{}”", c.query);
+        }
+    }
+
+    #[test]
+    fn the_item_a_search_names_tops_its_part_and_takes_the_cursor() {
+        let says = |id, updated| Item {
+            title: "12px off".into(),
+            ..item(id, updated)
+        };
+        let done = |id| Item {
+            status: ItemStatus::Shipped,
+            ..says(id, u64::from(id))
+        };
+        // #12 waits on #1: it tops the waiting ones, under every ready one.
+        let mut items = vec![says(1, 1), says(2, 1), says(3, 1), says(12, 1)];
+        items[2].blocked_by = vec![1];
+        items[3].blocked_by = vec![1];
+        let mut page = Page::default();
+        page.search.query = "12".into();
+        let order = |items: &[Item], page: &Page| -> Vec<(Lane, Item)> {
+            rows_of(items, items, &[], 7, |i| page.names(i))
+        };
+        let ids = |rows: &[(Lane, Item)]| rows.iter().map(|(_, i)| i.id).collect::<Vec<_>>();
+        let rows = order(&items, &page);
+        assert_eq!(ids(&rows), [1, 2, 12, 3]);
+        page.land(&rows);
+        assert_eq!(page.cursor, 2);
+        // An old done one isn't cut by the newest few.
+        let items: Vec<Item> = (12..=20).map(done).collect();
+        assert_eq!(ids(&order(&items, &page)), [12, 20, 19, 18, 17]);
+        // Naming nothing leaves the order and the cursor.
+        page.search.query = "off".into();
+        let rows = order(&items, &page);
+        assert_eq!(ids(&rows), [20, 19, 18, 17, 16]);
+        page.land(&rows);
+        assert_eq!(page.cursor, 2);
     }
 
     #[test]
@@ -3012,9 +3511,9 @@ mod tests {
         two.status = ItemStatus::Shipped;
         parent.title = "the plan".into();
         let all = vec![parent.clone(), one.clone(), two.clone()];
-        // The feature counts its root too (backlog #408).
+        // #1 was split into pieces, so it isn't counted as one (backlog #578).
         let feats = valkyrie_proto::features(&all);
-        assert_eq!(group_tag(&parent, &feats), " 1/3");
+        assert_eq!(group_tag(&parent, &feats), " 1/2");
         assert_eq!(
             group_tag(&one, &feats),
             " ↳#1",
@@ -3028,7 +3527,7 @@ mod tests {
                 .collect()
         };
         let lines = text(&one);
-        assert_eq!(lines[0], " feature 1/3 done · next #2");
+        assert_eq!(lines[0], " feature 1/2 done · next #2");
         assert!(lines[1].contains("#1 the plan"), "{lines:?}");
         assert!(
             lines[2].starts_with(" ›   #2"),
@@ -3046,9 +3545,11 @@ mod tests {
         let t = crate::theme::DRACULA;
         for lane in Lane::ORDER {
             for width in [40u16, 80] {
-                let line = item_line(&item(1, 1), lane, " ↳#2", &[], true, width, &t);
+                let one = item(1, 1);
+                let word = state_word(&one, lane, &[]);
+                let line = item_line(&one, lane, &word, " ↳#2", "", true, width, &t);
                 let text = line.to_string();
-                assert!(text.contains(lane.title()), "{lane:?} at {width}: {text:?}");
+                assert!(text.contains(&word), "{lane:?} at {width}: {text:?}");
                 assert_eq!(
                     line.width(),
                     width as usize,
@@ -3056,6 +3557,105 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Backlog #578: a chain made with `--after` alone, no parent.
+    fn chain() -> Vec<Item> {
+        let mut all: Vec<Item> = (2..=4).map(|id| item(id, 1)).collect();
+        all[1].blocked_by = vec![2];
+        all[2].blocked_by = vec![3];
+        all
+    }
+
+    #[test]
+    fn a_waiting_row_says_what_to_start_first() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let t = crate::theme::DRACULA;
+        let screen = |all: &[Item], sessions: &[SessionInfo], cursor, w: u16| {
+            let rows = rows(all, sessions, 7);
+            let page = Page {
+                cursor,
+                ..Page::default()
+            };
+            let mut terminal = Terminal::new(TestBackend::new(w, 30)).unwrap();
+            terminal
+                .draw(|f| page.draw(f, &rows, all, sessions, 7, 0, &t))
+                .unwrap();
+            let cells = terminal.backend().buffer().content().chunks(w as usize);
+            cells
+                .map(|r| r.iter().map(|c| c.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let mut all = chain();
+        let narrow = screen(&all, &[], 0, 96);
+        let row = |id: u32, s: &[String]| {
+            let tag = format!("#{id}  ");
+            s.iter().find(|l| l.contains(&tag)).cloned().unwrap()
+        };
+        let text = narrow.join("\n");
+        assert!(text.contains(" ready 1"), "{text}");
+        assert!(text.contains(" waiting on another 2"), "{text}");
+        assert!(row(2, &narrow).contains("ready"), "{text}");
+        assert!(row(3, &narrow).contains("after #2"), "{text}");
+        let last = row(4, &narrow);
+        assert!(
+            last.contains("after #3") && last.contains("start #2 first"),
+            "{text}"
+        );
+        // Beside its detail the list is tight: the pane says it, by title.
+        let wide = screen(&all, &[], 2, 160).join("\n");
+        assert!(wide.contains("start #2 first: item 2"), "{wide}");
+        let first = screen(&all, &[], 0, 160).join("\n");
+        assert!(first.contains("first of 3, before #3, #4"), "{first}");
+        // Under way already: it says so, and doesn't offer to start it.
+        all[0].sessions = vec![9];
+        let on = [session(9, AgentState::Working)];
+        let s = screen(&all, &on, 0, 96);
+        assert!(row(4, &s).contains("#2 is running"), "{s:#?}");
+        assert!(row(3, &s).contains("#2 is running"), "{s:#?}");
+        assert!(!s.join("\n").contains("start #2"), "{s:#?}");
+        let said = early_says(3, "↩", &all, &on, 7).unwrap();
+        assert_eq!(
+            said,
+            "#3 waits on #2, which is running: ↩ again starts it anyway"
+        );
+    }
+
+    #[test]
+    fn a_waiting_item_starts_on_the_second_press_and_a_ready_one_on_the_first() {
+        let all = chain();
+        let rows = rows(&all, &[], 7);
+        let press = |page: &mut Page, k: &[u8]| page.keys(k, &rows, &[], 7);
+        let mut page = Page::default();
+        assert!(matches!(
+            press(&mut page, b"\r")[..],
+            [Do::Launch { id: 2, .. }]
+        ));
+        page.cursor = 2;
+        for (key, name) in [(b"\r", "↩"), (b"c", "c")] {
+            assert_eq!(press(&mut page, key), [Do::Early { id: 4, key: name }]);
+            assert!(matches!(
+                press(&mut page, key)[..],
+                [Do::Launch { id: 4, .. }]
+            ));
+            page.early = None;
+        }
+        // Another key, or another item, and it asks again.
+        press(&mut page, b"\r");
+        press(&mut page, b"kj");
+        assert!(matches!(press(&mut page, b"\r")[..], [Do::Early { .. }]));
+        assert!(matches!(press(&mut page, b"c")[..], [Do::Early { .. }]));
+        // `L`'s window says so itself: ↩ there starts it.
+        press(&mut page, b"L");
+        assert!(matches!(
+            press(&mut page, b"\r")[..],
+            [Do::Launch { id: 4, .. }]
+        ));
+        assert_eq!(
+            early_says(4, "↩", &all, &[], 7).unwrap(),
+            "#4 waits on #2: ↩ again starts it anyway"
+        );
     }
 
     #[test]
@@ -3110,8 +3710,8 @@ mod tests {
         // The row keeps only what's still open of what it waits on.
         assert_eq!(rows[2].1.blocked_by, [3]);
         let t = crate::theme::DRACULA;
-        let after = tags(&rows[2].1, &rows[2].1.blocked_by, &all);
-        let line: String = item_line(&rows[2].1, Lane::Backlog, "", &after, false, 90, &t)
+        let word = state_word(&rows[2].1, Lane::Backlog, &all);
+        let line: String = item_line(&rows[2].1, Lane::Backlog, &word, "", "", false, 90, &t)
             .spans
             .iter()
             .map(|s| s.content.as_ref())
@@ -3147,5 +3747,71 @@ mod tests {
         assert!(
             matches!(&page.keys(b"+", &rows, &[], 7)[..], [Do::Say(s)] if s.contains("already p0"))
         );
+    }
+
+    /// Backlog #579.
+    #[test]
+    fn angle_brackets_move_an_item_within_its_part_of_the_board() {
+        let mut waits = item(4, 1);
+        waits.blocked_by = vec![1];
+        let mut waits_too = item(5, 1);
+        waits_too.blocked_by = vec![1];
+        let mut done = item(6, 1);
+        done.status = ItemStatus::Shipped;
+        let all = [item(1, 1), item(2, 1), item(3, 1), waits, waits_too, done];
+        let rows = rows(&all, &[], 7);
+        let ids: Vec<u32> = rows.iter().map(|(_, i)| i.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6]);
+        let mut page = Page::default();
+        let mut press = |at: usize, keys: &[u8]| {
+            page.cursor = at;
+            page.keys(keys, &rows, &[], 7)
+        };
+        assert_eq!(press(2, b"<"), [Do::Place(3, PlaceAt::Before { id: 2 })]);
+        // Held down, and past the end: as far as its part goes.
+        assert_eq!(press(2, b"<<<<"), [Do::Place(3, PlaceAt::Top)]);
+        assert_eq!(press(0, b">"), [Do::Place(1, PlaceAt::Before { id: 3 })]);
+        assert_eq!(press(0, b">>>"), [Do::Place(1, PlaceAt::After { id: 3 })]);
+        // The top of what waits isn't the top of everything.
+        assert_eq!(press(4, b"<"), [Do::Place(5, PlaceAt::Before { id: 4 })]);
+        for (at, key, says) in [
+            (0, b"<", "already first"),
+            (2, b">", "already last"),
+            (3, b"<", "already first"),
+            (5, b"<", "is done"),
+        ] {
+            assert!(matches!(&press(at, key)[..], [Do::Say(s)] if s.contains(says)));
+        }
+        page.cursor = 1;
+        page.search.query = "x".into();
+        assert!(
+            matches!(&page.keys(b"<", &rows, &[], 7)[..], [Do::Say(s)] if s.contains("search"))
+        );
+    }
+
+    #[test]
+    fn a_placed_item_says_so_and_p_puts_it_back() {
+        let mut i = item(1, 1);
+        let said = |i: &Item| -> String {
+            detail_lines(
+                i,
+                Lane::Backlog,
+                Some("ready"),
+                None,
+                None,
+                &[],
+                0,
+                &crate::theme::DRACULA,
+            )
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
+            .collect()
+        };
+        let press = |i: &Item| Page::default().keys(b"P", &[(Lane::Backlog, i.clone())], &[], 7);
+        assert!(!said(&i).contains("placed by you"));
+        assert!(matches!(&press(&i)[..], [Do::Say(_)]));
+        i.place = Some(valkyrie_proto::Placed { band: 0, at: 1 });
+        assert!(said(&i).contains("P puts it back in priority order"));
+        assert_eq!(press(&i), [Do::Place(1, PlaceAt::Priority)]);
     }
 }

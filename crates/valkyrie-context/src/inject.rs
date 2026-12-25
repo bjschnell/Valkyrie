@@ -148,6 +148,13 @@ pub(crate) fn rank(kind: DecisionKind) -> u8 {
     }
 }
 
+/// What `text`'s mentions of `valk` take beyond the plain name's length. Kept off
+/// the budget: from a binary that isn't on `$PATH` the command is its full path,
+/// and a long one would cost decisions their bodies (backlog #595).
+fn path_room(text: &str, valk: &str) -> usize {
+    text.matches(valk).count() * valk.len().saturating_sub("valk".len())
+}
+
 /// The text to inject for `root`, given its decisions. Always says how to propose
 /// (with `valk`, the command that runs Valkyrie), so a project with none yet can
 /// start collecting them.
@@ -221,6 +228,7 @@ pub fn laid_out(
              `{valk} decisions search <words>` (MCP `search_decisions`).\n\n"
         ));
         let footer_room = propose.len() + 120;
+        let budget = budget + path_room(&out, valk) + path_room(&propose, valk);
         // An index (ADR-0014 §1): every decision gets its title, and only what
         // holds everywhere its body, in rank order, from what the titles leave;
         // once one has to go, the rest go too.
@@ -315,6 +323,7 @@ pub fn lean(
             "What the user accepted for {name}, each with its date (what they ask now \
              comes first):\n"
         ));
+        let budget = budget + path_room(&out, valk) + path_room(&footer, valk);
         let mut left = 0;
         for d in &held {
             let line = entry(d, now, true);
@@ -623,6 +632,30 @@ mod tests {
         assert!(text.len() <= BUDGET, "{}", text.len());
         assert!(text.contains("more not shown"));
         assert!(text.contains("valk decide"));
+    }
+
+    /// Backlog #595: a long path to `valk` cost constraints their bodies.
+    #[test]
+    fn the_length_of_valk_s_path_changes_nothing_the_block_shows() {
+        let mut all: Vec<Decision> = (1..=20)
+            .map(|i| d(i, DecisionKind::Constraint, DecisionStatus::Active, 0))
+            .collect();
+        for x in &mut all {
+            x.body = "z".repeat(490);
+        }
+        let long = format!("/home/u/{}/target/debug/valk", "w".repeat(200));
+        let root = Path::new("/r/app");
+        for skill in [false, true] {
+            let (short_text, short) = laid_out(root, &all, BUDGET, "valk", skill);
+            let (long_text, shown) = laid_out(root, &all, BUDGET, &long, skill);
+            assert!(!short.whole.is_empty() && !short.titles.is_empty());
+            assert_eq!(shown, short);
+            assert_eq!(long_text.replace(&long, "valk"), short_text);
+        }
+        assert_eq!(
+            lean(root, &[], &all, BUDGET, &long).replace(&long, "valk"),
+            lean(root, &[], &all, BUDGET, "valk")
+        );
     }
 
     #[test]

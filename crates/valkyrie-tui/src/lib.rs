@@ -342,6 +342,8 @@ struct App {
     plans: Vec<valkyrie_proto::PlanQuota>,
     /// The disks running low on space (backlog #300): one Needs-you row.
     disk: Vec<valkyrie_proto::LowDisk>,
+    /// The agents held back for want of memory (backlog #593): one Needs-you row.
+    low_memory: Option<valkyrie_proto::LowMemory>,
     /// Where a background task (`P`'s model call) reports a line to say.
     said: Option<mpsc::UnboundedSender<String>>,
     /// The backlog page is open (`b`).
@@ -626,6 +628,7 @@ impl App {
             quota: None,
             plans: Vec::new(),
             disk: Vec::new(),
+            low_memory: None,
             backlog: None,
             retire_armed: None,
             proposal_scroll: Default::default(),
@@ -3761,6 +3764,10 @@ impl App {
     fn inbox_rows(&self) -> Vec<InboxRow> {
         use far::Kind;
         let mut rows = vec![InboxRow::Compose];
+        // Offered while none runs (#584); running, it's a row under Sessions.
+        if !self.orchestrator_runs() {
+            rows.push(InboxRow::Orchestrator);
+        }
         let far = |rows: &mut Vec<InboxRow>, kind: Kind| {
             for (i, h) in self.far.hosts.iter().enumerate() {
                 rows.extend(h.needs.rows(kind).into_iter().map(|r| InboxRow::Far(i, r)));
@@ -3771,6 +3778,10 @@ impl App {
             rows.push(InboxRow::Disk);
         }
         far(&mut rows, Kind::Disk);
+        if self.low_memory.is_some() {
+            rows.push(InboxRow::Memory);
+        }
+        far(&mut rows, Kind::Memory);
         rows.extend((0..self.queue.len()).map(InboxRow::Queue));
         far(&mut rows, Kind::Session);
         rows.extend((0..self.moves.len()).map(InboxRow::Move));
@@ -3795,6 +3806,14 @@ impl App {
         rows.extend(self.unread_reports().map(|r| InboxRow::Report(r.id)));
         rows.extend(self.listed().iter().map(|s| InboxRow::Session(s.id)));
         rows
+    }
+
+    /// Whether the orchestrator, the one session over all the others, runs
+    /// (`SessionInfo::supervisor`).
+    fn orchestrator_runs(&self) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.supervisor && s.exited.is_none())
     }
 
     /// Unattended runs' project reports nobody has opened yet, newest first,
@@ -3894,7 +3913,7 @@ impl App {
             } else if key == b"g" {
                 self.g_pending = true;
                 self.status =
-                    "g: i inbox · c chat · b backlog · w work · j jobs · m memory · h history"
+                    "g: i home · c chat · b backlog · w work · j jobs · m memory · h history"
                         .into();
             } else if (key == b"[" || key == b"]")
                 && matches!(
@@ -3942,12 +3961,11 @@ impl App {
                 "watch a session or stop · Watch: them side by side",
             ),
             ("n · s", "new session, typed · start the top ready item"),
+            ("O", "the orchestrator: one agent over all your sessions"),
             ("# · ^f", "a backlog item to start · file what you typed"),
             ("/ · [ ]", "search · cycle a section's tabs or filter"),
-            (
-                "g i · c · b · j · m · h",
-                "Inbox · Chat · Backlog · Jobs (or J) · Memory · History",
-            ),
+            ("g i · c · b · w", "Home · Chat · Backlog · Work"),
+            ("g j · m · h", "Jobs (or J) · Memory · History"),
             (", · ?", "settings (. there: the keys) · this sheet"),
             ("alt h · ctrl ]", "home, from a session"),
             ("alt /", "find a session: type, ↩ attach"),
@@ -4649,9 +4667,10 @@ impl App {
         }
     }
 
-    /// The strip on top of home: `ᛒ  Inbox 5   Backlog   Memory   History`, the
-    /// one on screen bold and underlined, the Inbox count in the ask color.
-    /// Under 100 columns the others are a letter. Also where each name is.
+    /// The strip on top of home: `ᛒ  Home 5   Backlog   Memory   History`, the
+    /// one on screen bold and underlined, Home's count in the ask color. Under
+    /// 100 columns the others are a letter, but Home is always spelled out: the
+    /// lone `H` is History, as in `g h` (#581). Also where each name is.
     fn strip_line(&self, width: u16, now: u64) -> (Line<'static>, Vec<(u16, u16, Section)>) {
         let narrow = width < 100;
         let full = self.strip_with(width, now, narrow);
@@ -4687,7 +4706,7 @@ impl App {
             let from = Line::from(spans.clone()).width() as u16;
             let on = section == here;
             let name = match (short && !on, section) {
-                (true, Section::Inbox) => "Inbox".to_string(),
+                (true, Section::Inbox) => "Home".to_string(),
                 (true, s) => s.name()[..1].to_string(),
                 (false, s) => s.name().to_string(),
             };
@@ -4792,12 +4811,12 @@ impl App {
         (Line::from(spans), places)
     }
 
-    /// The Inbox frame's title: ` Inbox · 2 need you `, or all clear.
+    /// The Inbox frame's title: ` Home · 2 need you `, or all clear.
     fn inbox_title(&self) -> Line<'static> {
         let t = self.settings.theme;
         let need = self.need_you();
         let mut title = vec![
-            " Inbox".fg(t.fg).bold(),
+            " Home".fg(t.fg).bold(),
             " · ".fg(t.dim()),
             if need == 0 {
                 "all clear ".fg(t.muted)
@@ -4858,6 +4877,7 @@ impl App {
             + self.launches.len()
             + self.filed().len()
             + usize::from(!self.disk.is_empty())
+            + usize::from(self.low_memory.is_some())
             + self.far.need_you()
     }
 
@@ -5492,6 +5512,9 @@ impl App {
             HomeKey::Enter => {
                 match self.row() {
                     Some(InboxRow::Compose) => self.compose_focus("").await,
+                    Some(InboxRow::Orchestrator) => {
+                        self.open_orchestrator().await;
+                    }
                     // Narrow, Enter shows the session's detail first; Enter there
                     // attaches.
                     Some(InboxRow::Queue(_) | InboxRow::Session(_))
@@ -5664,6 +5687,9 @@ impl App {
                 self.start_ready().await
             }
             HomeKey::Supervisor => self.open_supervisor().await,
+            HomeKey::Orchestrator => {
+                self.open_orchestrator().await;
+            }
             HomeKey::Reports => self.reports_page = Some(reports::Page::list()),
             HomeKey::Jobs => self.go_section(Section::Jobs).await,
             // `h`, as it was: History, which now holds the past sessions too.
@@ -5769,7 +5795,9 @@ impl App {
         if let Some(p) = page.filter(|p| p.filter == backlog::Filter::Features) {
             return p.feature_rows(&self.items, &self.sessions, self.boot());
         }
-        let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot());
+        let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot(), |i| {
+            page.is_some_and(|p| p.names(i))
+        });
         if let Some(p) = page {
             rows.retain(|(lane, item)| p.filter.shows(*lane, item));
         }
@@ -5882,6 +5910,31 @@ impl App {
     /// What the supervisor waits on you for, from what the app holds.
     fn waiting(&self) -> Vec<supervisor::Wait> {
         supervisor::waiting(&self.queue, &self.launches, &self.proposals)
+    }
+
+    /// Attaches the orchestrator, starting it if none runs; whether it did.
+    async fn open_orchestrator(&mut self) -> bool {
+        let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
+        // Another machine's daemon starts it in its own default.
+        let (cwd, env) = match remote() {
+            Some(_) => (std::path::PathBuf::new(), Vec::new()),
+            None => (
+                std::env::current_dir().unwrap_or_default(),
+                valkyrie_proto::login_env(),
+            ),
+        };
+        match self.client.supervisor_session(cwd, size, env).await {
+            Ok(info) => {
+                self.supervisor = None;
+                self.refresh().await;
+                self.attach(info.id).await;
+                true
+            }
+            Err(e) => {
+                self.say(format!("orchestrator: {e:#}"));
+                false
+            }
+        }
     }
 
     async fn open_supervisor(&mut self) {
@@ -6485,23 +6538,8 @@ impl App {
                 supervisor::Do::Close => self.supervisor = None,
                 supervisor::Do::Say(text) => self.say(text),
                 supervisor::Do::OpenSession => {
-                    let size = self.session_size().unwrap_or(Size { cols: 80, rows: 24 });
-                    // Another machine's daemon starts it in its own default.
-                    let (cwd, env) = match remote() {
-                        Some(_) => (std::path::PathBuf::new(), Vec::new()),
-                        None => (
-                            std::env::current_dir().unwrap_or_default(),
-                            valkyrie_proto::login_env(),
-                        ),
-                    };
-                    match self.client.supervisor_session(cwd, size, env).await {
-                        Ok(info) => {
-                            self.supervisor = None;
-                            self.refresh().await;
-                            self.attach(info.id).await;
-                            return;
-                        }
-                        Err(e) => self.say(format!("supervisor session: {e:#}")),
+                    if self.open_orchestrator().await {
+                        return;
                     }
                 }
                 supervisor::Do::TakeStep {
@@ -7408,7 +7446,15 @@ impl App {
         }
         let editing = matches!(page.typing, Some(backlog::Typing::Edit { .. }));
         page.roots = roots;
+        let searched = page.search.clone();
         let todo = page.keys(bytes, &rows, &self.sessions, boot);
+        // A search that names an item by its number lands on it (#580).
+        if page.search != searched && !page.search.query.is_empty() {
+            let rows = self.backlog_rows();
+            if let Some(page) = &mut self.backlog {
+                page.land(&rows);
+            }
+        }
         for act in todo {
             // An item that couldn't be added goes back in the prompt, not lost.
             let retry = match &act {
@@ -7461,6 +7507,13 @@ impl App {
                 }
             }
             Do::Say(text) => self.say(text),
+            Do::Early { id, key } => {
+                let boot = self.boot();
+                if let Some(says) = backlog::early_says(id, key, &self.items, &self.sessions, boot)
+                {
+                    self.say(says);
+                }
+            }
             Do::AddRepo { path, back } => {
                 let mut back = *back;
                 let edit = valkyrie_proto::RepoEdit::Add {
@@ -7514,6 +7567,34 @@ impl App {
             Do::Return(id) => {
                 let (item, _) = self.client.change_item(id, ItemChange::Return).await?;
                 self.say(format!("#{} back in the backlog", item.number));
+            }
+            Do::Mine(id, on) => {
+                let change = ItemChange::Mine { on };
+                let (item, _) = self.client.change_item(id, change).await?;
+                self.say(match on {
+                    true => format!(
+                        "#{} is yours: agents leave it alone, and its PR gets no separate review",
+                        item.number
+                    ),
+                    false => format!("#{} is the feature orchestrator's again", item.number),
+                });
+            }
+            Do::Place(id, to) => {
+                let change = ItemChange::Place { to };
+                let (item, _) = self.client.change_item(id, change).await?;
+                if to == valkyrie_proto::PlaceAt::Priority {
+                    self.say(format!("#{} back in priority order", item.number));
+                }
+                // Shown now, not at the next push, and the cursor stays on it.
+                for (id, place) in valkyrie_proto::place(&self.items, id, to).unwrap_or_default() {
+                    if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
+                        i.place = place;
+                    }
+                }
+                let at = self.backlog_rows().iter().position(|(_, i)| i.id == id);
+                if let (Some(page), Some(at)) = (&mut self.backlog, at) {
+                    page.cursor = at;
+                }
             }
             Do::Delete(id) => {
                 let (item, _) = self.client.delete_item(id).await?;
@@ -7717,6 +7798,12 @@ impl App {
         if let ServerMsg::Disk { low } = msg {
             let anchor = self.anchor();
             self.disk = low;
+            self.restore(anchor);
+            return Ok(true);
+        }
+        if let ServerMsg::Memory { low } = msg {
+            let anchor = self.anchor();
+            self.low_memory = low;
             self.restore(anchor);
             return Ok(true);
         }
@@ -8489,9 +8576,12 @@ impl App {
                     hint("d", "reject", HomeKey::Reject);
                 }
                 Some(InboxRow::Ready) => hint("↩", "supervisor", HomeKey::Enter),
+                Some(InboxRow::Orchestrator) => hint("↩", "start the orchestrator", HomeKey::Enter),
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
                 Some(InboxRow::Failed(_)) => hint("↩", "open report", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
+                // Nothing to press: they go once there's room.
+                Some(InboxRow::Memory) => {}
                 Some(InboxRow::Far(i, _)) => {
                     let name = self.far.hosts[i].name();
                     hint("↩", &format!("answer on {name}"), HomeKey::Enter);
@@ -8739,7 +8829,10 @@ impl App {
                 ])
                 .centered(),
             ];
-            let top = self.compose_row_lines(inner.width as usize);
+            let mut top = self.compose_row_lines(inner.width as usize);
+            let composer = top.len() as u16;
+            // Nothing runs, so neither does the orchestrator.
+            top.push(orchestrator_row(inner.width as usize, t));
             let rows = top.len() as u16;
             let [head, _, mid, _] = Layout::vertical([
                 Constraint::Length(rows),
@@ -8748,7 +8841,16 @@ impl App {
                 Constraint::Fill(1),
             ])
             .areas(inner);
-            self.home_rows.borrow_mut().push((head, Hit::Row(0)));
+            let [band, row] =
+                Layout::vertical([Constraint::Length(composer), Constraint::Length(1)]).areas(head);
+            if self.row() == Some(InboxRow::Orchestrator)
+                && let Some(line) = top.last_mut()
+            {
+                *line = picked_row(std::mem::take(line), t);
+            }
+            self.home_rows
+                .borrow_mut()
+                .extend([(band, Hit::Row(0)), (row, Hit::Row(1))]);
             frame.render_widget(Paragraph::new(top), head);
             frame.render_widget(Paragraph::new(lines), mid);
             return;
@@ -8785,6 +8887,9 @@ impl App {
                 .into_iter()
                 .map(|line| (Some(0), line)),
         );
+        if rows.get(1) == Some(&InboxRow::Orchestrator) {
+            lines.push((Some(1), orchestrator_row(width, t)));
+        }
         if self.need_you() == 0 {
             lines.push((None, Line::default()));
             lines.push((
@@ -8801,6 +8906,7 @@ impl App {
             let line = match *row {
                 // Drawn above, its own lines.
                 InboxRow::Compose => continue,
+                InboxRow::Orchestrator => continue,
                 InboxRow::Queue(q) => {
                     let tab = self.tab_of(self.queue[q].session);
                     inbox_queue_row(None, &self.queue[q], tab, now, spin, width, t)
@@ -8818,6 +8924,7 @@ impl App {
                 InboxRow::Ready => ready_row(None, &self.launches, now, width, t),
                 InboxRow::Filed => filed_row(None, &self.filed(), now, width, t),
                 InboxRow::Disk => disk_row(None, &self.disk, width, t),
+                InboxRow::Memory => memory_row(None, self.low_memory.as_ref(), now, width, t),
                 InboxRow::Far(h, row) => {
                     let h = &self.far.hosts[h];
                     h.needs.line(row, h.name(), now, spin, width, t)
@@ -8867,10 +8974,7 @@ impl App {
                     return line;
                 }
                 if row == self.selected {
-                    let mut spans = vec!["▌".fg(t.accent)];
-                    spans.extend(line.spans.into_iter().skip(1));
-                    t.lift_faint(Line::from(spans))
-                        .style(style::Style::new().bg(t.selection))
+                    picked_row(line, t)
                 } else {
                     line
                 }
@@ -8914,6 +9018,25 @@ impl App {
             frame.render_widget(block, area);
             return self.draw_composer(frame, inner);
         }
+        if self.row() == Some(InboxRow::Orchestrator) {
+            let block = frame_block(Line::from(" orchestrator ".fg(t.fg).bold()), t);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let lines = vec![
+                Line::from("One agent that oversees all your sessions.".fg(t.fg)),
+                Line::default(),
+                Line::from(
+                    "It sees what every agent is doing, in every repository, says who is stuck, and prompts the idle ones when you tell it to. It never types into one that's working or waiting on you, and merging, shipping and accepting stay yours."
+                        .fg(t.secondary()),
+                ),
+                Line::default(),
+                Line::from("It costs tokens only while you talk to it. Claude only, for now.".fg(t.muted)),
+                Line::default(),
+                Line::from("↩ start it · O from any row on Home".fg(t.muted)),
+            ];
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+            return;
+        }
         if let Some(d) = self.proposal() {
             let title = Line::from(vec![
                 " ■ ".fg(t.accent).bold(),
@@ -8954,6 +9077,14 @@ impl App {
             let inner = block.inner(area);
             frame.render_widget(block, area);
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            return;
+        }
+        if let (Some(InboxRow::Memory), Some(low)) = (self.row(), &self.low_memory) {
+            let block = frame_block(Line::from(" memory low ".fg(t.fg).bold()), t);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let lines = memory_lines(low, t);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
             return;
         }
         if let Some(row @ (InboxRow::Ready | InboxRow::Filed | InboxRow::Disk)) = self.row() {
@@ -9103,7 +9234,7 @@ impl App {
         if work.is_empty() {
             return Vec::new();
         }
-        let state = |i: &Item| backlog::work_state(i, &self.sessions, boot, t);
+        let state = |i: &Item| backlog::work_state(i, &self.items, &self.sessions, boot, t);
         let mut lines = Vec::new();
         if let Some(item) = work.item {
             let (word, color) = state(item);
@@ -10765,7 +10896,7 @@ fn fit(text: &str, max: usize) -> String {
 /// the top edge. Not a dialog: nothing behind it dims and the footer stays
 /// (decision #86, amending rule 8).
 pub(crate) fn frame_block(title: Line<'static>, t: &Theme) -> Block<'static> {
-    // `╭─ Inbox ─…`: a step of rule before the title, off the corner.
+    // `╭─ Home ─…`: a step of rule before the title, off the corner.
     let mut spans = vec!["─".fg(t.border)];
     spans.extend(title.spans);
     Block::bordered()
@@ -11076,6 +11207,34 @@ fn job_row(
     )
 }
 
+/// A Home row under the cursor: its first cell is the mark.
+fn picked_row(line: Line<'static>, t: &Theme) -> Line<'static> {
+    let mut spans = vec!["▌".fg(t.accent)];
+    spans.extend(line.spans.into_iter().skip(1));
+    t.lift_faint(Line::from(spans))
+        .style(style::Style::new().bg(t.selection))
+}
+
+/// The row that starts the orchestrator, `O` at its end like the composer's `n`.
+fn orchestrator_row(width: usize, t: &Theme) -> Line<'static> {
+    let name = " ◈ Start the orchestrator";
+    let about = "one agent over all your sessions";
+    let room = width.saturating_sub(name.chars().count() + 4);
+    // The first cell is the cursor's (`▌`), as on every row.
+    let mut line = vec![
+        " ".into(),
+        "◈ ".fg(t.accent).bold(),
+        "Start the orchestrator".fg(t.fg).bold(),
+    ];
+    let said = match room > about.len() + 2 {
+        true => format!("  {about}"),
+        false => String::new(),
+    };
+    line.push(pad(&said, room).fg(t.muted));
+    line.push("O".fg(t.muted));
+    Line::from(line)
+}
+
 /// The Ready row: `■ 2 to start`, then the backlog items the supervisor
 /// offers to start (`app#12 Fix login`).
 fn ready_row(
@@ -11150,6 +11309,43 @@ fn disk_row(
         width,
         t,
     )
+}
+
+/// The low-memory row: `■ memory low`, how many wait, then what's free.
+fn memory_row(
+    host: Option<&str>,
+    low: Option<&valkyrie_proto::LowMemory>,
+    now: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let Some(low) = low else {
+        return Line::default();
+    };
+    let free = valkyrie_proto::disk::bytes(low.available);
+    let text = format!("{} waiting · {free} free", low.held.len());
+    let since = low.held.iter().map(|h| h.since_ms).min();
+    record_row(
+        "■".fg(t.blocked),
+        "memory low",
+        hosted(host, text, t),
+        age(since.unwrap_or_default(), now),
+        width,
+        t,
+    )
+}
+
+/// Why agents wait for memory and which, for the preview.
+fn memory_lines(low: &valkyrie_proto::LowMemory, t: &Theme) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = vec![format!("{}.", low.why()).fg(t.fg).into(), Line::default()];
+    lines.extend(low.held.iter().map(|h| h.what.clone().fg(t.fg).into()));
+    lines.push(Line::default());
+    lines.push(
+        "Close something to make room. What you start yourself isn't held."
+            .fg(t.secondary())
+            .into(),
+    );
+    lines
 }
 
 /// The Filed row: `■ 8 to accept`, then how many in each repo (#435).
@@ -12064,8 +12260,12 @@ enum Anchor {
 enum InboxRow {
     /// "+ New session": the composer (backlog #276), always the top row.
     Compose,
+    /// Starts the orchestrator (backlog #584), under the composer while none runs.
+    Orchestrator,
     /// A disk running low on space (backlog #300), every such disk as one row.
     Disk,
+    /// Agents held back for want of memory (backlog #593), as one row.
+    Memory,
     /// A session waiting on you, by its place in the queue.
     Queue(usize),
     /// Something only you can do that a session's work leaves (backlog #359), by
@@ -12103,7 +12303,7 @@ pub(crate) fn report_waits(r: &RunReport) -> bool {
 fn waits(row: &InboxRow) -> bool {
     !matches!(
         row,
-        InboxRow::Session(_) | InboxRow::Compose | InboxRow::Report(_)
+        InboxRow::Session(_) | InboxRow::Compose | InboxRow::Orchestrator | InboxRow::Report(_)
     )
 }
 
@@ -12128,8 +12328,8 @@ enum Hit {
     Section(Section),
 }
 
-/// The sections of home (spec: Four sections; Chat, Jobs and Work came later), each a page; the Inbox is
-/// home itself.
+/// The sections of home (spec: Four sections; Chat, Jobs and Work came later), each a page; the Inbox,
+/// which people see as "Home" (#581), is home itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Inbox,
@@ -12155,7 +12355,7 @@ impl Section {
 
     fn name(self) -> &'static str {
         match self {
-            Section::Inbox => "Inbox",
+            Section::Inbox => "Home",
             Section::Chat => "Chat",
             Section::Backlog => "Backlog",
             Section::Work => "Work",
@@ -12271,6 +12471,8 @@ enum HomeKey {
     Digest,
     /// Open the supervisor page.
     Supervisor,
+    /// `O`: the orchestrator, started if none runs (backlog #584).
+    Orchestrator,
     /// `u`: every unattended run's report, read ones too (backlog #450).
     Reports,
     /// `J`: Jobs (backlog #477).
@@ -12359,6 +12561,7 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             b'b' => Some(HomeKey::Backlog),
             b'w' => Some(HomeKey::Digest),
             b's' => Some(HomeKey::Supervisor),
+            b'O' => Some(HomeKey::Orchestrator),
             b'u' => Some(HomeKey::Reports),
             b'J' => Some(HomeKey::Jobs),
             b'h' => Some(HomeKey::Past),
@@ -13417,7 +13620,7 @@ mod tests {
         app.home_cols.set(140);
         app.queue = vec![queued(2)];
         app.cursor_moved = true;
-        app.selected = 1; // under the composer
+        app.selected = 2; // under the composer
         assert_eq!(app.selection().0, Some(2));
         app.on_home_key(HomeKey::Enter).await;
         assert!(app.chats_page.is_some() || matches!(app.parked, Some(Parked::Chats(_))));
@@ -13914,7 +14117,7 @@ mod tests {
         app.sessions = vec![info(1), info(2)];
         app.queue = vec![queued(2)];
         app.cursor_moved = true;
-        app.selected = 2; // session 1, under the composer and the queue's row
+        app.selected = 3; // session 1, under the composer and the queue's row
         assert!(
             app.on_push(ServerMsg::Proposals {
                 items: vec![proposed("/r/a", 1, "one"), proposed("/r/b", 1, "two")],
@@ -13922,7 +14125,7 @@ mod tests {
             .unwrap()
         );
         // The decisions' row above moved the cursor down with its session.
-        assert_eq!((app.selected, app.selection().0), (3, Some(1)));
+        assert_eq!((app.selected, app.selection().0), (4, Some(1)));
         assert_eq!(app.need_you(), 3, "the queue's one and both proposals");
 
         let walk: Vec<_> = (0..app.rows())
@@ -13940,6 +14143,7 @@ mod tests {
             [
                 // The composer, on top.
                 (None, None, None),
+                (None, None, None),
                 (None, Some(0), Some(2)),
                 // a/d answer the oldest proposal, the one the detail shows.
                 (Some("one".into()), None, None),
@@ -13949,7 +14153,7 @@ mod tests {
         );
 
         // On the decisions' row: it stays there as they're answered...
-        app.selected = 2;
+        app.selected = 3;
         app.on_push(ServerMsg::Proposals {
             items: vec![proposed("/r/b", 1, "two")],
         })
@@ -13957,7 +14161,7 @@ mod tests {
         assert_eq!(app.proposal().unwrap().title, "two");
         // ...and once none are left, the cursor stays where it was: on the next row.
         app.on_push(ServerMsg::Proposals { items: vec![] }).unwrap();
-        assert_eq!((app.selected, app.selection().0), (2, Some(1)));
+        assert_eq!((app.selected, app.selection().0), (3, Some(1)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -14181,6 +14385,7 @@ mod tests {
             app.inbox_rows(),
             [
                 InboxRow::Compose,
+                InboxRow::Orchestrator,
                 far(far::Row::Disk),
                 InboxRow::Queue(0),
                 far(far::Row::Session(1)),
@@ -14193,12 +14398,12 @@ mod tests {
         );
         assert_eq!(app.need_you(), 7);
         for (row, listed, detail) in [
-            (1, "box · 8.2 GB free", "8.2 GB free of 1.8 TB"),
-            (3, "deploy", "claude"),
-            (4, "box · login", "merge PR #7"),
-            (5, "box · exit 1", "no route to imap"),
-            (6, "box · backup", "restic"),
-            (7, "box · api#9 Fix login", "api#9  Fix login"),
+            (2, "box · 8.2 GB free", "8.2 GB free of 1.8 TB"),
+            (4, "deploy", "claude"),
+            (5, "box · login", "merge PR #7"),
+            (6, "box · exit 1", "no route to imap"),
+            (7, "box · backup", "restic"),
+            (8, "box · api#9 Fix login", "api#9  Fix login"),
         ] {
             app.selected = row;
             app.cursor_moved = true;
@@ -14221,7 +14426,7 @@ mod tests {
             assert_eq!(sent.lock().unwrap().len(), before);
         }
         // A move above it, and home's own disk: the cursor stays on its row.
-        app.selected = 4;
+        app.selected = 5;
         hear(
             &mut app,
             HostSaid::Push(Box::new(ServerMsg::Queue {
@@ -14462,7 +14667,7 @@ mod tests {
         assert_eq!(app.need_you(), 1, "a report never needs you");
         let rows = app.inbox_rows();
         assert_eq!(
-            rows[1..],
+            rows[2..],
             [
                 InboxRow::Queue(0),
                 InboxRow::Report(3),
@@ -14506,7 +14711,7 @@ mod tests {
         );
 
         // ↩ on the first report opens it and marks it read.
-        app.selected = 2;
+        app.selected = 3;
         app.cursor_moved = true;
         app.on_home_key(HomeKey::Enter).await;
         assert_eq!(app.reports_page.as_ref().and_then(|p| p.read_id()), Some(3));
@@ -14648,7 +14853,7 @@ mod tests {
         .unwrap();
         assert_eq!(app.need_you(), 1, "the waiting failure counts");
         assert_eq!(
-            app.inbox_rows()[1..],
+            app.inbox_rows()[2..],
             [
                 InboxRow::Failed(3),
                 InboxRow::Report(2),
@@ -14657,7 +14862,7 @@ mod tests {
             ]
         );
         assert_eq!(app.inbox_rows()[app.resting_row()], InboxRow::Failed(3));
-        app.selected = 1;
+        app.selected = 2;
         app.cursor_moved = true;
 
         let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
@@ -14736,8 +14941,8 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            [None, Some(2), Some(3), Some(1), Some(2)],
-            "the composer, the ask, then every session in tab order"
+            [None, None, Some(2), Some(3), Some(1), Some(2)],
+            "the composer, the orchestrator, the ask, then every session in tab order"
         );
 
         for (width, height) in [(80, 24), (100, 30), (140, 40)] {
@@ -14806,6 +15011,35 @@ mod tests {
     /// One count of what waits on you: the queue, each proposal and each item
     /// agents filed (not one an agent filed and took, nor an open one). The header,
     /// the Inbox and the attached status line all say the same number.
+    /// #584: Home offers the orchestrator under New session while none runs; running,
+    /// it's a session like the others, drawn once. It never counts as waiting on you.
+    #[tokio::test]
+    async fn home_offers_the_orchestrator_until_one_runs() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-orch-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        for sessions in [vec![], vec![info(1)]] {
+            app.sessions = sessions;
+            assert_eq!(app.inbox_rows()[1], InboxRow::Orchestrator);
+            assert_eq!((app.need_you(), app.resting_row()), (0, 0));
+            for width in [40, 80, 140] {
+                let home = home_screen(&app, width);
+                let row = home.iter().find(|l| l.contains("Start the orchestrator"));
+                assert!(row.is_some_and(|l| l.contains('O')), "{home:#?}");
+            }
+        }
+        app.selected = 1;
+        let home = home_screen(&app, 140).join("\n");
+        assert!(home.contains("oversees all your sessions"), "{home}");
+        assert!(home.contains("↩ start the orchestrator"), "{home}");
+
+        app.sessions[0].supervisor = true;
+        assert!(!app.inbox_rows().contains(&InboxRow::Orchestrator));
+        app.sessions[0].exited = Some(Some(0));
+        assert!(app.inbox_rows().contains(&InboxRow::Orchestrator));
+        assert_eq!(home_keys(b"O", &Keymap::default()), [HomeKey::Orchestrator]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// #338: a ready item the supervisor offers to start is a row of its own, not
     /// counted among the decisions agents proposed, so the two read apart.
     #[tokio::test]
@@ -14835,7 +15069,12 @@ mod tests {
         assert_eq!(app.need_you(), 2);
         assert_eq!(
             app.inbox_rows(),
-            [InboxRow::Compose, InboxRow::Decide, InboxRow::Ready]
+            [
+                InboxRow::Compose,
+                InboxRow::Orchestrator,
+                InboxRow::Decide,
+                InboxRow::Ready
+            ]
         );
         let home = home_screen(&app, 100);
         let line = |want: &str| {
@@ -14891,6 +15130,7 @@ mod tests {
             app.inbox_rows(),
             [
                 InboxRow::Compose,
+                InboxRow::Orchestrator,
                 InboxRow::Queue(0),
                 InboxRow::Decide,
                 InboxRow::Filed,
@@ -14901,7 +15141,7 @@ mod tests {
 
         let home = home_screen(&app, 100).join("\n");
         for want in [
-            "Inbox 5",
+            "Home 5",
             "Needs you 5",
             "2 decisions",
             "2 to accept",
@@ -14941,10 +15181,10 @@ mod tests {
 
         assert_eq!(app.section(), Section::Inbox);
         let wide = strip(&app, 120);
-        assert!(wide.contains("ᛒ") && wide.contains("Inbox 1"), "{wide}");
+        assert!(wide.contains("ᛒ") && wide.contains("Home 1"), "{wide}");
         assert!(
             wide.contains(
-                "VALKYRIE   Inbox 1    Chat    Backlog    Work    Jobs    Memory    History"
+                "VALKYRIE   Home 1    Chat    Backlog    Work    Jobs    Memory    History"
             ),
             "{wide}"
         );
@@ -14956,7 +15196,7 @@ mod tests {
         // Narrow, the others are a letter; the one on screen keeps its name.
         let narrow = strip(&app, 80);
         assert!(
-            narrow.contains("Inbox 1   C   B   W   J   M   H"),
+            narrow.contains("Home 1   C   B   W   J   M   H"),
             "{narrow}"
         );
         assert!(
@@ -14967,7 +15207,12 @@ mod tests {
         // `g b` from home: the backlog, which the strip now names in full.
         app.on_input(b"gb".to_vec()).await;
         assert_eq!(app.section(), Section::Backlog);
-        assert!(strip(&app, 80).contains("I") && strip(&app, 80).contains("Backlog"));
+        // Home stays spelled out, so the lone H is History (#581).
+        let away = strip(&app, 80);
+        assert!(
+            away.contains("Home 1   C   Backlog   W   J   M   H"),
+            "{away}"
+        );
         // `g g` is the list's top, not a section, with an item's facts loaded.
         app.backlog.as_mut().unwrap().cursor = 3;
         app.backlog.as_mut().unwrap().facts = Some((1, 0, None));
@@ -15054,7 +15299,7 @@ mod tests {
         // Short of room, the other sections are a letter before a tab is cut.
         let tight = strip(&app, 110);
         assert!(
-            tight.contains("Inbox 1    C    B    W    J    Memory    H"),
+            tight.contains("Home 1    C    B    W    J    Memory    H"),
             "{tight}"
         );
         assert!(
@@ -15135,7 +15380,7 @@ mod tests {
             1,
             "no detail at 80: {rows:#?}"
         );
-        app.selected = 1;
+        app.selected = 2;
         app.on_input(b"\r".to_vec()).await;
         assert!(app.narrow_detail(), "Enter shows the detail, not attaches");
         let foot = home_screen(&app, 80).last().cloned().unwrap();
@@ -15166,7 +15411,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let rows = backlog::rows_of(&items, &items, &[], 0);
+        let rows = backlog::rows_of(&items, &items, &[], 0, |_| false);
         let mut ready = backlog::Page::default();
         ready.filter = backlog::Filter::Ready;
         let screens: Vec<(&str, Draw)> = vec![
@@ -15341,7 +15586,7 @@ mod tests {
         assert!(row(0).starts_with(" ᛒ  VALKYRIE"), "{}", row(0));
         assert_eq!(buffer[(1, 0)].bg, t.accent, "the rune's chip");
         assert_eq!(
-            buffer[(at(0, "Inbox"), 0)].bg,
+            buffer[(at(0, "Home"), 0)].bg,
             t.selection,
             "the open section"
         );
@@ -15352,7 +15597,7 @@ mod tests {
         );
 
         // The Inbox frame says how many need you.
-        assert!(row(1).starts_with("╭─ Inbox · 1 needs you"), "{}", row(1));
+        assert!(row(1).starts_with("╭─ Home · 1 needs you"), "{}", row(1));
 
         // Each group's head: its mark and name in its state's color, a hairline.
         let rows: Vec<String> = (0..24).map(row).collect();
@@ -15413,16 +15658,16 @@ mod tests {
 
         // One row for them all, counted; the detail reads the oldest, which a/d
         // answer.
-        app.selected = 1;
+        app.selected = 2;
         let text = render(&app);
-        for want in ["Inbox 10", "10 decisions", "#10", "claude · /r/x", "accept"] {
+        for want in ["Home 10", "10 decisions", "#10", "claude · /r/x", "accept"] {
             assert!(text.contains(want), "lacks {want:?}");
         }
         assert!(!text.contains("decisions to review"), "no box of its own");
         assert!(!text.contains("sqlx"));
 
         // On a session, its own keys again.
-        app.selected = 2;
+        app.selected = 3;
         let text = render(&app);
         assert!(text.contains("open") && !text.contains("accept"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -15485,7 +15730,7 @@ mod tests {
         for want in [
             "#346 Show a session's work · ",
             "part of #340 Chains of work · 1 of 2 done",
-            "· #324  required Add UI to web  in progress",
+            "· #324  required Add UI to web  running",
             "· #365  related  Daemon answers an empty request badly  to accept",
             "✓ #325  required Add the api call  shipped",
             // Its parent's other pieces are its chain too (#362).
@@ -15533,14 +15778,14 @@ mod tests {
         app.sessions = vec![info(1), info(2), info(3)];
         // Before the cursor is put anywhere, pushes leave it on the first row
         // that waits on you, else on the composer (backlog #276).
-        app.selected = 2;
+        app.selected = 3;
         app.on_push(ServerMsg::Queue {
             items: vec![queued(1)],
             moves: vec![],
             replies: Vec::new(),
         })
         .unwrap();
-        assert_eq!(app.selected, 1, "the TUI opens on what waits");
+        assert_eq!(app.selected, 2, "the TUI opens on what waits");
         app.on_push(ServerMsg::Queue {
             items: vec![],
             moves: vec![],
@@ -15554,7 +15799,7 @@ mod tests {
         );
         // Once it's been put somewhere, it follows its session.
         app.cursor_moved = true;
-        app.selected = 3; // session 3
+        app.selected = 4; // session 3
         app.on_push(ServerMsg::Queue {
             items: vec![queued(1)],
             moves: vec![],
@@ -15563,8 +15808,8 @@ mod tests {
         .unwrap();
         // Session 1's ask came in above; Sessions still lists all three, so the
         // cursor moves down one with its row (backlog #387).
-        assert_eq!((app.selected, app.selection().0), (4, Some(3)));
-        app.selected = 1; // queue row for session 1
+        assert_eq!((app.selected, app.selection().0), (5, Some(3)));
+        app.selected = 2; // queue row for session 1
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
             moves: vec![],
@@ -15574,7 +15819,7 @@ mod tests {
         assert_eq!(app.selection(), (Some(1), app.queue.get(1)));
         // On a row under Sessions, the cursor stays on it when that session
         // starts asking: the row doesn't leave Sessions.
-        app.selected = 5; // session 3, under the queue's two rows and S1, S2
+        app.selected = 6; // session 3, under the queue's two rows and S1, S2
         assert_eq!(app.selection(), (Some(3), None));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(3), queued(2), queued(1)],
@@ -15582,10 +15827,10 @@ mod tests {
             replies: Vec::new(),
         })
         .unwrap();
-        assert_eq!((app.selected, app.selection()), (6, (Some(3), None)));
+        assert_eq!((app.selected, app.selection()), (7, (Some(3), None)));
         // On its ask, the cursor follows the session down to its row under
         // Sessions once it's answered.
-        app.selected = 1;
+        app.selected = 2;
         assert_eq!(app.selection().0, Some(3));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
@@ -15593,7 +15838,7 @@ mod tests {
             replies: Vec::new(),
         })
         .unwrap();
-        assert_eq!((app.selected, app.selection()), (5, (Some(3), None)));
+        assert_eq!((app.selected, app.selection()), (6, (Some(3), None)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -15676,7 +15921,7 @@ mod tests {
                 }
             })
             .collect();
-        app.selected = 1;
+        app.selected = 2;
         app.preview = Some((
             1,
             "● Running the auth tests\n  ⎿  $ cargo test -p auth\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No".into(),
@@ -15696,7 +15941,7 @@ mod tests {
             let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
             for want in [
                 "Backlog",
-                "Inbox ",
+                "Home ",
                 "cargo test -p auth",
                 "backfill",
                 "web-ui",
@@ -15778,7 +16023,7 @@ mod tests {
         });
         app.sessions = vec![s];
         app.queue = vec![row];
-        app.selected = 1;
+        app.selected = 2;
         let (session, seq, step) = app.offered().unwrap();
         assert_eq!((session, seq, step.action), (4, 3, StepAction::Rerun));
         let mut terminal = Terminal::new(TestBackend::new(160, 14)).unwrap();
@@ -15899,11 +16144,11 @@ mod tests {
             240,
         );
         queue(&mut app, &[3]);
-        app.selected = 1;
+        app.selected = 2;
         app.preview = Some((3, docs.into()));
         let text = render(&app, "demo-1");
         assert!(text.contains("docs-pass") && text.contains("fixed 4 typos"));
-        assert!(text.contains("Inbox 1") && !text.contains("asks"));
+        assert!(text.contains("Home 1") && !text.contains("asks"));
 
         // 2. fix-login stops on a permission prompt and goes to the top.
         set(
@@ -15914,7 +16159,7 @@ mod tests {
             2,
         );
         queue(&mut app, &[1, 3]);
-        app.selected = 1;
+        app.selected = 2;
         app.preview = Some((
             1,
             format!(
@@ -15922,7 +16167,7 @@ mod tests {
             ),
         ));
         let text = render(&app, "demo-2");
-        assert!(text.contains("Inbox 2") && text.contains("npm test"));
+        assert!(text.contains("Home 2") && text.contains("npm test"));
         assert!(text.contains("Do you want to proceed?"));
 
         // 3. Answered: back to work, out of the queue.
@@ -15931,7 +16176,7 @@ mod tests {
         app.selected = 0;
         app.preview = Some((3, docs.into()));
         let text = render(&app, "demo-3");
-        assert!(text.contains("Inbox 1") && !text.contains("Permission"));
+        assert!(text.contains("Home 1") && !text.contains("Permission"));
 
         // 4. checkout-ui finishes and joins the queue.
         set(
@@ -15948,7 +16193,7 @@ mod tests {
             "● Cart totals now update as items change\n  ⎿  2 files changed, 64 insertions, 9 deletions".into(),
         ));
         let text = render(&app, "demo-4");
-        assert!(text.contains("cart totals update") && text.contains("Inbox 2"));
+        assert!(text.contains("cart totals update") && text.contains("Home 2"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -16295,7 +16540,7 @@ mod tests {
         .unwrap();
         assert_eq!(app.need_you(), 2);
         let rows = app.inbox_rows();
-        assert_eq!(&rows[1..3], &[InboxRow::Move(0), InboxRow::Move(1)]);
+        assert_eq!(&rows[2..4], &[InboxRow::Move(0), InboxRow::Move(1)]);
         // It rests on the first: a merge opens the review run (#365), nothing to do with `a`.
         assert_eq!(app.row(), Some(InboxRow::Move(0)));
         let footer = |app: &App| {
@@ -16308,7 +16553,7 @@ mod tests {
         assert!(footer(&app).contains("review run"), "{}", footer(&app));
         assert!(!footer(&app).contains("ship"), "{}", footer(&app));
         app.cursor_moved = true;
-        app.selected = 2;
+        app.selected = 3;
         assert_eq!(app.row(), Some(InboxRow::Move(1)));
         assert!(footer(&app).contains("ship"), "{}", footer(&app));
         app.on_home_key(HomeKey::Accept).await;
@@ -16336,6 +16581,71 @@ mod tests {
         .unwrap();
         assert_eq!(app.need_you(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #579: `<` tells the daemon which item to go before, and the cursor
+    /// stays on the one moved, before the daemon's next push.
+    #[tokio::test]
+    async fn a_moved_item_keeps_the_cursor_and_tells_the_daemon_its_neighbour() {
+        use valkyrie_proto::codec::{read_frame, write_frame};
+        use valkyrie_proto::{ClientMsg, ItemChange, PlaceAt, Reply};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let socket = dir.join("s.sock");
+        valkyrie_proto::ensure_private_dir(&dir).unwrap();
+        // Windows' accept takes `&mut`.
+        #[cfg_attr(unix, allow(unused_mut))]
+        let mut listener = valkyrie_proto::ipc::Listener::bind(&socket).unwrap();
+        let items: Vec<Item> = (1..=4)
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "number": id, "title": format!("Item {id}"), "status": "open",
+                    "by": "human", "project": "/r/app", "created": 0, "updated": 0,
+                }))
+                .unwrap()
+            })
+            .collect();
+        let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let theirs = items.clone();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut rd, mut wr) = tokio::io::split(stream);
+            while let Ok(Some(msg)) = read_frame::<_, ClientMsg>(&mut rd).await {
+                let ClientMsg::ChangeItem { req, id, change } = msg else {
+                    continue;
+                };
+                tx.send((id, change)).unwrap();
+                let item = theirs.iter().find(|i| i.id == id).unwrap().clone();
+                let reply = Reply::Item {
+                    item: Box::new(item),
+                    note: None,
+                };
+                let ok = ServerMsg::Ok { req, reply };
+                if write_frame(&mut wr, &ok).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let (client, _) = Client::connect(&socket).await.unwrap();
+        let mut app = App::new(client, PathBuf::new());
+        app.settings = Settings::default();
+        app.items = items;
+        let mut page = backlog::Page::default();
+        page.cursor = 3;
+        app.backlog = Some(page);
+        let ids = |app: &App| -> Vec<u32> { app.backlog_rows().iter().map(|r| r.1.id).collect() };
+        for (keys, to, order, cursor) in [
+            (&b"<"[..], PlaceAt::Before { id: 3 }, [1, 2, 4, 3], 2),
+            (b"<<", PlaceAt::Top, [4, 1, 2, 3], 0),
+            (b">>>", PlaceAt::After { id: 3 }, [1, 2, 3, 4], 3),
+            (b"P", PlaceAt::Priority, [1, 2, 3, 4], 3),
+        ] {
+            app.backlog_keys(keys).await;
+            assert_eq!(asked.recv().await, Some((4, ItemChange::Place { to })));
+            assert_eq!(ids(&app), order);
+            assert_eq!(app.backlog.as_ref().unwrap().cursor, cursor);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Alt-a opens the backlog page typing a new bug, from a session, tab mode or
@@ -16379,6 +16689,7 @@ mod tests {
                             .filter(|m| matches!(m, ClientMsg::AddItem { item, .. } if item.body != "fail"))
                             .count() as u32;
                         let item = Item {
+                            place: None,
                             parent: None,
                             pr_merged: false,
                             priority: Default::default(),
@@ -16402,6 +16713,7 @@ mod tests {
                             filed_by: None,
                             unaccepted: false,
                             via_plan: None,
+                            mine: false,
                             pr_closed: false,
                             joined: Default::default(),
                             notes: Vec::new(),
@@ -16432,6 +16744,7 @@ mod tests {
         app.on_push(ServerMsg::Items {
             launches: Vec::new(),
             items: vec![Item {
+                place: None,
                 parent: None,
                 pr_merged: false,
                 priority: Default::default(),
@@ -16455,6 +16768,7 @@ mod tests {
                 filed_by: None,
                 unaccepted: false,
                 via_plan: None,
+                mine: false,
                 pr_closed: false,
                 joined: Default::default(),
                 notes: Vec::new(),
@@ -16606,6 +16920,7 @@ mod tests {
         let mut app = App::new(client, PathBuf::new());
         app.settings = Settings::default();
         let item = |id: u32, title: &str, status: valkyrie_proto::ItemStatus| Item {
+            place: None,
             parent: None,
             pr_merged: false,
             priority: Default::default(),
@@ -16629,6 +16944,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -16669,7 +16985,7 @@ mod tests {
             .unwrap();
         let home = text(&terminal);
         assert!(
-            home.contains("Inbox 1") && home.contains("1 to accept"),
+            home.contains("Home 1") && home.contains("1 to accept"),
             "{home}"
         );
         assert!(!home.contains("Tab rename"), "{home}");
@@ -16696,7 +17012,7 @@ mod tests {
             "Backlog",
             "2 open",
             "to accept",
-            "backlog",
+            "ready",
             "Tab rename eats a letter",
             "↩ launch",
         ] {
@@ -19016,9 +19332,9 @@ mod tests {
         // backlog #106.)
         let rows = draw(&app);
         let x = rows[0]
-            .find("Inbox")
+            .find("Home")
             .map(|i| rows[0][..i].chars().count() as u16);
-        app.on_input(click(x.expect("Inbox on the strip"), 0)).await;
+        app.on_input(click(x.expect("Home on the strip"), 0)).await;
         assert_eq!(app.section(), Section::Inbox);
         assert!(app.backlog.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -19172,7 +19488,7 @@ mod tests {
         app.queue = vec![queued(1)];
         app.restore(Anchor::Session(None));
         assert_eq!(app.row(), Some(InboxRow::Queue(0)));
-        app.on_input(b"k".to_vec()).await;
+        app.on_input(b"kk".to_vec()).await;
         assert_eq!(app.row(), Some(InboxRow::Compose));
         app.queue.clear();
 
@@ -19481,15 +19797,15 @@ mod tests {
         app.on_input(press(65, 5, 5)).await;
         app.on_input(press(65, 5, 5)).await;
         app.on_input(press(65, 5, 5)).await;
-        assert_eq!(app.selected, 3, "and stops at the last row");
+        assert_eq!(app.selected, 4, "and stops at the last row");
         app.on_input(press(64, 5, 5)).await;
-        assert_eq!(app.selected, 2, "wheel up moves up");
+        assert_eq!(app.selected, 3, "wheel up moves up");
 
         let mut long = proposed("/r/a", 1, "long one");
         long.body = (0..80).map(|i| format!("line {i}\n")).collect();
         app.sessions.clear();
         app.proposals = vec![long];
-        app.selected = 1;
+        app.selected = 2;
         let width = 160;
         home_screen(&app, width);
         // The preview is the right-hand panel, past the lists' 62%.
@@ -19511,7 +19827,7 @@ mod tests {
         let mut d = proposed("/r/a", 1, "md one");
         d.body = "## Why\n\n**Bold** words, then [the ADR](https://x.dev/adr).".into();
         app.proposals = vec![d];
-        app.selected = 1;
+        app.selected = 2;
         let width = 160;
         let screen: Vec<String> = home_screen(&app, width);
         let all = screen.join("\n");
@@ -19537,7 +19853,7 @@ mod tests {
         // A session selected now: the old proposal's link is gone with it.
         app.proposals.clear();
         app.sessions = vec![info(1)];
-        app.selected = 1;
+        app.selected = 2;
         app.on_input(press(0, x + 1, y as u16)).await;
         assert!(opened().is_empty(), "no stale link");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -19671,7 +19987,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-chips-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
         app.sessions = vec![info(1)];
-        app.selected = 1;
+        app.selected = 2;
         let chip = |app: &App, label: &str| -> (u16, u16) {
             let rows = home_screen(app, 120);
             let bar = rows.len() - 1;
@@ -19722,9 +20038,9 @@ mod tests {
             total: 1_800_000_000_000,
         };
         app.on_push(ServerMsg::Disk { low: vec![low] }).unwrap();
-        assert_eq!(app.inbox_rows()[1], InboxRow::Disk);
+        assert_eq!(app.inbox_rows()[2], InboxRow::Disk);
         assert_eq!(app.need_you(), 1);
-        app.selected = 1;
+        app.selected = 2;
         assert_eq!(app.row(), Some(InboxRow::Disk));
         let rows = home_screen(&app, 120);
         assert!(
@@ -19744,12 +20060,48 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Agents held back for want of memory are one Needs-you row that says why and
+    /// what waits, and goes when they do (backlog #593).
+    #[tokio::test]
+    async fn low_memory_is_an_inbox_row_while_agents_wait() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-mem-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        app.sessions = vec![info(1)];
+        let low = valkyrie_proto::LowMemory {
+            available: 3_100_000_000,
+            total: 32_000_000_000,
+            hold: 4_000_000_000,
+            reserved: 0,
+            held: vec![valkyrie_proto::HeldStart {
+                what: "#12 Fix login".into(),
+                session: None,
+                since_ms: 1,
+            }],
+        };
+        app.on_push(ServerMsg::Memory { low: Some(low) }).unwrap();
+        assert_eq!(app.inbox_rows()[2], InboxRow::Memory);
+        assert_eq!(app.need_you(), 1);
+        app.selected = 2;
+        let rows = home_screen(&app, 120);
+        for want in [
+            "1 waiting · 3.1",
+            "#12 Fix login",
+            "agents wait under 4.0 GB",
+        ] {
+            assert!(rows.iter().any(|r| r.contains(want)), "{want}: {rows:#?}");
+        }
+        app.on_push(ServerMsg::Memory { low: None }).unwrap();
+        assert!(!app.inbox_rows().contains(&InboxRow::Memory));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Items agents filed are one Needs-you row on home, a click target like any.
     #[tokio::test]
     async fn filed_items_are_one_inbox_row() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-bpanel-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
         let waiting = Item {
+            place: None,
             parent: None,
             pr_merged: false,
             priority: Default::default(),
@@ -19773,6 +20125,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),

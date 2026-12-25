@@ -2229,6 +2229,104 @@ fn a_pane_prompt_fails_when_no_turn_starts() {
     remove_test_dir(&dir);
 }
 
+/// Backlog #616: typing the daemon refused, such as an agent's at a merge confirm,
+/// was only logged, so `valk send` and `valk pane run` exited 0 with nothing typed.
+#[cfg(unix)]
+#[test]
+fn typing_the_daemon_refuses_fails_and_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp("refused");
+    let socket = dir.join("run/o.sock");
+    let mut daemon = start_daemon(valk(&socket, &dir), &socket);
+    let run = |args: &[&str]| valk(&socket, &dir).args(args).output().unwrap();
+    let new = |args: &[&str]| {
+        let out = run(&[&["new", "--"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let target = new(&["cat"]);
+    let fire = |payload: serde_json::Value| {
+        let mut cmd = valk(&socket, &dir);
+        cmd.env("VALK_SESSION", &target);
+        assert_silent_success(&hook(cmd, payload.to_string().as_bytes()));
+    };
+
+    // An agent in another session, which types into the target each way.
+    let types = |name: &str| {
+        let bin = dir.join(name);
+        std::fs::create_dir_all(&bin).unwrap();
+        let (claude, done) = (bin.join("claude"), bin.join("done"));
+        let script = format!(
+            "#!/bin/sh\ncd '{}'\n\
+             '{BIN}' send {target} {name}-send 2> send; echo $? >> send\n\
+             '{BIN}' pane run {target} {name}-run 2> run; echo $? >> run\n\
+             echo > done\nsleep 30\n",
+            bin.display()
+        );
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        new(&[claude.to_str().unwrap()]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done.exists() {
+            assert!(Instant::now() < deadline, "the agent never finished");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ["send", "run"].map(|f| std::fs::read_to_string(bin.join(f)).unwrap())
+    };
+
+    assert_eq!(types("before"), ["0\n", "0\n"]);
+    fire(serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_use_id": "a",
+        "valk_merge_guard": {"kind": "merge", "decision": "ask"},
+    }));
+    fire(serde_json::json!({
+        "hook_event_name": "Notification",
+        "notification_type": "permission_prompt",
+        "message": "Claude needs your permission to use Bash",
+    }));
+    let waits = run(&[
+        "pane",
+        "wait",
+        &target,
+        "--state",
+        "needs-input",
+        "--timeout",
+        "10",
+    ]);
+    assert!(waits.status.success(), "{waits:?}");
+    for said in types("during") {
+        assert!(
+            said.contains("merge confirm") && said.ends_with("\n1\n"),
+            "{said:?}"
+        );
+    }
+    let screen = String::from_utf8(run(&["dump", &target]).stdout).unwrap();
+    assert!(screen.contains("before-send"), "{screen}");
+    assert!(!screen.contains("during"), "{screen}");
+
+    // Nor does typing at a session that isn't there, or is over, pass in silence.
+    let out = run(&["send", "999", "x"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let over = new(&["true"]);
+    let ended = run(&[
+        "pane",
+        "wait",
+        &over,
+        "--state",
+        "exited",
+        "--timeout",
+        "10",
+    ]);
+    assert!(ended.status.success(), "{ended:?}");
+    let out = run(&["send", &over, "x"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    remove_test_dir(&dir);
+}
+
 /// ADR-0023: the daemon serving this machine stops and removes a `valk-web`
 /// unit from the retired `valk setup web` that serves it, keeps its address, and
 /// runs the web app there itself. systemd is a script that notes what it's told.

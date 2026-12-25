@@ -1,8 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
 import { editPatch } from "../lib/optimistic";
-import { GROUPS, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { GROUPS, chainLine, firstToStart, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { finds, landing, named, namedFirst } from "../lib/backlogSearch";
+import { dropAt, movable } from "../lib/place";
+import { useReorder } from "../lib/useReorder";
 import { age } from "../lib/time";
-import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority } from "../proto";
+import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority, type SessionInfo } from "../proto";
 import {
   addItem,
   bootOn,
@@ -14,6 +17,7 @@ import {
   itemsOn,
   launchItem,
   noteItem,
+  placeItem,
   removeItem,
   sendFile,
   sessionsOn,
@@ -28,9 +32,10 @@ import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { HOME, sessionHash } from "../lib/fleet";
 import { itemHash } from "../lib/routes";
 import { RepoSelect } from "./Repos";
-import { Back, Chevron, Clip, KindIcon } from "./icons";
+import { Back, Chevron, Clip, Grip, Search } from "./icons";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
+import { Whose } from "./Whose";
 import { usePageKeys } from "../lib/pageKeys";
 import { featureHash, HASH } from "../lib/routes";
 
@@ -110,6 +115,10 @@ export function RepoPicker({ choices, repo, pick }: { choices: ReturnType<typeof
   );
 }
 
+/** What the board is searched for, kept while an item is open to edit (the board is
+ * drawn anew beside it) and gone once you leave the Backlog. */
+let lastQuery = "";
+
 const back = () => (history.length > 1 ? history.back() : (location.hash = HASH.backlog));
 
 /** The edge color of a card, as the inbox's cards show a session's state. */
@@ -125,7 +134,7 @@ const EDGE: Record<Lane, string> = {
 /**
  * The backlog (DESIGN §8.12): bugs, features and chores written down for later.
  * Each one starts an agent on itself in a worktree of its own, and its lane
- * follows that session, so nothing here is moved by hand.
+ * follows that session; only the order within a lane is moved by hand (#579).
  */
 export function Backlog({ beside = false }: { beside?: boolean } = {}) {
   // The picked host's backlog (#492); every card below acts on it.
@@ -146,8 +155,26 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     setReady(null);
     write(KIND_KEY, k);
   };
+  // The search (#580) narrows what the repository and kind leave.
+  const [query, setQuery] = useState(lastQuery);
+  const searching = query.trim() !== "";
+  const box = useRef<HTMLInputElement>(null);
+  const search = (q: string) => {
+    lastQuery = q;
+    setQuery(q);
+    setReady(null);
+    setCur(null);
+    setOpened(null);
+  };
+  useEffect(
+    () => () => {
+      if (!location.hash.startsWith(HASH.backlog)) lastQuery = "";
+    },
+    [],
+  );
   // A proposal's toast opens its card (#194): one a filter hides shows every
-  // repository, or every kind, instead, without keeping that choice.
+  // repository, or every kind, instead, without keeping that choice. A search that
+  // hides it is cleared.
   const focus = useApp((s) => s.focusItem);
   const focused = focus === null ? undefined : all.find((i) => i.id === focus);
   useEffect(() => {
@@ -156,9 +183,11 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     else {
       if (!inRepo(focused, repo)) repos.showAll();
       if (!ofKind(focused, kind)) setKind(null);
+      if (!finds(query, focused)) search("");
     }
-  }, [focus, focused, repo, kind]);
-  const inThisRepo = all.filter((i) => inRepo(i, repo));
+  }, [focus, focused, repo, kind, query]);
+  const found = searching ? all.filter((i) => finds(query, i)) : all;
+  const inThisRepo = found.filter((i) => inRepo(i, repo));
   const counts = kindCounts(inThisRepo);
   const items = inThisRepo.filter((i) => ofKind(i, kind));
   const { filed, groups } = byGroup(items, sessions, boot, all);
@@ -183,8 +212,8 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
         await shipMerged(ready, host);
         setReady(null);
       } else {
-        const found = await checkMerged((id) => items.some((i) => i.id === id), host);
-        if (found.length) setReady(found);
+        const merged = await checkMerged((id) => items.some((i) => i.id === id), host);
+        if (merged.length) setReady(merged);
       }
     } finally {
       setShipping(false);
@@ -193,31 +222,74 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
 
   // The board's lanes (#266), each a tree of rows; Done shows its newest few.
   const side = useMedia(LANES_SIDE);
+  // Up next is what's ready, then what waits on another (#578).
+  const next = splitNext(groups.next, all);
   const laneRows = GROUPS.map(({ group }) => {
-    const rows = tree(groups[group]);
+    if (group === "next") return [...namedFirst(tree(next.ready), query), ...namedFirst(tree(next.waiting), query)];
+    const rows = namedFirst(tree(groups[group]), query);
     return group === "done" ? rows.slice(0, showDone ? DONE_MOST : DONE_FEW) : rows;
   });
   // j/k move down and up a lane, h/l between lanes, Enter opens or closes a
-  // card, Esc closes it. Lanes follow sessions: nothing moves by hand (#15).
+  // card, Esc closes it. Lanes follow sessions (#15); < and > reorder within one.
   const [cur, setCur] = useState<[number, number] | null>(null);
   const [opened, setOpened] = useState<number | null>(null);
   const selected = cur ? (laneRows[cur[0]]?.[cur[1]]?.item.id ?? null) : null;
-  // A phone shows one lane: the one picked, else In progress or the first with cards.
-  const [shown, setShown] = useState<Group | null>(null);
-  const laneAt = GROUPS.findIndex(({ group }) => group === (shown ?? firstLane(groups)));
+  // A phone shows one lane: the one picked, else the one with the item a search names,
+  // else In progress or the first with cards. A lane is picked for the search it was
+  // picked in, so a new one shows what it found.
+  const [shown, setShown] = useState<{ group: Group; query: string } | null>(null);
+  const namedAt = laneRows.findIndex((rows) => rows.some(({ item }) => named(query, item)));
+  const laneAt =
+    shown?.query === query ? GROUPS.findIndex(({ group }) => group === shown.group)
+    : namedAt >= 0 ? namedAt
+    : GROUPS.findIndex(({ group }) => group === firstLane(groups));
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const showLane = (i: number) => {
-    setShown(GROUPS[Math.max(0, Math.min(GROUPS.length - 1, i))].group);
+    setShown({ group: GROUPS[Math.max(0, Math.min(GROUPS.length - 1, i))].group, query });
     setCur(null);
   };
   const move = (key: "j" | "k" | "h" | "l") => {
     // On a phone the cursor stays in the lane on show.
     const sizes = laneRows.map((rows, i) => (side || i === laneAt ? rows.length : 0));
-    const next = boardStep(sizes, cur, key);
-    setCur(next);
-    if (!next) return;
-    const id = laneRows[next[0]][next[1]].item.id;
+    pickAt(boardStep(sizes, cur, key));
+  };
+  const pickAt = (at: [number, number] | null) => {
+    setCur(at);
+    if (!at) return;
+    const id = laneRows[at[0]][at[1]].item.id;
     document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  // Reordering (#579): off while a search narrows the lanes and tops them with what
+  // it names. A row with nowhere to go has no grip.
+  const waits = new Set(next.waiting.map((r) => r.item.id));
+  const amongOf = (li: number, id: number) => {
+    const among = searching ? [] : movable(laneRows[li], id, (i) => waits.has(i.id));
+    return among.length > 1 ? among : [];
+  };
+  // The cursor stays on the item it was on, whichever row that is now.
+  const [follow, setFollow] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (follow === null) return;
+    const li = laneRows.findIndex((rows) => rows.some((r) => r.item.id === follow));
+    pickAt(li < 0 ? null : [li, laneRows[li].findIndex((r) => r.item.id === follow)]);
+    setFollow(null);
+  }, [follow]);
+  const drop = (id: number, to: number) => {
+    const li = laneRows.findIndex((rows) => rows.some((r) => r.item.id === id));
+    if (li < 0) return;
+    // The top is the repository's, the kinds a filter hides included.
+    const whole = byGroup(all.filter((i) => inRepo(i, repo)), sessions, boot, all).groups.next;
+    const at = dropAt(amongOf(li, id), id, to, tree(splitNext(whole, all).ready)[0]?.item.id);
+    if (!at) return;
+    placeItem(id, at, host);
+    if (selected !== null) setFollow(selected);
+  };
+  const { mark, grip } = useReorder(drop);
+  const step = (id: number | null, by: 1 | -1) => {
+    if (id === null) return;
+    if (searching) return toast("Clear the search to reorder");
+    const li = laneRows.findIndex((rows) => rows.some((r) => r.item.id === id));
+    if (li >= 0) drop(id, amongOf(li, id).findIndex((r) => r.id === id) + by);
   };
   const toggle = (id: number) => setOpened((was) => (was === id ? null : id));
   const newItem = () => (location.hash = itemHash("new", host));
@@ -231,8 +303,12 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     k: () => move("k"),
     h: () => move("h"),
     l: () => move("l"),
+    "<": () => step(selected ?? opened, -1),
+    ">": () => step(selected ?? opened, 1),
     Enter: () => selected !== null && toggle(selected),
+    "/": () => box.current?.focus(),
     Escape: () => {
+      if (opened === null && searching) return search("");
       setOpened(null);
       setCur(null);
     },
@@ -265,8 +341,34 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
       </header>
       <main className={`inbox backlog ${side ? "backlog-lanes" : ""}`}>
         <HostGate host={host}>
-        {(choices.length > 1 || repo !== null || inThisRepo.length > 0) && (
+        {all.length > 0 && (
           <div className="backlog-filter">
+            <div className="backlog-search">
+              <Search />
+              <input
+                ref={box}
+                type="search"
+                enterKeyHint="search"
+                placeholder="Search"
+                aria-label="Search the backlog by number, title, description, kind or repository"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                    // On a phone, in the lane on show.
+                    if (searching) pickAt(landing(laneRows.map((rows, i) => (side || i === laneAt ? rows : [])), query));
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    search("");
+                    e.currentTarget.blur();
+                  }
+                }}
+                spellCheck={false}
+              />
+              {!query && side && !beside && <kbd>/</kbd>}
+            </div>
             <RepoPicker choices={choices} repo={repo} pick={pick} />
             <select aria-label="Kind" value={kind ?? ALL} onChange={(e) => pickKind(e.target.value === ALL ? null : (e.target.value as ItemKind))}>
               <option value={ALL}>Every kind</option>
@@ -279,7 +381,29 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
           </div>
         )}
         {filed.length > 0 && <FiledTray items={filed} />}
-        {open === 0 && kind !== null && (
+        {searching && items.length === 0 && (
+          <div className="calm backlog-calm" role="status">
+            <div className="calm-title">
+              Nothing matches “{query.trim()}”{found.length > 0 ? " here" : ""}
+            </div>
+            {found.length > 0 ? (
+              <button
+                className="ghost"
+                onClick={() => {
+                  repos.showAll();
+                  setKind(null);
+                }}
+              >
+                Show {found.length} in every {[repo !== null && "repository", kind !== null && "kind"].filter(Boolean).join(" and ")}
+              </button>
+            ) : (
+              <button className="ghost" onClick={() => search("")}>
+                Clear the search
+              </button>
+            )}
+          </div>
+        )}
+        {!searching && open === 0 && kind !== null && (
           <div className="calm backlog-calm">
             <div className="calm-title">
               No open {kind} items{repo !== null ? " here" : ""}
@@ -289,7 +413,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             </button>
           </div>
         )}
-        {open === 0 && kind === null && repo !== null && (
+        {!searching && open === 0 && kind === null && repo !== null && (
           <div className="calm backlog-calm">
             <div className="calm-title">Nothing open here</div>
             <button className="ghost" onClick={() => pick(null)}>
@@ -297,7 +421,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             </button>
           </div>
         )}
-        {open === 0 && kind === null && repo === null && (
+        {!searching && open === 0 && kind === null && repo === null && (
           <div className="calm backlog-calm">
             <div className="calm-title">Nothing written down</div>
             <div className="calm-sub">
@@ -317,7 +441,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                 onClick={() => showLane(i)}
               >
                 {short}
-                {group !== "done" && <span className="count">{groups[group].length}</span>}
+                {(group !== "done" || searching) && <span className="count">{groups[group].length}</span>}
               </button>
             ))}
           </div>
@@ -325,7 +449,10 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
         {items.length > 0 && (
           <div
             className="lanes"
-            onTouchStart={(e) => (swipe.current = { x: e.touches[0].clientX, y: e.touches[0].clientY })}
+            onTouchStart={(e) => {
+              const gripped = (e.target as Element).closest(".item-grip");
+              swipe.current = gripped ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            }}
             onTouchEnd={(e) => {
               const from = swipe.current;
               swipe.current = null;
@@ -347,17 +474,34 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                     </h2>
                   )}
                   <div className="list lane-list">
-                    {laneRows[li].map(({ item, lane, depth }, ri) => (
-                      <ItemCard
-                        key={item.id}
-                        item={item}
-                        lane={lane}
-                        depth={depth}
-                        picked={cur !== null && cur[0] === li && cur[1] === ri}
-                        open={opened === item.id}
-                        onToggle={() => toggle(item.id)}
-                      />
-                    ))}
+                    {laneRows[li].map(({ item, lane, depth }, ri) => {
+                      const among = amongOf(li, item.id);
+                      const nth = among.findIndex((r) => r.id === item.id);
+                      return (
+                      <Fragment key={item.id}>
+                        {group === "next" && next.waiting.length > 0 && ri === 0 && next.ready.length > 0 && (
+                          <h3 className="lane-part">Ready, {next.ready.length}</h3>
+                        )}
+                        {group === "next" && next.waiting.length > 0 && ri === next.ready.length && (
+                          <h3 className="lane-part">Waiting on another, {next.waiting.length}</h3>
+                        )}
+                        <ItemCard
+                          item={item}
+                          lane={lane}
+                          depth={depth}
+                          picked={cur !== null && cur[0] === li && cur[1] === ri}
+                          open={opened === item.id}
+                          onToggle={() => toggle(item.id)}
+                          order={{
+                            mark: mark(item.id),
+                            grip: nth < 0 ? undefined : grip(item.id, among),
+                            up: nth > 0 ? () => step(item.id, -1) : undefined,
+                            down: nth >= 0 && nth < among.length - 1 ? () => step(item.id, 1) : undefined,
+                          }}
+                        />
+                      </Fragment>
+                      );
+                    })}
                     {list.length === 0 && <div className="lane-empty">Nothing here</div>}
                   </div>
                   {group === "done" && more > 0 && (
@@ -379,13 +523,19 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
               <kbd>h</kbd> <kbd>l</kbd> next lane
             </span>
             <span>
+              <kbd>&lt;</kbd> <kbd>&gt;</kbd> reorder
+            </span>
+            <span>
+              <kbd>/</kbd> search
+            </span>
+            <span>
               <kbd>Enter</kbd> open
             </span>
             <span>
               <kbd>Esc</kbd> close
             </span>
             <span className="lane-keys-why">
-              Lanes follow each item's session. Nothing is dragged.
+              Lanes follow each item's session. The order within one is yours.
             </span>
           </p>
         )}
@@ -475,6 +625,30 @@ function FiledTray({ items }: { items: Item[] }) {
 }
 
 /**
+ * Launching an item that waits on another asks once more (#578): the first tap says
+ * what it would start before (`label`), a second within a few seconds starts it.
+ * `waits` is empty for one that's ready, which never asks.
+ */
+function useEarly(waits: number[], item: Item, items: Item[], sessions: SessionInfo[], boot: number) {
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    if (!asked) return;
+    const t = setTimeout(() => setAsked(false), 5000);
+    return () => clearTimeout(t);
+  }, [asked]);
+  const first = waits.length ? (firstToStart({ ...item, blocked_by: waits }, items, sessions, boot)?.item.id ?? waits[0]) : null;
+  return {
+    /** Whether this tap only asked: the caller starts nothing. */
+    asks: () => {
+      if (first === null || asked) return false;
+      setAsked(true);
+      return true;
+    },
+    label: asked && first !== null ? `Start before ${refFrom(item, first, items)}?` : null,
+  };
+}
+
+/**
  * An item in the list (#252): a row with its `api#2`, title, where it stands as a
  * dot and a word, and its tags; a piece sits one step in under its item. Opened,
  * the row's card has the rest and the answers. The Features tab (#484) draws the row
@@ -488,8 +662,12 @@ export function ItemCard({
   open,
   onToggle,
   face,
+  order,
 }: {
   face?: ReactNode;
+  /** On the board, where it can be moved in its lane (#579): `up` and `down` one row,
+   * absent at either end. */
+  order?: { mark: string; grip?: HTMLAttributes<HTMLElement>; up?: () => void; down?: () => void };
   item: Item;
   lane: Lane;
   depth: number;
@@ -505,7 +683,9 @@ export function ItemCard({
   const feature = featureOf(items, item.id);
   const [done, of] = feature ? featureProgress(feature) : [0, 0];
   const up = item.parent == null ? undefined : items.find((i) => i.id === item.parent);
-  const group = !feature ? null : feature.root.id === item.id ? `feature ${done}/${of} done` : `part of #${feature.root.number}`;
+  // The feature it's part of, by name; a chain made with --after alone has none, and
+  // says what starts it instead (#578).
+  const group = !feature || !isSplit(feature) || (depth > 0 && up) ? null : feature.root.id === item.id ? `${done}/${of} pieces done` : `${feature.root.title} · ${done}/${of}`;
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
   const expanded = open;
@@ -527,7 +707,8 @@ export function ItemCard({
   const live = liveSession(item, sessions, boot);
   // The supervisor's flag on its session: a red or conflicting PR.
   const flag = useApp((s) => (live ? flagOn(s, host, live.id) : undefined));
-  const where = rowState(item, lane, items, flag);
+  const where = rowState(item, lane, items, flag, (id) => refFrom(item, id, items));
+  const chain = inTree ? null : chainLine(item, lane, items, sessions, boot);
   // Accept, Open, Launch: Launch beside Open while only takes are live (it hands
   // the item over), Accept beside it for an agent's own filed work.
   const actions = cardActions(item, sessions, boot);
@@ -541,7 +722,9 @@ export function ItemCard({
       setBusy(false);
     }
   };
+  const early = useEarly(lane === "backlog" ? waitingOn(item, items) : [], item, items, sessions, boot);
   const launch = () =>
+    early.asks() ||
     act(async () => {
       try {
         write(AGENT_KEY, agent);
@@ -586,31 +769,34 @@ export function ItemCard({
   const who = (by: string) => (by === "human" ? "you" : by);
 
   return (
-    <div className={`item-slot ${picked ? "picked" : ""}`} data-item={item.id} style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
+    <div className={`item-slot ${picked ? "picked" : ""} ${order?.mark ?? ""} ${order?.grip ? "grippable" : ""}`} data-item={item.id} style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
       {face ?? <button className={`row item-row ${picked ? "picked" : ""}`} aria-expanded={expanded} onClick={onToggle}>
-        <span className="item-kind" title={item.kind}>
-          <KindIcon kind={item.kind} />
-        </span>
         <span className="row-main">
           <span className="row-name">{item.title}</span>
           <span className="row-sub">
             <span className={`state-tag state-text-${where.state}`}>{where.word}</span>
             {acceptTag(item, where.word) && <span className="accept-tag">to accept</span>}
-            <span className="kind-chip">{item.kind}</span>
             <span className="tag item-meta">
-              <span className="item-num">{itemRef(item)}</span>
+              <span className="item-num">{itemRef(item)}</span>{kept(item) && " · yours"} · {item.kind}
               {lane !== "done" && (
                 <>
                   {" · "}
                   <span className={priority(item) === "p1" ? "item-p1" : undefined}>{priority(item)}</span>
                 </>
               )}
-              {group && !(depth > 0 && up) && <> · {group}</>}
             </span>
           </span>
+          {lane !== "done" && chain && <span className="row-chain">{chain}</span>}
+          {lane !== "done" && group && <span className="row-chain">{group}</span>}
         </span>
         <span className="row-age">{age(item.updated * 1000, now)}</span>
       </button>}
+      {/* For a pointer only: the keys and the card's buttons do the same. */}
+      {order?.grip && (
+        <span className="item-grip" aria-hidden title="Drag to reorder" {...order.grip}>
+          <Grip />
+        </span>
+      )}
       {expanded && (
       <article ref={cardRef} className={`card item-card ${EDGE[lane]} ${lane === "done" ? "item-done" : ""}`}>
         {feature && !inTree && (
@@ -650,6 +836,34 @@ export function ItemCard({
         )}
         {lane === "review" && pr && (
           <div className="item-live">{item.pr_closed ? "PR closed without merging" : "PR open"}</div>
+        )}
+        {item.parent != null && lane !== "done" && (
+          <div className="item-whose">
+            <Whose item={item} />
+            <span className="muted">
+              {kept(item) ? "Agents leave it to you. Its PR gets no separate review." : "Me: agents leave it to you, and its PR gets no separate review."}
+            </span>
+          </div>
+        )}
+        {order && (order.up || order.down || (item.place && lane !== "done")) && (
+          <div className="item-order">
+            {item.place && <span className="muted">Placed by you</span>}
+            {item.place && (
+              <button className="ghost" onClick={() => placeItem(item.id, { at: "priority" }, host)}>
+                Back to priority order
+              </button>
+            )}
+            {(order.up || order.down) && (
+              <>
+                <button className="ghost" disabled={!order.up} onClick={order.up}>
+                  Move up
+                </button>
+                <button className="ghost" disabled={!order.down} onClick={order.down}>
+                  Move down
+                </button>
+              </>
+            )}
+          </div>
         )}
         {(
           <>
@@ -815,7 +1029,7 @@ export function ItemCard({
                       ))}
                     </datalist>
                     <button className={kind} disabled={busy} onClick={() => void launch()}>
-                      {busy ? "Starting…" : lane === "review" ? "Relaunch" : "Launch"}
+                      {busy ? "Starting…" : early.label ?? (lane === "review" ? "Relaunch" : "Launch")}
                     </button>
                   </span>
                 );
@@ -925,6 +1139,11 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
   const ready = files.flatMap((f) => (f.path ? [f.path] : []));
   const empty = id === null ? !text.trim() : !title.trim();
 
+  // As the board's Launch: one that would wait, by what's typed here, asks once more.
+  const fresh = item === null || laneOf(item, sessions, boot) === "backlog";
+  const typedAfter = { id: id ?? 0, number: 0, project: folder || null, blocked_by: parseIds(after, items, folder) ?? [] } as unknown as Item;
+  const early = useEarly(fresh ? waitingOn(typedAfter, items) : [], typedAfter, items, sessions, boot);
+
   const save = async (andLaunch: boolean) => {
     if (busy || sending || empty) return;
     const blocked_by = parseIds(after, items, folder);
@@ -932,6 +1151,7 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
     const up = parseIds(partOf, items, folder);
     if (!up || up.length > 1) return toast("Piece of: one item number in this repository, like #7");
     const parent = up[0] ?? 0;
+    if (andLaunch && early.asks()) return;
     setBusy(true);
     try {
       let saved = id;
@@ -1128,7 +1348,7 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
           disabled={busy || sending || empty || !folder || running || (item !== null && item.status !== "open")}
           onClick={() => void save(true)}
         >
-          {busy ? "Saving…" : item?.sessions?.length ? "Save & relaunch" : "Save & launch"}
+          {busy ? "Saving…" : early.label ? early.label : item?.sessions?.length ? "Save & relaunch" : "Save & launch"}
         </button>
       </footer>
     </div>

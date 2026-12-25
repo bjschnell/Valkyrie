@@ -89,7 +89,7 @@ function detail(name: string, h: FarHost, r: Reach): string {
     case "connecting":
       return "Connecting…";
     case "connected":
-      return "Its sessions show in the Inbox";
+      return "Its sessions show on Home";
   }
 }
 

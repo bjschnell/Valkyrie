@@ -342,7 +342,7 @@ impl Settings {
              tab_side = \"{}\"  # {}\n\
              tab_detail = \"{}\"  # full | minimal: a row per tab, its state and name\n\
              hints = {}        # the bar under a session shows its keys\n\
-             open_on = \"{}\"   # inbox | chat: the section valk starts on\n\
+             open_on = \"{}\"   # inbox (Home) | chat: the section valk starts on\n\
              sound = \"{}\"     # none | {}\n\
              desktop = {}      # toasts also go out as desktop notifications (not over SSH)\n\
              proposals = {}    # an agent's new backlog proposal pops up as a toast\n\
@@ -361,7 +361,8 @@ impl Settings {
             names(TabSide::ALL.iter().map(|s| s.name())),
             self.value(Field::TabDetail),
             self.hints,
-            self.value(Field::OpenOn),
+            // The stored word, not the "home" the panel shows (#581).
+            if self.open_on_chat { "chat" } else { "inbox" },
             self.value(Field::Sound),
             names(Noise::ALL.iter().map(|n| n.name())),
             self.desktop,
@@ -519,7 +520,7 @@ impl Settings {
                 if self.open_on_chat {
                     "chat"
                 } else {
-                    "inbox"
+                    "home"
                 }
             }
             Field::Desktop => on_off(self.desktop),
@@ -680,7 +681,9 @@ mod tests {
     #[test]
     fn opens_on_the_inbox_unless_chat_is_named() {
         let mut s = Settings::default();
-        assert_eq!(s.value(Field::OpenOn), "inbox");
+        // Shown as Home, stored as `inbox` still (#581).
+        assert_eq!(s.value(Field::OpenOn), "home");
+        assert!(s.to_toml().contains("open_on = \"inbox\""));
         s.apply("open_on = maybe\n");
         assert!(!s.open_on_chat);
         s.apply("open_on = \"chat\"\n");

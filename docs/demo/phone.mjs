@@ -1,4 +1,4 @@
-// Draws phone screens from the web app: docs/images/phone.png (the inbox and a
+// Draws phone screens from the web app: docs/images/phone.png (Home and a
 // session's chat), docs/images/phone-work.png (a finished agent's changes and the
 // backlog board) and docs/images/phone-flag.png (the supervisor's flag on a PR
 // that conflicts with main). The app is the built web/dist, and a stand-in daemon
@@ -117,6 +117,7 @@ const LAUNCHES = [
     id: 1,
     project: API,
     item: 15,
+    number: 15,
     title: "Export orders as CSV",
     agent: "claude",
     why: "nothing blocks it, and api has room for another agent",
@@ -193,7 +194,7 @@ const PROPOSALS = [
   },
 ];
 
-// Claude's permission prompt, as the inbox reads its answers off the screen.
+// Claude's permission prompt, as Home reads its answers off the screen.
 const PROMPT = [
   "● Running the auth tests",
   "  ⎿  $ cargo test -p auth",
@@ -307,7 +308,7 @@ await page.goto(`${ORIGIN}/`);
 await page.getByText("Use sqlx, not diesel").waitFor();
 await page.getByText("Yes, and don't ask again for cargo test").waitFor();
 await page.waitForTimeout(1000);
-await page.screenshot({ path: join(dir, "inbox.png"), animations: "disabled" });
+await page.screenshot({ path: join(dir, "home.png"), animations: "disabled" });
 // The done card above it, just under the app's header, so nothing is cut off.
 await page.getByText("Backfill script added, 3 files changed").first().evaluate((el) => {
   const top = el.getBoundingClientRect().top + window.scrollY;
@@ -352,7 +353,7 @@ const pair = (left, right, dst) => {
   ]);
   console.log(`wrote ${dst}`);
 };
-pair("inbox", "chat", out);
+pair("home", "chat", out);
 pair("review", "board", beside("work"));
 execFileSync("magick", [round("flag"), "-resize", "50%", "-strip", "-colors", "256", "-define", "png:compression-level=9", beside("flag")]);
 console.log(`wrote ${beside("flag")}`);

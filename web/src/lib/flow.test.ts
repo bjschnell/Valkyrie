@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aheadWord, flow, flowLine, handover, handoverUnstarted, tally, type Seen } from "./flow";
+import { KEPT_DOES, aheadWord, flow, flowLine, handover, handoverUnstarted, tally, type Seen } from "./flow";
 import type { AgentState, Item, SessionInfo, WatchedPr } from "../proto";
 
 const BOOT = 7;
@@ -10,6 +10,7 @@ const item = (id: number, over: Partial<Item> = {}): Item => ({
   body: "",
   kind: "feature",
   status: "open",
+  priority: "p2",
   by: "human",
   boot: BOOT,
   project: "/w/a",
@@ -27,6 +28,7 @@ const session = (id: number, state: AgentState, over: Partial<SessionInfo> = {})
   cwd: "/w/a",
   pid: 1,
   created_unix: 0,
+  last_input_ms: 0,
   title: null,
   clients: 0,
   exited: null,
@@ -84,13 +86,17 @@ describe("flow", () => {
       return flow(seen(led, live, { prs: [watched(12, "green")], now }))[0];
     };
     const states = (root: SessionInfo) => at(root).branches.map((b) => [b.state, b.detail]);
-    const its = ["waiting", "the orchestrator"];
+    const its = ["waiting", "the feature orchestrator"];
     const now = states(session(9, "working"));
     expect(now.slice(0, 2)).toEqual([its, its]);
     expect(now[2][0]).toBe("needs");
     // It checked the PR and said so. `#123` isn't `#12`.
     const said = (you: string) => states(session(9, "working", { wrap: { you: [you], at_ms: 60_000 } as SessionInfo["wrap"] }))[0][0];
     expect([said("merge PR #123"), said("merge PR #12")]).toEqual(["waiting", "needs"]);
+    // One you keep is yours at once (#572).
+    led[1].mine = true;
+    expect(states(session(9, "working")).slice(0, 2)).toEqual([["needs", "merge PR #12"], its]);
+    led[1].mine = false;
     // Its turn over, what it left is yours, and it waits for news.
     expect(states(session(9, "idle")).slice(0, 2)).toEqual([
       ["needs", "merge PR #12"],
@@ -120,7 +126,7 @@ describe("flow", () => {
     expect(at(true, waits[1], [lead({ wrap: both }), session(8, "idle")]).orchestrator?.state).toBe("needs");
     const yours = ["needs", "merge PR #12 (reviewed)"];
     expect(piece(false, "reviewed", [session(8, "idle")])).toEqual(yours);
-    expect(piece(false, "reviewed", [lead(), session(8, "idle")])).toEqual(["waiting", "the orchestrator"]);
+    expect(piece(false, "reviewed", [lead(), session(8, "idle")])).toEqual(["waiting", "the feature orchestrator"]);
     expect(piece(false, "reviewed", [lead(), session(8, "idle")], 600_000 + 6 * 60_000)).toEqual(yours);
   });
 
@@ -169,6 +175,23 @@ describe("flow", () => {
     expect(one(seen([{ ...it5, pr_merged: true }]))).toEqual([3, "done", "Merged 5m ago"]);
   });
 
+  it("holds a merge until the pull request's checks pass, and nothing else", () => {
+    const asks = (...you: string[]) => ({ wrap: { you, at_ms: 60_000 } as SessionInfo["wrap"] });
+    const at = (prs: WatchedPr[], over = asks("merge PR #5"), mine = false) =>
+      one(seen([on(1, 8, { pr: pr(5), mine })], [session(8, "idle", over)], { prs }))[2];
+    expect(at([])).toBe("Waiting: PR #5 open");
+    const running = [watched(5, "pending")];
+    expect(at(running)).toBe("Waiting: checks on PR #5");
+    expect(at(running, asks("merge PR #5"), true)).toBe("Waiting: checks on PR #5");
+    expect(at(running, asks("merge PR #5", "decide: pnpm or npm"))).toBe("You: decide: pnpm or npm");
+    expect(at([watched(5, "green")])).toBe("You: merge PR #5");
+    expect(at([watched(5, "unknown")])).toBe("You: merge PR #5");
+    // An orchestrator's wrap-up asks for its piece's.
+    const lead = (prs: WatchedPr[]) =>
+      flow(seen([on(1, 8), item(2, { parent: 1, pr: pr(5) })], [session(8, "idle", asks("merge PR #5"))], { prs }))[0].orchestrator?.state;
+    expect([lead([watched(5, "green")]), lead(running), lead([])]).toEqual(["needs", "waiting", "waiting"]);
+  });
+
   it("puts a question before the pull request, and says why it stalled", () => {
     const asked = { stage: "in_pr" as const, side: "asked_you" as const, you: ["answer: pnpm or npm?"], line: "" };
     expect(one(seen([on(1, 8, { pr: pr(5) })], [session(8, "review_ready", { work: asked })], { prs: [watched(5, "red")] }))[2]).toBe(
@@ -191,5 +214,9 @@ describe("flow", () => {
     expect(p.unstarted.map((i) => handoverUnstarted(i, items))).toEqual(["Starts an agent on it", "Starts an agent after #402"]);
     const [gone] = flow(seen([item(1), on(2, 8, { parent: 1 })]));
     expect(handover(gone.branches[0])).toBe("Starts an agent on it again");
+    const mine = item(4, { parent: 1, mine: true, blocked_by: [2] });
+    expect(handover({ ...gone.branches[0], item: mine })).toBe(KEPT_DOES);
+    expect(handoverUnstarted(mine, items)).toBe(KEPT_DOES);
+    expect([aheadWord(mine, items), aheadWord({ ...mine, blocked_by: [] }, items)]).toEqual(["Yours, after #402", "Yours"]);
   });
 });

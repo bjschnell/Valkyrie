@@ -64,9 +64,9 @@ function everywhere(mac: boolean): Section {
       { keys: [[alt, "J"], [alt, "K"]], does: "Next, previous session" },
       { keys: [[alt, "N"]], does: "Go to whoever needs you" },
       { keys: [[alt, "P"]], does: "Back to the last session" },
-      { keys: [[alt, "H"]], does: "Home" },
+      { keys: [[alt, "H"]], does: "Home, from a session" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
-      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Inbox, Chat, Backlog, Work, Jobs, Memory, History (not in a session)" },
+      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Home, Chat, Backlog, Work, Jobs, Memory, History (not in a session)" },
     ],
   };
 }
@@ -91,6 +91,7 @@ export const PAGE_KEYS = {
     a: "What agents did while you were gone",
     h: "History (what happened, to search and resume)",
     s: "Supervisor",
+    O: "Open the orchestrator, the agent that oversees all your sessions",
     "/": "Type in the composer when it shows, else search session history",
     ",": "Settings",
     f: "Watch the picked session, or stop watching it",
@@ -102,8 +103,8 @@ export const PAGE_KEYS = {
     Enter: "Open it",
     f: "Stop watching it",
     "/": "Write to it",
-    Escape: "Back to the inbox",
-    q: "Back to the inbox",
+    Escape: "Back to Home",
+    q: "Back to Home",
   },
   session: {
     j: "Scroll down, up",
@@ -113,10 +114,11 @@ export const PAGE_KEYS = {
     i: "Write to the agent",
     t: "Switch between chat and terminal",
     r: "Review its changes",
+    f: "Watch it, or stop watching it",
     D: "Docs this session wrote and files its branch changed, beside it: j and k pick one (in one, scroll), Enter reads it, Esc goes back, then closes; C swaps to its changes",
     C: "Its changes since the last commit, beside it, read again as they land: j and k pick a file, Enter opens or closes it, Esc closes; D swaps to its docs",
     m: "A chat: move it to a project, where a session in the repo starts on its summary",
-    q: "Back to the inbox",
+    q: "Back to Home",
   },
   run: {
     m: "Merge it, as you",
@@ -126,7 +128,7 @@ export const PAGE_KEYS = {
     j: "Next, previous file",
     k: "Next, previous file",
     Enter: "Open or close the file",
-    Escape: "Back to the Inbox",
+    Escape: "Back to Home",
   },
   review: {
     j: "Next, previous file",
@@ -141,22 +143,25 @@ export const PAGE_KEYS = {
     k: "Pick the next, previous item in a lane",
     h: "Pick from the lane to the left, right",
     l: "Pick from the lane to the left, right",
+    "<": "Move it up, down in its lane",
+    ">": "Move it up, down in its lane",
     Enter: "Open or close it",
-    Escape: "Close it",
+    "/": "Search (Enter goes to what it found, Esc in the box clears it)",
+    Escape: "Close it, then clear the search",
     n: "Write an item down",
     a: "Write an item down",
-    q: "Back to the inbox",
+    q: "Back to Home",
   },
   work: {
     j: "Pick the next, previous one",
     k: "Pick the next, previous one",
     h: "In Features, go to the list, the tree",
     l: "In Features, go to the list, the tree",
-    Enter: "Open it (in Flow, on a feature with no orchestrator: start one)",
+    Enter: "Open it (in Flow, on a feature with no feature orchestrator: start one)",
     Escape: "Close it, or unpick",
     n: "Write an item down",
     a: "Write an item down",
-    q: "Back to the inbox",
+    q: "Back to Home",
   },
   decisions: {
     j: "Pick the next, previous one",
@@ -178,7 +183,7 @@ export const PAGE_KEYS = {
     Escape: "Close it, or go back",
     q: "Go back",
   },
-  docs: { q: "Back to the inbox", Escape: "Back to the inbox" },
+  docs: { q: "Back to Home", Escape: "Back to Home" },
   doc: { q: "Back to the list", Escape: "Back to the list" },
   settings: { q: "Go back", Escape: "Go back" },
   connections: {
@@ -198,7 +203,7 @@ export const PAGE_KEYS = {
     q: "Go back",
   },
   wiki: { q: "Go back (from a page, to the list)", Escape: "Go back (from a page, to the list)" },
-  supervisor: { q: "Go back", Escape: "Go back", c: "Open the supervisor session" },
+  supervisor: { q: "Go back", Escape: "Go back", c: "Open the orchestrator, starting it if none runs" },
   reports: {
     j: "Pick the next, previous report",
     k: "Pick the next, previous report",
@@ -248,7 +253,7 @@ export const PAGE_KEYS = {
 export type KeyedPage = keyof typeof PAGE_KEYS;
 
 const TITLE: Record<PageKey, string> = {
-  inbox: "Inbox",
+  inbox: "Home",
   chat: "Chat",
   new: "New session",
   start: "Start agents",
@@ -276,7 +281,7 @@ const TITLE: Record<PageKey, string> = {
 };
 
 /** How a key reads on a keycap. */
-const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"], R: ["Shift", "R"], A: ["Shift", "A"] };
+const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"], R: ["Shift", "R"], A: ["Shift", "A"], O: ["Shift", "O"] };
 
 /** What the keys do on `page`, and then what they do everywhere. */
 export function sections(page: PageKey, mac: boolean): Section[] {

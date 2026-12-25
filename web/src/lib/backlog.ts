@@ -2,6 +2,7 @@
 // rather than dragged between columns, so it can't fall out of step.
 
 import { ITEM_KINDS } from "../proto";
+import { bySpot, spot } from "./place";
 import type { Item, ItemChange, ItemFacts, ItemKind, ItemNote, KeptItem, LaunchOffer, Priority, SessionInfo, ShippedItem } from "../proto";
 
 export type Lane = "proposed" | "needs" | "running" | "review" | "backlog" | "done";
@@ -74,6 +75,9 @@ export function takenOnly(item: Item, sessions: SessionInfo[], boot: number): bo
  * follows its session like an open item, and shipping it accepts it. */
 export const agentFiled = (item: Item) => item.status === "proposed" && !!item.filed_by && !!item.taken?.length;
 
+/** An unfinished piece of a feature the user keeps for themselves (#572). */
+export const kept = (i: Item) => !!i.mine && i.parent != null && i.status !== "shipped" && i.status !== "dropped";
+
 /** What the board calls an item nobody has accepted yet, in whatever lane (#435). */
 export const TO_ACCEPT = "to accept";
 
@@ -134,6 +138,90 @@ export function waitingOn(item: Item, items: Item[]): number[] {
   );
 }
 
+/** What to start first for `item` to have its turn (#578), as `valkyrie_proto::start_first`:
+ * what it still waits on, followed back through what those wait on (and a feature
+ * among them into its unfinished pieces) to the ones that wait on nothing, in the
+ * order to work them. Empty when it waits on nothing, or only on a loop. */
+export function startFirst(item: Item, items: Item[]): Item[] {
+  const seen = new Set([item.id]);
+  const stack = waitingOn(item, items);
+  const out: Item[] = [];
+  while (stack.length) {
+    const id = stack.pop()!;
+    const at = items.find((i) => i.id === id);
+    if (!at || seen.has(id)) continue;
+    seen.add(id);
+    const before = [...waitingOn(at, items), ...pieces(at, items).flatMap((c) => (closed(c) ? [] : [c.id]))];
+    if (!before.length) out.push(at);
+    stack.push(...before);
+  }
+  return out.sort(order(items));
+}
+
+/** The unfinished items that wait on `item`, directly or through one another (#578), as
+ * `valkyrie_proto::chain_after`: the rest of the chain it starts, the nearest first. */
+export function chainAfter(item: Item, items: Item[]): Item[] {
+  const seen = new Set([item.id]);
+  const out: Item[] = [];
+  let from = [item.id];
+  while (from.length) {
+    const next = items
+      .filter((i) => !closed(i) && !seen.has(i.id) && (i.blocked_by ?? []).some((b) => from.includes(b)))
+      .sort((a, b) => a.id - b.id);
+    for (const i of next) seen.add(i.id);
+    from = next.map((i) => i.id);
+    out.push(...next);
+  }
+  return out;
+}
+
+/** What `item`'s row calls item `id`: `#3`, or `api#3` for one in another repository. */
+export function refFrom(item: Item, id: number, items: Item[]): string {
+  const at = items.find((i) => i.id === id);
+  if (!at) return `#${id}`;
+  return (at.project ?? null) === (item.project ?? null) ? `#${at.number}` : itemRef(at);
+}
+
+/** Up next's rows (#578): the ones to start now, and those waiting on another. */
+export function splitNext<T extends { item: Item }>(rows: T[], items: Item[]): { ready: T[]; waiting: T[] } {
+  const waits = (r: T) => waitingOn(r.item, items).length > 0;
+  return { ready: rows.filter((r) => !waits(r)), waiting: rows.filter(waits) };
+}
+
+/** The one of `startFirst` to name: one that can start now, else one to accept, else
+ * the first already under way. */
+export function firstToStart(item: Item, items: Item[], sessions: SessionInfo[], boot: number): { item: Item; lane: Lane } | null {
+  const found = startFirst(item, items).map((i) => ({ item: i, lane: lane(i, sessions, boot) }));
+  return found.find((f) => f.lane === "backlog") ?? found.find((f) => f.lane === "proposed") ?? found[0] ?? null;
+}
+
+/** A row's line on its chain (#578): what to start first, or, for the one that starts
+ * it, what comes after. Null when it's in no chain. */
+export function chainLine(item: Item, at: Lane, items: Item[], sessions: SessionInfo[], boot: number): string | null {
+  if (at === "done" || at === "proposed") return null;
+  const refs = (ids: number[]) => ids.map((id) => refFrom(item, id, items)).join(", ");
+  const waits = waitingOn(item, items);
+  if (waits.length) {
+    if (at !== "backlog") return `Meant to come after ${refs(waits)}`;
+    const first = firstToStart(item, items, sessions, boot);
+    if (!first) return null;
+    const ref = refFrom(item, first.item.id, items);
+    const says: Record<Lane, string> = {
+      backlog: `Start ${ref} first`,
+      proposed: `Accept ${ref} first`,
+      running: `${ref} is running`,
+      needs: `${ref} needs you`,
+      review: `${ref} is in review`,
+      done: `${ref} is done`,
+    };
+    return `${says[first.lane]}: ${first.item.title}`;
+  }
+  const after = chainAfter(item, items);
+  if (!after.length) return null;
+  const more = after.length > 3 ? ` +${after.length - 3}` : "";
+  return `First of ${after.length + 1}, before ${refs(after.slice(0, 3).map((i) => i.id))}${more}`;
+}
+
 /** The items that are pieces of `item`, the oldest first. */
 export const pieces = (item: Item, items: Item[]): Item[] => items.filter((i) => i.parent === item.id);
 
@@ -147,10 +235,10 @@ export function progress(item: Item, items: Item[]): [number, number] {
 export const itemNo = (items: Item[], id: number): number => items.find((i) => i.id === id)?.number ?? id;
 
 /** The order to work items in, as the daemon's `order`: those waiting on nothing,
- * then by priority, then the oldest. */
+ * then by priority, then the oldest, one the user placed where they put it. */
 export function order(items: Item[]): (a: Item, b: Item) => number {
   const waits = (i: Item) => (waitingOn(i, items).length ? 1 : 0);
-  return (a, b) => waits(a) - waits(b) || priority(a).localeCompare(priority(b)) || a.id - b.id;
+  return (a, b) => waits(a) - waits(b) || bySpot(spot(a), spot(b));
 }
 
 /** Items by lane, each in the order to work it (`order`); the done ones newest
@@ -202,6 +290,7 @@ export function rowState(
   lane: Lane,
   items: Item[],
   flag?: string,
+  name: (id: number) => string = (id) => `#${itemNo(items, id)}`,
 ): { state: "needs_input" | "blocked" | "working" | "review_ready" | "idle" | "exited"; word: string } {
   if (flag) return { state: "blocked", word: flag.split(":")[0] };
   switch (lane) {
@@ -218,7 +307,7 @@ export function rowState(
       return { state: "idle", word: TO_ACCEPT };
     default: {
       const waits = waitingOn(item, items);
-      return { state: "idle", word: waits.length ? `after ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "ready" };
+      return { state: "idle", word: waits.length ? `after ${waits.map(name).join(", ")}` : "ready" };
     }
   }
 }
@@ -489,27 +578,11 @@ export function workTally(w: SessionWork): string {
   return w.item && !closed(w.item) ? `only #${w.item.number} left` : "all clear";
 }
 
-/** Where an item in a session's work stands, in the TUI's words: the board's lane
- * as a word, with the session state whose color it takes. */
-export function workState(
-  item: Item,
-  sessions: SessionInfo[],
-  boot: number,
-): { state: "needs_input" | "working" | "review_ready" | "idle" | "exited"; word: string } {
-  switch (lane(item, sessions, boot)) {
-    case "needs":
-      return { state: "needs_input", word: "needs you" };
-    case "running":
-      return { state: "working", word: "in progress" };
-    case "review":
-      return { state: "review_ready", word: item.pr_closed ? "PR closed" : item.pr ? "PR open" : "review" };
-    case "done":
-      return { state: "exited", word: item.status };
-    case "proposed":
-      return { state: "idle", word: TO_ACCEPT };
-    default:
-      return { state: "idle", word: item.status === "proposed" ? TO_ACCEPT : "open" };
-  }
+/** Where an item in a session's work stands: the board's own words and colors (#578). */
+export function workState(item: Item, items: Item[], sessions: SessionInfo[], boot: number): ReturnType<typeof rowState> {
+  const at = lane(item, sessions, boot);
+  if (at === "backlog" && item.status === "proposed") return rowState(item, "proposed", items);
+  return rowState(item, at, items, undefined, (id) => refFrom(item, id, items));
 }
 
 /** The item `item` hangs under in a feature tree (#408), as
@@ -533,7 +606,19 @@ export interface Feature {
   nodes: { depth: number; item: Item }[];
 }
 
-export const featureProgress = (f: Feature): [number, number] => [f.nodes.filter((n) => closed(n.item)).length, f.nodes.length];
+/** Whether a feature's root was split into pieces, rather than being the first of a
+ * chain made with `--after` alone. */
+export const isSplit = (f: Feature) => f.nodes.some((n) => n.item.parent === f.root.id);
+
+/** The items a feature's progress counts (#578), as `valkyrie_proto::Feature::pieces`: an
+ * item split into pieces isn't one of them; the root of an `--after` chain is work
+ * like the rest, so it is. */
+export const featurePieces = (f: Feature) => (isSplit(f) ? f.nodes.slice(1) : f.nodes);
+
+export const featureProgress = (f: Feature): [number, number] => {
+  const of = featurePieces(f);
+  return [of.filter((n) => closed(n.item)).length, of.length];
+};
 export const featureFinished = (f: Feature) => f.nodes.every((n) => closed(n.item));
 const featureUpdated = (f: Feature) => Math.max(...f.nodes.map((n) => n.item.updated));
 

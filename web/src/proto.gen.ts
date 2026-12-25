@@ -196,6 +196,7 @@ take?: boolean, branch?: string | null, pr?: string | null, }
   | { "t": "answer_launch", req: number, project: string, id: number, launch: boolean, }
   | { "t": "supervisor_log", req: number, }
   | { "t": "supervisor_watch", req: number, }
+  | { "t": "memory", req: number, }
   | { "t": "supervise", req: number, on: boolean | null, }
   | { "t": "web_server", req: number, on: boolean | null, }
   | { "t": "context", req: number, on: boolean | null, }
@@ -243,6 +244,7 @@ checkout?: string | null, }
   | { "t": "close_out", req: number, session: number, act: CloseAct, }
   | { "t": "review_pr", req: number, url: string, }
   | { "t": "merge_pr", req: number, url: string, }
+  | { "t": "type", req: number, session: number, data: Array<number>, }
   | { "t": "prompt", req: number, session: number, text: string, }
   | { "t": "comment_pr", req: number, url: string, text: string, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }
@@ -807,6 +809,19 @@ anchors?: Array<string>,
 review?: string | null, };
 
 /**
+ * A start or a wake-up held back.
+ */
+export type HeldStart = { 
+/**
+ * For a person: `#12 Fix login`, `a prompt to api`.
+ */
+what: string, 
+/**
+ * The session whose typed keys wait, pressed once there's room.
+ */
+session?: number | null, since_ms: number, };
+
+/**
  * The host listener for the user's other machines: `host_listen`
  * and `host_port`, and where it listens or why it doesn't.
  */
@@ -841,6 +856,11 @@ id: number,
  * numbers; the backlog fills those in when it loads them.
  */
 number: number, title: string, body: string, kind: ItemKind, status: ItemStatus, priority: Priority, 
+/**
+ * Where the user put it by hand (backlog #579), which it sorts by instead of
+ * its priority; the priority stays as it is, and changing it clears this.
+ */
+place?: Placed | null, 
 /**
  * Items to finish first. Advisory: one still open sorts this below the ready
  * ones and is named in its brief, but nothing refuses a take or launch.
@@ -928,6 +948,13 @@ unaccepted?: boolean,
  */
 via_plan?: number | null, 
 /**
+ * The user keeps this piece for themselves (backlog #572): no agent but the
+ * one on it launches it, types into it or drops it, and Valkyrie starts and
+ * reviews nothing on it. Set by the user only (`ItemChange::Mine`), on a piece
+ * of a feature; read it through `kept`.
+ */
+mine?: boolean, 
+/**
  * Handoffs left on it, oldest first: what an agent did and what's left, or
  * the user's own.
  */
@@ -952,7 +979,9 @@ blocked_by?: Array<number> | null,
  */
 parent?: number | null, }
   | { "do": "status", status: ItemStatus, }
-  | { "do": "return" };
+  | { "do": "return" }
+  | { "do": "mine", on: boolean, }
+  | { "do": "place", to: PlaceAt, };
 
 /**
  * What an item's checkout holds, read from git rather than taken from the agent.
@@ -1385,6 +1414,28 @@ path: string,
 free: number, total: number, };
 
 /**
+ * What the machine had when the daemon last held something back.
+ */
+export type LowMemory = { 
+/**
+ * Bytes the kernel says programs can still take, and the machine's memory.
+ */
+available: number, total: number, 
+/**
+ * Agents wait while less than this would be left (`memory_hold`).
+ */
+hold: number, 
+/**
+ * Bytes set aside for agents started or woken in the last few minutes, whose
+ * builds haven't taken them yet.
+ */
+reserved: number, 
+/**
+ * What waits, oldest first; never empty.
+ */
+held: Array<HeldStart>, };
+
+/**
  * Terminal modes a client must mirror on its own terminal so that the raw input
  * bytes it forwards are encoded the way the program expects.
  */
@@ -1672,6 +1723,28 @@ since_ms: number, };
 export type Place = "project" | "personal";
 
 /**
+ * Where to put an item (`ItemChange::Place`), named by an item the user sees: the
+ * daemon works out the position, so a list that's filtered or a moment old is enough.
+ */
+export type PlaceAt = { "at": "top" }
+  | { "at": "before", id: number, }
+  | { "at": "after", id: number, }
+  | { "at": "priority" };
+
+/**
+ * Where an item sorts instead of by its priority and age.
+ */
+export type Placed = { 
+/**
+ * 0 above every priority, else 1 to 4: among the p0s to the p3s.
+ */
+band: number, 
+/**
+ * Lower is earlier. An unplaced item is at its id times 2^20.
+ */
+at: number, };
+
+/**
  * Another agent's plan, apart from Claude's (backlog #468): `copilot` for the
  * Copilot plan, read from GitHub while a Copilot session runs.
  */
@@ -1853,6 +1926,7 @@ resets_at?: number | null, };
 
 export type Reply = { "t": "done" }
   | { "t": "prompted", sent: PromptSent, }
+  | { "t": "memory", low: LowMemory | null, }
   | { "t": "hello", protocol: number, 
 /**
  * How many upgrade handoffs this daemon's sessions have been through.
@@ -2312,6 +2386,7 @@ launches?: Array<LaunchOffer>, }
  */
 plans?: Array<PlanQuota>, }
   | { "t": "disk", low: Array<LowDisk>, }
+  | { "t": "memory", low: LowMemory | null, }
   | { "t": "reports", items: Array<RunReport>, }
   | { "t": "jobs", jobs: Array<JobView>, 
 /**

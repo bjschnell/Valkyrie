@@ -17,7 +17,7 @@ const STEP: usize = 13;
 /// The four marks and the lines between them.
 const TRACK: usize = 3 * STEP + 1;
 /// The orchestrator's column.
-const ROOT: usize = 17;
+const ROOT: usize = 23;
 /// From the orchestrator's column to a branch's first mark.
 const FORK: usize = 4;
 
@@ -64,7 +64,7 @@ struct Look<'a> {
 pub(crate) fn draw(panels: &[Panel], cursor: usize, width: u16, now: u64, t: &Theme) -> Drawn {
     let look = Look {
         width: width as usize,
-        narrow: width < 98,
+        narrow: width < 104,
         now,
         t,
     };
@@ -238,7 +238,7 @@ fn root_lines(
     let mut name = Line::from(vec![
         " ".into(),
         format!("{mark} ").fg(fg),
-        "orchestrator".fg(t.fg).bold(),
+        "feature orchestrator".fg(t.fg).bold(),
     ]);
     if picked {
         name = highlight(name, t);
@@ -296,7 +296,8 @@ fn branch(b: &Branch, picked: bool, led: bool, look: &Look) -> [Vec<Span<'static
         _ => 1,
     };
     let room = look.width.saturating_sub(before + track_width + 2);
-    let number = format!("  #{} ", b.item.number);
+    let yours = if b.item.kept() { "yours " } else { "" };
+    let number = format!("  #{} {yours}", b.item.number);
     let title = fit(&b.item.title, (room + 2).saturating_sub(number.width()));
     let title_fg = match b.state {
         FlowState::Done => t.muted,
@@ -422,7 +423,7 @@ mod tests {
         assert_eq!(col(&text[2], "●"), col(&text[1], "Design"), "{all}");
         assert_eq!(col(&text[2], "○"), col(&text[1], "PR open"), "{all}");
         assert_eq!(col(&text[4], "◷"), col(&text[1], "PR open"), "{all}");
-        assert!(text[2].contains("orchestrator") && text[2].contains("─┬─"));
+        assert!(text[2].contains("feature orchestrator") && text[2].contains("─┬─"));
         assert!(text[3].contains("Working 5m") && text[4].contains("└─"));
         assert!(all.contains("Waiting: PR #9 open") && all.contains("Next: #4 item 4"));
         assert!(all.contains("On their own") && all.contains("Stopped 5m ago, interrupted"));
@@ -431,16 +432,38 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_piece_says_its_yours() {
+        let more = serde_json::json!({ "parent": 1, "sessions": [8], "mine": true });
+        let items = [item(1, serde_json::json!({})), item(2, more)];
+        let sessions = [session(8, AgentState::Working)];
+        let flags = HashMap::new();
+        let panels = flow(Seen {
+            items: &items,
+            sessions: &sessions,
+            boot: 7,
+            flags: &flags,
+            prs: &[],
+            now_ms: 300_000,
+        });
+        for width in [40, 60, 120] {
+            let d = draw(&panels, 1, width, 300_000, crate::theme::THEMES[0]);
+            let text: Vec<String> = d.lines.iter().map(|l| l.to_string()).collect();
+            assert!(text.iter().any(|l| l.contains("#2 yours")), "{text:#?}");
+            assert!(text.iter().all(|l| l.width() <= width as usize));
+        }
+    }
+
+    #[test]
     fn with_no_orchestrator_it_says_how_to_start_one() {
         let (text, _) = drawn(false, 120, 0);
         let all = text.join("\n");
-        assert!(text[2].contains("◌ orchestrator"), "{all}");
+        assert!(text[2].contains("◌ feature orchestrator"), "{all}");
         assert!(all.contains("off: L starts"), "{all}");
     }
 
     #[test]
     fn it_never_runs_past_the_width() {
-        for width in [40, 60, 97, 98, 120, 200] {
+        for width in [40, 60, 103, 104, 120, 200] {
             for on in [true, false] {
                 let (text, _) = drawn(on, width, 1);
                 for l in &text {

@@ -61,6 +61,7 @@ pub fn work_of(run: &Run, item: Option<&Item>, merged: &HashSet<String>) -> Opti
         question: run.question.clone(),
         prompt_ms: 0,
         reviews: Vec::new(),
+        unchecked: Vec::new(),
     };
     lifecycle::classify(&facts, item, &[], run.wrap.as_ref()).work
 }

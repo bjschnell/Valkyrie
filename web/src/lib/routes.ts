@@ -1,4 +1,4 @@
-// Where the seven sections live (#249, #477, #452, #575): Inbox, Chat, Backlog, Work, Jobs, Memory, History. Docs and
+// Where the seven sections live (#249, #477, #452, #575, #581): Home, Chat, Backlog, Work, Jobs, Memory, History. Docs and
 // Wiki are tabs in Memory; Summary, Search and Supervisor are tabs in History.
 // The pages they used to be at redirect, so old links and bookmarks still land.
 

@@ -12,7 +12,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 |---|---|---|
 | Home | `↩` | open the selected session |
 | | `n` | a blank shell, attached: a new tab in the daemon's default folder |
-| | `/` | type a task in the composer, the Inbox's top row (`+ New session`): `↩` starts the agent on it in a worktree of its own and attaches, `^f` files it to the backlog, `alt-↩` adds a line (with several, `↩` opens Start agents: a row per line, `tab` · `shift-tab` change the row's repository · agent, `d` drops it, `↩` starts them all), `tab` · `shift-tab` change the repository · agent, `^t` steps the steering its folder's new sessions get (full, lean, none), `Esc` keeps the draft |
+| | `/` | type a task in the composer, Home's top row (`+ New session`): `↩` starts the agent on it in a worktree of its own and attaches, `^f` files it to the backlog, `alt-↩` adds a line (with several, `↩` opens Start agents: a row per line, `tab` · `shift-tab` change the row's repository · agent, `d` drops it, `↩` starts them all), `tab` · `shift-tab` change the repository · agent, `^t` steps the steering its folder's new sessions get (full, lean, none), `Esc` keeps the draft |
 | | `#` | find a backlog item by number or title: `↩` starts a ready one, opens the session of one already running |
 | | `s` | on the composer: start the top ready item |
 | | `x` · `r` | close (twice; once when the row reads `all clear · close?`) · rename |
@@ -21,16 +21,19 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `f` · `F` | watch the selected session, or stop · Watch: up to four sessions side by side, live, the same as the web app's Watch tab ([Watch](working-with-many.md#watch-several-sessions-side-by-side)) |
 | | `w` · `h` | away summary · past sessions, `↩` resumes one |
 | | `s` | elsewhere, the supervisor: what waits on you and what it did ([supervisor](supervisor.md)) |
-| | `u` | reports: what each unattended run left when it ended, read ones too; `↩` reads one, `s` opens its session while it's there, and a scheduled job's report runs its job again (`r`) or opens it (`o`). Unread ones are also listed under Reports in the Inbox ([reports](jobs.md#reports-from-unattended-runs)) |
+| | `O` | the orchestrator: one agent that oversees all your sessions, started if none runs ([orchestrator](supervisor.md#the-orchestrator)) |
+| | `u` | reports: what each unattended run left when it ended, read ones too; `↩` reads one, `s` opens its session while it's there, and a scheduled job's report runs its job again (`r`) or opens it (`o`). Unread ones are also listed under Reports on Home ([reports](jobs.md#reports-from-unattended-runs)) |
 | | `W` | the selected session's repository wiki: read pages, `s` maps the repository, `S` rewrites stale pages ([wiki](wiki.md)) |
 | | `,` · `.` | settings · keys |
 | | `?` | the tutor: an agent that teaches Valkyrie, one lesson at a time |
 | Watch | `j` / `k` · `↩` | the next / previous tile · attach it (`Alt-h` comes back to Watch) |
 | | `/` · `1`–`9` | write a line to the tile (`↩` sends it, `Esc` drops it) · answer the tile that asks |
-| | `f` · `Esc` | stop watching it · back to the Inbox |
+| | `f` · `Esc` | stop watching it · back to Home |
 | Pages | `a` · `d` · `e` | accept · reject (or drop) · edit, wherever there's one to answer or change |
 | | `x` · `z` · `/` | delete, then `x` again to confirm · undo the last answer (Memory) or delete (Docs) · search the list (`↩` keeps it, `Esc` clears it) |
 | | `[` / `]` | the section's tabs: the backlog's filter row (All · Ready · Running · Review · Pull requests), Work's (Flow · Features · Watch), Memory's tabs, History's window (`h` / `l` there pick all, work, chats or jobs). Lists stay up to date on their own, so there's no reload key. |
+| | `K` | in Backlog, Features and Flow, on a piece of a feature: keep it for yourself, or hand it back to the feature orchestrator ([Backlog](backlog.md)) |
+| | `<` / `>` · `P` | in Backlog: move the item up / down in its lane, ahead of its priority · put it back in priority order ([Backlog](backlog.md#the-order-of-a-lane)) |
 | Anywhere | `Alt-1`–`Alt-9` · `Alt-h` | jump to a tab · home |
 | | `Alt-j` / `Alt-k` · `Alt-p` | next / previous tab · the tab you were last on |
 | | `Alt-n` | each session that needs you, then back where you started |

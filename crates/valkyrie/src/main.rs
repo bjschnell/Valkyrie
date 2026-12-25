@@ -128,7 +128,7 @@ enum Cmd {
         #[arg(long, value_parser = parse_profile)]
         profile: Option<valkyrie_proto::ContextProfile>,
         /// Start it as a run of JOB with nobody watching: its end, or a question
-        /// it asks, files a report in the inbox instead of waiting on you, and it
+        /// it asks, files a report on Home instead of waiting on you, and it
         /// never counts toward needs-you or the tray.
         #[arg(long, value_name = "JOB")]
         unattended: Option<String>,
@@ -216,6 +216,7 @@ enum Cmd {
     /// Print a session's visible screen as plain text.
     Dump { session: SessionId },
     /// Send input to a session. Understands \r \n \t \e and \xHH escapes.
+    /// Fails, saying why, when the daemon refuses it.
     Send { session: SessionId, text: String },
     /// Drive the panes of a tab: split, run, read, wait, close, resize. An agent
     /// run in a session drives its own tab.
@@ -334,7 +335,7 @@ enum Cmd {
         action: Option<todo::TodoCmd>,
     },
     /// Scheduled runs: a cron line starts a headless agent turn or a plain
-    /// command, and its end lands in the inbox as a report. Lists them without
+    /// command, and its end lands on Home as a report. Lists them without
     /// a command.
     Jobs {
         #[command(subcommand)]
@@ -501,13 +502,18 @@ enum Cmd {
     },
     /// Whether the supervisor offers and takes steps on flagged sessions:
     /// on (the default) or off. Off, the PR poll still flags them.
-    /// Without one, shows which. `session` starts the supervisor session: one
-    /// Claude session that reads every agent session and prompts the idle ones
-    /// (or finds the one already running) and prints its id.
+    /// Without one, shows which. `orchestrator` (or `session`, its old name)
+    /// starts the orchestrator: one Claude session that oversees all your other
+    /// sessions and prompts the idle ones (or finds the one already running),
+    /// and prints its id.
     Supervise {
-        #[arg(value_parser = ["on", "off", "session"])]
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new([
+            clap::builder::PossibleValue::new("on"),
+            clap::builder::PossibleValue::new("off"),
+            clap::builder::PossibleValue::new("orchestrator").alias("session"),
+        ]))]
         mode: Option<String>,
-        /// With `session`: open it in the TUI.
+        /// With `orchestrator`: open it in the TUI.
         #[arg(long)]
         attach: bool,
     },
@@ -1293,9 +1299,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
         }
         Some(Cmd::Send { session, text }) => {
             let client = connect(&socket).await?.0;
-            client.input(session, unescape(&text)?)?;
-            // Input is fire-and-forget; a round trip guarantees it was flushed before exit.
-            client.list().await.map(drop)
+            type_keys(&client, session, unescape(&text)?).await
         }
         Some(Cmd::Pane { action }) => pane::run(&connect(&socket).await?.0, action).await,
         Some(Cmd::Hook { .. } | Cmd::ContextHook { .. } | Cmd::Statusline { .. }) => {
@@ -1741,7 +1745,9 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Supervise { mode, attach }) if mode.as_deref() == Some("session") => {
+        Some(Cmd::Supervise { mode, attach })
+            if matches!(mode.as_deref(), Some("orchestrator" | "session")) =>
+        {
             if attach {
                 require_tty()?;
             }
@@ -1768,7 +1774,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
         }
         Some(Cmd::Supervise { mode, attach }) => {
             if attach {
-                bail!("--attach goes with `valk supervise session`");
+                bail!("--attach goes with `valk supervise orchestrator`");
             }
             let client = connect(&socket).await?.0;
             let asked = mode.is_none();
@@ -2028,6 +2034,28 @@ fn alive(pid: u32) -> bool {
     {
         let _ = pid;
         true
+    }
+}
+
+/// Types `data` into `session`: an error when the daemon refuses it, a line when
+/// it's held.
+async fn type_keys(client: &Client, session: SessionId, data: Vec<u8>) -> Result<()> {
+    client.type_keys(session, data).await?;
+    say_if_held(client, session).await;
+    Ok(())
+}
+
+/// Says so when what was just typed into `session` waits for memory (backlog
+/// #593), which the reply doesn't tell.
+async fn say_if_held(client: &Client, session: SessionId) {
+    if let Ok(Some(low)) = client.low_memory().await
+        && low.held.iter().any(|h| h.session == Some(session))
+    {
+        eprintln!(
+            "valk: held, the machine is low on memory: {}. Session {session} gets it once \
+             there's room; don't send it again",
+            low.why()
+        );
     }
 }
 

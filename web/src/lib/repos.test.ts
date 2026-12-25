@@ -3,7 +3,7 @@ import type { RepoList } from "../proto";
 import { addedRepo, isKnown, isScanned, profileFor, repoChoices, steeringFor } from "./repos";
 
 const list = (...paths: string[]): RepoList => ({
-  repos: paths.map((path) => ({ path, label: path })),
+  repos: paths.map((path) => ({ path, label: path, added: true })),
   folders: [{ path: "/h/repos", label: "~/repos" }],
   hidden: [],
 });

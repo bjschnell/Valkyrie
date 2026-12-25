@@ -4,7 +4,7 @@
 //! its agent said in its wrap-up (`valk wrap`). The facts set the stage. Where the
 //! wrap-up says otherwise, a mark says so ("⚠ no PR found") beside the agent's own
 //! words, which are never rewritten, but for a merge it asks of you while the pull
-//! request is reviewed (backlog #571), which waits. With no wrap-up, the facts fill in.
+//! request is reviewed (backlog #571) or its checks run (#592), which waits. With no wrap-up, the facts fill in.
 //!
 //! The rules are the away digest's `Outcome` reasoning (`digest::classify`) in
 //! doc 14's stages, plus two: a reply ending on a question is "asked you", and a
@@ -55,21 +55,43 @@ pub struct Facts {
     pub prompt_ms: u64,
     /// The reviews of its repository's pull requests (backlog #571), by number.
     pub reviews: Vec<(u32, PieceReview)>,
+    /// Its repository's pull requests whose checks haven't been read as done
+    /// (`flow::unchecked`, backlog #592), by number.
+    pub unchecked: Vec<u32>,
 }
 
 impl Facts {
-    /// What `you` asks, less the merges a review holds, the rest saying how it went.
-    fn reviewed(&self, you: Vec<String>) -> Vec<String> {
-        let own = match &self.pr {
+    /// Its own open pull request's number.
+    fn own(&self) -> Option<u32> {
+        match &self.pr {
             Some(PrSeen::Open { url, .. }) => flow::pr_number(url),
             _ => None,
-        };
-        let held: Vec<u32> = self
-            .reviews
-            .iter()
-            .filter(|(_, r)| r.holds)
-            .map(|(n, _)| *n)
-            .collect();
+        }
+    }
+
+    /// The pull requests nobody is asked to merge yet.
+    fn held(&self) -> Vec<u32> {
+        let reviews = self.reviews.iter().filter(|(_, r)| r.holds);
+        let mut held: Vec<u32> = reviews.map(|(n, _)| *n).collect();
+        held.extend(&self.unchecked);
+        held
+    }
+
+    /// What the first merge in `you` that has to wait waits for.
+    fn waits_on(&self, you: &[String]) -> Option<String> {
+        let (own, held) = (self.own(), self.held());
+        let ask = you.iter().find(|y| flow::merge_waits(y, own, &held))?;
+        let asked = |n: u32| flow::names(ask, n) || flow::merge_waits(ask, own, &[n]);
+        let ci = self.unchecked.iter().find(|n| asked(**n));
+        ci.map(|n| format!("CI · PR #{n}")).or_else(|| {
+            let review = self.reviews.iter().find(|(n, r)| r.holds && asked(*n));
+            review.map(|(_, r)| r.note.clone())
+        })
+    }
+
+    /// What `you` asks, less the merges that wait, the rest saying how a review went.
+    fn reviewed(&self, you: Vec<String>) -> Vec<String> {
+        let (own, held) = (self.own(), self.held());
         you.into_iter()
             .filter(|y| !flow::merge_waits(y, own, &held))
             .map(|y| {
@@ -388,13 +410,11 @@ pub fn classify(
         };
     };
     let marks = check(facts, wrap);
-    let asked = wrap.you.len();
+    let waits = facts.waits_on(&wrap.you);
     let wrap = &Wrap {
         you: facts.reviewed(wrap.you.clone()),
         ..wrap.clone()
     };
-    let held = facts.reviews.iter().find(|(_, r)| r.holds);
-    let held = held.filter(|_| wrap.you.len() < asked);
     // A merge, a ship or a close since the wrap-up moves the stage: the wrap-up
     // is from before it.
     let moved = r.firm
@@ -418,8 +438,8 @@ pub fn classify(
     } else {
         wrap.line()
     };
-    if let Some((_, review)) = held {
-        line = format!("waiting on {} · {line}", review.note);
+    if let Some(on) = waits {
+        line = format!("waiting on {on} · {line}");
     }
     for m in &marks {
         line.push_str(" · ");
@@ -1384,5 +1404,40 @@ mod tests {
         let asks = "merge PR #12 (not reviewed in time)";
         assert_eq!(work(&facts, None).you, [asks]);
         assert_eq!(work(&facts, Some(&wrap)).you, [asks, "ship #3"]);
+    }
+
+    /// Backlog #592: nor while its checks run, whichever pull request it names.
+    #[test]
+    fn running_checks_hold_the_merge_back() {
+        let mut facts = Facts {
+            pr: Some(PrSeen::Open {
+                url: "https://github.com/o/r/pull/12".into(),
+                red: false,
+                conflicts: false,
+                green: false,
+            }),
+            unchecked: vec![12, 13],
+            ..Default::default()
+        };
+        let work = |f: &Facts, you: &[&str]| {
+            let wrap = Wrap {
+                stage: Some(Stage::YourReview),
+                you: you.iter().map(|y| (*y).to_owned()).collect(),
+                ..Default::default()
+            };
+            classify(f, None, &[], Some(&wrap)).work.unwrap()
+        };
+        let own = work(&facts, &["merge it", "ship #3"]);
+        assert_eq!(own.you, ["ship #3"]);
+        assert!(
+            own.line
+                .starts_with("waiting on CI · PR #12 · you: ship #3")
+        );
+        let other = work(&facts, &["merge PR #13"]);
+        assert!(other.you.is_empty());
+        assert!(other.line.starts_with("waiting on CI · PR #13 · "));
+        assert_eq!(work(&facts, &["merge PR #14"]).you, ["merge PR #14"]);
+        facts.unchecked.clear();
+        assert_eq!(work(&facts, &["merge PR #12"]).you, ["merge PR #12"]);
     }
 }

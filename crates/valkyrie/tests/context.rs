@@ -362,8 +362,9 @@ fn corrections_become_proposals() {
 /// Backlog #549: a correction that says what an active decision already says is
 /// recorded as a restatement, not proposed again. One an agent typed in with
 /// `valk send` (an orchestrator's brief citing a constraint) isn't you saying it,
-/// so it records nothing. A habit restated (#551) goes to the user scope's log,
-/// and once it's said in two sessions health and the review cards flag it.
+/// so it records nothing, and nothing in it is proposed as yours (#552). A habit
+/// restated (#551) goes to the user scope's log, and once it's said in two
+/// sessions health and the review cards flag it.
 #[test]
 fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
     let dir = std::env::temp_dir().join(format!("valkyrie-restated-{}", std::process::id()));
@@ -430,13 +431,13 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         .unwrap();
     assert_eq!(habit.id, rule.id);
 
-    // The model: says the developer restated both.
+    // The model: says the developer restated both, and finds a new rule too.
     let model = bin.join("model");
     std::fs::write(
         &model,
         format!(
             "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
-             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[],\\\"restates\\\":[{id},\\\"u#{id}\\\"]}}\"}}'\n",
+             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"applies\\\":\\\"project\\\",\\\"kind\\\":\\\"pattern\\\",\\\"title\\\":\\\"Run scripts/check before pushing\\\",\\\"body\\\":\\\"CI runs it.\\\"}}],\\\"restates\\\":[{id},\\\"u#{id}\\\"]}}\"}}'\n",
             calls = out.join("calls").display(),
             id = rule.id,
         ),
@@ -527,7 +528,8 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         store.restated(scope, now + 60)
     };
 
-    // The orchestrator's brief: the model is asked, nothing is recorded.
+    // The orchestrator's brief: not the user's words, so nothing is proposed
+    // from it or recorded.
     let brief = agent("brief", true);
     valk(&[
         "new",
@@ -539,16 +541,11 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         brief.to_str().unwrap(),
     ]);
     wait_for(&out.join("brief-done"));
-    asked(1);
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(1500));
+    let bodies = || -> Vec<String> { store.load(&repo).into_iter().map(|d| d.body).collect() };
+    assert_eq!(bodies(), ["The repo is pnpm."], "an agent's words (#552)");
     assert!(restated(&repo).is_empty(), "{:?}", restated(&repo));
     assert!(restated(&user).is_empty(), "{:?}", restated(&user));
-    let calls = std::fs::read_to_string(out.join("calls")).unwrap();
-    let listed = format!(
-        "- #{0} Use pnpm, never npm\n- u#{0} Never use npm\n",
-        rule.id
-    );
-    assert!(calls.contains(&listed), "{calls}");
 
     // The user saying it: recorded once, with what they said.
     let yours = agent("yours", false);
@@ -562,7 +559,15 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         yours.to_str().unwrap(),
     ]);
     wait_for(&out.join("yours-done"));
-    asked(2);
+    asked(1);
+    let calls = std::fs::read_to_string(out.join("calls")).unwrap();
+    let listed = format!(
+        "- #{0} Use pnpm, never npm\n- u#{0} Never use npm\n",
+        rule.id
+    );
+    assert!(calls.contains(&listed), "{calls}");
+    // The reader takes turns in order: this is the user's, the brief never was.
+    assert_eq!(calls.matches("---").count(), 1, "{calls}");
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) && restated(&user).is_empty() {
         std::thread::sleep(Duration::from_millis(100));
@@ -584,8 +589,17 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         (habit.id, "yours")
     );
     assert!(got[0].project.as_deref().unwrap().ends_with("repo"));
-    // Nothing was proposed: it's already a decision.
-    assert_eq!(store.load(&repo).len(), 1);
+    // What's already a decision wasn't proposed; the new rule was, as theirs.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) && bodies().len() < 2 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let got = bodies();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        got[1].contains(&format!("From your message: “{said}”")),
+        "{got:?}"
+    );
     // Once isn't enough to flag it.
     assert!(!valk(&["decisions", "health"]).contains("isn't landing"));
 
@@ -601,7 +615,7 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         again.to_str().unwrap(),
     ]);
     wait_for(&out.join("again-done"));
-    asked(3);
+    asked(2);
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) && restated(&user).len() < 2 {
         std::thread::sleep(Duration::from_millis(100));
@@ -1194,6 +1208,130 @@ fn skills_are_indexed_patched_learned_and_exported() {
         ),
         "{exported}"
     );
+    drop(daemon);
+}
+
+/// Backlog #621: a long job is learned from when you approve it. The same words
+/// typed in with `valk send` (an orchestrator's "looks good, merge it") aren't your
+/// approval: no skill is proposed quoting them as yours.
+#[test]
+fn a_job_an_agent_approved_is_not_learned_from() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-approved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("repo"), dir.join("out"));
+    for d in [&bin, &repo.join(".git"), &out, &dir.join("run")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let exec: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(
+        dir.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+
+    let calls = out.join("calls");
+    let model = bin.join("model");
+    std::fs::write(
+        &model,
+        format!(
+            "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
+             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"kind\\\":\\\"skill\\\",\\\"title\\\":\\\"Ship the web bundle\\\",\\\"body\\\":\\\"1. npm run build.\\\"}}]}}\"}}'\n",
+            calls = calls.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&model, exec.clone()).unwrap();
+
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let said = "looks good, merge it";
+    // An agent that did a long job, approved by an agent's `valk send` or by you.
+    let run = |name: &str, send: bool| {
+        let transcript = out.join(format!("{name}.jsonl"));
+        let mut lines =
+            vec![serde_json::json!({"type":"user","message":{"content":"build the web bundle"}})];
+        for i in 0..valkyrie_context::skill::LEARN_MIN_CALLS {
+            let id = format!("w{i}");
+            lines.push(serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"npm run build"}}]}}));
+            lines.push(serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]}}));
+        }
+        lines.push(serde_json::json!({"type":"user","uuid":name,"message":{"content":said}}));
+        let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+        let hook = |event: &str, extra: &str| {
+            let payload = format!(
+                "{{\"hook_event_name\":\"{event}\",\"source\":\"startup\",\"session_id\":\"{name}\",\"transcript_path\":\"{}\"{extra}}}",
+                transcript.display()
+            );
+            sure_hook(&payload, &out.join(format!("{name}-hook.log")))
+        };
+        let mut prompt = hook("UserPromptSubmit", &format!(",\"prompt\":\"{said}\""));
+        if send {
+            // Sent again with each try: the daemon marks one prompt per send.
+            prompt = prompt.replacen(
+                "do ",
+                &format!(
+                    "do valk send \"$VALK_SESSION\" '{said}'; valk send \"$VALK_SESSION\" '\\r'; "
+                ),
+                1,
+            );
+        }
+        let script = bin.join(name).join("claude");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n{}sleep 0.3\n{prompt}sleep 0.3\n{}echo done > {}\nsleep 30\n",
+                hook("SessionStart", ""),
+                hook("Stop", ""),
+                out.join(format!("{name}-done")).display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, exec.clone()).unwrap();
+        let started = common::outside_session(BIN)
+            .args(["new", "--name", name, "--cwd"])
+            .args([&repo, Path::new("--"), &script])
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("VALK_SOCKET", dir.join("run/v.sock"))
+            .env("VALK_EXTRACTOR", &model)
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
+        wait_for(&out.join(format!("{name}-done")));
+    };
+    let store = valkyrie_context::Store::new(dir.join("state/valkyrie/context"));
+    let bodies = || -> Vec<String> { store.load(&repo).into_iter().map(|d| d.body).collect() };
+
+    run("sent", true);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(bodies(), [""; 0], "an agent's approval (#621)");
+
+    // The same words from you: learned from.
+    run("yours", false);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) && bodies().is_empty() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let got = bodies();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].contains(&format!(
+            "Learned from the session yours after you said “{said}”"
+        )),
+        "{got:?}"
+    );
+    // The learner takes turns in order: this is yours, the agent's never was asked about.
+    let asked = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(asked.matches("---").count(), 1, "{asked}");
     drop(daemon);
 }
 

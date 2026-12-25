@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, adoptable, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, type Feature } from "./backlog";
+import { GROUPS, adoptable, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -9,6 +9,7 @@ const item = (over: Partial<Item> = {}): Item => ({
   body: "",
   kind: "bug",
   status: "open",
+  priority: "p2",
   by: "human",
   boot: 7,
   created: 0,
@@ -23,6 +24,7 @@ const session = (id: number, state: AgentState, exited: number | null = null): S
   cwd: "/r",
   pid: 1,
   created_unix: 0,
+  last_input_ms: 0,
   title: null,
   clients: 0,
   exited,
@@ -378,11 +380,11 @@ describe("prLink", () => {
 
 describe("shippedSummary", () => {
   it("names what shipped and counts what didn't, as of the last fetch", () => {
-    const shipped = [1, 4].map((id) => ({ id, title: "", branch: `fix/${id}`, against: "origin/main" }));
+    const shipped = [1, 4].map((id) => ({ id, number: id, title: "", branch: `fix/${id}`, against: "origin/main" }));
     const kept = [
-      { id: 2, title: "", why: "not merged" },
-      { id: 3, title: "", why: "not merged" },
-      { id: 9, title: "", why: "branch fix/x not found" },
+      { id: 2, number: 2, title: "", why: "not merged" },
+      { id: 3, number: 3, title: "", why: "not merged" },
+      { id: 9, number: 9, title: "", why: "branch fix/x not found" },
     ];
     expect(shippedSummary(shipped, kept)).toBe(
       "Shipped #1 #4 · 2 not merged · #9 branch fix/x not found (as of the last fetch)",
@@ -394,17 +396,17 @@ describe("shippedSummary", () => {
 describe("wouldShip", () => {
   it("names each branch, marking one a take set", () => {
     const shipped = [
-      { id: 3, title: "", branch: "fix/old", branch_taken: true, against: "origin/main" },
-      { id: 4, title: "", branch: "fix/4", against: "origin/main" },
+      { id: 3, number: 3, title: "", branch: "fix/old", branch_taken: true, against: "origin/main" },
+      { id: 4, number: 4, title: "", branch: "fix/4", against: "origin/main" },
     ];
-    expect(wouldShip(shipped, [{ id: 5, title: "", why: "not merged" }])).toBe(
+    expect(wouldShip(shipped, [{ id: 5, number: 5, title: "", why: "not merged" }])).toBe(
       "Tap again to ship #3 fix/old (set by a take), merged into origin/main · #4 fix/4, merged into origin/main" +
         " · 1 not merged (as of the last fetch)",
     );
   });
 
   it("marks what an agent filed and the user hasn't accepted", () => {
-    const shipped = [{ id: 6, title: "", branch: "fix/6", branch_taken: true, filed: true, against: "origin/main" }];
+    const shipped = [{ id: 6, number: 6, title: "", branch: "fix/6", branch_taken: true, filed: true, against: "origin/main" }];
     expect(wouldShip(shipped, [])).toBe(
       "Tap again to ship #6 fix/6 (agent-filed, not yet accepted), merged into origin/main (as of the last fetch)",
     );
@@ -437,7 +439,7 @@ describe("repo filter", () => {
 });
 
 describe("launch offer", () => {
-  const offer = (project: string, model?: string): LaunchOffer => ({ id: 1, project, item: 3, title: "t", agent: "claude", model, why: "w", made: 0 });
+  const offer = (project: string, model?: string): LaunchOffer => ({ id: 1, project, item: 3, number: 3, title: "t", agent: "claude", model, why: "w", made: 0 });
 
   it("shows the shown repository's, and what it starts on", () => {
     expect(launchesShown([offer("/a"), offer("/b")], "/b").map((o) => o.project)).toEqual(["/b"]);
@@ -587,11 +589,11 @@ describe("a session's work (#346)", () => {
 
   it("words a row's state as the TUI does", () => {
     const sessions = [session(2, "working"), session(3, "idle")];
-    expect(workState(item({ sessions: [2] }), sessions, 7)).toEqual({ state: "working", word: "in progress" });
-    expect(workState(item({ sessions: [3], pr: "https://x/pull/4" }), sessions, 7).word).toBe("PR open");
-    expect(workState(item({ status: "shipped" }), sessions, 7)).toEqual({ state: "exited", word: "shipped" });
-    expect(workState(item({}), sessions, 7).word).toBe("open");
-    expect(workState(item({ status: "proposed", filed_by: [7, 1] }), sessions, 7).word).toBe("to accept");
+    expect(workState(item({ sessions: [2] }), [], sessions, 7)).toEqual({ state: "working", word: "running" });
+    expect(workState(item({ sessions: [3], pr: "https://x/pull/4" }), [], sessions, 7).word).toBe("PR #4 open");
+    expect(workState(item({ status: "shipped" }), [], sessions, 7)).toEqual({ state: "exited", word: "shipped" });
+    expect(workState(item({}), [], sessions, 7).word).toBe("ready");
+    expect(workState(item({ status: "proposed", filed_by: [7, 1] }), [], sessions, 7).word).toBe("to accept");
   });
 });
 
@@ -619,10 +621,66 @@ describe("features", () => {
       [[0, 1], [1, 2], [2, 3], [3, 5], [1, 4], [1, 20]],
       [[0, 6], [1, 7]],
     ]);
-    expect(featureProgress(all[0])).toEqual([2, 6]);
+    // #1 was split (#20 is a piece of it), so it isn't counted as one.
+    expect(featureProgress(all[0])).toEqual([1, 5]);
+    // A chain with no parent counts every item, its first too.
+    expect(featureProgress(all[1])).toEqual([0, 2]);
     expect(featureOf(items, 7)?.root.id).toBe(6);
     expect(featureOf(items, 8)).toBeNull();
     expect(featureOf(items, 9)).toBeNull();
+  });
+
+  it("knows what starts a waiting item's chain", () => {
+    const items = [
+      p(1, [], "shipped"),
+      p(2, [1]),
+      p(3, [2]),
+      p(4, [3]),
+      p(5, [], "open", { project: "b" }),
+      p(6, [4, 5]),
+      p(10),
+      p(11, [], "open", { parent: 10 }),
+      p(12, [11], "open", { parent: 10 }),
+      p(13, [10]),
+      p(20, [21]),
+      p(21, [20]),
+    ];
+    const at = (id: number) => items.find((i) => i.id === id)!;
+    const first = (id: number) => startFirst(at(id), items).map((i) => i.id);
+    expect(first(2)).toEqual([]);
+    expect(first(3)).toEqual([2]);
+    expect(first(4)).toEqual([2]);
+    expect(first(6)).toEqual([2, 5]);
+    expect(first(13)).toEqual([11]);
+    expect(first(20)).toEqual([]);
+    const after = (id: number) => chainAfter(at(id), items).map((i) => i.id);
+    expect(after(2)).toEqual([3, 4, 6]);
+    expect(after(6)).toEqual([]);
+    expect(after(20)).toEqual([21]);
+  });
+
+  it("says what to start first on a row, and never one already under way", () => {
+    const chain = (first: Partial<Item>) => [p(2, [], "open", { title: "Cart", ...first }), p(3, [2]), p(4, [3])];
+    const says = (items: Item[], id: number, state: AgentState = "working") => {
+      const at = items.find((i) => i.id === id)!;
+      return chainLine(at, lane(at, [session(9, state)], 7), items, [session(9, state)], 7);
+    };
+    expect(says(chain({}), 4)).toBe("Start #402 first: Cart");
+    expect(says(chain({}), 2)).toBe("First of 3, before #403, #404");
+    expect(says(chain({ sessions: [9] }), 4)).toBe("#402 is running: Cart");
+    expect(says(chain({ sessions: [9] }), 4, "needs_input")).toBe("#402 needs you: Cart");
+    expect(says(chain({ pr: "https://github.com/o/r/pull/1" }), 4)).toBe("#402 is in review: Cart");
+    expect(says(chain({ status: "proposed" }), 4)).toBe("Accept #402 first: Cart");
+    // One of two is running: the other is what to start.
+    const two = [p(2, [], "open", { sessions: [9] }), p(5, [], "open", { project: "/r/web", title: "Api" }), p(6, [2, 5])];
+    expect(says(two, 6)).toBe("Start web#405 first: Api");
+    // Started before its turn: it still says so.
+    const early = [p(2), p(3, [2], "open", { sessions: [9] })];
+    expect(says(early, 3)).toBe("Meant to come after #402");
+    expect(says([p(8)], 8)).toBeNull();
+    const rows = chain({}).map((item) => ({ item }));
+    expect(splitNext(rows, chain({})).ready.map((r) => r.item.id)).toEqual([2]);
+    expect(splitNext(rows, chain({})).waiting.map((r) => r.item.id)).toEqual([3, 4]);
   });
 
   it("names its next item, and finished ones go last", () => {

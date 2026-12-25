@@ -14,7 +14,7 @@
 - [Repository wiki](wiki.md): pages agents write for agents on how the code is built
 - [Past sessions](past-sessions.md): search what failed and what fixed it here, with the retro's lessons on top
 - [Policies](policies.md): ship, ci-fix and the merge guard
-- [The supervisor](supervisor.md): red and conflicting PRs, starting ready work
+- [The supervisor, and the orchestrator over all your sessions](supervisor.md): red and conflicting PRs, starting ready work
 - [Backlog](backlog.md): items, the board, launching agents
 - [Contributing](contributing.md): tests, a dev daemon, how the code is laid out
 - [Architecture decisions](adr): why things are the way they are

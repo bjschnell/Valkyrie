@@ -14,7 +14,7 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The record size in the header; a message is one record, so it must fit.
@@ -56,6 +56,9 @@ pub struct Sender {
     key: SigningKey,
     /// The public key browsers subscribe with (`applicationServerKey`).
     pub public: String,
+    /// Tests post to a push service of their own, which has no TLS.
+    #[cfg(test)]
+    pub(crate) plain_http: bool,
 }
 
 impl Sender {
@@ -75,23 +78,31 @@ impl Sender {
                 .build()?,
             key: SigningKey::from(secret),
             public,
+            #[cfg(test)]
+            plain_http: false,
         })
     }
 
-    /// Delivers `payload` to one browser. `topic` replaces an undelivered push with
-    /// the same topic (a phone that was offline gets the latest, not every one).
+    /// Whether `endpoint` may be posted to: over TLS only.
+    fn takes(&self, endpoint: &str) -> bool {
+        #[cfg(test)]
+        if self.plain_http && endpoint.starts_with("http://127.0.0.1:") {
+            return true;
+        }
+        endpoint.starts_with("https://")
+    }
+
+    /// Delivers `payload` to one browser. It replaces an undelivered push with the
+    /// same `tag` (a phone that was offline gets the latest, not every one).
     pub async fn send(
         &self,
         sub: &Subscription,
         payload: &[u8],
-        topic: &str,
+        tag: &str,
         urgency: Urgency,
         ttl: Duration,
     ) -> Result<Outcome> {
-        anyhow::ensure!(
-            sub.endpoint.starts_with("https://"),
-            "push endpoint isn't https"
-        );
+        anyhow::ensure!(self.takes(&sub.endpoint), "push endpoint isn't https");
         let ua_public = URL_SAFE_NO_PAD.decode(sub.p256dh.trim_end_matches('='))?;
         let auth = URL_SAFE_NO_PAD.decode(sub.auth.trim_end_matches('='))?;
         let body = encrypt(&ua_public, &auth, payload)?;
@@ -107,7 +118,7 @@ impl Sender {
                     Urgency::High => "high",
                 },
             )
-            .header("Topic", topic)
+            .header("Topic", topic(tag))
             .header("Content-Encoding", "aes128gcm")
             .header("Content-Type", "application/octet-stream")
             .header("Authorization", format!("vapid t={jwt}, k={}", self.public))
@@ -126,6 +137,13 @@ impl Sender {
             }
         }
     }
+}
+
+/// The `Topic` for `tag`: at most 32 characters of base64 for URLs (RFC 8030 §5.4).
+/// Apple also refuses a length base64 can't have, such as `job-1`'s, so a tag is
+/// never sent as it is, but as the first 18 bytes of its hash.
+fn topic(tag: &str) -> String {
+    URL_SAFE_NO_PAD.encode(&Sha256::digest(tag)[..18])
 }
 
 /// Encrypts one message to a browser's key and auth secret (RFC 8291).

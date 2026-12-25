@@ -62,6 +62,8 @@ pub(crate) struct Watching {
     clashes: HashMap<(String, String), Vec<String>>,
     /// PRs a merge left conflicting, by URL, until GitHub says so itself.
     doomed: HashMap<String, Doom>,
+    /// The head each branch's PR last merged at, by repository and branch.
+    merged: HashMap<(PathBuf, String), String>,
     /// A merge doomed a PR: the poll reads them all again at once.
     rerun: bool,
     /// The last pass that ended.
@@ -120,8 +122,13 @@ impl Watching {
         pr: &Pr,
         now: u64,
     ) {
-        if let Pr::Merged { base, .. } = pr {
+        if let Pr::Merged { base, head, .. } = pr {
             self.doom(url, base, now);
+            let last = self.prs.get(url).map(|e| e.head.clone());
+            let head = Some(head.clone()).filter(|h| !h.is_empty()).or(last);
+            if let (Some(branch), Some(head)) = (&branch, head.filter(|h| !h.is_empty())) {
+                self.merged.insert((project.clone(), branch.clone()), head);
+            }
         }
         let Some((state, detail)) = read(url, pr) else {
             self.prs.remove(url);
@@ -281,6 +288,12 @@ impl Watching {
             .values()
             .filter_map(|e| Some((e.pr.project.clone(), e.pr.branch.clone()?)))
             .collect()
+    }
+
+    /// The head each branch's PR merged at, by repository and branch: what's up to
+    /// it is on the default branch, whatever git's history here says.
+    pub(crate) fn merged_heads(&self) -> HashMap<(PathBuf, String), String> {
+        self.merged.clone()
     }
 
     /// Whether a merge doomed a PR since this was last asked.
@@ -899,6 +912,7 @@ mod tests {
             &Pr::Merged {
                 url: URL.into(),
                 base: "main".into(),
+                head: String::new(),
                 author: String::new(),
             },
             500,

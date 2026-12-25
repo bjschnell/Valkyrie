@@ -28,6 +28,7 @@ mod history;
 mod jobs;
 mod lifecycle;
 mod lock;
+mod memory;
 mod merge_order;
 mod merged;
 mod move_chat;
@@ -438,6 +439,10 @@ struct Registry {
     /// The disks running low on space (backlog #300), pushed with the queue, and
     /// the state folder, whose disk is one of those read.
     disk: watch::Sender<disk::Held>,
+    /// The agents held back for want of memory (backlog #593), pushed with the
+    /// queue, and what's kept to hold them.
+    low_memory: watch::Sender<memory::Held>,
+    memory: Mutex<memory::Book>,
     state_dir: PathBuf,
     /// When you last typed and when you were last gone, for the away digest
     /// (backlog #105), and where it's kept.
@@ -923,6 +928,8 @@ fn new_registry(
         plans: watch::Sender::new(quota::load_plans(&quota::plans_file(state_dir))),
         plans_file: quota::plans_file(state_dir),
         disk: watch::Sender::new(disk::Held::default()),
+        low_memory: watch::Sender::new(None),
+        memory: Mutex::default(),
         state_dir: state_dir.to_path_buf(),
         presence: Mutex::new(digest::load(&digest::file(state_dir))),
         presence_file: digest::file(state_dir),
@@ -991,6 +998,7 @@ async fn serve_forever(
     tokio::spawn(chat_life::watch_idle_chats(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
+    tokio::spawn(memory::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
     tokio::spawn(orchestrate::run(registry.clone()));
     tokio::spawn(piece_review::run(registry.clone()));
@@ -1560,10 +1568,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
     // first time it starts or types into a session: those sessions then count as
     // the agent's doing, so it can't launder a decision through them.
     let mut driver: Option<Option<String>> = None;
-    // The supervisor session, when this connection is its: what
-    // it types into other sessions is checked and logged. Worked out the first
-    // time it types.
-    let mut overseer: Option<Option<Arc<session::Session>>> = None;
+    // The session this connection comes from: what the supervisor's, a reviewer's
+    // or any agent's types into other sessions is checked (`let_type`). Worked out
+    // the first time it types.
+    let mut typist: Option<Option<Arc<session::Session>>> = None;
     let (mut rd, mut wr) = tokio::io::split(stream);
     let (out, mut out_rx) = mpsc::channel::<Arc<ServerMsg>>(OUT_CAPACITY);
     let writer = tokio::spawn(async move {
@@ -1645,16 +1653,12 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ),
             ClientMsg::Input { session, data } => {
                 if let Ok(s) = registry.get(session) {
-                    let from = overseer.get_or_insert_with(|| {
-                        let from = registry.caller(peer).session;
-                        from.filter(|c| registry.types_gated(c))
-                    });
+                    let from = typist.get_or_insert_with(|| registry.caller(peer).session);
                     let by = driver
                         .get_or_insert_with(|| registry.caller(peer).agent)
                         .clone();
-                    match registry.let_type(&s, from.as_deref(), by.as_deref(), &data) {
-                        Ok(()) => s.typed(data, by.as_deref()),
-                        Err(why) => tracing::warn!(session, %why, "input dropped"),
+                    if let Err(why) = registry.type_into(&s, data, from.as_deref(), by.as_deref()) {
+                        tracing::warn!(session, %why, "input dropped");
                     }
                 }
                 continue;
@@ -1994,7 +1998,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 spec,
             } => {
                 // Checked first too, so a bad target never costs a checkout.
+                let by = driver.get_or_insert_with(|| registry.caller(peer).agent);
+                let room = registry.spawn_room(by.is_some(), &spec);
                 let result = match registry.listed().iter().any(|s| s.id == session) {
+                    true if room.is_err() => room.map(|()| Reply::Done),
                     true => in_worktree(spec, |spec| split(&registry, session, side, spec)).await,
                     false => Err(anyhow::anyhow!("no session {session}")),
                 };
@@ -2044,7 +2051,11 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ),
             ClientMsg::Spawn { req, spec } => {
                 let hidden = spec.hidden;
-                let result = in_worktree(spec, |spec| spawn(&registry, spec)).await;
+                let by = driver.get_or_insert_with(|| registry.caller(peer).agent);
+                let result = match registry.spawn_room(by.is_some(), &spec) {
+                    Ok(()) => in_worktree(spec, |spec| spawn(&registry, spec)).await,
+                    Err(why) => Err(why),
+                };
                 if hidden && let Ok(Reply::Session { info }) = &result {
                     owned_hidden.push(info.id);
                 }
@@ -2108,11 +2119,18 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             }
             ClientMsg::ReviewPr { req, url } => (req, registry.review_pr(url).await),
             ClientMsg::MergePr { req, url } => (req, registry.merge_pr(url, peer).await),
+            ClientMsg::Type { req, session, data } => {
+                let caller = registry.caller(peer);
+                let by = caller.agent.as_deref();
+                (
+                    req,
+                    registry.type_keys(session, data, caller.session.as_deref(), by),
+                )
+            }
             ClientMsg::Prompt { req, session, text } => {
                 let caller = registry.caller(peer);
-                let from = caller.session.filter(|c| registry.types_gated(c));
                 let by = caller.agent.as_deref();
-                match registry.type_prompt(session, &text, from.as_deref(), by) {
+                match registry.type_prompt(session, &text, caller.session.as_deref(), by) {
                     // Answered when it's known, without holding up the connection.
                     Ok(typed) => {
                         let out = out.clone();
@@ -2229,6 +2247,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::Digest { req, since_ms, by } => (req, registry.digest(since_ms, by).await),
             ClientMsg::SupervisorLog { req } => (req, registry.supervisor_log()),
             ClientMsg::SupervisorWatch { req } => (req, registry.supervisor_watch()),
+            ClientMsg::Memory { req } => {
+                let low = registry.low_memory.borrow().as_deref().cloned();
+                (req, Ok(Reply::Memory { low }))
+            }
             ClientMsg::History { req } => (req, registry.history().await),
             ClientMsg::PastChat { req, key } => (req, registry.past_chat(&key).await),
             ClientMsg::Resume {
@@ -2238,7 +2260,18 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 env,
                 text,
             } => {
-                let result = match registry.resume(&key, size, env, &text).await {
+                let caller = registry.caller(peer);
+                let room = match caller.agent {
+                    Some(_) => {
+                        registry.memory_room(&format!("resume {key}"), "a session to resume")
+                    }
+                    None => Ok(()),
+                };
+                let resumed = match room {
+                    Ok(()) => registry.resume(&key, size, env, &text, Some(&caller)).await,
+                    Err(why) => Err(why),
+                };
+                let result = match resumed {
                     Ok((reply, started)) => {
                         let reply = Ok(reply);
                         if started {
@@ -2537,7 +2570,11 @@ fn spawn_with(
         "the daemon is upgrading; try again in a moment"
     );
     let id = registry.next_id.fetch_add(1, Ordering::Relaxed);
+    let agent = foreground::agent_of(&spec.command).is_some();
     let session = Session::spawn(id, spec, &registry.host)?;
+    if agent {
+        registry.memory_taken(id);
+    }
     if conversation.is_some() {
         session.set_conversation(conversation);
     }
@@ -2561,6 +2598,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     let mut quota = registry.quota.subscribe();
     let mut plans = registry.plans.subscribe();
     let mut disk = registry.disk.subscribe();
+    let mut memory = registry.low_memory.subscribe();
     let mut reports = registry.host.reports.subscribe();
     let mut jobs = registry.jobs.subscribe();
     drop(registry);
@@ -2610,6 +2648,12 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     if !send(disks(&mut disk)).await {
         return;
     }
+    let short = |memory: &mut watch::Receiver<memory::Held>| ServerMsg::Memory {
+        low: memory.borrow_and_update().as_deref().cloned(),
+    };
+    if !send(short(&mut memory)).await {
+        return;
+    }
     let filed = |reports: &mut watch::Receiver<reports::Held>| ServerMsg::Reports {
         items: (**reports.borrow_and_update()).clone(),
     };
@@ -2649,6 +2693,10 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
                 Ok(()) => reading(&mut quota, &mut plans),
                 Err(_) => return,
             },
+            changed = memory.changed() => match changed {
+                Ok(()) => short(&mut memory),
+                Err(_) => return,
+            },
             changed = disk.changed() => match changed {
                 Ok(()) => disks(&mut disk),
                 Err(_) => return,
@@ -2672,16 +2720,11 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
 const NOTICE_MAX: usize = 200;
 
 impl Registry {
-    /// Whether what `from` types into other sessions is checked first: the
-    /// supervisor session's, and a reviewer's (backlog #571).
-    fn types_gated(&self, from: &Session) -> bool {
-        from.is_supervisor() || self.is_reviewer(from.id)
-    }
-
     /// Whether a client may type `data` into `to`, noted either way: the supervisor
     /// session (`from`) only where it may, a reviewer only in its own tab (it answers
     /// with its verdict), and an agent (`by`) never at a merge
-    /// guard's confirm, which is the user's to answer (ADR-0015 §1).
+    /// guard's confirm, which is the user's to answer (ADR-0015 §1), nor into a
+    /// piece the user keeps (`keep_out`).
     fn let_type(
         &self,
         to: &Session,
@@ -2689,6 +2732,9 @@ impl Registry {
         by: Option<&str>,
         data: &[u8],
     ) -> Result<()> {
+        if by.is_some() {
+            self.keep_out(from.map(|f| f.id), to.id)?;
+        }
         let from = from.filter(|f| f.id != to.id);
         if let Some(reviewer) = from.filter(|f| self.is_reviewer(f.id)) {
             anyhow::ensure!(
@@ -2701,7 +2747,7 @@ impl Registry {
             && let Err(why) = self.overseer_may_type(from, to)
         {
             to.log_refused_supervisor(&why);
-            anyhow::bail!("the supervisor session can't type there: {why}");
+            anyhow::bail!("the orchestrator can't type there: {why}");
         }
         if from.is_some() {
             self.log_overseer_input(to, data);
@@ -2714,6 +2760,45 @@ impl Registry {
             to.driven_by(agent);
         } else if !session::focus_report(data) {
             self.you_typed();
+        }
+        Ok(())
+    }
+
+    /// `ClientMsg::Type`: `ClientMsg::Input`, with an answer.
+    fn type_keys(
+        &self,
+        id: SessionId,
+        data: Vec<u8>,
+        from: Option<&Session>,
+        by: Option<&str>,
+    ) -> Result<Reply> {
+        let to = self.get(id)?;
+        anyhow::ensure!(!to.exited(), "session {id} has exited");
+        self.type_into(&to, data, from, by)?;
+        Ok(Reply::Done)
+    }
+
+    /// Types `data` into `to`, for `Input` and `Type` alike, where `let_type` lets
+    /// it. The user's Enter always goes; an agent's may wait for memory.
+    fn type_into(
+        &self,
+        to: &Session,
+        data: Vec<u8>,
+        from: Option<&Session>,
+        by: Option<&str>,
+    ) -> Result<()> {
+        self.let_type(to, from, by, &data)?;
+        let held = match by {
+            Some(by) => self.hold_keys(to.id, by, &data),
+            None => {
+                if data.contains(&b'\r') && self.wakes(to.id) {
+                    self.memory_taken(to.id);
+                }
+                false
+            }
+        };
+        if !held {
+            to.typed(data, by);
         }
         Ok(())
     }
@@ -2734,6 +2819,12 @@ impl Registry {
             "session {id} needs input: it needs a human first"
         );
         self.let_type(&to, from, by, text.as_bytes())?;
+        if self.wakes(id) {
+            match by {
+                Some(_) => self.memory_wake(id, &to.info().name)?,
+                None => self.memory_taken(id),
+            }
+        }
         Ok(to.prompt_from(text, by))
     }
 
@@ -2825,6 +2916,9 @@ async fn forward(session: Arc<Session>, out: Out) {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod requests_tests;
 
 #[cfg(all(test, unix))]
 mod claim_tests {
