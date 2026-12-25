@@ -214,6 +214,11 @@ fn a_refused_switch_is_said_once_and_not_tried_again() {
             says("failed before; waiting for the next commit on main");
             assert_eq!(heard.all("upgrade").len(), 1);
             assert_eq!(w.builds(), 1);
+            // The next failure is the next toast: the look between raised none.
+            push_commit(&w.work, "another");
+            follow::nudge();
+            until("the next toast", || toasts(&heard).len() == 2);
+            assert!(toasts(&heard)[1].contains("couldn't switch to "));
         })
     });
 }
@@ -244,6 +249,7 @@ fn a_failed_build_is_said_and_tried_again_only_when_main_moves() {
             follow::nudge();
             until("the switch", || !heard.all("upgrade").is_empty());
             assert_eq!(w.builds(), 2);
+            assert_eq!(toasts(&heard).len(), 1, "{:?}", toasts(&heard));
         })
     });
 }
@@ -379,7 +385,8 @@ fn what_a_release_channel_said_is_what_it_does() {
     );
     assert_eq!(
         channel_look("stable", Ok(Edge::Failed(commit()))),
-        Look::Skip("switching to 0123456 failed; waiting for the next release".into())
+        // Said when it failed: the status only (#630).
+        Look::Wait("switching to 0123456 failed; waiting for the next release".into())
     );
     let exe = PathBuf::from("/home/me/.local/bin/valk");
     let ready = Edge::Ready {

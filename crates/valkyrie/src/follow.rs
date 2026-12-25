@@ -60,7 +60,8 @@ pub enum Look {
     /// Toasted once.
     Skip(String),
     /// Not now, for a reason that passes by itself (edge still building, the
-    /// network down). Shown in the status only.
+    /// network down, a commit whose failure was toasted already). Shown in the
+    /// status only.
     Wait(String),
     /// Bringing it up to `commit` failed. It isn't tried again until main moves.
     Failed { commit: String, why: String },
@@ -306,7 +307,7 @@ fn channel_look(install: &str, found: anyhow::Result<update::Edge>) -> Look {
             "{name} {} is building; its builds aren't up yet",
             short(&commit)
         )),
-        Ok(update::Edge::Failed(commit)) => Look::Skip(format!(
+        Ok(update::Edge::Failed(commit)) => Look::Wait(format!(
             "switching to {} failed; waiting for {next}",
             short(&commit)
         )),
@@ -383,7 +384,7 @@ pub fn source_step(
     };
     let binary = root.join("target/release").join(exe_name());
     if memo.failed.as_ref() == Some(&head) {
-        return Look::Skip(format!(
+        return Look::Wait(format!(
             "{} failed before; waiting for the next commit on main",
             short(&head)
         ));
@@ -634,7 +635,7 @@ mod tests {
         let never = |_: &Path| -> Result<(), String> { panic!("retried") };
         assert!(matches!(
             source_step(&clone, None, &mut memo, &never),
-            Look::Skip(_)
+            Look::Wait(_)
         ));
         push_commit(&work, "fixed");
         assert!(matches!(
