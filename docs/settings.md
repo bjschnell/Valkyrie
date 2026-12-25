@@ -120,6 +120,8 @@ to paired devices.
 - `peer_fixes` (`on`/`off`, on by default; `VALK_PEER_FIXES` overrides it):
   tell an agent whose tool call failed [the call that got another session past
   the same failure](past-sessions.md#a-peers-fix-on-the-same-failure).
+- `review_model` (empty for the piece's own model): the model a Claude agent
+  [reviewing a pull request](supervisor.md#a-review-before-you-merge-a-piece) runs on.
 - `quota_hold` (default 95): the percent of the week's quota past which work
   Valkyrie starts on its own waits for the week to reset: the second look, the
   reviews of pieces, and what policies start or carry on. In a Copilot session it's Copilot's plan that counts: any of

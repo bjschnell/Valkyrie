@@ -955,6 +955,12 @@ via_plan?: number | null,
  */
 mine?: boolean, 
 /**
+ * On a feature: whether a second agent reviews its pieces' pull requests
+ * (backlog #635), over the `piece_reviews` setting, which holds without one.
+ * Set by the user only (`ItemChange::Reviews`).
+ */
+reviews?: boolean | null, 
+/**
  * Handoffs left on it, oldest first: what an agent did and what's left, or
  * the user's own.
  */
@@ -981,6 +987,7 @@ parent?: number | null, }
   | { "do": "status", status: ItemStatus, }
   | { "do": "return" }
   | { "do": "mine", on: boolean, }
+  | { "do": "reviews", on: boolean, }
   | { "do": "place", to: PlaceAt, };
 
 /**

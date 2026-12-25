@@ -167,6 +167,9 @@ impl Registry {
                     status: ItemStatus::Dropped,
                 } if current.kept() => caller.vouch("dropping a piece the user keeps")?,
                 ItemChange::Mine { .. } => caller.vouch("keeping a piece or handing it back")?,
+                ItemChange::Reviews { .. } => {
+                    caller.vouch("turning a feature's reviews on or off")?
+                }
                 ItemChange::Status {
                     status: ItemStatus::Dropped,
                 } if own && current.status != ItemStatus::Shipped => {}

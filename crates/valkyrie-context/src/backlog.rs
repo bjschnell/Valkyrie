@@ -191,6 +191,7 @@ impl Backlog {
             unaccepted: false,
             via_plan,
             mine: false,
+            reviews: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -473,6 +474,22 @@ impl Backlog {
                     );
                 }
                 item.mine = *on;
+            }
+            ItemChange::Reviews { on } => {
+                if item.parent.is_some() {
+                    bail!(
+                        "#{} is a piece: its feature says whether it's reviewed",
+                        item.number
+                    );
+                }
+                if item.closed() {
+                    bail!(
+                        "#{} is {}; reopen it first",
+                        item.number,
+                        item.status.as_str()
+                    );
+                }
+                item.reviews = Some(*on);
             }
             ItemChange::Place { to } => return self.place(item, *to),
             ItemChange::Status { status } => {
@@ -1913,6 +1930,12 @@ mod tests {
         let shipped = b.change(id, &ItemChange::Status { status }, 4).unwrap();
         assert!(!shipped.kept());
         assert!(mine(id, false).is_err(), "finished");
+        // Whether its pieces are reviewed is the feature's to say (backlog #635).
+        let reviews = |id, on| b.change(id, &ItemChange::Reviews { on }, 5);
+        assert_eq!(b.get(root).unwrap().reviews, None);
+        assert_eq!(reviews(root, true).unwrap().reviews, Some(true));
+        assert_eq!(reviews(root, false).unwrap().reviews, Some(false));
+        assert!(reviews(id, true).is_err(), "a piece");
     }
 
     /// Backlog #235: groups go one level deep, a piece's brief names its group,
@@ -2376,6 +2399,7 @@ mod tests {
             unaccepted: false,
             via_plan: None,
             mine: false,
+            reviews: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),

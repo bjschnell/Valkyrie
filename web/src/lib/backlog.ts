@@ -78,6 +78,13 @@ export const agentFiled = (item: Item) => item.status === "proposed" && !!item.f
 /** An unfinished piece of a feature the user keeps for themselves (#572). */
 export const kept = (i: Item) => !!i.mine && i.parent != null && i.status !== "shipped" && i.status !== "dropped";
 
+/** Whether it's an unfinished feature with a piece still open, whose pull requests a
+ * second agent can review (#635). */
+export const leads = (root: Item, items: Item[]) => {
+  const open = (i: Item) => i.status !== "shipped" && i.status !== "dropped";
+  return open(root) && items.some((i) => i.parent === root.id && open(i));
+};
+
 /** What the board calls an item nobody has accepted yet, in whatever lane (#435). */
 export const TO_ACCEPT = "to accept";
 
