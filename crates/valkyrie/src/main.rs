@@ -1,4 +1,6 @@
 mod alias;
+#[cfg(all(test, unix))]
+mod alone_tests;
 mod autoweb;
 mod bench;
 mod context;
