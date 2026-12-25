@@ -28,7 +28,7 @@ python3 docs/demo/themes.py /tmp/valk-frames docs/images/themes.png
 
 ## The phone screenshots
 
-`docs/images/phone.png` (inbox and chat), `phone-work.png` (a review diff and the
+`docs/images/phone.png` (Home and chat), `phone-work.png` (a review diff and the
 backlog board) and `phone-flag.png` (the supervisor's flag on a conflicting PR)
 are the built web app in headless Chromium at phone size. `phone.mjs` stands in
 for the daemon on the app's WebSocket with made-up sessions, backlog items, a
@@ -60,7 +60,7 @@ screen.
 |---|---|---|
 | 1 | 0-5 | `valk` home screen with three sessions running: `fix login`, `docs pass`, `dev server`. |
 | 2 | 5-12 | `fix login` flips to **needs input** and moves to the top of the queue. The chime plays, and the summary shows what Claude asked ("Run npm test?"). |
-| 3 | 12-22 | Cut to the phone: open the Valkyrie app, the prompt's answers are buttons in the inbox, tap **Yes**. |
+| 3 | 12-22 | Cut to the phone: open the Valkyrie app, the prompt's answers are buttons on Home, tap **Yes**. |
 | 4 | 22-28 | Back on the terminal: `fix login` leaves the queue and goes back to work. Loop. |
 
 ### Setup

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { entries, paletteKey } from "./palette";
 import { sections, shortcutsKey, type PageKey } from "./shortcuts";
+import { SECTION_KEYS } from "./routes";
 import type { KeyLike } from "./termkeys";
 
 const press = (key: string, mods: Partial<KeyLike> = {}): KeyLike => ({
@@ -67,6 +68,14 @@ describe("sections", () => {
     expect(paletteKey(press("k", { ctrlKey: true, code: "KeyK" }), false, false)).toBe(true);
     const everywhere = sections("inbox", false).at(-1)!;
     expect(everywhere.shortcuts.some((x) => x.keys.some((k) => k.join("+") === "Ctrl+K"))).toBe(true);
+  });
+});
+
+describe("the g row", () => {
+  it("names every section, in the nav's order, by the key that goes there (#581)", () => {
+    const row = sections("inbox", false).at(-1)!.shortcuts.find((x) => x.keys[0].join("") === "gi")!;
+    expect(row.keys.map((k) => SECTION_KEYS[k[1]])).toEqual(Object.values(SECTION_KEYS));
+    expect(row.does).toMatch(/^Home, Chat, Backlog, Work, Jobs, Memory, History /);
   });
 });
 

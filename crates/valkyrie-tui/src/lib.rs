@@ -3901,7 +3901,7 @@ impl App {
             } else if key == b"g" {
                 self.g_pending = true;
                 self.status =
-                    "g: i inbox · c chat · b backlog · w work · j jobs · m memory · h history"
+                    "g: i home · c chat · b backlog · w work · j jobs · m memory · h history"
                         .into();
             } else if (key == b"[" || key == b"]")
                 && matches!(
@@ -3951,10 +3951,8 @@ impl App {
             ("n · s", "new session, typed · start the top ready item"),
             ("# · ^f", "a backlog item to start · file what you typed"),
             ("/ · [ ]", "search · cycle a section's tabs or filter"),
-            (
-                "g i · c · b · j · m · h",
-                "Inbox · Chat · Backlog · Jobs (or J) · Memory · History",
-            ),
+            ("g i · c · b · w", "Home · Chat · Backlog · Work"),
+            ("g j · m · h", "Jobs (or J) · Memory · History"),
             (", · ?", "settings (. there: the keys) · this sheet"),
             ("alt h · ctrl ]", "home, from a session"),
             ("alt /", "find a session: type, ↩ attach"),
@@ -4656,9 +4654,10 @@ impl App {
         }
     }
 
-    /// The strip on top of home: `ᛒ  Inbox 5   Backlog   Memory   History`, the
-    /// one on screen bold and underlined, the Inbox count in the ask color.
-    /// Under 100 columns the others are a letter. Also where each name is.
+    /// The strip on top of home: `ᛒ  Home 5   Backlog   Memory   History`, the
+    /// one on screen bold and underlined, Home's count in the ask color. Under
+    /// 100 columns the others are a letter, but Home is always spelled out: the
+    /// lone `H` is History, as in `g h` (#581). Also where each name is.
     fn strip_line(&self, width: u16, now: u64) -> (Line<'static>, Vec<(u16, u16, Section)>) {
         let narrow = width < 100;
         let full = self.strip_with(width, now, narrow);
@@ -4694,7 +4693,7 @@ impl App {
             let from = Line::from(spans.clone()).width() as u16;
             let on = section == here;
             let name = match (short && !on, section) {
-                (true, Section::Inbox) => "Inbox".to_string(),
+                (true, Section::Inbox) => "Home".to_string(),
                 (true, s) => s.name()[..1].to_string(),
                 (false, s) => s.name().to_string(),
             };
@@ -4799,12 +4798,12 @@ impl App {
         (Line::from(spans), places)
     }
 
-    /// The Inbox frame's title: ` Inbox · 2 need you `, or all clear.
+    /// The Inbox frame's title: ` Home · 2 need you `, or all clear.
     fn inbox_title(&self) -> Line<'static> {
         let t = self.settings.theme;
         let need = self.need_you();
         let mut title = vec![
-            " Inbox".fg(t.fg).bold(),
+            " Home".fg(t.fg).bold(),
             " · ".fg(t.dim()),
             if need == 0 {
                 "all clear ".fg(t.muted)
@@ -5777,7 +5776,9 @@ impl App {
         if let Some(p) = page.filter(|p| p.filter == backlog::Filter::Features) {
             return p.feature_rows(&self.items, &self.sessions, self.boot());
         }
-        let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot());
+        let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot(), |i| {
+            page.is_some_and(|p| p.names(i))
+        });
         if let Some(p) = page {
             rows.retain(|(lane, item)| p.filter.shows(*lane, item));
         }
@@ -7416,7 +7417,15 @@ impl App {
         }
         let editing = matches!(page.typing, Some(backlog::Typing::Edit { .. }));
         page.roots = roots;
+        let searched = page.search.clone();
         let todo = page.keys(bytes, &rows, &self.sessions, boot);
+        // A search that names an item by its number lands on it (#580).
+        if page.search != searched && !page.search.query.is_empty() {
+            let rows = self.backlog_rows();
+            if let Some(page) = &mut self.backlog {
+                page.land(&rows);
+            }
+        }
         for act in todo {
             // An item that couldn't be added goes back in the prompt, not lost.
             let retry = match &act {
@@ -10808,7 +10817,7 @@ fn fit(text: &str, max: usize) -> String {
 /// the top edge. Not a dialog: nothing behind it dims and the footer stays
 /// (decision #86, amending rule 8).
 pub(crate) fn frame_block(title: Line<'static>, t: &Theme) -> Block<'static> {
-    // `╭─ Inbox ─…`: a step of rule before the title, off the corner.
+    // `╭─ Home ─…`: a step of rule before the title, off the corner.
     let mut spans = vec!["─".fg(t.border)];
     spans.extend(title.spans);
     Block::bordered()
@@ -12210,8 +12219,8 @@ enum Hit {
     Section(Section),
 }
 
-/// The sections of home (spec: Four sections; Chat, Jobs and Work came later), each a page; the Inbox is
-/// home itself.
+/// The sections of home (spec: Four sections; Chat, Jobs and Work came later), each a page; the Inbox,
+/// which people see as "Home" (#581), is home itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Inbox,
@@ -12237,7 +12246,7 @@ impl Section {
 
     fn name(self) -> &'static str {
         match self {
-            Section::Inbox => "Inbox",
+            Section::Inbox => "Home",
             Section::Chat => "Chat",
             Section::Backlog => "Backlog",
             Section::Work => "Work",
@@ -14983,7 +14992,7 @@ mod tests {
 
         let home = home_screen(&app, 100).join("\n");
         for want in [
-            "Inbox 5",
+            "Home 5",
             "Needs you 5",
             "2 decisions",
             "2 to accept",
@@ -15023,10 +15032,10 @@ mod tests {
 
         assert_eq!(app.section(), Section::Inbox);
         let wide = strip(&app, 120);
-        assert!(wide.contains("ᛒ") && wide.contains("Inbox 1"), "{wide}");
+        assert!(wide.contains("ᛒ") && wide.contains("Home 1"), "{wide}");
         assert!(
             wide.contains(
-                "VALKYRIE   Inbox 1    Chat    Backlog    Work    Jobs    Memory    History"
+                "VALKYRIE   Home 1    Chat    Backlog    Work    Jobs    Memory    History"
             ),
             "{wide}"
         );
@@ -15038,7 +15047,7 @@ mod tests {
         // Narrow, the others are a letter; the one on screen keeps its name.
         let narrow = strip(&app, 80);
         assert!(
-            narrow.contains("Inbox 1   C   B   W   J   M   H"),
+            narrow.contains("Home 1   C   B   W   J   M   H"),
             "{narrow}"
         );
         assert!(
@@ -15049,7 +15058,12 @@ mod tests {
         // `g b` from home: the backlog, which the strip now names in full.
         app.on_input(b"gb".to_vec()).await;
         assert_eq!(app.section(), Section::Backlog);
-        assert!(strip(&app, 80).contains("I") && strip(&app, 80).contains("Backlog"));
+        // Home stays spelled out, so the lone H is History (#581).
+        let away = strip(&app, 80);
+        assert!(
+            away.contains("Home 1   C   Backlog   W   J   M   H"),
+            "{away}"
+        );
         // `g g` is the list's top, not a section, with an item's facts loaded.
         app.backlog.as_mut().unwrap().cursor = 3;
         app.backlog.as_mut().unwrap().facts = Some((1, 0, None));
@@ -15136,7 +15150,7 @@ mod tests {
         // Short of room, the other sections are a letter before a tab is cut.
         let tight = strip(&app, 110);
         assert!(
-            tight.contains("Inbox 1    C    B    W    J    Memory    H"),
+            tight.contains("Home 1    C    B    W    J    Memory    H"),
             "{tight}"
         );
         assert!(
@@ -15248,7 +15262,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let rows = backlog::rows_of(&items, &items, &[], 0);
+        let rows = backlog::rows_of(&items, &items, &[], 0, |_| false);
         let mut ready = backlog::Page::default();
         ready.filter = backlog::Filter::Ready;
         let screens: Vec<(&str, Draw)> = vec![
@@ -15423,7 +15437,7 @@ mod tests {
         assert!(row(0).starts_with(" ᛒ  VALKYRIE"), "{}", row(0));
         assert_eq!(buffer[(1, 0)].bg, t.accent, "the rune's chip");
         assert_eq!(
-            buffer[(at(0, "Inbox"), 0)].bg,
+            buffer[(at(0, "Home"), 0)].bg,
             t.selection,
             "the open section"
         );
@@ -15434,7 +15448,7 @@ mod tests {
         );
 
         // The Inbox frame says how many need you.
-        assert!(row(1).starts_with("╭─ Inbox · 1 needs you"), "{}", row(1));
+        assert!(row(1).starts_with("╭─ Home · 1 needs you"), "{}", row(1));
 
         // Each group's head: its mark and name in its state's color, a hairline.
         let rows: Vec<String> = (0..24).map(row).collect();
@@ -15497,7 +15511,7 @@ mod tests {
         // answer.
         app.selected = 1;
         let text = render(&app);
-        for want in ["Inbox 10", "10 decisions", "#10", "claude · /r/x", "accept"] {
+        for want in ["Home 10", "10 decisions", "#10", "claude · /r/x", "accept"] {
             assert!(text.contains(want), "lacks {want:?}");
         }
         assert!(!text.contains("decisions to review"), "no box of its own");
@@ -15778,7 +15792,7 @@ mod tests {
             let text: String = buffer.content().iter().map(|c| c.symbol()).collect();
             for want in [
                 "Backlog",
-                "Inbox ",
+                "Home ",
                 "cargo test -p auth",
                 "backfill",
                 "web-ui",
@@ -15985,7 +15999,7 @@ mod tests {
         app.preview = Some((3, docs.into()));
         let text = render(&app, "demo-1");
         assert!(text.contains("docs-pass") && text.contains("fixed 4 typos"));
-        assert!(text.contains("Inbox 1") && !text.contains("asks"));
+        assert!(text.contains("Home 1") && !text.contains("asks"));
 
         // 2. fix-login stops on a permission prompt and goes to the top.
         set(
@@ -16004,7 +16018,7 @@ mod tests {
             ),
         ));
         let text = render(&app, "demo-2");
-        assert!(text.contains("Inbox 2") && text.contains("npm test"));
+        assert!(text.contains("Home 2") && text.contains("npm test"));
         assert!(text.contains("Do you want to proceed?"));
 
         // 3. Answered: back to work, out of the queue.
@@ -16013,7 +16027,7 @@ mod tests {
         app.selected = 0;
         app.preview = Some((3, docs.into()));
         let text = render(&app, "demo-3");
-        assert!(text.contains("Inbox 1") && !text.contains("Permission"));
+        assert!(text.contains("Home 1") && !text.contains("Permission"));
 
         // 4. checkout-ui finishes and joins the queue.
         set(
@@ -16030,7 +16044,7 @@ mod tests {
             "● Cart totals now update as items change\n  ⎿  2 files changed, 64 insertions, 9 deletions".into(),
         ));
         let text = render(&app, "demo-4");
-        assert!(text.contains("cart totals update") && text.contains("Inbox 2"));
+        assert!(text.contains("cart totals update") && text.contains("Home 2"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -16754,7 +16768,7 @@ mod tests {
             .unwrap();
         let home = text(&terminal);
         assert!(
-            home.contains("Inbox 1") && home.contains("1 to accept"),
+            home.contains("Home 1") && home.contains("1 to accept"),
             "{home}"
         );
         assert!(!home.contains("Tab rename"), "{home}");
@@ -19101,9 +19115,9 @@ mod tests {
         // backlog #106.)
         let rows = draw(&app);
         let x = rows[0]
-            .find("Inbox")
+            .find("Home")
             .map(|i| rows[0][..i].chars().count() as u16);
-        app.on_input(click(x.expect("Inbox on the strip"), 0)).await;
+        app.on_input(click(x.expect("Home on the strip"), 0)).await;
         assert_eq!(app.section(), Section::Inbox);
         assert!(app.backlog.is_none());
         std::fs::remove_dir_all(&dir).unwrap();

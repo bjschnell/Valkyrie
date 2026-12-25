@@ -119,7 +119,7 @@ pub struct Spec {
     /// Turn --quiet off: every run files a report.
     #[arg(long)]
     no_quiet: bool,
-    /// Where its reports go: chat, inbox, or auto (the default: by its
+    /// Where its reports go: chat, inbox (Home), or auto (the default: by its
     /// folder; the chat folder or a folder outside every listed repo is chat).
     #[arg(long, value_parser = parse_reports, value_name = "chat|inbox|auto")]
     reports: Option<ReportsTo>,

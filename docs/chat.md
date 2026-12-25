@@ -21,8 +21,8 @@ with the short start (the lean profile), on Claude Code pinned to Sonnet.
 - A personal job's run is listed at the top under **Job runs** while it goes,
   and opens as a session. Its report takes its place once it files one. The web app
   lists every connected host's; the TUI lists this daemon's. A project job's run
-  stays under the Inbox's Sessions, named for its job.
-- Chats stay off the Inbox's Sessions. A chat whose turn ended is never
+  stays under Home's Sessions, named for its job.
+- Chats stay off Home's Sessions. A chat whose turn ended is never
   something that needs you; a question or a permission prompt from one is, and
   shows in Needs you like any other. Opening it lands in Chat.
 - When a chat replies and you're away from the keyboard with no web app on

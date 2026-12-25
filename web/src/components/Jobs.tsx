@@ -344,7 +344,7 @@ export function JobPage({ name, host }: { name: string; host: string }) {
           {reportsTo(j) !== "auto" && (
             <>
               <dt>Reports</dt>
-              <dd>{reportsTo(j) === "chat" ? "In Chat, whatever its folder" : "In the Inbox, whatever its folder"}</dd>
+              <dd>{reportsTo(j) === "chat" ? "In Chat, whatever its folder" : "On Home, whatever its folder"}</dd>
             </>
           )}
         </dl>
@@ -522,11 +522,11 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
           <div className="seg" role="radiogroup" aria-label="Where its reports go">
             {(["auto", "chat", "inbox"] as const).map((r) => (
               <button key={r} role="radio" aria-checked={d.reports === r} className={`seg-item ${d.reports === r ? "on" : ""}`} onClick={() => set("reports", r)}>
-                {r === "auto" ? "by folder" : r === "chat" ? "in Chat" : "in the Inbox"}
+                {r === "auto" ? "by folder" : r === "chat" ? "in Chat" : "on Home"}
               </button>
             ))}
           </div>
-          <span className="field-about">By folder: a job in a project repo reports to the Inbox, anything else to Chat's Reports.</span>
+          <span className="field-about">By folder: a job in a project repo reports to Home, anything else to Chat's Reports.</span>
         </div>
         {err && (
           <p className="job-form-err" role="alert">
