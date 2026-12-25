@@ -27,7 +27,7 @@ use valkyrie_context::backlog::{self, Lead};
 use valkyrie_context::project;
 use valkyrie_proto::flow::{self, Branch, FlowState, Head, Seen};
 use valkyrie_proto::{
-    AgentState, DocKind, Item, ItemStatus, PromptSent, SessionId, SessionInfo, WorkSide,
+    AgentState, Doc, DocKind, Item, ItemStatus, PromptSent, SessionId, SessionInfo, WorkSide,
 };
 
 const EVERY: Duration = Duration::from_secs(5);
@@ -295,12 +295,30 @@ impl Registry {
         let Some(root) = item.parent.and_then(|p| items.iter().find(|i| i.id == p)) else {
             return Lead::default();
         };
+        // A doc is tied to the item its session joined last, so one the
+        // orchestrator wrote may sit under a piece it took (#587). It's known by
+        // its conversation, or by the name its launch gave it: a restart renumbers
+        // sessions and leaves the feature linked to none.
+        let wrote: Vec<u32> = self
+            .orchestrator_of(root, items)
+            .and_then(|id| self.get(id).ok())
+            .map(|s| self.plans_of(&s).iter().map(|p| p.id).collect())
+            .unwrap_or_default();
+        let launched_as = format!("#{} ", root.number);
+        let of_feature = |d: &Doc| {
+            d.item == Some(root.id)
+                || (root.children(items).iter().any(|c| d.item == Some(c.id))
+                    && (wrote.contains(&d.id)
+                        || d.session
+                            .as_ref()
+                            .is_some_and(|s| s.starts_with(&launched_as))))
+        };
         let docs = self.docs.locked().list().unwrap_or_default();
         Lead {
             session: self.driven(items).get(&item.id).copied(),
             docs: docs
                 .into_iter()
-                .filter(|d| d.kind == DocKind::Plan && d.id > 0 && d.item == Some(root.id))
+                .filter(|d| d.kind == DocKind::Plan && d.id > 0 && of_feature(d))
                 .map(|d| (d.id, d.title))
                 .collect(),
         }
@@ -914,6 +932,105 @@ mod tests {
             let said = edit(by, id, change.clone()).await.unwrap_err();
             assert!(said.contains("is for the user"), "#{id} {change}: {said}");
         }
+    }
+
+    /// Backlog #587: a doc is tied to the item its session joined last, so the
+    /// feature's plan may sit under a piece its orchestrator took. It's in the
+    /// brief all the same, after a daemon restart too; a piece's own plan isn't.
+    #[tokio::test]
+    async fn a_brief_names_the_orchestrators_plan_whichever_piece_it_was_on() {
+        let w = World::new("orchestrate-plan");
+        let root = w.item(None, &[]);
+        let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
+        let three = w.item(Some(root), &[]);
+        let (lead, builder) = (w.on(root), w.on(two));
+        lead.set_conversation(Some("conv-lead".into()));
+        builder.set_conversation(Some("conv-builder".into()));
+        let write = |by: &Arc<Session>, title: &str| {
+            let by = Arc::clone(by);
+            crate::context::AS_CALLER.with(|c| {
+                *c.borrow_mut() = Some(Box::new(move || crate::context::Caller {
+                    agent: Some("claude".into()),
+                    session: Some(Arc::clone(&by)),
+                    bridge: false,
+                    desktop: false,
+                }))
+            });
+            let new = valkyrie_proto::NewDoc {
+                cwd: w.repo.clone(),
+                title: title.into(),
+                kind: DocKind::Plan,
+                global: false,
+                body: "# Plan\n".into(),
+            };
+            let said = w.registry.write_doc(new, None).unwrap();
+            crate::context::AS_CALLER.with(|c| *c.borrow_mut() = None);
+            let Reply::Doc { doc } = said else {
+                panic!("no doc");
+            };
+            doc.item
+        };
+        let named = |registry: &Registry| {
+            let items = registry.backlog.locked().load();
+            let piece = items.iter().find(|i| i.id == three).unwrap();
+            let docs = registry.lead_of(piece, &items).docs;
+            let mut titles: Vec<String> = docs.into_iter().map(|(_, t)| t).collect();
+            titles.sort();
+            titles
+        };
+
+        assert_eq!(write(&lead, "on the feature"), Some(root));
+        // The orchestrator takes a piece, and plans the feature from there.
+        w.registry
+            .backlog
+            .locked()
+            .taken(
+                one,
+                lead.info().id,
+                w.registry.boot,
+                &[],
+                None,
+                None,
+                None,
+                5,
+            )
+            .unwrap();
+        assert_eq!(write(&lead, "on a piece"), Some(one));
+        assert_eq!(write(&builder, "the piece's own"), Some(two));
+        assert_eq!(named(&w.registry), ["on a piece", "on the feature"]);
+        w.ship(one);
+        assert_eq!(named(&w.registry), ["on a piece", "on the feature"]);
+
+        // Restarted: its session has another id, and the feature isn't linked to
+        // it. The name its launch gave it is what says whose plan it was.
+        let number = w.registry.backlog.locked().get(root).unwrap().number;
+        w.registry
+            .backlog
+            .locked()
+            .taken(
+                two,
+                lead.info().id,
+                w.registry.boot,
+                &[],
+                None,
+                None,
+                None,
+                6,
+            )
+            .unwrap();
+        lead.rename(Some(format!("#{number} work")));
+        assert_eq!(write(&lead, "from its launch"), Some(two));
+        let (again, _) = crate::new_registry(
+            w.dir.join("v2.sock"),
+            &w.dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            8,
+            false,
+        )
+        .unwrap();
+        assert_eq!(named(&again), ["from its launch", "on the feature"]);
     }
 
     /// A finished piece's session goes once it's been clean a while; one with

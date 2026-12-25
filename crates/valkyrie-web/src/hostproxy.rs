@@ -413,6 +413,9 @@ fn from_tungstenite(msg: tungstenite::Message) -> Option<Message> {
 }
 
 #[cfg(test)]
+mod frame_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

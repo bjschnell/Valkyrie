@@ -56,6 +56,9 @@ pub struct Sender {
     key: SigningKey,
     /// The public key browsers subscribe with (`applicationServerKey`).
     pub public: String,
+    /// Tests post to a push service of their own, which has no TLS.
+    #[cfg(test)]
+    pub(crate) plain_http: bool,
 }
 
 impl Sender {
@@ -75,7 +78,18 @@ impl Sender {
                 .build()?,
             key: SigningKey::from(secret),
             public,
+            #[cfg(test)]
+            plain_http: false,
         })
+    }
+
+    /// Whether `endpoint` may be posted to: over TLS only.
+    fn takes(&self, endpoint: &str) -> bool {
+        #[cfg(test)]
+        if self.plain_http && endpoint.starts_with("http://127.0.0.1:") {
+            return true;
+        }
+        endpoint.starts_with("https://")
     }
 
     /// Delivers `payload` to one browser. `topic` replaces an undelivered push with
@@ -88,10 +102,7 @@ impl Sender {
         urgency: Urgency,
         ttl: Duration,
     ) -> Result<Outcome> {
-        anyhow::ensure!(
-            sub.endpoint.starts_with("https://"),
-            "push endpoint isn't https"
-        );
+        anyhow::ensure!(self.takes(&sub.endpoint), "push endpoint isn't https");
         let ua_public = URL_SAFE_NO_PAD.decode(sub.p256dh.trim_end_matches('='))?;
         let auth = URL_SAFE_NO_PAD.decode(sub.auth.trim_end_matches('='))?;
         let body = encrypt(&ua_public, &auth, payload)?;

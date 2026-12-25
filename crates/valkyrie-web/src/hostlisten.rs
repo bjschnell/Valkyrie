@@ -7,6 +7,7 @@
 
 use crate::App;
 use crate::gate::{self, Gate, Me, Verdict};
+use crate::tailscale;
 use axum::serve::{IncomingStream, Listener};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -22,6 +23,33 @@ const RECHECK: Duration = Duration::from_secs(30);
 const WHOIS_WAIT: Duration = Duration::from_secs(3);
 /// Callers looked up at once, per address.
 const LOOKING: usize = 32;
+
+type AskMe = dyn Fn() -> Option<Me> + Send + Sync;
+type AskGate = dyn Fn(SocketAddr, &Me) -> Verdict + Send + Sync;
+
+/// What the listener asks Tailscale; tests answer for it.
+struct Tailnet {
+    /// This machine, or `None` without Tailscale.
+    me: Box<AskMe>,
+    /// The gate's verdict on a caller.
+    check: Box<AskGate>,
+    whois_wait: Duration,
+    recheck: Duration,
+}
+
+impl Tailnet {
+    fn live() -> Tailnet {
+        let gate = Gate::new();
+        Tailnet {
+            me: Box::new(|| gate::me(tailscale::command())),
+            check: Box::new(move |peer, me| {
+                gate.check(peer, me, |peer| gate::whois(tailscale::command(), peer))
+            }),
+            whois_wait: WHOIS_WAIT,
+            recheck: RECHECK,
+        }
+    }
+}
 
 /// A caller that passed the gate: its address and its node's name.
 #[derive(Clone, Debug)]
@@ -50,7 +78,7 @@ impl Gated {
     fn new(
         listener: TcpListener,
         app: Arc<App>,
-        gate: Arc<Gate>,
+        tailnet: Arc<Tailnet>,
         me: Me,
     ) -> std::io::Result<Gated> {
         let local = listener.local_addr()?;
@@ -75,10 +103,10 @@ impl Gated {
                     tracing::warn!(%peer, "host listener refused: too many callers at once");
                     continue;
                 };
-                let (gate, me, tx) = (gate.clone(), me.clone(), tx.clone());
+                let (tailnet, me, tx) = (tailnet.clone(), me.clone(), tx.clone());
                 tokio::spawn(async move {
                     let _permit = permit;
-                    if let Some(node) = admit(gate, me, peer).await {
+                    if let Some(node) = admit(tailnet, me, peer).await {
                         let _ = tx
                             .send((
                                 stream,
@@ -101,9 +129,10 @@ impl Gated {
 }
 
 /// The gate's verdict on `peer`: its node's name when it may go on.
-async fn admit(gate: Arc<Gate>, me: Me, peer: SocketAddr) -> Option<String> {
-    let look = tokio::task::spawn_blocking(move || gate.check(peer, &me, gate::whois));
-    match tokio::time::timeout(WHOIS_WAIT, look).await {
+async fn admit(tailnet: Arc<Tailnet>, me: Me, peer: SocketAddr) -> Option<String> {
+    let wait = tailnet.whois_wait;
+    let look = tokio::task::spawn_blocking(move || (tailnet.check)(peer, &me));
+    match tokio::time::timeout(wait, look).await {
         Ok(Ok(Verdict::In { node })) => Some(node),
         Ok(Ok(Verdict::Out(why))) => {
             tracing::warn!(%peer, "host listener refused {why}");
@@ -150,13 +179,20 @@ const NO_TAILSCALE: &str = "Tailscale isn't running or is logged out here";
 /// change. Without Tailscale nothing binds, and it looks again later. Each look
 /// it tells the daemon where it listens, for the web server page (backlog #489).
 pub(crate) async fn keep(app: Arc<App>, port: u16) {
-    let gate = Arc::new(Gate::new());
+    keep_on(app, port, Arc::new(Tailnet::live())).await
+}
+
+async fn keep_on(app: Arc<App>, port: u16, tailnet: Arc<Tailnet>) {
     let mut bound: Option<(Me, Vec<tokio::task::JoinHandle<()>>)> = None;
     let mut said: Option<String> = None;
     // Where it listens, or why not, as the daemon is told.
     let mut told: (Vec<String>, Option<String>) = (Vec::new(), Some(NO_TAILSCALE.into()));
     loop {
-        let me = tokio::task::spawn_blocking(gate::me).await.ok().flatten();
+        let ask = tailnet.clone();
+        let me = tokio::task::spawn_blocking(move || (ask.me)())
+            .await
+            .ok()
+            .flatten();
         if bound.as_ref().map(|(m, _)| m) != me.as_ref() {
             if let Some((_, tasks)) = bound.take() {
                 tasks.iter().for_each(|t| t.abort());
@@ -176,7 +212,7 @@ pub(crate) async fn keep(app: Arc<App>, port: u16) {
                                 let gated = match Gated::new(
                                     listener,
                                     app.clone(),
-                                    gate.clone(),
+                                    tailnet.clone(),
                                     me.clone(),
                                 ) {
                                     Ok(gated) => gated,
@@ -218,7 +254,7 @@ pub(crate) async fn keep(app: Arc<App>, port: u16) {
             }
         }
         tell(&app.socket, &told).await;
-        tokio::time::sleep(RECHECK).await;
+        tokio::time::sleep(tailnet.recheck).await;
     }
 }
 
@@ -233,3 +269,6 @@ async fn tell(socket: &std::path::Path, (addrs, note): &(Vec<String>, Option<Str
         tracing::debug!("host listener: couldn't tell the daemon where it listens: {e:#}");
     }
 }
+
+#[cfg(test)]
+mod gated_tests;

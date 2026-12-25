@@ -941,6 +941,9 @@ fn now_ms() -> u64 {
 }
 
 #[cfg(test)]
+mod wording_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use valkyrie_proto::AgentStatus;
