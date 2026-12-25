@@ -73,7 +73,11 @@ export function editPatch(change: Extract<ItemChange, { do: "edit" }>): Partial<
   if (change.body != null) patch.body = change.body.trim();
   if (change.kind != null) patch.kind = change.kind;
   if (change.cwd !== undefined) patch.project = change.cwd ?? undefined;
-  if (change.priority != null) patch.priority = change.priority;
+  if (change.priority != null) {
+    patch.priority = change.priority;
+    // The daemon clears a hand-made place when the priority changes (#579).
+    patch.place = undefined;
+  }
   if (change.blocked_by !== undefined) patch.blocked_by = [...new Set(change.blocked_by)].sort((a, b) => a - b);
   if (change.parent !== undefined) patch.parent = change.parent || undefined;
   return patch;

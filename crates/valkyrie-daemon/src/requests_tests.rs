@@ -70,6 +70,7 @@ const NEVER_REFUSED: &[&str] = &[
     "supervisor_watch",
     "deleted_docs",
     "free_disk",
+    "memory",
 ];
 
 /// What was asked, by its name on the wire, and whether it was ever answered
@@ -602,6 +603,10 @@ async fn typing(w: &World, _: &Path) {
     c.input(id, b"two\n".to_vec()).unwrap();
     shows("<two> 14 70").await;
     refused(c.dump(NOBODY).await, "no session 9999");
+    // The same, but answered.
+    c.type_keys(id, b"typed\n".to_vec()).await.unwrap();
+    shows("<typed>").await;
+    refused(c.type_keys(NOBODY, b"x".to_vec()).await, "no session 9999");
     let (_, _, rows) = c.scrollback(id, ScrollAnchor::Up(0)).await.unwrap();
     assert!(!rows.is_empty());
     refused(
@@ -940,6 +945,7 @@ async fn launches(w: &World, repo: &Path) {
     let (_, left) = prune(true).await.unwrap();
     assert!(!old.exists(), "{left:?}");
     c.free_disk().await.unwrap();
+    c.low_memory().await.unwrap();
 }
 
 /// A session on an item whose pull request conflicts, as the PR poll finds it.

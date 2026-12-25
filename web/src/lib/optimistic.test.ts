@@ -107,6 +107,13 @@ describe("editPatch", () => {
     });
     expect(editPatch({ do: "edit" })).toEqual({});
   });
+
+  it("clears a hand-made place with a new priority, as the daemon does", () => {
+    const placed = item(1, { priority: "p2", place: { band: 0, at: 5 } });
+    const [after] = overlay({ ...raw(), items: [placed] }, [{ t: "item", id: 1, patch: editPatch({ do: "edit", priority: "p1" }) }]).items;
+    expect(after.priority).toBe("p1");
+    expect(after.place).toBeUndefined();
+  });
 });
 
 describe("statusDone", () => {

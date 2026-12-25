@@ -7579,6 +7579,23 @@ impl App {
                     false => format!("#{} is the feature orchestrator's again", item.number),
                 });
             }
+            Do::Place(id, to) => {
+                let change = ItemChange::Place { to };
+                let (item, _) = self.client.change_item(id, change).await?;
+                if to == valkyrie_proto::PlaceAt::Priority {
+                    self.say(format!("#{} back in priority order", item.number));
+                }
+                // Shown now, not at the next push, and the cursor stays on it.
+                for (id, place) in valkyrie_proto::place(&self.items, id, to).unwrap_or_default() {
+                    if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
+                        i.place = place;
+                    }
+                }
+                let at = self.backlog_rows().iter().position(|(_, i)| i.id == id);
+                if let (Some(page), Some(at)) = (&mut self.backlog, at) {
+                    page.cursor = at;
+                }
+            }
             Do::Delete(id) => {
                 let (item, _) = self.client.delete_item(id).await?;
                 self.say(format!("deleted #{} {}", item.number, item.title));
@@ -16566,6 +16583,71 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Backlog #579: `<` tells the daemon which item to go before, and the cursor
+    /// stays on the one moved, before the daemon's next push.
+    #[tokio::test]
+    async fn a_moved_item_keeps_the_cursor_and_tells_the_daemon_its_neighbour() {
+        use valkyrie_proto::codec::{read_frame, write_frame};
+        use valkyrie_proto::{ClientMsg, ItemChange, PlaceAt, Reply};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let socket = dir.join("s.sock");
+        valkyrie_proto::ensure_private_dir(&dir).unwrap();
+        // Windows' accept takes `&mut`.
+        #[cfg_attr(unix, allow(unused_mut))]
+        let mut listener = valkyrie_proto::ipc::Listener::bind(&socket).unwrap();
+        let items: Vec<Item> = (1..=4)
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "number": id, "title": format!("Item {id}"), "status": "open",
+                    "by": "human", "project": "/r/app", "created": 0, "updated": 0,
+                }))
+                .unwrap()
+            })
+            .collect();
+        let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let theirs = items.clone();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut rd, mut wr) = tokio::io::split(stream);
+            while let Ok(Some(msg)) = read_frame::<_, ClientMsg>(&mut rd).await {
+                let ClientMsg::ChangeItem { req, id, change } = msg else {
+                    continue;
+                };
+                tx.send((id, change)).unwrap();
+                let item = theirs.iter().find(|i| i.id == id).unwrap().clone();
+                let reply = Reply::Item {
+                    item: Box::new(item),
+                    note: None,
+                };
+                let ok = ServerMsg::Ok { req, reply };
+                if write_frame(&mut wr, &ok).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let (client, _) = Client::connect(&socket).await.unwrap();
+        let mut app = App::new(client, PathBuf::new());
+        app.settings = Settings::default();
+        app.items = items;
+        let mut page = backlog::Page::default();
+        page.cursor = 3;
+        app.backlog = Some(page);
+        let ids = |app: &App| -> Vec<u32> { app.backlog_rows().iter().map(|r| r.1.id).collect() };
+        for (keys, to, order, cursor) in [
+            (&b"<"[..], PlaceAt::Before { id: 3 }, [1, 2, 4, 3], 2),
+            (b"<<", PlaceAt::Top, [4, 1, 2, 3], 0),
+            (b">>>", PlaceAt::After { id: 3 }, [1, 2, 3, 4], 3),
+            (b"P", PlaceAt::Priority, [1, 2, 3, 4], 3),
+        ] {
+            app.backlog_keys(keys).await;
+            assert_eq!(asked.recv().await, Some((4, ItemChange::Place { to })));
+            assert_eq!(ids(&app), order);
+            assert_eq!(app.backlog.as_ref().unwrap().cursor, cursor);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Alt-a opens the backlog page typing a new bug, from a session, tab mode or
     /// home; ↩ adds it and Esc or ^C cancels, and either goes back where it began.
     /// Nothing after the ↩ in the same read runs as a page command, a pasted line
@@ -16607,6 +16689,7 @@ mod tests {
                             .filter(|m| matches!(m, ClientMsg::AddItem { item, .. } if item.body != "fail"))
                             .count() as u32;
                         let item = Item {
+                            place: None,
                             parent: None,
                             pr_merged: false,
                             priority: Default::default(),
@@ -16661,6 +16744,7 @@ mod tests {
         app.on_push(ServerMsg::Items {
             launches: Vec::new(),
             items: vec![Item {
+                place: None,
                 parent: None,
                 pr_merged: false,
                 priority: Default::default(),
@@ -16836,6 +16920,7 @@ mod tests {
         let mut app = App::new(client, PathBuf::new());
         app.settings = Settings::default();
         let item = |id: u32, title: &str, status: valkyrie_proto::ItemStatus| Item {
+            place: None,
             parent: None,
             pr_merged: false,
             priority: Default::default(),
@@ -20016,6 +20101,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-bpanel-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
         let waiting = Item {
+            place: None,
             parent: None,
             pr_merged: false,
             priority: Default::default(),

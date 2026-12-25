@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use valkyrie_proto::{
-    Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, SessionId,
+    Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, PlaceAt, SessionId,
 };
 
 /// Longest body kept: room for a bug report with its logs, not a whole file.
@@ -168,6 +168,7 @@ impl Backlog {
             body,
             kind: new.kind,
             priority: new.priority,
+            place: None,
             blocked_by,
             parent,
             pr_merged: false,
@@ -325,6 +326,32 @@ impl Backlog {
         Ok(kept)
     }
 
+    /// Puts `item` at `to` in the order. `updated` stays: nothing about the item
+    /// itself changed, and its age is on every row.
+    fn place(&self, mut item: Item, to: PlaceAt) -> Result<Item> {
+        if item.closed() {
+            bail!(
+                "#{} is {}; reopen it first",
+                item.number,
+                item.status.as_str()
+            );
+        }
+        let mut items = self.load();
+        let Some(places) = valkyrie_proto::place(&items, item.id, to) else {
+            bail!("the item to put #{} beside is gone", item.number);
+        };
+        for (id, place) in places {
+            if id == item.id {
+                item.place = place;
+                self.write(&item)?;
+            } else if let Some(other) = items.iter_mut().find(|i| i.id == id) {
+                other.place = place;
+                self.write(other)?;
+            }
+        }
+        Ok(item)
+    }
+
     pub fn change(&self, id: u32, change: &ItemChange, now: u64) -> Result<Item> {
         let mut item = self.get(id)?;
         match change {
@@ -369,8 +396,12 @@ impl Backlog {
                         );
                     }
                 }
-                if let Some(priority) = priority {
+                if let Some(priority) = priority
+                    && item.priority != *priority
+                {
                     item.priority = *priority;
+                    // The newer word on where it goes.
+                    item.place = None;
                 }
                 if let Some(ids) = blocked_by {
                     item.blocked_by = blockers(id, ids, &item.blocked_by, &items)?;
@@ -443,6 +474,7 @@ impl Backlog {
                 }
                 item.mine = *on;
             }
+            ItemChange::Place { to } => return self.place(item, *to),
             ItemChange::Status { status } => {
                 // Shipped or dropped before the user accepted it (an agent's own
                 // work, shipped by the user's confirm): reopened, it's proposed
@@ -2322,6 +2354,7 @@ mod tests {
             parent: None,
             pr_merged: false,
             priority: Default::default(),
+            place: None,
             blocked_by: Vec::new(),
             id,
             number: id,
@@ -2551,5 +2584,86 @@ mod tests {
         // Not the user's words, either of them.
         assert!(is_brief(&text));
         assert!(crate::extract::injected(&review_found(url, "x")));
+    }
+
+    /// Backlog #579.
+    #[test]
+    fn a_place_wins_over_priority_until_the_priority_changes() {
+        let t = Temp::new();
+        let b = Backlog::new(t.path().join("backlog"));
+        let add = |priority| {
+            let new = NewItem {
+                priority,
+                ..new("x", "", ItemKind::Bug)
+            };
+            b.add(&new, "human", 1).unwrap().id
+        };
+        let (one, two, low) = (add(Priority::P1), add(Priority::P1), add(Priority::P3));
+        let ids = || {
+            let mut items = b.load();
+            let all = items.clone();
+            items.sort_by(valkyrie_proto::order(&all));
+            items.iter().map(|i| i.id).collect::<Vec<_>>()
+        };
+        let put = |id, to| b.change(id, &ItemChange::Place { to }, 9);
+        let edit = |id, priority| {
+            let edit = ItemChange::Edit {
+                title: None,
+                body: None,
+                kind: None,
+                cwd: None,
+                priority: Some(priority),
+                blocked_by: None,
+                parent: None,
+            };
+            b.change(id, &edit, 9).unwrap()
+        };
+        assert_eq!(ids(), [one, two, low]);
+        let placed = put(low, PlaceAt::Before { id: two }).unwrap();
+        assert_eq!(ids(), [one, low, two]);
+        // Its priority and its age stay.
+        assert_eq!((placed.priority, placed.updated), (Priority::P3, 1));
+        // The same priority again is no change; another clears the place.
+        assert!(edit(low, Priority::P3).place.is_some());
+        assert_eq!(ids(), [one, low, two]);
+        assert_eq!(edit(low, Priority::P2).place, None);
+        assert_eq!(ids(), [one, two, low]);
+
+        put(low, PlaceAt::Top).unwrap();
+        assert_eq!(ids(), [low, one, two]);
+        assert_eq!(put(low, PlaceAt::Priority).unwrap().place, None);
+        assert_eq!(ids(), [one, two, low]);
+
+        let gone = put(low, PlaceAt::Before { id: 99 }).unwrap_err();
+        assert!(gone.to_string().contains("is gone"), "{gone}");
+        let ship = ItemChange::Status {
+            status: ItemStatus::Shipped,
+        };
+        b.change(low, &ship, 9).unwrap();
+        assert!(put(low, PlaceAt::Top).is_err(), "a done one has no order");
+    }
+
+    /// Drops that fill a gap spread the placed items around it, on disk too.
+    #[test]
+    fn a_full_gap_is_spread_out_and_written() {
+        let t = Temp::new();
+        let b = Backlog::new(t.path().join("backlog"));
+        for _ in 0..40 {
+            b.add(&new("x", "", ItemKind::Bug), "human", 1).unwrap();
+        }
+        let all = b.load();
+        for i in &all[2..] {
+            let to = PlaceAt::Before { id: all[1].id };
+            b.change(i.id, &ItemChange::Place { to }, 9).unwrap();
+        }
+        let mut items = b.load();
+        items.sort_by(valkyrie_proto::order(&b.load()));
+        let got: Vec<u32> = items.iter().map(|i| i.id).collect();
+        let want: Vec<u32> = [&all[..1], &all[2..], &all[1..2]]
+            .concat()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(got, want);
     }
 }
