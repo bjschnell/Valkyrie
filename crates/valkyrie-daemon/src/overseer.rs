@@ -1,4 +1,5 @@
-//! The supervisor session (ADR-0019 §10, backlog #236): one Claude session the
+//! The orchestrator (ADR-0019 §10, backlog #236), named the supervisor session
+//! until #584 and still that on the wire and in stored state: one Claude session the
 //! user starts on demand that reads every other agent session and prompts the
 //! idle ones. The daemon keeps it to that: there's never more than one, its
 //! typing into another session is dropped unless that session's agent is idle or
@@ -18,12 +19,12 @@ use std::sync::Arc;
 use valkyrie_proto::{AgentState, Reply, SessionId, Size, SpawnSpec};
 
 /// The name its tab gets.
-pub(crate) const NAME: &str = "supervisor";
+pub(crate) const NAME: &str = "orchestrator";
 
 /// What it's told it is, as its system prompt. Fixed: nothing the user or another
 /// agent wrote goes in.
 const ROLE: &str = "\
-You are the Valkyrie supervisor session: the one agent that oversees every other \
+You are the Valkyrie orchestrator: the one agent that oversees every other \
 agent session this Valkyrie daemon runs, across repositories, for the user.
 
 What you can do:
@@ -43,7 +44,7 @@ it waits on is the user's to answer. Say so and leave it.
 - Prompt only to move work the user already set going: unstick an agent that \
 stopped short, point it at a red or conflicting pull request, tell it what \
 another agent changed. Don't hand out new work the user didn't ask for.
-- Keep prompts short and specific, and say they come from the supervisor session.
+- Keep prompts short and specific, and say they come from the orchestrator.
 - When something needs the user (a decision, an approval, anything risky), tell \
 the user here instead of acting.
 
@@ -66,7 +67,7 @@ impl Registry {
         env: Vec<(String, Option<String>)>,
         peer: Option<Peer>,
     ) -> Result<Reply> {
-        self.vouch(peer, "starting the supervisor session")?;
+        self.vouch(peer, "starting the orchestrator")?;
         // One at a time, so two starts can't both find none and each spawn one.
         let _one = self.overseer_start.locked();
         if let Some(s) = self.overseer() {
@@ -98,7 +99,7 @@ impl Registry {
         };
         let session = self.get(info.id)?;
         session.make_supervisor();
-        tracing::info!(session = info.id, "started the supervisor session");
+        tracing::info!(session = info.id, "started the orchestrator");
         Ok(Reply::Session {
             info: Box::new(session.info()),
         })
@@ -160,7 +161,7 @@ impl Registry {
     /// session, one line each.
     pub(crate) fn roster(&self, me: SessionId) -> String {
         let mut text = String::from(
-            "Valkyrie supervisor roster (live agent sessions; prompt only idle or done ones):",
+            "Valkyrie orchestrator roster (live agent sessions; prompt only idle or done ones):",
         );
         let mut any = false;
         for s in self.listed() {
@@ -346,11 +347,11 @@ mod tests {
         let Reply::Text { text } = registry.siblings(me.id).unwrap() else {
             panic!("no text");
         };
-        assert!(text.starts_with("Valkyrie supervisor roster"), "{text}");
+        assert!(text.starts_with("Valkyrie orchestrator roster"), "{text}");
         let Reply::Text { text } = registry.siblings(idle.id).unwrap() else {
             panic!("no text");
         };
-        assert!(!text.contains("supervisor roster"), "{text}");
+        assert!(!text.contains("orchestrator roster"), "{text}");
 
         // It may type into an idle agent, not a busy one or a human's shell.
         assert!(registry.overseer_may_type(&me, &idle).is_ok());

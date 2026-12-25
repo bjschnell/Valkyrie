@@ -22,6 +22,7 @@ export function paletteKey(e: KeyLike, mac: boolean, terminal: boolean): boolean
 export type Do =
   | { go: string }
   | { sheet: true }
+  | { orchestrator: true }
   | { look: string }
   | { decision: Decision }
   | { item: number };
@@ -77,6 +78,14 @@ export function entries(s: Sources): Entry[] {
   // What only moves you comes first, so Enter on an unsearched palette never accepts.
   out.push(
     { key: "new-session", group: "Actions", label: "New session", also: "start launch agent shell terminal", do: { go: "#/new" } },
+    {
+      key: "orchestrator",
+      group: "Actions",
+      label: "Open the orchestrator",
+      sub: "one agent that oversees all your sessions",
+      also: "supervisor session start launch overseer manage",
+      do: { orchestrator: true },
+    },
     { key: "start-agents", group: "Actions", label: "Start agents", also: "several many batch tasks", do: { go: "#/start" } },
     { key: "new-item", group: "Actions", label: "New backlog item", also: "add todo", do: { go: "#/backlog/new" } },
     { key: "shortcuts", group: "Actions", label: "Keyboard shortcuts", also: "keys help ?", do: { sheet: true } },

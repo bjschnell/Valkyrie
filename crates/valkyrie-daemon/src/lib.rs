@@ -2747,7 +2747,7 @@ impl Registry {
             && let Err(why) = self.overseer_may_type(from, to)
         {
             to.log_refused_supervisor(&why);
-            anyhow::bail!("the supervisor session can't type there: {why}");
+            anyhow::bail!("the orchestrator can't type there: {why}");
         }
         if from.is_some() {
             self.log_overseer_input(to, data);

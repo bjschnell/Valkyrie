@@ -12,7 +12,7 @@ import { allowRows, isNegative, weakSummary } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
-import { answer, answerAll, closeOut, findSession, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
+import { answer, answerAll, closeOut, findSession, kill, openOrchestrator, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
 import { Chevron, Eye, Gear, Plus } from "./icons";
@@ -28,6 +28,7 @@ import { Backdrop } from "./Backdrop";
 import { Mark, Wordmark } from "./Logo";
 import { usePageKeys } from "../lib/pageKeys";
 import { TutorButton } from "./Tutor";
+import { OrchestratorRow, useOrchestratorRuns } from "./Orchestrator";
 import { ReportRow } from "./Reports";
 import { inboxReports, reportHash } from "../lib/reports";
 import { inInbox, runLabel } from "../lib/runs";
@@ -104,12 +105,16 @@ export function Inbox({
       .map(([host, h]) => ({ host, reports: h.reports })),
   );
   // What j/k move through, in the order they're drawn: `new` for New session,
+  // `orchestrator` for the row that starts it,
   // keys (`s<id>` for a waiting session's card), `p<id>` for a report (`p<id>@box`
   // for another host's), `r<id>` for a row under Sessions, `u<host>` for a host
   // to pair (#554): under Needs you, never in its count.
   const unpaired = useUnpaired();
+  // Offered while none runs (#584); running, it's a row under Sessions.
+  const orchestrator = useOrchestratorRuns() === false;
   const order = [
     ...(wide ? ["new"] : []),
+    ...(orchestrator ? ["orchestrator"] : []),
     ...needs.map((a) => a.key),
     ...unpaired.map((h) => `u${h}`),
     ...reports.map(({ r, host }) => `p${sessionKey(r.id, host)}`),
@@ -132,6 +137,7 @@ export function Inbox({
   };
   const open = () => {
     if (selected === "new") return void (location.hash = "#/new");
+    if (selected === "orchestrator") return void openOrchestrator();
     const toPair = unpaired.find((h) => selected === `u${h}`);
     if (toPair) return openPairing(toPair);
     const at = sessionOf(selected);
@@ -173,6 +179,7 @@ export function Inbox({
       a: to(HASH.history),
       h: to(HASH.history),
       s: to(HASH.supervisor),
+      O: () => void openOrchestrator(),
       "/": () => (home ? focusComposer() : (location.hash = HASH.search)),
       ",": to("#/settings"),
       j: () => pick(sel + 1),
@@ -252,6 +259,7 @@ export function Inbox({
             </button>
           </div>
         )}
+        {orchestrator && <OrchestratorRow picked={selected === "orchestrator"} keyed={wide} />}
         <section>
           <h2 className="section-title">
             Needs you <span className="count">{needs.length}</span>
