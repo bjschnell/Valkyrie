@@ -62,13 +62,16 @@ impl Registry {
         // Every log since the epoch would be a long read for one answer.
         let since = since.max(now.saturating_sub(digest::LONGEST_MS));
         let around = self.around();
-        let held = self.held_merges();
+        let mut held = self.held_merges();
+        let prs = self.watching.locked().all();
+        let unchecked = valkyrie_proto::flow::unchecked(&around.items, &prs);
+        held.extend(unchecked.map(|(_, url)| url.to_owned()));
         let dir = self.host.transcript_dir.clone();
         let mut digest = tokio::task::spawn_blocking(move || {
             let runs = read_runs(&dir, since, now, digest::read_run);
             let known = around.known();
             let (entries, mut moves) = digest::build(&runs, &known, now);
-            // From a session that ended: its row can't say the review holds it.
+            // From a session that ended: its row can't say a review or checks hold it.
             moves.retain(
                 |m| !matches!(&m.door, valkyrie_proto::Door::Pr { url } if held.contains(url)),
             );
