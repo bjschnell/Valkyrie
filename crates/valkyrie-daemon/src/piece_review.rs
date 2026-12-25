@@ -8,9 +8,11 @@
 //!
 //! Until then nobody is asked to merge it (`PieceReview::holds`), for `HOLD` from
 //! the green read at most, the wait for a turn included. A head that only merges
-//! its base in keeps its verdict. It costs quota, so it's off unless
-//! `piece_reviews = on` (backlog #634). Off, the week's quota past `quota_hold`,
-//! and the supervisor or Context off start no review and hold nothing.
+//! its base in keeps its verdict. Each feature says whether its pieces are
+//! reviewed (`Item::reviews`), else `piece_reviews` does, off by default since a
+//! review costs quota (backlog #634). Off, past `quota_hold` or `FIVE_HOUR_HOLD`,
+//! after `MOST` reviews of a pull request, or with the supervisor or Context off,
+//! no review starts and none is waited for.
 
 use crate::Registry;
 use crate::context::Peer;
@@ -55,6 +57,14 @@ const IDLE: u64 = 10 * MINUTE;
 const TYPING: u64 = MINUTE;
 /// Rounds with findings before it's someone else's to settle.
 const ROUNDS: u32 = 2;
+/// Reviews started on one pull request, whatever they found: each costs about as much
+/// as an agent's turn on the piece (backlog #635).
+const MOST: u32 = 2;
+/// The share of the five-hour window past which none starts: a review can take a good
+/// part of what's left, and that's the user's own work first.
+const FIVE_HOUR_HOLD: u8 = 70;
+/// The model a Claude reviewer runs on, in place of the piece's own.
+const MODEL_KEY: &str = "review_model";
 /// Longest answer: it becomes a note on the item.
 const MAX_ANSWER: usize = 3500;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -110,6 +120,9 @@ struct Track {
     green_ms: u64,
     /// Reviews that found something.
     rounds: u32,
+    /// Reviews started on it.
+    #[serde(default)]
+    started: u32,
     /// What the last of them found.
     found: Option<String>,
     /// `HOLD` was over when it answered.
@@ -203,8 +216,10 @@ impl Book {
         }
     }
 
-    fn enabled(&self) -> bool {
-        self.on.unwrap_or_else(on)
+    /// Whether `piece`'s pull request is reviewed: as its feature says, else
+    /// as the setting does.
+    fn enabled(&self, piece: &Item, items: &[Item]) -> bool {
+        chosen(piece, items).unwrap_or_else(|| self.on.unwrap_or_else(on))
     }
 
     /// Lets `url`'s reviewer go, if one is at work.
@@ -227,12 +242,27 @@ pub(crate) fn on() -> bool {
     }
 }
 
-/// The agent and model a piece's reviewer runs on: the piece's own.
-fn reviewer_for(item: &Item) -> (String, String) {
-    item.launch.as_ref().map_or_else(
+/// What the feature `piece` is under says of reviews, if it does.
+fn chosen(piece: &Item, items: &[Item]) -> Option<bool> {
+    items.iter().find(|i| Some(i.id) == piece.parent)?.reviews
+}
+
+/// The agent and model a piece's reviewer runs on: the piece's own, but for the
+/// model `review_model` names for Claude's.
+fn reviewer_for(item: &Item, claude_model: Option<String>) -> (String, String) {
+    let (agent, model) = item.launch.as_ref().map_or_else(
         || ("claude".into(), String::new()),
         |l| (l.agent.clone(), l.model.clone()),
-    )
+    );
+    match claude_model.filter(|m| agent == "claude" && !m.is_empty()) {
+        Some(cheaper) => (agent, cheaper),
+        None => (agent, model),
+    }
+}
+
+/// `review_model` from `settings.toml`.
+fn review_model() -> Option<String> {
+    valkyrie_proto::setting(MODEL_KEY).map(|v| v.trim().trim_matches('"').to_owned())
 }
 
 /// Runs `git args` in `dir` with the user's own config, so a fetch finds their
@@ -404,10 +434,13 @@ impl Registry {
 
     /// Whether Valkyrie may start or type a review for `item` now: never for a
     /// piece the user keeps for themselves (backlog #572).
-    fn may_review(&self, item: &Item, now: u64) -> bool {
-        let (agent, _) = reviewer_for(item);
-        let on = self.piece_reviews.locked().enabled();
-        on && !item.kept() && self.may_type() && self.quota_held(&agent, now / 1000).is_none()
+    fn may_review(&self, item: &Item, items: &[Item], now: u64) -> bool {
+        let (agent, _) = reviewer_for(item, None);
+        let on = self.piece_reviews.locked().enabled(item, items);
+        on && !item.kept()
+            && self.may_type()
+            && self.quota_held(&agent, now / 1000).is_none()
+            && !self.five_hour_past(&agent, FIVE_HOUR_HOLD, now / 1000)
     }
 
     /// The PR poll read `pr` at `url` for `item`, asked at `asked_ms`: a new green
@@ -450,7 +483,7 @@ impl Registry {
             Some(PrSeen::Open { green: true, .. })
         );
         let now = crate::session::now_ms();
-        let may = self.may_review(item, now);
+        let may = self.may_review(item, items, now);
         {
             let mut book = self.piece_reviews.locked();
             let same = book
@@ -475,7 +508,7 @@ impl Registry {
                     t.to(
                         if !may {
                             State::Skipped
-                        } else if t.rounds >= ROUNDS {
+                        } else if t.rounds >= ROUNDS || t.started >= MOST {
                             State::Unsettled("changed since its last review".into())
                         } else {
                             State::Queued
@@ -667,7 +700,7 @@ impl Registry {
         };
         let mut t = was.clone();
         match &was.state {
-            State::Queued if !self.may_review(item, now) => t.to(State::Skipped, now),
+            State::Queued if !self.may_review(item, items, now) => t.to(State::Skipped, now),
             State::Queued if was.overdue(now) => t.to(State::Late, now),
             State::Running {
                 session,
@@ -679,7 +712,7 @@ impl Registry {
                     .ok()
                     .filter(|s| !s.exited())
                     .map(|s| (s.resting(), s.info().status.since_ms));
-                if item.kept() || !self.piece_reviews.locked().enabled() {
+                if item.kept() || !self.piece_reviews.locked().enabled(item, items) {
                     t.to(State::Skipped, now);
                 } else if was.boot != self.boot {
                     // It went with the daemon, unanswered: it takes its turn again.
@@ -701,7 +734,7 @@ impl Registry {
             }
             // Turned off, or past the quota: no fix would be reviewed, so none is
             // waited for.
-            State::Found { .. } if !self.may_review(item, now) => {
+            State::Found { .. } if !self.may_review(item, items, now) => {
                 t.to(State::Unsettled("its review found problems".into()), now)
             }
             State::Found { told } => self.tell_found(url, item, &mut t, told.clone(), now),
@@ -787,7 +820,7 @@ impl Registry {
             .iter()
             .find(|i| i.id == t.item)
             .context("its item is gone")?;
-        let (agent, model) = reviewer_for(item);
+        let (agent, model) = reviewer_for(item, review_model());
         let (repo, at, head) = (t.project.clone(), url.to_owned(), t.head.clone());
         let dir = tokio::task::spawn_blocking(move || check_out(&repo, &at, &head)).await??;
         let brief = backlog::review_brief(item, url, t.found.as_deref());
@@ -808,6 +841,7 @@ impl Registry {
         match book.prs.get_mut(url) {
             Some(now_at) if now_at.state == State::Queued && now_at.head == t.head => {
                 (now_at.boot, now_at.checkout) = (boot, Some(dir));
+                now_at.started += 1;
                 now_at.to(
                     State::Running {
                         session: info.id,
@@ -1306,6 +1340,107 @@ mod tests {
         w.tick(0).await;
         assert!(w.registry.review_shown(URL).is_none());
         assert!(w.reviewer().is_none());
+    }
+
+    /// Backlog #635: a feature's own choice goes over the setting, either way, and
+    /// one turned off ends its review under way.
+    #[tokio::test]
+    async fn a_feature_says_whether_its_pieces_are_reviewed() {
+        let w = World::new("chosen");
+        w.registry.piece_reviews.locked().on = Some(false);
+        let feature = {
+            let b = w.registry.backlog.locked();
+            b.get(w.piece).unwrap().parent.unwrap()
+        };
+        let choose = |on| {
+            let b = w.registry.backlog.locked();
+            b.change(feature, &ItemChange::Reviews { on }, 2).unwrap();
+        };
+        let one = w.commit("a", "1\n");
+        w.read(&one, true).await;
+        w.tick(0).await;
+        assert!(w.reviewer().is_none(), "off by the setting");
+
+        choose(true);
+        let two = w.commit("a", "2\n");
+        w.read(&two, true).await;
+        w.tick(0).await;
+        assert!(w.reviewer().is_some() && w.shown().0);
+
+        w.registry.piece_reviews.locked().on = Some(true);
+        choose(false);
+        w.tick(0).await;
+        assert_eq!(w.track().state, State::Skipped);
+        assert!(w.registry.held_merges().is_empty());
+    }
+
+    /// Backlog #635: near the five-hour limit none starts and no merge waits; once
+    /// the window resets the next head is reviewed.
+    #[tokio::test]
+    async fn none_starts_near_the_five_hour_limit() {
+        let w = World::new("five-hours");
+        let now = crate::session::now_ms() / 1000;
+        let window = |used: u8, resets: u64| {
+            let q = serde_json::json!({"at": now,
+                "limits": [{"name": "five_hour", "used": used, "resets_at": resets}]});
+            let q = serde_json::from_value(q).unwrap();
+            w.registry.quota.send_replace(Some(Arc::new(q)));
+        };
+        let mut n = 0;
+        for (used, resets, starts) in [
+            (FIVE_HOUR_HOLD, now + 900, false),
+            (FIVE_HOUR_HOLD - 1, now + 900, true),
+            (99, now - 1, true),
+        ] {
+            n += 1;
+            window(used, resets);
+            let head = w.commit("a", &format!("{n}\n"));
+            w.read(&head, true).await;
+            w.tick(0).await;
+            assert_eq!(w.reviewer().is_some(), starts, "{used}% until {resets}");
+            assert_eq!(!w.registry.held_merges().is_empty(), starts);
+        }
+        assert!(!w.registry.five_hour_past("copilot", 0, now));
+    }
+
+    /// Backlog #635: a pull request gets `MOST` reviews, passed or not.
+    #[tokio::test]
+    async fn a_pull_request_is_reviewed_so_often_and_no_more() {
+        let w = World::new("most");
+        for n in 0..MOST {
+            let head = w.commit("a", &format!("{n}\n"));
+            w.read(&head, true).await;
+            w.tick(0).await;
+            w.answer(&w.reviewer().unwrap(), true, "all of it").unwrap();
+        }
+        let more = w.commit("a", "more\n");
+        w.read(&more, true).await;
+        w.tick(0).await;
+        assert!(w.reviewer().is_none());
+        assert_eq!(
+            w.shown(),
+            (false, "changed since its last review".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_reviewers_model_is_the_pieces_unless_set() {
+        let mut item: Item = serde_json::from_value(serde_json::json!({
+            "id": 1, "number": 1, "title": "x", "status": "open", "by": "human",
+            "created": 1, "updated": 1,
+        }))
+        .unwrap();
+        let on = |item: &Item, m: &str| reviewer_for(item, Some(m.to_owned()));
+        assert_eq!(on(&item, "sonnet"), ("claude".into(), "sonnet".into()));
+        let ran = |agent: &str, model: &str| valkyrie_proto::ItemLaunch {
+            agent: agent.into(),
+            model: model.into(),
+        };
+        item.launch = Some(ran("claude", "opus"));
+        assert_eq!(on(&item, ""), ("claude".into(), "opus".into()));
+        assert_eq!(on(&item, "sonnet"), ("claude".into(), "sonnet".into()));
+        item.launch = Some(ran("codex", "gpt-5.5"));
+        assert_eq!(on(&item, "sonnet"), ("codex".into(), "gpt-5.5".into()));
     }
 
     /// Backlog #634: reviews cost quota, so with no setting none starts and no

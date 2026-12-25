@@ -33,6 +33,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `x` · `z` · `/` | delete, then `x` again to confirm · undo the last answer (Memory) or delete (Docs) · search the list (`↩` keeps it, `Esc` clears it) |
 | | `[` / `]` | the section's tabs: the backlog's filter row (All · Ready · Running · Review · Pull requests), Work's (Flow · Features · Watch), Memory's tabs, History's window (`h` / `l` there pick all, work, chats or jobs). Lists stay up to date on their own, so there's no reload key. |
 | | `K` | in Backlog, Features and Flow, on a piece of a feature: keep it for yourself, or hand it back to the feature orchestrator ([Backlog](backlog.md)) |
+| | `V` | in Backlog, Features and Flow, on a feature with open pieces: have a second agent review its pull requests, or stop it ([it uses more quota](supervisor.md#a-review-before-you-merge-a-piece)) |
 | | `<` / `>` · `P` | in Backlog: move the item up / down in its lane, ahead of its priority · put it back in priority order ([Backlog](backlog.md#the-order-of-a-lane)) |
 | Anywhere | `Alt-1`–`Alt-9` · `Alt-h` | jump to a tab · home |
 | | `Alt-j` / `Alt-k` · `Alt-p` | next / previous tab · the tab you were last on |

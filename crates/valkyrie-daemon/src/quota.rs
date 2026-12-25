@@ -141,6 +141,19 @@ impl Registry {
         }
     }
 
+    /// Whether the five-hour window `agent` works in is at or past `most` percent and
+    /// hasn't reset since. Copilot's plan has none.
+    pub(crate) fn five_hour_past(&self, agent: &str, most: u8, now: u64) -> bool {
+        agent != "copilot"
+            && self.quota.borrow().as_deref().is_some_and(|q| {
+                q.limits.iter().any(|l| {
+                    l.name == "five_hour"
+                        && l.used >= most
+                        && !l.resets_at.is_some_and(|at| at <= now)
+                })
+            })
+    }
+
     /// Keeps `quota` as `plan`'s reading when it replaces the one held.
     pub(crate) fn set_plan_quota(&self, plan: &str, quota: Quota) {
         let mut wrote = None;

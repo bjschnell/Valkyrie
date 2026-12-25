@@ -5,8 +5,9 @@ import { HOME, sessionHash } from "../lib/fleet";
 import { featureHash, HASH } from "../lib/routes";
 import { age } from "../lib/time";
 import type { Item, QueueItem, WatchedPr } from "../proto";
-import { bootOn, itemsOn, launchItem, sessionsOn, supervisorWatch, toast, useApp } from "../store";
+import { bootOn, changeItem, itemsOn, launchItem, sessionsOn, supervisorWatch, toast, useApp } from "../store";
 import { usePicked } from "./HostPicker";
+import { ReviewsCheck, useReviewed } from "./Reviews";
 import { Whose } from "./Whose";
 
 /** How often the open pull requests' state is asked for again: the daemon's own
@@ -303,10 +304,17 @@ export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: (
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
   const { root } = panel;
+  const reviewed = useReviewed(root);
+  const [reviews, setReviews] = useState<boolean | null>(null);
   const start = async () => {
     if (busy) return;
     setBusy(true);
     try {
+      // Refused or unanswered, it doesn't start on another choice than the one shown.
+      if (reviews !== null && reviews !== reviewed && !(await changeItem(root.id, { do: "reviews", on: reviews }, host))) {
+        setBusy(false);
+        return;
+      }
       await launchItem(root.id, agent, true, undefined, host);
       navigator.vibrate?.(10);
       onClose();
@@ -342,6 +350,7 @@ export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: (
               <Piece key={i.id} item={i} state="ahead" does={handoverUnstarted(i, items)} />
             ))}
           </ul>
+          <ReviewsCheck on={reviews ?? reviewed ?? false} disabled={busy || reviewed === null} onPick={setReviews} />
         </div>
         <div className="keys-foot flow-start-foot">
           <label className="composer-chip">

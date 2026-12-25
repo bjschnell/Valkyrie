@@ -35,6 +35,7 @@ import { RepoSelect } from "./Repos";
 import { Back, Chevron, Clip, Grip, Search } from "./icons";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
+import { FeatureReviews } from "./Reviews";
 import { Whose } from "./Whose";
 import { usePageKeys } from "../lib/pageKeys";
 import { featureHash, HASH } from "../lib/routes";
@@ -837,6 +838,7 @@ export function ItemCard({
         {lane === "review" && pr && (
           <div className="item-live">{item.pr_closed ? "PR closed without merging" : "PR open"}</div>
         )}
+        <FeatureReviews item={item} />
         {item.parent != null && lane !== "done" && (
           <div className="item-whose">
             <Whose item={item} />

@@ -1113,6 +1113,11 @@ mod tests {
         r.change_item(filed.id, on, None).await.unwrap();
         act_as(Some("claude"), Some(&lead));
         assert!(r.change_item(filed.id, drops.clone(), None).await.is_err());
+        // Reviews spend the user's quota: not an agent's to turn on (backlog #635).
+        let reviews = ItemChange::Reviews { on: true };
+        assert!(r.change_item(root, reviews.clone(), None).await.is_err());
+        act_as(None, None);
+        r.change_item(root, reviews, None).await.unwrap();
 
         // Its feature's agents can't take it, one whose piece has shipped included.
         let take = async || r.take_item(mine, None, None, None, false, None).await;

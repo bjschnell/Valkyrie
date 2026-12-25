@@ -7270,6 +7270,7 @@ impl App {
         let mut page = backlog::Page::default();
         page.launches = self.launches.clone();
         self.backlog = Some(page);
+        self.load_reviews().await;
         self.backlog_facts().await;
     }
 
@@ -7358,6 +7359,7 @@ impl App {
         let mut page = backlog::Page::default();
         page.launches = self.launches.clone();
         self.backlog = Some(page);
+        self.load_reviews().await;
         let at = self.backlog_rows().iter().position(|(_, i)| i.id == id);
         match (&mut self.backlog, at) {
             (Some(page), Some(at)) => page.cursor = at,
@@ -7400,6 +7402,21 @@ impl App {
             Err(e) => format!("can't answer #{}: {e:#}", self.item_no(id)),
         };
         self.say(said);
+    }
+
+    /// Whether the daemon reviews pieces' pull requests, for the features that
+    /// don't say themselves.
+    async fn load_reviews(&mut self) {
+        let mut on = self.settings.piece_reviews;
+        if self.items.iter().any(|i| i.parent.is_some() && !i.closed()) {
+            let asked = self.client.piece_reviews(None);
+            if let Ok(Ok(now)) = tokio::time::timeout(PREVIEW_WAIT, asked).await {
+                on = now;
+            }
+        }
+        if let Some(page) = &mut self.backlog {
+            page.reviews_on = on;
+        }
     }
 
     /// Reads the selected item's facts from git, unless they're for it already.
@@ -7446,6 +7463,9 @@ impl App {
         }
         let editing = matches!(page.typing, Some(backlog::Typing::Edit { .. }));
         page.roots = roots;
+        let setting = page.reviews_on;
+        let on = |i: &Item| Some((i.id, backlog::reviewed(i, &self.items, setting)?));
+        page.features = self.items.iter().filter_map(on).collect();
         let searched = page.search.clone();
         let todo = page.keys(bytes, &rows, &self.sessions, boot);
         // A search that names an item by its number lands on it (#580).
@@ -7464,8 +7484,13 @@ impl App {
                 }),
                 _ => None,
             };
+            let choice = matches!(act, backlog::Do::Reviews(..));
             if let Err(e) = self.backlog_do(act).await {
                 self.say(format!("{e:#}"));
+                // Never launched on another choice than the one picked.
+                if choice {
+                    break;
+                }
                 if let (Some(page), Some(retry)) = (&mut self.backlog, retry)
                     && page.typing.is_none()
                 {
@@ -7577,6 +7602,17 @@ impl App {
                         item.number
                     ),
                     false => format!("#{} is the feature orchestrator's again", item.number),
+                });
+            }
+            Do::Reviews(id, on) => {
+                let change = ItemChange::Reviews { on };
+                let (item, _) = self.client.change_item(id, change).await?;
+                self.say(match on {
+                    true => format!(
+                        "a second agent reviews #{}'s pull requests: it uses more quota",
+                        item.number
+                    ),
+                    false => format!("no second agent reviews #{}'s pull requests", item.number),
                 });
             }
             Do::Place(id, to) => {
@@ -16716,6 +16752,7 @@ mod tests {
                             unaccepted: false,
                             via_plan: None,
                             mine: false,
+                            reviews: None,
                             pr_closed: false,
                             joined: Default::default(),
                             notes: Vec::new(),
@@ -16771,6 +16808,7 @@ mod tests {
                 unaccepted: false,
                 via_plan: None,
                 mine: false,
+                reviews: None,
                 pr_closed: false,
                 joined: Default::default(),
                 notes: Vec::new(),
@@ -16947,6 +16985,7 @@ mod tests {
             unaccepted: false,
             via_plan: None,
             mine: false,
+            reviews: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -20138,6 +20177,7 @@ mod tests {
             unaccepted: false,
             via_plan: None,
             mine: false,
+            reviews: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),

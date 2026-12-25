@@ -213,6 +213,11 @@ pub struct Item {
     /// of a feature; read it through `kept`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub mine: bool,
+    /// On a feature: whether a second agent reviews its pieces' pull requests
+    /// (backlog #635), over the `piece_reviews` setting, which holds without one.
+    /// Set by the user only (`ItemChange::Reviews`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<bool>,
     /// Handoffs left on it, oldest first: what an agent did and what's left, or
     /// the user's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -853,6 +858,9 @@ pub enum ItemChange {
     /// Keeps an unfinished piece of a feature for the user, or hands it back to the
     /// feature's orchestrator (backlog #572): the user only.
     Mine { on: bool },
+    /// Has a second agent review the pull requests of this feature's pieces, or not
+    /// (backlog #635): the user only, since it spends quota.
+    Reviews { on: bool },
     /// Puts an unfinished item somewhere else in its lane, or back where its priority
     /// has it (backlog #579): the user only.
     Place { to: PlaceAt },

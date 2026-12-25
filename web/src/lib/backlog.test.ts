@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, adoptable, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
+import { GROUPS, leads, adoptable, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -784,5 +784,16 @@ describe("adoptable", () => {
   it("ignores a shipped item, and one whose session ids are from another boot", () => {
     expect(adoptable(as("pi"), [item({ sessions: [3], status: "shipped" })], 7)).toBe(true);
     expect(adoptable(as("pi"), [item({ sessions: [3], boot: 6 })], 7)).toBe(true);
+  });
+});
+
+describe("leads", () => {
+  it("is an unfinished feature with a piece still open", () => {
+    const root = item({ id: 1 });
+    const piece = item({ id: 2, parent: 1 });
+    expect(leads(root, [root, piece])).toBe(true);
+    expect(leads(piece, [root, piece])).toBe(false);
+    expect(leads(root, [root, { ...piece, status: "shipped" }])).toBe(false);
+    expect(leads({ ...root, status: "dropped" }, [root, piece])).toBe(false);
   });
 });

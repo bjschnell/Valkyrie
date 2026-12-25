@@ -519,6 +519,8 @@ pub(crate) enum Field {
     Agent,
     Model,
     Worktree,
+    /// On a feature: whether a second agent reviews its pieces' pull requests.
+    Reviews,
 }
 
 /// Claude Code's own aliases, which follow its newest models; Tab steps through
@@ -539,6 +541,9 @@ pub(crate) struct LaunchForm {
     /// No checkout of an earlier launch to go back to, so `worktree` decides.
     pub(crate) fresh: bool,
     pub(crate) field: Field,
+    /// On a feature with open pieces: whether their pull requests are reviewed
+    /// (backlog #635), as picked here and as it was.
+    pub(crate) reviews: Option<(bool, bool)>,
     /// What it was last launched with, for the model when the agent changes back.
     last: Option<ItemLaunch>,
 }
@@ -560,6 +565,13 @@ pub(crate) fn briefed(agent: &str) -> Option<&'static str> {
         .find(|a| *a == agent)
 }
 
+/// Whether a second agent reviews the pull requests of `item`'s pieces (backlog
+/// #635): as it says, else as the setting does. `None` with no piece open.
+pub(crate) fn reviewed(item: &Item, all: &[Item], setting: bool) -> Option<bool> {
+    let leads = all.iter().any(|i| i.parent == Some(item.id) && !i.closed());
+    (leads && !item.closed()).then(|| item.reviews.unwrap_or(setting))
+}
+
 impl LaunchForm {
     pub(crate) fn new(item: &Item) -> Self {
         let agent = last_agent(item);
@@ -571,6 +583,7 @@ impl LaunchForm {
             worktree: true,
             fresh: item.checkout.is_none(),
             field: Field::Model,
+            reviews: None,
             last: item.launch.clone(),
         };
         form.model = LineEdit::new(form.last_model());
@@ -587,10 +600,11 @@ impl LaunchForm {
     }
 
     pub(crate) fn fields(&self) -> &'static [Field] {
-        if self.fresh {
-            &[Field::Agent, Field::Model, Field::Worktree]
-        } else {
-            &[Field::Agent, Field::Model]
+        match (self.fresh, self.reviews.is_some()) {
+            (true, true) => &[Field::Agent, Field::Model, Field::Worktree, Field::Reviews],
+            (false, true) => &[Field::Agent, Field::Model, Field::Reviews],
+            (true, false) => &[Field::Agent, Field::Model, Field::Worktree],
+            (false, false) => &[Field::Agent, Field::Model],
         }
     }
 
@@ -617,6 +631,11 @@ impl LaunchForm {
                 self.model = LineEdit::new(self.last_model());
             }
             Field::Worktree => self.worktree = !self.worktree,
+            Field::Reviews => {
+                if let Some((on, _)) = &mut self.reviews {
+                    *on = !*on;
+                }
+            }
             Field::Model => {}
         }
     }
@@ -636,13 +655,19 @@ impl LaunchForm {
         self.model = LineEdit::new(next);
     }
 
-    fn launch(&self) -> Do {
-        Do::Launch {
+    /// The launch, after the choice of reviews when it changed.
+    fn launch(&self) -> Vec<Do> {
+        let reviews = self
+            .reviews
+            .filter(|(on, was)| on != was)
+            .map(|(on, _)| Do::Reviews(self.id, on));
+        let launch = Do::Launch {
             id: self.id,
             agent: self.agent,
             model: Some(self.model.text().trim().to_owned()),
             worktree: self.worktree,
-        }
+        };
+        reviews.into_iter().chain([launch]).collect()
     }
 }
 
@@ -694,6 +719,11 @@ pub(crate) struct Page {
     pub(crate) prs: Vec<WatchedPr>,
     /// The reasons of the supervisor's flags, by session, for Flow and Features.
     pub(crate) flags: HashMap<SessionId, String>,
+    /// The features with open pieces, each with whether a second agent reviews
+    /// their pull requests (`reviewed`), as of the last keys.
+    pub(crate) features: HashMap<u32, bool>,
+    /// The daemon's `piece_reviews`, for the features that don't say.
+    pub(crate) reviews_on: bool,
     /// Ready items the supervisor offers to start, as last pushed.
     pub(crate) launches: Vec<LaunchOffer>,
     /// The repositories an edit can move an item to: the daemon's list and every
@@ -806,6 +836,8 @@ pub(crate) enum Do {
     Return(u32),
     /// Keep a piece for the user (`true`) or hand it back: `ItemChange::Mine`.
     Mine(u32, bool),
+    /// Has a feature's pull requests reviewed or not: `ItemChange::Reviews`.
+    Reviews(u32, bool),
     /// Somewhere else in its lane, or back in priority order: `ItemChange::Place`.
     Place(u32, PlaceAt),
     Delete(u32),
@@ -924,7 +956,7 @@ impl Page {
                 {
                     match key {
                         b"\r" | b"\n" => {
-                            out.push(form.launch());
+                            out.extend(form.launch());
                             self.typing = None;
                         }
                         b"\x1b" if whole => self.typing = None,
@@ -1018,7 +1050,7 @@ impl Page {
                                     });
                                 }
                             }
-                            Typing::Launch(form) => out.push(form.launch()),
+                            Typing::Launch(form) => out.extend(form.launch()),
                             Typing::Repo { text, back } if !text.text().trim().is_empty() => {
                                 out.push(Do::AddRepo {
                                     path: text.text().trim().into(),
@@ -1241,6 +1273,13 @@ impl Page {
         rows.get(self.cursor).and_then(|(_, i)| i.project.clone())
     }
 
+    fn launch_form(&self, item: &Item) -> LaunchForm {
+        LaunchForm {
+            reviews: self.features.get(&item.id).map(|&on| (on, on)),
+            ..LaunchForm::new(item)
+        }
+    }
+
     fn on_item(
         &mut self,
         key: &[u8],
@@ -1274,6 +1313,13 @@ impl Page {
                     self.early = Some((id, key[0]));
                     Do::Early { id, key: "↩" }
                 }
+                // The feature orchestrator's window: it says what reviews cost, first.
+                _ if self.features.contains_key(&id) => {
+                    let mut form = self.launch_form(item);
+                    form.field = Field::Reviews;
+                    self.typing = Some(Typing::Launch(form));
+                    return Vec::new();
+                }
                 _ => Do::Launch {
                     id,
                     agent: last_agent(item),
@@ -1292,7 +1338,7 @@ impl Page {
                 worktree: true,
             },
             b"L" if launchable && item.project.is_some() => {
-                self.typing = Some(Typing::Launch(LaunchForm::new(item)));
+                self.typing = Some(Typing::Launch(self.launch_form(item)));
                 return Vec::new();
             }
             b"L" if item.status == ItemStatus::Proposed => Do::Say("accept it first: a".into()),
@@ -1328,6 +1374,10 @@ impl Page {
                 Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
             }
             b"K" => Do::Mine(id, !item.kept()),
+            b"V" => match self.features.get(&id) {
+                Some(on) => Do::Reviews(id, !on),
+                None => Do::Say(format!("#{num} isn't a feature with open pieces")),
+            },
             b"P" if item.place.is_none() => Do::Say(format!("#{num} is in priority order")),
             b"P" if item.closed() => {
                 Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
@@ -1498,7 +1548,16 @@ impl Page {
                     ]
                     .concat()
                 } else if live(item, sessions, boot).is_some() {
-                    hint(" ↩ ", "open ").to_vec()
+                    let mut open = hint(" ↩ ", "open ").to_vec();
+                    if let Some(on) = reviewed(item, all, self.reviews_on) {
+                        let word = if on {
+                            "PR reviews off "
+                        } else {
+                            "PR reviews on "
+                        };
+                        open.extend(hint(" V ", word));
+                    }
+                    open
                 } else if item.agent_filed() {
                     hint(" a ", "accept ").to_vec()
                 } else if *lane == Lane::Review {
@@ -1816,6 +1875,7 @@ fn launch_window(
                 Field::Agent => "agent",
                 Field::Model => "model",
                 Field::Worktree => "worktree",
+                Field::Reviews => "reviews",
             };
             let mark = if here { "›" } else { " " };
             let label = format!(" {mark} {name:<9}");
@@ -1845,6 +1905,13 @@ fn launch_window(
                     }
                     .fg(t.fg),
                 ),
+                Field::Reviews => spans.push(
+                    match form.reviews {
+                        Some((true, _)) => "on: a second agent checks each PR",
+                        _ => "off",
+                    }
+                    .fg(t.fg),
+                ),
             }
             Line::from(spans)
         })
@@ -1855,6 +1922,7 @@ fn launch_window(
         Field::Model if form.agent == "pi" => "as pi names it (provider/id); empty is its default",
         Field::Model if form.agent == "copilot" => "as copilot names it; empty is auto",
         Field::Model => "as codex names it; empty is its default",
+        Field::Reviews => "a second agent on each PR: uses more quota",
         _ if !form.fresh => "goes back to its earlier checkout",
         Field::Agent => "the model follows the agent",
         Field::Worktree => "a new worktree on its branch, or none",
@@ -2273,6 +2341,7 @@ mod tests {
             by: "claude".into(),
             via_plan: Some(21),
             mine: false,
+            reviews: None,
             ..item(4, 0)
         };
         let t = crate::theme::DRACULA;
@@ -2313,6 +2382,7 @@ mod tests {
             unaccepted: false,
             via_plan: None,
             mine: false,
+            reviews: None,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -2442,6 +2512,35 @@ mod tests {
         assert_eq!(enter(codex), launch("codex"));
     }
 
+    /// Backlog #635: starting a feature orchestrator asks about reviews first, and
+    /// `V` turns them on or off for one that runs.
+    #[test]
+    fn a_feature_asks_about_reviews_before_it_starts() {
+        let rows = rows(&[item(1, 1), item(2, 1)], &[], 7);
+        let mut page = Page {
+            features: HashMap::from([(1, false)]),
+            ..Page::default()
+        };
+        let at = |id| rows.iter().position(|(_, i)| i.id == id).unwrap();
+        page.cursor = at(1);
+        let press = |page: &mut Page, k: &[u8]| page.keys(k, &rows, &[], 7);
+        let launches = |todo: &[Do]| matches!(todo, [Do::Launch { id: 1, .. }]);
+        assert!(press(&mut page, b"\r").is_empty(), "asks first");
+        assert!(launches(&press(&mut page, b"\r")), "off as it was");
+        assert!(press(&mut page, b"\r ").is_empty());
+        let todo = press(&mut page, b"\r");
+        assert_eq!(todo[0], Do::Reviews(1, true));
+        assert!(launches(&todo[1..]));
+        assert_eq!(press(&mut page, b"V"), [Do::Reviews(1, true)]);
+
+        page.cursor = at(2);
+        assert!(matches!(press(&mut page, b"V")[..], [Do::Say(_)]));
+        assert!(matches!(
+            press(&mut page, b"\r")[..],
+            [Do::Launch { id: 2, .. }]
+        ));
+    }
+
     #[test]
     fn l_opens_a_window_that_launches_with_a_model() {
         let rows = rows(&[item(1, 1)], &[], 7);
@@ -2562,12 +2661,12 @@ mod tests {
         );
         assert_eq!(
             form.launch(),
-            Do::Launch {
+            [Do::Launch {
                 id: 1,
                 agent: "pi",
                 model: Some("anthropic/claude-sonnet-4-5".into()),
                 worktree: true,
-            }
+            }]
         );
         // An agent no item can start on reads as never launched.
         let shell = Item {
@@ -2749,6 +2848,7 @@ mod tests {
             unaccepted: false,
             via_plan: None,
             mine: false,
+            reviews: None,
             pr_closed: false,
             joined: Default::default(),
             ..filed.clone()
