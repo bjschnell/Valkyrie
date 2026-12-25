@@ -408,6 +408,57 @@ pub fn session_work(items: &[Item], boot: u64, session: SessionId) -> SessionWor
     SessionWork { item, parent, rows }
 }
 
+/// What to start first for `item` to have its turn (backlog #578): what it still
+/// waits on, followed back through what those wait on (and a feature among them
+/// into its unfinished pieces) to the ones that wait on nothing, in the order to
+/// work them. Empty when `item` waits on nothing, or only on a loop.
+pub fn start_first<'a>(item: &Item, items: &'a [Item]) -> Vec<&'a Item> {
+    let mut seen = std::collections::HashSet::from([item.id]);
+    let mut stack = item.waiting_on(items);
+    let mut out = Vec::new();
+    while let Some(id) = stack.pop() {
+        let Some(at) = items
+            .iter()
+            .find(|i| i.id == id)
+            .filter(|_| seen.insert(id))
+        else {
+            continue;
+        };
+        let mut before = at.waiting_on(items);
+        before.extend(
+            at.children(items)
+                .iter()
+                .filter(|c| !c.closed())
+                .map(|c| c.id),
+        );
+        if before.is_empty() {
+            out.push(at);
+        }
+        stack.extend(before);
+    }
+    out.sort_by(|a, b| order(items)(a, b));
+    out
+}
+
+/// The unfinished items that wait on `item`, directly or through one another
+/// (backlog #578): the rest of the chain it starts, the nearest first.
+pub fn chain_after<'a>(item: &Item, items: &'a [Item]) -> Vec<&'a Item> {
+    let mut seen = std::collections::HashSet::from([item.id]);
+    let mut out: Vec<&Item> = Vec::new();
+    let mut from = vec![item.id];
+    while !from.is_empty() {
+        let mut next: Vec<&Item> = items
+            .iter()
+            .filter(|i| !i.closed() && i.blocked_by.iter().any(|b| from.contains(b)))
+            .filter(|i| seen.insert(i.id))
+            .collect();
+        next.sort_by_key(|i| i.id);
+        from = next.iter().map(|i| i.id).collect();
+        out.extend(next);
+    }
+    out
+}
+
 /// The item `item` hangs under in a feature tree (backlog #408): the item it's a
 /// piece of, else the first item it waits on, in its own repository. One place
 /// only, so an item waiting on two features' pieces doesn't glue them into one;
@@ -491,10 +542,21 @@ impl<'a> Feature<'a> {
             .collect()
     }
 
-    /// How many of its items are shipped or dropped, of how many it has.
+    /// The items its progress counts (backlog #578). An item split into pieces isn't
+    /// one of them, so its root is left out; the root of a chain made with `--after`
+    /// alone is work like the rest, so it counts.
+    pub fn pieces(&self) -> &[(usize, &'a Item)] {
+        let split = self.nodes[1..]
+            .iter()
+            .any(|(_, i)| i.parent == Some(self.root.id));
+        &self.nodes[usize::from(split)..]
+    }
+
+    /// How many of its pieces are shipped or dropped, of how many it has.
     pub fn progress(&self) -> (usize, usize) {
-        let done = self.nodes.iter().filter(|(_, i)| i.closed()).count();
-        (done, self.nodes.len())
+        let pieces = self.pieces();
+        let done = pieces.iter().filter(|(_, i)| i.closed()).count();
+        (done, pieces.len())
     }
 
     /// Every item in it shipped or dropped.
@@ -1125,10 +1187,54 @@ mod tests {
             [(0, 1), (1, 2), (2, 3), (3, 5), (1, 4), (1, 20)]
         );
         assert_eq!(shape(&all[1]), [(0, 6), (1, 7)]);
-        assert_eq!(all[0].progress(), (2, 6));
+        // #1 was split (#20 is a piece of it), so it isn't counted as one.
+        assert_eq!(all[0].progress(), (1, 5));
+        // A chain with no parent counts every item, its first too.
+        assert_eq!(all[1].progress(), (0, 2));
         assert_eq!(feature_of(&items, 7).map(|f| f.root.id), Some(6));
         assert!(feature_of(&items, 8).is_none());
         assert!(feature_of(&items, 9).is_none());
+    }
+
+    /// Mirrored in web/src/lib/backlog.test.ts: the two must agree.
+    #[test]
+    fn a_waiting_item_knows_what_starts_its_chain() {
+        use ItemStatus::*;
+        let mut split = piece(12, "a", vec![11], Open);
+        split.parent = Some(10);
+        let mut free = piece(11, "a", vec![], Open);
+        free.parent = Some(10);
+        let items = vec![
+            // A chain with no parent, its first item shipped.
+            piece(1, "a", vec![], Shipped),
+            piece(2, "a", vec![1], Open),
+            piece(3, "a", vec![2], Open),
+            piece(4, "a", vec![3], Open),
+            // Waits on two chains, one in another repository.
+            piece(5, "b", vec![], Open),
+            piece(6, "a", vec![4, 5], Open),
+            // After a feature: its first piece comes first, not the feature.
+            piece(10, "a", vec![], Open),
+            free,
+            split,
+            piece(13, "a", vec![10], Open),
+            // A loop has no first.
+            piece(20, "a", vec![21], Open),
+            piece(21, "a", vec![20], Open),
+        ];
+        let at = |id: u32| items.iter().find(|i| i.id == id).unwrap();
+        let ids = |found: Vec<&Item>| found.iter().map(|i| i.id).collect::<Vec<_>>();
+        let first = |id| ids(start_first(at(id), &items));
+        assert_eq!(first(2), [0; 0], "ready");
+        assert_eq!(first(3), [2]);
+        assert_eq!(first(4), [2], "not #3, which waits too");
+        assert_eq!(first(6), [2, 5]);
+        assert_eq!(first(13), [11]);
+        assert_eq!(first(20), [0; 0]);
+        let after = |id| ids(chain_after(at(id), &items));
+        assert_eq!(after(2), [3, 4, 6]);
+        assert_eq!(after(6), [0; 0]);
+        assert_eq!(after(20), [21]);
     }
 
     #[test]

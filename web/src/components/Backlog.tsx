@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { editPatch } from "../lib/optimistic";
-import { GROUPS, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { GROUPS, chainLine, firstToStart, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { age } from "../lib/time";
-import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority } from "../proto";
+import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority, type SessionInfo } from "../proto";
 import {
   addItem,
   bootOn,
@@ -28,7 +28,7 @@ import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { HOME, sessionHash } from "../lib/fleet";
 import { itemHash } from "../lib/routes";
 import { RepoSelect } from "./Repos";
-import { Back, Chevron, Clip, KindIcon } from "./icons";
+import { Back, Chevron, Clip } from "./icons";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { Whose } from "./Whose";
@@ -194,7 +194,10 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
 
   // The board's lanes (#266), each a tree of rows; Done shows its newest few.
   const side = useMedia(LANES_SIDE);
+  // Up next is what's ready, then what waits on another (#578).
+  const next = splitNext(groups.next, all);
   const laneRows = GROUPS.map(({ group }) => {
+    if (group === "next") return [...tree(next.ready), ...tree(next.waiting)];
     const rows = tree(groups[group]);
     return group === "done" ? rows.slice(0, showDone ? DONE_MOST : DONE_FEW) : rows;
   });
@@ -349,15 +352,22 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                   )}
                   <div className="list lane-list">
                     {laneRows[li].map(({ item, lane, depth }, ri) => (
-                      <ItemCard
-                        key={item.id}
-                        item={item}
-                        lane={lane}
-                        depth={depth}
-                        picked={cur !== null && cur[0] === li && cur[1] === ri}
-                        open={opened === item.id}
-                        onToggle={() => toggle(item.id)}
-                      />
+                      <Fragment key={item.id}>
+                        {group === "next" && next.waiting.length > 0 && ri === 0 && next.ready.length > 0 && (
+                          <h3 className="lane-part">Ready, {next.ready.length}</h3>
+                        )}
+                        {group === "next" && next.waiting.length > 0 && ri === next.ready.length && (
+                          <h3 className="lane-part">Waiting on another, {next.waiting.length}</h3>
+                        )}
+                        <ItemCard
+                          item={item}
+                          lane={lane}
+                          depth={depth}
+                          picked={cur !== null && cur[0] === li && cur[1] === ri}
+                          open={opened === item.id}
+                          onToggle={() => toggle(item.id)}
+                        />
+                      </Fragment>
                     ))}
                     {list.length === 0 && <div className="lane-empty">Nothing here</div>}
                   </div>
@@ -476,6 +486,30 @@ function FiledTray({ items }: { items: Item[] }) {
 }
 
 /**
+ * Launching an item that waits on another asks once more (#578): the first tap says
+ * what it would start before (`label`), a second within a few seconds starts it.
+ * `waits` is empty for one that's ready, which never asks.
+ */
+function useEarly(waits: number[], item: Item, items: Item[], sessions: SessionInfo[], boot: number) {
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    if (!asked) return;
+    const t = setTimeout(() => setAsked(false), 5000);
+    return () => clearTimeout(t);
+  }, [asked]);
+  const first = waits.length ? (firstToStart({ ...item, blocked_by: waits }, items, sessions, boot)?.item.id ?? waits[0]) : null;
+  return {
+    /** Whether this tap only asked: the caller starts nothing. */
+    asks: () => {
+      if (first === null || asked) return false;
+      setAsked(true);
+      return true;
+    },
+    label: asked && first !== null ? `Start before ${refFrom(item, first, items)}?` : null,
+  };
+}
+
+/**
  * An item in the list (#252): a row with its `api#2`, title, where it stands as a
  * dot and a word, and its tags; a piece sits one step in under its item. Opened,
  * the row's card has the rest and the answers. The Features tab (#484) draws the row
@@ -506,7 +540,9 @@ export function ItemCard({
   const feature = featureOf(items, item.id);
   const [done, of] = feature ? featureProgress(feature) : [0, 0];
   const up = item.parent == null ? undefined : items.find((i) => i.id === item.parent);
-  const group = !feature ? null : feature.root.id === item.id ? `feature ${done}/${of} done` : `part of #${feature.root.number}`;
+  // The feature it's part of, by name; a chain made with --after alone has none, and
+  // says what starts it instead (#578).
+  const group = !feature || !isSplit(feature) || (depth > 0 && up) ? null : feature.root.id === item.id ? `${done}/${of} pieces done` : `${feature.root.title} · ${done}/${of}`;
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
   const expanded = open;
@@ -528,7 +564,8 @@ export function ItemCard({
   const live = liveSession(item, sessions, boot);
   // The supervisor's flag on its session: a red or conflicting PR.
   const flag = useApp((s) => (live ? flagOn(s, host, live.id) : undefined));
-  const where = rowState(item, lane, items, flag);
+  const where = rowState(item, lane, items, flag, (id) => refFrom(item, id, items));
+  const chain = inTree ? null : chainLine(item, lane, items, sessions, boot);
   // Accept, Open, Launch: Launch beside Open while only takes are live (it hands
   // the item over), Accept beside it for an agent's own filed work.
   const actions = cardActions(item, sessions, boot);
@@ -542,7 +579,9 @@ export function ItemCard({
       setBusy(false);
     }
   };
+  const early = useEarly(lane === "backlog" ? waitingOn(item, items) : [], item, items, sessions, boot);
   const launch = () =>
+    early.asks() ||
     act(async () => {
       try {
         write(AGENT_KEY, agent);
@@ -589,27 +628,23 @@ export function ItemCard({
   return (
     <div className={`item-slot ${picked ? "picked" : ""}`} data-item={item.id} style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
       {face ?? <button className={`row item-row ${picked ? "picked" : ""}`} aria-expanded={expanded} onClick={onToggle}>
-        <span className="item-kind" title={item.kind}>
-          <KindIcon kind={item.kind} />
-        </span>
         <span className="row-main">
           <span className="row-name">{item.title}</span>
           <span className="row-sub">
             <span className={`state-tag state-text-${where.state}`}>{where.word}</span>
             {acceptTag(item, where.word) && <span className="accept-tag">to accept</span>}
-            <span className="kind-chip">{item.kind}</span>
             <span className="tag item-meta">
-              <span className="item-num">{itemRef(item)}</span>
-              {kept(item) && " · yours"}
+              <span className="item-num">{itemRef(item)}</span>{kept(item) && " · yours"} · {item.kind}
               {lane !== "done" && (
                 <>
                   {" · "}
                   <span className={priority(item) === "p1" ? "item-p1" : undefined}>{priority(item)}</span>
                 </>
               )}
-              {group && !(depth > 0 && up) && <> · {group}</>}
             </span>
           </span>
+          {lane !== "done" && chain && <span className="row-chain">{chain}</span>}
+          {lane !== "done" && group && <span className="row-chain">{group}</span>}
         </span>
         <span className="row-age">{age(item.updated * 1000, now)}</span>
       </button>}
@@ -825,7 +860,7 @@ export function ItemCard({
                       ))}
                     </datalist>
                     <button className={kind} disabled={busy} onClick={() => void launch()}>
-                      {busy ? "Starting…" : lane === "review" ? "Relaunch" : "Launch"}
+                      {busy ? "Starting…" : early.label ?? (lane === "review" ? "Relaunch" : "Launch")}
                     </button>
                   </span>
                 );
@@ -935,6 +970,11 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
   const ready = files.flatMap((f) => (f.path ? [f.path] : []));
   const empty = id === null ? !text.trim() : !title.trim();
 
+  // As the board's Launch: one that would wait, by what's typed here, asks once more.
+  const fresh = item === null || laneOf(item, sessions, boot) === "backlog";
+  const typedAfter = { id: id ?? 0, number: 0, project: folder || null, blocked_by: parseIds(after, items, folder) ?? [] } as unknown as Item;
+  const early = useEarly(fresh ? waitingOn(typedAfter, items) : [], typedAfter, items, sessions, boot);
+
   const save = async (andLaunch: boolean) => {
     if (busy || sending || empty) return;
     const blocked_by = parseIds(after, items, folder);
@@ -942,6 +982,7 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
     const up = parseIds(partOf, items, folder);
     if (!up || up.length > 1) return toast("Piece of: one item number in this repository, like #7");
     const parent = up[0] ?? 0;
+    if (andLaunch && early.asks()) return;
     setBusy(true);
     try {
       let saved = id;
@@ -1138,7 +1179,7 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
           disabled={busy || sending || empty || !folder || running || (item !== null && item.status !== "open")}
           onClick={() => void save(true)}
         >
-          {busy ? "Saving…" : item?.sessions?.length ? "Save & relaunch" : "Save & launch"}
+          {busy ? "Saving…" : early.label ? early.label : item?.sessions?.length ? "Save & relaunch" : "Save & launch"}
         </button>
       </footer>
     </div>

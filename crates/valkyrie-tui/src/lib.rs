@@ -7461,6 +7461,13 @@ impl App {
                 }
             }
             Do::Say(text) => self.say(text),
+            Do::Early { id, key } => {
+                let boot = self.boot();
+                if let Some(says) = backlog::early_says(id, key, &self.items, &self.sessions, boot)
+                {
+                    self.say(says);
+                }
+            }
             Do::AddRepo { path, back } => {
                 let mut back = *back;
                 let edit = valkyrie_proto::RepoEdit::Add {
@@ -9114,7 +9121,7 @@ impl App {
         if work.is_empty() {
             return Vec::new();
         }
-        let state = |i: &Item| backlog::work_state(i, &self.sessions, boot, t);
+        let state = |i: &Item| backlog::work_state(i, &self.items, &self.sessions, boot, t);
         let mut lines = Vec::new();
         if let Some(item) = work.item {
             let (word, color) = state(item);
@@ -15496,7 +15503,7 @@ mod tests {
         for want in [
             "#346 Show a session's work · ",
             "part of #340 Chains of work · 1 of 2 done",
-            "· #324  required Add UI to web  in progress",
+            "· #324  required Add UI to web  running",
             "· #365  related  Daemon answers an empty request badly  to accept",
             "✓ #325  required Add the api call  shipped",
             // Its parent's other pieces are its chain too (#362).
@@ -16710,7 +16717,7 @@ mod tests {
             "Backlog",
             "2 open",
             "to accept",
-            "backlog",
+            "ready",
             "Tab rename eats a letter",
             "↩ launch",
         ] {

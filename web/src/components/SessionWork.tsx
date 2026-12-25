@@ -47,7 +47,7 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   };
   const left = workLeft(work);
   const clear = left === 0 && (!work.item || done(work.item));
-  const head = work.item ? workState(work.item, sessions, boot) : null;
+  const head = work.item ? workState(work.item, items, sessions, boot) : null;
 
   // j/k move down the rows, Enter opens one (a button's own), Esc folds it up.
   const keys = (e: KeyboardEvent<HTMLUListElement>) => {
@@ -96,7 +96,7 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
             </li>
           )}
           {work.rows.map(({ role, item }) => {
-            const st = workState(item, sessions, boot);
+            const st = workState(item, items, sessions, boot);
             return (
               <li key={item.id}>
                 <button className={`work-row ${done(item) ? "done" : ""}`} onClick={() => openItem(item)}>
