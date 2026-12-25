@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import {
   featureFinished,
   featureNext,
+  featurePieces,
   featureProgress,
   featureStep,
   foldedItems,
@@ -163,7 +164,7 @@ export function Features({ at, side, card }: { at: ReturnType<typeof useFeatures
 
   const entry = (f: Feature) => {
     const next = featureNext(f, items);
-    const states = f.nodes.map((n) => look(n.item, next).state);
+    const states = featurePieces(f).map((n) => look(n.item, next).state);
     const [done, of] = featureProgress(f);
     const tally = <Tally states={states} />;
     return (
@@ -185,7 +186,7 @@ export function Features({ at, side, card }: { at: ReturnType<typeof useFeatures
         </span>
         <Cells states={states} done={done} />
         <span className="feature-tally">
-          {pieceTally(states).length > 0 ? tally : done === of ? "finished" : next ? `next #${next.number}` : "nothing ready to start"}
+          {pieceTally(states).length > 0 ? tally : featureFinished(f) ? "finished" : next ? `next #${next.number}` : "nothing ready to start"}
         </span>
       </button>
     );
@@ -220,7 +221,7 @@ export function Features({ at, side, card }: { at: ReturnType<typeof useFeatures
   const { root } = open;
   const next = featureNext(open, items);
   const [done, of] = featureProgress(open);
-  const states = open.nodes.map((n) => look(n.item, next).state);
+  const states = featurePieces(open).map((n) => look(n.item, next).state);
   const top = look(root, next);
   const rootOpen = at.opened === root.id;
   const heading = (
@@ -251,7 +252,7 @@ export function Features({ at, side, card }: { at: ReturnType<typeof useFeatures
             next #{next.number}
           </span>
         )}
-        {!next && done < of && <span>nothing ready to start</span>}
+        {!next && !featureFinished(open) && <span>nothing ready to start</span>}
       </div>
     </header>
   );

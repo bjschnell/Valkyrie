@@ -113,6 +113,7 @@ export const PAGE_KEYS = {
     i: "Write to the agent",
     t: "Switch between chat and terminal",
     r: "Review its changes",
+    f: "Watch it, or stop watching it",
     D: "Docs this session wrote and files its branch changed, beside it: j and k pick one (in one, scroll), Enter reads it, Esc goes back, then closes; C swaps to its changes",
     C: "Its changes since the last commit, beside it, read again as they land: j and k pick a file, Enter opens or closes it, Esc closes; D swaps to its docs",
     m: "A chat: move it to a project, where a session in the repo starts on its summary",
