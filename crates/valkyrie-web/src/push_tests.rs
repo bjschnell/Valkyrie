@@ -17,13 +17,27 @@ use std::time::Duration;
 
 pub(crate) type Posts = Arc<Mutex<Vec<(String, HeaderMap, Vec<u8>)>>>;
 
-/// A push service: `/<status>/...` is answered with that status.
+/// Whether Apple takes `topic`: base64 for URLs, at most 32 characters, and of a
+/// length base64 can have (it refused `job-1`: no text of 5 is any).
+fn takes_topic(topic: &str) -> bool {
+    topic.len() <= 32
+        && topic.len() % 4 != 1
+        && topic
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A push service: `/<status>/...` is answered with that status, unless the
+/// topic is one Apple refuses.
 pub(crate) async fn service() -> (SocketAddr, Posts) {
     let posts = Posts::default();
     let kept = posts.clone();
     let take = move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| async move {
         let path = uri.path().to_owned();
         let status: u16 = path.split('/').nth(1).unwrap().parse().unwrap();
+        if !takes_topic(headers["topic"].to_str().unwrap()) {
+            return (StatusCode::BAD_REQUEST, "BadWebPushTopic");
+        }
         kept.lock().unwrap().push((path, headers, body.to_vec()));
         (StatusCode::from_u16(status).unwrap(), "said why")
     };
@@ -52,10 +66,14 @@ fn subscription(endpoint: String) -> Subscription {
 }
 
 async fn post(sender: &Sender, endpoint: String) -> anyhow::Result<Outcome> {
+    post_tagged(sender, endpoint, "s7").await
+}
+
+async fn post_tagged(sender: &Sender, endpoint: String, tag: &str) -> anyhow::Result<Outcome> {
     let sub = subscription(endpoint);
     let ttl = Duration::from_secs(60);
     sender
-        .send(&sub, b"the secret plan", "s7", Urgency::High, ttl)
+        .send(&sub, b"the secret plan", tag, Urgency::High, ttl)
         .await
 }
 
@@ -71,7 +89,6 @@ async fn a_push_is_sealed_signed_and_marked_urgent() {
     for (name, value) in [
         ("ttl", "60"),
         ("urgency", "high"),
-        ("topic", "s7"),
         ("content-encoding", "aes128gcm"),
     ] {
         assert_eq!(headers[name], value, "{name}");
@@ -83,6 +100,43 @@ async fn a_push_is_sealed_signed_and_marked_urgent() {
         !body.windows(6).any(|w| w == b"secret"),
         "sent in the clear"
     );
+}
+
+/// Apple refused `job-1` and every push about decisions for a month (#613).
+#[tokio::test]
+async fn every_tag_is_sent_as_a_topic_the_push_service_takes() {
+    let (at, posts) = service().await;
+    let sender = sender();
+    let tags = [
+        "s7",
+        "s1000",
+        "job-1",
+        "decisions",
+        "report-42",
+        "disk@box",
+        "s3@box.tail1234.ts.net:7900",
+        "chat-1798160711000000000-12@a-rather-long-machine-name",
+        "caf\u{e9}@box",
+    ];
+    for tag in tags {
+        let sent = post_tagged(&sender, format!("http://{at}/201/x"), tag).await;
+        assert_eq!(sent.map_err(|e| format!("{tag}: {e:#}")), Ok(Outcome::Sent));
+    }
+    let topics = || -> Vec<String> {
+        let posts = posts.lock().unwrap();
+        let topic = |h: &HeaderMap| h["topic"].to_str().unwrap().to_owned();
+        posts.iter().map(|(_, h, _)| topic(h)).collect()
+    };
+    let distinct: std::collections::HashSet<_> = topics().into_iter().collect();
+    assert_eq!(
+        distinct.len(),
+        tags.len(),
+        "one tag replaced another's push"
+    );
+    // The same tag again replaces the first.
+    let again = post(&sender, format!("http://{at}/201/x")).await;
+    assert_eq!(again.unwrap(), Outcome::Sent);
+    assert_eq!(topics().last(), topics().first());
 }
 
 #[tokio::test]
