@@ -957,7 +957,7 @@ async fn hooks_from_a_different_agent_are_ignored_unless_the_session_is_plain() 
 /// killed session, a program that ended, nor an arbitrary command comes back.
 #[tokio::test]
 async fn a_fresh_daemon_restores_agents_and_shells() {
-    let (client, _pushes, dir) = start().await;
+    let (client, mut pushes, dir) = start().await;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join("claude");
@@ -1053,7 +1053,7 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
         .push(serde_json::json!(
         {"name": "lost", "command": ["sh"], "cwd": dir.join("gone").to_str().unwrap()}));
     std::fs::write(&next_list, saved.to_string()).unwrap();
-    let (next, _p) = start_in(&dir, "run/next.sock").await;
+    let (next, mut next_pushes) = start_in(&dir, "run/next.sock").await;
     let sessions = next.list().await.unwrap();
     let got: Vec<(&str, Vec<&str>)> = sessions
         .iter()
@@ -1108,12 +1108,18 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(names(&kept), ["lost", "agent", "shell"], "{kept}");
+    // Each daemon's `nightly` files its report as it ends, into the folder: only
+    // then can that be deleted.
+    client.watch_queue().await.unwrap();
+    next.watch_queue().await.unwrap();
     for s in sessions {
         next.kill(s.id).await.unwrap();
     }
     for s in client.list().await.unwrap() {
         let _ = client.kill(s.id).await;
     }
+    wait_reports(&mut pushes, |r| r.len() == 1).await;
+    wait_reports(&mut next_pushes, |r| r.len() == 1).await;
 }
 
 #[tokio::test]

@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     /// A `ship` policy of `until: pr` from habit #1, and a fresh store for it.
-    fn ship_fixture(name: &str) -> (valkyrie_context::Store, PathBuf, policy::Ship) {
+    fn ship_fixture(name: &str) -> (valkyrie_context::Store, Fixture, policy::Ship) {
         let base = std::env::temp_dir().join(format!("valk-hook-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("repo");
@@ -1054,9 +1054,21 @@ mod tests {
         };
         (
             valkyrie_context::Store::new(base.join("context")),
-            root,
+            Fixture { base, root },
             ship,
         )
+    }
+
+    /// `ship_fixture`'s repository, in a folder deleted with it.
+    struct Fixture {
+        base: PathBuf,
+        root: PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
     }
 
     use valkyrie_context::policy;
@@ -1064,9 +1076,9 @@ mod tests {
 
     #[test]
     fn ship_asks_once_per_pushed_head_not_every_turn() {
-        let (store, root, ship) = ship_fixture("ship-once");
+        let (store, at, ship) = ship_fixture("ship-once");
         let stop = |state, head, now| {
-            ship_block(&store, &root, &ship, state, "fix/wip", Some(head), now).is_some()
+            ship_block(&store, &at.root, &ship, state, "fix/wip", Some(head), now).is_some()
         };
         // #88: a branch pushed only to run a CI reproduction, no pull request.
         assert!(stop(State::NoPr, "aaa", 1), "first stop on this head asks");
@@ -1091,9 +1103,17 @@ mod tests {
 
     #[test]
     fn ship_tells_the_agent_how_to_say_it_isnt_finished() {
-        let (store, root, ship) = ship_fixture("ship-text");
-        let text =
-            ship_block(&store, &root, &ship, State::NoPr, "fix/wip", Some("aaa"), 1).unwrap();
+        let (store, at, ship) = ship_fixture("ship-text");
+        let text = ship_block(
+            &store,
+            &at.root,
+            &ship,
+            State::NoPr,
+            "fix/wip",
+            Some("aaa"),
+            1,
+        )
+        .unwrap();
         assert!(text.contains("isn't finished"), "{text}");
     }
 

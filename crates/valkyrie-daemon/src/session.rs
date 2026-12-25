@@ -3949,4 +3949,6 @@ fn the_diff_stat_runs_nothing_a_checkout_names() {
     assert!(diff_stat(&dir).is_some());
     assert!(!ran.exists(), "the diff stat ran the checkout's command");
     let _ = std::fs::remove_dir_all(&dir);
+    // `arm`'s, beside the checkout.
+    let _ = std::fs::remove_dir_all(dir.with_extension("hooks"));
 }
