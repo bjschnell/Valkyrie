@@ -284,17 +284,19 @@ fn chain_lines(
 /// done ones.
 #[cfg(test)]
 pub(crate) fn rows(items: &[Item], sessions: &[SessionInfo], boot: u64) -> Vec<(Lane, Item)> {
-    rows_of(items, items, sessions, boot)
+    rows_of(items, items, sessions, boot, |_| false)
 }
 
 /// `rows` for `shown`, those of `all` the page lists: what an item waits on may be
 /// in a repository it doesn't show. Each row's `blocked_by` is cut to the items it
-/// still waits on, which is all a row says of them.
+/// still waits on, which is all a row says of them. The ones `first` picks are at the
+/// top of their lane, and of the ready or the waiting ones in the backlog's.
 pub(crate) fn rows_of(
     shown: &[Item],
     all: &[Item],
     sessions: &[SessionInfo],
     boot: u64,
+    first: impl Fn(&Item) -> bool,
 ) -> Vec<(Lane, Item)> {
     let mut out: Vec<(Lane, Item)> = shown
         .iter()
@@ -302,11 +304,16 @@ pub(crate) fn rows_of(
         .collect();
     let rank = |l: Lane| Lane::ORDER.iter().position(|&o| o == l).unwrap_or(0);
     let order = valkyrie_proto::order(all);
+    let waits = |l: Lane, i: &Item| l == Lane::Backlog && !i.waiting_on(all).is_empty();
     out.sort_by(|(la, a), (lb, b)| {
-        rank(*la).cmp(&rank(*lb)).then_with(|| match la {
-            Lane::Done => b.updated.cmp(&a.updated).then(b.id.cmp(&a.id)),
-            _ => order(a, b),
-        })
+        rank(*la)
+            .cmp(&rank(*lb))
+            .then_with(|| waits(*la, a).cmp(&waits(*lb, b)))
+            .then_with(|| first(b).cmp(&first(a)))
+            .then_with(|| match la {
+                Lane::Done => b.updated.cmp(&a.updated).then(b.id.cmp(&a.id)),
+                _ => order(a, b),
+            })
     });
     // A done item waits on nothing worth showing, as the web card has it.
     for (lane, item) in &mut out {
@@ -420,20 +427,62 @@ impl Filter {
     }
 }
 
-/// What `/` matches an item by: its title, `#number`, kind and repository.
-fn said(item: &Item) -> String {
-    let repo = item
-        .project
+/// The repository `/` finds an item by, in lower case.
+fn repo_of(item: &Item) -> String {
+    item.project
         .as_ref()
         .and_then(|p| p.file_name())
-        .map_or_else(|| "no folder".into(), |n| n.to_string_lossy().into_owned());
-    format!(
-        "{} #{} {} {}",
-        item.title,
-        item.number,
+        .map_or_else(
+            || "no folder".into(),
+            |n| n.to_string_lossy().to_lowercase(),
+        )
+}
+
+/// `word` as an item's number, with the repository before its `#`, if any: `12`,
+/// `#12`, `api#12`.
+fn as_number(word: &str) -> Option<(&str, &str)> {
+    let (repo, n) = word.rsplit_once('#').unwrap_or(("", word));
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((repo, n))
+}
+
+/// Whether `word`, in lower case, is `item`'s number.
+fn names(word: &str, item: &Item) -> bool {
+    as_number(word).is_some_and(|(repo, n)| {
+        n == item.number.to_string() && (repo.is_empty() || repo == repo_of(item))
+    })
+}
+
+/// Whether `/` with `query` finds `item`: every word is in its title, description,
+/// kind or repository, or is its number. A word with a `#` and a number is only ever
+/// a number: `#12` isn't #120. The web board follows the same rules
+/// (`web/src/lib/backlogSearch.ts`), tested on the same cases.
+fn finds(query: &str, item: &Item) -> bool {
+    let query = query.to_lowercase();
+    // Every row asks on every draw: no text to build when nothing is searched.
+    if query.trim().is_empty() {
+        return true;
+    }
+    let text = [
+        item.title.as_str(),
+        &item.body,
         item.kind.as_str(),
-        repo
-    )
+        &repo_of(item),
+    ]
+    .join("\n")
+    .to_lowercase();
+    query.split_whitespace().all(|w| {
+        let number = w.contains('#') && as_number(w).is_some();
+        w == "#" || names(w, item) || (!number && text.contains(w))
+    })
+}
+
+/// Whether `query` finds `item` by its number: it's the one asked for, so it goes first.
+fn named(query: &str, item: &Item) -> bool {
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .any(|w| names(w, item))
+        && finds(query, item)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -810,10 +859,24 @@ impl Page {
         }
     }
 
-    /// Whether `/` leaves `item` in: every word typed is in its title,
-    /// number, kind or repository.
+    /// Whether `/` leaves `item` in (`finds`).
     pub(crate) fn holds(&self, item: &Item) -> bool {
-        self.search.matches(&said(item))
+        finds(&self.search.query, item)
+    }
+
+    /// Whether `/` finds `item` by its number.
+    pub(crate) fn names(&self, item: &Item) -> bool {
+        named(&self.search.query, item)
+    }
+
+    /// Puts the cursor on the first of `rows` a search names, if it names one.
+    pub(crate) fn land(&mut self, rows: &[(Lane, Item)]) {
+        if let Some(at) = rows
+            .iter()
+            .position(|(l, i)| *l != Lane::Fold && self.names(i))
+        {
+            self.cursor = at;
+        }
     }
 
     /// Handles `keys` against `rows` (from `rows`), returning what to do, in order.
@@ -3138,6 +3201,86 @@ mod tests {
         };
         assert_eq!(label(ItemKind::Bug), Some(t.accent));
         assert_eq!(label(ItemKind::Feature), Some(t.accent));
+    }
+
+    #[test]
+    fn slash_finds_what_the_web_boards_search_does() {
+        #[derive(serde::Deserialize)]
+        struct Row {
+            id: u32,
+            number: u32,
+            title: String,
+            body: String,
+            kind: ItemKind,
+            project: Option<PathBuf>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            query: String,
+            finds: Vec<u32>,
+            named: Vec<u32>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            items: Vec<Row>,
+            cases: Vec<Case>,
+        }
+        // `web/src/lib/backlogSearch.test.ts` runs the same ones.
+        let Cases { items, cases } =
+            serde_json::from_str(include_str!("../tests/fixtures/backlog-search.json")).unwrap();
+        let items: Vec<Item> = items
+            .into_iter()
+            .map(|r| Item {
+                number: r.number,
+                title: r.title,
+                body: r.body,
+                kind: r.kind,
+                project: r.project,
+                ..item(r.id, 1)
+            })
+            .collect();
+        let ids = |keep: &dyn Fn(&Item) -> bool| -> Vec<u32> {
+            items.iter().filter(|i| keep(i)).map(|i| i.id).collect()
+        };
+        for c in cases {
+            assert_eq!(ids(&|i| finds(&c.query, i)), c.finds, "“{}”", c.query);
+            assert_eq!(ids(&|i| named(&c.query, i)), c.named, "“{}”", c.query);
+        }
+    }
+
+    #[test]
+    fn the_item_a_search_names_tops_its_part_and_takes_the_cursor() {
+        let says = |id, updated| Item {
+            title: "12px off".into(),
+            ..item(id, updated)
+        };
+        let done = |id| Item {
+            status: ItemStatus::Shipped,
+            ..says(id, u64::from(id))
+        };
+        // #12 waits on #1: it tops the waiting ones, under every ready one.
+        let mut items = vec![says(1, 1), says(2, 1), says(3, 1), says(12, 1)];
+        items[2].blocked_by = vec![1];
+        items[3].blocked_by = vec![1];
+        let mut page = Page::default();
+        page.search.query = "12".into();
+        let order = |items: &[Item], page: &Page| -> Vec<(Lane, Item)> {
+            rows_of(items, items, &[], 7, |i| page.names(i))
+        };
+        let ids = |rows: &[(Lane, Item)]| rows.iter().map(|(_, i)| i.id).collect::<Vec<_>>();
+        let rows = order(&items, &page);
+        assert_eq!(ids(&rows), [1, 2, 12, 3]);
+        page.land(&rows);
+        assert_eq!(page.cursor, 2);
+        // An old done one isn't cut by the newest few.
+        let items: Vec<Item> = (12..=20).map(done).collect();
+        assert_eq!(ids(&order(&items, &page)), [12, 20, 19, 18, 17]);
+        // Naming nothing leaves the order and the cursor.
+        page.search.query = "off".into();
+        let rows = order(&items, &page);
+        assert_eq!(ids(&rows), [20, 19, 18, 17, 16]);
+        page.land(&rows);
+        assert_eq!(page.cursor, 2);
     }
 
     #[test]

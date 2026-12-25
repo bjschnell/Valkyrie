@@ -175,6 +175,23 @@ describe("flow", () => {
     expect(one(seen([{ ...it5, pr_merged: true }]))).toEqual([3, "done", "Merged 5m ago"]);
   });
 
+  it("holds a merge until the pull request's checks pass, and nothing else", () => {
+    const asks = (...you: string[]) => ({ wrap: { you, at_ms: 60_000 } as SessionInfo["wrap"] });
+    const at = (prs: WatchedPr[], over = asks("merge PR #5"), mine = false) =>
+      one(seen([on(1, 8, { pr: pr(5), mine })], [session(8, "idle", over)], { prs }))[2];
+    expect(at([])).toBe("Waiting: PR #5 open");
+    const running = [watched(5, "pending")];
+    expect(at(running)).toBe("Waiting: checks on PR #5");
+    expect(at(running, asks("merge PR #5"), true)).toBe("Waiting: checks on PR #5");
+    expect(at(running, asks("merge PR #5", "decide: pnpm or npm"))).toBe("You: decide: pnpm or npm");
+    expect(at([watched(5, "green")])).toBe("You: merge PR #5");
+    expect(at([watched(5, "unknown")])).toBe("You: merge PR #5");
+    // An orchestrator's wrap-up asks for its piece's.
+    const lead = (prs: WatchedPr[]) =>
+      flow(seen([on(1, 8), item(2, { parent: 1, pr: pr(5) })], [session(8, "idle", asks("merge PR #5"))], { prs }))[0].orchestrator?.state;
+    expect([lead([watched(5, "green")]), lead(running), lead([])]).toEqual(["needs", "waiting", "waiting"]);
+  });
+
   it("puts a question before the pull request, and says why it stalled", () => {
     const asked = { stage: "in_pr" as const, side: "asked_you" as const, you: ["answer: pnpm or npm?"], line: "" };
     expect(one(seen([on(1, 8, { pr: pr(5) })], [session(8, "review_ready", { work: asked })], { prs: [watched(5, "red")] }))[2]).toBe(

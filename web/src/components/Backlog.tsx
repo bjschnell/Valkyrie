@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { editPatch } from "../lib/optimistic";
 import { GROUPS, chainLine, firstToStart, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { finds, landing, named, namedFirst } from "../lib/backlogSearch";
 import { age } from "../lib/time";
 import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority, type SessionInfo } from "../proto";
 import {
@@ -28,7 +29,7 @@ import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { HOME, sessionHash } from "../lib/fleet";
 import { itemHash } from "../lib/routes";
 import { RepoSelect } from "./Repos";
-import { Back, Chevron, Clip } from "./icons";
+import { Back, Chevron, Clip, Search } from "./icons";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { Whose } from "./Whose";
@@ -111,6 +112,10 @@ export function RepoPicker({ choices, repo, pick }: { choices: ReturnType<typeof
   );
 }
 
+/** What the board is searched for, kept while an item is open to edit (the board is
+ * drawn anew beside it) and gone once you leave the Backlog. */
+let lastQuery = "";
+
 const back = () => (history.length > 1 ? history.back() : (location.hash = HASH.backlog));
 
 /** The edge color of a card, as the inbox's cards show a session's state. */
@@ -147,8 +152,26 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     setReady(null);
     write(KIND_KEY, k);
   };
+  // The search (#580) narrows what the repository and kind leave.
+  const [query, setQuery] = useState(lastQuery);
+  const searching = query.trim() !== "";
+  const box = useRef<HTMLInputElement>(null);
+  const search = (q: string) => {
+    lastQuery = q;
+    setQuery(q);
+    setReady(null);
+    setCur(null);
+    setOpened(null);
+  };
+  useEffect(
+    () => () => {
+      if (!location.hash.startsWith(HASH.backlog)) lastQuery = "";
+    },
+    [],
+  );
   // A proposal's toast opens its card (#194): one a filter hides shows every
-  // repository, or every kind, instead, without keeping that choice.
+  // repository, or every kind, instead, without keeping that choice. A search that
+  // hides it is cleared.
   const focus = useApp((s) => s.focusItem);
   const focused = focus === null ? undefined : all.find((i) => i.id === focus);
   useEffect(() => {
@@ -157,9 +180,11 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     else {
       if (!inRepo(focused, repo)) repos.showAll();
       if (!ofKind(focused, kind)) setKind(null);
+      if (!finds(query, focused)) search("");
     }
-  }, [focus, focused, repo, kind]);
-  const inThisRepo = all.filter((i) => inRepo(i, repo));
+  }, [focus, focused, repo, kind, query]);
+  const found = searching ? all.filter((i) => finds(query, i)) : all;
+  const inThisRepo = found.filter((i) => inRepo(i, repo));
   const counts = kindCounts(inThisRepo);
   const items = inThisRepo.filter((i) => ofKind(i, kind));
   const { filed, groups } = byGroup(items, sessions, boot, all);
@@ -184,8 +209,8 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
         await shipMerged(ready, host);
         setReady(null);
       } else {
-        const found = await checkMerged((id) => items.some((i) => i.id === id), host);
-        if (found.length) setReady(found);
+        const merged = await checkMerged((id) => items.some((i) => i.id === id), host);
+        if (merged.length) setReady(merged);
       }
     } finally {
       setShipping(false);
@@ -197,8 +222,8 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
   // Up next is what's ready, then what waits on another (#578).
   const next = splitNext(groups.next, all);
   const laneRows = GROUPS.map(({ group }) => {
-    if (group === "next") return [...tree(next.ready), ...tree(next.waiting)];
-    const rows = tree(groups[group]);
+    if (group === "next") return [...namedFirst(tree(next.ready), query), ...namedFirst(tree(next.waiting), query)];
+    const rows = namedFirst(tree(groups[group]), query);
     return group === "done" ? rows.slice(0, showDone ? DONE_MOST : DONE_FEW) : rows;
   });
   // j/k move down and up a lane, h/l between lanes, Enter opens or closes a
@@ -206,21 +231,29 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
   const [cur, setCur] = useState<[number, number] | null>(null);
   const [opened, setOpened] = useState<number | null>(null);
   const selected = cur ? (laneRows[cur[0]]?.[cur[1]]?.item.id ?? null) : null;
-  // A phone shows one lane: the one picked, else In progress or the first with cards.
-  const [shown, setShown] = useState<Group | null>(null);
-  const laneAt = GROUPS.findIndex(({ group }) => group === (shown ?? firstLane(groups)));
+  // A phone shows one lane: the one picked, else the one with the item a search names,
+  // else In progress or the first with cards. A lane is picked for the search it was
+  // picked in, so a new one shows what it found.
+  const [shown, setShown] = useState<{ group: Group; query: string } | null>(null);
+  const namedAt = laneRows.findIndex((rows) => rows.some(({ item }) => named(query, item)));
+  const laneAt =
+    shown?.query === query ? GROUPS.findIndex(({ group }) => group === shown.group)
+    : namedAt >= 0 ? namedAt
+    : GROUPS.findIndex(({ group }) => group === firstLane(groups));
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const showLane = (i: number) => {
-    setShown(GROUPS[Math.max(0, Math.min(GROUPS.length - 1, i))].group);
+    setShown({ group: GROUPS[Math.max(0, Math.min(GROUPS.length - 1, i))].group, query });
     setCur(null);
   };
   const move = (key: "j" | "k" | "h" | "l") => {
     // On a phone the cursor stays in the lane on show.
     const sizes = laneRows.map((rows, i) => (side || i === laneAt ? rows.length : 0));
-    const next = boardStep(sizes, cur, key);
-    setCur(next);
-    if (!next) return;
-    const id = laneRows[next[0]][next[1]].item.id;
+    pickAt(boardStep(sizes, cur, key));
+  };
+  const pickAt = (at: [number, number] | null) => {
+    setCur(at);
+    if (!at) return;
+    const id = laneRows[at[0]][at[1]].item.id;
     document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
   const toggle = (id: number) => setOpened((was) => (was === id ? null : id));
@@ -236,7 +269,9 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     h: () => move("h"),
     l: () => move("l"),
     Enter: () => selected !== null && toggle(selected),
+    "/": () => box.current?.focus(),
     Escape: () => {
+      if (opened === null && searching) return search("");
       setOpened(null);
       setCur(null);
     },
@@ -269,8 +304,34 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
       </header>
       <main className={`inbox backlog ${side ? "backlog-lanes" : ""}`}>
         <HostGate host={host}>
-        {(choices.length > 1 || repo !== null || inThisRepo.length > 0) && (
+        {all.length > 0 && (
           <div className="backlog-filter">
+            <div className="backlog-search">
+              <Search />
+              <input
+                ref={box}
+                type="search"
+                enterKeyHint="search"
+                placeholder="Search"
+                aria-label="Search the backlog by number, title, description, kind or repository"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                    // On a phone, in the lane on show.
+                    if (searching) pickAt(landing(laneRows.map((rows, i) => (side || i === laneAt ? rows : [])), query));
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    search("");
+                    e.currentTarget.blur();
+                  }
+                }}
+                spellCheck={false}
+              />
+              {!query && side && !beside && <kbd>/</kbd>}
+            </div>
             <RepoPicker choices={choices} repo={repo} pick={pick} />
             <select aria-label="Kind" value={kind ?? ALL} onChange={(e) => pickKind(e.target.value === ALL ? null : (e.target.value as ItemKind))}>
               <option value={ALL}>Every kind</option>
@@ -283,7 +344,29 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
           </div>
         )}
         {filed.length > 0 && <FiledTray items={filed} />}
-        {open === 0 && kind !== null && (
+        {searching && items.length === 0 && (
+          <div className="calm backlog-calm" role="status">
+            <div className="calm-title">
+              Nothing matches “{query.trim()}”{found.length > 0 ? " here" : ""}
+            </div>
+            {found.length > 0 ? (
+              <button
+                className="ghost"
+                onClick={() => {
+                  repos.showAll();
+                  setKind(null);
+                }}
+              >
+                Show {found.length} in every {[repo !== null && "repository", kind !== null && "kind"].filter(Boolean).join(" and ")}
+              </button>
+            ) : (
+              <button className="ghost" onClick={() => search("")}>
+                Clear the search
+              </button>
+            )}
+          </div>
+        )}
+        {!searching && open === 0 && kind !== null && (
           <div className="calm backlog-calm">
             <div className="calm-title">
               No open {kind} items{repo !== null ? " here" : ""}
@@ -293,7 +376,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             </button>
           </div>
         )}
-        {open === 0 && kind === null && repo !== null && (
+        {!searching && open === 0 && kind === null && repo !== null && (
           <div className="calm backlog-calm">
             <div className="calm-title">Nothing open here</div>
             <button className="ghost" onClick={() => pick(null)}>
@@ -301,7 +384,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             </button>
           </div>
         )}
-        {open === 0 && kind === null && repo === null && (
+        {!searching && open === 0 && kind === null && repo === null && (
           <div className="calm backlog-calm">
             <div className="calm-title">Nothing written down</div>
             <div className="calm-sub">
@@ -321,7 +404,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                 onClick={() => showLane(i)}
               >
                 {short}
-                {group !== "done" && <span className="count">{groups[group].length}</span>}
+                {(group !== "done" || searching) && <span className="count">{groups[group].length}</span>}
               </button>
             ))}
           </div>
@@ -388,6 +471,9 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             </span>
             <span>
               <kbd>h</kbd> <kbd>l</kbd> next lane
+            </span>
+            <span>
+              <kbd>/</kbd> search
             </span>
             <span>
               <kbd>Enter</kbd> open

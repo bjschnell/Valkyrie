@@ -398,7 +398,7 @@ fn can(item: &Item, items: &[Item], sessions: &[SessionInfo], boot: u64) -> Can 
 
 /// The ready items, in the order to work them, for the pane's list and `s`.
 pub(crate) fn ready<'a>(items: &'a [Item], sessions: &[SessionInfo], boot: u64) -> Vec<&'a Item> {
-    backlog::rows_of(items, items, sessions, boot)
+    backlog::rows_of(items, items, sessions, boot, |_| false)
         .into_iter()
         .filter(|(lane, item)| *lane == Lane::Backlog && item.blocked_by.is_empty())
         .filter(|(_, item)| item.project.is_some())

@@ -36,8 +36,8 @@ further down a signature spread over several lines isn't seen.
 
 ## Watch: several sessions side by side
 
-The Inbox tells you who needs you. When you'd rather watch a few agents
-actually work, watch them: `f` on a session in the Inbox, then `F` to open
+Home tells you who needs you. When you'd rather watch a few agents
+actually work, watch them: `f` on a session on Home, then `F` to open
 Watch. On the web `f` works on an open session too, and so do the eye on a
 session's row (point at it) and **Watch** in a session's menu. It's a tab of
 Work (`g w`), beside Flow and Features, on the web and in the terminal.
@@ -92,7 +92,7 @@ plain command isn't in History's timeline: its reports are under History → Rep
 
 ## Merging the ready PRs in one pass
 
-When several pull requests are ready, the Inbox lists a `merge PR #N` row for
+When several pull requests are ready, Home lists a `merge PR #N` row for
 each. `↩` on one of those rows (in the web app, a tap) starts a **review run**,
 which shows the PRs one at a time in the order they're best merged in, the same
 order the backlog's Pull requests tab shows. For each PR you get its CI state,

@@ -4383,6 +4383,52 @@ html.with-tabs .offline-banner {
   margin-bottom: var(--space-3);
 }
 
+/* The board's search (#580), first in the filter row and a row of its own on a phone. */
+.backlog-search {
+  display: flex;
+  flex: 0 1 260px;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-15) var(--space-25);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--muted);
+}
+
+.backlog-search:focus-within {
+  border-color: var(--focus-ring-color);
+}
+
+.backlog-search svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.backlog-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--fg);
+  font: var(--text-md) var(--font);
+}
+
+@media (max-width: 899px) {
+  .backlog-search {
+    flex-basis: 100%;
+  }
+
+  /* 16px: a phone doesn't zoom in on focus. */
+  .backlog-search input {
+    font-size: var(--text-lg);
+  }
+}
+
 /* The backlog's swim lanes (#266): Up next, In progress, In review and Done, side
    by side where there's room, else one at a time under a lane switch. Each lane is
    a list of rows; a piece one step in under its item, on a guide line. */

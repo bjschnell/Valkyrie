@@ -45,6 +45,14 @@ lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
 
+`/` searches the backlog, on the web board (the box in the filter row) and in the
+TUI: every word has to be in an item's title, description, kind or repository. `#12`
+is item 12 and nothing else, `api#12` the one in `api`, and `12` also finds text with
+a 12 in it. The item a number names goes to the top of its part of the board; the
+rest keep their order. On the web, the search looks inside the repository and kind
+you picked, and offers what it found outside them when it finds nothing there.
+`Enter` goes to what it found, `Esc` clears it.
+
 Work that needs more than one pull request is filed as one feature item with a piece
 for each, and agents are told to do the same, with a short "Done when:" list in each
 piece. When an agent files an item without a parent while it's on another, `valk todo
@@ -106,7 +114,7 @@ still edit files in the piece's worktree.
 It keeps going until the feature is done: Valkyrie wakes it when a piece stops, asks
 something in its reply, goes red or green, ships, or is ready to start
 ([supervisor](supervisor.md#a-features-orchestrator)). What a piece asks goes to it
-first: the piece says `Waiting: the orchestrator` and stays out of your Inbox. It
+first: the piece says `Waiting: the orchestrator` and stays out of Home. It
 comes to you when the orchestrator hands it over, goes away, or leaves it for six
 minutes. Permissions and dialogs are yours at once. Under the branches, the pieces nobody has
 started say what they wait for: `Next`, `After #12`, `To accept`.

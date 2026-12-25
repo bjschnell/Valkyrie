@@ -553,6 +553,30 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
 
+        /// `valk send` asks with `Type` (backlog #616), which waits as `Input` does.
+        #[tokio::test]
+        async fn typing_that_is_answered_waits_for_room_too() {
+            let (registry, dir) = registry("type");
+            let s = agent(&registry);
+            set(&registry, LOW);
+            let types = |by| registry.type_keys(s.id, b"go\r".to_vec(), None, by);
+            types(Some("claude")).unwrap();
+            assert_eq!(s.keys(), 0, "typed while low");
+            assert_eq!(waiting(&registry), ["a prompt to api"]);
+            set(&registry, ROOMY);
+            registry.memory_tick();
+            assert_eq!(s.keys(), 1, "not typed with room");
+
+            // The user's always goes, and counts as an agent started.
+            registry.memory.locked().warming.clear();
+            set(&registry, LOW);
+            types(None).unwrap();
+            assert_eq!(s.keys(), 2);
+            assert!(registry.memory.locked().warming.contains_key(&s.id));
+            s.kill();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
         /// Woken one after another, agents take what's set aside for them, though
         /// the reading never moves.
         #[tokio::test]
