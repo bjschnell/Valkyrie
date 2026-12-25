@@ -82,7 +82,7 @@ pub(crate) enum Do {
         accept: bool,
     },
     Say(String),
-    /// Open the supervisor session, starting it if none runs.
+    /// Open the orchestrator, starting it if none runs.
     OpenSession,
 }
 
@@ -128,7 +128,7 @@ impl Page {
     }
 
     /// Keys while the page is open: ↑/↓ (j/k) pick what waits; `a` (or ↩) takes
-    /// what's offered, `o` the other step, `d` leaves or rejects it; `c` opens the supervisor session, starting it if none
+    /// what's offered, `o` the other step, `d` leaves or rejects it; `c` opens the orchestrator, starting it if none
     /// runs; Esc or `q` closes. The list stays live (`App::reload_page`).
     pub(crate) fn keys(&mut self, mut bytes: &[u8], waits: &[Wait]) -> Vec<Do> {
         let mut out = Vec::new();
@@ -290,7 +290,7 @@ impl Page {
                     hint(" a ", "take "),
                     hint(" o ", "other step "),
                     hint(" d ", "leave "),
-                    hint(" c ", "session "),
+                    hint(" c ", "orchestrator "),
                     hint(" / ", "search "),
                 ]
                 .concat(),
@@ -477,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn c_opens_the_supervisor_session_even_with_nothing_waiting() {
+    fn c_opens_the_orchestrator_even_with_nothing_waiting() {
         let mut page = Page::default();
         assert_eq!(page.keys(b"c", &[]), vec![Do::OpenSession]);
     }

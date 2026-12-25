@@ -345,7 +345,7 @@ fn hand_to_orchestrator(p: &mut Panel, seen: &Seen) {
         let yours = matches!(b.state, FlowState::NeedsYou | FlowState::Stopped);
         let review = review_of(b.item, seen);
         if yours && led(b.item, b.session, review, lead, seen.now_ms) {
-            (b.state, b.detail) = (FlowState::Waiting, "the orchestrator".into());
+            (b.state, b.detail) = (FlowState::Waiting, "the feature orchestrator".into());
         }
     }
 }
@@ -801,7 +801,7 @@ mod tests {
             let b = p[0].branches.iter();
             b.map(|b| (b.state, b.detail.clone())).collect()
         };
-        let its = (FlowState::Waiting, "the orchestrator".to_owned());
+        let its = (FlowState::Waiting, "the feature orchestrator".to_owned());
         let now = states(&w);
         assert_eq!((&now[0], &now[1]), (&its, &its));
         assert_eq!(now[2].0, FlowState::NeedsYou, "a dialog is the user's");
@@ -906,7 +906,10 @@ mod tests {
         let yours = (FlowState::NeedsYou, "merge PR #12 (reviewed)".to_owned());
         assert_eq!(at(&w), yours);
         w.sessions.push(lead);
-        assert_eq!(at(&w), (FlowState::Waiting, "the orchestrator".into()));
+        assert_eq!(
+            at(&w),
+            (FlowState::Waiting, "the feature orchestrator".into())
+        );
         w.now_ms += TAKES_MS;
         assert_eq!(at(&w), yours);
     }

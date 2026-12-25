@@ -461,7 +461,7 @@ impl Backlog {
             ItemChange::Mine { on } => {
                 if item.parent.is_none() {
                     bail!(
-                        "#{} isn't a piece of a feature: there's no orchestrator to keep it from",
+                        "#{} isn't a piece of a feature: there's no feature orchestrator to keep it from",
                         item.number
                     );
                 }

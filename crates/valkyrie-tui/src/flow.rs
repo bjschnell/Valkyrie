@@ -17,7 +17,7 @@ const STEP: usize = 13;
 /// The four marks and the lines between them.
 const TRACK: usize = 3 * STEP + 1;
 /// The orchestrator's column.
-const ROOT: usize = 17;
+const ROOT: usize = 23;
 /// From the orchestrator's column to a branch's first mark.
 const FORK: usize = 4;
 
@@ -64,7 +64,7 @@ struct Look<'a> {
 pub(crate) fn draw(panels: &[Panel], cursor: usize, width: u16, now: u64, t: &Theme) -> Drawn {
     let look = Look {
         width: width as usize,
-        narrow: width < 98,
+        narrow: width < 104,
         now,
         t,
     };
@@ -238,7 +238,7 @@ fn root_lines(
     let mut name = Line::from(vec![
         " ".into(),
         format!("{mark} ").fg(fg),
-        "orchestrator".fg(t.fg).bold(),
+        "feature orchestrator".fg(t.fg).bold(),
     ]);
     if picked {
         name = highlight(name, t);
@@ -423,7 +423,7 @@ mod tests {
         assert_eq!(col(&text[2], "●"), col(&text[1], "Design"), "{all}");
         assert_eq!(col(&text[2], "○"), col(&text[1], "PR open"), "{all}");
         assert_eq!(col(&text[4], "◷"), col(&text[1], "PR open"), "{all}");
-        assert!(text[2].contains("orchestrator") && text[2].contains("─┬─"));
+        assert!(text[2].contains("feature orchestrator") && text[2].contains("─┬─"));
         assert!(text[3].contains("Working 5m") && text[4].contains("└─"));
         assert!(all.contains("Waiting: PR #9 open") && all.contains("Next: #4 item 4"));
         assert!(all.contains("On their own") && all.contains("Stopped 5m ago, interrupted"));
@@ -457,13 +457,13 @@ mod tests {
     fn with_no_orchestrator_it_says_how_to_start_one() {
         let (text, _) = drawn(false, 120, 0);
         let all = text.join("\n");
-        assert!(text[2].contains("◌ orchestrator"), "{all}");
+        assert!(text[2].contains("◌ feature orchestrator"), "{all}");
         assert!(all.contains("off: L starts"), "{all}");
     }
 
     #[test]
     fn it_never_runs_past_the_width() {
-        for width in [40, 60, 97, 98, 120, 200] {
+        for width in [40, 60, 103, 104, 120, 200] {
             for on in [true, false] {
                 let (text, _) = drawn(on, width, 1);
                 for l in &text {
