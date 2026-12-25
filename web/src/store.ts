@@ -2133,9 +2133,11 @@ export function setStatuses(ids: number[], status: "open" | "dropped", host: str
     return { t: "item", id, patch: { status: status === "open" && item?.unaccepted ? "proposed" : status } };
   });
   hold(`${status === "open" ? "Kept" : "Dropped"} ${ids.length}`, changes, async () => {
-    const notes = [];
-    for (const id of ids) notes.push(await sendChange(id, { do: "status", status }, host));
-    return notes.filter(Boolean).join(" · ") || null;
+    // All at once: a page going away sends what it can now, and never sees a reply.
+    const said = await Promise.allSettled(ids.map((id) => sendChange(id, { do: "status", status }, host)));
+    const refused = said.find((r) => r.status === "rejected");
+    if (refused) throw refused.reason;
+    return said.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : [])).join(" · ") || null;
   }, undefined, host);
 }
 

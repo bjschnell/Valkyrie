@@ -190,6 +190,32 @@ describe.each(HOSTS)("several at once on host %j", (host, at, other) => {
     expect(w.toast()).toBe("kept 1 · kept 3");
   });
 
+  it.each(["hidden", "left"])("are all sent before the page is %s, no reply awaited", (how) => {
+    w[at].holding = true;
+    w.store.setStatuses([1, 2, 3], "open", host);
+    if (how === "hidden") {
+      w.document.visibilityState = "hidden";
+      w.document.fire("visibilitychange");
+    } else w.window.fire("pagehide");
+    // Nothing runs after this: the page is gone.
+    expect(w[at].got("change_item")).toEqual([change(1, "open"), change(2, "open"), change(3, "open")]);
+  });
+
+  it("are each tried when one is refused, which is said once all have answered", async () => {
+    w[at].answers.change_item = (m) => (m.id === 1 ? new Error("an agent is on it") : { t: "item", item: {} });
+    w[at].holding = true;
+    w.store.setStatuses([1, 2], "dropped", host);
+    await w.pass(HOLD);
+    expect(w[at].got("change_item").map((m) => m.id)).toEqual([1, 2]);
+    expect(statuses(host)).toEqual(["dropped", "dropped", "proposed"]);
+    // The daemon pushes what did change ahead of its answers here.
+    w[at].push({ t: "items", items: [item(1), item(2, { status: "dropped" }), item(3, { status: "proposed" })] });
+    w[at].release();
+    await w.pass();
+    expect(statuses(host)).toEqual(["open", "dropped", "proposed"]);
+    expect(w.toast()).toBe("Couldn't: an agent is on it");
+  });
+
   it("of one is a plain change", () => {
     w.store.setStatuses([3], "open", host);
     expect(w.toast()).toBe("Accepted #3");
