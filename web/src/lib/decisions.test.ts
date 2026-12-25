@@ -13,6 +13,7 @@ const d = (id: number, kind: DecisionKind, more: Partial<Decision> = {}): Decisi
   created: 0,
   updated: id,
   provenance: { by: "human" },
+  fresh: { confirmed: 0 },
   ...more,
 });
 
@@ -59,7 +60,7 @@ describe("scopes", () => {
     expect(scoping(d(1, "decision", { proposed_scope: ["web/**"] }))).toBe(true);
     expect(scoping(d(2, "decision"))).toBe(false);
     expect(scoping(d(3, "decision", { proposed_scope: ["web/**"], status: "proposed" }))).toBe(false);
-    expect(scoping(d(4, "decision", { proposed_scope: ["web/**"], fresh: { review: "churn" } }))).toBe(false);
+    expect(scoping(d(4, "decision", { proposed_scope: ["web/**"], fresh: { confirmed: 0, review: "churn" } }))).toBe(false);
   });
 });
 

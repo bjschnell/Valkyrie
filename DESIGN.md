@@ -337,6 +337,7 @@ herdr resumes its agent panes into their own conversations after its server rest
   - **Codex:** `codex resume <id> [options]`. `codex exec` and other subcommands are not restored, and `-i` images are dropped.
   - **Interactive shells** (`bash`, `fish -l`…, with only known interactive flags) start again. `bash -lc …` and `fish --command=…` are commands, not shells.
   - **Anything else** is not restored, because running an arbitrary command again could do harm. Neither is an agent that never reported a conversation (herdr likewise needs a session ref).
+- **Backlog items (2026-12-24, backlog #615).** Restored sessions have new ids, so each entry keeps the daemon `boot` its id is of, and an item is linked again when its own boot and session id both match one. An item another session took since is of another boot and stays with it. What an orchestrator was told of its pieces carries over too, so a restart repeats no old news.
 - **Verified.** A daemon test restores a fake `claude --model x hello` as `--model x --resume conv-1` plus a shell, and checks that a killed session, an exited program and `sleep` stay gone. With the real binary, `kill -9` of the daemon followed by `valk ls` brought back the shell in its old cwd.
 - **Follow-ups.**
   - Start on boot (systemd user unit) so restore happens without a login.

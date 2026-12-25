@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { Modes } from "../proto";
 import { copiedRows, copiedText, encodeKey, fitSize, focusBytes, newLineFor, pasteBytes, wheelBytes, type KeyLike } from "./termkeys";
+import { modes } from "./modes.testkit";
 
 const text = (bytes: number[] | null) => (bytes === null ? null : new TextDecoder().decode(new Uint8Array(bytes)));
-const modes = (m: Partial<Modes> = {}): Modes => ({ app_cursor: false, bracketed_paste: false, alt_screen: false, ...m });
 
 /** A key press: `key("c", "KeyC", "ctrl")`. */
 function key(k: string, code = "", ...mods: ("ctrl" | "alt" | "shift" | "meta" | "altgr")[]): KeyLike {

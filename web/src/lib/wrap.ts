@@ -74,7 +74,8 @@ export function reentry(
   if (wrap?.done) got.push(wrap.done);
   else if (!wrap && info.status.summary) got.push(info.status.summary);
   got.push(...(work?.marks ?? []));
-  const you = work?.you?.length ? work.you : (wrap?.you ?? []);
+  // The checked moves, though there be none: a merge that waits is left out of them.
+  const you = (work ?? wrap)?.you ?? [];
   const needs: string[] = [];
   if (you.length) needs.push(`you: ${you.join(", ")}`);
   if (wrap?.left?.length) needs.push(wrap.left.join(" "));
