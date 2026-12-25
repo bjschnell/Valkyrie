@@ -87,6 +87,9 @@ describe("reentry", () => {
       ["Got to", "building · stalled · phase 1: hunk detection · ⚠ uncommitted changes"],
       ["Needs", "you: push the branch"],
     ]);
+    // A merge that waits isn't in the checked moves, so it's not asked for here either.
+    const held = reentry(ended({ wrap: w({ you: ["merge PR #381"] }), work: { line: "" } }), null, null);
+    expect(held?.map(([label]) => label)).toEqual(["Goal", "Got to"]);
     expect(reentry(ended(), null, "all clear")).toEqual([
       ["Goal", "add a re-entry card"],
       ["Got to", "Done: tests pass"],
