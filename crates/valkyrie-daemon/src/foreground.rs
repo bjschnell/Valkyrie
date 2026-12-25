@@ -33,7 +33,7 @@ pub fn agent(pgrp: i32) -> Option<(&'static str, i32)> {
 
 /// The agent a command line runs: its program, or the script a JS runtime runs
 /// (`node …/bin/codex.js`). Other programs' arguments never count (`vim claude.md`).
-fn agent_of(argv: &[String]) -> Option<&'static str> {
+pub(crate) fn agent_of(argv: &[String]) -> Option<&'static str> {
     let stem = |arg: &String| {
         Path::new(arg)
             .file_stem()

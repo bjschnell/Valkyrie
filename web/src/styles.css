@@ -1098,6 +1098,7 @@ html.with-tabs .offline-banner {
 /* A disk running low (#300) and a job's failed run (#527) are states, so
    they take the blocked color. */
 .attn-mark.attn-disk,
+.attn-mark.attn-memory,
 .attn-mark.attn-failed {
   background: var(--blocked);
 }

@@ -40,6 +40,7 @@ import type {
   Modes,
   NewItem,
   LaunchOffer,
+  LowMemory,
   PlanQuota,
   Quota,
   RunReport,
@@ -135,13 +136,15 @@ export interface FarHost {
   jobProposals: JobProposal[];
   /** Its disks running low (#542), a row in Needs you. Empty while it isn't connected. */
   disk: DiskLow;
+  /** Its agents held back for want of memory (#593). */
+  memory: LowMemory | null;
   /** Its daemon's `boot`, which its items' session ids belong to. */
   boot: number;
 }
 
-type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals" | "disk">;
+type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals" | "disk" | "memory">;
 /** A far host's lists as they are before it connects, and after it drops. */
-const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [], disk: { low: [], since: 0 } });
+const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [], disk: { low: [], since: 0 }, memory: null });
 
 export interface Prompt {
   seq: number;
@@ -178,6 +181,8 @@ interface State {
   /** The disks running low on space (#300), pushed with the queue, and when this
    * app first saw one low (ms). */
   disk: DiskLow;
+  /** Agents held back for want of memory (#593), pushed with the queue. */
+  memory: LowMemory | null;
   /** Unattended runs' reports (#450), newest first, pushed with the queue. Apart
    * from Needs you: they never count on the badge. */
   reports: RunReport[];
@@ -264,6 +269,7 @@ export const useApp = create<State>(() => ({
   quota: null,
   plans: [],
   disk: { low: [], since: 0 },
+  memory: null,
   reports: [],
   jobs: null,
   jobProposals: [],
@@ -637,6 +643,9 @@ function onPush(msg: ServerMsg): void {
       set({ disk: diskPushed(get().disk, msg.low) });
       break;
     }
+    case "memory":
+      set({ memory: msg.low });
+      break;
     case "chat":
       onChatPush(HOME, msg);
       break;
@@ -869,6 +878,9 @@ function onFarPush(name: string, msg: ServerMsg): void {
       patchHost(name, { disk: diskPushed(was, msg.low) });
       break;
     }
+    case "memory":
+      patchHost(name, { memory: msg.low });
+      break;
   }
 }
 

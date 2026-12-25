@@ -641,6 +641,10 @@ impl Registry {
             queued.into_values().map(|(_, url)| url.clone()).collect()
         };
         for url in next {
+            let what = format!("a review of {}", pr_label(&url));
+            if (self.memory_held(&format!("review {url}"), &what, None)).is_some() {
+                continue;
+            }
             if let Err(e) = self.start_review(&url, &items, now).await {
                 tracing::warn!(url, "couldn't start a review: {e:#}");
                 let mut book = self.piece_reviews.locked();
@@ -736,6 +740,10 @@ impl Registry {
         let working = info.status.state == AgentState::Working;
         let Some(mut told) = told else {
             if agent.resting() && now.saturating_sub(info.last_input_ms) >= TYPING {
+                let what = format!("what a review of {} found", pr_label(url));
+                if (self.memory_held(&format!("found {url}"), &what, Some(agent.id))).is_some() {
+                    return;
+                }
                 let found = t.found.clone().unwrap_or_default();
                 let prompts = agent.prompts();
                 agent.prompt(&backlog::review_found(url, &found));
