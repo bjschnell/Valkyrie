@@ -108,7 +108,7 @@ pub struct Settings {
     /// writes; the panel asks it to, as for `web_server`.
     pub follow_main: bool,
     /// A second agent reviews each piece's pull request (backlog #571):
-    /// `piece_reviews`, which the daemon writes too.
+    /// `piece_reviews`, which the daemon writes too. Off by default: it costs quota.
     pub piece_reviews: bool,
     pub keys: Keymap,
 }
@@ -171,7 +171,7 @@ impl Default for Settings {
             analytics: false,
             web_server: true,
             follow_main: false,
-            piece_reviews: true,
+            piece_reviews: false,
             keys: Keymap::default(),
         }
     }
@@ -465,7 +465,7 @@ impl Settings {
             "web_server" => self.web_server = !matches!(value, "false" | "off"),
             // As the daemon reads it: only `true` or `on` turns it on.
             "follow_main" => self.follow_main = matches!(value, "true" | "on"),
-            "piece_reviews" => self.piece_reviews = !matches!(value, "false" | "off"),
+            "piece_reviews" => self.piece_reviews = matches!(value, "true" | "on"),
             _ => {
                 if let Some(action) = key.strip_prefix("keys.") {
                     self.keys.set(action, value);
@@ -714,6 +714,18 @@ mod tests {
         assert!(!s.context);
         s.apply("context = \"on\"\n");
         assert!(s.context);
+    }
+
+    #[test]
+    fn pr_reviews_are_off_unless_turned_on() {
+        let mut s = Settings::default();
+        assert_eq!(s.value(Field::PieceReviews), "off");
+        s.apply("piece_reviews = maybe\n");
+        assert!(!s.piece_reviews);
+        s.apply("piece_reviews = on\n");
+        assert!(s.piece_reviews);
+        s.apply("piece_reviews = off\n");
+        assert!(!s.piece_reviews);
     }
 
     #[test]

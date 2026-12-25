@@ -473,7 +473,7 @@ function FollowMainSettings({ host }: { host: string }) {
 }
 
 /** Whether a second agent reviews each piece's pull request before you're asked to
- * merge it (#571): the daemon's setting, on unless turned off to save quota. */
+ * merge it (#571): the daemon's setting, off unless turned on, since it costs quota. */
 function PieceReviewSettings({ host }: { host: string }) {
   const [on, setOn] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -495,7 +495,7 @@ function PieceReviewSettings({ host }: { host: string }) {
         <button className="row" role="switch" aria-checked={on ?? false} disabled={on === null} onClick={() => void apply(pieceReviews(!on, host))}>
           <span className="row-main">
             <span className="row-name">Review each piece's pull request</span>
-            <span className="row-sub">{on === false ? "Off, to save quota" : "A second agent checks it before you're asked to merge"}</span>
+            <span className="row-sub">Uses more quota: a second agent checks it</span>
           </span>
           <span className="look-check">{on && <Check />}</span>
         </button>

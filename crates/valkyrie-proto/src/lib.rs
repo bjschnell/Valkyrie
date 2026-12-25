@@ -860,8 +860,8 @@ pub enum ClientMsg {
         on: Option<bool>,
     },
     /// Whether a second agent reviews each piece's green pull request (backlog
-    /// #571): `piece_reviews` in `settings.toml`, on by default. `None` only asks;
-    /// setting it is for the user only. Replies `Text`, "on" or "off".
+    /// #571): `piece_reviews` in `settings.toml`, off by default since each review
+    /// costs quota (#634). `None` only asks; setting it is for the user only. Replies `Text`, "on" or "off".
     PieceReviews {
         req: ReqId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
