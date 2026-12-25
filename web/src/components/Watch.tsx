@@ -21,8 +21,8 @@ const open = (id: number, host: string = HOME) => {
 
 /**
  * Watch (backlog #378, #381), a tab of Work (#575): the conversations of the
- * sessions you watch, side by side, live. `f` on a session in the Inbox (or
- * Watch in its menu) puts it here; the daemon keeps which (the wire calls it
+ * sessions you watch, side by side, live. `f` on a session, open or picked
+ * in the Inbox, the eye on its row, or Watch in its menu puts it here; the daemon keeps which (the wire calls it
  * the board), so the TUI's Watch shows the same ones. It holds four: a grid on a
  * wide screen, a row you swipe through on a phone. One tile is picked: j and k
  * move, Enter opens it, 1-9 answer it, / writes to it, f stops watching it.
@@ -111,7 +111,7 @@ export function Watch() {
         <main className="inbox">
           <EmptyState
             title="Not watching anything"
-            hint="Press f on a session in the Inbox, or choose Watch in its menu, to follow its work here beside the others. Watch holds four."
+            hint="Press f on a session, or choose Watch in its menu, to follow its work here beside the others. Watch holds four."
             action={{ label: "Back to the Inbox", run: back }}
           />
         </main>
