@@ -226,6 +226,7 @@ impl Registry {
             .filter(|i| {
                 launching.contains(&i.id)
                     || continuing.contains(&i.id)
+                    || i.kept()
                     || !self.holders(i, None).is_empty()
             })
             .map(|i| i.id)

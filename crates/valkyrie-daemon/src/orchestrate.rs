@@ -126,11 +126,14 @@ impl Book {
         if pieces.iter().all(|c| c.closed()) {
             return;
         }
-        let ready = pieces.iter().filter(|c| ready(c, items));
+        let keyed = pieces.iter().filter_map(|c| match c.kept() {
+            true => Some((c.id, KEPT.to_owned())),
+            false => ready(c, items).then(|| (c.id, READY.to_owned())),
+        });
         let told = Told {
             session,
             briefed: true,
-            pieces: ready.map(|c| (c.id, READY.to_owned())).collect(),
+            pieces: keyed.collect(),
             held: None,
             typing: None,
         };
@@ -140,6 +143,10 @@ impl Book {
 }
 
 const READY: &str = "ready";
+/// A piece the user keeps (backlog #572): told along with other news, never on
+/// its own. Handed back, it's news.
+const KEPT: &str = "kept";
+const HANDED_BACK: &str = "handed back";
 
 /// Accepted, nobody on it, waiting on nothing.
 fn ready(i: &Item, items: &[Item]) -> bool {
@@ -166,6 +173,11 @@ fn news(
         if c.closed() {
             let is = c.status.as_str();
             out.insert(c.id, (is.to_owned(), format!("{name}: {is}")));
+            continue;
+        }
+        if c.kept() {
+            let line = format!("{name}: {}, leave it to them", backlog::KEPT);
+            out.insert(c.id, (KEPT.to_owned(), line));
             continue;
         }
         if ready(c, items) {
@@ -315,7 +327,9 @@ impl Registry {
         };
         let docs = self.docs.locked().list().unwrap_or_default();
         Lead {
-            session: self.driven(items).get(&item.id).copied(),
+            session: (!item.kept())
+                .then(|| self.driven(items).get(&item.id).copied())
+                .flatten(),
             docs: docs
                 .into_iter()
                 .filter(|d| d.kind == DocKind::Plan && d.id > 0 && of_feature(d))
@@ -386,13 +400,15 @@ impl Registry {
 
     /// Wakes `me` with what of `now` it hasn't been told, once that has held
     /// still and it can be typed into.
-    fn tell(&self, root: &Item, me: SessionId, now: News, items: &[Item], settle: Duration) {
+    fn tell(&self, root: &Item, me: SessionId, mut now: News, items: &[Item], settle: Duration) {
         let Ok(session) = self.get(me) else { return };
         let mut book = self.orchestrators.locked();
         if book.features.get(&root.id).is_none_or(|t| t.session != me) {
             // It took the item, or an older daemon launched it. It knows where
             // things stand but not that the pieces nobody's on are its to start.
-            let pieces = now.iter().filter(|(_, (key, _))| key != READY);
+            let pieces = now
+                .iter()
+                .filter(|(_, (key, _))| key != READY && key != KEPT);
             let told = Told {
                 session: me,
                 pieces: pieces.map(|(id, (key, _))| (*id, key.clone())).collect(),
@@ -424,11 +440,23 @@ impl Registry {
             }
         }
         let told = book.features.get_mut(&root.id).expect("just put there");
+        for c in root.children(items) {
+            if told.pieces.get(&c.id).is_some_and(|k| k == KEPT) {
+                now.entry(c.id).or_insert_with(|| {
+                    let line = format!(
+                        "#{} {}: the user handed it back to you",
+                        c.number,
+                        backlog::one_line(&c.title)
+                    );
+                    (HANDED_BACK.to_owned(), line)
+                });
+            }
+        }
         let fresh: Vec<(&u32, &(String, String))> = now
             .iter()
             .filter(|(id, (key, _))| told.pieces.get(id) != Some(key))
             .collect();
-        if fresh.is_empty() {
+        if fresh.iter().all(|(_, (key, _))| key == KEPT) {
             told.held = None;
             return;
         }
@@ -520,7 +548,9 @@ impl Registry {
                 .collect();
             let finished = !on.is_empty()
                 && on.iter().all(|i| {
-                    i.status == ItemStatus::Shipped && driven.get(&i.id).is_some_and(|by| *by != id)
+                    i.status == ItemStatus::Shipped
+                        && !i.mine
+                        && driven.get(&i.id).is_some_and(|by| *by != id)
                 });
             let shipped = on.iter().map(|i| i.updated * 1000).max().unwrap_or(0);
             let since = shipped.max(info.status.since_ms).max(info.last_input_ms);
@@ -841,6 +871,175 @@ mod tests {
         assert_eq!(agent.info().status.state, AgentState::NeedsInput);
         w.tick();
         assert!(w.woken(&lead).is_empty(), "a permission is the user's");
+    }
+
+    /// Backlog #572: a piece the user keeps. No agent off it launches it, types into
+    /// it or drops it; only its feature's agents are kept from taking it; and only
+    /// the user says whose it is.
+    #[tokio::test]
+    async fn a_kept_piece_is_left_to_the_user() {
+        use crate::context::{AS_CALLER, Caller};
+        *crate::backlog::AGENT_STANDIN.locked() = Some(vec!["sleep".into(), "30".into()]);
+        let w = World::new("orchestrate-kept");
+        let r = &w.registry;
+        let root = w.item(None, &[]);
+        let mine = w.item(Some(root), &[]);
+        let two = w.item(Some(root), &[]);
+        let side = w.item(None, &[]);
+        let (lead, helper) = (w.on(root), w.on(two));
+        let (stranger, agent) = (w.on(side), w.on(mine));
+        let act_as = |agent: Option<&'static str>, by: Option<&Arc<Session>>| {
+            let session = by.cloned();
+            AS_CALLER.with(|c| {
+                *c.borrow_mut() = Some(Box::new(move || Caller {
+                    agent: agent.map(str::to_owned),
+                    session: session.clone(),
+                    bridge: false,
+                    desktop: false,
+                }))
+            });
+        };
+        let keep = async |on| r.change_item(mine, ItemChange::Mine { on }, None).await;
+        let types = |by: &Arc<Session>| {
+            let keys = r.let_type(&agent, Some(by), Some("claude"), b"x").is_ok();
+            let prompt = r.type_prompt(agent.info().id, "x", Some(by), Some("claude"));
+            assert_eq!(keys, prompt.is_ok());
+            keys
+        };
+        act_as(Some("claude"), Some(&lead));
+        assert!(keep(true).await.is_err(), "not an agent's to say");
+        assert!(types(&lead), "not kept yet");
+        act_as(None, None);
+        keep(true).await.unwrap();
+        act_as(Some("claude"), Some(&agent));
+        assert!(keep(false).await.is_err(), "nor to hand back");
+
+        assert!(!types(&lead) && !types(&helper) && !types(&stranger));
+        assert!(types(&agent), "its own agent");
+        assert!(r.let_type(&agent, None, Some("unknown"), b"x").is_err());
+        assert!(r.let_type(&agent, None, None, b"x").is_ok(), "the user");
+        assert!(
+            r.let_type(&helper, Some(&lead), Some("claude"), b"x")
+                .is_ok()
+        );
+
+        // Nobody on it: the user launches it, agents and policies don't.
+        r.sessions.locked().remove(&agent.info().id);
+        let size = Size { cols: 80, rows: 10 };
+        let launch = async || {
+            r.launch_item(mine, "claude", None, false, size, Vec::new(), None)
+                .await
+        };
+        let drops = ItemChange::Status {
+            status: ItemStatus::Dropped,
+        };
+        for by in [&lead, &helper, &stranger] {
+            act_as(Some("claude"), Some(by));
+            let said = launch().await.unwrap_err().to_string();
+            assert!(said.contains("the user keeps #2"), "{said}");
+            assert!(r.change_item(mine, drops.clone(), None).await.is_err());
+        }
+        // Even the one that filed it.
+        act_as(Some("claude"), Some(&lead));
+        let filed = NewItem {
+            title: "filed".into(),
+            parent: Some(root),
+            ..Default::default()
+        };
+        let Reply::Item { item: filed, .. } = r.add_item(&filed, None, None).unwrap() else {
+            panic!("no item");
+        };
+        act_as(None, None);
+        let on = ItemChange::Mine { on: true };
+        r.change_item(filed.id, on, None).await.unwrap();
+        act_as(Some("claude"), Some(&lead));
+        assert!(r.change_item(filed.id, drops.clone(), None).await.is_err());
+
+        // Its feature's agents can't take it, one whose piece has shipped included.
+        let take = async || r.take_item(mine, None, None, None, false, None).await;
+        for by in [&lead, &helper] {
+            act_as(Some("claude"), Some(by));
+            let said = take().await.unwrap_err().to_string();
+            assert!(said.contains("the user keeps #2"), "{said}");
+        }
+        w.ship(two);
+        act_as(Some("claude"), Some(&helper));
+        assert!(take().await.is_err());
+        // One the user started by hand may, and then it's the piece's own.
+        act_as(Some("claude"), Some(&stranger));
+        take().await.unwrap();
+        take().await.unwrap();
+        r.let_type(&stranger, Some(&stranger), Some("claude"), b"x")
+            .unwrap();
+        assert!(
+            r.let_type(&stranger, Some(&lead), Some("claude"), b"x")
+                .is_err()
+        );
+        r.sessions.locked().remove(&stranger.info().id);
+        act_as(None, None);
+        assert!(launch().await.is_ok(), "the user's launch");
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+    }
+
+    /// Backlog #572: what a kept piece does is no news, and handing it back is. The
+    /// ready watcher doesn't start it either, with or without an orchestrator.
+    #[tokio::test]
+    async fn a_kept_piece_wakes_nobody_until_its_handed_back() {
+        let w = World::new("orchestrate-kept-news");
+        let root = w.item(None, &[]);
+        let mine = w.item(Some(root), &[]);
+        let next = w.item(Some(root), &[mine]);
+        let keep = |id, on| {
+            let b = w.registry.backlog.locked();
+            b.change(id, &ItemChange::Mine { on }, 2).unwrap();
+        };
+        keep(mine, true);
+        w.registry.dispatch_tick().await;
+        let offered = w.registry.dispatch.locked().pending();
+        assert!(offered.iter().all(|o| o.item != mine), "{offered:?}");
+
+        let (lead, agent) = (w.on(root), w.on(mine));
+        w.tick();
+        work(&agent);
+        w.tick();
+        stop(&agent);
+        w.tick();
+        assert!(w.woken(&lead).is_empty(), "{:?}", w.woken(&lead));
+        let items = w.registry.backlog.locked().load();
+        assert!(w.registry.led(&items).is_empty());
+        let item = items.iter().find(|i| i.id == mine).unwrap();
+        assert_eq!(w.registry.lead_of(item, &items).session, None);
+
+        // It goes along with other news; what waited on it is news once it ships.
+        let other = w.item(Some(root), &[]);
+        w.tick();
+        w.take(&lead);
+        let said = w.woken(&lead);
+        assert_eq!(
+            said,
+            ["#2 work: kept by the user, leave it to them; #4 work: ready to start"]
+        );
+        work(&agent);
+        keep(mine, false);
+        w.tick();
+        w.take(&lead);
+        assert_eq!(
+            w.woken(&lead)[1..],
+            ["#2 work: the user handed it back to you"]
+        );
+        stop(&agent);
+        w.tick();
+        w.take(&lead);
+        assert!(w.woken(&lead)[2].starts_with("#2 work: stopped"));
+        keep(mine, true);
+        w.ship(mine);
+        w.tick();
+        w.take(&lead);
+        assert_eq!(
+            w.woken(&lead)[3],
+            "#2 work: shipped; #3 work: ready to start"
+        );
+        let _ = (next, other);
     }
 
     /// Backlog #586: the agent driving a feature orders its open pieces, accepted

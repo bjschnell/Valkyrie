@@ -85,9 +85,23 @@ and you can start it with the feature half done. Its brief lists every piece as 
 is, with the session, branch or pull request on it. It starts pieces that are ready,
 answers their agents' plans and questions (and brings you the ones only you can
 decide), checks a green pull request against its piece's "Done when" list, and tells
-you what to merge first. Merging, shipping and accepting stay yours. To keep a piece
-for yourself, tell it so. Items that aren't part of a feature each get a line of
-their own.
+you what to merge first. Merging, shipping and accepting stay yours. Items that aren't
+part of a feature each get a line of their own.
+
+To keep a piece for yourself, choose **Me** on its card in the web app (or beside it
+when you start an orchestrator), or press `K` on it in the TUI's Backlog, Features or
+Flow. The piece then says `yours`, and:
+
+- No agent can launch it, type into it or drop it, except the agent already on it,
+  which keeps working and answers to you. The feature's own agents can't take it
+  either; an agent you start by hand can (`valk todo take N`).
+- Valkyrie doesn't start it by itself, and what it asks reaches you at once.
+- **Its pull request gets no [separate review](supervisor.md#a-review-before-you-merge-a-piece)**:
+  that check is yours too.
+
+Choose **Orchestrator**, or press `K` again, to hand it back; the orchestrator is told.
+Only you can change it. It guards against mistakes and isn't a sandbox: an agent can
+still edit files in the piece's worktree.
 
 It keeps going until the feature is done: Valkyrie wakes it when a piece stops, asks
 something in its reply, goes red or green, ships, or is ready to start

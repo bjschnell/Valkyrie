@@ -942,6 +942,13 @@ unaccepted?: boolean,
  */
 via_plan?: number | null, 
 /**
+ * The user keeps this piece for themselves (backlog #572): no agent but the
+ * one on it launches it, types into it or drops it, and Valkyrie starts and
+ * reviews nothing on it. Set by the user only (`ItemChange::Mine`), on a piece
+ * of a feature; read it through `kept`.
+ */
+mine?: boolean, 
+/**
  * Handoffs left on it, oldest first: what an agent did and what's left, or
  * the user's own.
  */
@@ -966,7 +973,8 @@ blocked_by?: Array<number> | null,
  */
 parent?: number | null, }
   | { "do": "status", status: ItemStatus, }
-  | { "do": "return" };
+  | { "do": "return" }
+  | { "do": "mine", on: boolean, };
 
 /**
  * What an item's checkout holds, read from git rather than taken from the agent.

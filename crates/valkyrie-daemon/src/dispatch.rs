@@ -311,6 +311,7 @@ impl Registry {
                     launching.contains(&i.id)
                         || continuing.contains(&i.id)
                         || driven.contains_key(&i.id)
+                        || i.kept()
                         || !self.holders(i, None).is_empty()
                 })
                 .map(|i| i.id)

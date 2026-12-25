@@ -7530,6 +7530,17 @@ impl App {
                 let (item, _) = self.client.change_item(id, ItemChange::Return).await?;
                 self.say(format!("#{} back in the backlog", item.number));
             }
+            Do::Mine(id, on) => {
+                let change = ItemChange::Mine { on };
+                let (item, _) = self.client.change_item(id, change).await?;
+                self.say(match on {
+                    true => format!(
+                        "#{} is yours: agents leave it alone, and its PR gets no separate review",
+                        item.number
+                    ),
+                    false => format!("#{} is the orchestrator's again", item.number),
+                });
+            }
             Do::Delete(id) => {
                 let (item, _) = self.client.delete_item(id).await?;
                 self.say(format!("deleted #{} {}", item.number, item.title));
@@ -16473,6 +16484,7 @@ mod tests {
                             filed_by: None,
                             unaccepted: false,
                             via_plan: None,
+                            mine: false,
                             pr_closed: false,
                             joined: Default::default(),
                             notes: Vec::new(),
@@ -16526,6 +16538,7 @@ mod tests {
                 filed_by: None,
                 unaccepted: false,
                 via_plan: None,
+                mine: false,
                 pr_closed: false,
                 joined: Default::default(),
                 notes: Vec::new(),
@@ -16700,6 +16713,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -19879,6 +19893,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),

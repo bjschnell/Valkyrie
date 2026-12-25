@@ -628,6 +628,31 @@ mod tests {
             set(&registry, LOW);
             assert!(registry.launching.locked().is_empty());
             assert!(registry.all().is_empty());
+
+            // One the user keeps isn't waiting for memory: it's not to ask again.
+            registry.memory_tick();
+            registry.memory_let(&format!("item {id}"));
+            let kept = {
+                let b = registry.backlog.locked();
+                let new = NewItem {
+                    title: "Mine".into(),
+                    cwd: Some(dir.clone()),
+                    parent: Some(id),
+                    ..Default::default()
+                };
+                let kept = b.add(&new, "human", 1).unwrap().id;
+                let status = ItemStatus::Open;
+                b.change(kept, &ItemChange::Status { status }, 1).unwrap();
+                b.change(kept, &ItemChange::Mine { on: true }, 2).unwrap();
+                kept
+            };
+            let refused = registry
+                .launch_item(kept, "claude", None, false, size, Vec::new(), None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(!refused.contains("memory"), "{refused}");
+            assert!(waiting(&registry).is_empty());
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

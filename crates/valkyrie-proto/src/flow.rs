@@ -142,10 +142,15 @@ impl Ahead<'_> {
             return "To accept".into();
         }
         if self.after.is_empty() {
-            return "Next".into();
+            return if self.item.kept() { "Yours" } else { "Next" }.into();
         }
         let after: Vec<String> = self.after.iter().map(|n| format!("#{n}")).collect();
-        format!("After {}", after.join(", "))
+        let yours = if self.item.kept() {
+            "Yours, after"
+        } else {
+            "After"
+        };
+        format!("{yours} {}", after.join(", "))
     }
 }
 
@@ -288,7 +293,8 @@ pub const TAKES_MS: u64 = 6 * 60_000;
 /// `lead` to pick up, not the user (backlog #427, #574): while its turn runs, or
 /// for `TAKES_MS` after either stopped. Not what it handed over in its wrap-up,
 /// nor a dialog, which only the user can answer. A `review` of its pull request
-/// that just settled is left for it too (backlog #571).
+/// that just settled is left for it too (backlog #571). A piece the user keeps is
+/// theirs at once (backlog #572).
 pub fn led(
     item: &Item,
     piece: Option<&SessionInfo>,
@@ -296,7 +302,9 @@ pub fn led(
     lead: &SessionInfo,
     now_ms: u64,
 ) -> bool {
-    if piece.is_some_and(|s| s.id == lead.id || s.status.state == AgentState::NeedsInput) {
+    if item.kept()
+        || piece.is_some_and(|s| s.id == lead.id || s.status.state == AgentState::NeedsInput)
+    {
         return false;
     }
     let pr = item.pr.as_deref().and_then(pr_number);
@@ -778,8 +786,14 @@ mod tests {
             });
             assert_eq!(states(&w)[0].0, left, "{you}");
         }
-        // Its turn over, what it left is the user's, and it waits for news.
+        // One the user keeps is theirs at once (backlog #572).
         w.sessions[0].wrap = None;
+        w.items[1].mine = true;
+        let now = states(&w);
+        assert_eq!(now[0], (FlowState::NeedsYou, "merge PR #12".into()));
+        assert_eq!(now[1], its);
+        w.items[1].mine = false;
+        // Its turn over, what it left is the user's, and it waits for news.
         w.sessions[0].status.state = AgentState::Idle;
         let now = states(&w);
         assert_eq!(now[0], (FlowState::NeedsYou, "merge PR #12".into()));
@@ -1020,5 +1034,20 @@ mod tests {
         let panels = w.flow();
         assert_eq!(panels[0].branches[0].state, FlowState::Waiting);
         assert_eq!(panels[1].branches[0].state, FlowState::Working);
+    }
+
+    #[test]
+    fn a_kept_piece_nobody_started_is_yours() {
+        let (one, mut two) = (item(2), item(3));
+        two.parent = Some(1);
+        two.mine = true;
+        let word = |after: Vec<u32>| Ahead { item: &two, after }.word();
+        assert_eq!(word(vec![]), "Yours");
+        assert_eq!(word(vec![402]), "Yours, after #402");
+        let next = Ahead {
+            item: &one,
+            after: vec![],
+        };
+        assert_eq!(next.word(), "Next");
     }
 }

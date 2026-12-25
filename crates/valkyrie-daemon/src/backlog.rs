@@ -162,6 +162,11 @@ impl Registry {
             let current = backlog.get(id)?;
             let own = caller.agent.is_some() && session.is_some() && current.filed_by == session;
             match &change {
+                // Even one it filed: most pieces are their orchestrator's filing.
+                ItemChange::Status {
+                    status: ItemStatus::Dropped,
+                } if current.kept() => caller.vouch("dropping a piece the user keeps")?,
+                ItemChange::Mine { .. } => caller.vouch("keeping a piece or handing it back")?,
                 ItemChange::Status {
                     status: ItemStatus::Dropped,
                 } if own && current.status != ItemStatus::Shipped => {}
@@ -469,6 +474,7 @@ impl Registry {
         }
         let project = valkyrie_context::project::in_git(&info.cwd)
             .then(|| valkyrie_context::project::root(&info.cwd));
+        let feature = self.feature_on(info.id);
         let checkout = match checkout {
             Some(dir) => {
                 let Some(on) = branch.or(item.branch.as_deref()).map(str::to_owned) else {
@@ -487,6 +493,14 @@ impl Registry {
         let item = {
             let backlog = self.backlog.locked();
             let item = backlog.get(id)?;
+            // An agent the user started by hand may record that it's on a piece they
+            // keep; the feature's own agents may not help themselves to it.
+            if caller.agent.is_some()
+                && item.kept()
+                && feature.is_some_and(|(on, root)| on != id && Some(root) == item.parent)
+            {
+                bail!("{}", kept_from(&item));
+            }
             // A launch's, or one an earlier take recorded, stays its checkout.
             let same = |had: &PathBuf| {
                 checkout
@@ -625,6 +639,39 @@ impl Registry {
             // Written before `joined` was: when it was last touched, as it was.
             .max_by_key(|i| (i.joined_at(id).unwrap_or(i.updated), i.updated))
             .cloned()
+    }
+
+    /// The item `session` joined last, finished or not, and the feature it belongs
+    /// to: itself, or the one it's a piece of.
+    fn feature_on(&self, session: SessionId) -> Option<(u32, u32)> {
+        let items = self.backlog.locked().load();
+        let on = items
+            .iter()
+            .filter(|i| i.boot == self.boot && i.sessions.contains(&session))
+            .max_by_key(|i| (i.joined_at(session).unwrap_or(i.updated), i.updated))?;
+        Some((on.id, on.parent.unwrap_or(on.id)))
+    }
+
+    /// Refuses an agent (its session `from`) typing into `to` while `to`'s tab is on
+    /// a piece the user keeps (backlog #572). The tab's own agent may.
+    pub(crate) fn keep_out(&self, from: Option<SessionId>, to: SessionId) -> Result<()> {
+        if from.is_some_and(|f| f == to || self.same_tab(f, to)) {
+            return Ok(());
+        }
+        let items = self.backlog.locked().load();
+        let kept = items.iter().filter(|i| i.kept() && i.boot == self.boot);
+        for item in kept {
+            let on = |s: &SessionId| {
+                (*s == to || self.same_tab(*s, to))
+                    && self
+                        .item_of_in(&items, *s)
+                        .is_some_and(|now| now.id == item.id)
+            };
+            if item.sessions.iter().any(on) {
+                bail!("{}", kept_from(item));
+            }
+        }
+        Ok(())
     }
 
     /// Ships every open item whose branch is merged into the default branch as
@@ -1182,12 +1229,6 @@ impl Registry {
             );
         };
         let caller = self.caller(peer);
-        // Low on memory, only the user starts one (backlog #593).
-        let key = format!("item {id}");
-        match caller.agent {
-            Some(_) => self.memory_room(&key, &format!("#{} {}", item.number, item.title))?,
-            None => self.memory_let(&key),
-        }
         // One session on an item at a time; held from here until the new one is
         // recorded on it, so a take or launch meanwhile is refused too.
         // The user's own session doesn't count; an agent's does, so it can't put a
@@ -1198,13 +1239,24 @@ impl Registry {
         };
         let (from, _launching) = {
             let backlog = self.backlog.locked();
+            let item = backlog.get(id)?;
+            if caller.agent.is_some() && item.kept() {
+                bail!("{}", kept_from(&item));
+            }
             let from = self.claim(
-                &backlog.get(id)?,
+                &item,
                 mine,
                 caller.agent.is_some(),
                 caller.session.as_ref().map(|s| s.info().id),
                 Claim::Launch,
             )?;
+            // Low on memory, only the user starts one (backlog #593). Last, so what
+            // waiting wouldn't change is said first.
+            let key = format!("item {id}");
+            match caller.agent {
+                Some(_) => self.memory_room(&key, &format!("#{} {}", item.number, item.title))?,
+                None => self.memory_let(&key),
+            }
             self.launching.locked().insert(id);
             (from, Launching(self, id))
         };
@@ -1318,6 +1370,14 @@ pub(crate) fn agent_command(agent: &str, model: &str, brief: String) -> Vec<Stri
         return standin;
     }
     valkyrie_proto::agent::brief_command(agent, model, brief)
+}
+
+/// Why an agent is refused a piece the user keeps.
+fn kept_from(item: &Item) -> String {
+    format!(
+        "the user keeps #{} for themselves: leave it to them",
+        item.number
+    )
 }
 
 /// Refuses a model name that isn't one: it goes on the agent's command line, so

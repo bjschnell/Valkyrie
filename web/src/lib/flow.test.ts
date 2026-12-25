@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aheadWord, flow, flowLine, handover, handoverUnstarted, tally, type Seen } from "./flow";
+import { KEPT_DOES, aheadWord, flow, flowLine, handover, handoverUnstarted, tally, type Seen } from "./flow";
 import type { AgentState, Item, SessionInfo, WatchedPr } from "../proto";
 
 const BOOT = 7;
@@ -91,6 +91,10 @@ describe("flow", () => {
     // It checked the PR and said so. `#123` isn't `#12`.
     const said = (you: string) => states(session(9, "working", { wrap: { you: [you], at_ms: 60_000 } as SessionInfo["wrap"] }))[0][0];
     expect([said("merge PR #123"), said("merge PR #12")]).toEqual(["waiting", "needs"]);
+    // One you keep is yours at once (#572).
+    led[1].mine = true;
+    expect(states(session(9, "working")).slice(0, 2)).toEqual([["needs", "merge PR #12"], its]);
+    led[1].mine = false;
     // Its turn over, what it left is yours, and it waits for news.
     expect(states(session(9, "idle")).slice(0, 2)).toEqual([
       ["needs", "merge PR #12"],
@@ -191,5 +195,9 @@ describe("flow", () => {
     expect(p.unstarted.map((i) => handoverUnstarted(i, items))).toEqual(["Starts an agent on it", "Starts an agent after #402"]);
     const [gone] = flow(seen([item(1), on(2, 8, { parent: 1 })]));
     expect(handover(gone.branches[0])).toBe("Starts an agent on it again");
+    const mine = item(4, { parent: 1, mine: true, blocked_by: [2] });
+    expect(handover({ ...gone.branches[0], item: mine })).toBe(KEPT_DOES);
+    expect(handoverUnstarted(mine, items)).toBe(KEPT_DOES);
+    expect([aheadWord(mine, items), aheadWord({ ...mine, blocked_by: [] }, items)]).toEqual(["Yours, after #402", "Yours"]);
   });
 });
