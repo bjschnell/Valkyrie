@@ -18,12 +18,20 @@ const MOST: u64 = 4096;
 /// Each entry of `hosts`, asked at once, in their order. Blocks for up to
 /// `WAIT`, plus a `tailscale status`.
 pub fn probe_hosts(entries: &[String]) -> Vec<HostProbe> {
-    let hosts = hostproxy::parse_hosts(&valkyrie_proto::format_hosts(entries));
     let status = hostproxy::tailscale_status();
     // Names only: the tokens stay in the file.
     let pushes: Vec<String> = crate::store()
         .map(|s| s.watch_tokens().into_keys().collect())
         .unwrap_or_default();
+    probe(entries, status, &pushes)
+}
+
+fn probe(
+    entries: &[String],
+    status: Option<serde_json::Value>,
+    pushes: &[String],
+) -> Vec<HostProbe> {
+    let hosts = hostproxy::parse_hosts(&valkyrie_proto::format_hosts(entries));
     std::thread::scope(|scope| {
         let asks: Vec<_> = entries
             .iter()
@@ -122,6 +130,9 @@ fn parse(got: &[u8]) -> HostAnswer {
 }
 
 #[cfg(test)]
+mod row_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -164,9 +175,7 @@ mod tests {
             }
         );
         // Nothing listening: refused, said plainly.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let gone = free.local_addr().unwrap();
-        drop(free);
+        let gone = crate::tests::refusing();
         let answer = tokio::task::spawn_blocking(move || hello(gone, "box"))
             .await
             .unwrap();
