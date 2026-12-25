@@ -296,7 +296,8 @@ pub fn reentry(
         None => {}
     }
     got.extend(work.into_iter().flat_map(|w| w.marks.iter().cloned()));
-    let you: &[String] = match (work.filter(|w| !w.you.is_empty()), wrap) {
+    // The checked moves, though there be none: a merge that waits is left out of them.
+    let you: &[String] = match (work, wrap) {
         (Some(w), _) => &w.you,
         (None, Some(w)) => &w.you,
         (None, None) => &[],
@@ -489,6 +490,15 @@ mod tests {
             Some("building · stalled · phase 1: hunk detection · ⚠ uncommitted changes")
         );
         assert_eq!(card.needs.as_deref(), Some("you: push the branch"));
+        // A merge that waits isn't in the checked moves, so it's not asked for here
+        // either (backlog #623).
+        let mut info = ended(Some(Wrap {
+            you: vec!["merge PR #381".into()],
+            ..h()
+        }));
+        info.work = Some(Work::default());
+        let card = reentry(&info, None, None).unwrap();
+        assert_eq!(card.needs, None);
         // No wrap-up: the guessed summary says where it got to.
         let info = ended(None);
         let card = reentry(&info, None, Some("all clear")).unwrap();
