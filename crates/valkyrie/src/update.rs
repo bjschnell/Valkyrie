@@ -48,6 +48,7 @@ fn wanted(tag: Option<&str>, channel: Option<Channel>, ours: Channel) -> (Option
     }
 }
 
+#[derive(Debug)]
 struct Release {
     tag: String,
     /// What the tag points at. Releases before semver were replaced by moving
@@ -56,7 +57,34 @@ struct Release {
     commit: String,
 }
 
+/// Runs `curl` with these arguments and returns what it printed.
+type Get<'a> = &'a dyn Fn(&[&str]) -> Result<Vec<u8>>;
+
+/// The running build and what it updates through; tests put their own in place.
+struct Build<'a> {
+    /// The commit it was made from.
+    commit: &'a str,
+    channel: Channel,
+    get: Get<'a>,
+    /// Where its binary is. Only asked when installing: once another valk replaced
+    /// the file, the path can't be resolved, and looking must still work.
+    exe: &'a dyn Fn() -> Result<PathBuf>,
+}
+
+impl Build<'static> {
+    /// This one; `None` for a build from source.
+    fn ours() -> Option<Self> {
+        Some(Build {
+            commit: COMMIT?,
+            channel: Channel::ours(),
+            get: &curl,
+            exe: &|| Ok(valkyrie_proto::canonical(&std::env::current_exe()?)?),
+        })
+    }
+}
+
 /// What `valk upgrade` does once the binary is settled.
+#[derive(Debug, PartialEq)]
 pub enum Next {
     /// Hand the daemon to this binary (`None`: the one running).
     Handoff(Option<PathBuf>),
@@ -69,7 +97,7 @@ pub enum Next {
 /// Brings this binary up to the release `tag`, or else the newest on `channel`
 /// (default: the one this build follows). With `check`, only reports.
 pub fn update(check: bool, tag: Option<&str>, channel: Option<Channel>) -> Result<Next> {
-    let Some(ours) = COMMIT else {
+    let Some(ours) = Build::ours() else {
         let note = "this valk was built from source, so it updates with its checkout \
                     (git pull, then ./install.sh)";
         if check || tag.is_some() || channel.is_some() {
@@ -78,23 +106,32 @@ pub fn update(check: bool, tag: Option<&str>, channel: Option<Channel>) -> Resul
         println!("{note}; switching the daemon to it as it is");
         return Ok(Next::Handoff(None));
     };
+    update_build(&ours, check, tag, channel)
+}
+
+fn update_build(
+    ours: &Build,
+    check: bool,
+    tag: Option<&str>,
+    channel: Option<Channel>,
+) -> Result<Next> {
     // What installs it, for `check`: the flags that picked it.
     let how = match (tag, channel) {
         (Some(tag), _) => format!("valk upgrade --tag {tag}"),
-        (None, Some(Channel::Edge)) if Channel::ours() != Channel::Edge => {
+        (None, Some(Channel::Edge)) if ours.channel != Channel::Edge => {
             "valk upgrade --edge".to_owned()
         }
-        (None, Some(Channel::Stable)) if Channel::ours() != Channel::Stable => {
+        (None, Some(Channel::Stable)) if ours.channel != Channel::Stable => {
             "valk upgrade --stable".to_owned()
         }
         _ => "valk upgrade".to_owned(),
     };
-    let (tag, channel) = wanted(tag, channel, Channel::ours());
-    let release = find(tag)?;
+    let (tag, channel) = wanted(tag, channel, ours.channel);
+    let release = find(ours.get, tag)?;
     let short = &release.commit[..7];
     // A versioned release and edge can be built from the same commit; switching
     // channels still swaps the binary, since that's what remembers the channel.
-    if release.commit == ours && channel == Channel::ours() {
+    if release.commit == ours.commit && channel == ours.channel {
         println!("valk {VERSION} is the {} release", release.tag);
         return Ok(Next::Current);
     }
@@ -106,7 +143,7 @@ pub fn update(check: bool, tag: Option<&str>, channel: Option<Channel>) -> Resul
         return Ok(Next::Stop);
     }
     println!("downloading {} ({short}) for {TARGET}", release.tag);
-    install(&release)
+    install(ours, &release)
 }
 
 /// How this build updates itself (backlog #377, #473): `edge` downloads each new
@@ -124,6 +161,7 @@ pub fn follows() -> Option<&'static str> {
 }
 
 /// What following this build's channel found (backlog #377).
+#[derive(Debug, PartialEq)]
 pub enum Edge {
     /// This binary is the channel's newest build already, from this commit.
     Current(String),
@@ -143,16 +181,20 @@ pub enum Edge {
 /// release) in place of it when the channel has moved past it, unless it's still
 /// at `failed`, a commit the daemon couldn't switch to.
 pub fn follow_channel(failed: Option<&str>) -> Result<Edge> {
-    let ours = COMMIT.context("a build from source doesn't download releases")?;
-    let (tag, _) = wanted(None, None, Channel::ours());
-    let release = find(tag)?;
-    if release.commit == ours {
+    let ours = Build::ours().context("a build from source doesn't download releases")?;
+    follow_build(&ours, failed)
+}
+
+fn follow_build(ours: &Build, failed: Option<&str>) -> Result<Edge> {
+    let (tag, _) = wanted(None, None, ours.channel);
+    let release = find(ours.get, tag)?;
+    if release.commit == ours.commit {
         return Ok(Edge::Current(release.commit));
     }
     if failed == Some(release.commit.as_str()) {
         return Ok(Edge::Failed(release.commit));
     }
-    match install(&release)? {
+    match install(ours, &release)? {
         Next::Handoff(Some(exe)) => Ok(Edge::Ready {
             exe,
             commit: release.commit,
@@ -167,10 +209,13 @@ pub fn follow_channel(failed: Option<&str>) -> Result<Edge> {
 /// once a day, the answer kept in `<state>/update-check` (`update-check-edge` for
 /// edge). Quiet: a failure is no notice, and a build from source never asks.
 pub fn newer_release() -> Option<String> {
+    newer_than(&Build::ours()?, &valkyrie_proto::state_dir())
+}
+
+fn newer_than(ours: &Build, state: &Path) -> Option<String> {
     const DAY: u64 = 24 * 60 * 60;
-    let ours = COMMIT?;
-    let (tag, _) = wanted(None, None, Channel::ours());
-    let file = valkyrie_proto::state_dir().join(match tag {
+    let (tag, _) = wanted(None, None, ours.channel);
+    let file = state.join(match tag {
         Some(EDGE) => "update-check-edge",
         _ => "update-check",
     });
@@ -187,19 +232,19 @@ pub fn newer_release() -> Option<String> {
     let latest = match kept {
         Some(latest) => latest,
         None => {
-            let latest = find(tag).ok()?;
+            let latest = find(ours.get, tag).ok()?;
             let _ = std::fs::write(&file, format!("{now} {} {}\n", latest.commit, latest.tag));
             latest
         }
     };
-    (latest.commit != ours).then(|| format!("{} ({})", latest.tag, &latest.commit[..7]))
+    (latest.commit != ours.commit).then(|| format!("{} ({})", latest.tag, &latest.commit[..7]))
 }
 
-fn find(tag: Option<&str>) -> Result<Release> {
+fn find(get: Get, tag: Option<&str>) -> Result<Release> {
     let tag = match tag {
         Some(tag) => tag.to_owned(),
         None => {
-            let json = curl(&[&format!(
+            let json = get(&[&format!(
                 "https://api.github.com/repos/{REPO}/releases/latest"
             )])?;
             let info: serde_json::Value =
@@ -218,7 +263,7 @@ fn find(tag: Option<&str>) -> Result<Release> {
                     .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)),
         "{tag:?} isn't a release tag such as v0.0.2 or edge"
     );
-    let commit = curl(&[
+    let commit = get(&[
         "-H",
         "Accept: application/vnd.github.sha",
         &format!("https://api.github.com/repos/{REPO}/commits/{tag}"),
@@ -237,14 +282,14 @@ fn find(tag: Option<&str>) -> Result<Release> {
 }
 
 /// Downloads and checks the release, then puts it where this binary is.
-fn install(release: &Release) -> Result<Next> {
-    let exe = valkyrie_proto::canonical(&std::env::current_exe()?)?;
+fn install(ours: &Build, release: &Release) -> Result<Next> {
+    let exe = (ours.exe)()?;
     let dir = exe.parent().context("this binary has no directory")?;
     // Beside the binary, so moving it into place stays on one filesystem.
     let work = dir.join(format!(".valk-upgrade-{}", std::process::id()));
     std::fs::create_dir_all(&work)
         .with_context(|| format!("can't write beside {}", exe.display()))?;
-    let result = fetch(release, &work).and_then(|new| {
+    let result = fetch(ours.get, release, &work).and_then(|new| {
         let version = version_of(&new)?;
         // A tag moved under an old release (before semver, which never moves one)
         // can still serve the build this already is until its builds are uploaded.
@@ -265,7 +310,7 @@ fn install(release: &Release) -> Result<Next> {
     result
 }
 
-fn fetch(release: &Release, work: &Path) -> Result<PathBuf> {
+fn fetch(get: Get, release: &Release, work: &Path) -> Result<PathBuf> {
     // Linux releases are static (musl) whatever this was built as.
     let target = TARGET.replace("-linux-gnu", "-linux-musl");
     let name = if cfg!(windows) {
@@ -278,8 +323,8 @@ fn fetch(release: &Release, work: &Path) -> Result<PathBuf> {
         release.tag
     );
     let archive = work.join(&name);
-    curl(&["-o", &archive.to_string_lossy(), &url])?;
-    let sums = curl(&[&format!("{url}.sha256")])?;
+    get(&["-o", &archive.to_string_lossy(), &url])?;
+    let sums = get(&[&format!("{url}.sha256")])?;
     let want = String::from_utf8_lossy(&sums)
         .split_whitespace()
         .next()
@@ -442,6 +487,9 @@ fn curl(args: &[&str]) -> Result<Vec<u8>> {
     }
     Ok(out.stdout)
 }
+
+#[cfg(test)]
+mod download_tests;
 
 #[cfg(test)]
 mod tests {
