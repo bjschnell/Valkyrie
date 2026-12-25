@@ -1,6 +1,6 @@
 // Answering a prompt: the right keys, to the right session on the right host,
 // and never taken for sent when they weren't.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Choice } from "./lib/choices";
 import { session, start, stop, waiting, type World } from "./store.testkit";
 
@@ -114,8 +114,7 @@ describe("the choices of waiting sessions", () => {
     expect(Object.keys(w.state().prompts)).toEqual(["1"]);
   });
 
-  // Not yet: #624. Drop `.fails` with the fix.
-  it.fails("an older read never replaces a newer prompt", async () => {
+  it("an older read never replaces a newer prompt", async () => {
     let asks = "old";
     w.home.answers.dump = (m) => ({ t: "text", text: `Go?\n❯ 1. Yes ${m.session === 1 ? asks : ""}\n  2. No\n` });
     const receive = w.home.receive.bind(w.home);
@@ -126,6 +125,62 @@ describe("the choices of waiting sessions", () => {
     w.home.push({ t: "queue", items: [waiting(1, 2)] });
     await w.pass(500);
     expect(w.state().prompts["1"].choices[0].label).toBe("Yes new");
+  });
+
+  // A tap on one would answer the prompt that's there now (#624).
+  it.each(HOSTS)("go as soon as a newer prompt is there on host %j, before it's read", async (host, at, other) => {
+    for (const d of [w.home, w.box]) {
+      d.answers.dump = { t: "text", text: SCREEN };
+      d.push({ t: "queue", items: [waiting(1), waiting(2)] });
+    }
+    await w.pass();
+    w[at].holding = true;
+    w[at].push({ t: "queue", items: [waiting(1, 2), waiting(2)] });
+    const otherHost = other === "home" ? "" : "box";
+    expect(Object.keys(w.state().prompts).sort()).toEqual([key(2, host), key(1, otherHost), key(2, otherHost)].sort());
+    w[at].release();
+    await w.pass();
+    expect(w.state().prompts[key(1, host)].seq).toBe(2);
+  });
+
+  it("come even when the cards have yet to glide into place", async () => {
+    w.home.answers.dump = { t: "text", text: SCREEN };
+    w.home.push({ t: "queue", items: [waiting(2), waiting(1)] });
+    await w.pass();
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    let draw = () => {};
+    Object.assign(w.document, {
+      querySelector: () => ({}),
+      startViewTransition: (update: () => void) => ((draw = update), { finished: Promise.resolve() }),
+    });
+    w.home.push({ t: "queue", items: [waiting(1, 2), waiting(2)] });
+    await w.pass();
+    // Not drawn yet, but its buttons are the new prompt's.
+    expect(w.state().queue.map((q) => q.session)).toEqual([2, 1]);
+    expect(w.state().prompts["1"].seq).toBe(2);
+    draw();
+    expect(w.state().queue.map((q) => q.session)).toEqual([1, 2]);
+  });
+
+  it("still come when the queue changes faster than the screens are read", async () => {
+    w.home.answers.dump = { t: "text", text: SCREEN };
+    const receive = w.home.receive.bind(w.home);
+    w.home.receive = (m) => void setTimeout(() => receive(m), 10);
+    for (let i = 0; i < 6; i++) {
+      w.home.push({ t: "queue", items: [waiting(1), waiting(2), waiting(3)] });
+      await w.pass(12);
+    }
+    expect(Object.keys(w.state().prompts)).toEqual(["1", "2", "3"]);
+  });
+
+  it("aren't shown for one answered while its screen was read", async () => {
+    w.home.answers.dump = { t: "text", text: SCREEN };
+    w.home.holding = true;
+    w.home.push({ t: "queue", items: [waiting(1)] });
+    w.home.push({ t: "queue", items: [waiting(1, 2, "working")] });
+    w.home.release();
+    await w.pass();
+    expect(w.state().prompts).toEqual({});
   });
 
   it("are none when the screen can't be read", async () => {

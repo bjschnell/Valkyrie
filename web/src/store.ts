@@ -1075,35 +1075,36 @@ export async function refresh(): Promise<void> {
   }
 }
 
-/** Reads the choices off each waiting session's screen, when its turn changed. */
+/** Reads the choices off each waiting session's screen, when its turn changed.
+ * Two pushes close together have two of these reading at once, so what each
+ * shows is checked against the queue as it is now: a tap on an older prompt's
+ * button would answer the newer one (#624). */
 async function refreshPrompts(items: QueueItem[], host: string = HOME): Promise<void> {
-  const prompts: Record<string, Prompt> = {};
-  for (const item of items) {
-    if (item.status.state !== "needs_input") continue;
+  const mine = (k: string) => (host === HOME ? !k.includes("@") : k.endsWith(`@${host}`));
+  const waiting = items.filter((i) => i.status.state === "needs_input");
+  const turns = new Map(waiting.map((i) => [sessionKey(i.session, host), i.status.seq]));
+  // Gone at once, not when the new ones are read. Another host's stay.
+  set({ prompts: Object.fromEntries(Object.entries(get().prompts).filter(([k, p]) => !mine(k) || turns.get(k) === p.seq)) });
+  for (const item of waiting) {
+    const { seq } = item.status;
     const key = sessionKey(item.session, host);
-    const known = get().prompts[key];
-    if (known && known.seq === item.status.seq && known.choices.length) {
-      prompts[key] = known;
-      continue;
-    }
+    if (get().prompts[key]?.choices.length) continue;
+    const current = () => {
+      // As the daemon last said: the one shown can wait for the cards to glide.
+      const now = (host === HOME ? raw.queue : get().hosts[host]?.queue)?.find((q) => q.session === item.session)?.status;
+      return now?.state === "needs_input" && now.seq === seq;
+    };
+    if (!current()) continue;
     try {
       const reply = await connOf(host)?.request({ t: "dump", session: item.session });
-      if (reply?.t !== "text") continue;
+      if (reply?.t !== "text" || !current()) continue;
       const lines = reply.text.split("\n");
-      prompts[key] = {
-        seq: item.status.seq,
-        choices: findChoices(lines),
-        context: promptContext(lines),
-        question: promptQuestion(lines),
-      };
+      const prompt = { seq, choices: findChoices(lines), context: promptContext(lines), question: promptQuestion(lines) };
+      set({ prompts: { ...get().prompts, [key]: prompt } });
     } catch {
       /* shown without buttons */
     }
   }
-  // Each host's push replaces only its own prompts.
-  const mine = (k: string) => (host === HOME ? !k.includes("@") : k.endsWith(`@${host}`));
-  const others = Object.entries(get().prompts).filter(([k]) => !mine(k));
-  set({ prompts: { ...Object.fromEntries(others), ...prompts } });
 }
 
 /** Opens session `id` on `host`. */
