@@ -2737,6 +2737,11 @@ impl Session {
         self.state.locked().facts.reviews = reviews;
     }
 
+    /// Its repository's pull requests whose checks aren't done (backlog #592).
+    pub fn saw_unchecked(&self, prs: Vec<u32>) {
+        self.state.locked().facts.unchecked = prs;
+    }
+
     /// The pull request of another of its open items, as the PR poll read it: one
     /// it left in review to take the next piece (backlog #366). Open, it's kept,
     /// and the row's own PR is cleared if it was this one; otherwise it goes.
