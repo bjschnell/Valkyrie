@@ -1198,12 +1198,12 @@ export function resizeOpen(size: Size): void {
 export async function scrollback(
   anchor: ScrollAnchor,
 ): Promise<{ from_top: number; history: number; rows: Row[] } | null> {
-  const id = get().openId;
-  const c = connOf(get().openHost);
+  const { openId: id, openHost: host } = get();
+  const c = connOf(host);
   if (id === null || !c) return null;
   try {
     const reply = await c.request({ t: "scrollback", session: id, anchor });
-    return reply.t === "scrollback" && get().openId === id ? reply : null;
+    return reply.t === "scrollback" && isOpen(id, host) ? reply : null;
   } catch {
     return null;
   }
@@ -2329,7 +2329,7 @@ export async function answerLaunch(offer: LaunchOffer, launch: boolean, host: st
   try {
     const reply = await need(host).request({ t: "answer_launch", project: offer.project, id: offer.id, launch });
     if (reply.t === "session") {
-      reportColors(reply.info.id);
+      reportColors(reply.info.id, host);
       return reply.info.id;
     }
     if (reply.t === "text") toast(reply.text);
