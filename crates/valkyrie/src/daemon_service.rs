@@ -348,6 +348,10 @@ pub async fn run(socket: &Path, opts: Opts) -> Result<()> {
         );
         return Ok(());
     };
+    run_on(platform, socket, opts).await
+}
+
+async fn run_on(platform: Platform, socket: &Path, opts: Opts) -> Result<()> {
     if opts.uninstall {
         return uninstall(platform, opts.print);
     }
@@ -636,9 +640,10 @@ fn service_pid(platform: Platform) -> Option<u32> {
 /// finds no daemon then gets the service's, with the service's environment,
 /// not one of its own beside it (backlog #523).
 pub fn start_installed(socket: &Path) -> bool {
-    let Some(platform) = Platform::here() else {
-        return false;
-    };
+    Platform::here().is_some_and(|platform| start_installed_on(platform, socket))
+}
+
+fn start_installed_on(platform: Platform, socket: &Path) -> bool {
     let file = platform.file();
     let Ok(text) = std::fs::read_to_string(&file) else {
         return false;
@@ -704,6 +709,9 @@ fn manage(program: &str, args: &[&str]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod setup_tests;
 
 #[cfg(test)]
 mod tests {

@@ -28,7 +28,7 @@ pub const ENV: &str = "VALK_WEB_SERVER";
 pub const LISTEN: SocketAddr = valkyrie_proto::WEB_LISTEN;
 
 /// How often the daemon looks whether one should be started.
-const EVERY: Duration = Duration::from_secs(3);
+const EVERY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 3000 });
 
 pub fn on() -> bool {
     valkyrie_proto::setting_on(ENV, KEY)
@@ -554,6 +554,9 @@ fn start(
     }
     Ok(cmd.spawn()?)
 }
+
+#[cfg(all(test, unix))]
+mod keep_tests;
 
 #[cfg(test)]
 mod tests {
