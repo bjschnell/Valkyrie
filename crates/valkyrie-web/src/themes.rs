@@ -55,6 +55,10 @@ fn info(pack: &Pack) -> Option<PackInfo> {
 /// The file at `rest` in pack `name`'s web folder, if `key` is this run's and the
 /// path stays inside that folder.
 pub fn file(key_given: &str, name: &str, rest: &str) -> Option<Vec<u8>> {
+    file_in(&themes::dir(), key_given, name, rest)
+}
+
+fn file_in(packs: &Path, key_given: &str, name: &str, rest: &str) -> Option<Vec<u8>> {
     if key_given != key() || !themes::valid_name(name) {
         return None;
     }
@@ -62,7 +66,7 @@ pub fn file(key_given: &str, name: &str, rest: &str) -> Option<Vec<u8>> {
     if !servable(rest) || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return None;
     }
-    let root = themes::dir().join(name).join("web").canonicalize().ok()?;
+    let root = packs.join(name).join("web").canonicalize().ok()?;
     let path = root.join(rel).canonicalize().ok()?;
     // A link inside the folder mustn't lead out of it.
     if !path.starts_with(&root) || !path.is_file() {
@@ -186,6 +190,9 @@ fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
+
+#[cfg(all(test, unix))]
+mod serving_tests;
 
 #[cfg(test)]
 mod tests {

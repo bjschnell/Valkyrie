@@ -42,14 +42,22 @@ const RETRY_OUTDATED: Duration = Duration::from_secs(1800);
 
 /// Follows every host with a watch link, for as long as the server runs.
 pub(crate) async fn run(app: Arc<App>) {
-    let mut following: HashMap<String, (String, Follower)> = HashMap::new();
-    loop {
-        let listed = valkyrie_proto::setting(hostproxy::HOSTS).map(|v| {
+    run_over(app, || {
+        valkyrie_proto::setting(hostproxy::HOSTS).map(|v| {
             hostproxy::parse_hosts(&v)
                 .into_iter()
                 .map(|h| h.name)
-                .collect::<Vec<_>>()
-        });
+                .collect()
+        })
+    })
+    .await
+}
+
+/// `listed` reads the names in `hosts`; `None` when the list can't be read.
+async fn run_over(app: Arc<App>, listed: impl Fn() -> Option<Vec<String>>) {
+    let mut following: HashMap<String, (String, Follower)> = HashMap::new();
+    loop {
+        let listed = listed();
         let mut tokens = app.store.watch_tokens();
         // A host taken off the list is forgotten: its link too. A list that
         // can't be read forgets nothing.
@@ -310,6 +318,9 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+
+#[cfg(all(test, unix))]
+mod follow_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

@@ -403,8 +403,9 @@ function WebServerSettings({ host: daemon }: { host: string }) {
  * one, or why they can't. */
 function hostText(s: WebServerState): string {
   const h = s.host;
-  if (!h.on) return `Your tailnet machines reach port ${h.port}, each paired with a code`;
+  // The reason first: a `--web` daemon's is off with port 0, and says why (#568).
   if (h.note) return `Not listening: ${h.note}`;
+  if (!h.on) return `Your tailnet machines reach port ${h.port}, each paired with a code`;
   return `On ${h.addrs.join(", ")}, your own machines only`;
 }
 
@@ -438,7 +439,9 @@ function FollowMainSettings({ host }: { host: string }) {
         ? "Downloads edge, switches once agents rest"
         : state?.install === "source"
           ? "Pulls and builds main, switches once agents rest"
-          : "Not on Windows";
+          : state
+            ? "Not on Windows, or on a daemon started for a test"
+            : "";
   return (
     <section>
       <h2 className="section-title">Updates</h2>
