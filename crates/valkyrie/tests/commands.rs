@@ -265,7 +265,7 @@ fn agents_started_to_teach_write_and_watch() {
     let id = w.human("valk supervise orchestrator").ok();
     assert_eq!(id, "3\n");
     let ls = w.human("valk ls").ok();
-    assert_eq!(ls.matches(" claude ").count() >= 3, true, "{ls}");
+    assert!(ls.matches(" claude ").count() >= 3, "{ls}");
 
     let said = w.human("valk supervise off").ok();
     assert!(
@@ -450,9 +450,99 @@ fn a_daemon_of_another_version_is_named() {
     assert!(why.contains("nothing to upgrade"), "{why}");
 }
 
+/// A chat's summary is its own agent's on its own account. This one doesn't say
+/// which account, so its last reply stands in; the small model is never asked.
 #[test]
-fn a_retired_web_service_is_only_named() {
-    let Some(w) = World::new("unit") else { return };
+fn a_chat_is_handed_over_without_the_small_model() {
+    let Some(w) = World::new("chat") else { return };
+    w.chat();
+    talked(&w);
+    w.answer("From the small model.\n");
+    let ran = w.human("valk handoff 1");
+    let why = "no summary (the chat doesn't say which account it started on); using its last reply";
+    assert!(ran.err.contains(why), "{ran:?}");
+    let text = ran.ok();
+    assert!(
+        text.starts_with("# Handoff from trip plans (claude, "),
+        "{text}"
+    );
+    assert!(text.contains("The zeppelin route is in."), "{text}");
+    assert!(
+        w.asked().is_empty() && !text.contains("small model"),
+        "{text}"
+    );
+    // Moving one is the user's.
+    w.agent("valk handoff 1 --to codex --no-summary").refused();
+    w.program(
+        "codex",
+        "echo \"$@\" > \"$(dirname \"$0\")/../brief\"; sleep 30\n",
+    );
+    let id = w
+        .human("valk handoff 1 --to codex --no-summary --cwd src")
+        .ok();
+    let row = w.until("valk ls", " codex ");
+    assert!(
+        row.contains(&format!("{:>3}  ", id.trim())) && row.contains("repo/src"),
+        "{row}"
+    );
+}
+
+#[test]
+fn setup_web_says_where_the_app_is_and_removes_the_old_service() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let Some(w) = World::web("setup", &addr) else {
+        return;
+    };
     let said = w.human("valk setup web --remove").ok();
-    assert!(said.ends_with(" isn't installed\n"), "{said}");
+    assert_eq!(said, "valk-web isn't installed\n");
+    let here = format!("the web app runs on http://{addr}, this machine only\n");
+    let ran = w.agent("valk setup web");
+    assert!(ran.err.contains("`valk setup web` is retired"), "{ran:?}");
+    let said = ran.ok();
+    assert!(said.starts_with(&here), "{said}");
+    assert!(
+        said.ends_with("`valk web pair` in your own terminal adds a phone\n"),
+        "{said}"
+    );
+    let said = w.human("valk web").ok();
+    assert!(
+        said.starts_with(&here) && said.contains("pair a device: "),
+        "{said}"
+    );
+    assert_eq!(w.human("valk setup web --local").ok(), "");
+
+    // Another daemon's, so this one leaves it until it's asked.
+    let unit = w.dir.join("config/systemd/user/valk-web.service");
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    std::fs::write(
+        &unit,
+        "[Service]\nExecStart=/x/valk --socket /x/v.sock web\n",
+    )
+    .unwrap();
+    let said = w.human("valk setup web --remove --dry-run").ok();
+    assert_eq!(
+        said,
+        format!("would stop valk-web and delete {}\n", unit.display())
+    );
+    w.agent("valk setup web --remove").refused();
+    assert!(unit.exists());
+    let said = w.human("valk setup web --remove").ok();
+    assert_eq!(said, format!("removed {}\n", unit.display()));
+    assert!(!unit.exists());
+    let calls = std::fs::read_to_string(w.dir.join("calls")).unwrap();
+    assert!(
+        calls.contains("systemctl --user") && calls.contains("valk-web"),
+        "{calls}"
+    );
+}
+
+#[test]
+fn pairing_with_another_machine_is_the_users() {
+    let Some(w) = World::new("far") else { return };
+    let why = w.agent("valk remote web box").refused();
+    assert!(!why.contains("ssh"), "{why}");
+    w.human("valk remote web box").refused();
+    w.human("valk remote web -oProxyCommand=x").refused();
 }

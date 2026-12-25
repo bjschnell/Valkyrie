@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_valk");
@@ -27,6 +27,8 @@ pub struct World {
     pub repo: PathBuf,
     human: Caller,
     agent: Caller,
+    /// Whether the agent's session is up.
+    started: AtomicBool,
 }
 
 struct Caller {
@@ -86,6 +88,7 @@ impl World {
             repo: dir.join("repo"),
             human: caller("human"),
             agent: caller("agent"),
+            started: AtomicBool::new(false),
             dir,
         };
         for d in ["bin", "repo", "run", "human", "agent", "config/valkyrie"] {
@@ -96,9 +99,14 @@ impl World {
         std::os::unix::fs::symlink(BIN, w.dir.join("bin/valk")).unwrap();
         std::fs::write(w.dir.join("loop.sh"), LOOP).unwrap();
         // An agent is known by its program's name.
+        // Asked to print (`-p`), it answers as the model does and ends.
         w.program(
             "claude",
-            &format!("set -- {}\n{LOOP}", w.agent.dir.display()),
+            &format!(
+                "case \" $* \" in *' -p '*) cat {}/answer; exit;; esac\nset -- {}\n{LOOP}",
+                w.dir.display(),
+                w.agent.dir.display()
+            ),
         );
         // The small model: keeps what it was asked, answers with what the test said.
         w.program(
@@ -166,11 +174,35 @@ impl World {
 
     /// Runs `line` as an agent: session 1, started on first use.
     pub fn agent(&self, line: &str) -> Ran {
-        if self.agent.ran.load(Ordering::Relaxed) == 0 {
+        if !self.started.swap(true, Ordering::Relaxed) {
             let id = self.human("valk new --name helper -- claude").ok();
             assert_eq!(id.trim(), "1", "the agent's is the first session");
         }
         self.run(&self.agent, line)
+    }
+
+    /// Starts the agent as a chat instead, before its first line: session 1.
+    pub fn chat(&self) {
+        self.human("valk ls").ok();
+        let spec = valkyrie_proto::SpawnSpec {
+            command: vec!["claude".into()],
+            env: vec![("PATH".into(), Some(self.path()))],
+            cwd: Some(self.repo.clone()),
+            name: Some("trip plans".into()),
+            size: valkyrie_proto::Size { cols: 80, rows: 24 },
+            kind: valkyrie_proto::SessionKind::Chat,
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let info = rt.block_on(async {
+            let socket = self.dir.join("run/v.sock");
+            let (client, _pushes) = valkyrie_proto::client::Client::connect(&socket)
+                .await
+                .unwrap();
+            client.spawn(spec).await.unwrap()
+        });
+        assert_eq!(info.id, 1, "the agent's is the first session");
+        self.started.store(true, Ordering::Relaxed);
     }
 
     fn run(&self, who: &Caller, line: &str) -> Ran {
