@@ -221,7 +221,7 @@ pub async fn run(client: &Client, cmd: PaneCmd) -> Result<()> {
         PaneCmd::Run { session, text } => {
             let mut data = crate::unescape(&text)?;
             data.push(b'\r');
-            client.type_keys(session, data).await
+            crate::type_keys(client, session, data).await
         }
         PaneCmd::Prompt {
             session,

@@ -362,8 +362,9 @@ fn corrections_become_proposals() {
 /// Backlog #549: a correction that says what an active decision already says is
 /// recorded as a restatement, not proposed again. One an agent typed in with
 /// `valk send` (an orchestrator's brief citing a constraint) isn't you saying it,
-/// so it records nothing. A habit restated (#551) goes to the user scope's log,
-/// and once it's said in two sessions health and the review cards flag it.
+/// so it records nothing, and nothing in it is proposed as yours (#552). A habit
+/// restated (#551) goes to the user scope's log, and once it's said in two
+/// sessions health and the review cards flag it.
 #[test]
 fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
     let dir = std::env::temp_dir().join(format!("valkyrie-restated-{}", std::process::id()));
@@ -430,13 +431,13 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         .unwrap();
     assert_eq!(habit.id, rule.id);
 
-    // The model: says the developer restated both.
+    // The model: says the developer restated both, and finds a new rule too.
     let model = bin.join("model");
     std::fs::write(
         &model,
         format!(
             "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
-             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[],\\\"restates\\\":[{id},\\\"u#{id}\\\"]}}\"}}'\n",
+             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"applies\\\":\\\"project\\\",\\\"kind\\\":\\\"pattern\\\",\\\"title\\\":\\\"Run scripts/check before pushing\\\",\\\"body\\\":\\\"CI runs it.\\\"}}],\\\"restates\\\":[{id},\\\"u#{id}\\\"]}}\"}}'\n",
             calls = out.join("calls").display(),
             id = rule.id,
         ),
@@ -527,7 +528,8 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         store.restated(scope, now + 60)
     };
 
-    // The orchestrator's brief: the model is asked, nothing is recorded.
+    // The orchestrator's brief: not the user's words, so nothing is proposed
+    // from it or recorded.
     let brief = agent("brief", true);
     valk(&[
         "new",
@@ -539,16 +541,11 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         brief.to_str().unwrap(),
     ]);
     wait_for(&out.join("brief-done"));
-    asked(1);
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(1500));
+    let bodies = || -> Vec<String> { store.load(&repo).into_iter().map(|d| d.body).collect() };
+    assert_eq!(bodies(), ["The repo is pnpm."], "an agent's words (#552)");
     assert!(restated(&repo).is_empty(), "{:?}", restated(&repo));
     assert!(restated(&user).is_empty(), "{:?}", restated(&user));
-    let calls = std::fs::read_to_string(out.join("calls")).unwrap();
-    let listed = format!(
-        "- #{0} Use pnpm, never npm\n- u#{0} Never use npm\n",
-        rule.id
-    );
-    assert!(calls.contains(&listed), "{calls}");
 
     // The user saying it: recorded once, with what they said.
     let yours = agent("yours", false);
@@ -562,7 +559,15 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         yours.to_str().unwrap(),
     ]);
     wait_for(&out.join("yours-done"));
-    asked(2);
+    asked(1);
+    let calls = std::fs::read_to_string(out.join("calls")).unwrap();
+    let listed = format!(
+        "- #{0} Use pnpm, never npm\n- u#{0} Never use npm\n",
+        rule.id
+    );
+    assert!(calls.contains(&listed), "{calls}");
+    // The reader takes turns in order: this is the user's, the brief never was.
+    assert_eq!(calls.matches("---").count(), 1, "{calls}");
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) && restated(&user).is_empty() {
         std::thread::sleep(Duration::from_millis(100));
@@ -584,8 +589,17 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         (habit.id, "yours")
     );
     assert!(got[0].project.as_deref().unwrap().ends_with("repo"));
-    // Nothing was proposed: it's already a decision.
-    assert_eq!(store.load(&repo).len(), 1);
+    // What's already a decision wasn't proposed; the new rule was, as theirs.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) && bodies().len() < 2 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let got = bodies();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(
+        got[1].contains(&format!("From your message: “{said}”")),
+        "{got:?}"
+    );
     // Once isn't enough to flag it.
     assert!(!valk(&["decisions", "health"]).contains("isn't landing"));
 
@@ -601,7 +615,7 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         again.to_str().unwrap(),
     ]);
     wait_for(&out.join("again-done"));
-    asked(3);
+    asked(2);
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) && restated(&user).len() < 2 {
         std::thread::sleep(Duration::from_millis(100));

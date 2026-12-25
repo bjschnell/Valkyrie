@@ -1294,7 +1294,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
         }
         Some(Cmd::Send { session, text }) => {
             let client = connect(&socket).await?.0;
-            client.type_keys(session, unescape(&text)?).await
+            type_keys(&client, session, unescape(&text)?).await
         }
         Some(Cmd::Pane { action }) => pane::run(&connect(&socket).await?.0, action).await,
         Some(Cmd::Hook { .. } | Cmd::ContextHook { .. } | Cmd::Statusline { .. }) => {
@@ -2027,6 +2027,28 @@ fn alive(pid: u32) -> bool {
     {
         let _ = pid;
         true
+    }
+}
+
+/// Types `data` into `session`: an error when the daemon refuses it, a line when
+/// it's held.
+async fn type_keys(client: &Client, session: SessionId, data: Vec<u8>) -> Result<()> {
+    client.type_keys(session, data).await?;
+    say_if_held(client, session).await;
+    Ok(())
+}
+
+/// Says so when what was just typed into `session` waits for memory (backlog
+/// #593), which the reply doesn't tell.
+async fn say_if_held(client: &Client, session: SessionId) {
+    if let Ok(Some(low)) = client.low_memory().await
+        && low.held.iter().any(|h| h.session == Some(session))
+    {
+        eprintln!(
+            "valk: held, the machine is low on memory: {}. Session {session} gets it once \
+             there's room; don't send it again",
+            low.why()
+        );
     }
 }
 
