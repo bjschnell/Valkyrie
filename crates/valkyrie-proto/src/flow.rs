@@ -6,6 +6,7 @@
 use crate::backlog::{Item, ItemStatus, features, order};
 use crate::{AgentState, PieceReview, PrState, SessionId, SessionInfo, Stage, WatchedPr, WorkSide};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// Finished pieces a feature still draws; the rest are a count.
 pub const FINISHED_DRAWN: usize = 3;
@@ -355,8 +356,29 @@ fn review_of<'a>(item: &Item, seen: &Seen<'a>) -> Option<&'a PieceReview> {
     seen.prs.iter().find(|p| p.url == url)?.review.as_ref()
 }
 
-/// Whether `text` asks you for a merge ("merge PR #12") that waits on a review:
-/// every pull request it names is one of `held`, or it names none and `own` is.
+/// The open pull requests nobody is asked to merge yet, whatever their review says
+/// (backlog #592), each with its repository: their checks are running, or the poll
+/// hasn't read them since an item recorded them. One it can't read is no reason to
+/// wait: that may never end.
+pub fn unchecked<'a>(
+    items: &'a [Item],
+    prs: &'a [WatchedPr],
+) -> impl Iterator<Item = (Option<&'a Path>, &'a str)> {
+    let running = prs
+        .iter()
+        .filter(|p| p.state == PrState::Pending)
+        .map(|p| (Some(p.project.as_path()), p.url.as_str()));
+    let unread = items
+        .iter()
+        .filter(|i| !i.closed() && !i.pr_merged && !i.pr_closed)
+        .filter_map(|i| Some((i.project.as_deref(), i.pr.as_deref()?)))
+        .filter(|(_, url)| !prs.iter().any(|p| p.url == *url));
+    running.chain(unread)
+}
+
+/// Whether `text` asks you for a merge ("merge PR #12") that waits on a review or
+/// on checks: every pull request it names is one of `held`, or it names none and
+/// `own` is.
 pub fn merge_waits(text: &str, own: Option<u32>, held: &[u32]) -> bool {
     if held.is_empty() || !text.trim_start().to_lowercase().starts_with("merge") {
         return false;
@@ -519,7 +541,13 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
         .iter()
         .filter(|p| Some(&p.project) == item.project.as_ref())
         .filter(|p| p.review.as_ref().is_some_and(|r| r.holds))
-        .filter_map(|p| pr_number(&p.url))
+        .map(|p| p.url.as_str())
+        .chain(
+            unchecked(seen.items, seen.prs)
+                .filter(|(project, _)| *project == item.project.as_deref())
+                .map(|(_, url)| url),
+        )
+        .filter_map(pr_number)
         .collect();
     let Some(s) = on else {
         let (state, detail) = of_pr().unwrap_or_else(|| {
@@ -563,8 +591,10 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
                 .map(|w| &w.you)
                 .filter(|y| !y.is_empty())
                 .or(wrap.filter(|w| !w.was).map(|w| &w.you))
-                .and_then(|y| y.first().cloned())
-                .filter(|y| !merge_waits(y, item.pr.as_deref().and_then(pr_number), &held));
+                .into_iter()
+                .flatten()
+                .find(|y| !merge_waits(y, item.pr.as_deref().and_then(pr_number), &held))
+                .cloned();
             let asked = work.is_some_and(|w| w.side == Some(WorkSide::AskedYou));
             if let Some(why) = seen.flags.get(&s.id) {
                 (FlowState::Blocked, why.clone())
@@ -997,6 +1027,47 @@ mod tests {
             w.one(),
             (FlowStage::Done, FlowState::Done, "Merged 5m ago".into())
         );
+    }
+
+    /// Backlog #592: a merge the wrap-up asks for waits for the PR's checks, and for
+    /// its first read; what else it asks doesn't.
+    #[test]
+    fn a_merge_waits_for_the_checks() {
+        let mut s = session(8, AgentState::Idle);
+        let asks = |you: &[&str]| {
+            Some(Wrap {
+                you: you.iter().map(|y| (*y).to_owned()).collect(),
+                at_ms: 60_000,
+                ..Wrap::default()
+            })
+        };
+        s.wrap = asks(&["merge PR #5"]);
+        let mut w = World::new(vec![pr(on(1, 8), 5)], vec![s]);
+        assert_eq!(w.one().2, "Waiting: PR #5 open");
+        w.prs = vec![watched(5, PrState::Pending, "")];
+        assert_eq!(w.one().2, "Waiting: checks on PR #5");
+        // One the user keeps waits just the same.
+        w.items[0].mine = true;
+        assert_eq!(w.one().2, "Waiting: checks on PR #5");
+        w.sessions[0].wrap = asks(&["merge PR #5", "decide: pnpm or npm"]);
+        assert_eq!(w.one().2, "You: decide: pnpm or npm");
+        w.sessions[0].wrap = asks(&["merge PR #5"]);
+        // `gh` can't say: better asked than never.
+        for state in [PrState::Green, PrState::Unknown] {
+            w.prs = vec![watched(5, state, "")];
+            assert_eq!(w.one().2, "You: merge PR #5", "{state:?}");
+        }
+        // An orchestrator's wrap-up asks for its piece's.
+        w.items = vec![on(1, 8), piece(pr(item(2), 5), 1)];
+        let lead = |w: &World| match &w.flow()[0].head {
+            Head::Feature { orchestrator, .. } => orchestrator.as_ref().unwrap().state,
+            _ => panic!(),
+        };
+        assert_eq!(lead(&w), FlowState::NeedsYou);
+        w.prs = vec![watched(5, PrState::Pending, "")];
+        assert_eq!(lead(&w), FlowState::Waiting);
+        w.prs.clear();
+        assert_eq!(lead(&w), FlowState::Waiting);
     }
 
     #[test]
