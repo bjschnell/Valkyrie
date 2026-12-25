@@ -111,6 +111,11 @@ export const Search = () => (
     <path d="M20 20l-4-4" />
   </svg>
 );
+export const Grip = () => (
+  <svg {...base}>
+    <path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" />
+  </svg>
+);
 export const Pin = () => (
   <svg {...base}>
     <path d="M9 4h6l-1 6 4 4H6l4-4-1-6zM12 14v7" />

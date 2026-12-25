@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { usePageKeys } from "./pageKeys";
+import { chorded, usePageKeys } from "./pageKeys";
 import { PAGE_KEYS, sections } from "./shortcuts";
 
 // The pages' keys and the '?' sheet are one table (#191): tsc, not the runtime,
@@ -15,6 +15,27 @@ describe("usePageKeys's types", () => {
       usePageKeys("backlog", { n: noop, a: noop, q: noop });
     };
     expect(typeof never).toBe("function");
+  });
+});
+
+describe("chorded", () => {
+  const press = (key: string, held: string[] = []) => ({
+    key,
+    ctrlKey: held.includes("Control"),
+    altKey: held.includes("Alt"),
+    metaKey: held.includes("Meta"),
+    getModifierState: (k: string) => held.includes(k),
+  });
+
+  it("takes < and > however a layout types them, and leaves shortcuts alone", () => {
+    // A key of its own (German), Shift and the comma (US), AltGr (Hungarian), which
+    // Windows reports as Ctrl+Alt.
+    expect(chorded(press("<"))).toBe(false);
+    expect(chorded(press("<", ["Shift"]))).toBe(false);
+    expect(chorded(press(">", ["Control", "Alt", "AltGraph"]))).toBe(false);
+    expect(chorded(press("<", ["Control"]))).toBe(true);
+    expect(chorded(press("j", ["Control", "Alt", "AltGraph"]))).toBe(true);
+    expect(chorded(press("k", ["Meta"]))).toBe(true);
   });
 });
 

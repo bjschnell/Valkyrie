@@ -4534,6 +4534,73 @@ html.with-tabs .offline-banner {
   background-repeat: no-repeat;
 }
 
+/* What a row is dragged by (#579): in the age's place while the mouse is on the row;
+   on a touch screen always there, beside the age. */
+.lanes .item-slot {
+  position: relative;
+}
+
+.item-grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.item-slot.lifted > .item-grip {
+  cursor: grabbing;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .item-slot:not(:hover, .lifted) > .item-grip {
+    opacity: 0;
+  }
+
+  .item-slot.grippable:is(:hover, .lifted) > .item-row > .row-age {
+    visibility: hidden;
+  }
+}
+
+@media not all and (hover: hover) and (pointer: fine) {
+  .item-slot.grippable > .item-row {
+    padding-right: 44px;
+  }
+}
+
+.item-slot.lifted {
+  opacity: 0.5;
+}
+
+/* Where it would land. */
+.item-slot:is(.drop-over, .drop-under)::after {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.item-slot.drop-under::after {
+  inset: auto 0 -1px;
+}
+
+.item-order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .item-ref {
   flex: none;
   min-width: 52px;

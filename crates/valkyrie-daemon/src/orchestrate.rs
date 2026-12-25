@@ -1148,7 +1148,9 @@ mod tests {
 
         let edit = async |by: &Arc<Session>, id: u32, v: serde_json::Value| {
             let mut v = v;
-            v["do"] = "edit".into();
+            if v.get("do").is_none() {
+                v["do"] = "edit".into();
+            }
             let change: ItemChange = serde_json::from_value(v).unwrap();
             let by = Arc::clone(by);
             crate::context::AS_CALLER.with(|c| {
@@ -1191,6 +1193,8 @@ mod tests {
             (&lead, two, json!({"kind": "bug"})),
             (&lead, two, json!({"priority": "p0"})),
             (&lead, two, json!({"parent": 0})),
+            // Where it goes in its lane is the user's, as its priority is (#579).
+            (&lead, two, json!({"do": "place", "to": {"at": "top"}})),
             (
                 &lead,
                 two,

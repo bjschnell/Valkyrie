@@ -142,6 +142,8 @@ export const PAGE_KEYS = {
     k: "Pick the next, previous item in a lane",
     h: "Pick from the lane to the left, right",
     l: "Pick from the lane to the left, right",
+    "<": "Move it up, down in its lane",
+    ">": "Move it up, down in its lane",
     Enter: "Open or close it",
     "/": "Search (Enter goes to what it found, Esc in the box clears it)",
     Escape: "Close it, then clear the search",
