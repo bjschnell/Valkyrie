@@ -216,6 +216,7 @@ enum Cmd {
     /// Print a session's visible screen as plain text.
     Dump { session: SessionId },
     /// Send input to a session. Understands \r \n \t \e and \xHH escapes.
+    /// Fails, saying why, when the daemon refuses it.
     Send { session: SessionId, text: String },
     /// Drive the panes of a tab: split, run, read, wait, close, resize. An agent
     /// run in a session drives its own tab.
@@ -1293,9 +1294,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
         }
         Some(Cmd::Send { session, text }) => {
             let client = connect(&socket).await?.0;
-            client.input(session, unescape(&text)?)?;
-            // Input is fire-and-forget; a round trip guarantees it was flushed before exit.
-            client.list().await.map(drop)
+            client.type_keys(session, unescape(&text)?).await
         }
         Some(Cmd::Pane { action }) => pane::run(&connect(&socket).await?.0, action).await,
         Some(Cmd::Hook { .. } | Cmd::ContextHook { .. } | Cmd::Statusline { .. }) => {

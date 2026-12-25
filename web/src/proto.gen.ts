@@ -243,6 +243,7 @@ checkout?: string | null, }
   | { "t": "close_out", req: number, session: number, act: CloseAct, }
   | { "t": "review_pr", req: number, url: string, }
   | { "t": "merge_pr", req: number, url: string, }
+  | { "t": "type", req: number, session: number, data: Array<number>, }
   | { "t": "prompt", req: number, session: number, text: string, }
   | { "t": "comment_pr", req: number, url: string, text: string, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }

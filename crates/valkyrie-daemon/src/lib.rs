@@ -2105,6 +2105,14 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             }
             ClientMsg::ReviewPr { req, url } => (req, registry.review_pr(url).await),
             ClientMsg::MergePr { req, url } => (req, registry.merge_pr(url, peer).await),
+            ClientMsg::Type { req, session, data } => {
+                let caller = registry.caller(peer);
+                let by = caller.agent.as_deref();
+                (
+                    req,
+                    registry.type_keys(session, data, caller.session.as_deref(), by),
+                )
+            }
             ClientMsg::Prompt { req, session, text } => {
                 let caller = registry.caller(peer);
                 let by = caller.agent.as_deref();
@@ -2713,6 +2721,21 @@ impl Registry {
             self.you_typed();
         }
         Ok(())
+    }
+
+    /// `ClientMsg::Type`: `ClientMsg::Input`, with an answer.
+    fn type_keys(
+        &self,
+        id: SessionId,
+        data: Vec<u8>,
+        from: Option<&Session>,
+        by: Option<&str>,
+    ) -> Result<Reply> {
+        let to = self.get(id)?;
+        anyhow::ensure!(!to.exited(), "session {id} has exited");
+        self.let_type(&to, from, by, &data)?;
+        to.typed(data, by);
+        Ok(Reply::Done)
     }
 
     /// `ClientMsg::Prompt`: refused while the agent waits on the user, whose
