@@ -364,6 +364,8 @@ mod tests {
     struct TempDir(PathBuf);
     impl Drop for TempDir {
         fn drop(&mut self) {
+            // One is a lone file, which `remove_dir_all` leaves.
+            let _ = std::fs::remove_file(&self.0);
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }

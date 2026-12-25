@@ -183,6 +183,9 @@ pub(crate) struct App {
     relay_wake: tokio::sync::Notify,
     /// Where uploads are saved (`pastes::dir()`; a scratch folder in tests).
     pastes: PathBuf,
+    /// A test's folder, which goes with it.
+    #[cfg(test)]
+    _scratch: Option<tests::Scratch>,
 }
 
 impl App {
@@ -309,6 +312,8 @@ pub async fn run(opts: Options) -> Result<()> {
         pastes: valkyrie_proto::pastes::dir(),
         badges: Default::default(),
         relay_wake: tokio::sync::Notify::new(),
+        #[cfg(test)]
+        _scratch: None,
     });
     tokio::spawn(notify::run(app.clone()));
     tokio::spawn(relay::run(app.clone()));
@@ -1839,6 +1844,7 @@ mod tests {
             badges: Default::default(),
             relay_wake: tokio::sync::Notify::new(),
             pastes: dir.join("pastes"),
+            _scratch: Some(Scratch(dir.clone())),
         };
         assert!(
             app.check(auth::DEV_TOKEN).is_none(),
@@ -1858,7 +1864,6 @@ mod tests {
             app.store.devices().iter().all(|d| d.name != "dev"),
             "never written as a device"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The host listener never takes the development token, even on a
@@ -2607,6 +2612,16 @@ mod tests {
             badges: Default::default(),
             relay_wake: tokio::sync::Notify::new(),
             pastes: dir.join("pastes"),
+            _scratch: Some(Scratch(dir)),
+        }
+    }
+
+    /// A test's folder, deleted when this is dropped.
+    pub(crate) struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 

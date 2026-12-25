@@ -78,3 +78,49 @@ impl Drop for Gate {
         let _ = std::fs::write(&self.0, "");
     }
 }
+
+/// Kills the throwaway daemon whose folder is `dir`, with its whole session, then
+/// what its sessions left running, and deletes the folder. A `valk` still running
+/// there made the folder again after it was deleted (backlog #640). Those are known
+/// by the folder in their command line (the daemon) or their `VALK_SOCKET`.
+#[cfg(target_os = "linux")]
+pub fn stop_daemon(dir: &std::path::Path) {
+    let within = format!("{}/", dir.display());
+    let socket = format!("VALK_SOCKET={within}");
+    let read = |pid: u32, file: &str| {
+        let bytes = std::fs::read(format!("/proc/{pid}/{file}")).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    // Again while there are any: one may have been starting another.
+    for _ in 0..100 {
+        let mut any = false;
+        for pid in std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|&pid| pid != std::process::id())
+        {
+            let cmdline = read(pid, "cmdline");
+            let target = if cmdline.contains(&within) && cmdline.contains("daemon") {
+                format!("-{pid}")
+            } else if read(pid, "environ")
+                .split('\0')
+                .any(|v| v.starts_with(&socket))
+            {
+                pid.to_string()
+            } else {
+                continue;
+            };
+            any = true;
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &target])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        if !any {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

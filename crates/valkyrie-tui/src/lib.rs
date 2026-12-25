@@ -13785,6 +13785,7 @@ mod tests {
         assert_eq!(app.status, "session 2 is this TUI");
         app.attach(1).await;
         assert_eq!(app.view.as_ref().map(|v| v.id), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Attaching to a session whose turn ended since anyone looked shows its

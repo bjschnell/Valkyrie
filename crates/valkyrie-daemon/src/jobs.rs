@@ -1917,6 +1917,7 @@ mod tests {
             .since_ms;
         assert_eq!(off, next_hour);
         registry.kill_session(sid).unwrap();
+        registry.host.reports.wait_filed(1);
         AS_CALLER.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2268,6 +2269,7 @@ mod tests {
         assert_eq!(runs[0].trigger, Trigger::Retry);
         let (sid, _) = runs[0].session.unwrap();
         registry.kill_session(sid).unwrap();
+        registry.host.reports.wait_filed(3);
 
         // An agent job with an env file anyone can read is refused.
         {
