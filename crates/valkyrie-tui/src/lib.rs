@@ -5768,7 +5768,9 @@ impl App {
         if let Some(p) = page.filter(|p| p.filter == backlog::Filter::Features) {
             return p.feature_rows(&self.items, &self.sessions, self.boot());
         }
-        let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot());
+        let mut rows = backlog::rows_of(&items, &self.items, &self.sessions, self.boot(), |i| {
+            page.is_some_and(|p| p.names(i))
+        });
         if let Some(p) = page {
             rows.retain(|(lane, item)| p.filter.shows(*lane, item));
         }
@@ -7407,7 +7409,15 @@ impl App {
         }
         let editing = matches!(page.typing, Some(backlog::Typing::Edit { .. }));
         page.roots = roots;
+        let searched = page.search.clone();
         let todo = page.keys(bytes, &rows, &self.sessions, boot);
+        // A search that names an item by its number lands on it (#580).
+        if page.search != searched && !page.search.query.is_empty() {
+            let rows = self.backlog_rows();
+            if let Some(page) = &mut self.backlog {
+                page.land(&rows);
+            }
+        }
         for act in todo {
             // An item that couldn't be added goes back in the prompt, not lost.
             let retry = match &act {
@@ -15188,7 +15198,7 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        let rows = backlog::rows_of(&items, &items, &[], 0);
+        let rows = backlog::rows_of(&items, &items, &[], 0, |_| false);
         let mut ready = backlog::Page::default();
         ready.filter = backlog::Filter::Ready;
         let screens: Vec<(&str, Draw)> = vec![
