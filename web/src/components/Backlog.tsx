@@ -1,7 +1,9 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
 import { editPatch } from "../lib/optimistic";
 import { GROUPS, chainLine, firstToStart, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { finds, landing, named, namedFirst } from "../lib/backlogSearch";
+import { dropAt, movable } from "../lib/place";
+import { useReorder } from "../lib/useReorder";
 import { age } from "../lib/time";
 import { ITEM_KINDS, PRIORITIES, type Item, type ItemFacts, type ItemKind, type Priority, type SessionInfo } from "../proto";
 import {
@@ -15,6 +17,7 @@ import {
   itemsOn,
   launchItem,
   noteItem,
+  placeItem,
   removeItem,
   sendFile,
   sessionsOn,
@@ -29,7 +32,7 @@ import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { HOME, sessionHash } from "../lib/fleet";
 import { itemHash } from "../lib/routes";
 import { RepoSelect } from "./Repos";
-import { Back, Chevron, Clip, Search } from "./icons";
+import { Back, Chevron, Clip, Grip, Search } from "./icons";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { Whose } from "./Whose";
@@ -131,7 +134,7 @@ const EDGE: Record<Lane, string> = {
 /**
  * The backlog (DESIGN §8.12): bugs, features and chores written down for later.
  * Each one starts an agent on itself in a worktree of its own, and its lane
- * follows that session, so nothing here is moved by hand.
+ * follows that session; only the order within a lane is moved by hand (#579).
  */
 export function Backlog({ beside = false }: { beside?: boolean } = {}) {
   // The picked host's backlog (#492); every card below acts on it.
@@ -227,7 +230,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     return group === "done" ? rows.slice(0, showDone ? DONE_MOST : DONE_FEW) : rows;
   });
   // j/k move down and up a lane, h/l between lanes, Enter opens or closes a
-  // card, Esc closes it. Lanes follow sessions: nothing moves by hand (#15).
+  // card, Esc closes it. Lanes follow sessions (#15); < and > reorder within one.
   const [cur, setCur] = useState<[number, number] | null>(null);
   const [opened, setOpened] = useState<number | null>(null);
   const selected = cur ? (laneRows[cur[0]]?.[cur[1]]?.item.id ?? null) : null;
@@ -256,6 +259,38 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     const id = laneRows[at[0]][at[1]].item.id;
     document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
+  // Reordering (#579): off while a search narrows the lanes and tops them with what
+  // it names. A row with nowhere to go has no grip.
+  const waits = new Set(next.waiting.map((r) => r.item.id));
+  const amongOf = (li: number, id: number) => {
+    const among = searching ? [] : movable(laneRows[li], id, (i) => waits.has(i.id));
+    return among.length > 1 ? among : [];
+  };
+  // The cursor stays on the item it was on, whichever row that is now.
+  const [follow, setFollow] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (follow === null) return;
+    const li = laneRows.findIndex((rows) => rows.some((r) => r.item.id === follow));
+    pickAt(li < 0 ? null : [li, laneRows[li].findIndex((r) => r.item.id === follow)]);
+    setFollow(null);
+  }, [follow]);
+  const drop = (id: number, to: number) => {
+    const li = laneRows.findIndex((rows) => rows.some((r) => r.item.id === id));
+    if (li < 0) return;
+    // The top is the repository's, the kinds a filter hides included.
+    const whole = byGroup(all.filter((i) => inRepo(i, repo)), sessions, boot, all).groups.next;
+    const at = dropAt(amongOf(li, id), id, to, tree(splitNext(whole, all).ready)[0]?.item.id);
+    if (!at) return;
+    placeItem(id, at, host);
+    if (selected !== null) setFollow(selected);
+  };
+  const { mark, grip } = useReorder(drop);
+  const step = (id: number | null, by: 1 | -1) => {
+    if (id === null) return;
+    if (searching) return toast("Clear the search to reorder");
+    const li = laneRows.findIndex((rows) => rows.some((r) => r.item.id === id));
+    if (li >= 0) drop(id, amongOf(li, id).findIndex((r) => r.id === id) + by);
+  };
   const toggle = (id: number) => setOpened((was) => (was === id ? null : id));
   const newItem = () => (location.hash = itemHash("new", host));
   // Another host's board isn't this one: a ship check found here doesn't carry over.
@@ -268,6 +303,8 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     k: () => move("k"),
     h: () => move("h"),
     l: () => move("l"),
+    "<": () => step(selected ?? opened, -1),
+    ">": () => step(selected ?? opened, 1),
     Enter: () => selected !== null && toggle(selected),
     "/": () => box.current?.focus(),
     Escape: () => {
@@ -412,7 +449,10 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
         {items.length > 0 && (
           <div
             className="lanes"
-            onTouchStart={(e) => (swipe.current = { x: e.touches[0].clientX, y: e.touches[0].clientY })}
+            onTouchStart={(e) => {
+              const gripped = (e.target as Element).closest(".item-grip");
+              swipe.current = gripped ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            }}
             onTouchEnd={(e) => {
               const from = swipe.current;
               swipe.current = null;
@@ -434,7 +474,10 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                     </h2>
                   )}
                   <div className="list lane-list">
-                    {laneRows[li].map(({ item, lane, depth }, ri) => (
+                    {laneRows[li].map(({ item, lane, depth }, ri) => {
+                      const among = amongOf(li, item.id);
+                      const nth = among.findIndex((r) => r.id === item.id);
+                      return (
                       <Fragment key={item.id}>
                         {group === "next" && next.waiting.length > 0 && ri === 0 && next.ready.length > 0 && (
                           <h3 className="lane-part">Ready, {next.ready.length}</h3>
@@ -449,9 +492,16 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                           picked={cur !== null && cur[0] === li && cur[1] === ri}
                           open={opened === item.id}
                           onToggle={() => toggle(item.id)}
+                          order={{
+                            mark: mark(item.id),
+                            grip: nth < 0 ? undefined : grip(item.id, among),
+                            up: nth > 0 ? () => step(item.id, -1) : undefined,
+                            down: nth >= 0 && nth < among.length - 1 ? () => step(item.id, 1) : undefined,
+                          }}
                         />
                       </Fragment>
-                    ))}
+                      );
+                    })}
                     {list.length === 0 && <div className="lane-empty">Nothing here</div>}
                   </div>
                   {group === "done" && more > 0 && (
@@ -473,6 +523,9 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
               <kbd>h</kbd> <kbd>l</kbd> next lane
             </span>
             <span>
+              <kbd>&lt;</kbd> <kbd>&gt;</kbd> reorder
+            </span>
+            <span>
               <kbd>/</kbd> search
             </span>
             <span>
@@ -482,7 +535,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
               <kbd>Esc</kbd> close
             </span>
             <span className="lane-keys-why">
-              Lanes follow each item's session. Nothing is dragged.
+              Lanes follow each item's session. The order within one is yours.
             </span>
           </p>
         )}
@@ -609,8 +662,12 @@ export function ItemCard({
   open,
   onToggle,
   face,
+  order,
 }: {
   face?: ReactNode;
+  /** On the board, where it can be moved in its lane (#579): `up` and `down` one row,
+   * absent at either end. */
+  order?: { mark: string; grip?: HTMLAttributes<HTMLElement>; up?: () => void; down?: () => void };
   item: Item;
   lane: Lane;
   depth: number;
@@ -712,7 +769,7 @@ export function ItemCard({
   const who = (by: string) => (by === "human" ? "you" : by);
 
   return (
-    <div className={`item-slot ${picked ? "picked" : ""}`} data-item={item.id} style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
+    <div className={`item-slot ${picked ? "picked" : ""} ${order?.mark ?? ""} ${order?.grip ? "grippable" : ""}`} data-item={item.id} style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
       {face ?? <button className={`row item-row ${picked ? "picked" : ""}`} aria-expanded={expanded} onClick={onToggle}>
         <span className="row-main">
           <span className="row-name">{item.title}</span>
@@ -734,6 +791,12 @@ export function ItemCard({
         </span>
         <span className="row-age">{age(item.updated * 1000, now)}</span>
       </button>}
+      {/* For a pointer only: the keys and the card's buttons do the same. */}
+      {order?.grip && (
+        <span className="item-grip" aria-hidden title="Drag to reorder" {...order.grip}>
+          <Grip />
+        </span>
+      )}
       {expanded && (
       <article ref={cardRef} className={`card item-card ${EDGE[lane]} ${lane === "done" ? "item-done" : ""}`}>
         {feature && !inTree && (
@@ -780,6 +843,26 @@ export function ItemCard({
             <span className="muted">
               {kept(item) ? "Agents leave it to you. Its PR gets no separate review." : "Me: agents leave it to you, and its PR gets no separate review."}
             </span>
+          </div>
+        )}
+        {order && (order.up || order.down || (item.place && lane !== "done")) && (
+          <div className="item-order">
+            {item.place && <span className="muted">Placed by you</span>}
+            {item.place && (
+              <button className="ghost" onClick={() => placeItem(item.id, { at: "priority" }, host)}>
+                Back to priority order
+              </button>
+            )}
+            {(order.up || order.down) && (
+              <>
+                <button className="ghost" disabled={!order.up} onClick={order.up}>
+                  Move up
+                </button>
+                <button className="ghost" disabled={!order.down} onClick={order.down}>
+                  Move down
+                </button>
+              </>
+            )}
           </div>
         )}
         {(

@@ -100,7 +100,8 @@ fn render(registry: &Registry) -> Option<String> {
         if registry.is_reviewer(s.id) {
             continue;
         }
-        if let Some(entry) = s.restore_entry(now, EXIT_GRACE_MS) {
+        if let Some(mut entry) = s.restore_entry(now, EXIT_GRACE_MS) {
+            entry.boot = Some(registry.boot);
             place.insert(s.id, sessions.len() as SessionId);
             sessions.push(entry);
         }
@@ -157,7 +158,7 @@ pub async fn keep(registry: Arc<Registry>, path: PathBuf) {
 }
 
 /// Writes the list now, for a daemon about to restart (Windows' upgrade).
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub fn save_now(registry: &Registry) -> Result<()> {
     let json = render(registry).context("restore list not rendered")?;
     write(&registry.restore_file, &json)
@@ -218,6 +219,9 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
     // The session each came back as was, and its links (backlog #497), to
     // renumber once every one is back.
     let mut was = HashMap::new();
+    // The same with the boot each id is of, which one that failed to come back
+    // last time keeps: for the backlog items they were on (#615).
+    let mut of_boot = HashMap::new();
     let mut links = Vec::new();
     for (place, entry) in list.sessions.into_iter().enumerate() {
         let adapter = valkyrie_agents::adapter_for(&entry.command);
@@ -263,6 +267,7 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
                         session.make_supervisor();
                     }
                     session.set_board(entry.board);
+                    session.set_prompts(entry.prompts);
                     if entry.kind.is_chat() {
                         session.set_account(chat_settings.env.clone());
                     }
@@ -270,6 +275,9 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
                 ids.insert(place as SessionId, info.id);
                 if let Some(old) = entry.id {
                     was.insert(old, info.id);
+                    if let Some(boot) = entry.boot {
+                        of_boot.insert((boot, old), info.id);
+                    }
                 }
                 if entry.origin.is_some() || !entry.moved_to.is_empty() {
                     links.push((info.id, entry.origin.clone(), entry.moved_to.clone()));
@@ -284,6 +292,19 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
         }
     }
     relink(registry, &was, links);
+    // Before anything looks at the backlog: one look, and a feature whose
+    // orchestrator isn't found is forgotten.
+    let mut relinked = Vec::new();
+    for (item, of) in registry.backlog.locked().restored(&of_boot, registry.boot) {
+        match of {
+            Ok(boot) => relinked.push((item, boot)),
+            Err(e) => tracing::warn!(item, "not linked to its sessions again: {e:#}"),
+        }
+    }
+    let mut told = registry.orchestrators.locked();
+    told.restored(&relinked, &of_boot);
+    drop(told);
+    registry.refresh_items();
     // Splits whose panes came back; one pane left is a plain tab.
     let layouts: Vec<Pane> = list
         .layouts

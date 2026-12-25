@@ -5,6 +5,14 @@
 import { useEffect, useRef } from "react";
 import { PAGE_KEYS, type KeyedPage } from "../lib/shortcuts";
 
+/** Whether a press is a shortcut of the browser's or the system's, not a plain key.
+ * AltGr reads as Ctrl+Alt on Windows, and some layouts type `<`, `>` or `/` with it:
+ * a character it typed is a plain key. */
+export function chorded(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "getModifierState">): boolean {
+  if (e.metaKey) return true;
+  return (e.ctrlKey || e.altKey) && !(/^[^\p{L}\p{N}\s]$/u.test(e.key) && e.getModifierState("AltGraph"));
+}
+
 export function usePageKeys<P extends KeyedPage>(
   page: P,
   actions: Record<keyof (typeof PAGE_KEYS)[P], () => void>,
@@ -18,7 +26,7 @@ export function usePageKeys<P extends KeyedPage>(
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const { actions, opts } = latest.current;
-      if ((typeof opts.off === "function" ? opts.off(e.key) : opts.off) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((typeof opts.off === "function" ? opts.off(e.key) : opts.off) || chorded(e)) return;
       if ((e.target as HTMLElement).closest("textarea, input, select, [contenteditable]")) {
         if (opts.blurOnEscape && e.key === "Escape") (e.target as HTMLElement).blur();
         return;

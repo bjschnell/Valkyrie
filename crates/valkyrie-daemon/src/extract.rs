@@ -580,6 +580,11 @@ async fn learn(registry: &Registry, id: SessionId, mode: AutoMode, command: &[St
     let Ok(tail) = tokio::task::spawn_blocking(move || read_tail(&chat)).await else {
         return false;
     };
+    // An agent's `valk send` ("looks good, merge it") isn't your approval: nothing
+    // is learned from it or quoted as yours (#621). Asked after the read, as in `look`.
+    if session.last_prompt_sent() {
+        return false;
+    }
     let Some((work, said, approval)) = skill::finished(&tail) else {
         return false;
     };

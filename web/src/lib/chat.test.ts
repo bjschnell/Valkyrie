@@ -14,18 +14,18 @@ const say = (id: string): ChatItem => ({ k: "say", id, text: id });
 
 describe("applyChat", () => {
   it("adds items and replaces a finished tool call in place", () => {
-    let chat = applyChat(null, { t: "chat", session: 1, reset: true, items: [say("a"), tool("t", "Bash", "running")] });
-    chat = applyChat(chat, { t: "chat", session: 1, items: [tool("t"), say("b")] });
+    let chat = applyChat(null, { session: 1, reset: true, items: [say("a"), tool("t", "Bash", "running")] });
+    chat = applyChat(chat, { session: 1, items: [tool("t"), say("b")] });
     expect(chat.items.map((i) => i.id)).toEqual(["a", "t", "b"]);
     expect((chat.items[1] as ToolItem).status).toBe("ok");
   });
 
   it("starts over on a reset or another session", () => {
-    let chat = applyChat(null, { t: "chat", session: 1, reset: true, items: [say("a")] });
-    chat = applyChat(chat, { t: "chat", session: 2, items: [say("x")] });
+    let chat = applyChat(null, { session: 1, reset: true, items: [say("a")] });
+    chat = applyChat(chat, { session: 2, items: [say("x")] });
     expect(chat.session).toBe(2);
     expect(chat.items.map((i) => i.id)).toEqual(["x"]);
-    chat = applyChat(chat, { t: "chat", session: 2, reset: true, items: [], missing: true });
+    chat = applyChat(chat, { session: 2, reset: true, items: [], missing: true });
     expect(chat.missing).toBe(true);
   });
 });
