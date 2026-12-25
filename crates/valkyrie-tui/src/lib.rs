@@ -39,6 +39,8 @@ mod quota;
 mod rain;
 mod reports;
 mod review_run;
+#[cfg(test)]
+mod screen_tests;
 mod search;
 mod settings;
 mod supervisor;
@@ -13090,7 +13092,7 @@ mod tests {
         }
     }
 
-    fn queued(id: SessionId) -> QueueItem {
+    pub(crate) fn queued(id: SessionId) -> QueueItem {
         QueueItem {
             session: id,
             name: String::new(),
@@ -13334,14 +13336,17 @@ mod tests {
     }
 
     /// What a fake daemon was sent, in order.
-    type Sent = std::sync::Arc<std::sync::Mutex<Vec<valkyrie_proto::ClientMsg>>>;
+    pub(crate) type Sent = std::sync::Arc<std::sync::Mutex<Vec<valkyrie_proto::ClientMsg>>>;
 
     /// An App over a fake daemon that answers every request, so a test can go
     /// through attach and kill: `List` gets `sessions` (less the ones killed
     /// since), everything else `Done`. The App starts with those sessions and a
     /// fixed 120x30 terminal. `idle_app`'s listener never answers, and a request
     /// to it waits forever.
-    async fn answering_app(dir: &std::path::Path, sessions: Vec<SessionInfo>) -> (App, Sent) {
+    pub(crate) async fn answering_app(
+        dir: &std::path::Path,
+        sessions: Vec<SessionInfo>,
+    ) -> (App, Sent) {
         use valkyrie_proto::codec::{read_frame, write_frame};
         use valkyrie_proto::{ClientMsg, Reply};
         let _ = std::fs::remove_dir_all(dir);
@@ -13417,6 +13422,10 @@ mod tests {
                             info: Box::new(chat),
                         }
                     }
+                    // Its number is on its screen.
+                    ClientMsg::Dump { session, .. } => Reply::Text {
+                        text: format!("top line\n\n$ session {session} runs\n\n"),
+                    },
                     ClientMsg::History { .. } => Reply::History {
                         sessions: Vec::new(),
                     },
