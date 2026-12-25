@@ -124,6 +124,10 @@ to paired devices.
   Valkyrie starts on its own waits for the week to reset: the second look, the
   reviews of pieces, and what policies start or carry on. In a Copilot session it's Copilot's plan that counts: any of
   its monthly allowances at this percent holds it until the month resets.
+- `memory_hold` (default: an eighth of the machine's memory; `off` turns it off;
+  `VALK_MEMORY_HOLD` overrides it): the gigabytes of memory to keep available.
+  While less would be left, [agents wait](supervisor.md#when-memory-is-low) to
+  start or wake. Linux only.
 
 ## Where settings are kept
 

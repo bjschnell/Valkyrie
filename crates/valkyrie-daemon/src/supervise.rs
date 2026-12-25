@@ -752,6 +752,14 @@ impl Registry {
         if session.flag().map(|(s, _)| s) != Some(seq) {
             bail!("session {id} has moved on since: nothing to take");
         }
+        // A policy's step that wakes the agent is the user's to take while the
+        // machine is low on memory (backlog #593).
+        if by.is_some()
+            && matches!(action, StepAction::MergeBase | StepAction::CiFix)
+            && let Some(why) = self.memory_short(Some(id))
+        {
+            bail!("the machine is low on memory: {why}");
+        }
         let prompts = session.prompts();
         let said = match action {
             StepAction::Leave => format!("left session {id}'s flag for you"),

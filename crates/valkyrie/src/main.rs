@@ -1295,7 +1295,9 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             let client = connect(&socket).await?.0;
             client.input(session, unescape(&text)?)?;
             // Input is fire-and-forget; a round trip guarantees it was flushed before exit.
-            client.list().await.map(drop)
+            client.list().await?;
+            say_if_held(&client, session).await;
+            Ok(())
         }
         Some(Cmd::Pane { action }) => pane::run(&connect(&socket).await?.0, action).await,
         Some(Cmd::Hook { .. } | Cmd::ContextHook { .. } | Cmd::Statusline { .. }) => {
@@ -2028,6 +2030,20 @@ fn alive(pid: u32) -> bool {
     {
         let _ = pid;
         true
+    }
+}
+
+/// Says so when what was just typed into `session` waits for memory (backlog
+/// #593): input has no reply. An older daemon holds nothing.
+async fn say_if_held(client: &Client, session: SessionId) {
+    if let Ok(Some(low)) = client.low_memory().await
+        && low.held.iter().any(|h| h.session == Some(session))
+    {
+        eprintln!(
+            "valk: held, the machine is low on memory: {}. Session {session} gets it once \
+             there's room; don't send it again",
+            low.why()
+        );
     }
 }
 

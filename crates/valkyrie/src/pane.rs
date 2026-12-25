@@ -424,7 +424,9 @@ async fn send(client: &Client, session: SessionId, data: Vec<u8>) -> Result<()> 
     }
     client.input(session, data)?;
     // A round trip, so the input is flushed before exit.
-    client.list().await.map(drop)
+    client.list().await?;
+    crate::say_if_held(client, session).await;
+    Ok(())
 }
 
 /// The panes of `at`'s tab with where each sits, in thousandths of the tab.

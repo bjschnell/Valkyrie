@@ -342,6 +342,8 @@ struct App {
     plans: Vec<valkyrie_proto::PlanQuota>,
     /// The disks running low on space (backlog #300): one Needs-you row.
     disk: Vec<valkyrie_proto::LowDisk>,
+    /// The agents held back for want of memory (backlog #593): one Needs-you row.
+    low_memory: Option<valkyrie_proto::LowMemory>,
     /// Where a background task (`P`'s model call) reports a line to say.
     said: Option<mpsc::UnboundedSender<String>>,
     /// The backlog page is open (`b`).
@@ -626,6 +628,7 @@ impl App {
             quota: None,
             plans: Vec::new(),
             disk: Vec::new(),
+            low_memory: None,
             backlog: None,
             retire_armed: None,
             proposal_scroll: Default::default(),
@@ -3771,6 +3774,10 @@ impl App {
             rows.push(InboxRow::Disk);
         }
         far(&mut rows, Kind::Disk);
+        if self.low_memory.is_some() {
+            rows.push(InboxRow::Memory);
+        }
+        far(&mut rows, Kind::Memory);
         rows.extend((0..self.queue.len()).map(InboxRow::Queue));
         far(&mut rows, Kind::Session);
         rows.extend((0..self.moves.len()).map(InboxRow::Move));
@@ -4857,6 +4864,7 @@ impl App {
             + self.launches.len()
             + self.filed().len()
             + usize::from(!self.disk.is_empty())
+            + usize::from(self.low_memory.is_some())
             + self.far.need_you()
     }
 
@@ -7747,6 +7755,12 @@ impl App {
             self.restore(anchor);
             return Ok(true);
         }
+        if let ServerMsg::Memory { low } = msg {
+            let anchor = self.anchor();
+            self.low_memory = low;
+            self.restore(anchor);
+            return Ok(true);
+        }
         if let ServerMsg::Notice { text, sound, .. } = msg {
             self.show_ping(Ping::notice(&text, sound));
             return Ok(true);
@@ -8519,6 +8533,8 @@ impl App {
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
                 Some(InboxRow::Failed(_)) => hint("↩", "open report", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
+                // Nothing to press: they go once there's room.
+                Some(InboxRow::Memory) => {}
                 Some(InboxRow::Far(i, _)) => {
                     let name = self.far.hosts[i].name();
                     hint("↩", &format!("answer on {name}"), HomeKey::Enter);
@@ -8845,6 +8861,7 @@ impl App {
                 InboxRow::Ready => ready_row(None, &self.launches, now, width, t),
                 InboxRow::Filed => filed_row(None, &self.filed(), now, width, t),
                 InboxRow::Disk => disk_row(None, &self.disk, width, t),
+                InboxRow::Memory => memory_row(None, self.low_memory.as_ref(), now, width, t),
                 InboxRow::Far(h, row) => {
                     let h = &self.far.hosts[h];
                     h.needs.line(row, h.name(), now, spin, width, t)
@@ -8981,6 +8998,14 @@ impl App {
             let inner = block.inner(area);
             frame.render_widget(block, area);
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            return;
+        }
+        if let (Some(InboxRow::Memory), Some(low)) = (self.row(), &self.low_memory) {
+            let block = frame_block(Line::from(" memory low ".fg(t.fg).bold()), t);
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            let lines = memory_lines(low, t);
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
             return;
         }
         if let Some(row @ (InboxRow::Ready | InboxRow::Filed | InboxRow::Disk)) = self.row() {
@@ -11179,6 +11204,43 @@ fn disk_row(
     )
 }
 
+/// The low-memory row: `■ memory low`, how many wait, then what's free.
+fn memory_row(
+    host: Option<&str>,
+    low: Option<&valkyrie_proto::LowMemory>,
+    now: u64,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let Some(low) = low else {
+        return Line::default();
+    };
+    let free = valkyrie_proto::disk::bytes(low.available);
+    let text = format!("{} waiting · {free} free", low.held.len());
+    let since = low.held.iter().map(|h| h.since_ms).min();
+    record_row(
+        "■".fg(t.blocked),
+        "memory low",
+        hosted(host, text, t),
+        age(since.unwrap_or_default(), now),
+        width,
+        t,
+    )
+}
+
+/// Why agents wait for memory and which, for the preview.
+fn memory_lines(low: &valkyrie_proto::LowMemory, t: &Theme) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = vec![format!("{}.", low.why()).fg(t.fg).into(), Line::default()];
+    lines.extend(low.held.iter().map(|h| h.what.clone().fg(t.fg).into()));
+    lines.push(Line::default());
+    lines.push(
+        "Close something to make room. What you start yourself isn't held."
+            .fg(t.secondary())
+            .into(),
+    );
+    lines
+}
+
 /// The Filed row: `■ 8 to accept`, then how many in each repo (#435).
 fn filed_row(
     host: Option<&str>,
@@ -12093,6 +12155,8 @@ enum InboxRow {
     Compose,
     /// A disk running low on space (backlog #300), every such disk as one row.
     Disk,
+    /// Agents held back for want of memory (backlog #593), as one row.
+    Memory,
     /// A session waiting on you, by its place in the queue.
     Queue(usize),
     /// Something only you can do that a session's work leaves (backlog #359), by
@@ -19776,6 +19840,41 @@ mod tests {
         app.on_push(ServerMsg::Disk { low: Vec::new() }).unwrap();
         assert!(!app.inbox_rows().contains(&InboxRow::Disk));
         assert_eq!(app.need_you(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Agents held back for want of memory are one Needs-you row that says why and
+    /// what waits, and goes when they do (backlog #593).
+    #[tokio::test]
+    async fn low_memory_is_an_inbox_row_while_agents_wait() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-mem-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        app.sessions = vec![info(1)];
+        let low = valkyrie_proto::LowMemory {
+            available: 3_100_000_000,
+            total: 32_000_000_000,
+            hold: 4_000_000_000,
+            reserved: 0,
+            held: vec![valkyrie_proto::HeldStart {
+                what: "#12 Fix login".into(),
+                session: None,
+                since_ms: 1,
+            }],
+        };
+        app.on_push(ServerMsg::Memory { low: Some(low) }).unwrap();
+        assert_eq!(app.inbox_rows()[1], InboxRow::Memory);
+        assert_eq!(app.need_you(), 1);
+        app.selected = 1;
+        let rows = home_screen(&app, 120);
+        for want in [
+            "1 waiting · 3.1",
+            "#12 Fix login",
+            "agents wait under 4.0 GB",
+        ] {
+            assert!(rows.iter().any(|r| r.contains(want)), "{want}: {rows:#?}");
+        }
+        app.on_push(ServerMsg::Memory { low: None }).unwrap();
+        assert!(!app.inbox_rows().contains(&InboxRow::Memory));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

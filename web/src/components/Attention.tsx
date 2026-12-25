@@ -1,11 +1,12 @@
-// The records in the attention queue (#251): a disk running low (#300), a job's
+// The records in the attention queue (#251): a disk running low (#300), agents
+// waiting for memory (#593), a job's
 // failed run (#527), decisions
 // agents proposed, the supervisor's ready items, and agent-filed backlog items
 // batched per repository. Each is a row with a square marker and its kind in a word
 // (#338) that opens into the card that answers it; sessions keep their round dot
 // and their own card.
 import { useMemo, useState } from "react";
-import { attention, bytes, filedLine, moveDo, moveOpens, recordLine, type Attn, type MoveAttn, type RecordAttn } from "../lib/attention";
+import { attention, bytes, filedLine, memoryWhy, moveDo, moveOpens, recordLine, type Attn, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
 import { HOME } from "../lib/fleet";
 import { headline, outcome, reportHash, waitingReports } from "../lib/reports";
@@ -26,6 +27,7 @@ export function useAttention(): Attn[] {
   const launches = useApp((s) => s.launches);
   const items = useApp((s) => s.items);
   const disk = useApp((s) => s.disk);
+  const memory = useApp((s) => s.memory);
   const hosts = useApp((s) => s.hosts);
   const jobProposals = useApp((s) => s.jobProposals);
   const reports = useApp((s) => s.reports);
@@ -41,19 +43,20 @@ export function useAttention(): Attn[] {
       items: h.items,
       jobProposals: h.jobProposals,
       disk: h.disk,
+      memory: h.memory,
     }));
     const failed = waitingReports(
       reports,
       open.map(([host, h]) => ({ host, reports: h.reports })),
     );
-    return attention({ queue, moves, proposals, launches, items, disk, far, jobProposals, failed });
-  }, [queue, moves, proposals, launches, items, disk, hosts, jobProposals, reports]);
+    return attention({ queue, moves, proposals, launches, items, disk, memory, far, jobProposals, failed });
+  }, [queue, moves, proposals, launches, items, disk, memory, hosts, jobProposals, reports]);
 }
 
 export type RecordItem = RecordAttn;
 
 export const isRecord = (a: Attn): a is RecordItem =>
-  a.kind === "decide" || a.kind === "filed" || a.kind === "disk" || a.kind === "failed";
+  a.kind === "decide" || a.kind === "filed" || a.kind === "disk" || a.kind === "memory" || a.kind === "failed";
 
 export const isMove = (a: Attn): a is MoveAttn => a.kind === "move";
 
@@ -201,6 +204,7 @@ export function RecordRow({
 export function RecordCard({ a }: { a: RecordItem }) {
   if (a.kind === "filed") return <FiledCard a={a} />;
   if (a.kind === "disk") return <DiskCard a={a} />;
+  if (a.kind === "memory") return <MemoryCard a={a} />;
   if (a.kind === "failed") return <FailedCard a={a} />;
   switch (a.what) {
     case "decision":
@@ -280,6 +284,26 @@ function DiskCard({ a }: { a: Extract<RecordItem, { kind: "disk" }> }) {
           {busy ? "Freeing…" : "Free space"}
         </button>
       </div>
+    </section>
+  );
+}
+
+/** Agents held back for want of memory (#593): why, and which. Nothing to press:
+ * they go once there's room. */
+function MemoryCard({ a }: { a: Extract<RecordItem, { kind: "memory" }> }) {
+  return (
+    <section className="supervisor-card">
+      <div className="supervisor-card-head">
+        <span className="tag">memory</span>
+        <span className="supervisor-card-title">Memory low{a.host !== HOME && ` on ${a.host}`}</span>
+      </div>
+      <div className="supervisor-card-sub">{memoryWhy(a.low)}</div>
+      <ul className="attn-filed-list">
+        {a.low.held.map((h) => (
+          <li key={`${h.what}${h.since_ms}`}>{h.what}</li>
+        ))}
+      </ul>
+      <div className="supervisor-card-sub">Close something to make room. What you start yourself isn't held.</div>
     </section>
   );
 }
