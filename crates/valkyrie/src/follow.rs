@@ -31,7 +31,7 @@ const STABLE_EVERY: Duration = Duration::from_secs(3600);
 /// The first look, once the daemon has settled after starting.
 const FIRST: Duration = Duration::from_secs(60);
 /// How often it looks whether the agents are done, with a binary waiting.
-const IDLE_EVERY: Duration = Duration::from_secs(15);
+const IDLE_EVERY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 15_000 });
 /// Longest `git fetch` may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -292,11 +292,15 @@ fn mid_turn(state: AgentState) -> bool {
 
 /// The look for an edge or stable install: the newest release on its channel.
 fn look_channel(install: &str, memo: &mut Memo) -> Look {
+    channel_look(install, update::follow_channel(memo.failed.as_deref()))
+}
+
+fn channel_look(install: &str, found: anyhow::Result<update::Edge>) -> Look {
     let (name, next) = match install {
         "edge" => ("edge", "the next edge"),
         _ => ("the release", "the next release"),
     };
-    match update::follow_channel(memo.failed.as_deref()) {
+    match found {
         Ok(update::Edge::Current(commit)) => Look::Current(commit),
         Ok(update::Edge::NotUp(commit)) => Look::Wait(format!(
             "{name} {} is building; its builds aren't up yet",
@@ -510,10 +514,13 @@ fn cargo_build(root: &Path) -> Result<(), String> {
 }
 
 #[cfg(all(test, unix))]
+mod keep_tests;
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    fn run(dir: &Path, args: &[&str]) {
+    pub(super) fn run(dir: &Path, args: &[&str]) {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -532,7 +539,7 @@ mod tests {
     }
 
     /// An origin with one commit on main, and a clone of it.
-    fn repos(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    pub(super) fn repos(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let base = std::env::temp_dir().join(format!("valk-follow-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (origin, work, clone) = (base.join("origin"), base.join("work"), base.join("clone"));
@@ -550,7 +557,7 @@ mod tests {
         (base, work, clone)
     }
 
-    fn push_commit(work: &Path, subject: &str) {
+    pub(super) fn push_commit(work: &Path, subject: &str) {
         std::fs::write(work.join("a"), subject).unwrap();
         run(work, &["commit", "--quiet", "-am", subject]);
         run(work, &["push", "--quiet", "origin", "main"]);

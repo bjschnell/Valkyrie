@@ -357,6 +357,9 @@ pub async fn web(host: &Host) -> Result<()> {
 }
 
 #[cfg(all(test, unix))]
+mod web_tests;
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
