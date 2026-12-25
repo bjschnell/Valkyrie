@@ -302,6 +302,10 @@ impl Drop for World {
                     .status();
             }
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // What's still ending may make its folder once more, so look again.
+        for _ in 0..3 {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }

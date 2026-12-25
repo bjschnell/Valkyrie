@@ -164,6 +164,14 @@ fn decisions(mcp: &Mcp) {
     );
     let health = mcp.ok("project_health", json!({}));
     assert!(health.starts_with("2 active, 0 proposed"), "{health}");
+
+    // Run by the user, where the daemon would record it at once, it still proposes.
+    let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params":
+        {"name": "propose_decision", "arguments": {"title": "Ship on Fridays", "body": "x"}}});
+    std::fs::write(w.dir.join("rpc"), format!("{req}\n")).unwrap();
+    w.human("valk mcp < ../rpc").ok();
+    let list = w.human("valk decisions").ok();
+    assert!(list.contains("Ship on Fridays (proposed)"), "{list}");
 }
 
 fn docs(mcp: &Mcp) {
