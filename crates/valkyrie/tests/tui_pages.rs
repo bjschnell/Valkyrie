@@ -15,7 +15,7 @@ const HOME: &str = "\x1bh";
 /// Your editor on a doc is a session of its own; what it wrote is saved when it ends.
 #[test]
 fn a_doc_is_read_edited_deleted_and_brought_back() {
-    let t = Tui::open("docs", (120, 36), |s| {
+    let t = Tui::open("docs", (170, 36), |s| {
         busy(s);
         s.program("ed", "sleep 0.5; printf 'And tell support.\\n' >> \"$1\"\n");
     });

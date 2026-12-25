@@ -12,9 +12,9 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use valkyrie_proto::client::{Client, Pushes};
-use valkyrie_proto::{SessionId, Size, SpawnSpec};
+use valkyrie_proto::{ServerMsg, SessionId, Size, SpawnSpec};
 
-const BIN: &str = env!("CARGO_BIN_EXE_valk");
+pub const BIN: &str = env!("CARGO_BIN_EXE_valk");
 /// The socket of the daemon the TUI is on, and of the terminal's.
 pub const ON: &str = "run/v.sock";
 const TERMINAL: &str = "run/term.sock";
@@ -24,7 +24,7 @@ pub struct Tui {
     pub on: Setup,
     rt: Runtime,
     terminal: Client,
-    _pushes: Pushes,
+    pushes: Pushes,
     id: SessionId,
 }
 
@@ -47,8 +47,12 @@ impl Tui {
         // Its web server would take the port the user's own listens on.
         let settings = setup.dir.join("config/valkyrie/settings.toml");
         std::fs::write(settings, "web_server = off\nupdates = off\n").unwrap();
+        // Not this machine's: a full disk or little memory is a row of its own.
+        setup.disk(500);
+        setup.memory(30);
         // An agent is known by its program's name.
         setup.program("claude", "exec sleep 600\n");
+        std::fs::create_dir(setup.dir.join("home")).unwrap();
         for quiet in ["notify-send", "xdg-open", "pw-play", "paplay", "aplay"] {
             setup.program(quiet, "exit 0\n");
         }
@@ -61,11 +65,15 @@ impl Tui {
         setup.git(&["commit", "-qm", "first"]);
         // Each daemon is started by a `valk` that has gone by the time the TUI
         // runs, so whatever ran the tests isn't an ancestor: it's a person's.
-        setup.valk(&["ls"]);
         ready(&setup);
+        setup.valk(&["ls"]);
         let rt = Runtime::new().unwrap();
         let socket = setup.dir.join(TERMINAL);
-        let started = setup.command(TERMINAL).arg("ls").output().unwrap();
+        let started = setup
+            .command(TERMINAL, Path::new(BIN))
+            .arg("ls")
+            .output()
+            .unwrap();
         assert!(started.status.success(), "{started:?}");
         let (terminal, pushes) = rt.block_on(Client::connect(&socket)).unwrap();
         let id = rt
@@ -76,7 +84,7 @@ impl Tui {
             on: setup,
             rt,
             terminal,
-            _pushes: pushes,
+            pushes,
             id,
         };
         // Keys pressed before it has the terminal would be the shell's.
@@ -84,9 +92,32 @@ impl Tui {
         tui
     }
 
+    /// The next picture the TUI hands the terminal: its column and row, and its data.
+    pub fn picture(&mut self, size: (u16, u16), ready: impl FnOnce(&Tui)) -> (u16, u16, String) {
+        let (cols, rows) = size;
+        let attach = self.terminal.attach(self.id, Size { cols, rows });
+        self.rt.block_on(attach).unwrap();
+        ready(self);
+        let pushes = &mut self.pushes;
+        let next = async {
+            loop {
+                if let ServerMsg::Graphics { x, y, data, .. } = pushes.recv().await.unwrap() {
+                    return (x, y, data);
+                }
+            }
+        };
+        let within = async { tokio::time::timeout(Duration::from_secs(20), next).await };
+        self.rt.block_on(within).expect("a picture")
+    }
+
+    /// The screen, column for column.
+    pub fn raw(&self) -> String {
+        self.rt.block_on(self.terminal.dump(self.id)).unwrap()
+    }
+
     /// The screen as it is, each run of spaces as one: a column moves, words don't.
     pub fn screen(&self) -> String {
-        let text = self.rt.block_on(self.terminal.dump(self.id)).unwrap();
+        let text = self.raw();
         let line = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
         text.lines().map(line).collect::<Vec<_>>().join("\n")
     }
@@ -162,8 +193,14 @@ impl Setup {
         String::from_utf8(ran.stdout).unwrap()
     }
 
+    /// `valk` as an agent runs it, whoever runs the tests: what it files is a
+    /// proposal, where a person's own is accepted as it is.
     pub fn run(&self, args: &[&str]) -> Output {
-        self.command(ON).args(args).output().unwrap()
+        let mut cmd = self.command(ON, Path::new("/bin/sh"));
+        // An agent is told by what its process was started as.
+        std::os::unix::process::CommandExt::arg0(&mut cmd, "claude");
+        cmd.args(["-c", "\"$@\"; exit $?", "claude", BIN]);
+        cmd.args(args).output().unwrap()
     }
 
     /// Waits until the daemon's list of sessions to bring back has `name`.
@@ -182,8 +219,22 @@ impl Setup {
         }
     }
 
-    fn command(&self, socket: &str) -> Command {
-        let mut cmd = crate::common::outside_session(BIN);
+    /// The gigabytes free of a 1000 GB disk, from the daemon's next look.
+    pub fn disk(&self, free: u64) {
+        let gb = 1_000_000_000;
+        let text = format!("{} {}", free * gb, 1000 * gb);
+        std::fs::write(self.dir.join("disk"), text).unwrap();
+    }
+
+    /// The gigabytes of memory free, of 32.
+    pub fn memory(&self, free: u64) {
+        let kb = 1_000_000;
+        let text = format!("MemTotal: {} kB\nMemAvailable: {} kB\n", 32 * kb, free * kb);
+        std::fs::write(self.dir.join("meminfo"), text).unwrap();
+    }
+
+    fn command(&self, socket: &str, program: &Path) -> Command {
+        let mut cmd = crate::common::outside_session(program);
         cmd.current_dir(&self.repo)
             .stdin(std::process::Stdio::null())
             .env("VALK_SOCKET", self.dir.join(socket));
@@ -208,10 +259,13 @@ impl Setup {
             ("CODEX_HOME", at("codex")),
             ("VALK_FOLLOW_MAIN", "off".into()),
             ("VALK_JOBS_EVERY_MS", "50".into()),
+            ("VALK_PRS_EVERY_MS", "300".into()),
+            ("VALK_DISK_FREE", at("disk")),
+            ("VALK_MEMINFO", at("meminfo")),
             ("SHELL", "/bin/sh".into()),
             ("EDITOR", at("bin/ed")),
             ("VISUAL", at("bin/ed")),
-            // Not there until something makes it, and gone with the rest.
+            // Empty, and gone with the rest.
             ("HOME", at("home")),
         ]
         .map(|(k, v)| (k.to_owned(), v))
