@@ -91,6 +91,7 @@ export const PAGE_KEYS = {
     a: "What agents did while you were gone",
     h: "History (what happened, to search and resume)",
     s: "Supervisor",
+    O: "Open the orchestrator, the agent that oversees all your sessions",
     "/": "Type in the composer when it shows, else search session history",
     ",": "Settings",
     f: "Watch the picked session, or stop watching it",
@@ -154,7 +155,7 @@ export const PAGE_KEYS = {
     k: "Pick the next, previous one",
     h: "In Features, go to the list, the tree",
     l: "In Features, go to the list, the tree",
-    Enter: "Open it (in Flow, on a feature with no orchestrator: start one)",
+    Enter: "Open it (in Flow, on a feature with no feature orchestrator: start one)",
     Escape: "Close it, or unpick",
     n: "Write an item down",
     a: "Write an item down",
@@ -200,7 +201,7 @@ export const PAGE_KEYS = {
     q: "Go back",
   },
   wiki: { q: "Go back (from a page, to the list)", Escape: "Go back (from a page, to the list)" },
-  supervisor: { q: "Go back", Escape: "Go back", c: "Open the supervisor session" },
+  supervisor: { q: "Go back", Escape: "Go back", c: "Open the orchestrator, starting it if none runs" },
   reports: {
     j: "Pick the next, previous report",
     k: "Pick the next, previous report",
@@ -278,7 +279,7 @@ const TITLE: Record<PageKey, string> = {
 };
 
 /** How a key reads on a keycap. */
-const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"], R: ["Shift", "R"], A: ["Shift", "A"] };
+const CAP: Record<string, string[]> = { Escape: ["Esc"], G: ["Shift", "G"], D: ["Shift", "D"], F: ["Shift", "F"], R: ["Shift", "R"], A: ["Shift", "A"], O: ["Shift", "O"] };
 
 /** What the keys do on `page`, and then what they do everywhere. */
 export function sections(page: PageKey, mac: boolean): Section[] {

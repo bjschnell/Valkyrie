@@ -86,7 +86,7 @@ The words by it say more: `Working 12m, tests 41/50`, `You: merge PR #523`. Desi
 and In progress are what the agent last said in a wrap-up; PR open and Done are
 checked.
 
-A feature's branches fan out from its orchestrator: an agent on the feature's own
+A feature's branches fan out from its **feature orchestrator**: an agent on the feature's own
 item, which drives the agents on its pieces. It's off until you start one (Start on
 the web, `↩` or `L` on its row in the TUI, or `valk todo launch N` on the feature),
 and you can start it with the feature half done. Its brief lists every piece as it
@@ -97,7 +97,7 @@ you what to merge first. Merging, shipping and accepting stay yours. Items that 
 part of a feature each get a line of their own.
 
 To keep a piece for yourself, choose **Me** on its card in the web app (or beside it
-when you start an orchestrator), or press `K` on it in the TUI's Backlog, Features or
+when you start a feature orchestrator), or press `K` on it in the TUI's Backlog, Features or
 Flow. The piece then says `yours`, and:
 
 - No agent can launch it, type into it or drop it, except the agent already on it,
@@ -107,15 +107,16 @@ Flow. The piece then says `yours`, and:
 - **Its pull request gets no [separate review](supervisor.md#a-review-before-you-merge-a-piece)**:
   that check is yours too.
 
-Choose **Orchestrator**, or press `K` again, to hand it back; the orchestrator is told.
+Choose **Feature orchestrator**, or press `K` again, to hand it back; the feature
+orchestrator is told.
 Only you can change it. It guards against mistakes and isn't a sandbox: an agent can
 still edit files in the piece's worktree.
 
 It keeps going until the feature is done: Valkyrie wakes it when a piece stops, asks
 something in its reply, goes red or green, ships, or is ready to start
-([supervisor](supervisor.md#a-features-orchestrator)). What a piece asks goes to it
-first: the piece says `Waiting: the orchestrator` and stays out of Home. It
-comes to you when the orchestrator hands it over, goes away, or leaves it for six
+([supervisor](supervisor.md#the-feature-orchestrator)). What a piece asks goes to it
+first: the piece says `Waiting: the feature orchestrator` and stays out of Home. It
+comes to you when the feature orchestrator hands it over, goes away, or leaves it for six
 minutes. Permissions and dialogs are yours at once. Under the branches, the pieces nobody has
 started say what they wait for: `Next`, `After #12`, `To accept`.
 
