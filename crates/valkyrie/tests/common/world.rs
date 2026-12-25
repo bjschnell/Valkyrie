@@ -125,6 +125,7 @@ impl World {
             .env("CLAUDE_CONFIG_DIR", w.dir.join("claude"))
             .env("CODEX_HOME", w.dir.join("codex"))
             .env("VALK_SOCKET", w.dir.join("run/v.sock"))
+            .env("VALK_JOBS_EVERY_MS", "50")
             .env("VALK_EXTRACTOR", w.dir.join("bin/model"))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
