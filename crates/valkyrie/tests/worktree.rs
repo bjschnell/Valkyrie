@@ -18,23 +18,7 @@ struct Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let dir = self.dir.to_str().unwrap().to_owned();
-        let pids = std::fs::read_dir("/proc")
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok());
-        for pid in pids {
-            let is_ours = std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
-                let c = String::from_utf8_lossy(&c);
-                c.contains(&dir) && c.contains("daemon")
-            });
-            if is_ours {
-                let _ = Command::new("kill")
-                    .args(["-KILL", "--", &format!("-{pid}")])
-                    .status();
-            }
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
+        common::stop_daemon(&self.dir);
     }
 }
 

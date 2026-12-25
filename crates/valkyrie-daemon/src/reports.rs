@@ -70,6 +70,18 @@ impl Reports {
         self.tx.borrow().clone()
     }
 
+    /// Waits until `n` reports are filed and on disk. A run killed as a test ends
+    /// files its report a moment later, which made the folder the test had just
+    /// deleted again (backlog #640).
+    #[cfg(all(test, unix))]
+    pub(crate) fn wait_filed(&self, n: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.list().len() < n {
+            assert!(std::time::Instant::now() < deadline, "{:?}", self.list());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Files a run's report and pushes the list.
     pub(crate) fn file(
         &self,

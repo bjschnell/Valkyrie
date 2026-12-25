@@ -956,7 +956,7 @@ mod tests {
         for s in [job, desk] {
             s.kill();
         }
-        // The killed sessions may still be writing their logs: best effort.
+        registry.host.reports.wait_filed(1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
