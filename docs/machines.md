@@ -77,7 +77,7 @@ machine:
    and tap **Pair with a code**: the name is filled in.
 
 The row turns **connected**, with its version, and its sessions join the
-Inbox. On the other machine, `valk web devices` lists the pairing named for
+list on Home. On the other machine, `valk web devices` lists the pairing named for
 this browser and home's machine, and `valk web revoke` unpairs it there.
 
 The token is kept in this browser only, never on home's disk, so an agent on
@@ -95,12 +95,12 @@ that machine.
 
 In home's web app, these merge every connected machine's, each tagged with it:
 
-- The Inbox's sessions. Opening one drives it on its own machine: chat,
+- Home's sessions. Opening one drives it on its own machine: chat,
   terminal, Review changes, uploads, Watch.
 - Needs you: questions and permission prompts, decisions, launch offers, filed
   items, moves, proposed jobs, low disk. Your answer goes back to the machine
   it came from.
-- Reports, unread in the Inbox and all of them under History → Reports.
+- Reports, unread on Home and all of them under History → Reports.
 - History's search.
 - Chat: every machine's chats, and new ones start on the **chat host** you pick
   ([Chatting on another machine](chat.md#chatting-on-another-machine)).

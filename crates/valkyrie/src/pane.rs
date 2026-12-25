@@ -221,7 +221,7 @@ pub async fn run(client: &Client, cmd: PaneCmd) -> Result<()> {
         PaneCmd::Run { session, text } => {
             let mut data = crate::unescape(&text)?;
             data.push(b'\r');
-            send(client, session, data).await
+            crate::type_keys(client, session, data).await
         }
         PaneCmd::Prompt {
             session,
@@ -415,16 +415,6 @@ async fn prompt(
 fn timed_out(session: SessionId, timeout: u64) -> ! {
     eprintln!("valk: timed out after {timeout}s waiting on pane {session}'s turn");
     std::process::exit(124);
-}
-
-async fn send(client: &Client, session: SessionId, data: Vec<u8>) -> Result<()> {
-    // `Input` has no reply, so an unknown pane would pass in silence.
-    if !client.list().await?.iter().any(|s| s.id == session) {
-        bail!("no session {session}");
-    }
-    client.input(session, data)?;
-    // A round trip, so the input is flushed before exit.
-    client.list().await.map(drop)
 }
 
 /// The panes of `at`'s tab with where each sits, in thousandths of the tab.

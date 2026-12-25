@@ -14,7 +14,7 @@ use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The record size in the header; a message is one record, so it must fit.
@@ -92,13 +92,13 @@ impl Sender {
         endpoint.starts_with("https://")
     }
 
-    /// Delivers `payload` to one browser. `topic` replaces an undelivered push with
-    /// the same topic (a phone that was offline gets the latest, not every one).
+    /// Delivers `payload` to one browser. It replaces an undelivered push with the
+    /// same `tag` (a phone that was offline gets the latest, not every one).
     pub async fn send(
         &self,
         sub: &Subscription,
         payload: &[u8],
-        topic: &str,
+        tag: &str,
         urgency: Urgency,
         ttl: Duration,
     ) -> Result<Outcome> {
@@ -118,7 +118,7 @@ impl Sender {
                     Urgency::High => "high",
                 },
             )
-            .header("Topic", topic)
+            .header("Topic", topic(tag))
             .header("Content-Encoding", "aes128gcm")
             .header("Content-Type", "application/octet-stream")
             .header("Authorization", format!("vapid t={jwt}, k={}", self.public))
@@ -137,6 +137,13 @@ impl Sender {
             }
         }
     }
+}
+
+/// The `Topic` for `tag`: at most 32 characters of base64 for URLs (RFC 8030 §5.4).
+/// Apple also refuses a length base64 can't have, such as `job-1`'s, so a tag is
+/// never sent as it is, but as the first 18 bytes of its hash.
+fn topic(tag: &str) -> String {
+    URL_SAFE_NO_PAD.encode(&Sha256::digest(tag)[..18])
 }
 
 /// Encrypts one message to a browser's key and auth secret (RFC 8291).

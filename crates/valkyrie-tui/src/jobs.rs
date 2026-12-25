@@ -606,7 +606,7 @@ impl Page {
                 if let Some(p) = j.reports {
                     lines.push(fact(
                         "reports",
-                        format!("in {}, whatever its folder", reports_word(p)),
+                        format!("{}, whatever its folder", reports_word(p)),
                     ));
                 }
                 lines.push(Line::default());
@@ -1381,10 +1381,9 @@ impl Form {
                         &["always report", "quiet if it says nothing"],
                         usize::from(self.quiet),
                     )),
-                    Field::Reports => spans.extend(pick(
-                        &["by folder", "in chat", "in the inbox"],
-                        self.reports,
-                    )),
+                    Field::Reports => {
+                        spans.extend(pick(&["by folder", "in chat", "on Home"], self.reports))
+                    }
                     _ => {
                         let edit = match field {
                             Field::Name => &self.name,
@@ -1450,8 +1449,8 @@ fn placeholder(field: Field, agent_job: bool) -> &'static str {
 /// Where a job's reports go, as its page says it.
 fn reports_word(p: Place) -> &'static str {
     match p {
-        Place::Personal => "chat",
-        Place::Project => "the inbox",
+        Place::Personal => "in chat",
+        Place::Project => "on Home",
     }
 }
 
@@ -1463,7 +1462,7 @@ fn note(field: Field, agent_job: bool) -> &'static str {
         Field::Folder => "where it runs: an absolute path",
         Field::Kind | Field::Agent | Field::Push => "space or ←/→ to change",
         Field::Quiet => "quiet: a run that exits 0 with no output files no report",
-        Field::Reports => "by folder: a project repo reports to the Inbox, else to Chat",
+        Field::Reports => "by folder: a project repo reports to Home, else to Chat",
         Field::Model => "pinned for every run",
         Field::Fallback => "runs once more on this model if the model's server can't be reached",
         Field::Prompt => "@file reads it from the folder at each run",
@@ -1911,7 +1910,7 @@ pub(crate) mod tests {
             .map(|y| (0..90).map(|x| buffer[(x, y)].symbol()).collect::<String>() + "\n")
             .collect();
         assert!(
-            all.contains("reports") && all.contains("● in the inbox"),
+            all.contains("reports") && all.contains("● on Home"),
             "{all}"
         );
     }

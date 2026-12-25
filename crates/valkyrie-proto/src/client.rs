@@ -1443,6 +1443,14 @@ impl Client {
         }
     }
 
+    /// The agents held back for want of memory, if any are.
+    pub async fn low_memory(&self) -> Result<Option<crate::LowMemory>> {
+        match self.request(|req| ClientMsg::Memory { req }).await? {
+            Reply::Memory { low } => Ok(low),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// The ready items the supervisor offers to start.
     pub async fn launch_offers(&self) -> Result<Vec<crate::LaunchOffer>> {
         match self.request(|req| ClientMsg::Items { req }).await? {
@@ -1704,7 +1712,15 @@ impl Client {
             .map_err(|_| anyhow!("daemon connection closed"))
     }
 
+    /// `input`, waiting to hear that it was typed; an error says why it wasn't.
+    pub async fn type_keys(&self, session: SessionId, data: Vec<u8>) -> Result<()> {
+        self.request(|req| ClientMsg::Type { req, session, data })
+            .await
+            .map(drop)
+    }
+
     /// Fire-and-forget; input has no reply so keystrokes never wait on a round trip.
+    /// The daemon may refuse an agent's and only log it: a command uses `type_keys`.
     pub fn input(&self, session: SessionId, data: Vec<u8>) -> Result<()> {
         self.out
             .send(ClientMsg::Input { session, data })

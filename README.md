@@ -88,7 +88,7 @@ today, and a PR went red after its agent stopped. You end up babysitting.
 - **Eighteen themes**, five with digital rain, or bring your own.
 
 <p align="center">
-  <img src="docs/images/phone.png" alt="The phone app: the inbox with a prompt's answers as buttons and the supervisor's fix for a pull request that conflicts with main, and the chat view of a session" width="49%">
+  <img src="docs/images/phone.png" alt="The phone app: Home with a prompt's answers as buttons and the supervisor's fix for a pull request that conflicts with main, and the chat view of a session" width="49%">
   <img src="docs/images/phone-work.png" alt="A finished agent's changes as a diff with Commit it, Run the tests and Explain buttons, and the backlog board with the items in progress" width="49%">
 </p>
 

@@ -4,7 +4,7 @@
 terminal squeezed onto a small screen, you get an app made for keeping up with
 agents:
 
-- The inbox shows who needs you, with a prompt's answers as buttons. One tap
+- Home shows who needs you, with a prompt's answers as buttons. One tap
   answers it, and **Allow all** clears a run of plain yes prompts.
 - Each agent's work reads as a chat, built from its transcript, with the live
   terminal a tab away.
@@ -27,7 +27,7 @@ agents:
   you or an agent said, and resume the session it was in.
 
 <p align="center">
-  <img src="images/phone.png" alt="The phone app: the inbox with a prompt's answers as buttons, and the chat view of a session" width="640">
+  <img src="images/phone.png" alt="The phone app: Home with a prompt's answers as buttons, and the chat view of a session" width="640">
 </p>
 
 ```sh
@@ -47,7 +47,7 @@ Scan the QR code it prints. The code works once, for ten minutes; the device
 stays paired until you revoke it.
 
 To add another device, such as the app installed on your Home Screen (on iPhone
-it can't open the QR link) or a laptop, open **Settings → Add a device** (the gear at the top of the Inbox on a phone, at the foot of the rail on a desktop)
+it can't open the QR link) or a laptop, open **Settings → Add a device** (the gear at the top of Home on a phone, at the foot of the rail on a desktop)
 in an app that's already paired, or press `p` in `valk`. Type the short code it shows into the
 new device's pairing screen.
 
@@ -77,7 +77,7 @@ them, `Alt-1` to `Alt-9` jump to one, `Alt-n` goes to whoever needs you, `Alt-p`
 to the one you were last on and `Alt-h` home. They work while you type in a
 terminal too.
 
-With nothing picked in the Inbox, the pane beside it asks "What's next?": a box
+With nothing picked on Home, the pane beside it asks "What's next?": a box
 to start work, the top three backlog items ready to start, and a line on what the
 supervisor watches. New session, the list's top row, opens it, and so do `n` and
 Esc. The box only takes the keyboard when you ask (`n`, `/` or a click), and Esc

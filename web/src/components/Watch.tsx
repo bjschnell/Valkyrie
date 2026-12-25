@@ -112,7 +112,7 @@ export function Watch() {
           <EmptyState
             title="Not watching anything"
             hint="Press f on a session, or choose Watch in its menu, to follow its work here beside the others. Watch holds four."
-            action={{ label: "Back to the Inbox", run: back }}
+            action={{ label: "Back to Home", run: back }}
           />
         </main>
       ) : (

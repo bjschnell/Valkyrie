@@ -1,5 +1,5 @@
 // One place to move between the app's seven sections (#104, #249, #477, #452, #575):
-// Inbox, Chat, Backlog, Work, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
+// Home, Chat, Backlog, Work, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
 // desktop as a rail with New at its head and Settings at its foot. The pages
 // inside a section are tabs at the top of it (SectionTabs).
 
@@ -25,7 +25,7 @@ interface Dest {
 }
 
 const DESTS: Record<NavKey, Dest> = {
-  inbox: { key: "inbox", hash: HASH.inbox, label: "Inbox", icon: Tray },
+  inbox: { key: "inbox", hash: HASH.inbox, label: "Home", icon: Tray },
   chat: { key: "chat", hash: HASH.chat, label: "Chat", icon: Bubble },
   backlog: { key: "backlog", hash: HASH.backlog, label: "Backlog", icon: List },
   work: { key: "work", hash: HASH.flow, label: "Work", icon: Branches },
@@ -75,7 +75,7 @@ export const HISTORY_TABS: Tab[] = [
 
 /** Every page, for the command palette. */
 export const PAGES = [
-  { label: "Inbox", hash: HASH.inbox },
+  { label: "Home", hash: HASH.inbox },
   { label: "Chat", hash: HASH.chat },
   { label: "Backlog", hash: HASH.backlog },
   ...WORK_TABS.map((t) => ({ label: `Work: ${t.label}`, hash: t.hash })),
@@ -152,7 +152,7 @@ export function Rail({ at }: { at: NavKey | null }) {
   );
 }
 
-/** The phone's tab bar: exactly the seven sections. Settings is a gear on the Inbox. */
+/** The phone's tab bar: exactly the seven sections. Settings is a gear on Home. */
 export function TabBar({ at }: { at: NavKey | null }) {
   const badges = useBadges();
   return (

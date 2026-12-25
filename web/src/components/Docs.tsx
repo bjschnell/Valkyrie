@@ -96,7 +96,7 @@ export function DocsList() {
           <EmptyState
             title="No docs yet"
             hint="Agents write plans, research and reports here. Ask one in a session to write something up."
-            action={{ label: "Open the inbox", run: () => go("#/") }}
+            action={{ label: "Open Home", run: () => go("#/") }}
           />
         )}
         {groups.map(([group, ds]) => (

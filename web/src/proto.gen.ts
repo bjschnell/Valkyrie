@@ -196,6 +196,7 @@ take?: boolean, branch?: string | null, pr?: string | null, }
   | { "t": "answer_launch", req: number, project: string, id: number, launch: boolean, }
   | { "t": "supervisor_log", req: number, }
   | { "t": "supervisor_watch", req: number, }
+  | { "t": "memory", req: number, }
   | { "t": "supervise", req: number, on: boolean | null, }
   | { "t": "web_server", req: number, on: boolean | null, }
   | { "t": "context", req: number, on: boolean | null, }
@@ -243,6 +244,7 @@ checkout?: string | null, }
   | { "t": "close_out", req: number, session: number, act: CloseAct, }
   | { "t": "review_pr", req: number, url: string, }
   | { "t": "merge_pr", req: number, url: string, }
+  | { "t": "type", req: number, session: number, data: Array<number>, }
   | { "t": "prompt", req: number, session: number, text: string, }
   | { "t": "comment_pr", req: number, url: string, text: string, }
   | { "t": "ship_merged", req: number, dry_run: boolean, only?: Array<number> | null, }
@@ -805,6 +807,19 @@ anchors?: Array<string>,
  * never stored.
  */
 review?: string | null, };
+
+/**
+ * A start or a wake-up held back.
+ */
+export type HeldStart = { 
+/**
+ * For a person: `#12 Fix login`, `a prompt to api`.
+ */
+what: string, 
+/**
+ * The session whose typed keys wait, pressed once there's room.
+ */
+session?: number | null, since_ms: number, };
 
 /**
  * The host listener for the user's other machines: `host_listen`
@@ -1393,6 +1408,28 @@ path: string,
 free: number, total: number, };
 
 /**
+ * What the machine had when the daemon last held something back.
+ */
+export type LowMemory = { 
+/**
+ * Bytes the kernel says programs can still take, and the machine's memory.
+ */
+available: number, total: number, 
+/**
+ * Agents wait while less than this would be left (`memory_hold`).
+ */
+hold: number, 
+/**
+ * Bytes set aside for agents started or woken in the last few minutes, whose
+ * builds haven't taken them yet.
+ */
+reserved: number, 
+/**
+ * What waits, oldest first; never empty.
+ */
+held: Array<HeldStart>, };
+
+/**
  * Terminal modes a client must mirror on its own terminal so that the raw input
  * bytes it forwards are encoded the way the program expects.
  */
@@ -1861,6 +1898,7 @@ resets_at?: number | null, };
 
 export type Reply = { "t": "done" }
   | { "t": "prompted", sent: PromptSent, }
+  | { "t": "memory", low: LowMemory | null, }
   | { "t": "hello", protocol: number, 
 /**
  * How many upgrade handoffs this daemon's sessions have been through.
@@ -2320,6 +2358,7 @@ launches?: Array<LaunchOffer>, }
  */
 plans?: Array<PlanQuota>, }
   | { "t": "disk", low: Array<LowDisk>, }
+  | { "t": "memory", low: LowMemory | null, }
   | { "t": "reports", items: Array<RunReport>, }
   | { "t": "jobs", jobs: Array<JobView>, 
 /**

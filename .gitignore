@@ -3,3 +3,4 @@ target/
 .claude/scheduled_tasks.lock
 crates/valkyrie-desktop/gen/
 crates/valkyrie-desktop/resources/
+__pycache__/
