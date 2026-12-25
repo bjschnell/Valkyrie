@@ -8,15 +8,15 @@
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
 import { atHost } from "./routes";
-import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, Move, QueueItem, RunReport, SessionInfo } from "../proto";
+import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, LowMemory, Move, QueueItem, RunReport, SessionInfo } from "../proto";
 import { proposer } from "./jobProposals";
 import { headline, outcome, type HostReport } from "./reports";
 
-export type AttnKind = "disk" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "filed";
+export type AttnKind = "disk" | "memory" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "filed";
 
 /** The order kinds are drawn in; oldest first within each. A disk running low
  * goes first: with it full, nothing else gets done (#300). */
-export const ATTN_ORDER: AttnKind[] = ["disk", "ask", "stuck", "done", "move", "failed", "decide", "filed"];
+export const ATTN_ORDER: AttnKind[] = ["disk", "memory", "ask", "stuck", "done", "move", "failed", "decide", "filed"];
 
 /** What a Decide row answers: a decision proposal, a ready item the
  * supervisor offers to start, or a job an agent proposed (#522). */
@@ -36,6 +36,8 @@ export type Attn =
   | { kind: "filed"; key: string; since: number; project: string | null; items: Item[]; host: string }
   /** Every disk running low on space on `host`, as one row (#300, #542). */
   | { kind: "disk"; key: string; since: number; low: LowDisk[]; host: string }
+  /** Agents on `host` held back for want of memory, as one row (#593). */
+  | { kind: "memory"; key: string; since: number; low: LowMemory; host: string }
   /** A job's latest failed run (#527), on `host`: its report opens it. */
   | { kind: "failed"; key: string; since: number; report: RunReport; host: string };
 
@@ -77,6 +79,8 @@ export interface HostWaiting {
   jobProposals?: JobProposal[];
   /** Its disks running low, and since when (ms), as this app first saw it. */
   disk?: DiskLow;
+  /** Its agents held back for want of memory (#593). */
+  memory?: LowMemory | null;
 }
 
 /** Home's, and what every other connected host has waiting. */
@@ -122,6 +126,8 @@ function waitingOn(host: string, w: HostWaiting): Attn[] {
     });
   if (w.disk && w.disk.low.length > 0)
     out.push({ kind: "disk", key: `disk${at}`, since: w.disk.since, low: w.disk.low, host });
+  if (w.memory)
+    out.push({ kind: "memory", key: `memory${at}`, since: Math.min(...w.memory.held.map((h) => h.since_ms)), low: w.memory, host });
   return out;
 }
 
@@ -201,6 +207,7 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
   if (a.kind === "filed")
     return { word: "Filed", name: filedLine(a), where: from(), ask: a.items.map((i) => i.title).join(" · ") };
   if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: from(), ask: diskLine(a.low) };
+  if (a.kind === "memory") return { word: "Memory low", name: "Memory low", where: from(), ask: memoryLine(a.low) };
   if (a.kind === "failed")
     return {
       word: "Failed",
@@ -249,6 +256,16 @@ export function bytes(n: number): string {
 /** A Disk row's line: `8.2 GB free · ~/repos`, each disk. */
 export function diskLine(low: LowDisk[]): string {
   return low.map((d) => `${bytes(d.free)} free · ${d.path}`).join(" · ");
+}
+
+/** A Memory row's line: `3.1 GB free · waiting: #12 Fix login`. */
+export const memoryLine = (low: LowMemory): string =>
+  `${bytes(low.available)} free · waiting: ${low.held.map((h) => h.what).join(" · ")}`;
+
+/** Why agents wait for memory, as the daemon says it. */
+export function memoryWhy(low: LowMemory): string {
+  const aside = low.reserved ? `, ${bytes(low.reserved)} set aside for agents just started` : "";
+  return `${bytes(low.available)} of memory free${aside}; agents wait under ${bytes(low.hold)}.`;
 }
 
 /** The Inbox's Sessions rows, each with its tab number (Alt+digit goes to it):

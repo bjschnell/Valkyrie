@@ -16,7 +16,7 @@ use ratatui::text::Line;
 use tokio::sync::mpsc::UnboundedReceiver;
 use valkyrie_proto::{
     Decision, HostNews, HostSaid, Item, ItemStatus, JobProposal, JobView, LaunchOffer, LowDisk,
-    Move, PROTOCOL, QueueItem, RunReport, ServerMsg, SessionId,
+    LowMemory, Move, PROTOCOL, QueueItem, RunReport, ServerMsg, SessionId,
 };
 
 /// How a host's link stands.
@@ -53,6 +53,7 @@ pub(crate) struct Host {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Needs {
     pub disk: Vec<LowDisk>,
+    pub memory: Option<LowMemory>,
     pub queue: Vec<QueueItem>,
     pub moves: Vec<Move>,
     /// Jobs' failed runs still waiting, oldest first.
@@ -68,6 +69,7 @@ pub(crate) struct Needs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Row {
     Disk,
+    Memory,
     Session(SessionId),
     /// By its place in the host's moves.
     Move(usize),
@@ -82,6 +84,7 @@ pub(crate) enum Row {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Disk,
+    Memory,
     Session,
     Move,
     Failed,
@@ -105,6 +108,7 @@ impl Needs {
     /// How many wait: a batched row counts its items, the disks are one.
     pub(crate) fn count(&self) -> usize {
         usize::from(!self.disk.is_empty())
+            + usize::from(self.memory.is_some())
             + self.queue.len()
             + self.moves.len()
             + self.failed.len()
@@ -119,6 +123,7 @@ impl Needs {
         let one = |row: Row, none: bool| if none { Vec::new() } else { vec![row] };
         match kind {
             Kind::Disk => one(Row::Disk, self.disk.is_empty()),
+            Kind::Memory => one(Row::Memory, self.memory.is_none()),
             Kind::Session => self.queue.iter().map(|q| Row::Session(q.session)).collect(),
             Kind::Move => (0..self.moves.len()).map(Row::Move).collect(),
             Kind::Failed => self.failed.iter().map(|r| Row::Failed(r.id)).collect(),
@@ -148,6 +153,7 @@ impl Needs {
             }
             ServerMsg::Jobs { proposals, .. } => self.jobs = proposals,
             ServerMsg::Disk { low } => self.disk = low,
+            ServerMsg::Memory { low } => self.memory = low,
             _ => {}
         }
     }
@@ -165,6 +171,7 @@ impl Needs {
         let on = Some(host);
         match row {
             Row::Disk => Some(crate::disk_row(on, &self.disk, width, t)),
+            Row::Memory => Some(crate::memory_row(on, self.memory.as_ref(), now, width, t)),
             Row::Session(id) => (self.queue.iter().find(|q| q.session == id))
                 .map(|q| crate::inbox_queue_row(on, q, None, now, spin, width, t)),
             Row::Move(i) => (self.moves.get(i)).map(|m| crate::move_row(on, m, now, width, t)),
@@ -186,6 +193,10 @@ impl Needs {
     pub(crate) fn detail(&self, row: Row, t: &Theme) -> (String, Vec<Line<'static>>) {
         match row {
             Row::Disk => ("disk low".into(), crate::disk_lines(&self.disk, t)),
+            Row::Memory => match &self.memory {
+                Some(low) => ("memory low".into(), crate::memory_lines(low, t)),
+                None => Default::default(),
+            },
             Row::Session(id) => match self.queue.iter().find(|q| q.session == id) {
                 Some(q) => (q.name.clone(), session_lines(q, t)),
                 None => Default::default(),

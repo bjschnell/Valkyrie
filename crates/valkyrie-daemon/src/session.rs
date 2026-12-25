@@ -1780,6 +1780,11 @@ impl Session {
         shows.then(|| (status.seq, status.summary.clone().unwrap_or_default()))
     }
 
+    /// How many times a client has typed here.
+    pub fn keys(&self) -> u64 {
+        self.state.locked().keys
+    }
+
     /// Prompts the agent has reported since the session started.
     pub fn prompts(&self) -> u64 {
         self.state.locked().prompts

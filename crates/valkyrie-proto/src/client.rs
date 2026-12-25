@@ -1443,6 +1443,14 @@ impl Client {
         }
     }
 
+    /// The agents held back for want of memory, if any are.
+    pub async fn low_memory(&self) -> Result<Option<crate::LowMemory>> {
+        match self.request(|req| ClientMsg::Memory { req }).await? {
+            Reply::Memory { low } => Ok(low),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// The ready items the supervisor offers to start.
     pub async fn launch_offers(&self) -> Result<Vec<crate::LaunchOffer>> {
         match self.request(|req| ClientMsg::Items { req }).await? {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, moveDo, moveOpens, needsBlocks, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import { attention, bytes, diskLine, filedLine, memoryLine, memoryWhy, moveDo, moveOpens, needsBlocks, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
 import { HOME } from "./fleet";
 import type { AgentState, Decision, Door, Item, JobProposal, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
 
@@ -143,6 +143,27 @@ describe("a low disk", () => {
   it("says what's free", () => {
     expect(diskLine(low)).toBe("8.2 GB free · /srv");
     expect([bytes(1_800_000_000_000), bytes(512_000_000)]).toEqual(["1.8 TB", "512 MB"]);
+  });
+});
+
+describe("agents waiting for memory (#593)", () => {
+  const memory = {
+    available: 3_100_000_000,
+    total: 32_000_000_000,
+    hold: 4_000_000_000,
+    reserved: 2_000_000_000,
+    held: [{ what: "#12 Fix login", since_ms: 9 }, { what: "a prompt to api", session: 3, since_ms: 5 }],
+  };
+  it("are one row per host, after a low disk and before every session", () => {
+    const far = [{ host: "box", queue: [], proposals: [], launches: [], items: [], memory }];
+    const got = list({ queue: [q(1, "needs_input", 0)], disk: { low: [{ path: "/srv", free: 1, total: 2 }], since: 7 }, memory, far });
+    expect(got.map((a) => a.key)).toEqual(["disk", "memory", "memory@box", "s1"]);
+    expect(got[1].since).toBe(5);
+    expect(list({ memory: null })).toEqual([]);
+  });
+  it("say why and which", () => {
+    expect(memoryLine(memory)).toBe("3.1 GB free · waiting: #12 Fix login · a prompt to api");
+    expect(memoryWhy(memory)).toBe("3.1 GB of memory free, 2.0 GB set aside for agents just started; agents wait under 4.0 GB.");
   });
 });
 
