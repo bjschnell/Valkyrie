@@ -219,6 +219,25 @@ fn agents_only_propose_and_never_review() {
     drop(daemon);
 }
 
+/// What the daemon took in and logged under `dir`, for a failure on a machine
+/// that keeps neither.
+fn seen(dir: &Path) -> String {
+    let mut found = String::new();
+    let mut dirs = vec![dir.join("state")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            if path.is_dir() {
+                dirs.push(path);
+            } else if name.ends_with(".log") || name.ends_with(".events.jsonl") {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                found += &format!("--- {}\n{text}\n", path.display());
+            }
+        }
+    }
+    found
+}
+
 /// DESIGN §6.3: a correction to an agent is read by the model (a stand-in here)
 /// once, and what it finds is proposed, not made active.
 #[test]
@@ -324,7 +343,8 @@ fn corrections_become_proposals() {
         listed.contains("Use pnpm, never npm (proposed)")
             && !listed.contains("constraint")
             && !listed.contains("Rerun this install"),
-        "{listed}"
+        "{listed}\n{}",
+        seen(&dir)
     );
     let shown = stored(&dir, &repo, 1);
     assert!(
