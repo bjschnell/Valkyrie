@@ -60,6 +60,18 @@ impl Ran {
 impl World {
     /// `None` without `script`, which gives the user their terminal.
     pub fn new(name: &str) -> Option<World> {
+        // Its web server would take the port the user's own listens on.
+        World::with(name, "web_server = off\n", true)
+    }
+
+    /// One whose daemon runs the web app on `addr`: only the daemon on the default
+    /// socket does, so this one's is there, under the world's own state folder.
+    pub fn web(name: &str, addr: &str) -> Option<World> {
+        let settings = format!("web_server = on\nweb_listen = {addr}\n");
+        World::with(name, &settings, false)
+    }
+
+    fn with(name: &str, settings: &str, own_socket: bool) -> Option<World> {
         if Command::new("script").arg("--version").output().is_err() {
             eprintln!("skipped: needs util-linux script for a human's terminal");
             return None;
@@ -80,12 +92,7 @@ impl World {
             std::fs::create_dir_all(w.dir.join(d)).unwrap();
         }
         chmod(&w.dir.join("run"), 0o700);
-        // Its web server would take the port the user's own listens on.
-        std::fs::write(
-            w.dir.join("config/valkyrie/settings.toml"),
-            "web_server = off\n",
-        )
-        .unwrap();
+        std::fs::write(w.dir.join("config/valkyrie/settings.toml"), settings).unwrap();
         std::os::unix::fs::symlink(BIN, w.dir.join("bin/valk")).unwrap();
         std::fs::write(w.dir.join("loop.sh"), LOOP).unwrap();
         // An agent is known by its program's name.
@@ -98,14 +105,26 @@ impl World {
             "model",
             &format!("cat >> {0}/asked\ncat {0}/answer\n", w.dir.display()),
         );
-        for quiet in ["notify-send", "xdg-open", "open", "systemctl"] {
+        // Sounds, notices, a browser, services: noted, not done.
+        for quiet in [
+            "notify-send",
+            "xdg-open",
+            "open",
+            "systemctl",
+            "loginctl",
+            "pw-play",
+            "paplay",
+            "aplay",
+            "afplay",
+        ] {
             let calls = w.dir.join("calls");
-            w.program(
-                quiet,
-                &format!("echo {quiet} \"$@\" >> {}\n", calls.display()),
-            );
+            let note = format!("echo {quiet} \"$@\" >> {}\n", calls.display());
+            w.program(quiet, &note);
         }
-        w.program("gh", "exit 1\n");
+        // The network's: not here.
+        for gone in ["gh", "tailscale", "ssh", "curl"] {
+            w.program(gone, "exit 1\n");
+        }
         w.git(&["init", "-q", "-b", "main"]);
         std::fs::create_dir_all(w.repo.join("src")).unwrap();
         std::fs::write(w.repo.join("src/lib.rs"), "// lib\n").unwrap();
@@ -124,12 +143,15 @@ impl World {
             .env("XDG_CONFIG_HOME", w.dir.join("config"))
             .env("CLAUDE_CONFIG_DIR", w.dir.join("claude"))
             .env("CODEX_HOME", w.dir.join("codex"))
-            .env("VALK_SOCKET", w.dir.join("run/v.sock"))
+            .env("VALK_FOLLOW_MAIN", "off")
             .env("VALK_JOBS_EVERY_MS", "50")
             .env("VALK_EXTRACTOR", w.dir.join("bin/model"))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        if own_socket {
+            cmd.env("VALK_SOCKET", w.dir.join("run/v.sock"));
+        }
         for key in ["SSH_CONNECTION", "SSH_TTY"] {
             cmd.env_remove(key);
         }
