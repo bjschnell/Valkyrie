@@ -216,9 +216,8 @@ describe("the open session", () => {
   });
 });
 
-// Not yet: #625. Drop `.fails` with the fix.
 describe("two hosts' sessions of one number", () => {
-  it.fails("a page of history that comes late isn't drawn for the other's", async () => {
+  it("a page of history that comes late isn't drawn for the other's", async () => {
     await w.store.open(1);
     w.home.answers.scrollback = { t: "scrollback", from_top: 0, history: 1, rows: [] };
     w.home.holding = true;
@@ -228,7 +227,7 @@ describe("two hosts' sessions of one number", () => {
     expect(await late).toBeNull();
   });
 
-  it.fails("one launched is told the colors on its own host", async () => {
+  it("one launched is told the colors on its own host", async () => {
     w.box.answers.answer_launch = { t: "session", info: { id: 12 } };
     await w.store.answerLaunch({ id: 5, project: "/app" } as never, true, "box");
     expect([w.home.got("term_colors"), w.box.got("term_colors").length]).toEqual([[], 1]);

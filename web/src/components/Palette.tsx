@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useCached } from "../cache";
 import { entries, rank, type Entry } from "../lib/palette";
 import { lookList, lookText, setLook, useLook, useLooksVersion } from "../lib/theme";
-import { allDocs, decide, setStatus, useApp } from "../store";
+import { allDocs, decide, openOrchestrator, setStatus, useApp } from "../store";
 import { PAGES } from "./Nav";
 
 /** Drawn at once; typing narrows the rest in. */
@@ -27,6 +27,7 @@ const optionId = (key: string) => `palette-${key.replace(/[^\w-]/g, "_")}`;
 
 function run(d: Entry["do"], onShortcuts: () => void) {
   if ("sheet" in d) onShortcuts();
+  else if ("orchestrator" in d) void openOrchestrator();
   else if ("go" in d) {
     if (location.hash !== d.go) location.hash = d.go;
   } else if ("look" in d) setLook(d.look);

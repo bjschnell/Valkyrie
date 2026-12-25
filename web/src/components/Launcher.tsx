@@ -3,6 +3,7 @@ import { getJson, type Listing, type Place, type Places } from "../lib/api";
 import { spawn, toast, useApp } from "../store";
 import { Back, Chevron } from "./icons";
 import { TutorButton } from "./Tutor";
+import { OrchestratorRow } from "./Orchestrator";
 import { MicButton } from "./Mic";
 import { QuotaMeter } from "./Quota";
 import { useRepos } from "./Repos";
@@ -147,6 +148,7 @@ export function Launcher() {
       </header>
 
       <main className="launcher">
+        <OrchestratorRow />
         {(agent === "claude" || agent === "copilot") && <QuotaMeter only={agent} />}
         <div className="modes agent-pick" role="radiogroup" aria-label="Agent">
           {AGENTS.map((a) => (

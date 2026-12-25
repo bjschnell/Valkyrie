@@ -1,13 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { HistoryTabs } from "./Nav";
 import type { WatchedPr } from "../proto";
 import { base, itemNo } from "../lib/backlog";
 import { watchLine } from "../lib/supervisor";
-import { supervisorLog, supervisorSession, supervisorWatch, toast, useApp } from "../store";
+import { openOrchestrator, supervisorLog, supervisorWatch, useApp } from "../store";
 import { useCached } from "../cache";
 import { Loading } from "./bits";
 import { EmptyState, ErrorState } from "./states";
 import { Back } from "./icons";
+import { OrchestratorButton } from "./Orchestrator";
 import { usePageKeys } from "../lib/pageKeys";
 
 const home = () => {
@@ -15,7 +16,8 @@ const home = () => {
 };
 
 /**
- * The supervisor page (backlog #180): what it watches, and its session. What it
+ * The supervisor page (backlog #180): what it watches, and a way to the
+ * orchestrator. What it
  * did is in History's timeline (#254); what it waits on you for is in the
  * Inbox's queue (#251).
  */
@@ -23,21 +25,9 @@ export function SupervisorView() {
   // An answer in the Inbox changes what it watches: read it again when one lands.
   const pending = useApp((s) => s.launches.length + s.queue.filter((q) => q.flag?.step).length);
   const { data: log } = useCached("supervisor-log", supervisorLog);
-  const [opening, setOpening] = useState(false);
-  const openSession = async () => {
-    if (opening) return;
-    setOpening(true);
-    try {
-      const id = await supervisorSession();
-      location.hash = `#/s/${id}`;
-    } catch (e) {
-      toast(`Supervisor session: ${(e as Error).message}`);
-      setOpening(false);
-    }
-  };
 
-  // q or Esc goes back, when you aren't typing; c opens the supervisor session.
-  usePageKeys("supervisor", { q: home, Escape: home, c: () => void openSession() });
+  // q or Esc goes back, when you aren't typing; c opens the orchestrator.
+  usePageKeys("supervisor", { q: home, Escape: home, c: () => void openOrchestrator() });
 
   return (
     <div className="page">
@@ -49,9 +39,7 @@ export function SupervisorView() {
           <h1 className="title-name">Supervisor</h1>
           <div className="title-sub">{log && !log.on ? "off: valk supervise on turns it back on" : "watches PRs and the backlog after agents stop"}</div>
         </div>
-        <button className="ghost" disabled={opening || log?.on === false} onClick={() => void openSession()} title="One agent that reads every session and prompts the idle ones (c)">
-          Session
-        </button>
+        <OrchestratorButton label="Orchestrator" disabled={log?.on === false} />
       </header>
       <HistoryTabs />
       <main className="inbox supervisor">

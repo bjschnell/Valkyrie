@@ -65,7 +65,12 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
 describe("entries", () => {
   it("puts actions first, then sessions, pages and themes", () => {
     const groups = entries(sources()).map((e) => e.group);
-    expect(groups).toEqual(["Actions", "Actions", "Actions", "Actions", "Sessions", "Sessions", "Pages", "Pages", "Themes", "Themes"]);
+    expect(groups).toEqual(["Actions", "Actions", "Actions", "Actions", "Actions", "Sessions", "Sessions", "Pages", "Pages", "Themes", "Themes"]);
+  });
+  it("finds the orchestrator by either name (#584)", () => {
+    for (const q of ["orchestrator", "supervisor"]) {
+      expect(rank(entries(sources()), q)[0].do).toEqual({ orchestrator: true });
+    }
   });
   it("lists far hosts' sessions after home's, tagged and opened on their host (#495)", () => {
     const list = entries(sources({ far: [{ host: "box", sessions: [session(1, "homelab")] }] }));

@@ -7513,6 +7513,9 @@ html.with-tabs .composer-phone {
 }
 
 .watch-grid {
+  /* Clips the tiles' screen-reader labels too: they're absolute, and one past the
+     edge would widen a phone's page. */
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
