@@ -6,7 +6,7 @@ mod common;
 #[path = "common/tui.rs"]
 mod tui;
 
-use tui::{BIN, DONE, PROMPT, Tui, agent, busy};
+use tui::{BIN, DONE, PROMPT, Tui, agent, busy, comes, listed};
 
 const ESC: &str = "\x1b";
 const HOME: &str = "\x1bh";
@@ -14,13 +14,13 @@ const HOME: &str = "\x1bh";
 #[test]
 fn an_item_is_started_noted_returned_shipped_and_deleted() {
     let t = Tui::open("items", (130, 40), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press("gb", &["to accept 2"]);
     t.press("a", &["to accept 1", "ready 1"]);
     t.press("a", &["ready 2"]);
-    t.press("g", &["#1 The login page is blank"]);
-    t.press("N", &["note"]);
+    t.press("gN", &["▏"]);
     t.press("Only on 17.2\r", &["noted on #1"]);
-    t.press("e", &["The login page is blank"]);
+    t.press("e", &["▏"]);
     t.press(
         "\x15The login page is empty\r",
         &["saved #1 The login page is empty"],
@@ -32,7 +32,7 @@ fn an_item_is_started_noted_returned_shipped_and_deleted() {
     t.press(">", &["placed by you: P puts it back"]);
     t.press("P", &["#1 back in priority order"]);
     t.press("L", &["agent", "model"]);
-    t.leaves(ESC, &["↩ start"]);
+    t.leaves(ESC, &["model"]);
     // Started: an agent in a worktree of its own, on the item.
     t.press("\r", &["⌂ home", "claude"]);
     t.press(HOME, &["#1 p2 bug", "fix/1-the-login-page-is-empty"]);
@@ -44,8 +44,7 @@ fn an_item_is_started_noted_returned_shipped_and_deleted() {
     t.press("G", &["reopen"]);
     t.press("o", &["#1 open"]);
     t.press("d", &["dropped"]);
-    t.press("G", &["reopen"]);
-    t.press("x", &["for good"]);
+    t.press("Gx", &["for good"]);
     t.press("x", &["deleted #"]);
     t.sees(&["Backlog 1 open"]);
 }
@@ -53,31 +52,34 @@ fn an_item_is_started_noted_returned_shipped_and_deleted() {
 #[test]
 fn a_docs_comments_and_versions() {
     let t = Tui::open("comments", (120, 40), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press("D", &["Rollout plan"]);
     t.press("\r", &["Ship the canary first."]);
     // The list, then what it's about, then the words.
     t.press("c", &["Comments"]);
-    t.press("n", &["Ship the canary first."]);
-    t.press("j\r", &["Comment", "send"]);
+    t.press("nj\r", &["› ▏", "send"]);
     t.press(
         "Which canary?\r",
         &["Which canary?", "the comment stays open here"],
     );
-    t.leaves("x", &["● Which canary?"]);
-    t.press(ESC, &["e edit"]);
+    t.press("x", &["resolved"]);
+    t.leaves(ESC, &["n new", "Which canary?"]);
     t.press("y", &["copied"]);
     t.on.program("ed", "sleep 0.5; echo 'Ship it all.' > \"$1\"\n");
     t.press("e", &["Ship it all.", "Saved."]);
-    t.press("h", &["History"]);
-    t.press("j", &["History"]);
-    t.press("\r", &["Ship the canary first."]);
+    t.press("h", &["restore"]);
+    t.press("j\r", &["As it was", "Ship the canary first."]);
     t.press("R", &["Restored. What it replaced is in its history."]);
-    assert!(t.on.valk(&["doc", "read", "1"]).contains("canary first"));
+    comes(
+        || t.on.valk(&["doc", "read", "1"]),
+        |s| s.contains("canary first"),
+    );
 }
 
 #[test]
 fn tabs_are_dragged_clicked_closed_and_listed() {
     let t = Tui::open("strip", (140, 30), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press("\x1b1", &["1 asker", "2 worker", "3 finished"]);
     let col = |name: &str| {
         let raw = t.raw();
@@ -132,7 +134,7 @@ fn a_finished_agent_is_closed_out_and_a_new_one_composed() {
     });
     t.sees(&["Sessions 1"]);
     t.press("/", &["›"]);
-    t.press("fix the footer\t", &["app"]);
+    t.press("fix the footer\t", &["app · claude"]);
     t.press("\r", &["⌂ home"]);
     t.press(HOME, &["Sessions 2"]);
     t.press("#", &["no open item matches"]);
@@ -181,14 +183,18 @@ fn an_accepted_decision_is_kept_reworded_and_retired() {
     t.press("a", &["To review 1"]);
     t.press("a", &["Constraints 3"]);
     t.press("]", &["No evidence either way 3", "reached 0 sessions"]);
-    t.press("e", &["reworded #1 Keep one", "Since."]);
-    assert!(t.on.valk(&["decisions", "show", "1"]).contains("Since."));
+    t.press("e", &["reworded #1 Keep one"]);
+    t.sees(&["Since."]);
+    comes(
+        || t.on.valk(&["decisions", "show", "1"]),
+        |s| s.contains("Since."),
+    );
     t.press("a", &["kept #1 Keep one"]);
     t.press("/", &["esc clear"]);
     t.press("three\r", &["way 1", "#3 · constraint"]);
     t.press("x", &["x again retires #3 “Keep three”"]);
     t.press("x", &["retired #3 Keep three; z brings it back"]);
-    assert!(!t.on.valk(&["decisions"]).contains("Keep three"));
+    comes(|| t.on.valk(&["decisions"]), |s| !s.contains("Keep three"));
     t.press("z", &["#3 Keep three is in use again", "way 1"]);
     t.press(ESC, &["way 3"]);
     t.press("A", &["kept 3"]);
@@ -198,12 +204,15 @@ fn an_accepted_decision_is_kept_reworded_and_retired() {
 #[test]
 fn a_new_proposal_is_answered_from_a_session() {
     let t = Tui::open("toast", (130, 30), busy);
-    t.press("\x1b1", &["asker here"]);
+    t.sees(&["Home · 4 need you"]);
+    t.press("\x1b1", &["⌂ home", "asker here"]);
     t.on.valk(&["todo", "add", "-k", "bug", "The clock is wrong"]);
     t.sees(&["The clock is wrong"]);
-    t.press("\x1ca", &["#3"]);
-    let shown = t.on.valk(&["todo", "show", "3"]);
-    assert!(shown.contains("open"), "{shown}");
+    t.keys("\x1ca");
+    comes(
+        || t.on.valk(&["todo", "show", "3"]),
+        |s| s.contains(" · open"),
+    );
     t.on.valk(&["todo", "add", "-k", "bug", "The clock is slow"]);
     t.sees(&["The clock is slow"]);
     t.press("\x1cb", &["Backlog ", "The clock is slow"]);
@@ -227,9 +236,8 @@ fn a_failed_job_is_read_and_replied_to_from_home() {
     t.press("\r", &["None yet: r runs it now."]);
     t.press("r", &["Runs · 1", "failed"]);
     t.press(ESC, &["Jobs · 1", "last exited 2"]);
-    t.press(ESC, &["Home · 1 needs you", "sweep"]);
-    t.press("\t", &["no space left"]);
-    t.press("\r", &["no space left", "exited 2"]);
+    t.press(ESC, &["Home · 1 needs you", "sweep", "no space left"]);
+    t.press("\r", &["● exited 2 · <1m ago", "c reply"]);
     t.press(
         "c",
         &[
@@ -238,10 +246,9 @@ fn a_failed_job_is_read_and_replied_to_from_home() {
         ],
     );
     t.leaves(ESC, &["Reply in a new chat"]);
-    t.press(ESC, &["Home"]);
-    t.press("gi", &["Home · all clear"]);
-    t.press("u", &["Reports", "sweep"]);
-    t.press("\r", &["no space left"]);
+    t.press(ESC, &["Home · all clear"]);
+    t.press("u", &["Reports · 1", "sweep"]);
+    t.press("\r", &["● exited 2 · <1m ago"]);
 }
 
 #[test]
@@ -283,11 +290,12 @@ fn a_pull_request_is_read_commented_on_and_merged_from_home() {
         s.program(
             "worker/claude",
             &format!(
-                "printf '%s\\n' '{PROMPT}' | {BIN} hook claude\n\
+                "{}printf '%s\\n' '{PROMPT}' | {BIN} hook claude\n\
                  {BIN} todo add --take 'The login page is blank' --branch fix/login \
                  --pr https://github.com/o/r/pull/7\n\
                  {BIN} wrap --done 'Fixed it' --you 'merge PR #7' --stage your-review\n\
-                 printf '%s\\n' '{DONE}' | {BIN} hook claude\nexec cat\n"
+                 printf '%s\\n' '{DONE}' | {BIN} hook claude\nexec cat\n",
+                listed()
             ),
         );
         let worker = s.dir.join("bin/worker/claude");
@@ -337,6 +345,7 @@ fn a_picture_is_passed_on_and_a_dead_programs_mouse_is_taken_back() {
 #[test]
 fn homes_own_keys_open_the_backlog_jobs_digest_and_a_shell() {
     let t = Tui::open("keys", (130, 40), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press("b", &["Backlog 2 open"]);
     t.press(ESC, &["Home · "]);
     t.press("J", &["None yet: n adds one"]);

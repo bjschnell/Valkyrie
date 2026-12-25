@@ -172,11 +172,7 @@ impl Tui {
 impl Drop for Setup {
     /// Kills the daemons with their sessions, and deletes the folder.
     fn drop(&mut self) {
-        kill_daemon(&self.dir, "daemon");
-        for _ in 0..5 {
-            let _ = std::fs::remove_dir_all(&self.dir);
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        crate::common::stop_daemon(&self.dir);
     }
 }
 
@@ -244,6 +240,9 @@ impl Setup {
         // A state folder is one daemon's.
         if socket != ON {
             cmd.env("XDG_STATE_HOME", self.dir.join("term-state"));
+            // Its own look at the pull requests would type a merge's news into the
+            // TUI when an agent runs the tests (backlog #645).
+            cmd.env("VALK_PRS_EVERY_MS", "86400000");
         }
         cmd
     }
@@ -308,7 +307,22 @@ impl Setup {
     }
 }
 
-/// Kills each daemon of `dir` whose command line has `which`.
+/// Waits until what `read` gives is `ready`: a file or the daemon's own answer, which
+/// may follow the screen.
+#[track_caller]
+pub fn comes(read: impl Fn() -> String, ready: impl Fn(&str) -> bool) {
+    let since = Instant::now();
+    loop {
+        let got = read();
+        if ready(&got) {
+            return;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "still:\n{got}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Kills each daemon of `dir` whose command line has `which`, and waits until it's gone.
 pub fn kill_daemon(dir: &Path, which: &str) {
     let within = format!("{}/", dir.display());
     for pid in std::fs::read_dir("/proc")
@@ -322,8 +336,20 @@ pub fn kill_daemon(dir: &Path, which: &str) {
             let _ = Command::new("kill")
                 .args(["-KILL", "--", &format!("-{pid}")])
                 .status();
+            // Until it's gone it may still take a connection. A dead one that nobody
+            // has reaped yet has no command line.
+            comes(
+                || std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default(),
+                str::is_empty,
+            );
         }
     }
+}
+
+/// The start of a fake agent's script: waits until the daemon lists its session, as
+/// a hook sent sooner is lost (backlog #440).
+pub fn listed() -> String {
+    format!("until {BIN} ls | grep -q \"^ *$VALK_SESSION \"; do sleep 0.05; done\n")
 }
 
 /// A session called `name` whose agent said each of `events` through its hooks.
@@ -334,7 +360,7 @@ pub fn agent(s: &Setup, name: &str, events: &[&str]) {
         .collect();
     s.program(
         &format!("{name}/claude"),
-        &format!("{hooks}echo '{name} here'\nexec cat\n"),
+        &format!("{}{hooks}echo '{name} here'\nexec cat\n", listed()),
     );
     let program = s.dir.join("bin").join(name).join("claude");
     s.valk(&["new", "--name", name, "--", program.to_str().unwrap()]);
@@ -385,4 +411,11 @@ pub fn busy(s: &Setup) {
     agent(s, "worker", &[PROMPT]);
     agent(s, "finished", &[PROMPT, DONE]);
     s.valk(&["new", "--name", "plain", "--", "sh"]);
+    // They've said all of it once they print their name.
+    for (id, name) in [("1", "asker"), ("2", "worker"), ("3", "finished")] {
+        comes(
+            || s.valk(&["dump", id]),
+            |d| d.contains(&format!("{name} here")),
+        );
+    }
 }

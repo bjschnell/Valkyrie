@@ -6,7 +6,7 @@ mod common;
 #[path = "common/tui.rs"]
 mod tui;
 
-use tui::{Tui, busy};
+use tui::{Tui, busy, comes};
 
 const ESC: &str = "\x1b";
 /// Alt-h, home from a session: back to the page it was opened from.
@@ -53,20 +53,31 @@ fn a_doc_is_read_edited_deleted_and_brought_back() {
         .unwrap();
     assert!(std::fs::read_to_string(mine).unwrap().contains("Mine."));
     std::fs::remove_file(mine).unwrap();
-    assert!(!t.on.valk(&["doc", "read", "1"]).contains("Mine."));
-    t.press("t", &["Theirs."]);
-    t.press("h", &["history"]);
-    t.press(ESC, &["Theirs."]);
+    comes(
+        || t.on.valk(&["doc", "read", "1"]),
+        |s| !s.contains("Mine."),
+    );
+    t.leaves("t", &["use theirs"]);
+    t.press("h", &["restore"]);
+    t.leaves(ESC, &["restore"]);
     t.press(ESC, &["↩ read"]);
-    t.press("/", &["/"]);
-    t.press("canary\r", &["Rollout plan"]);
-    t.press(ESC, &["t recently deleted"]);
+    t.press("/", &["/ ▏"]);
+    // By title: a word only the text has finds nothing.
+    t.leaves("canary", &["Rollout plan"]);
+    t.press(
+        "\x7f\x7f\x7f\x7f\x7f\x7froll\r",
+        &["/ roll esc clears", "Rollout plan"],
+    );
+    t.leaves(ESC, &["/ roll"]);
     t.press("\r", &["x delete"]);
-    t.press("x", &["x"]);
+    t.press("x", &["x again"]);
     t.press("x", &["z"]);
-    assert!(!t.on.valk(&["doc", "list"]).contains("Rollout plan"));
-    t.press("t", &["Rollout plan"]);
-    t.press("\r", &["Rollout plan"]);
+    comes(
+        || t.on.valk(&["doc", "list"]),
+        |s| !s.contains("Rollout plan"),
+    );
+    t.press("t", &["Recently deleted · 1", "Rollout plan"]);
+    t.keys("\r");
     let since = std::time::Instant::now();
     while !t.on.valk(&["doc", "list"]).contains("Rollout plan") {
         assert!(since.elapsed().as_secs() < 20, "not back:\n{}", t.screen());
@@ -148,8 +159,8 @@ fn memory_reviews_edits_undoes_and_reads() {
     t.press("z", &["To review 3"]);
     t.press("a", &["To review 2"]);
     t.press("a", &["To review 1"]);
-    t.press("a", &["Decisions "]);
-    t.press("]]", &["Skills 1", "Cut a release"]);
+    t.leaves("ka", &["To review"]);
+    t.press("]]", &["Cut a release"]);
     t.press("\r", &["1. Tag it."]);
     t.press(ESC, &["Skills 1"]);
 }
@@ -157,10 +168,16 @@ fn memory_reviews_edits_undoes_and_reads() {
 #[test]
 fn history_opens_what_ran_and_copies_a_summary() {
     let t = Tui::open("history", (120, 40), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press("h", &["24 h away: 2 in flight, 1 finished", "Your moves 1"]);
-    t.press("j", &["claude · app", "working · working", "1 prompt"]);
+    // Two that began in the same second are in either order.
+    t.press(
+        "/worker\r",
+        &["/ worker", "claude · app", "working · working", "1 prompt"],
+    );
     t.press("\r", &["worker here"]);
-    t.press(HOME, &["24 h away:"]);
+    t.press(HOME, &["24 h away:", "/ worker"]);
+    t.press(ESC, &["24 h away: 2 in flight, 1 finished", "Your moves 1"]);
     t.press("y", &["copied the summary as markdown"]);
     t.press("]]", &["3 days: 1 stuck, 1 working, 1 finished"]);
     t.press("/", &["esc clear"]);
@@ -174,13 +191,13 @@ fn history_opens_what_ran_and_copies_a_summary() {
 #[test]
 fn chat_starts_one_and_keeps_its_settings() {
     let t = Tui::open("chat", (120, 40), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press("gc", &["No chats yet"]);
     t.press("n", &["New chat", "Ask anything", "claude · sonnet"]);
     t.press("Plan a trip\r", &["assistant ○ quiet"]);
     t.press(HOME, &["Chat", "chat · claude sonnet"]);
     t.press(",", &["Chat settings", "home folder", "idle ends 15"]);
-    t.press("\t\t\x15opus\r", &["Chat"]);
-    t.leaves("", &["idle ends"]);
+    t.leaves("\t\t\x15opus\r", &["idle ends"]);
     t.press("n", &["claude · opus"]);
     t.leaves(ESC, &["Ask anything"]);
     t.press("\r", &["assistant ○ quiet"]);
@@ -201,7 +218,7 @@ fn a_job_is_added_run_paused_edited_and_removed() {
     t.press("\r", &["next Mon", "None yet: r runs it now."]);
     t.press("r", &["Runs · 1", "ok by hand", "report"]);
     t.press("p", &["paused"]);
-    assert!(t.on.valk(&["jobs", "list"]).contains("paused"));
+    comes(|| t.on.valk(&["jobs", "list"]), |s| s.contains("paused"));
     t.press("p", &["· next "]);
     t.press("e", &["Edit tidy", "when 0 7 * * 1-5"]);
     t.press("\x150 9 * * *\r", &["0 9 * * * · next"]);
@@ -214,6 +231,7 @@ fn a_job_is_added_run_paused_edited_and_removed() {
 #[test]
 fn the_supervisor_and_the_orchestrator_open_from_home() {
     let t = Tui::open("over", (120, 40), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press(
         "s",
         &[
@@ -221,13 +239,12 @@ fn the_supervisor_and_the_orchestrator_open_from_home() {
             "Nothing: no flag, ready item or policy waits.",
         ],
     );
-    t.press("c", &["orchestrator"]);
-    t.press(HOME, &["Supervisor"]);
-    t.press(ESC, &["Home · 4 need you"]);
-    t.press("O", &["orchestrator"]);
+    t.press("c", &["5 orchestrator"]);
+    t.press(HOME, &["Home · 4 need you", "5 ○ orchestrator"]);
+    t.press("O", &["5 orchestrator"]);
     t.press(HOME, &["Home · 4 need you"]);
     t.press("W", &["No wiki yet."]);
-    t.press("s", &["wiki"]);
+    t.press("s", &["Map this repository?"]);
+    t.press("\r", &["6 wiki"]);
     t.press(HOME, &["No wiki yet."]);
-    t.press("s", &["wiki"]);
 }

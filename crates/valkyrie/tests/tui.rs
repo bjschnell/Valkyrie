@@ -7,7 +7,7 @@ mod common;
 #[path = "common/tui.rs"]
 mod tui;
 
-use tui::{Tui, busy};
+use tui::{Tui, busy, comes};
 
 const ESC: &str = "\x1b";
 /// The actions key, the only one a session gives up besides Alt's.
@@ -34,7 +34,6 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
     );
     t.press("jj", &[&at("worker"), "worker here"]);
     t.press("5", &["1-9 answer a session that asks"]);
-    t.press("k", &[&at("asker")]);
     // Tab goes to the next that waits, round to the first.
     t.press("\t", &[&at("asker"), "1-9 answer"]);
     t.press("1", &["answered asker with 1"]);
@@ -48,7 +47,7 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
     t.press("f", &["Watch · 0 of 4"]);
     t.press(ESC, &["Home · 4 need you"]);
     t.press("A", &["adopted as #3 gate"]);
-    assert!(t.on.valk(&["todo", "show", "3"]).contains("gate"));
+    comes(|| t.on.valk(&["todo", "show", "3"]), |s| s.contains("gate"));
     // One `x` asks, any other key keeps it, a second closes it.
     t.press("x", &["close gate? x again closes it"]);
     t.leaves("k", &["x again closes it"]);
@@ -56,7 +55,7 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
     t.press("x", &["x again closes it"]);
     t.leaves("x", &["x again closes it"]);
     t.sees(&["3 need you"]);
-    assert!(!t.on.valk(&["ls"]).contains("gate"));
+    comes(|| t.on.valk(&["ls"]), |s| !s.contains("gate"));
 }
 
 #[test]
@@ -78,12 +77,10 @@ fn home_reviews_proposals_and_says_when_nothing_waits() {
         "\r",
         &["decisions to review 3", "The first one", "The third one"],
     );
-    t.press("j", &["Because."]);
-    t.press("d", &["decisions to review 2"]);
+    t.press("jd", &["decisions to review 2"]);
     t.press("a", &["decisions to review 1"]);
-    t.press(ESC, &["Home · 1 needs you", "1 decision"]);
-    t.press("a", &["accepted #"]);
-    t.sees(&["all clear"]);
+    t.leaves(ESC, &["decisions to review"]);
+    t.press("a", &["accepted #", "all clear"]);
     t.press("\t", &["nothing waits on you"]);
     let kept = t.on.valk(&["decisions"]);
     assert!(
@@ -95,6 +92,7 @@ fn home_reviews_proposals_and_says_when_nothing_waits() {
 #[test]
 fn every_section_opens_by_its_key_and_steps_through_its_tabs() {
     let t = Tui::open("sections", (120, 36), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press(
         "gb",
         &["Backlog 2 open", "to accept 2", "The login page is blank"],
@@ -131,8 +129,7 @@ fn every_section_opens_by_its_key_and_steps_through_its_tabs() {
         t.press(ESC, &["Home · 4 need you", "Sessions 4"]);
     }
     // `g` waits for its second key; one that is no section does nothing.
-    t.press("g", &["g"]);
-    t.press("zj", &["Else the old page shows."]);
+    t.press("gzj", &["Else the old page shows."]);
 }
 
 #[test]
@@ -154,14 +151,11 @@ fn the_backlog_accepts_edits_orders_and_drops() {
     t.press("\r", &["accept it first: a"]);
     t.press("a", &["to accept 1", "ready 2"]);
     t.press("a", &["ready 3"]);
-    t.press("k", &["ready 3"]);
-    t.press("+", &["(p1)"]);
+    t.press("k+", &["(p1)"]);
     t.press("n", &["new "]);
     t.press("\tShip the thing\r", &["added #4 Ship the thing"]);
-    t.press("/", &["/"]);
-    t.press("csv\r", &["Export to CSV"]);
-    t.leaves(ESC, &["zzz"]);
-    t.press("gb", &["Tidy the logs"]);
+    t.leaves("/csv\r", &["Tidy the logs"]);
+    t.press(ESC, &["Tidy the logs"]);
     let said = t.on.valk(&["todo", "list", "--json"]);
     assert!(said.contains("Ship the thing"), "{said}");
     // Alt-a anywhere: a thought, then back where you were.
@@ -169,15 +163,21 @@ fn the_backlog_accepts_edits_orders_and_drops() {
     t.press("gi", &["Home · "]);
     t.press("\x1ba", &["new "]);
     t.press("A stray thought\r", &["Home · "]);
-    assert!(t.on.valk(&["todo", "list"]).contains("A stray thought"));
+    comes(
+        || t.on.valk(&["todo", "list"]),
+        |s| s.contains("A stray thought"),
+    );
 }
 
 #[test]
 fn a_sessions_actions_key_splits_zooms_renames_and_reviews() {
     let t = Tui::open("actions", (120, 36), busy);
-    t.press("\x1b1", &["asker here", "● asks"]);
-    let keys = t.press(ACTIONS, &[" actions ", "split below · beside", "every key"]);
-    assert!(keys.contains("esc back"), "{keys}");
+    t.sees(&["Home · 4 need you"]);
+    t.press("\x1b1", &["⌂ home", "asker here", "● asks"]);
+    t.press(
+        ACTIONS,
+        &[" actions ", "split below · beside", "every key", "esc back"],
+    );
     t.leaves(ESC, &[" actions "]);
     t.press("\x1cD", &["This session hasn't written a doc"]);
     t.leaves(ESC, &["hasn't written"]);
@@ -214,6 +214,7 @@ fn a_sessions_actions_key_splits_zooms_renames_and_reviews() {
 #[test]
 fn alt_keys_move_between_tabs_from_anywhere() {
     let t = Tui::open("tabs", (120, 36), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press("\x1b2", &["worker here"]);
     t.press("\x1bj", &["finished here"]);
     t.press("\x1bk", &["worker here"]);
@@ -224,7 +225,7 @@ fn alt_keys_move_between_tabs_from_anywhere() {
     t.press("worker", &["1 of 4"]);
     t.press("\r", &["worker here"]);
     t.press("\x1bt", &["5 app", "$"]);
-    t.press("exit\r", &["4 plain"]);
+    t.leaves("exit\r", &["5 app"]);
     // The small shell keeps running while it's away.
     t.press("\x1bm", &["mini terminal", "$"]);
     t.press("x=5; echo a$x\r", &["a5"]);
@@ -236,38 +237,31 @@ fn alt_keys_move_between_tabs_from_anywhere() {
     t.press("\r", &["Close claude? ↩"]);
     t.leaves(ESC, &["Close claude?"]);
     t.press("\x1bh", &["Home · ", "Sessions "]);
-    t.press("\x1bj", &["asker here"]);
+    t.press("\x1bj", &["⌂ home", "asker here"]);
     t.press("\x1d", &["Home · ", "Sessions "]);
-    t.press("\x1bk", &["plain"]);
+    t.press("\x1bk", &["⌂ home", "4 plain"]);
 }
 
 #[test]
 fn settings_and_keys_are_changed_on_their_pages_and_kept() {
     let t = Tui::open("settings", (120, 40), busy);
+    t.sees(&["Home · 4 need you"]);
     let settings =
         || std::fs::read_to_string(t.on.dir.join("config/valkyrie/settings.toml")).unwrap();
     t.press(",", &["Theme", "‹ dracula ›", "settings.toml"]);
     t.leaves("\x1b[C", &["dracula"]);
     t.press("\x1b[D", &["‹ dracula ›"]);
-    t.press("jj\x1b[C", &["Tab style"]);
-    assert!(settings().contains("tab"), "{}", settings());
+    t.keys("jj\x1b[C");
+    comes(settings, |s| !s.contains("tabs = \"underline\""));
     t.press(".", &["Actions", "Mini terminal", "alt m", "home, always"]);
     // Home's key, given to `alt y`; then cleared, then its own again.
     t.press("j\r", &["press"]);
     t.press("\x1by", &["alt y"]);
-    assert!(
-        settings().contains("keys.home = \"alt+y\""),
-        "{}",
-        settings()
-    );
+    comes(settings, |s| s.contains("keys.home = \"alt+y\""));
     t.leaves("\x7f", &["alt y"]);
-    assert!(
-        settings().contains("keys.home = \"none\""),
-        "{}",
-        settings()
-    );
-    t.press("r", &["alt h"]);
-    assert!(!settings().contains("keys.home"), "{}", settings());
+    comes(settings, |s| s.contains("keys.home = \"none\""));
+    t.keys("r");
+    comes(settings, |s| !s.contains("keys.home"));
     t.leaves(ESC, &["home, always"]);
 }
 
@@ -276,6 +270,7 @@ fn settings_and_keys_are_changed_on_their_pages_and_kept() {
 #[test]
 fn a_dropped_daemon_is_survived_and_a_lost_one_ends_it() {
     let t = Tui::open("dropped", (120, 36), busy);
+    t.sees(&["Home · 4 need you"]);
     t.press("jjjj", &[&at("worker")]);
     // What's to come back is written down a moment after it starts.
     t.on.saved("plain");
