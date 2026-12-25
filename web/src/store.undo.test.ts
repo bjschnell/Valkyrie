@@ -15,78 +15,82 @@ beforeEach(async () => {
 afterEach(stop);
 
 const HOLD = 8_000;
+// Each host, and the one whose item of the same number must be left alone.
+const HOSTS = [["", "home", "box"], ["box", "box", "home"]] as const;
 const statuses = (host = "") => w.store.itemsOn(w.state(), host).map((i) => i.status);
 const proposed = (host = "") => w.store.proposalsOn(w.state(), host).map((d) => d.id);
 const undo = () => w.state().toast!.action!;
 const change = (id: number, status: string) => ({ t: "change_item", id, change: { do: "status", status } });
 
-describe("a held change", () => {
+describe.each(HOSTS)("a held change on host %j", (host, at, other) => {
+  afterEach(() => expect([w[other].got("change_item"), w[other].got("review"), w[other].got("delete_item")]).toEqual([[], [], []]));
+
   it("shows at once, and is sent when the Undo runs out", async () => {
     let sent = 0;
-    w.store.decide(proposal(1) as never, "accept", () => sent++);
-    expect(proposed()).toEqual([2]);
+    w.store.decide(proposal(1) as never, "accept", () => sent++, host);
+    expect(proposed(host)).toEqual([2]);
     expect(w.toast()).toBe("Accepted #1");
     expect(undo().label).toBe("Undo");
     await w.pass(HOLD - 1);
-    expect([w.home.got("review"), sent]).toEqual([[], 0]);
+    expect([w[at].got("review"), sent]).toEqual([[], 0]);
     await w.pass(1);
-    expect(w.home.got("review")).toEqual([{ t: "review", project: "/app", id: 1, action: { a: "accept" }, seen: 101 }]);
+    expect(w[at].got("review")).toEqual([{ t: "review", project: "/app", id: 1, action: { a: "accept" }, seen: 101 }]);
     expect(sent).toBe(1);
   });
 
   it("never reaches the daemon when undone", async () => {
-    w.store.setStatus(1, "dropped");
-    expect(statuses()).toEqual(["dropped", "open", "proposed"]);
+    w.store.setStatus(1, "dropped", host);
+    expect(statuses(host)).toEqual(["dropped", "open", "proposed"]);
     undo().run();
-    expect(statuses()).toEqual(["open", "open", "proposed"]);
+    expect(statuses(host)).toEqual(["open", "open", "proposed"]);
     await w.pass(HOLD * 2);
-    expect(w.home.got("change_item")).toEqual([]);
+    expect(w[at].got("change_item")).toEqual([]);
   });
 
   it("leaves the next one its whole Undo when undone", async () => {
-    w.store.setStatus(1, "dropped");
+    w.store.setStatus(1, "dropped", host);
     undo().run();
     await w.pass(HOLD / 2);
-    w.store.setStatus(2, "dropped");
+    w.store.setStatus(2, "dropped", host);
     await w.pass(HOLD - 1);
-    expect(w.home.got("change_item")).toEqual([]);
+    expect(w[at].got("change_item")).toEqual([]);
     await w.pass(1);
-    expect(w.home.got("change_item")).toEqual([change(2, "dropped")]);
+    expect(w[at].got("change_item")).toEqual([change(2, "dropped")]);
   });
 
   it("is sent when another takes its Undo, which then comes too late", async () => {
-    w.store.setStatus(1, "dropped");
+    w.store.setStatus(1, "dropped", host);
     const first = undo();
-    w.store.setStatus(2, "shipped");
+    w.store.setStatus(2, "shipped", host);
     await w.pass();
-    expect(w.home.got("change_item")).toEqual([change(1, "dropped")]);
+    expect(w[at].got("change_item")).toEqual([change(1, "dropped")]);
     first.run();
     await w.pass(HOLD);
-    expect(w.home.got("change_item")).toEqual([change(1, "dropped"), change(2, "shipped")]);
+    expect(w[at].got("change_item")).toEqual([change(1, "dropped"), change(2, "shipped")]);
     expect(w.toast()).toBe("Too late: it was sent");
   });
 
   it.each(["hidden", "left"])("is sent when the page is %s, and stops offering the Undo", async (how) => {
-    w.store.setStatus(1, "dropped");
+    w.store.setStatus(1, "dropped", host);
     if (how === "hidden") {
       w.document.visibilityState = "hidden";
       w.document.fire("visibilitychange");
     } else w.window.fire("pagehide");
     await w.pass();
-    expect(w.home.got("change_item")).toEqual([change(1, "dropped")]);
+    expect(w[at].got("change_item")).toEqual([change(1, "dropped")]);
     expect(w.state().toast).toBeNull();
     w.window.fire("pagehide");
     await w.pass(HOLD);
-    expect(w.home.got("change_item")).toHaveLength(1);
+    expect(w[at].got("change_item")).toHaveLength(1);
   });
 
   it("keeps its Undo when something else has news, which waits", async () => {
-    w.store.setStatus(1, "dropped");
+    w.store.setStatus(1, "dropped", host);
     w.store.toast("backup done");
     expect(w.toast()).toBe("Dropped #1");
     undo().run();
     expect(w.toast()).toBe("backup done");
-    w.store.setStatus(1, "dropped");
+    w.store.setStatus(1, "dropped", host);
     w.store.toast("another");
     await w.pass(HOLD);
     expect(w.toast()).toBe("another");
@@ -111,23 +115,6 @@ describe("a sent change", () => {
     expect(statuses()[0]).toBe("dropped");
     await w.pass(5_000);
     expect(statuses()[0]).toBe("open");
-  });
-
-  it("is taken back when the daemon refuses, saying why", async () => {
-    w.home.answers.delete_item = new Error("its worktree has changes");
-    w.store.removeItem(1);
-    expect(w.state().items.map((i) => i.id)).toEqual([2, 3]);
-    await w.pass(HOLD);
-    expect(w.state().items.map((i) => i.id)).toEqual([1, 2, 3]);
-    expect(w.toast()).toBe("Couldn't: its worktree has changes");
-  });
-
-  it("passes on what the daemon said of it", async () => {
-    w.home.answers.delete_item = { t: "item", item: {}, note: "took its worktree away" };
-    w.store.removeItem(1);
-    await w.pass(HOLD);
-    expect(w.home.got("delete_item")).toEqual([{ t: "delete_item", id: 1 }]);
-    expect(w.toast()).toBe("took its worktree away");
   });
 
   it("is taken back when the connection went meanwhile", async () => {
@@ -160,37 +147,61 @@ describe("a change on another host", () => {
   });
 });
 
-describe("several at once", () => {
-  it("share one Undo", async () => {
-    w.store.setStatuses([1, 2], "dropped");
-    expect([w.toast(), statuses()]).toEqual(["Dropped 2", ["dropped", "dropped", "proposed"]]);
-    undo().run();
-    expect(statuses()).toEqual(["open", "open", "proposed"]);
+describe.each(HOSTS)("a delete on host %j", (host, at, other) => {
+  const ids = (of = host as string) => w.store.itemsOn(w.state(), of).map((i) => i.id);
+
+  it("is taken back when the daemon refuses, saying why", async () => {
+    w[at].answers.delete_item = new Error("its worktree has changes");
+    w.store.removeItem(1, host);
+    expect([ids(), ids(host ? "" : "box")]).toEqual([[2, 3], [1, 2, 3]]);
     await w.pass(HOLD);
-    expect(w.home.got("change_item")).toEqual([]);
+    expect(ids()).toEqual([1, 2, 3]);
+    expect(w.toast()).toBe("Couldn't: its worktree has changes");
+  });
+
+  it("reaches that host alone, and passes on what it said", async () => {
+    w[at].answers.delete_item = { t: "item", item: {}, note: "took its worktree away" };
+    w.store.removeItem(1, host);
+    await w.pass(HOLD);
+    expect(w[at].got("delete_item")).toEqual([{ t: "delete_item", id: 1 }]);
+    expect(w[other].got("delete_item")).toEqual([]);
+    expect(w.toast()).toBe("took its worktree away");
+  });
+});
+
+describe.each(HOSTS)("several at once on host %j", (host, at, other) => {
+  afterEach(() => expect(w[other].got("change_item")).toEqual([]));
+
+  it("share one Undo", async () => {
+    w.store.setStatuses([1, 2], "dropped", host);
+    expect([w.toast(), statuses(host)]).toEqual(["Dropped 2", ["dropped", "dropped", "proposed"]]);
+    undo().run();
+    expect(statuses(host)).toEqual(["open", "open", "proposed"]);
+    await w.pass(HOLD);
+    expect(w[at].got("change_item")).toEqual([]);
   });
 
   it("are each sent, their notes said together", async () => {
-    w.home.answers.change_item = (m) => ({ t: "item", item: {}, note: m.id === 2 ? null : `kept ${m.id}` });
-    w.store.setStatuses([1, 2, 3], "open");
+    w[at].answers.change_item = (m) => ({ t: "item", item: {}, note: m.id === 2 ? null : `kept ${m.id}` });
+    w.store.setStatuses([1, 2, 3], "open", host);
     expect(w.toast()).toBe("Kept 3");
     await w.pass(HOLD);
-    expect(w.home.got("change_item").map((m) => m.id)).toEqual([1, 2, 3]);
+    expect(w[at].got("change_item").map((m) => m.id)).toEqual([1, 2, 3]);
     expect(w.toast()).toBe("kept 1 · kept 3");
   });
 
   it("of one is a plain change", () => {
-    w.store.setStatuses([3], "open");
+    w.store.setStatuses([3], "open", host);
     expect(w.toast()).toBe("Accepted #3");
   });
 
   it("puts one never accepted back among the proposed", () => {
-    w.home.push({ t: "items", items: [item(1, { status: "dropped", unaccepted: true }), item(2, { status: "dropped" })] });
-    w.store.setStatuses([1, 2], "open");
-    expect(statuses()).toEqual(["proposed", "open"]);
+    w[at].push({ t: "items", items: [item(1, { status: "dropped", unaccepted: true }), item(2, { status: "dropped" })] });
+    w.store.setStatuses([1, 2], "open", host);
+    expect(statuses(host)).toEqual(["proposed", "open"]);
     undo().run();
-    w.store.setStatus(1, "open");
-    expect(statuses()).toEqual(["proposed", "dropped"]);
+    w.store.setStatus(1, "open", host);
+    expect(statuses(host)).toEqual(["proposed", "dropped"]);
   });
 });
 

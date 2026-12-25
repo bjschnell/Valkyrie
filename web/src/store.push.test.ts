@@ -20,6 +20,7 @@ describe.each(HOSTS)("a push from host %j", (host, at) => {
     ["reports", { items: [{ id: 1, read: false }] }, { reports: [{ id: 1, read: false }] }],
     ["jobs", { jobs: [{ job: 1 }], proposals: [{ id: 2 }] }, { jobs: [{ job: 1 }], jobProposals: [{ id: 2 }] }],
     ["disk", { low: [{ path: "/" }] }, { disk: { low: [{ path: "/" }], since: expect.any(Number) } }],
+    ["memory", { low: { available: 1, total: 8, hold: 2, reserved: 0 } }, { memory: { available: 1, total: 8, hold: 2, reserved: 0 } }],
   ])("%s shows on that host alone", async (t, says, shows) => {
     const before = lists(other);
     w[at].push({ t, ...says });
@@ -36,6 +37,12 @@ describe.each(HOSTS)("a push from host %j", (host, at) => {
     w[at].push({ t: "items", items: [] });
     w[at].push({ t: "jobs", jobs: [] });
     expect(lists(host)).toMatchObject({ moves: [], launches: [], jobProposals: [] });
+  });
+
+  it("that memory is no longer short clears it", () => {
+    w[at].push({ t: "memory", low: { available: 1 } });
+    w[at].push({ t: "memory", low: null });
+    expect(lists(host).memory).toBeNull();
   });
 
   it("of its queue has its sessions listed again", async () => {

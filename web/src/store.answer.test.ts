@@ -69,12 +69,13 @@ describe.each(HOSTS)("an answer on host %j", (host, at, other) => {
 });
 
 describe("a prompt with no cursor on it", () => {
-  it("is answered by number", async () => {
+  it.each(HOSTS)("is answered by number on host %j", async (host, at, other) => {
     const plain = choices.map((c) => ({ ...c, selected: false }));
-    await w.store.answer(1, plain, plain[1]);
-    expect(w.home.typed(1)).toEqual(["2"]);
-    w.home.drop();
-    await w.store.answer(2, plain, plain[1]);
+    await w.store.answer(1, plain, plain[1], host);
+    expect(w[at].typed(1)).toEqual(["2"]);
+    expect(w[other].got("input")).toEqual([]);
+    w[at].drop();
+    await w.store.answer(2, plain, plain[1], host);
     expect(w.toast()).toBe("Didn't go through; try again");
   });
 });
