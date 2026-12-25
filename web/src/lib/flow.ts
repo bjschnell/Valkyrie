@@ -182,11 +182,21 @@ const stillOn = (item: Item, session: number, seen: Seen) =>
 /** The review of `item`'s pull request (#571), as last heard. */
 const reviewOf = (item: Item, seen: Seen) => seen.prs.find((p) => p.url === item.pr)?.review ?? undefined;
 
-/** Whether `text` asks you for a merge that waits on a review: every pull request it
- * names is held, or it names none and the item's own is. */
+/** The open pull requests in `project` nobody is asked to merge yet, whatever their
+ * review says (#592): their checks are running, or the poll hasn't read them since an
+ * item recorded them. One it can't read is no reason to wait: that may never end. */
+function unchecked(project: Item["project"], { items, prs }: Seen): string[] {
+  const running = prs.filter((p) => p.project === project && p.state === "pending").map((p) => p.url);
+  const recorded = items.flatMap((i) => (i.project === project && i.pr && !closed(i) && !i.pr_merged && !i.pr_closed ? [i.pr] : []));
+  return [...running, ...recorded.filter((url) => !prs.some((p) => p.url === url))];
+}
+
+/** Whether `text` asks you for a merge that waits on a review or on checks: every pull
+ * request it names is held, or it names none and the item's own is. */
 function mergeWaits(text: string, item: Item, seen: Seen): boolean {
   if (!/^\s*merge/i.test(text)) return false;
-  const held = seen.prs.filter((p) => p.project === item.project && p.review?.holds).map((p) => prNumber(p.url));
+  const reviewed = seen.prs.filter((p) => p.project === item.project && p.review?.holds).map((p) => p.url);
+  const held = [...reviewed, ...unchecked(item.project, seen)].map(prNumber);
   const named = [...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
   const own = prNumber(item.pr ?? "");
   return named.length ? named.every((n) => held.includes(n)) : own !== null && held.includes(own);
@@ -264,8 +274,8 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
       return say("stopped", "interrupted");
     default: {
       if (flag) return say("blocked", flag);
-      const first = (work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined)?.[0];
-      const you = first && mergeWaits(first, item, seen) ? undefined : first;
+      const asks = work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined;
+      const you = asks?.find((y) => !mergeWaits(y, item, seen));
       if (you && work?.side === "asked_you") return say("needs", you);
       const pr = ofPr();
       if (pr?.[0] === "blocked") return say(...pr);
