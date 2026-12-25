@@ -8,7 +8,8 @@ import { PAGE_KEYS, type KeyedPage } from "../lib/shortcuts";
 export function usePageKeys<P extends KeyedPage>(
   page: P,
   actions: Record<keyof (typeof PAGE_KEYS)[P], () => void>,
-  opts: { off?: boolean; blurOnEscape?: boolean } = {},
+  /** `off`: the page has no keys now, or only not this one. */
+  opts: { off?: boolean | ((key: string) => boolean); blurOnEscape?: boolean } = {},
 ) {
   void page; // names the table `actions` is checked against
   // The latest closures, so the listener is added once.
@@ -17,7 +18,7 @@ export function usePageKeys<P extends KeyedPage>(
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const { actions, opts } = latest.current;
-      if (opts.off || e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((typeof opts.off === "function" ? opts.off(e.key) : opts.off) || e.ctrlKey || e.metaKey || e.altKey) return;
       if ((e.target as HTMLElement).closest("textarea, input, select, [contenteditable]")) {
         if (opts.blurOnEscape && e.key === "Escape") (e.target as HTMLElement).blur();
         return;

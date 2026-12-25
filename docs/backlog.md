@@ -27,7 +27,12 @@ valk todo accept 5         # also: show, drop, reopen, rm
 
 In the web app, Backlog is four swim lanes, Up next, In progress, In review and
 Done (one at a time on a phone: swipe or tap the switch), each item a row with where it stands (`needs you`, `PR #41 open`,
-`after #3`) and its pieces indented under it. Items move on their own as their
+`after #3`) and its pieces indented under it. Up next is in two parts, Ready and
+Waiting on another. A waiting item names the one that starts its chain (`Start #3
+first`, or `#3 is running` once it's under way), and that one says what comes after
+it (`First of 3, before #4, #6`), whether the chain is a feature's or only made with
+`--after`. The TUI's page has the same two parts. Starting a waiting item takes a
+second tap, or the same key again; a ready one starts at once. Items move on their own as their
 agent works, waits on you or finishes; one with a pull request open waits in In
 review unless its agent needs you. What agents filed waits in a tray at the top:
 tick them and Keep or Drop. Tap a row for its card, then Edit (a panel beside the
@@ -53,7 +58,7 @@ what's under way is going. Its tabs are Flow, Features and
 A feature of several items reads best on Work's Features tab. Each item hangs under the item it's a piece
 of (`--parent`), or else the first one it comes after (`--after`), so a chain of
 phases is one tree. The feature's own item is its heading, with a cell of progress
-for each item in it: done, needs you, blocked, running, in review, or not started.
+for each piece of it (or each item, in a chain made with `--after` alone): done, needs you, blocked, running, in review, or not started.
 Each row says where its item stands, who's on it and whose pull request should
 merge before its own, and the one to start next stands out. Finished items fold
 into one row (`8 finished`) until you open it (`↩`, or a tap), unless there's
