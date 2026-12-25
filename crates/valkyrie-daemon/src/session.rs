@@ -205,6 +205,10 @@ pub struct SavedSession {
     rank: Option<u64>,
     #[serde(default)]
     driven_by: Option<String>,
+    /// Its last prompt was an agent's: the turn it began may end after the
+    /// upgrade, and the correction reader mustn't take it for yours (#552).
+    #[serde(default)]
+    last_prompt_sent: bool,
     #[serde(default)]
     hidden: bool,
     #[serde(default)]
@@ -386,8 +390,8 @@ struct State {
     /// agent's own messages (a background task's end).
     turns: u64,
     /// Whether an agent typed in the last prompt (not a harness tag or
-    /// Valkyrie's own): the correction reader then counts no restatement, since
-    /// it isn't you saying a decision again (backlog #549).
+    /// Valkyrie's own): the correction reader then skips it, since it isn't you
+    /// correcting anything (backlog #549, #552).
     last_prompt_sent: bool,
     /// What its agent has been doing, for the agents beside it.
     activity: crate::activity::Activity,
@@ -828,7 +832,7 @@ impl Session {
             sent_by: None,
             keys: 0,
             turns: 0,
-            last_prompt_sent: false,
+            last_prompt_sent: saved.last_prompt_sent,
             activity: Default::default(),
             worked: false,
             run: saved.run,
@@ -1091,6 +1095,7 @@ impl Session {
             conversation: state.conversation.clone(),
             account: state.account.clone(),
             driven_by: state.driven_by.clone(),
+            last_prompt_sent: state.last_prompt_sent,
             hidden: self.hidden,
             topic: state.topic.clone(),
             supervisor: self.is_supervisor(),
@@ -3338,6 +3343,20 @@ mod tests {
         assert!(session.take_outcomes().is_empty(), "not an override");
         assert_eq!(session.typed_after(0), None, "nor what the user said");
         assert!(session.last_prompt_sent(), "an agent's prompt (#549)");
+
+        // Still so in the next daemon image, when an upgrade lands mid-turn (#552).
+        let mut saved = session.save();
+        // SAFETY: duplicates an fd the session holds; the copy is the adopter's.
+        saved.fd = unsafe { libc::dup(saved.fd) };
+        // The program stays the first session's to reap.
+        saved.pid = None;
+        let saved = serde_json::to_string(&saved).unwrap();
+        let next = super::Session::adopt(serde_json::from_str(&saved).unwrap(), &host, 1).unwrap();
+        assert!(
+            next.last_prompt_sent(),
+            "an agent's prompt, after an upgrade"
+        );
+        drop(next);
 
         // The same words typed by the user still override it.
         session.typed(b"\x1b[I".to_vec(), None);
