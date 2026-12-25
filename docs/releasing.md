@@ -94,7 +94,9 @@ any error.
    before then. Raising `commit-search-depth` costs about one API call per commit
    on every push, and GitHub refuses release notes over 125,000 characters. To
    list a breaking change that fell out, put it in a `BREAKING CHANGE:` footer on
-   a new commit.
+   a new commit, one commit for each: of two such footers in a commit, only the
+   last is listed. Check first that the old one is really gone from the pull
+   request, or it is listed twice.
 3. Merge the PR when you want the release out. release-please tags the merge commit
    `vx.y.z` and makes a draft release with the changelog as its notes.
 4. `release.yml` runs the full test workflow, builds every platform, uploads the
