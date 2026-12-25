@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { WikiListing, WikiPage } from "../proto";
 import { exploreLabel, staleCount, wikiSummary } from "./wiki";
 
-const page = (slug: string, stale?: string): WikiPage => ({
+const page = (slug: string, stale: string | null = null): WikiPage => ({
   slug,
   title: slug,
   summary: "",
   scope: [],
+  commit: null,
   updated: 0,
   stale,
   body: "",

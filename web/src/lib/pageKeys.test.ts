@@ -8,11 +8,12 @@ describe("usePageKeys's types", () => {
   it("rejects a key the table doesn't list and a listed key left unbound", () => {
     const never = () => {
       const noop = () => {};
+      const lane = { "/": noop, j: noop, k: noop, h: noop, l: noop, Enter: noop, Escape: noop };
       // @ts-expect-error z isn't one of the backlog page's keys
-      usePageKeys("backlog", { n: noop, a: noop, q: noop, z: noop });
+      usePageKeys("backlog", { ...lane, n: noop, a: noop, q: noop, z: noop });
       // @ts-expect-error q is listed for the backlog page but not bound
-      usePageKeys("backlog", { n: noop, a: noop });
-      usePageKeys("backlog", { n: noop, a: noop, q: noop });
+      usePageKeys("backlog", { ...lane, n: noop, a: noop });
+      usePageKeys("backlog", { ...lane, n: noop, a: noop, q: noop });
     };
     expect(typeof never).toBe("function");
   });

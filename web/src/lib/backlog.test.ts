@@ -9,6 +9,7 @@ const item = (over: Partial<Item> = {}): Item => ({
   body: "",
   kind: "bug",
   status: "open",
+  priority: "p2",
   by: "human",
   boot: 7,
   created: 0,
@@ -23,6 +24,7 @@ const session = (id: number, state: AgentState, exited: number | null = null): S
   cwd: "/r",
   pid: 1,
   created_unix: 0,
+  last_input_ms: 0,
   title: null,
   clients: 0,
   exited,
@@ -378,11 +380,11 @@ describe("prLink", () => {
 
 describe("shippedSummary", () => {
   it("names what shipped and counts what didn't, as of the last fetch", () => {
-    const shipped = [1, 4].map((id) => ({ id, title: "", branch: `fix/${id}`, against: "origin/main" }));
+    const shipped = [1, 4].map((id) => ({ id, number: id, title: "", branch: `fix/${id}`, against: "origin/main" }));
     const kept = [
-      { id: 2, title: "", why: "not merged" },
-      { id: 3, title: "", why: "not merged" },
-      { id: 9, title: "", why: "branch fix/x not found" },
+      { id: 2, number: 2, title: "", why: "not merged" },
+      { id: 3, number: 3, title: "", why: "not merged" },
+      { id: 9, number: 9, title: "", why: "branch fix/x not found" },
     ];
     expect(shippedSummary(shipped, kept)).toBe(
       "Shipped #1 #4 · 2 not merged · #9 branch fix/x not found (as of the last fetch)",
@@ -394,17 +396,17 @@ describe("shippedSummary", () => {
 describe("wouldShip", () => {
   it("names each branch, marking one a take set", () => {
     const shipped = [
-      { id: 3, title: "", branch: "fix/old", branch_taken: true, against: "origin/main" },
-      { id: 4, title: "", branch: "fix/4", against: "origin/main" },
+      { id: 3, number: 3, title: "", branch: "fix/old", branch_taken: true, against: "origin/main" },
+      { id: 4, number: 4, title: "", branch: "fix/4", against: "origin/main" },
     ];
-    expect(wouldShip(shipped, [{ id: 5, title: "", why: "not merged" }])).toBe(
+    expect(wouldShip(shipped, [{ id: 5, number: 5, title: "", why: "not merged" }])).toBe(
       "Tap again to ship #3 fix/old (set by a take), merged into origin/main · #4 fix/4, merged into origin/main" +
         " · 1 not merged (as of the last fetch)",
     );
   });
 
   it("marks what an agent filed and the user hasn't accepted", () => {
-    const shipped = [{ id: 6, title: "", branch: "fix/6", branch_taken: true, filed: true, against: "origin/main" }];
+    const shipped = [{ id: 6, number: 6, title: "", branch: "fix/6", branch_taken: true, filed: true, against: "origin/main" }];
     expect(wouldShip(shipped, [])).toBe(
       "Tap again to ship #6 fix/6 (agent-filed, not yet accepted), merged into origin/main (as of the last fetch)",
     );
@@ -437,7 +439,7 @@ describe("repo filter", () => {
 });
 
 describe("launch offer", () => {
-  const offer = (project: string, model?: string): LaunchOffer => ({ id: 1, project, item: 3, title: "t", agent: "claude", model, why: "w", made: 0 });
+  const offer = (project: string, model?: string): LaunchOffer => ({ id: 1, project, item: 3, number: 3, title: "t", agent: "claude", model, why: "w", made: 0 });
 
   it("shows the shown repository's, and what it starts on", () => {
     expect(launchesShown([offer("/a"), offer("/b")], "/b").map((o) => o.project)).toEqual(["/b"]);

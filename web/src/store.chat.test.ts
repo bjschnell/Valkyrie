@@ -1,8 +1,8 @@
 // Chats on another host (#530): what the store sends, and to which daemon,
 // over stubbed sockets.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { PROTOCOL } from "./proto";
 
+const PROTOCOL = 60;
 type Sent = { t: string; req?: number; [k: string]: unknown };
 
 class Socket {
