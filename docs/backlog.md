@@ -106,7 +106,7 @@ still edit files in the piece's worktree.
 It keeps going until the feature is done: Valkyrie wakes it when a piece stops, asks
 something in its reply, goes red or green, ships, or is ready to start
 ([supervisor](supervisor.md#a-features-orchestrator)). What a piece asks goes to it
-first: the piece says `Waiting: the orchestrator` and stays out of your Inbox. It
+first: the piece says `Waiting: the orchestrator` and stays out of Home. It
 comes to you when the orchestrator hands it over, goes away, or leaves it for six
 minutes. Permissions and dialogs are yours at once. Under the branches, the pieces nobody has
 started say what they wait for: `Next`, `After #12`, `To accept`.

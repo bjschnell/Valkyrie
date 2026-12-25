@@ -23,7 +23,7 @@ at whichever comes first:
   screen's last lines, so a plain command's output is its report.
 
 A report never counts toward Needs you, the badge or the tray. Unread ones are
-listed under **Reports** in the Inbox, next to Needs you. Opening one marks it
+listed under **Reports** on Home, next to Needs you. Opening one marks it
 read and moves it to History: History → Reports in the web app, `u` in the TUI.
 It stays there for 30 days.
 
@@ -35,7 +35,7 @@ even though it files no report. There's one item per job: a newer failure
 replaces the older one, which stays unread under Reports. Both the web app and
 the TUI list every connected host's failures.
 
-In the web app, another host's unread reports are in the same Inbox list,
+In the web app, another host's unread reports are in the same list on Home,
 tagged with the host's name. Opening one marks it read on that host. History →
 Reports lists every connected host's too, read or not, tagged the same way, and
 a job's page links each run's report, whichever host it's on. In the TUI,
@@ -52,7 +52,7 @@ The TUI only reads another host's Needs you, and it needs that host's pushes
 turned on too. Each row starts with the host's name and counts with yours, and
 the preview shows what it says. ↩ opens that host over `valk --remote`, where you
 answer it. A host that can't be read lists nothing. When nothing else needs you,
-the Inbox names the hosts it hasn't heard from.
+Home names the hosts it hasn't heard from.
 
 A scheduled job's report links back to its job: **Open job** (`o`) goes to the
 job's page, and **Run again** (`r`) starts a run now, as the job page's Run now

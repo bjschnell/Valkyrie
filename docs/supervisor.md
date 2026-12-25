@@ -109,7 +109,7 @@ session starts the piece by itself:
 
 - A session has one PR waiting on review at a time, and stops at three items.
 - Past `quota_hold`, it waits, and tries again on the next green read.
-- The PR left in review stays a "merge PR #N" in your Inbox and review run
+- The PR left in review stays a "merge PR #N" on Home and in the review run
   while the agent works on the next piece. When it merges, the agent is told,
   and it carries on with the piece it's on.
 
@@ -238,9 +238,9 @@ the result of its next tool call only, not with your next prompt.
 
 Everything the supervisor waits on you for, and what it did, in one place.
 Press `s` on the TUI's home screen; the header counts what waits ("3 for the
-supervisor: s"). On the web, what it waits on you for is in the Inbox's Needs
+supervisor: s"). On the web, what it waits on you for is in Home's Needs
 you queue with everything else, what it did is in History's timeline, and
-History's Supervisor tab (`s` from the Inbox's keyboard) shows the pull
+History's Supervisor tab (`s` on Home's keyboard) shows the pull
 requests it watches and opens its session.
 
 - **Waiting on you** (TUI): flagged pull requests with the step offered, ready
@@ -248,7 +248,7 @@ requests it watches and opens its session.
   Each is answered right there (`a` takes, `o` the other step, `d` leaves or
   rejects). They still show
   where they always did, on the session and the board, too. On the web a flag is
-  on its session's card, and the rest are Decide rows in the Inbox.
+  on its session's card, and the rest are Decide rows on Home.
 - **Pull requests:** each open pull request of yours the poll read on its last
   pass, each repository's in the order to merge them (numbered when there are
   two or more), with why, whom each collides with, and when it reads them next. One

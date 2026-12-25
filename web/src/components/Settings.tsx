@@ -83,8 +83,8 @@ export function Settings({ connections = false, pair }: { connections?: boolean;
 }
 
 const OPEN_ON: { to: OpenOn; name: string; sub: string }[] = [
-  { to: "inbox", name: "Inbox", sub: "What waits on you" },
-  { to: "chat", name: "Chat", sub: "Your chats. The Inbox badge still counts" },
+  { to: "inbox", name: "Home", sub: "What waits on you" },
+  { to: "chat", name: "Chat", sub: "Your chats. The Home badge still counts" },
 ];
 
 /** Which section the app opens on (#499): this browser's own, so a phone can

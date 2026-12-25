@@ -73,7 +73,7 @@ same repo never edit one checkout. The worktree goes beside the main checkout as
   built there for 3 days, whatever it's for. The next build makes it again. It
   stays while cargo builds there or a program runs from it, `valk` included.
 - When a disk under Valkyrie's state or a repository it knows of runs low (under
-  10 GB or 5% free), the Inbox shows a **Disk low** row at the top of Needs you,
+  10 GB or 5% free), Home shows a **Disk low** row at the top of Needs you,
   in the TUI and the web app, with a toast when it starts. Its one action, Free
   space, deletes every worktree's cargo `target/` that nothing was built in for an
   hour, whatever the work, with the same guards. It pushes to your phone when it
@@ -127,7 +127,7 @@ Agents learn of it from their session-start context.
 ## Where each agent got to
 
 At the end of a turn that did work, an agent wraps up: what it got done, what's
-left, and what only you can do now. Its row in the Inbox, in the terminal and on
+left, and what only you can do now. Its row on Home, in the terminal and on
 the web, shows that in place of a guessed summary, your move first:
 
 ```

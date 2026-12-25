@@ -148,7 +148,7 @@ export function ReviewRun() {
   return (
     <section className="review-run" aria-label="Review run">
       <header className="review-run-head">
-        <button className="icon-btn" aria-label="Back to the Inbox" onClick={leave}>
+        <button className="icon-btn" aria-label="Back to Home" onClick={leave}>
           <Back />
         </button>
         <span className="review-run-title">
