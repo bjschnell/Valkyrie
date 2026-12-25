@@ -8,6 +8,7 @@ import {
   foldedItems,
   inPieceOrder,
   itemRef,
+  kept,
   lane as laneOf,
   liveSession,
   mergeAfter,
@@ -111,6 +112,7 @@ function rowBits(item: Item, items: Item[], state: PieceState, who: string | nul
     ...(who ? [who] : []),
     ...(first.length ? [`merge after ${first.map((b) => `#${b.number}`).join(" ")}`] : []),
     `#${item.number}`,
+    ...(kept(item) ? ["yours"] : []),
     ...(state !== "done" && ["p0", "p1"].includes(priority(item)) ? [priority(item)] : []),
   ];
 }

@@ -74,6 +74,9 @@ export function takenOnly(item: Item, sessions: SessionInfo[], boot: number): bo
  * follows its session like an open item, and shipping it accepts it. */
 export const agentFiled = (item: Item) => item.status === "proposed" && !!item.filed_by && !!item.taken?.length;
 
+/** An unfinished piece of a feature the user keeps for themselves (#572). */
+export const kept = (i: Item) => !!i.mine && i.parent != null && i.status !== "shipped" && i.status !== "dropped";
+
 /** What the board calls an item nobody has accepted yet, in whatever lane (#435). */
 export const TO_ACCEPT = "to accept";
 

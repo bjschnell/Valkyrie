@@ -755,6 +755,8 @@ pub(crate) enum Do {
     Status(u32, ItemStatus),
     /// Back to the backlog: stops its sessions, `ItemChange::Return`.
     Return(u32),
+    /// Keep a piece for the user (`true`) or hand it back: `ItemChange::Mine`.
+    Mine(u32, bool),
     Delete(u32),
     Add {
         kind: ItemKind,
@@ -1200,6 +1202,11 @@ impl Page {
                 self.returning = None;
                 Do::Return(id)
             }
+            b"K" if item.parent.is_none() => Do::Say(format!("#{num} isn't a piece of a feature")),
+            b"K" if item.closed() => {
+                Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
+            }
+            b"K" => Do::Mine(id, !item.kept()),
             // Up toward p0, down toward p3; nothing past either end.
             b"+" | b"=" | b"-" if lane != Lane::Done => {
                 let at = Priority::ALL.iter().position(|&p| p == item.priority);
@@ -1852,6 +1859,7 @@ fn feature_lines(
             format!(" {mark} {}#{} ", "  ".repeat(*depth), i.number).fg(t.muted),
             i.title.clone().fg(fg),
             format!(" {word}").fg(color),
+            if i.kept() { " · yours" } else { "" }.fg(t.muted),
         ]));
     }
     out
@@ -1917,7 +1925,9 @@ fn item_line(
         "" => String::new(),
         hint => format!("  {hint}"),
     };
-    let fixed = head.len() + prio.len() + kind.len() + STATE + group.chars().count() + 1;
+    let yours = if item.kept() { " yours" } else { "" };
+    let fixed =
+        head.len() + prio.len() + kind.len() + STATE + group.chars().count() + yours.len() + 1;
     let room = |hint: &str, folder: &str| {
         (width as usize).saturating_sub(fixed + hint.chars().count() + folder.chars().count())
     };
@@ -1942,6 +1952,7 @@ fn item_line(
         // Padded, so the folders line up at the right.
         format!("{:<room$}", fit(&item.title, room)).fg(title_fg),
         group.to_owned().fg(t.accent),
+        yours.fg(t.fg),
         hint.fg(t.secondary()),
         folder.fg(t.muted),
     ]);
@@ -2049,6 +2060,15 @@ fn detail_lines(
             format!(" by {}, accepted via plan (doc {d})", item.by).fg(t.muted),
         ));
     }
+    if item.kept() {
+        out.push(Line::from(
+            " yours, its PR gets no separate review: K hands it back".fg(t.fg),
+        ));
+    } else if item.parent.is_some() && !item.closed() {
+        out.push(Line::from(
+            " K keeps it for yourself, with no separate review of its PR".fg(t.muted),
+        ));
+    }
     if !blocked.is_empty() {
         out.push(Line::from(
             format!(" after {}, not finished yet", blocked.join(", ")).fg(t.muted),
@@ -2120,6 +2140,7 @@ mod tests {
         let piece = Item {
             by: "claude".into(),
             via_plan: Some(21),
+            mine: false,
             ..item(4, 0)
         };
         let t = crate::theme::DRACULA;
@@ -2158,6 +2179,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             notes: Vec::new(),
@@ -2593,6 +2615,7 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            mine: false,
             pr_closed: false,
             joined: Default::default(),
             ..filed.clone()
@@ -2747,6 +2770,45 @@ mod tests {
         );
         assert_eq!(press(&mut page, b"s"), [Do::Status(1, ItemStatus::Shipped)]);
         assert_eq!(press(&mut page, b"\x1b"), [Do::Close]);
+    }
+
+    #[test]
+    fn capital_k_keeps_a_piece_and_hands_it_back() {
+        let mut piece = item(2, 1);
+        piece.parent = Some(1);
+        let press = |i: &Item| {
+            let lane = lane(i, &[], 7);
+            Page::default().keys(b"K", &[(lane, i.clone())], &[], 7)
+        };
+        let said = |i: &Item| -> String {
+            detail_lines(
+                i,
+                Lane::Backlog,
+                None,
+                None,
+                None,
+                &[],
+                1,
+                &crate::theme::DRACULA,
+            )
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect()
+        };
+        assert_eq!(press(&piece), [Do::Mine(2, true)]);
+        assert!(said(&piece).contains("K keeps it for yourself, with no separate review"));
+        piece.mine = true;
+        assert_eq!(press(&piece), [Do::Mine(2, false)]);
+        assert!(said(&piece).contains("no separate review: K hands it"));
+        for width in [60, 80] {
+            let t = crate::theme::DRACULA;
+            let line = item_line(&piece, Lane::Backlog, "ready", " ↳#1", "", true, width, &t);
+            assert!(line.to_string().contains(" yours"), "{line}");
+            assert_eq!(line.width(), width as usize);
+        }
+        piece.status = ItemStatus::Shipped;
+        assert!(matches!(press(&piece)[..], [Do::Say(_)]));
+        assert!(matches!(press(&item(1, 1))[..], [Do::Say(_)]), "no piece");
     }
 
     #[test]

@@ -386,7 +386,7 @@ mod tests {
         assert!(row(&unsaid).cannot.is_some());
         for key in [&other, &unsaid] {
             let e = registry
-                .resume(key, size, Vec::new(), "hi")
+                .resume(key, size, Vec::new(), "hi", None)
                 .await
                 .unwrap_err();
             assert!(e.to_string().contains("can't resume this chat"), "{e}");
@@ -412,7 +412,7 @@ mod tests {
 
         // A reply brings it back on its conversation, the reply its first message.
         let (Reply::Session { info }, true) = registry
-            .resume(&ours, size, Vec::new(), " and then? ")
+            .resume(&ours, size, Vec::new(), " and then? ", None)
             .await
             .unwrap()
         else {

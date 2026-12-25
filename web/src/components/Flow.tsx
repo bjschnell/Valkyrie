@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { BRIEF_AGENTS, base, inRepo, startAgent, type BriefAgent, type RepoFilter } from "../lib/backlog";
+import { BRIEF_AGENTS, base, inRepo, kept, startAgent, type BriefAgent, type RepoFilter } from "../lib/backlog";
 import { AHEAD_DRAWN, STAGES, aheadWord, flow, flowLine, handover, handoverUnstarted, tally, type Branch, type FlowState, type Panel } from "../lib/flow";
 import { HOME, sessionHash } from "../lib/fleet";
 import { featureHash, HASH } from "../lib/routes";
@@ -7,6 +7,7 @@ import { age } from "../lib/time";
 import type { Item, QueueItem, WatchedPr } from "../proto";
 import { bootOn, itemsOn, launchItem, sessionsOn, supervisorWatch, toast, useApp } from "../store";
 import { usePicked } from "./HostPicker";
+import { Whose } from "./Whose";
 
 /** How often the open pull requests' state is asked for again: the daemon's own
  * poll is every five minutes, and an item changing asks at once. */
@@ -208,11 +209,14 @@ function BranchRow({ branch: b, picked }: { branch: Branch; picked: boolean }) {
     <button
       className={`flow-branch ${picked ? "picked" : ""}`}
       data-item={b.item.id}
-      aria-label={`#${b.item.number} ${b.item.title}. ${STAGES[b.stage]}. ${line}`}
+      aria-label={`#${b.item.number}${kept(b.item) ? ", yours," : ""} ${b.item.title}. ${STAGES[b.stage]}. ${line}`}
       onClick={() => openFlow(b.item, b.session?.id, host)}
     >
       <span className="flow-name">
-        <span className="flow-num">#{b.item.number}</span>
+        <span className="flow-num">
+          #{b.item.number}
+          {kept(b.item) && " yours"}
+        </span>
         <span className="flow-title">{b.item.title}</span>
         {who && <span className="flow-who">{who}</span>}
       </span>
@@ -338,7 +342,6 @@ export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: (
               <Piece key={i.id} item={i} state="ahead" does={handoverUnstarted(i, items)} />
             ))}
           </ul>
-          <p className="muted">To keep a piece for yourself, tell the orchestrator once it's running.</p>
         </div>
         <div className="keys-foot flow-start-foot">
           <label className="composer-chip">
@@ -370,5 +373,6 @@ const Piece = ({ item, state, does }: { item: Item; state: FlowState | "ahead"; 
       <span className="flow-num">#{item.number}</span> <strong>{item.title}</strong>
       <span className="flow-start-does">{does}</span>
     </span>
+    <Whose item={item} />
   </li>
 );

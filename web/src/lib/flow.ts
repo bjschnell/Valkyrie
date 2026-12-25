@@ -2,7 +2,7 @@
 // each feature is an orchestrator with a branch for every piece under way, each item
 // on its own is one branch, and every branch runs through the same four stages.
 import type { Item, PieceReview, SessionInfo, Stage, WatchedPr } from "../proto";
-import { agentFiled, features, itemNo, liveSession, order, waitingOn } from "./backlog";
+import { agentFiled, features, itemNo, kept, liveSession, order, waitingOn } from "./backlog";
 
 /** Finished pieces a feature still draws; the rest are a count. */
 export const FINISHED_DRAWN = 3;
@@ -121,9 +121,9 @@ const TAKES_MS = 6 * 60_000;
 
 /** Whether what a piece's agent left is for the feature's orchestrator to pick up, not
  * the user (#427, #574): while its turn runs, or for `TAKES_MS` after either stopped.
- * Not what it handed over in its wrap-up, nor a dialog. A review of its pull request that just settled is left for it too (#571). */
+ * Not what it handed over in its wrap-up, nor a dialog, nor a piece the user keeps (#572). A review of its pull request that just settled is left for it too (#571). */
 function led(b: Branch, review: PieceReview | undefined, lead: SessionInfo, now: number): boolean {
-  if (b.session?.id === lead.id || b.session?.status.state === "needs_input") return false;
+  if (kept(b.item) || b.session?.id === lead.id || b.session?.status.state === "needs_input") return false;
   const pr = prNumber(b.item.pr ?? "");
   const named = (n: number) => (lead.wrap?.you ?? []).some((y) => new RegExp(`#${n}(?!\\d)`).test(y));
   if (named(b.item.number ?? b.item.id) || (pr !== null && named(pr))) return false;
@@ -157,11 +157,13 @@ function panel(kind: Panel["kind"], root: Item, items: Item[], seen: Seen): Pane
   };
 }
 
-/** Where a piece nobody has started stands: "Next", "After #402", "To accept". */
+/** Where a piece nobody has started stands: "Next", "Yours", "After #402", "To accept". */
 export function aheadWord(i: Item, items: Item[]): string {
   if (i.status === "proposed") return "To accept";
   const waits = waitingOn(i, items);
-  return waits.length ? `After ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "Next";
+  const after = waits.map((id) => `#${itemNo(items, id)}`).join(", ");
+  if (kept(i)) return after ? `Yours, after ${after}` : "Yours";
+  return after ? `After ${after}` : "Next";
 }
 
 const joinedAt = (i: Item, session: number) => i.joined?.find(([s]) => s === session)?.[1] ?? 0;
@@ -312,9 +314,13 @@ export function tally(p: Panel): { state: FlowState; text: string }[] {
   });
 }
 
+/** What it does with a piece the user keeps, and what keeping it costs (#571, #572). */
+export const KEPT_DOES = "Leaves it to you. Its PR gets no separate review";
+
 /** What an orchestrator started now does first with a piece under way: what its
  * brief asks of it (`DRIVE` in crates/valkyrie-context/src/backlog.rs). */
 export function handover(b: Branch): string {
+  if (kept(b.item) && b.state !== "done") return KEPT_DOES;
   switch (b.state) {
     case "working":
       return "Leaves its agent to work";
@@ -333,6 +339,7 @@ export function handover(b: Branch): string {
 /** And with one nobody has started. */
 export function handoverUnstarted(i: Item, items: Item[]): string {
   if (i.status === "proposed") return "Waits for you to accept it";
+  if (kept(i)) return KEPT_DOES;
   const waits = waitingOn(i, items);
   return waits.length ? `Starts an agent after ${waits.map((id) => `#${itemNo(items, id)}`).join(", ")}` : "Starts an agent on it";
 }

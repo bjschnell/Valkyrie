@@ -1560,10 +1560,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
     // first time it starts or types into a session: those sessions then count as
     // the agent's doing, so it can't launder a decision through them.
     let mut driver: Option<Option<String>> = None;
-    // The supervisor session, when this connection is its: what
-    // it types into other sessions is checked and logged. Worked out the first
-    // time it types.
-    let mut overseer: Option<Option<Arc<session::Session>>> = None;
+    // The session this connection comes from: what the supervisor's, a reviewer's
+    // or any agent's types into other sessions is checked (`let_type`). Worked out
+    // the first time it types.
+    let mut typist: Option<Option<Arc<session::Session>>> = None;
     let (mut rd, mut wr) = tokio::io::split(stream);
     let (out, mut out_rx) = mpsc::channel::<Arc<ServerMsg>>(OUT_CAPACITY);
     let writer = tokio::spawn(async move {
@@ -1645,10 +1645,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ),
             ClientMsg::Input { session, data } => {
                 if let Ok(s) = registry.get(session) {
-                    let from = overseer.get_or_insert_with(|| {
-                        let from = registry.caller(peer).session;
-                        from.filter(|c| registry.types_gated(c))
-                    });
+                    let from = typist.get_or_insert_with(|| registry.caller(peer).session);
                     let by = driver
                         .get_or_insert_with(|| registry.caller(peer).agent)
                         .clone();
@@ -2110,9 +2107,8 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ClientMsg::MergePr { req, url } => (req, registry.merge_pr(url, peer).await),
             ClientMsg::Prompt { req, session, text } => {
                 let caller = registry.caller(peer);
-                let from = caller.session.filter(|c| registry.types_gated(c));
                 let by = caller.agent.as_deref();
-                match registry.type_prompt(session, &text, from.as_deref(), by) {
+                match registry.type_prompt(session, &text, caller.session.as_deref(), by) {
                     // Answered when it's known, without holding up the connection.
                     Ok(typed) => {
                         let out = out.clone();
@@ -2238,7 +2234,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 env,
                 text,
             } => {
-                let result = match registry.resume(&key, size, env, &text).await {
+                let result = match registry
+                    .resume(&key, size, env, &text, Some(&registry.caller(peer)))
+                    .await
+                {
                     Ok((reply, started)) => {
                         let reply = Ok(reply);
                         if started {
@@ -2672,16 +2671,11 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
 const NOTICE_MAX: usize = 200;
 
 impl Registry {
-    /// Whether what `from` types into other sessions is checked first: the
-    /// supervisor session's, and a reviewer's (backlog #571).
-    fn types_gated(&self, from: &Session) -> bool {
-        from.is_supervisor() || self.is_reviewer(from.id)
-    }
-
     /// Whether a client may type `data` into `to`, noted either way: the supervisor
     /// session (`from`) only where it may, a reviewer only in its own tab (it answers
     /// with its verdict), and an agent (`by`) never at a merge
-    /// guard's confirm, which is the user's to answer (ADR-0015 §1).
+    /// guard's confirm, which is the user's to answer (ADR-0015 §1), nor into a
+    /// piece the user keeps (`keep_out`).
     fn let_type(
         &self,
         to: &Session,
@@ -2689,6 +2683,9 @@ impl Registry {
         by: Option<&str>,
         data: &[u8],
     ) -> Result<()> {
+        if by.is_some() {
+            self.keep_out(from.map(|f| f.id), to.id)?;
+        }
         let from = from.filter(|f| f.id != to.id);
         if let Some(reviewer) = from.filter(|f| self.is_reviewer(f.id)) {
             anyhow::ensure!(
