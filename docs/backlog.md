@@ -45,6 +45,23 @@ lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
 
+### The order of a lane
+
+A lane is sorted by priority, then the oldest first, and you can put an item where you
+want it. On the web, drag it by the dots on its row, press `<` or `>` on the one `j` / `k`
+picked, or use **Move up** and **Move down** on its open card; **Undo** in the toast takes
+it back, and the move is saved once that toast goes or you leave the page. In the TUI,
+`<` and `>` move the selected item.
+
+- The item keeps its priority. It sits by the one you dropped it above, so a new `p0`
+  still goes above it, unless you put it above a `p0` or at the very top.
+- This is also the order `valk todo next` and the supervisor go by, so moving an item up
+  can change what's offered or started next. Features and Flow follow the same order.
+- Its card says **Placed by you**. **Back to priority order** there (`P` in the TUI)
+  undoes it, and so does giving it another priority.
+- Items stay in their lane, and ready ones above those waiting on another. Done is always
+  newest first, and nothing moves while you search. Only you can move items, not an agent.
+
 `/` searches the backlog, on the web board (the box in the filter row) and in the
 TUI: every word has to be in an item's title, description, kind or repository. `#12`
 is item 12 and nothing else, `api#12` the one in `api`, and `12` also finds text with
