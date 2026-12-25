@@ -2918,6 +2918,9 @@ async fn forward(session: Arc<Session>, out: Out) {
 }
 
 #[cfg(all(test, unix))]
+mod requests_tests;
+
+#[cfg(all(test, unix))]
 mod claim_tests {
     use super::*;
 

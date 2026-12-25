@@ -70,6 +70,8 @@ pub enum Pr {
         url: String,
         /// The branch it merged into; empty when `gh` didn't say.
         base: String,
+        /// The head commit that merged; empty when `gh` didn't say.
+        head: String,
         /// Who opened it (`author.login`); empty when `gh` didn't say.
         author: String,
     },
@@ -86,6 +88,7 @@ impl Pr {
         Pr::Merged {
             url: url.into(),
             base: "main".into(),
+            head: String::new(),
             author: "me".into(),
         }
     }
@@ -396,6 +399,7 @@ fn parse_pr(v: &Value) -> Pr {
             return Pr::Merged {
                 url,
                 base: text(&v["baseRefName"]),
+                head: text(&v["headRefOid"]),
                 author: text(&v["author"]["login"]),
             };
         }

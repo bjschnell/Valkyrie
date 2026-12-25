@@ -3,8 +3,8 @@
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { PROTOCOL } from "../proto";
 
+const PROTOCOL = 60;
 type Sent = { t: string; req?: number; [k: string]: unknown };
 const sent: Sent[] = [];
 

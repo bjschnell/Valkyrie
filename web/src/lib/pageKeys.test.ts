@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { usePageKeys } from "./pageKeys";
+import { chorded, usePageKeys } from "./pageKeys";
 import { PAGE_KEYS, sections } from "./shortcuts";
 
 // The pages' keys and the '?' sheet are one table (#191): tsc, not the runtime,
@@ -8,13 +8,35 @@ describe("usePageKeys's types", () => {
   it("rejects a key the table doesn't list and a listed key left unbound", () => {
     const never = () => {
       const noop = () => {};
+      const lane = { "/": noop, j: noop, k: noop, h: noop, l: noop, "<": noop, ">": noop, Enter: noop, Escape: noop };
       // @ts-expect-error z isn't one of the backlog page's keys
-      usePageKeys("backlog", { n: noop, a: noop, q: noop, z: noop });
+      usePageKeys("backlog", { ...lane, n: noop, a: noop, q: noop, z: noop });
       // @ts-expect-error q is listed for the backlog page but not bound
-      usePageKeys("backlog", { n: noop, a: noop });
-      usePageKeys("backlog", { n: noop, a: noop, q: noop });
+      usePageKeys("backlog", { ...lane, n: noop, a: noop });
+      usePageKeys("backlog", { ...lane, n: noop, a: noop, q: noop });
     };
     expect(typeof never).toBe("function");
+  });
+});
+
+describe("chorded", () => {
+  const press = (key: string, held: string[] = []) => ({
+    key,
+    ctrlKey: held.includes("Control"),
+    altKey: held.includes("Alt"),
+    metaKey: held.includes("Meta"),
+    getModifierState: (k: string) => held.includes(k),
+  });
+
+  it("takes < and > however a layout types them, and leaves shortcuts alone", () => {
+    // A key of its own (German), Shift and the comma (US), AltGr (Hungarian), which
+    // Windows reports as Ctrl+Alt.
+    expect(chorded(press("<"))).toBe(false);
+    expect(chorded(press("<", ["Shift"]))).toBe(false);
+    expect(chorded(press(">", ["Control", "Alt", "AltGraph"]))).toBe(false);
+    expect(chorded(press("<", ["Control"]))).toBe(true);
+    expect(chorded(press("j", ["Control", "Alt", "AltGraph"]))).toBe(true);
+    expect(chorded(press("k", ["Meta"]))).toBe(true);
   });
 });
 
