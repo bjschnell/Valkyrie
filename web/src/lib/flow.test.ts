@@ -86,7 +86,7 @@ describe("flow", () => {
       return flow(seen(led, live, { prs: [watched(12, "green")], now }))[0];
     };
     const states = (root: SessionInfo) => at(root).branches.map((b) => [b.state, b.detail]);
-    const its = ["waiting", "the orchestrator"];
+    const its = ["waiting", "the feature orchestrator"];
     const now = states(session(9, "working"));
     expect(now.slice(0, 2)).toEqual([its, its]);
     expect(now[2][0]).toBe("needs");
@@ -126,7 +126,7 @@ describe("flow", () => {
     expect(at(true, waits[1], [lead({ wrap: both }), session(8, "idle")]).orchestrator?.state).toBe("needs");
     const yours = ["needs", "merge PR #12 (reviewed)"];
     expect(piece(false, "reviewed", [session(8, "idle")])).toEqual(yours);
-    expect(piece(false, "reviewed", [lead(), session(8, "idle")])).toEqual(["waiting", "the orchestrator"]);
+    expect(piece(false, "reviewed", [lead(), session(8, "idle")])).toEqual(["waiting", "the feature orchestrator"]);
     expect(piece(false, "reviewed", [lead(), session(8, "idle")], 600_000 + 6 * 60_000)).toEqual(yours);
   });
 

@@ -1200,12 +1200,12 @@ export function resizeOpen(size: Size): void {
 export async function scrollback(
   anchor: ScrollAnchor,
 ): Promise<{ from_top: number; history: number; rows: Row[] } | null> {
-  const id = get().openId;
-  const c = connOf(get().openHost);
+  const { openId: id, openHost: host } = get();
+  const c = connOf(host);
   if (id === null || !c) return null;
   try {
     const reply = await c.request({ t: "scrollback", session: id, anchor });
-    return reply.t === "scrollback" && get().openId === id ? reply : null;
+    return reply.t === "scrollback" && isOpen(id, host) ? reply : null;
   } catch {
     return null;
   }
@@ -1719,8 +1719,8 @@ export async function commentPr(url: string, text: string): Promise<string> {
   return reply.text;
 }
 
-/** Opens the supervisor session, starting it if none runs, in
- * the daemon's default directory. Throws with the daemon's reason. */
+/** The orchestrator's session (`supervisor_session` on the wire), started if none
+ * runs, in the daemon's default directory. Throws with the daemon's reason. */
 export async function supervisorSession(): Promise<SessionId> {
   if (!conn) throw new Error("not connected");
   const reply = await conn.request({ t: "supervisor_session", cwd: "", size: SPAWN_SIZE, env: [] });
@@ -1728,6 +1728,15 @@ export async function supervisorSession(): Promise<SessionId> {
   void refresh();
   reportColors(reply.info.id);
   return reply.info.id;
+}
+
+/** Goes to the orchestrator, starting it if none runs, or says why it can't. */
+export async function openOrchestrator(): Promise<void> {
+  try {
+    location.hash = `#/s/${await supervisorSession()}`;
+  } catch (e) {
+    toast(`Orchestrator: ${(e as Error).message}`);
+  }
 }
 
 /** Agent sessions that have ended, newest first (backlog #150). Throws with the
@@ -2133,9 +2142,11 @@ export function setStatuses(ids: number[], status: "open" | "dropped", host: str
     return { t: "item", id, patch: { status: status === "open" && item?.unaccepted ? "proposed" : status } };
   });
   hold(`${status === "open" ? "Kept" : "Dropped"} ${ids.length}`, changes, async () => {
-    const notes = [];
-    for (const id of ids) notes.push(await sendChange(id, { do: "status", status }, host));
-    return notes.filter(Boolean).join(" · ") || null;
+    // All at once: a page going away sends what it can now, and never sees a reply.
+    const said = await Promise.allSettled(ids.map((id) => sendChange(id, { do: "status", status }, host)));
+    const refused = said.find((r) => r.status === "rejected");
+    if (refused) throw refused.reason;
+    return said.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : [])).join(" · ") || null;
   }, undefined, host);
 }
 
@@ -2347,7 +2358,7 @@ export async function answerLaunch(offer: LaunchOffer, launch: boolean, host: st
   try {
     const reply = await need(host).request({ t: "answer_launch", project: offer.project, id: offer.id, launch });
     if (reply.t === "session") {
-      reportColors(reply.info.id);
+      reportColors(reply.info.id, host);
       return reply.info.id;
     }
     if (reply.t === "text") toast(reply.text);

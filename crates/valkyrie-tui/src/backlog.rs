@@ -1481,7 +1481,7 @@ impl Page {
                     && item.children(all).iter().any(|c| !c.closed()) =>
             {
                 [
-                    hint(" ↩ ", "start orchestrator "),
+                    hint(" ↩ ", "start feature orchestrator "),
                     hint(" L ", "with… "),
                     hint(" e ", "edit "),
                     hint(" N ", "note "),

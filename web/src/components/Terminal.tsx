@@ -78,7 +78,9 @@ export function ScreenView({
   live: boolean;
 }) {
   const screen = useApp((s) => s.screen);
+  // Both: every host numbers its sessions from 1 (#625).
   const openId = useApp((s) => s.openId);
+  const openHost = useApp((s) => s.openHost);
   // What Shift+Enter sends: the agent's new line, or Enter.
   const newLine = useApp((s) => {
     const info = s.openId === null ? undefined : findSession(s, s.openId, s.openHost);
@@ -149,8 +151,8 @@ export function ScreenView({
   const now = useRef({ back, toLive, scrollLines, newLine, rows: screen?.rows.length ?? 0, cols: screen?.cols ?? 0 });
   now.current = { back, toLive, scrollLines, newLine, rows: screen?.rows.length ?? 0, cols: screen?.cols ?? 0 };
   // The session on show and its modes, for what's owed to it once another is open.
-  const shown = useRef<{ id: number; modes: Modes } | null>(null);
-  if (screen && openId !== null) shown.current = { id: openId, modes: screen.modes };
+  const shown = useRef<{ id: number; host: string; modes: Modes } | null>(null);
+  if (screen && openId !== null) shown.current = { id: openId, host: openHost, modes: screen.modes };
 
   // Another session's history is not this one's.
   useEffect(() => {
@@ -159,7 +161,7 @@ export function ScreenView({
     // A button held in the session you left comes up there, not here.
     letGo();
     over.current = null;
-  }, [openId]);
+  }, [openId, openHost]);
 
   // Follow new output unless you scrolled up to read.
   const onScroll = () => {
@@ -280,7 +282,7 @@ export function ScreenView({
     const report = (focused: boolean) => {
       if (session === null) return;
       const open = useApp.getState().openId === session && useApp.getState().openHost === host;
-      const modes = open ? openModes() : shown.current?.id === session ? shown.current.modes : undefined;
+      const modes = open ? openModes() : shown.current?.id === session && shown.current.host === host ? shown.current.modes : undefined;
       const data = focusBytes(focused, modes);
       if (data) sendBytesTo(session, data, host);
     };
@@ -310,7 +312,7 @@ export function ScreenView({
       if (ready) report(false);
       field.current?.blur();
     };
-  }, [keys, ref, onTyping, openId, ready]);
+  }, [keys, ref, onTyping, openId, openHost, ready]);
 
   // While you type in it, the session is as big as the pane, like any terminal.
   const fit = keys && view === "grid" && !!screen;

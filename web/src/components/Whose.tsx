@@ -4,7 +4,7 @@ import type { Item } from "../proto";
 import { changeItem } from "../store";
 import { usePicked } from "./HostPicker";
 
-/** Who builds an unfinished piece of a feature: its orchestrator, or you (#572). Sent
+/** Who builds an unfinished piece of a feature: its feature orchestrator, or you (#572). Sent
  * at once, with no Undo to wait out: the orchestrator could start the piece meanwhile. */
 export function Whose({ item }: { item: Item }) {
   const host = usePicked();
@@ -29,7 +29,7 @@ export function Whose({ item }: { item: Item }) {
           disabled={busy}
           onClick={() => void pick(on)}
         >
-          {on ? "Me" : "Orchestrator"}
+          {on ? "Me" : "Feature orchestrator"}
         </button>
       ))}
     </span>

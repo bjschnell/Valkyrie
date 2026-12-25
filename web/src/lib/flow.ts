@@ -137,7 +137,7 @@ function handToOrchestrator(p: Panel, seen: Seen) {
   const lead = p.orchestrator?.session;
   if (!lead) return;
   p.branches = p.branches.map((b) =>
-    (b.state === "needs" || b.state === "stopped") && led(b, reviewOf(b.item, seen), lead, seen.now) ? { ...b, state: "waiting", detail: "the orchestrator" } : b,
+    (b.state === "needs" || b.state === "stopped") && led(b, reviewOf(b.item, seen), lead, seen.now) ? { ...b, state: "waiting", detail: "the feature orchestrator" } : b,
   );
 }
 

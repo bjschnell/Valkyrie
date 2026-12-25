@@ -151,7 +151,7 @@ function FeaturePanel({ panel, at, onStart }: { panel: Panel; at: number | null;
       {(rest.length > 0 || (led && !orchestrator)) && (
         <footer className="flow-foot">
           {rest.length > 0 && <a href={featureHash(root.id)}>{rest.join(" · ")}</a>}
-          {led && !orchestrator && <span>An orchestrator starts pieces, chases stalls and lines up merges.</span>}
+          {led && !orchestrator && <span>A feature orchestrator starts pieces, chases stalls and lines up merges.</span>}
         </footer>
       )}
     </section>
@@ -169,7 +169,7 @@ function Orchestrator({ panel, picked, onStart }: { panel: Panel; picked: boolea
       <div className={`flow-root ${picked ? "picked" : ""}`} data-item={panel.root.id}>
         <Node state="off" size={56} />
         <div className="flow-root-says">
-          <strong>Orchestrator off</strong>
+          <strong>Feature orchestrator off</strong>
           <span className="muted">You're driving</span>
           <button className="ghost" disabled={!can} title={can ? undefined : "Accept the item and give it a repository first"} onClick={onStart}>
             Start
@@ -183,7 +183,7 @@ function Orchestrator({ panel, picked, onStart }: { panel: Panel; picked: boolea
     <button className={`flow-root ${picked ? "picked" : ""}`} data-item={panel.root.id} onClick={() => openFlow(o.item, o.session?.id, host)}>
       <Node state={o.state} size={56} />
       <span className="flow-root-says">
-        <strong>Orchestrator</strong>
+        <strong>Feature orchestrator</strong>
         <span className={`flow-${o.state}`} title={line}>
           {line}
         </span>
@@ -328,7 +328,7 @@ export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: (
     >
       <div className="keys-box">
         <h2 className="keys-title" id="flow-start-title">
-          Start an orchestrator on #{root.number}
+          Start a feature orchestrator on #{root.number}
         </h2>
         <div className="keys-body">
           <p className="flow-start-about">

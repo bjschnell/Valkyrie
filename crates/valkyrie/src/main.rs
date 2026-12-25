@@ -504,13 +504,18 @@ enum Cmd {
     },
     /// Whether the supervisor offers and takes steps on flagged sessions:
     /// on (the default) or off. Off, the PR poll still flags them.
-    /// Without one, shows which. `session` starts the supervisor session: one
-    /// Claude session that reads every agent session and prompts the idle ones
-    /// (or finds the one already running) and prints its id.
+    /// Without one, shows which. `orchestrator` (or `session`, its old name)
+    /// starts the orchestrator: one Claude session that oversees all your other
+    /// sessions and prompts the idle ones (or finds the one already running),
+    /// and prints its id.
     Supervise {
-        #[arg(value_parser = ["on", "off", "session"])]
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new([
+            clap::builder::PossibleValue::new("on"),
+            clap::builder::PossibleValue::new("off"),
+            clap::builder::PossibleValue::new("orchestrator").alias("session"),
+        ]))]
         mode: Option<String>,
-        /// With `session`: open it in the TUI.
+        /// With `orchestrator`: open it in the TUI.
         #[arg(long)]
         attach: bool,
     },
@@ -1742,7 +1747,9 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             }
             Ok(())
         }
-        Some(Cmd::Supervise { mode, attach }) if mode.as_deref() == Some("session") => {
+        Some(Cmd::Supervise { mode, attach })
+            if matches!(mode.as_deref(), Some("orchestrator" | "session")) =>
+        {
             if attach {
                 require_tty()?;
             }
@@ -1769,7 +1776,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
         }
         Some(Cmd::Supervise { mode, attach }) => {
             if attach {
-                bail!("--attach goes with `valk supervise session`");
+                bail!("--attach goes with `valk supervise orchestrator`");
             }
             let client = connect(&socket).await?.0;
             let asked = mode.is_none();
