@@ -650,6 +650,15 @@ impl Registry {
                     continue;
                 };
                 if let Some(trigger) = due(&cron, e.since_ms, now, &tz) {
+                    // Still due on the next look, until there's memory for it.
+                    let name = &e.job.name;
+                    if !e.job.paused
+                        && matches!(e.job.run, JobRun::Agent { .. })
+                        && (self.memory_held(&format!("job {name}"), &format!("job {name}"), None))
+                            .is_some()
+                    {
+                        continue;
+                    }
                     // However many were missed, one run.
                     e.since_ms = now;
                     if !e.job.paused {

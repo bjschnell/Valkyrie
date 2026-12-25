@@ -489,6 +489,10 @@ impl Registry {
             tracing::debug!(session = me, why, "orchestrator's news held");
             return;
         }
+        let what = format!("news for {}", info.name);
+        if (self.memory_held(&format!("news {me}"), &what, Some(me))).is_some() {
+            return;
+        }
         let root_dir = project::root(&info.cwd);
         let running = self.running(items).get(&root_dir).copied().unwrap_or(0);
         let max = self
