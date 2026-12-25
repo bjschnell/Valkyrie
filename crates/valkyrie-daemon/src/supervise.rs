@@ -1377,6 +1377,9 @@ fn hosts_reply() -> Reply {
     Reply::Hosts { hosts, chat_host }
 }
 
+#[cfg(all(test, unix))]
+mod step_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
