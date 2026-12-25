@@ -15,7 +15,7 @@ import { resetsAt } from "../lib/paused";
 import { answer, answerAll, closeOut, findSession, kill, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
-import { Chevron, Gear, Plus } from "./icons";
+import { Chevron, Eye, Gear, Plus } from "./icons";
 import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
@@ -738,6 +738,21 @@ function SessionRow({
         <span className="row-age">{age(s.status.since_ms, now)}</span>
         <Chevron />
       </button>
+      {/* In the chevron's place on hover or keyboard focus (#577). A finger has
+          the session's menu, and a row slid open has Close there. */}
+      {x === 0 && (
+        <button
+          className={`row-watch ${s.board != null ? "lit" : ""}`}
+          aria-label={`Watch ${s.name}`}
+          aria-pressed={s.board != null}
+          title={s.board != null ? "Stop watching it (f)" : "Watch it (f)"}
+          onClick={() => void setWatch(s.id, s.board == null, host)}
+          // Enter here presses it; the page's own Enter opens the picked row.
+          onKeyDown={(e) => e.key === "Enter" && e.stopPropagation()}
+        >
+          <Eye />
+        </button>
+      )}
     </div>
   );
 }

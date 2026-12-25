@@ -37,8 +37,9 @@ further down a signature spread over several lines isn't seen.
 ## Watch: several sessions side by side
 
 The Inbox tells you who needs you. When you'd rather watch a few agents
-actually work, watch them: `f` on a session in the Inbox (on the web, too, or
-**Watch** in a session's menu), then `F` to open Watch. It's a tab of
+actually work, watch them: `f` on a session in the Inbox, then `F` to open
+Watch. On the web `f` works on an open session too, and so do the eye on a
+session's row (point at it) and **Watch** in a session's menu. It's a tab of
 Work (`g w`), beside Flow and Features, on the web and in the terminal.
 
 Watch holds four. Each tile is one session, kept live: its state and what it

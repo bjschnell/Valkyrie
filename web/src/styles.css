@@ -812,6 +812,60 @@ h1[tabindex="-1"]:focus {
   transition: visibility 0s linear var(--dur-slow);
 }
 
+/* Watch, on a session's row: over the chevron while the row is under the mouse
+   or the keyboard is on it. Never on a touch screen, where an unseen button
+   would take the row's taps and swipes. */
+.row-watch {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row-watch {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    margin-top: -16px;
+    border-radius: var(--radius-md);
+    color: var(--soft);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .row-watch svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .row-watch.lit {
+    color: var(--accent);
+  }
+
+  .row-watch.lit svg {
+    fill: color-mix(in srgb, currentColor 35%, transparent);
+  }
+
+  .row-watch:hover {
+    background: var(--raised);
+  }
+
+  .row-watch:focus-visible {
+    outline-offset: var(--focus-ring-inset);
+  }
+
+  .row-slot:is(:hover, :has(:focus-visible)) > .row-watch {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .row-slot:has(> .row-watch):is(:hover, :has(:focus-visible)) > .row > .row-age + svg {
+    visibility: hidden;
+  }
+}
+
 .row:active {
   background: var(--card);
 }
@@ -2910,14 +2964,19 @@ html.with-tabs .offline-banner {
 
 /* A state: a dot and a word ("● stuck"). The dot carries the color; the word reads. */
 .state-tag {
-  --state: var(--idle);
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--space-15);
   font: var(--type-mono);
-  color: var(--soft);
   white-space: nowrap;
+}
+
+/* Its defaults weigh nothing, so a `.state-text-*` beside it wins wherever that
+   comes in this file (#578: they made every dot gray). */
+:where(.state-tag) {
+  --state: var(--idle);
+  color: var(--soft);
 }
 
 .state-tag::before {
@@ -4436,41 +4495,46 @@ html.with-tabs .offline-banner {
   color: var(--faint);
 }
 
+/* What it says wraps in a narrow lane, never cut mid-word (#578). */
 .item-row .row-sub {
   display: flex;
-  gap: var(--space-2);
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
   align-items: center;
+  white-space: normal;
 }
 
+.item-row .state-tag,
 .item-row .row-sub .tag {
+  flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-/* An item's kind (#296): a shape at the row's edge and an outlined word. Kinds are
-   words and shapes; color stays for state. */
-.item-kind {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--card);
+/* Beside its dot, a state nothing has happened to reads as a word, not a color. */
+.item-row .state-text-idle,
+.item-row .state-text-exited {
   color: var(--soft);
 }
 
-.kind-chip {
+.item-row .state-tag::before {
   flex: none;
-  padding: 0 var(--space-15);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  font: var(--type-mono);
-  color: var(--fg);
-  line-height: 1.4;
-  white-space: nowrap;
+}
+
+/* What to start first, what comes after it, or the feature it's a piece of. */
+.row-chain {
+  font: var(--type-label);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* Up next's two parts: Ready, and Waiting on another. */
+.lane-part {
+  margin: 0;
+  padding: var(--space-25) var(--space-35) var(--space-15);
+  font: var(--type-label);
+  color: var(--muted);
 }
 
 .item-num {
@@ -5939,6 +6003,7 @@ html[data-vt="glide"]::view-transition-group(*) {
 
 @media (hover: hover) and (pointer: fine) {
   button.row:hover:not(:disabled),
+  .row-slot:has(> .row-watch:hover) > button.row,
   a.row:hover {
     background: color-mix(in srgb, var(--card) 70%, transparent);
     color: var(--fg);

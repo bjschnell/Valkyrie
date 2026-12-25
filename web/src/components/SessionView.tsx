@@ -269,13 +269,15 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       i: () => (dock.composer ? composer.current?.focus() : live && setTyping(true)),
       t: () => hasChat && choose(mode === "chat" ? "terminal" : "chat"),
       r: () => (location.hash = sessionHash(id, host, true)),
+      f: () => info && void setWatch(id, info.board == null, host),
       D: toggleDocs,
       C: toggleChanges,
       m: () => canMove && setMoving(true),
       q: () => (location.hash = "#/"),
     },
-    // The docs or changes pane, when open, has the keys (SessionDocs, SessionDiff).
-    { off: keyboard || paneOpen || changes || moving },
+    // The docs or changes pane, when open, has the keys (SessionDocs, SessionDiff),
+    // but for f, which is the session's either way.
+    { off: (key) => keyboard || moving || ((paneOpen || changes) && key !== "f") },
   );
   // Ctrl+D and Ctrl+U page through it (listed by hand in lib/shortcuts.ts).
   useEffect(() => {
