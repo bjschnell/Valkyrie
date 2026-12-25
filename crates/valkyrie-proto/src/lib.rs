@@ -972,6 +972,13 @@ pub enum ClientMsg {
         req: ReqId,
         url: String,
     },
+    /// `Input` for a script (`valk send`), which has to know whether it was typed:
+    /// replies `Done`, or why the daemon refused it (backlog #616).
+    Type {
+        req: ReqId,
+        session: SessionId,
+        data: Vec<u8>,
+    },
     /// Types `text` into the agent in `session` as a prompt and submits it, and
     /// replies `Prompted` once a turn begins or none has after a few more Enters.
     Prompt {

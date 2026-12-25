@@ -1657,23 +1657,8 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                     let by = driver
                         .get_or_insert_with(|| registry.caller(peer).agent)
                         .clone();
-                    match registry.let_type(&s, from.as_deref(), by.as_deref(), &data) {
-                        Ok(()) => {
-                            // The user's Enter always goes; an agent's may wait.
-                            let held = match &by {
-                                Some(by) => registry.hold_keys(session, by, &data),
-                                None => {
-                                    if data.contains(&b'\r') && registry.wakes(session) {
-                                        registry.memory_taken(session);
-                                    }
-                                    false
-                                }
-                            };
-                            if !held {
-                                s.typed(data, by.as_deref());
-                            }
-                        }
-                        Err(why) => tracing::warn!(session, %why, "input dropped"),
+                    if let Err(why) = registry.type_into(&s, data, from.as_deref(), by.as_deref()) {
+                        tracing::warn!(session, %why, "input dropped");
                     }
                 }
                 continue;
@@ -2134,6 +2119,14 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             }
             ClientMsg::ReviewPr { req, url } => (req, registry.review_pr(url).await),
             ClientMsg::MergePr { req, url } => (req, registry.merge_pr(url, peer).await),
+            ClientMsg::Type { req, session, data } => {
+                let caller = registry.caller(peer);
+                let by = caller.agent.as_deref();
+                (
+                    req,
+                    registry.type_keys(session, data, caller.session.as_deref(), by),
+                )
+            }
             ClientMsg::Prompt { req, session, text } => {
                 let caller = registry.caller(peer);
                 let by = caller.agent.as_deref();
@@ -2767,6 +2760,45 @@ impl Registry {
             to.driven_by(agent);
         } else if !session::focus_report(data) {
             self.you_typed();
+        }
+        Ok(())
+    }
+
+    /// `ClientMsg::Type`: `ClientMsg::Input`, with an answer.
+    fn type_keys(
+        &self,
+        id: SessionId,
+        data: Vec<u8>,
+        from: Option<&Session>,
+        by: Option<&str>,
+    ) -> Result<Reply> {
+        let to = self.get(id)?;
+        anyhow::ensure!(!to.exited(), "session {id} has exited");
+        self.type_into(&to, data, from, by)?;
+        Ok(Reply::Done)
+    }
+
+    /// Types `data` into `to`, for `Input` and `Type` alike, where `let_type` lets
+    /// it. The user's Enter always goes; an agent's may wait for memory.
+    fn type_into(
+        &self,
+        to: &Session,
+        data: Vec<u8>,
+        from: Option<&Session>,
+        by: Option<&str>,
+    ) -> Result<()> {
+        self.let_type(to, from, by, &data)?;
+        let held = match by {
+            Some(by) => self.hold_keys(to.id, by, &data),
+            None => {
+                if data.contains(&b'\r') && self.wakes(to.id) {
+                    self.memory_taken(to.id);
+                }
+                false
+            }
+        };
+        if !held {
+            to.typed(data, by);
         }
         Ok(())
     }
