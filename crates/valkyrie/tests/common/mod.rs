@@ -3,6 +3,9 @@
 // Each test file compiles its own copy and uses what it needs of it.
 #![allow(dead_code)]
 
+#[cfg(target_os = "linux")]
+pub mod world;
+
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::Command;
