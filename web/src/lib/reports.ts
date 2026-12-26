@@ -4,8 +4,9 @@
 // latest, which waits in Needs you until it's opened or a later run ends. A
 // report is read once it's opened, and read ones leave the Inbox for History's
 // Reports tab.
-import type { JobView, RunReport, SessionInfo } from "../proto";
+import type { JobRunRecord, JobView, RunReport, SessionInfo } from "../proto";
 import { HOME } from "./fleet";
+import { span, startedBy, runLength, usageLine, when } from "./jobs";
 import { atHost, HOST_RE } from "./routes";
 
 /** The reports the Inbox lists: unread ones, newest first. */
@@ -87,9 +88,63 @@ export const allReports = (home: RunReport[], far: { host: string; reports: RunR
 /** A report's outcome, in a word or a few: "done", "asked a question", "exited 1". */
 export const outcome = (r: RunReport) => (r.ok ? "done" : (r.why ?? "failed"));
 
-/** The message's first line with words on it, for a row. */
+/** The outcome over an open report: "Done", "Failed: exited 1". A run that
+ * stopped on a question didn't fail. */
+export function outcomeHeading(r: RunReport): string {
+  if (r.ok) return "Done";
+  if (!r.why) return "Failed";
+  const stopped = ["asked a question", "stopped for a permission", "waits for input"].includes(r.why);
+  return stopped ? r.why[0].toUpperCase() + r.why.slice(1) : `Failed: ${r.why}`;
+}
+
+/** The message is a plain command's output, to show as it was printed: not an
+ * agent's markdown, nor what the daemon says of a run that never started or was
+ * lost. As the daemon's `RunReport::is_output`. */
+export const isOutput = (r: Pick<RunReport, "agent" | "why">) =>
+  r.agent === "generic" && !/^(couldn't start|lost:)/.test(r.why ?? "");
+
+/** What the message says first, in a line, for a row: a command's first line as
+ * printed, or an agent's first line of text without its markdown marks. A
+ * heading only counts when there's nothing else. As `RunReport::headline`. */
 export function headline(r: RunReport): string {
-  return r.message.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "";
+  const lines = r.message.split("\n").map((l) => l.trim());
+  if (isOutput(r)) return lines.find((l) => l.length > 0) ?? "";
+  let heading: string | null = null;
+  for (const line of lines) {
+    // Rules, table borders and fences have no words of their own.
+    if (/^(```|~~~)/.test(line) || !/[\p{L}\p{N}]/u.test(line)) continue;
+    const h = /^#{1,6} (.*)$/.exec(line);
+    if (!h) return plain(line);
+    heading ??= h[1];
+  }
+  return heading === null ? "" : plain(heading);
+}
+
+/** A line of markdown without its marks: a quote's or list item's, bold, code
+ * and links. What's in backticks stays as it is. */
+function plain(line: string): string {
+  let text = line.trim();
+  for (const mark of ["> ", "- ", "* ", "+ ", "[ ] ", "[x] "]) if (text.startsWith(mark)) text = text.slice(mark.length);
+  return text
+    .split("`")
+    .map((part, i) => (i % 2 ? part : part.replaceAll("**", "").replace(/\[([^[\]]*)\]\([^)]*\)/g, "$1")))
+    .join("");
+}
+
+/** What's known of the run a report is of, by name. Its trigger and tokens are
+ * in the job's history, so they need `run`; what isn't known is left out. */
+export function reportFacts(r: RunReport, run: JobRunRecord | null, host: string = HOME): [string, string][] {
+  const took = run ? runLength(run, r.at_ms) : r.started > 0 ? span(Math.max(0, Math.floor(r.at_ms / 1000) - r.started)) : "";
+  const facts: [string, string][] = [
+    ["Finished", when(r.at_ms)],
+    ["Took", took],
+    ["Started by", run ? startedBy[run.trigger] : ""],
+    ["Tokens", usageLine(run?.usage)],
+    ["Agent", r.agent === "generic" ? "" : r.agent],
+    ["Folder", r.cwd],
+    ["Host", host === HOME ? "" : host],
+  ];
+  return facts.filter(([, v]) => v !== "");
 }
 
 /** The session the run was, while it's still there. After a daemon restart another

@@ -409,6 +409,13 @@ fn a_box(dir: &Path, port: u16, tunnel: &str) -> Host {
     Host::parse("box").unwrap()
 }
 
+/// A port nobody listens on: bound, then let go.
+#[cfg(unix)]
+fn free_port() -> u16 {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    free.local_addr().unwrap().port()
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_tunnel_forwards_the_hosts_own_port_and_says_when_it_died() {
@@ -416,25 +423,26 @@ async fn a_tunnel_forwards_the_hosts_own_port_and_says_when_it_died() {
     let Some(dir) = apart(test, &[]) else {
         return;
     };
-    let port = web_app(0).await.port();
-    let holds = "echo 'channel 2: open failed' >&2; until [ -e gone ]; do sleep 0.05; done";
+    let port = free_port();
+    let holds = "echo valk-forwarded; echo 'channel 2: open failed' >&2
+        until [ -e gone ]; do sleep 0.05; done";
     let host = a_box(&dir, port, holds);
-    let mut tunnel = crate::hosts::Tunnel::open(&host).await.unwrap();
+    // The port must be free until `ssh` has it: only then does the web app answer.
+    let log = dir.join("log");
+    let ssh = move || std::fs::read_to_string(&log).unwrap_or_default();
+    let asked = ssh.clone();
+    tokio::spawn(async move {
+        while !asked().contains(" -N -L ") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        web_app(port).await;
+    });
+    let open = crate::hosts::Tunnel::open(&host);
+    let mut tunnel = soon("opened", open).await.unwrap();
     assert_eq!((tunnel.host.as_str(), tunnel.port), ("box", port));
     assert_eq!(tunnel.there, "127.0.0.1:9999".parse().unwrap());
     assert!(tunnel.alive());
-    // The port here answers from the start, so `open` can be done before its `ssh`
-    // has run.
-    let ssh = async {
-        loop {
-            let ssh = std::fs::read_to_string(dir.join("log")).unwrap();
-            if ssh.lines().count() == 3 {
-                return ssh;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    let ssh = soon("forwarded", ssh).await;
+    let ssh = ssh();
     let forward = format!(" -N -L 127.0.0.1:{port}:127.0.0.1:9999 box");
     assert!(ssh.trim_end().ends_with(&forward), "{ssh}");
     let calls = ssh.lines().filter(|l| l.contains("BatchMode=yes"));
@@ -454,8 +462,11 @@ async fn a_tunnel_that_cant_open_says_what_ssh_said() {
     let Some(dir) = apart("a_tunnel_that_cant_open_says_what_ssh_said", &[]) else {
         return;
     };
-    // Nothing answers on port 1.
-    let host = a_box(&dir, 1, "echo 'bind: Address already in use' >&2; exit 255");
+    let host = a_box(
+        &dir,
+        free_port(),
+        "echo 'bind: Address already in use' >&2; exit 255",
+    );
     let open = async |host| match crate::hosts::Tunnel::open(host).await {
         Ok(_) => panic!("it opened"),
         Err(e) => format!("{e:#}"),

@@ -140,7 +140,7 @@ pub(crate) fn report_rows(reports: &[RunReport]) -> Vec<Row> {
         })
         .map(|r| Row {
             title: format!("{} · {}", r.job, crate::reports::outcome(r)),
-            line: r.headline().to_owned(),
+            line: r.headline(),
             at_ms: r.at_ms,
             unread: !r.read,
             live: None,

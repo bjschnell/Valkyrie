@@ -51,3 +51,17 @@ export function Loading({ rows = 4 }: { rows?: number }) {
     </div>
   );
 }
+
+/** Named facts side by side, over what they're about: a report's run, a job. */
+export function Facts({ facts }: { facts: [string, string][] }) {
+  return (
+    <dl className="facts">
+      {facts.map(([k, v]) => (
+        <div key={k}>
+          <dt>{k}</dt>
+          <dd className={k === "Folder" || k === "Env file" ? "mono" : undefined}>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
