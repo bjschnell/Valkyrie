@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Watch: up to four sessions' conversations side by side, on any machine.
 import { afterEach, describe, expect, it } from "vitest";
-import { agent, closePage, openPage, screen, within, type Page } from "../screen.testkit";
+import { agent, closePage, fireEvent, openPage, screen, within, type Page } from "../screen.testkit";
 
 let page: Page;
 const PROMPT = "Do you want to run it?\n\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
@@ -80,6 +80,13 @@ describe("the tiles", () => {
     await page.press("{Enter}");
     expect(box.value).toBe("  ");
     await page.fill(box, "try again");
+    // The Enter that takes an input method's word isn't a send.
+    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    expect(box.value).toBe("try again");
+    await waits(1);
+    await page.press("2");
+    expect(page.home.typed(1)).toEqual([]);
+    await page.fill(box, "try again");
     await page.press("{Enter}");
     expect(page.home.typed(1)).toContain("try again");
     expect(box.value).toBe("");
@@ -141,6 +148,8 @@ describe("other machines'", () => {
     expect([page.home.typed(1), page.box.typed(1)]).toEqual([[], ["\r"]]);
     await page.press("{Enter}");
     expect(page.hash()).toBe("#/s/1@box");
+    await page.push(page.box, { t: "queue", items: [] });
+    expect(within(tile("far")).queryByRole("button", { name: /Yes/ })).toBeNull();
     await page.click("Stop watching far");
     expect(page.box.got("board").at(-1)).toMatchObject({ session: 1, on: false });
     expect(page.home.got("board")).toEqual([]);
@@ -170,6 +179,14 @@ describe("other machines'", () => {
     await page.press("{Escape}");
     expect(screen.queryByRole("list")).toBeNull();
     expect(page.hash()).toBe("#/s/3@box");
+  });
+
+  it("are answered there with a tap", async () => {
+    await open({ home: [on(1, 2)], box: [on(1, 1, { name: "far" })] });
+    await waits(1, page.box);
+    await page.user.click(within(tile("far")).getByRole("button", { name: /No/ }));
+    await page.pass(200);
+    expect([page.home.typed(1), page.box.typed(1)]).toEqual([[], ["\x1b[B", "\r"]]);
   });
 
   it("go when their machine does", async () => {

@@ -43,6 +43,9 @@ describe("moving a chat", () => {
     expect(sent()).toMatchObject({ session: 3, cwd: "/home/u/web", agent: "claude", profile: null, summary: "Build it here.", transcript: true });
     expect(closed).toHaveBeenCalled();
     expect(page.hash()).toBe("#/s/12");
+    // Remembered, for the next session started there.
+    const { rememberedRan, lastRepo } = await import("./Composer");
+    expect([lastRepo(), rememberedRan()["/home/u/web"]?.agent]).toEqual(["/home/u/web", "claude"]);
   });
 
   it("takes the agent, the steering and no transcript when you say so", async () => {
@@ -112,7 +115,8 @@ describe("moving a chat", () => {
     expect(closed).toHaveBeenCalledTimes(1);
     await page.user.click(dialog);
     expect(closed).toHaveBeenCalledTimes(2);
-    await page.turn(<button>before</button>);
+    await page.turn(<><button>before</button></>);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "before" }));
     expect(page.home.got("move_chat")).toEqual([]);
   });
 

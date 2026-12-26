@@ -155,6 +155,13 @@ describe("the timeline", () => {
     await back("a week");
   };
 
+  it("calls one stuck that waits on something else than your answer", async () => {
+    await open(setup);
+    await page.push(page.home, { t: "queue", items: [{ session: 7, name: "s7", status: agent(7, { status: { state: "review_ready" } }).status }] });
+    await back("a week");
+    expect(row("did c").textContent).toMatch(/^stuck/);
+  });
+
   it("holds sessions and the supervisor's steps, newest first by day", async () => {
     await week();
     expect(names()).toEqual(["nudged s7", "merged it", "did a", "did c", "the headlines", "did e", "did f", "did b"]);
@@ -203,7 +210,10 @@ describe("the timeline", () => {
 
   it("keeps work, chats or job runs", async () => {
     await week();
+    await page.press("j");
+    expect(document.querySelector(".picked")).toBeTruthy();
     await page.click("work", "radio");
+    expect(document.querySelector(".picked")).toBeNull();
     expect(names()).toEqual(["nudged s7", "merged it", "did a", "did c", "did b"]);
     await page.click("chats", "radio");
     expect(names()).toEqual(["did e", "did f"]);
@@ -243,6 +253,7 @@ describe("the timeline", () => {
   it("reads what the supervisor did again once you've answered it", async () => {
     await open(setup);
     const asked = page.home.got("supervisor_log").length;
+    expect(asked).toBe(1);
     await page.push(page.home, { t: "items", items: [], launches: [{ project: "/r/api", id: 1, number: 1, title: "x" }] });
     expect(page.home.got("supervisor_log").length).toBe(asked + 1);
   });
@@ -339,6 +350,10 @@ describe("searching", () => {
     page.home.answers.search = found([]);
     await search("other");
     expect(screen.queryByRole("button", { name: /^Search/ })).toBeNull();
+    // Another window is that window again, not everything.
+    await back("3 days");
+    await page.pass(400);
+    expect(page.home.got("search").at(-1)!.since_ms).not.toBeNull();
   });
 
   it("says why it failed, and tries again", async () => {
@@ -367,11 +382,16 @@ describe("searching", () => {
   it("covers the other machines, and says which didn't answer", async () => {
     await open({ box: true });
     page.home.answers.search = found([hit("x")]);
-    page.box.answers.search = found([hit("far", { session: 2, last_ms: NOON })]);
+    page.box.answers.search = found([hit("far", { session: 2, last_ms: NOON }), hit("over")]);
     await search("code");
     expect(row("hit far").textContent).toContain("box");
     await tap("hit far");
     expect(page.hash()).toBe("#/s/2@box");
+    page.box.answers.spawn = { t: "session", info: { id: 6 } };
+    await page.user.click(row("hit over").querySelector("button")!);
+    await page.pass();
+    expect(page.hash()).toBe("#/s/6@box");
+    expect([page.home.got("spawn").length, page.box.got("spawn").length]).toEqual([0, 1]);
     await page.drop(page.box);
     await page.pass(400);
     expect(names()).toEqual(["hit x"]);

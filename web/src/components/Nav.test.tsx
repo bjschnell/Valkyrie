@@ -29,7 +29,10 @@ describe("the sections", () => {
     await page.click("New session");
     expect(page.hash()).toBe("#/new");
     await page.turn(<Rail at="chat" />);
+    document.body.insertAdjacentHTML("beforeend", '<textarea class="composer-text"></textarea>');
     await page.click("New chat");
+    expect(document.activeElement!.className).toBe("composer-text");
+    document.querySelector(".composer-text")!.remove();
     expect(page.hash()).toBe("#/chat");
   });
 
@@ -92,6 +95,14 @@ describe("a section's tabs", () => {
     expect(tap()).toBe(false);
     location.hash = "#/history/x";
     expect(tap()).toBe(true);
+  });
+
+  it("mark the one the page names when the address doesn't", async () => {
+    page = await openPage();
+    const { HISTORY_TABS, SectionTabs } = await import("./Nav");
+    location.hash = "#/s/1";
+    await page.show(<SectionTabs tabs={HISTORY_TABS} label="History" at="#/history/reports" />);
+    expect(current()).toBe("Reports");
   });
 
   it("count the features and sessions watched", async () => {
@@ -166,10 +177,11 @@ describe("the palette", () => {
   it("keeps the row picked when more arrive above it", async () => {
     await open();
     await find("accept");
-    await page.press("{ArrowDown}");
     const was = picked();
     await page.push(page.home, { t: "proposals", items: [{ ...decision, id: 6, title: "Another" }, decision] });
     expect(picked()).toBe(was);
+    fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+    expect(closed).not.toHaveBeenCalled();
   });
 
   it("runs actions: the sheet, the orchestrator, a look, accepting", async () => {
@@ -198,7 +210,7 @@ describe("the palette", () => {
     window.dispatchEvent(new Event("hashchange"));
     expect(closed).toHaveBeenCalledTimes(2);
     await page.turn(<><button>before</button></>);
-    expect(document.activeElement!.textContent).toBe("before");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "before" }));
   });
 });
 
@@ -207,7 +219,10 @@ describe("the shortcuts sheet", () => {
     page = await openPage();
     const closed = vi.fn();
     const { Shortcuts } = await import("./Shortcuts");
-    await page.show(<Shortcuts page="inbox" onClose={closed} />);
+    await page.show(<><button>before</button></>);
+    screen.getByRole("button").focus();
+    await page.turn(<><button>before</button><Shortcuts page="inbox" onClose={closed} /></>);
+    (document.activeElement as HTMLElement).blur();
     const sections = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(sections.length).toBeGreaterThan(1);
     expect(document.querySelectorAll("kbd").length).toBeGreaterThan(10);
@@ -218,6 +233,8 @@ describe("the shortcuts sheet", () => {
     await page.user.click(dialog);
     window.dispatchEvent(new Event("hashchange"));
     expect(closed).toHaveBeenCalledTimes(2);
+    await page.turn(<><button>before</button></>);
+    expect(document.activeElement).toBe(screen.getByText("before"));
   });
 });
 
@@ -269,6 +286,10 @@ describe("a toast", () => {
     await page.pass();
     await page.click("claude filed #9");
     expect(did).toEqual(["decline", "open"]);
+    expect(shown()).toBe(false);
+    page.store.useApp.setState({ toast: { text: "Read this", at: Date.now(), ms: 9_000 } as never });
+    await page.pass(8_000);
+    expect(shown()).toBe(true);
   });
 });
 

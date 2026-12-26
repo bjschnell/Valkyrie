@@ -126,17 +126,20 @@ describe("one report", () => {
   it("finds its run in the job's history when it isn't the last", async () => {
     page = undefined as never;
     await open({ reports: [report(1)], jobs: [job("news", run(2))] });
-    page.home.answers.jobs = { t: "job_runs", runs: [run(2), run(1, { trigger: "manual" })] };
+    page.home.answers.jobs = { t: "job_runs", runs: [run(2), run(1, { trigger: "now" })] };
     const { ReportView } = await import("./Reports");
     await page.show(<ReportView id={1} />);
     expect(page.home.got("jobs").at(-1)).toMatchObject({ action: { do: "history", name: "news" } });
-    expect(page.text()).toContain("Started by");
+    expect(page.text()).toContain("Started byyou");
     expect(button("Reply")!.className).toBe("primary");
   });
 
   it("starts a chat about it", async () => {
     await show({ reports: [report(1)] });
+    document.body.insertAdjacentHTML("beforeend", '<textarea class="composer-text"></textarea>');
     await page.click("Reply");
+    expect(document.activeElement!.className).toBe("composer-text");
+    document.querySelector(".composer-text")!.remove();
     expect(page.hash()).toBe("#/chat");
     const { composerDraft } = await import("./Composer");
     expect(composerDraft()).toMatch(/^About the report from job "news" \(done, .*\):\n\n> # News\n>\n> All \*\*fine\*\*\n\n$/);
@@ -165,6 +168,29 @@ describe("one report", () => {
     expect(page.hash()).toBe("#/report/7");
     await page.click("All reports");
     expect(page.hash()).toBe("#/history/reports");
+  });
+
+  it("on another machine is run again there", async () => {
+    await open({ far: [report(1, { ok: false })], reports: [] });
+    await page.push(page.box, { t: "jobs", jobs: [job("news", run(2))] });
+    page.box.answers.jobs = { t: "job_runs", runs: [run(1)] };
+    const { ReportView } = await import("./Reports");
+    await page.show(<ReportView id={1} host="box" />);
+    expect(page.text()).toContain("Started by");
+    await page.click("Run again");
+    expect(page.box.got("jobs").map((m) => (m.action as { do: string }).do)).toEqual(["history", "run"]);
+    expect(page.home.got("jobs")).toEqual([]);
+  });
+
+  it("is marked read once the daemon can hear it", async () => {
+    await open({ reports: [report(1)] });
+    page.store.useApp.setState({ status: "reconnecting" });
+    const { ReportView } = await import("./Reports");
+    await page.show(<ReportView id={1} />);
+    expect(marked()).toEqual([]);
+    page.store.useApp.setState({ status: "open" });
+    await page.pass();
+    expect(marked()).toEqual([1]);
   });
 
   it("on another machine is read there, or says it isn't connected", async () => {

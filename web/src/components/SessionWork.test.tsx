@@ -62,10 +62,13 @@ describe("a session's work", () => {
     await page.pass();
     const buttons = [...document.querySelectorAll<HTMLElement>(".work-row")];
     buttons[0].focus();
+    const pageKeys: string[] = [];
+    window.addEventListener("keydown", (e) => pageKeys.push(e.key));
     await page.press("jj{ArrowDown}j");
     expect(document.activeElement).toBe(buttons[3]);
     await page.press("k{ArrowUp}x");
     expect(document.activeElement).toBe(buttons[1]);
+    expect(pageKeys).toEqual(["x"]);
     await page.press("{Escape}");
     expect(rows()).toEqual([]);
   });
@@ -220,20 +223,46 @@ describe("its changes, in a pane", () => {
     expect([isOpen("a.ts"), isOpen("b.ts")]).toEqual([true, false]);
     await page.press("k{Enter}");
     expect(isOpen("a.ts")).toBe(false);
+    const pageKeys: string[] = [];
+    window.addEventListener("keydown", (e) => pageKeys.push(e.key));
     await page.press("{Enter}CD{Escape}{Control>}j{/Control}x");
     expect(isOpen("a.ts")).toBe(true);
+    expect(pageKeys).toEqual(["Control", "j", "x"]);
+    await page.press("{Enter}{Enter}");
+    expect([isOpen("a.ts"), isOpen("b.ts")]).toEqual([true, false]);
     expect(did).toEqual(["close", "docs", "close"]);
     // Enter on a control is the control's.
-    await page.user.click(head("b.ts"));
+    screen.getByRole("button", { name: "Close" }).focus();
     await page.press("{Enter}");
-    expect(isOpen("b.ts")).toBe(false);
+    expect(did).toHaveLength(4);
+    expect(isOpen("a.ts")).toBe(true);
+    (document.activeElement as HTMLElement).blur();
     document.body.insertAdjacentHTML("beforeend", "<input id=other><dialog open></dialog>");
     await page.press("{Escape}");
     document.querySelector("dialog")!.remove();
     document.querySelector<HTMLElement>("#other")!.focus();
     await page.press("{Escape}");
-    expect(did).toHaveLength(3);
+    expect(did).toHaveLength(4);
     document.querySelector("#other")!.remove();
+  });
+
+  it("keeps the files you closed closed, and a pick on a file, as it reads again", async () => {
+    await open();
+    await page.press("{Enter}j");
+    page.http["/api/review/1"] = diff([file("a.ts")]);
+    await page.pass(5_000);
+    expect(isOpen("a.ts")).toBe(false);
+    await page.press("{Enter}");
+    expect(isOpen("a.ts")).toBe(true);
+  });
+
+  it("isn't read while the page is hidden", async () => {
+    await open();
+    const before = reads();
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await page.pass(10_000);
+    expect(reads()).toBe(before);
+    seen.mockRestore();
   });
 
   it("says when there are none, no repository, or why not", async () => {

@@ -15,7 +15,7 @@ valkyrie-web = 94.4
 
 # web/src by folder, or the screens, half of them untested yet, would hide a drop in the
 # rest. "web/src" is the files right in it. These don't vary, so they're exact.
-"web/src" = 81.2
-"web/src/components" = 77.4
-"web/src/lib" = 94.1
+"web/src" = 81.4
+"web/src/components" = 89.6
+"web/src/lib" = 94.7
 "web/src/net" = 100
