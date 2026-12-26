@@ -3,7 +3,7 @@
 // keys that work from anywhere.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
-import { agent, closePage, NOON, openPage, screen, type Page, type Size } from "./screen.testkit";
+import { agent, closePage, fireEvent, NOON, openPage, screen, type Page, type Size } from "./screen.testkit";
 import { item } from "./store.testkit";
 
 let page: Page;
@@ -189,7 +189,7 @@ describe("the layout", () => {
     vi.stubGlobal("matchMedia", (q: string) => (q.includes("reduced-motion") ? { ...real(q), matches: false, addEventListener() {}, removeEventListener() {} } : real(q)));
     const kinds: (string | undefined)[] = [];
     (document as { startViewTransition?: unknown }).startViewTransition = (f: () => void) => {
-      kinds.push(document.documentElement.dataset.nav ?? document.documentElement.className);
+      kinds.push(document.documentElement.dataset.vt);
       f();
       const done = Promise.resolve();
       return { finished: done, ready: done, updateCallbackDone: done, skipTransition() {} };
@@ -197,12 +197,28 @@ describe("the layout", () => {
     await page.user.click(screen.getByRole("button", { name: "Backlog" }));
     await settle();
     expect(heading()).toBe("Backlog");
+    await page.user.click(screen.getByRole("button", { name: "New item" }));
+    await settle();
+    await page.user.click(screen.getByRole("button", { name: "Backlog" }));
+    await settle();
+    expect(kinds).toEqual(["fade", "forward", "back"]);
     const taps = kinds.length;
-    expect(taps).toBe(1);
     await page.press("gh");
     await settle();
     expect(heading()).toBe("History");
     expect(kinds).toHaveLength(taps);
+  });
+});
+
+describe("beside the list", () => {
+  it("shows the composer when nothing waits, and puts the keyboard on what opens", async () => {
+    await open({ sessions: [agent(1)] });
+    expect(pane()!.querySelector(".home-pane")).toBeTruthy();
+    await go("#/s/1");
+    expect(pane()!.contains(document.activeElement)).toBe(true);
+    // Leaving it stops watching it.
+    await go("#/backlog");
+    expect(page.state().openId).toBeNull();
   });
 });
 
@@ -301,6 +317,27 @@ describe("the keys that work anywhere", () => {
     page.store.useApp.setState({ status: "unpaired" });
     await page.pass();
     expect(dialog("Keyboard shortcuts")).toBeNull();
+    expect(document.documentElement.className).not.toContain("with-rail");
+    // Nor is either there once it's paired again.
+    page.store.useApp.setState({ status: "open" });
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await page.press("{Control>}k{/Control}");
+    fireEvent.keyDown(document.activeElement!, { key: "k", code: "KeyK", ctrlKey: true, repeat: true });
+    expect(dialog("Command palette")).toBeTruthy();
+    page.store.useApp.setState({ status: "unpaired" });
+    await page.pass();
+    page.store.useApp.setState({ status: "open" });
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("g is the page's own on a session's changes", async () => {
+    await open({ size: "desktop", sessions: [agent(1)] });
+    page.http["/api/review/1"] = { body: { root: "/r", branch: "fix-login", files: [], omitted: 0 } };
+    await go("#/s/1/review");
+    await page.press("gb");
+    expect(page.hash()).toBe("#/s/1/review");
   });
 
   it("? opens the shortcuts of this page, and shuts them", async () => {
@@ -317,7 +354,10 @@ describe("the keys that work anywhere", () => {
     const first = page.hash();
     expect(first).toMatch(/^#\/s\/\d$/);
     await settle();
+    const stepped = vi.spyOn(location, "replace");
     await alt("n", "KeyN");
+    // One place in the browser's history, not a trail.
+    expect(stepped).toHaveBeenCalledWith("#/s/3");
     await settle();
     expect(page.hash()).toBe("#/s/3");
     await alt("p", "KeyP");

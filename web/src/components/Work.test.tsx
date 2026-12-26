@@ -114,10 +114,21 @@ describe("what's in flight", () => {
     expect(screen.queryByRole("region", { name: "Feature: Pairing" })).toBeNull();
   });
 
+  it("forgets one machine's pull requests on another", async () => {
+    await open({ box: true, prs: [{ url: PR(9), project: "/r/api", state: "red", detail: "lint failed" }] });
+    page.box.answers.supervisor_watch = new Error("unknown request");
+    await page.push(page.box, { t: "items", items: [it_(1, "Theirs", { boot: 0, pr: PR(9) })] });
+    page.store.pickHost("box");
+    await page.pass();
+    expect(branch("Theirs").getAttribute("aria-label")).toContain("Waiting: PR #9 open");
+  });
+
   it("names a chain by its first, with no orchestrator to start", async () => {
     await open({ items: [it_(1, "First", { pr: PR(1) }), it_(2, "Second", { pr: PR(2), blocked_by: [1] })] });
     expect(feature("Chain: First")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+    await page.press("jj");
+    expect(picked()).toBe("2");
   });
 
   it("counts what it leaves out", async () => {
@@ -165,6 +176,14 @@ describe("the keys", () => {
     await page.press("jl");
     expect(document.querySelector(".features .picked")).toBeTruthy();
     expect(page.text()).toContain("list, tree");
+    await page.turn(<Work tab="flow" />);
+    expect(picked()).toBeNull();
+    await page.press("j");
+    await page.turn(<Work tab="features" />);
+    await page.turn(<Work tab="flow" />);
+    expect(picked()).toBeNull();
+    await page.turn(<Work tab="features" />);
+    await page.press("jl");
     await page.press("{Escape}{Escape}h{Enter}");
     expect(document.querySelector(".features")).toBeTruthy();
   });
@@ -222,6 +241,9 @@ describe("starting a feature's orchestrator", () => {
   it("is left by Keep driving or a tap beside it", async () => {
     await open();
     await page.click("Start");
+    // The page's keys wait.
+    await page.press("n");
+    expect(page.hash()).toBe("");
     await page.click("Keep driving");
     expect(sheet()).toBeNull();
     await page.click("Start");

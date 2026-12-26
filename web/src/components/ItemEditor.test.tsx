@@ -132,6 +132,16 @@ describe("its files", () => {
     expect(added()).toMatchObject([{ attachments: ["/up/log.txt", "/up/c.txt"] }]);
   });
 
+  it("are waited for before it's saved", async () => {
+    await open();
+    page.http["/api/upload?name=log.txt"] = { body: { path: "/up/log.txt" } };
+    await page.fill(what(), "With a file");
+    fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [file("log.txt")] } });
+    expect(button("Save").disabled).toBe(true);
+    await page.pass(50);
+    expect(button("Save").disabled).toBe(false);
+  });
+
   it("leaves pasted and dropped text to the field", async () => {
     await open();
     expect(fireEvent.paste(what(), { clipboardData: { files: [] } })).toBe(true);

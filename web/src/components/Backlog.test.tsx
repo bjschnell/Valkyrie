@@ -145,6 +145,14 @@ describe("narrowing it", () => {
     expect(page.local.getItem("valk.backlog.repo")).toBeNull();
   });
 
+  it("keeps the kind, and has no repository to pick with only one", async () => {
+    await open({ items: BOARD.slice(0, 7) });
+    expect(screen.queryByRole("radiogroup", { name: "Repository" })).toBeNull();
+    await page.user.selectOptions(screen.getByRole("combobox", { name: "Kind" }), "feature");
+    expect(titles()).toEqual(["Search is slow"]);
+    expect(page.local.getItem("valk.backlog.kind")).toBe("feature");
+  });
+
   it("opens as it was left, unless that repository's gone", async () => {
     await open({ keep: { "valk.backlog.repo": "/r/web", "valk.backlog.kind": "chore" } });
     expect(titles()).toEqual(["On the web"]);
@@ -200,6 +208,11 @@ describe("narrowing it", () => {
     await page.fill(box(), "#7");
     expect(titles()).toEqual(["Was done"]);
     expect(screen.getByRole("tab", { selected: true }).textContent).toBe("Done1");
+    // Also with another that only mentions it, in the lane it would open on.
+    closePage();
+    await open({ size: "phone", items: [it_(4, "Fix 7 tabs", { sessions: [7] }), it_(7, "Was done", { status: "shipped" })] });
+    await page.fill(box(), "7");
+    expect(titles()).toEqual(["Was done"]);
   });
 });
 
@@ -222,6 +235,13 @@ describe("the keys", () => {
     expect(card()).toBeNull();
     await page.press("{Enter}{Escape}");
     expect([card(), cursor()]).toEqual([null, null]);
+  });
+
+  it("stay in the lane on show when there's one", async () => {
+    await open({ size: "phone" });
+    await page.press("jjjj");
+    expect([null, "Being built"]).toContain(cursor());
+    expect(titles()).toEqual(["Asks", "Being built"]);
   });
 
   it("go to a new item, and home", async () => {
@@ -268,10 +288,18 @@ describe("its order", () => {
 
   it("isn't changed under a search", async () => {
     await open();
-    await page.fill(box(), "login");
+    await page.fill(box(), "api");
+    expect(titles(lane("Up next"))).toHaveLength(3);
     await page.press("{Enter}>");
     expect(page.toast()).toBe("Clear the search to reorder");
     expect(document.querySelector(".item-grip")).toBeNull();
+  });
+
+  it("moves the open card when there's no cursor", async () => {
+    await open();
+    await tap("Search is slow");
+    await page.press("<");
+    expect(titles(lane("Up next"))[0]).toBe("Search is slow");
   });
 
   it("is moved from the card too, and put back by priority", async () => {
@@ -321,6 +349,23 @@ describe("dragging a card by its grip", () => {
     expect(mark("One")).not.toContain("lifted");
     await settle();
     expect(changes()).toEqual([[1, { do: "place", to: { at: "after", id: 3 } }]]);
+  });
+
+  it("goes past an item with all its pieces", async () => {
+    await open({ items: [it_(1, "One"), it_(2, "Two"), it_(3, "Piece", { parent: 2 }), it_(4, "Four")] });
+    expect(titles()).toEqual(["One", "Two", "Piece", "Four"]);
+    layOut();
+    const g = grip("One");
+    fireEvent.pointerDown(g, at(225));
+    fireEvent.pointerMove(g, at(290));
+    expect(mark("Four")).not.toContain("drop");
+    // Other keys leave the drag be.
+    await page.press("x");
+    fireEvent.pointerMove(g, at(310));
+    expect(mark("Four")).toContain("drop-over");
+    fireEvent.pointerUp(g, at(310));
+    await page.pass();
+    expect(titles()).toEqual(["Two", "Piece", "One", "Four"]);
   });
 
   it("does nothing when let go where it was, cancelled, or with another button", async () => {
@@ -448,6 +493,13 @@ describe("shipping what's merged", () => {
     await page.click("Ship merged");
     expect(button("Ship #6")).toBeTruthy();
     await page.pass(8_100);
+    expect(button("Ship merged")).toBeTruthy();
+  });
+
+  it("leaves out what the board isn't showing", async () => {
+    await open({ keep: { "valk.backlog.repo": "/r/api" } });
+    page.home.answers.ship_merged = { t: "shipped", shipped: [{ id: 10, number: 10, title: "On the web" }], kept: [] };
+    await page.click("Ship merged");
     expect(button("Ship merged")).toBeTruthy();
   });
 

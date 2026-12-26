@@ -62,6 +62,9 @@ it("goes where a tapped notification says", async () => {
 it("fits what's left above the keyboard", async () => {
   await load("#/settings");
   expect([height(), keyboard()]).toEqual(["800px", false]);
+  // The browser's own bar, not the keyboard.
+  fit({ height: 700 });
+  expect([height(), keyboard()]).toEqual(["700px", false]);
   fit({ height: 450 });
   expect([height(), keyboard()]).toEqual(["450px", true]);
   // Pinched, it's the zoom that's smaller.
@@ -80,6 +83,8 @@ it("keeps a full-height page where it is, and lets the others scroll", async () 
   const full = document.createElement("div");
   full.className = "launcher-page";
   document.body.append(full);
+  fit({ offsetTop: 0 });
+  expect(scrolled).not.toHaveBeenCalled();
   fit({ offsetTop: 40 });
   expect(scrolled).toHaveBeenCalledWith(0, 0);
   full.remove();
