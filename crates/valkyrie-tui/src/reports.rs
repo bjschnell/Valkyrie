@@ -7,11 +7,11 @@
 //! `c` replies: a new chat that opens with the report quoted (#526).
 
 use crate::theme::Theme;
-use crate::{age, fit, next_key};
+use crate::{age, fit, jobs, next_key};
 use ratatui::style::{self, Stylize};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
-use valkyrie_proto::{JobView, RunReport, SessionId};
+use valkyrie_proto::{JobRunRecord, JobView, RunReport, SessionId};
 
 /// What a key on the page asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +56,8 @@ pub(crate) struct Page {
     /// to the list.
     from_inbox: bool,
     scroll: usize,
+    /// The report whose run was looked for, and the run if it was found.
+    run: Option<(u64, Option<JobRunRecord>)>,
 }
 
 /// A report's outcome, in a word or a few: "done", "asked a question".
@@ -65,6 +67,85 @@ pub(crate) fn outcome(r: &RunReport) -> String {
         (Some(why), false) => why.clone(),
         (None, false) => "failed".into(),
     }
+}
+
+/// The outcome over an open report: "Done", "Failed: exited 1". A run that
+/// stopped on a question didn't fail.
+fn heading(r: &RunReport) -> String {
+    match &r.why {
+        _ if r.ok => "Done".into(),
+        Some(why) if why == "asked a question" => "Asked a question".into(),
+        Some(why) if why == "stopped for a permission" => "Stopped for a permission".into(),
+        Some(why) if why == "waits for input" => "Waits for input".into(),
+        Some(why) => format!("Failed: {why}"),
+        None => "Failed".into(),
+    }
+}
+
+/// What's known of the run a report is of, by name. Its trigger and tokens are
+/// in the job's history, so they need `run`; what isn't known is left out.
+fn facts(r: &RunReport, run: Option<&JobRunRecord>) -> Vec<(&'static str, String)> {
+    let took = match run {
+        Some(run) => jobs::length(run, r.at_ms),
+        None if r.started > 0 => jobs::span((r.at_ms / 1000).saturating_sub(r.started)),
+        None => String::new(),
+    };
+    let agent = if r.agent == "generic" { "" } else { &r.agent };
+    [
+        ("finished", jobs::when(r.at_ms)),
+        ("took", took),
+        (
+            "started by",
+            run.map(|r| jobs::started_by(r.trigger).to_owned())
+                .unwrap_or_default(),
+        ),
+        ("tokens", run.and_then(jobs::usage).unwrap_or_default()),
+        ("agent", agent.to_owned()),
+        ("folder", crate::short_path(&r.cwd)),
+    ]
+    .into_iter()
+    .filter(|(_, v)| !v.is_empty())
+    .collect()
+}
+
+/// Facts side by side, as many to a line as fit.
+fn fact_lines(facts: Vec<(&'static str, String)>, width: usize, t: &Theme) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = Vec::new();
+    for (name, value) in facts {
+        let value = fit(&value, width.saturating_sub(name.len() + 2));
+        let fact = [format!("{name} ").fg(t.muted), value.fg(t.fg)];
+        let wide: usize = fact.iter().map(Span::width).sum();
+        match lines.last_mut() {
+            Some(l) if l.width() + 3 + wide <= width => {
+                l.push_span(" · ".fg(t.muted));
+                l.spans.extend(fact);
+            }
+            _ => {
+                lines.push(Line::from(vec![Span::from(" ")]));
+                lines.last_mut().unwrap().spans.extend(fact);
+            }
+        }
+    }
+    lines
+}
+
+/// A command's output as printed, its spacing kept: a line too wide goes on
+/// under itself.
+fn output_lines(text: &str, width: usize, t: &Theme) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut row = String::new();
+        for c in line.chars() {
+            if Span::raw(format!("{row}{c}")).width() > width {
+                out.push(std::mem::take(&mut row));
+            }
+            row.push(c);
+        }
+        out.push(row);
+    }
+    out.into_iter()
+        .map(|l| Line::from(format!(" {l}").fg(t.fg)))
+        .collect()
 }
 
 /// The job a report is a run of, if it's among `jobs` (backlog #528): its
@@ -99,6 +180,17 @@ impl Page {
             from_inbox: true,
             ..Self::default()
         }
+    }
+
+    /// The report being read, if its run hasn't been looked for yet.
+    pub(crate) fn wants_run(&self) -> Option<u64> {
+        self.reading
+            .filter(|id| self.run.as_ref().is_none_or(|(of, _)| of != id))
+    }
+
+    /// The run report `id` is of, as far as it was found.
+    pub(crate) fn run_read(&mut self, id: u64, run: Option<JobRunRecord>) {
+        self.run = Some((id, run));
     }
 
     #[cfg(test)]
@@ -198,23 +290,21 @@ impl Page {
         let (title, lines, hints, around) = match (self.reading, reading) {
             (Some(_), Some(r)) => {
                 let color = if r.ok { t.done } else { t.blocked };
+                let run = self.run.as_ref().filter(|(id, _)| *id == r.id);
                 let mut lines = vec![
                     Line::default(),
-                    Line::from(vec![
-                        " ● ".fg(color),
-                        outcome(r).fg(color).bold(),
-                        format!(
-                            " · {} ago · {} in {}",
-                            age(r.at_ms, now_ms),
-                            r.agent,
-                            r.cwd.display()
-                        )
-                        .fg(t.muted),
-                    ]),
-                    Line::default(),
+                    Line::from(vec![" ● ".fg(color), heading(r).fg(color).bold()]),
                 ];
+                lines.extend(fact_lines(
+                    facts(r, run.and_then(|(_, run)| run.as_ref())),
+                    inner,
+                    t,
+                ));
+                lines.push(Line::default());
                 if r.message.is_empty() {
                     lines.push("   The run left no message.".fg(t.muted).into());
+                } else if r.is_output() {
+                    lines.extend(output_lines(&r.message, inner.saturating_sub(1), t));
                 } else {
                     let md = crate::markdown::render(&r.message, inner as u16, t);
                     lines.extend(md.lines.into_iter().map(|l| {
@@ -307,7 +397,7 @@ pub(crate) fn row(
     let room = width.saturating_sub(name.chars().count() + when.chars().count() + 9);
     let name_color = if r.read { t.secondary() } else { t.fg };
     // Padded, so ages line up at the right edge as the session rows' do.
-    let said = fit(r.headline(), room);
+    let said = fit(&r.headline(), room);
     let pad = room.saturating_sub(said.chars().count());
     let mut line = Line::from(vec![
         mark,

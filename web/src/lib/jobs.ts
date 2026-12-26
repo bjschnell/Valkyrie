@@ -38,8 +38,11 @@ export function runOutcome(r: JobRunRecord): string {
 }
 
 /** How long a run took (or has taken): "45s", "3m 05s", "1h 02m". */
-export function runLength(r: JobRunRecord, now: number): string {
-  const secs = Math.max(0, Math.round(((r.ended_ms ?? now) - r.started_ms) / 1000));
+export const runLength = (r: JobRunRecord, now: number) =>
+  span(Math.max(0, Math.round(((r.ended_ms ?? now) - r.started_ms) / 1000)));
+
+/** Seconds, as a run's length. */
+export function span(secs: number): string {
   if (secs < 60) return `${secs}s`;
   const m = Math.floor(secs / 60);
   if (m < 60) return `${m}m ${String(secs % 60).padStart(2, "0")}s`;
@@ -63,6 +66,16 @@ export const triggerLabel: Record<JobRunRecord["trigger"], string> = {
   now: "by hand",
   retry: "retry",
   fallback: "on the fallback model",
+  unknown: "",
+};
+
+/** Who or what started a run, on its report's page. */
+export const startedBy: Record<JobRunRecord["trigger"], string> = {
+  schedule: "schedule",
+  missed: "schedule, missed while down",
+  now: "you",
+  retry: "retry",
+  fallback: "fallback model",
   unknown: "",
 };
 
