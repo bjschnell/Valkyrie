@@ -866,6 +866,58 @@ h1[tabindex="-1"]:focus {
   }
 }
 
+/* What a session is dragged by (#638): in the age's place while the mouse is on the
+   row, beside the eye; on a touch screen always there, in the chevron's. */
+.row-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.row-grip svg {
+  width: 18px;
+  height: 18px;
+}
+
+.row-slot.lifted {
+  opacity: 0.5;
+}
+
+.row-slot.lifted > .row-grip {
+  cursor: grabbing;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row-grip {
+    right: 38px;
+    width: 32px;
+  }
+
+  .row-slot:not(:hover, .lifted) > .row-grip {
+    opacity: 0;
+  }
+
+  .row-slot.grippable:is(:hover, .lifted) > .row > .row-age {
+    visibility: hidden;
+  }
+}
+
+@media not all and (hover: hover) and (pointer: fine) {
+  .row-slot.grippable > .row > .row-age + svg {
+    visibility: hidden;
+  }
+}
+
 .row:active {
   background: var(--card);
 }
@@ -4581,7 +4633,7 @@ html.with-tabs .offline-banner {
 }
 
 /* Where it would land. */
-.item-slot:is(.drop-over, .drop-under)::after {
+:is(.item-slot, .row-slot):is(.drop-over, .drop-under)::after {
   content: "";
   position: absolute;
   inset: -1px 0 auto;
@@ -4590,8 +4642,17 @@ html.with-tabs .offline-banner {
   pointer-events: none;
 }
 
-.item-slot.drop-under::after {
+:is(.item-slot, .row-slot).drop-under::after {
   inset: auto 0 -1px;
+}
+
+/* Inside a session's row, which hides what's past its edge. */
+.row-slot.drop-over::after {
+  top: 0;
+}
+
+.row-slot.drop-under::after {
+  bottom: 0;
 }
 
 .item-order {

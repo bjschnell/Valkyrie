@@ -84,6 +84,8 @@ export const PAGE_KEYS = {
     Enter: "Open it",
     o: "Open it",
     Escape: "Close the picked item, back to the composer",
+    "<": "Move the picked session up, down the list, here and in the TUI's tabs",
+    ">": "Move the picked session up, down the list, here and in the TUI's tabs",
     r: "Review its changes",
     n: "New session: the composer beside the list (Enter starts the task in its own worktree, Esc leaves it and keeps what's typed), or the launcher",
     b: "Backlog",

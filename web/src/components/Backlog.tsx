@@ -132,6 +132,8 @@ const EDGE: Record<Lane, string> = {
   done: "",
 };
 
+const itemSlot = (id: number) => document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`);
+
 /**
  * The backlog (DESIGN §8.12): bugs, features and chores written down for later.
  * Each one starts an agent on itself in a worktree of its own, and its lane
@@ -285,7 +287,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     placeItem(id, at, host);
     if (selected !== null) setFollow(selected);
   };
-  const { mark, grip } = useReorder(drop);
+  const { mark, grip } = useReorder(itemSlot, drop);
   const step = (id: number | null, by: 1 | -1) => {
     if (id === null) return;
     if (searching) return toast("Clear the search to reorder");
