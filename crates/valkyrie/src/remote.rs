@@ -348,6 +348,11 @@ pub async fn web(host: &Host) -> Result<()> {
         );
     }
     let link = remote::pairing_link(host, Auth::Ask, &url, there).await?;
+    // Making it takes seconds. With the tunnel gone, whatever has the port now
+    // would get the code.
+    if let Some(status) = tunnel.try_wait()? {
+        bail!("the tunnel to {host} closed ({status}) before the browser could pair");
+    }
     if valkyrie_tui::open_link(&link).is_ok() {
         println!("opened {host}'s web app in your browser");
         println!("  (if it didn't open: {link})");
