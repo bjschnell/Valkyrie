@@ -314,6 +314,11 @@ describe("pasting and copying", () => {
     select([0, 1], [1, 2]);
     await key("C", { ctrlKey: true, shiftKey: true });
     expect(copied).toEqual(["ne\ntw"]);
+    // One that only touches a row's edge takes nothing of it, not even its line break.
+    select([0, 0], [1, 3]);
+    getSelection()!.getRangeAt(0).setStart(document.querySelector(".line")!, 1);
+    await key("C", { ctrlKey: true, shiftKey: true });
+    expect(copied[1]).toBe("two");
     expect(typed()).toBe("");
     await push(["one", "two"], {}, { rows: [{ y: 0, spans: [{ x: 0, text: "o".repeat(80) }], wrapped: true }, { y: 1, spans: [{ x: 0, text: "two" }] }], size: { cols: 80, rows: 2 } });
     select([0, 78], [1, 3]);
@@ -435,6 +440,19 @@ describe("its history", () => {
     await act(() => page.store.open(2));
     await push(["$ two"], {}, { session: 2 });
     expect(pre().textContent).toContain("$ two");
+  });
+
+  it("doesn't come back over the live screen when it answers late", async () => {
+    await open();
+    history();
+    await wheel(-5);
+    page.home.holding = true;
+    await wheel(-5);
+    await page.click(/^↓ Live/);
+    page.home.release();
+    await page.pass();
+    expect(pre().textContent).toContain("$ make");
+    expect(note()).toBeUndefined();
   });
 
   it("isn't a full-screen program's: it may take the wheel as arrows", async () => {
@@ -563,6 +581,17 @@ describe("a doc or a file it mentions", () => {
     // The click after a press elsewhere isn't one on the link.
     fireEvent.click(link("doc 8"));
     expect(opened).toHaveLength(3);
+  });
+
+  it("stays shut when the press selected text instead", async () => {
+    await open({ links: true, lines: ["wrote doc 8"] });
+    fireEvent.pointerDown(link("doc 8"), at(0, 0));
+    getSelection()!.selectAllChildren(link("doc 8"));
+    fireEvent.click(link("doc 8"));
+    expect(opened).toEqual([]);
+    getSelection()!.removeAllRanges();
+    await tap(link("doc 8"));
+    expect(opened).toEqual(["doc 8"]);
   });
 
   it("is only text elsewhere", async () => {

@@ -91,8 +91,10 @@ describe("the list", () => {
     await open({ box: true, jobs: [view("news")], boxJobs: [view("backup")] });
     await page.click("New job");
     expect(page.hash()).toBe("#/jobs/new");
+    await page.press("j");
     await page.user.selectOptions(screen.getByRole("combobox", { name: "Host" }), "box");
     await page.pass();
+    expect(picked()).toBeUndefined();
     expect(names().map((n) => n.split(" ")[0])).toEqual(["backup"]);
     await page.click("New job");
     expect(page.hash()).toBe("#/jobs/new@box");
@@ -428,6 +430,7 @@ describe("the card for a proposed job", () => {
     expect(within(document.querySelector<HTMLElement>(".card-head")!).getByText(/on box/)).toBeTruthy();
     await page.click("Approve");
     expect(screen.getByRole("alert").textContent).toBe("already answered");
+    expect(page.toast()).toBeUndefined();
     expect(acts()).toEqual([]);
     expect(acts(page.box)).toHaveLength(1);
     await page.click("Edit");

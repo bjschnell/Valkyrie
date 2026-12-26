@@ -88,6 +88,8 @@ describe("the list", () => {
     await page.click('Drop "Tidy"');
     await page.click(/^Start 1 agent$/);
     expect(spawned()).toMatchObject([{ command: ["codex", "Fix login"], cwd: WEB, worktree: "" }]);
+    // The next line there starts on it too.
+    expect((await import("./Composer")).rememberedRan()).toEqual({ [WEB]: { agent: "codex" } });
   });
 });
 
@@ -333,6 +335,13 @@ describe("dictating", () => {
     await page.click("Stop dictating");
     expect(box().readOnly).toBe(false);
     expect(box().value).toBe("");
+  });
+
+  it("stops when the sheet goes", async () => {
+    await start();
+    const stop = vi.spyOn(Speech.last, "stop");
+    await page.turn(<></>);
+    expect(stop).toHaveBeenCalled();
   });
 
   it.each([

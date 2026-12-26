@@ -99,6 +99,9 @@ describe("a session's changes", () => {
     closePage();
     await open({ info: { status: { state: "working", seen: false } } });
     expect(seen()).toEqual([]);
+    closePage();
+    await open({ info: { status: { state: "review_ready", seen: true } } });
+    expect(seen()).toEqual([]);
   });
 
   it.each([
