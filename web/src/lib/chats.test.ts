@@ -58,14 +58,23 @@ describe("chats", () => {
   });
 
   it("finds an ended chat's key by its folder and start (#498)", () => {
-    const s = { cwd: "/h/assistant", created_unix: 1_000 };
+    const s = { id: 4, cwd: "/h/assistant", created_unix: 1_000 };
     const list = [
-      past("w", { chat: false, cwd: "/h/assistant", started_ms: 1_000_400 }),
-      past("x", { cwd: "/h/other", started_ms: 1_000_400 }),
-      past("y", { cwd: "/h/assistant", started_ms: 1_000_400 }),
+      past("1000400000000-4", { chat: false, cwd: "/h/assistant", started_ms: 1_000_400 }),
+      past("1000400000001-4", { cwd: "/h/other", started_ms: 1_000_400 }),
+      past("1000400000002-4", { cwd: "/h/assistant", started_ms: 1_000_400 }),
     ];
-    expect(pastKeyOf(s, list)).toBe("y");
+    expect(pastKeyOf(s, list)).toBe("1000400000002-4");
     expect(pastKeyOf({ ...s, created_unix: 2_000 }, list)).toBeNull();
+  });
+
+  it("tells two chats started in the same second apart (#656)", () => {
+    const s = { id: 4, cwd: "/h/assistant", created_unix: 1_000 };
+    const other = past("1000400000000-14", { cwd: s.cwd, started_ms: 1_000_400 });
+    const own = past("1000500000000-4", { cwd: s.cwd, started_ms: 1_000_500 });
+    expect(pastKeyOf(s, [other, own])).toBe(own.key);
+    // Its own row isn't in yet: the other's is not a stand-in.
+    expect(pastKeyOf(s, [other])).toBeNull();
   });
 
   it("is unread only when its turn ended unseen and it's still running", () => {
