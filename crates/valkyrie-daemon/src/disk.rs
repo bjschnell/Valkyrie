@@ -65,7 +65,7 @@ pub(crate) fn read(paths: &[PathBuf]) -> Vec<LowDisk> {
         if seen.contains(&id) {
             continue;
         }
-        let Some((free, total)) = space(path) else {
+        let Some((free, total)) = stand_in().or_else(|| space(path)) else {
             continue;
         };
         seen.push(id);
@@ -94,6 +94,15 @@ fn device(path: &Path) -> Option<u64> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     root.as_os_str().to_ascii_lowercase().hash(&mut h);
     Some(h.finish())
+}
+
+/// In a debug build, the bytes free and in all that the file `$VALK_DISK_FREE`
+/// names says, for trying it out (as `VALK_MEMINFO`).
+fn stand_in() -> Option<(u64, u64)> {
+    let path = std::env::var_os("VALK_DISK_FREE").filter(|_| cfg!(debug_assertions))?;
+    let said = std::fs::read_to_string(path).ok()?;
+    let (free, total) = said.trim().split_once(' ')?;
+    Some((free.parse().ok()?, total.parse().ok()?))
 }
 
 /// The bytes free to an ordinary user and the size of the disk under `path`.
