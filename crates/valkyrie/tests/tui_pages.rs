@@ -222,9 +222,10 @@ fn a_job_is_added_run_paused_edited_and_removed() {
     t.press("p", &["· next "]);
     t.press("e", &["Edit tidy", "when 0 7 * * 1-5"]);
     t.press("\x150 9 * * *\r", &["0 9 * * * · next"]);
-    t.press("\r", &["swept 3 files"]);
+    // The list shows the report's first line too: wait for what only the report has.
+    t.press("\r", &["swept 3 files", "started by you"]);
     t.press(ESC, &["Runs · 1"]);
-    t.press("x", &["again"]);
+    t.press("x", &["x again removes tidy"]);
     t.press("x", &["None yet: n adds one"]);
 }
 
