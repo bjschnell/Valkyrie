@@ -137,8 +137,11 @@ export interface World {
   pass: (ms?: number) => Promise<void>;
 }
 
-/** A store connected to home and, unless `alone`, to box. */
-export async function start({ alone = false } = {}): Promise<World> {
+/** A store connected to home and, unless `alone`, to box. `page`: the test has a
+ * real DOM (`screen.testkit.tsx`), so only the network and storage are stood in
+ * for, and `window`, `document` and `location` here are the page's own. `ready`
+ * runs before the store connects. */
+export async function start({ alone = false, page = false, ready }: { alone?: boolean; page?: boolean; ready?: (w: Pick<World, "home" | "box" | "local" | "http">) => void } = {}): Promise<World> {
   vi.resetModules();
   vi.useFakeTimers();
   const daemons = new Map<string, Daemon>();
@@ -169,7 +172,7 @@ export async function start({ alone = false } = {}): Promise<World> {
     querySelectorAll: () => [],
   });
   const location = { protocol: "http:", host: "home", hash: "", reload: vi.fn() };
-  vi.stubGlobal(
+  if (!page) vi.stubGlobal(
     "window",
     Object.assign(win, {
       setTimeout: (f: () => void, ms: number) => setTimeout(f, ms),
@@ -179,16 +182,18 @@ export async function start({ alone = false } = {}): Promise<World> {
       matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     }),
   );
-  vi.stubGlobal("document", doc);
-  vi.stubGlobal("location", location);
-  vi.stubGlobal("HTMLInputElement", class {});
-  vi.stubGlobal("HTMLTextAreaElement", class {});
-  vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "#102030" }));
-  vi.stubGlobal("navigator", { onLine: true, userAgent: "", clipboard: { writeText: async (t: string) => void clipboard.push(t) } });
+  if (!page) {
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("location", location);
+    vi.stubGlobal("HTMLInputElement", class {});
+    vi.stubGlobal("HTMLTextAreaElement", class {});
+    vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "#102030" }));
+    vi.stubGlobal("navigator", { onLine: true, userAgent: "", clipboard: { writeText: async (t: string) => void clipboard.push(t) } });
+    vi.stubGlobal("requestAnimationFrame", (f: () => void) => frames.push(f));
+    vi.stubGlobal("cancelAnimationFrame", () => void (frames = []));
+  }
   vi.stubGlobal("localStorage", local);
   vi.stubGlobal("sessionStorage", storage({}));
-  vi.stubGlobal("requestAnimationFrame", (f: () => void) => frames.push(f));
-  vi.stubGlobal("cancelAnimationFrame", () => void (frames = []));
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     asked.push({ path, init });
     const { status = 200, body = {} } = http[path] ?? { status: 404 };
@@ -203,6 +208,7 @@ export async function start({ alone = false } = {}): Promise<World> {
     },
   );
 
+  ready?.({ home, box, local, http });
   const store = await import("./store");
   const pass = async (ms = 0) => void (await vi.advanceTimersByTimeAsync(ms));
   store.connect();
