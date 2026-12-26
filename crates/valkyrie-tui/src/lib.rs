@@ -1249,6 +1249,10 @@ impl App {
         if self.keys_page.is_some() {
             return self.keys_page_keys(&bytes);
         }
+        // `g b` opened it in this read.
+        if self.backlog.is_some() {
+            return self.backlog_keys(&bytes).await;
+        }
         if self.digest.is_some() {
             return self.digest_keys(&bytes).await;
         }
@@ -1460,19 +1464,36 @@ impl App {
                 continue;
             }
             Box::pin(self.on_home_key(key)).await;
-            // Or Find a session's, once its key opened it.
-            if self.switcher.is_some() {
-                return Box::pin(self.switcher_input(bytes[end..].to_vec())).await;
-            }
-            // The rest of the read is the backlog page's, once a key opened it.
-            if self.backlog.is_some() {
-                return self.backlog_keys(&bytes[end..]).await;
-            }
-            // Or the composer's, once `/` or `#` focused it.
-            if self.composing() {
-                return self.compose_keys(&bytes[end..]).await;
+            // The rest of the read goes to what the key opened: a page, a dialog,
+            // a prompt or a session. Home is behind it, out of sight (backlog #644).
+            let rest = &bytes[end..];
+            if !rest.is_empty() && !self.home_has_keys() {
+                // A mouse report the read cut off comes after these, not before.
+                let cut = std::mem::take(&mut self.partial);
+                Box::pin(self.on_input(rest.to_vec())).await;
+                self.partial.extend(cut);
+                return;
             }
         }
+    }
+
+    /// Nothing is over the home screen: its own keys act on what the user sees.
+    /// What `on_input` and `home_screen_keys` ask before they get to it.
+    fn home_has_keys(&self) -> bool {
+        self.view.is_none()
+            && !self.page_open()
+            && !self.help
+            && self.switcher.is_none()
+            && !self.mini_open()
+            && self.web_page.is_none()
+            && self.conn_page.is_none()
+            && self.keys_page.is_none()
+            && self.settings_cursor.is_none()
+            && self.renaming.is_none()
+            && self.reviewing.is_none()
+            && self.run.is_none()
+            && self.batch.is_none()
+            && !self.composing()
     }
 
     /// Keys while attached: scrollback keys when scrolled back, else the program's.
@@ -20076,6 +20097,67 @@ mod tests {
         app.selected = 2;
         app.on_input(press(0, x + 1, y as u16)).await;
         assert!(opened().is_empty(), "no stale link");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Keys that came in one read with the one that opened a page are that page's,
+    /// never Home's behind it (backlog #644): `Da` opened Docs and accepted the
+    /// decision it hid.
+    #[tokio::test]
+    async fn keys_after_one_that_opens_a_page_are_the_pages() {
+        use valkyrie_proto::ClientMsg;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-ahead-{}", std::process::id()));
+        let mut answered = Vec::new();
+        // Not `gm`: Memory lists the decision itself, and `a` there accepts it.
+        for open in [
+            "D", "W", "w", "h", "s", "u", "J", "F", "b", ",", ".", "?", "gb", "gc", "gj", "gh",
+            "gw",
+        ] {
+            let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+            app.proposals = vec![proposed("/r/a", 1, "one")];
+            app.selected = (0..9)
+                .find(|&i| {
+                    app.selected = i;
+                    app.row() == Some(InboxRow::Decide)
+                })
+                .unwrap();
+            app.on_input(format!("{open}a").into_bytes()).await;
+            app.client.list().await.unwrap();
+            let sent = sent.lock().unwrap();
+            if sent.iter().any(|m| matches!(m, ClientMsg::Review { .. })) {
+                answered.push(open);
+            }
+        }
+        assert!(answered.is_empty(), "accepted behind: {answered:?}");
+
+        // They do what they do there.
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        app.on_input(b",jj".to_vec()).await;
+        assert_eq!(app.settings_cursor, Some(2));
+        app.on_input(b"\x1b".to_vec()).await;
+        app.on_input(b"?\x1b".to_vec()).await;
+        assert!(!app.help, "Esc closed the sheet");
+        // Into a session, they're its program's.
+        app.selected = (0..9)
+            .find(|&i| {
+                app.selected = i;
+                app.row() == Some(InboxRow::Session(1))
+            })
+            .unwrap();
+        app.on_input(b"\rls".to_vec()).await;
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(1));
+        app.client.list().await.unwrap();
+        let typed: Vec<u8> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                ClientMsg::Input { data, .. } => Some(data.to_vec()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(typed, b"ls");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
