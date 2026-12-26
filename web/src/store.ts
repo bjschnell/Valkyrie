@@ -720,7 +720,10 @@ function readSeen(): Record<string, number> {
 function patchHost(name: string, change: Partial<FarHost>): void {
   const was = get().hosts[name];
   if (!was) return;
-  set({ hosts: { ...get().hosts, [name]: { ...was, ...change } } });
+  const now = { ...was, ...change };
+  set({ hosts: { ...get().hosts, [name]: now } });
+  // A host that dropped lists nothing: that isn't its session ending.
+  if (change.sessions && now.status === "open") checkOpen(name, now.sessions);
 }
 
 /** Asks the home daemon for `hosts`, then holds one connection per paired one. */
@@ -912,9 +915,7 @@ function onFarPush(name: string, msg: ServerMsg): void {
 async function refreshHost(name: string): Promise<void> {
   try {
     const reply = await farConns.get(name)?.request({ t: "list" });
-    if (reply?.t !== "sessions") return;
-    patchHost(name, { sessions: reply.sessions });
-    checkOpen(name, reply.sessions);
+    if (reply?.t === "sessions") patchHost(name, { sessions: reply.sessions });
   } catch {
     /* the connection reports itself */
   }
