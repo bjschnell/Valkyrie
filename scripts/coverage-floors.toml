@@ -1,0 +1,21 @@
+# The least line coverage each crate and web folder may have, in percent. CI's coverage
+# job fails a pull request that goes below (`scripts/coverage --check`).
+#
+# Raise a floor when you add tests; lower one only with the reason in the commit.
+# A crate's is about 0.3 under what CI measured, since a run varies by a few lines.
+valkyrie = 90.2
+valkyrie-agents = 96.3
+valkyrie-context = 95.0
+valkyrie-daemon = 91.1
+valkyrie-desktop = 96.4
+valkyrie-proto = 93.4
+valkyrie-term = 92.3
+valkyrie-tui = 89.4
+valkyrie-web = 94.4
+
+# web/src by folder, or the screens, mostly untested yet, would hide a drop in the
+# rest. "web/src" is the files right in it. These don't vary, so they're exact.
+"web/src" = 79.8
+"web/src/components" = 9.0
+"web/src/lib" = 88.2
+"web/src/net" = 100

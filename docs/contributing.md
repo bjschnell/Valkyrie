@@ -7,6 +7,11 @@ cargo test --workspace             # Rust tests
 cd web && npm ci && npm test       # web tests; `npm run build` refreshes web/dist
 ```
 
+CI fails a pull request that takes a crate, or a folder of `web/src`, below its line coverage in
+`scripts/coverage-floors.toml`. `scripts/coverage --check` tells you before you push
+(it needs `rustup component add llvm-tools`), and `scripts/coverage --missing PATH`
+lists the lines no test runs. When you add tests, raise the floor.
+
 To try the web app against a throwaway daemon, give it its own state and socket and
 start it with `--dev --web ADDR`: it keeps a web server of its own on `ADDR`
 ([ADR-0023](adr/0023-the-daemon-owns-the-web-server.md)), which takes `dev-token`
