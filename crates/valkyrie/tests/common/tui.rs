@@ -322,7 +322,7 @@ pub fn comes(read: impl Fn() -> String, ready: impl Fn(&str) -> bool) {
     }
 }
 
-/// Kills each daemon of `dir` whose command line has `which`, and waits until it's gone.
+/// Kills the daemon on the socket `which` of `dir`, and waits until it's gone.
 pub fn kill_daemon(dir: &Path, which: &str) {
     let within = format!("{}/", dir.display());
     for pid in std::fs::read_dir("/proc")
@@ -336,14 +336,15 @@ pub fn kill_daemon(dir: &Path, which: &str) {
             let _ = Command::new("kill")
                 .args(["-KILL", "--", &format!("-{pid}")])
                 .status();
-            // Until it's gone it may still take a connection. A dead one that nobody
-            // has reaped yet has no command line.
-            comes(
-                || std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default(),
-                str::is_empty,
-            );
         }
     }
+    // A dying daemon's socket takes connections until the very end, after its
+    // command line is gone, and `valk` then says it's an older daemon.
+    let refuses = || std::os::unix::net::UnixStream::connect(dir.join(which)).is_err();
+    comes(
+        || format!("refuses: {}", refuses()),
+        |s| s == "refuses: true",
+    );
 }
 
 /// The start of a fake agent's script: waits until the daemon lists its session, as
