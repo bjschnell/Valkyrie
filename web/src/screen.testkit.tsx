@@ -1,0 +1,129 @@
+// A screen drawn in a DOM for its tests, over the store and the fake daemons of
+// store.testkit.ts. A test finds things as a person does (a button by its name, a
+// field by its label), clicks and types, and reads what's on the page and what
+// the daemons were sent. A test file starts with `// @vitest-environment happy-dom`.
+import { act, cleanup, configure, render, screen, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactElement } from "react";
+import { vi } from "vitest";
+import { start, stop, type Daemon, type World } from "./store.testkit";
+
+export { screen, within };
+
+/** Noon, so that "today" and "yesterday" hold in every time zone. */
+export const NOON = new Date(2026, 0, 15, 12).getTime();
+
+/** A window, by its width; a phone's has no mouse. */
+const WIDTHS = { phone: 390, desktop: 900, wide: 1400 };
+export type Size = keyof typeof WIDTHS;
+
+export interface Page extends World {
+  user: UserEvent;
+  /** Draws `el`, once what it asks for has come. */
+  show: (el: ReactElement) => Promise<void>;
+  /** Clicks what has this name: a button, link, option… */
+  click: (name: string | RegExp, role?: string) => Promise<void>;
+  /** Presses keys, as `userEvent.keyboard` names them. */
+  press: (keys: string) => Promise<void>;
+  /** Replaces a field's text. */
+  fill: (field: HTMLElement, text: string) => Promise<void>;
+  /** A daemon says something unasked. */
+  push: (from: Daemon, msg: object) => Promise<void>;
+  /** Drops a daemon's connection. */
+  drop: (from: Daemon, code?: number) => Promise<void>;
+  resize: (to: Size) => Promise<void>;
+  hash: () => string;
+  /** The page as a person reads it: its text, runs of space as one. */
+  text: () => string;
+}
+
+const text = () => (document.body.textContent ?? "").replace(/\s+/g, " ").trim();
+
+/** A page on a store connected to home and, with `box`, to a second machine. */
+export async function openPage({ size = "wide", box = false, ready }: {
+  size?: Size;
+  box?: boolean;
+  /** Sets what the daemons and `valk web` answer, before anything connects. */
+  ready?: (w: Pick<World, "home" | "box" | "local" | "http">) => void;
+} = {}): Promise<Page> {
+  let width = WIDTHS[size];
+  const watching = new Set<() => void>();
+  const matches = (query: string) =>
+    query.split(" and ").every((q) => {
+      const min = /min-width: (\d+)px/.exec(q);
+      if (min) return width >= Number(min[1]);
+      if (q.includes("pointer: fine")) return width > WIDTHS.phone;
+      // Nothing waits on an animation that a test would have to sit through.
+      return q.includes("prefers-reduced-motion");
+    });
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return matches(query);
+    },
+    addEventListener: (_: string, f: () => void) => void watching.add(f),
+    removeEventListener: (_: string, f: () => void) => void watching.delete(f),
+  }));
+  vi.stubGlobal("innerWidth", width);
+  location.hash = "";
+  document.body.innerHTML = "";
+
+  const world = await start({ alone: !box, page: true, ready });
+  vi.setSystemTime(NOON);
+  world.store.useApp.setState({ now: NOON });
+  const pass = (ms = 0) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  // The library waits on real time after each event, which never comes here.
+  configure({
+    asyncWrapper: async (f) => {
+      const got = await f();
+      await pass();
+      return got;
+    },
+    // What it looked for and what the page says, not the page's whole markup.
+    getElementError: (why) => new Error(`${why?.split("\n")[0]}\nThe page says: ${text()}`),
+  });
+  const user = userEvent.setup({ delay: null });
+  return {
+    ...world,
+    pass,
+    user,
+    show: async (el) => {
+      render(el);
+      await pass();
+    },
+    click: async (name, role = "button") => {
+      await user.click(screen.getByRole(role, { name }));
+      await pass();
+    },
+    press: async (keys) => {
+      await user.keyboard(keys);
+      await pass();
+    },
+    fill: async (field, text) => {
+      await user.clear(field);
+      if (text) await user.click(field), await user.paste(text);
+      await pass();
+    },
+    push: async (from, msg) => {
+      act(() => from.push(msg));
+      await pass();
+    },
+    drop: async (from, code) => {
+      act(() => from.drop(code));
+      await pass();
+    },
+    resize: async (to) => {
+      width = WIDTHS[to];
+      vi.stubGlobal("innerWidth", width);
+      act(() => [...watching].forEach((f) => f()));
+      await pass();
+    },
+    hash: () => location.hash,
+    text,
+  };
+}
+
+/** Takes the page down and puts the real timers and globals back. */
+export function closePage(): void {
+  cleanup();
+  stop();
+}
