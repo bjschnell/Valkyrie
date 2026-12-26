@@ -1,0 +1,343 @@
+// @vitest-environment happy-dom
+// The app around its pages: which address shows what, on which layout, and the
+// keys that work from anywhere.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "@testing-library/react";
+import { agent, closePage, NOON, openPage, screen, type Page, type Size } from "./screen.testkit";
+import { item } from "./store.testkit";
+
+let page: Page;
+// The DOM tells of a new address on a clock of its own, which the tests' doesn't move.
+const realTimeout = globalThis.setTimeout;
+const settle = async () => {
+  for (let i = 0; i < 2; i++) {
+    await act(() => new Promise<void>((done) => void realTimeout(done, 8)));
+    await page.pass(20);
+  }
+};
+interface Setup { size?: Size; at?: string; sessions?: object[]; queue?: object[]; box?: boolean; ready?: (p: Page) => void }
+async function open({ size = "wide", at = "", sessions = [], queue, box, ready }: Setup = {}) {
+  page = await openPage({ size, box });
+  page.home.answers.list = { t: "sessions", sessions };
+  page.home.answers.dump = { t: "text", text: "" };
+  page.http["/api/themes"] = { body: [] };
+  ready?.(page);
+  await page.pass(5_000);
+  if (queue) await page.push(page.home, { t: "queue", items: queue });
+  location.hash = at;
+  const { App } = await import("./App");
+  await page.show(<App />);
+  await settle();
+}
+const waits = (session: number) => ({ session, name: `s${session}`, status: agent(session, { status: { state: "needs_input" } }).status });
+const go = async (hash: string) => {
+  location.hash = hash;
+  await settle();
+};
+const section = () => document.querySelector("nav.rail [aria-current], nav.tabbar [aria-current]")?.getAttribute("aria-label")?.split(",")[0];
+const heading = () => document.querySelector("h1")?.textContent;
+const pane = () => document.querySelector(".split-pane");
+const dialog = (name: string) => screen.queryByRole("dialog", { name });
+
+beforeEach(() => {
+  // The browser's own: these pages only draw into it.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+});
+afterEach(() => {
+  closePage();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  delete (document as { startViewTransition?: unknown }).startViewTransition;
+});
+
+describe("each address", () => {
+  const PAGES: [string, string, string][] = [
+    // address, heading, section
+    ["#/", "Home", "Home"], ["#/chat", "Chat", "Chat"], ["#/backlog", "Backlog", "Backlog"], ["#/backlog/new", "Write it down", "Backlog"],
+    ["#/work", "Work", "Work"], ["#/work/features", "Work", "Work"], ["#/work/features/3", "Work", "Work"], ["#/work/watch", "Work", "Work"],
+    ["#/jobs", "Jobs", "Jobs"], ["#/jobs/new", "New job", "Jobs"], ["#/job/news", "news", "Jobs"], ["#/job/%E0%A4%A", "Jobs", "Jobs"],
+    ["#/memory", "Memory", "Memory"], ["#/memory/review", "Memory", "Memory"], ["#/memory/docs", "Memory", "Memory"], ["#/memory/docs/3", "", "Memory"], ["#/memory/wiki", "Memory", "Memory"],
+    ["#/history", "History", "History"], ["#/history/search", "History", "History"], ["#/history/supervisor", "Supervisor", "History"], ["#/history/reports", "Reports", "History"], ["#/report/7", "Report", "History"],
+    ["#/settings", "Settings", "Settings"], ["#/settings/connections", "Settings", "Settings"], ["#/settings/connections@box", "Settings", "Settings"],
+    ["#/nowhere", "Home", "Home"],
+  ];
+
+  it("shows its page, in its section", async () => {
+    await open({ size: "desktop" });
+    const wrong: string[] = [];
+    for (const [hash, title, where] of PAGES) {
+      await go(hash);
+      if (section() !== where || (title && !page.text().includes(title))) wrong.push(`${hash}: ${section()}, ${heading()}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("that moved is changed in place", async () => {
+    await open({ size: "desktop" });
+    await go("#/docs");
+    expect(page.hash()).toBe("#/memory/docs");
+  });
+
+  it("shows a session, its changes, a chat and a chat that ended", async () => {
+    await open({ size: "desktop", sessions: [agent(1, { name: "login" }), agent(2, { name: "talk", kind: "chat" })] });
+    await go("#/s/1");
+    expect(page.home.got("attach").at(-1)).toMatchObject({ session: 1 });
+    expect(section()).toBe("Home");
+    page.http["/api/review/1"] = { body: { root: "/r", branch: "fix-login", files: [], omitted: 0 } };
+    await go("#/s/1/review");
+    expect(page.text()).toContain("fix-login");
+    await go("#/s/2");
+    // A chat opens in Chat however you got to it.
+    expect(page.hash()).toBe("#/chat/2");
+    expect(section()).toBe("Chat");
+    await go("#/review");
+    expect(section()).toBe("Home");
+    await go("#/start");
+    expect(page.text()).toContain("Start agents");
+    await go("#/new");
+    expect(document.querySelector(".composer, .launcher")).toBeTruthy();
+  });
+
+  it("of a thing on another machine picks that machine", async () => {
+    await open({ size: "desktop", box: true });
+    await go("#/backlog/3@box");
+    expect(page.state().picked).toBe("box");
+    await go("#/job/news@box");
+    expect(page.state().jobsPicked).toBe((await import("./lib/fleet")).ALL);
+    await go("#/jobs");
+    page.store.pickJobsHost("");
+    await go("#/job/other@box");
+    expect(page.state().jobsPicked).toBe("box");
+  });
+});
+
+describe("before it can work", () => {
+  it("pairs, or says it's out of date, with both sides", async () => {
+    await open();
+    page.store.useApp.setState({ status: "outdated", mismatch: { daemon: 3, app: 4 } as never });
+    await page.pass();
+    expect(page.text()).toContain("daemon speaks 3, this app speaks 4");
+    const reload = vi.spyOn(location, "reload").mockImplementation(() => {});
+    await page.click("Try again");
+    expect(reload).toHaveBeenCalled();
+    page.store.useApp.setState({ mismatch: null });
+    await page.pass();
+    expect(page.text()).toContain("valk upgrade --local");
+    page.store.useApp.setState({ status: "unpaired" });
+    await page.pass();
+    expect(page.text()).toContain("isn't paired anymore");
+    expect(document.querySelector("nav")).toBeNull();
+  });
+
+  it("asks for this machine's theme packs each time it connects", async () => {
+    await open();
+    const asked = () => page.asked.filter((a) => a.path === "/api/themes").length;
+    expect(asked()).toBe(1);
+    page.http["/api/themes"] = { status: 404 };
+    await page.drop(page.home);
+    page.store.reconnect();
+    await page.pass(200);
+    expect(asked()).toBe(2);
+  });
+});
+
+describe("the layout", () => {
+  it("has tabs on a phone's top pages only, and a rail on a desktop", async () => {
+    await open({ size: "phone" });
+    const chrome = () => [!!document.querySelector(".tabbar"), !!document.querySelector(".rail")];
+    expect(chrome()).toEqual([true, false]);
+    expect(document.documentElement.className).toContain("with-tabs");
+    await go("#/backlog/new");
+    expect(chrome()).toEqual([false, false]);
+    expect(document.documentElement.dataset.page).toBe("item");
+    await page.resize("wide");
+    expect(chrome()).toEqual([false, true]);
+  });
+
+  it("has the list beside what's open when there's room", async () => {
+    await open({ sessions: [agent(1, { name: "login" })], at: "#/new" });
+    expect(pane()!.querySelector(".home-pane")).toBeTruthy();
+    await go("#/s/1");
+    expect(pane()!.querySelector(".session")).toBeTruthy();
+    expect(screen.getAllByRole("heading", { level: 1 }).length).toBeGreaterThan(1);
+    page.http["/api/review/1"] = { body: { root: "/r", branch: "fix-login", files: [], omitted: 0 } };
+    await go("#/s/1/review");
+    expect(pane()!.textContent).toContain("fix-login");
+    await go("#/review");
+    expect(pane()).toBeTruthy();
+    await go("#/start");
+    expect(dialog("Start agents") ?? screen.queryByText("Start agents")).toBeTruthy();
+    await go("#/backlog/new");
+    expect(document.querySelector(".split-side")!.textContent).toContain("Write it down");
+    await page.resize("desktop");
+    expect(document.querySelector(".split")).toBeNull();
+  });
+
+  it("puts the keyboard on a new page's heading, unless it's in a field", async () => {
+    await open({ size: "desktop" });
+    expect(document.activeElement).toBe(document.body);
+    await go("#/backlog");
+    expect(document.activeElement!.textContent).toBe("Backlog");
+    await go("#/history/search");
+    expect(document.activeElement!.tagName).toBe("INPUT");
+  });
+
+  it("moves between pages as it's going deeper or back, but at once for a key", async () => {
+    await open({ size: "desktop" });
+    (await import("./lib/input")).trackInput();
+    const real = window.matchMedia;
+    vi.stubGlobal("matchMedia", (q: string) => (q.includes("reduced-motion") ? { ...real(q), matches: false, addEventListener() {}, removeEventListener() {} } : real(q)));
+    const kinds: (string | undefined)[] = [];
+    (document as { startViewTransition?: unknown }).startViewTransition = (f: () => void) => {
+      kinds.push(document.documentElement.dataset.nav ?? document.documentElement.className);
+      f();
+      const done = Promise.resolve();
+      return { finished: done, ready: done, updateCallbackDone: done, skipTransition() {} };
+    };
+    await page.user.click(screen.getByRole("button", { name: "Backlog" }));
+    await settle();
+    expect(heading()).toBe("Backlog");
+    const taps = kinds.length;
+    expect(taps).toBe(1);
+    await page.press("gh");
+    await settle();
+    expect(heading()).toBe("History");
+    expect(kinds).toHaveLength(taps);
+  });
+});
+
+describe("what waits on you", () => {
+  it("opens in the empty pane, and the next once it's answered", async () => {
+    await open({ sessions: [agent(1), agent(2), agent(3)], queue: [waits(2), waits(3)] });
+    await settle();
+    expect(page.hash()).toBe("#/s/2");
+    await page.push(page.home, { t: "queue", items: [waits(3)] });
+    await settle();
+    expect(page.hash()).toBe("#/s/3");
+    // One you opened stays.
+    await go("#/s/1");
+    await page.push(page.home, { t: "queue", items: [waits(2)] });
+    await settle();
+    expect(page.hash()).toBe("#/s/1");
+  });
+
+  it("doesn't take you from what you're typing", async () => {
+    await open({ sessions: [agent(1), agent(2)], queue: [waits(1)] });
+    await settle();
+    expect(page.hash()).toBe("#/s/1");
+    const field = document.createElement("textarea");
+    field.value = "half a";
+    pane()!.appendChild(field);
+    field.focus();
+    await page.push(page.home, { t: "queue", items: [waits(2)] });
+    await settle();
+    expect(page.hash()).toBe("#/s/1");
+    field.remove();
+  });
+
+  it("doesn't leave Home for a chat, or on a narrow window", async () => {
+    await open({ sessions: [agent(1, { kind: "chat" })], queue: [waits(1)] });
+    await settle();
+    expect(page.hash()).toBe("");
+    closePage();
+    await open({ size: "desktop", sessions: [agent(1)], queue: [waits(1)] });
+    await settle();
+    expect(page.hash()).toBe("");
+  });
+
+  it("is counted in the tab's title", async () => {
+    await open({ size: "desktop", sessions: [agent(1)], queue: [waits(1)] });
+    expect(document.title).toContain("1");
+    await page.push(page.home, { t: "queue", items: [] });
+    expect(document.title).not.toContain("1");
+  });
+});
+
+describe("a session that ended", () => {
+  it("takes its page with it once it leaves the list", async () => {
+    await open({ size: "desktop", sessions: [agent(1)], at: "#/s/1" });
+    page.store.useApp.setState({ openGone: true });
+    await settle();
+    expect(page.hash()).toBe("#/");
+  });
+});
+
+describe("the keys that work anywhere", () => {
+  const alt = (key: string, code: string) => page.press(`{Alt>}[${code}]{/Alt}`).then(() => key);
+
+  it("g and a letter go to a section, when you aren't typing", async () => {
+    await open({ size: "desktop" });
+    for (const [key, hash] of [["b", "#/backlog"], ["w", "#/work"], ["j", "#/jobs"], ["m", "#/memory"], ["h", "#/history"], ["c", "#/chat"], ["i", "#/"]]) {
+      (document.activeElement as HTMLElement).blur();
+      await page.press(`g${key}`);
+      await settle();
+      expect([key, page.hash()]).toEqual([key, hash]);
+    }
+    // On a page with no keys of its own.
+    await go("#/settings");
+    await page.press("gx");
+    await page.press("b");
+    expect(page.hash()).toBe("#/settings");
+    await page.press("g");
+    await page.pass(1_600);
+    await page.press("b");
+    expect(page.hash()).toBe("#/settings");
+    await go("#/history/search");
+    await page.press("gb");
+    expect(page.hash()).toBe("#/history/search");
+  });
+
+  it("Ctrl+K opens the palette and shuts it", async () => {
+    await open({ size: "desktop" });
+    await page.press("{Control>}k{/Control}");
+    expect(dialog("Command palette")).toBeTruthy();
+    await page.press("{Control>}k{/Control}");
+    expect(dialog("Command palette")).toBeNull();
+    await page.press("{Control>}k{/Control}");
+    await page.press("keyboard shortcuts{Enter}");
+    await settle();
+    expect(dialog("Command palette")).toBeNull();
+    expect(dialog("Keyboard shortcuts")).toBeTruthy();
+    page.store.useApp.setState({ status: "unpaired" });
+    await page.pass();
+    expect(dialog("Keyboard shortcuts")).toBeNull();
+  });
+
+  it("? opens the shortcuts of this page, and shuts them", async () => {
+    await open({ size: "desktop", at: "#/backlog" });
+    await page.press("?");
+    expect(dialog("Keyboard shortcuts")!.textContent).toContain("Backlog");
+    await page.press("?");
+    expect(dialog("Keyboard shortcuts")).toBeNull();
+  });
+
+  it("Alt steps through sessions, to who needs you, and back", async () => {
+    await open({ size: "desktop", sessions: [agent(1), agent(2), agent(3)], queue: [waits(3)] });
+    await alt("j", "KeyJ");
+    const first = page.hash();
+    expect(first).toMatch(/^#\/s\/\d$/);
+    await settle();
+    await alt("n", "KeyN");
+    await settle();
+    expect(page.hash()).toBe("#/s/3");
+    await alt("p", "KeyP");
+    await settle();
+    expect(page.hash()).toBe(first);
+  });
+
+  it("do nothing on a phone", async () => {
+    await open({ size: "phone", sessions: [agent(1)], at: "#/settings" });
+    await page.press("gb?{Control>}k{/Control}");
+    await alt("j", "KeyJ");
+    expect(page.hash()).toBe("#/settings");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+it("shows a waiting record's card in the pane", async () => {
+  await open({ sessions: [] });
+  await page.push(page.home, { t: "proposals", items: [{ id: 5, project: "/r/api", title: "Tabs, not spaces", body: "Since Tuesday.", kind: "decision", status: "proposed", created: NOON / 1000 - 60, updated: 7, provenance: { by: "claude" }, fresh: { confirmed: 0 } }] });
+  await settle();
+  expect(pane()!.textContent).toContain("Tabs, not spaces");
+  expect(item(1)).toBeTruthy();
+});
