@@ -112,9 +112,34 @@ pub fn place(bundled: &Path, home: &Path, elsewhere: Option<&Path>) -> Result<bo
     Ok(true)
 }
 
+/// Whether `exe` runs from an installed macOS app: every macOS build says it's one,
+/// `cargo run` too.
+pub fn in_app_bundle(exe: &Path) -> bool {
+    exe.parent()
+        .is_some_and(|macos| macos.ends_with("Contents/MacOS"))
+        && exe
+            .ancestors()
+            .nth(3)
+            .and_then(|app| app.extension())
+            .is_some_and(|ext| ext == "app")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_installed_mac_app_counts_as_one() {
+        let at = |path: &str| in_app_bundle(Path::new(path));
+        assert!(at("/Applications/Valkyrie.app/Contents/MacOS/valk-desktop"));
+        assert!(at(
+            "/Users/me/Applications/Valkyrie.app/Contents/MacOS/valk-desktop"
+        ));
+        // `cargo run`, and a binary that only looks the part.
+        assert!(!at("/Users/me/src/Valkyrie/target/release/valk-desktop"));
+        assert!(!at("/tmp/Contents/MacOS/valk-desktop"));
+        assert!(!at("valk-desktop"));
+    }
 
     fn scratch(test: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("valk-install-{test}-{}", std::process::id()));

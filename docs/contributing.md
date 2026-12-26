@@ -3,9 +3,14 @@
 Issues and pull requests are welcome. To run the tests:
 
 ```sh
-cargo test --workspace             # Rust tests
-cd web && npm ci && npm test       # web tests; `npm run build` refreshes web/dist
+cargo test --workspace             # Rust tests; needs Node 22.12 or later
+cd web && npm ci && npm test       # web tests
 ```
+
+CI fails a pull request that takes a crate, or a folder of `web/src`, below its line coverage in
+`scripts/coverage-floors.toml`. `scripts/coverage --check` tells you before you push
+(it needs `rustup component add llvm-tools`), and `scripts/coverage --missing PATH`
+lists the lines no test runs. When you add tests, raise the floor.
 
 To try the web app against a throwaway daemon, give it its own state and socket and
 start it with `--dev --web ADDR`: it keeps a web server of its own on `ADDR`
@@ -42,8 +47,13 @@ Valkyrie is a Rust workspace:
 | `valkyrie-tui` | the terminal client (ratatui) |
 | `valkyrie-web` | serves the web app and bridges it to the daemon |
 
-The web app (`web/`, React + Vite) is built into `web/dist`, which is committed and
-embedded in the binary, so building `valk` needs no Node.
+The web app (`web/`, React + Vite) is built and embedded by `valkyrie-web`'s `build.rs`:
+after a change in `web/`, `cargo build` is enough. That needs Node 22.12 or later, and
+runs `npm ci` when `web/node_modules` is missing or older than the lock file. Without
+Node, set `VALK_SKIP_WEB=1`: everything but the web app builds and its tests pass, and
+`valk web` serves a page that says the app is missing. `web/dist`, which `npm run build`
+writes, isn't committed. A branch from before that changed conflicts in it once: merge
+main, then `git rm -r web/dist`.
 
 The web app's wire types, `web/src/proto.gen.ts`, are generated from
 `valkyrie-proto`. After changing a message or a type in it, run

@@ -47,6 +47,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
+      # valkyrie-web's build.rs builds the web app with it.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - name: musl toolchain
         if: contains(matrix.target, 'musl')
         # A stalled apt mirror fails fast here instead of eating the job timeout.

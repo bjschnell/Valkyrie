@@ -8,12 +8,15 @@ use std::net::SocketAddr;
 
 /// `ssh`: `$UP` and `$SETUP` are what `valk web up` and `valk setup web` there
 /// exit with, `$ADDRESS` what `valk web address` prints and `$LINK` `valk web
-/// open`. The tunnel holds until `$HOME/closed` is there.
+/// open`. The tunnel says it's forwarded, as `ssh` runs its `LocalCommand` then,
+/// and holds until `$HOME/closed` is there; with `$HOME/late`, it finds the port
+/// taken only after a while.
 const SSH: &str = r#"case "$*" in
   *" web up") exit "$UP";;
   *" setup web --local") exit "$SETUP";;
   *" web address") echo "Welcome to box"; echo "$ADDRESS";;
-  *" -N "*) until [ -e "$HOME/closed" ]; do /bin/sleep 0.02; done; exit 255;;
+  *" -N "*) if [ -e "$HOME/late" ]; then /bin/sleep 1; exit 255; fi
+    echo valk-forwarded; until [ -e "$HOME/closed" ]; do /bin/sleep 0.02; done; exit 255;;
   *" open --print") printf '%s\r\n' "$LINK"; echo "from there" >&2;;
   *" bridge") [ -e "$HOME/reply" ] || { echo "me@box: Permission denied" >&2; exit 255; }
     /usr/bin/head -c 1 > /dev/null; /bin/cat "$HOME/reply"; /bin/cat > /dev/null;;
@@ -43,10 +46,7 @@ fn asked(dir: &Path) -> Vec<String> {
     calls(dir).iter().filter_map(ends).collect()
 }
 
-/// A web app on a port of its own, which `box` is given.
-fn answering(host: &Host) -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+fn serve(listener: std::net::TcpListener) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
@@ -54,8 +54,27 @@ fn answering(host: &Host) -> u16 {
             let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
         }
     });
+}
+
+/// A port of its own, which `box` is given, where a web app answers once the
+/// tunnel's `ssh` has started.
+fn answering(dir: &Path, host: &Host) -> u16 {
+    let port = free_port();
     known_on(host, port);
+    let dir = dir.to_owned();
+    std::thread::spawn(move || {
+        until("the tunnel", || {
+            calls(&dir).iter().any(|c| c.contains(" -N "))
+        });
+        serve(std::net::TcpListener::bind(("127.0.0.1", port)).unwrap());
+    });
     port
+}
+
+/// Nobody answers on it: bound, then let go.
+fn free_port() -> u16 {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    free.local_addr().unwrap().port()
 }
 
 fn known_on(host: &Host, port: u16) {
@@ -72,7 +91,7 @@ fn the_other_machines_web_app_opens_here_paired_until_the_tunnel_goes() {
         "::the_other_machines_web_app_opens_here_paired_until_the_tunnel_goes"
     );
     let ran = there(test, &[], async |dir, host| {
-        let port = answering(&host);
+        let port = answering(dir, &host);
         let link = format!("http://127.0.0.1:{port}/#pair=Code-1");
         let (at, opened) = (dir.to_owned(), format!("open {link}"));
         std::thread::spawn(move || {
@@ -121,10 +140,7 @@ fn a_tunnel_that_ends_at_once_names_the_port() {
         "::a_tunnel_that_ends_at_once_names_the_port"
     );
     there(test, &[], async |dir, host| {
-        // Nobody answers on it: bound, then let go.
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
+        let port = free_port();
         known_on(&host, port);
         std::fs::write(dir.join("home/closed"), "").unwrap();
         let ended = web(&host).await.unwrap_err().to_string();
@@ -132,6 +148,46 @@ fn a_tunnel_that_ends_at_once_names_the_port() {
             ended.starts_with("the tunnel to box's 127.0.0.1:8799 closed (")
                 && ended.ends_with(&format!("is port {port} free here?")),
             "{ended}"
+        );
+        assert!(!asked(dir).iter().any(|a| a.contains("open")), "paired");
+    });
+}
+
+/// Another program on the port would be sent the pairing code (backlog #648).
+#[test]
+fn a_port_taken_here_is_named_and_nothing_is_paired() {
+    let test = concat!(
+        module_path!(),
+        "::a_port_taken_here_is_named_and_nothing_is_paired"
+    );
+    there(test, &[], async |dir, host| {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        serve(other);
+        known_on(&host, port);
+        // Ends the tunnel, were there one.
+        std::fs::write(dir.join("home/closed"), "").unwrap();
+        let said = web(&host).await.unwrap_err().to_string();
+        assert!(said.contains(&format!("port {port} ")), "{said}");
+        assert!(!calls(dir).iter().any(|c| c.contains(" -N ")), "forwarded");
+        assert!(!asked(dir).iter().any(|a| a.contains("open")), "paired");
+    });
+}
+
+/// The same, taken between the check and `ssh` getting to it.
+#[test]
+fn a_port_taken_while_ssh_connects_is_not_the_tunnel() {
+    let test = concat!(
+        module_path!(),
+        "::a_port_taken_while_ssh_connects_is_not_the_tunnel"
+    );
+    there(test, &[], async |dir, host| {
+        let port = answering(dir, &host);
+        std::fs::write(dir.join("home/late"), "").unwrap();
+        let said = web(&host).await.unwrap_err().to_string();
+        assert!(
+            said.ends_with(&format!("is port {port} free here?")),
+            "{said}"
         );
         assert!(!asked(dir).iter().any(|a| a.contains("open")), "paired");
     });

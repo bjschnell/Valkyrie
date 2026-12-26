@@ -1,4 +1,4 @@
-# Known vulnerabilities in dependencies (npm: only what ships in web/dist).
+# Known vulnerabilities in dependencies (npm: only what ships in the web app).
 # Kept apart from test, so a newly published advisory doesn't block a release
 # until it's looked at.
 name: audit
