@@ -32,7 +32,7 @@ import {
   type JobsRow,
   type RunState,
 } from "../lib/jobs";
-import { reportHash } from "../lib/reports";
+import { headline, reportHash } from "../lib/reports";
 import { age } from "../lib/time";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
@@ -41,8 +41,8 @@ import { proposer } from "../lib/jobProposals";
 import { ALL, HOME, sessionHash } from "../lib/fleet";
 import { HostGate, HostPicker } from "./HostPicker";
 import { HostTag, openPairing, PairRow } from "./Connections";
-import { StateIcon } from "./bits";
-import { Back } from "./icons";
+import { Facts, StateIcon } from "./bits";
+import { Back, Chevron } from "./icons";
 import { EmptyState } from "./states";
 
 /** Color is state: a run going, done, failed; a job never run or paused is idle. */
@@ -178,39 +178,82 @@ export function JobsView() {
   );
 }
 
+/** One run: how it went, what its report says first, and its length and tokens.
+ * The row opens the report, or its session when it left none. */
 function RunRow({ r, picked, host }: { r: JobRunRecord; picked: boolean; host: string }) {
   const now = useApp((s) => s.now);
   const sessions = useApp((s) => sessionsOn(s, host));
+  // Another host's report has its own page too (#503).
+  const report = useApp((s) =>
+    r.report == null ? undefined : (host === HOME ? s.reports : s.hosts[host]?.reports)?.find((x) => x.id === r.report),
+  );
   const session = runSession(r, sessions);
-  const usage = usageLine(r.usage);
+  const href = r.report != null ? reportHash(r.report, host) : session ? sessionHash(session.id, host) : null;
+  const said = report && headline(report);
+  const inside = (
+    <>
+      <StateIcon state={dot(r)} />
+      <span className="row-main">
+        <span className="row-name">
+          {when(r.started_ms)} <span className={`job-run-outcome ${runState(r)}`}>· {runOutcome(r)}</span>
+        </span>
+        {said && <span className="job-run-said">{said}</span>}
+        <span className="job-run-about">
+          {[triggerLabel[r.trigger], runLength(r, now), usageLine(r.usage)].filter(Boolean).join(" · ")}
+        </span>
+      </span>
+      {href && <Chevron />}
+    </>
+  );
+  const cls = `row job-run ${picked ? "picked" : ""}`;
   return (
-    <div className={`row-slot ${picked ? "picked" : ""}`} data-pick>
-      <div className={`row job-run ${picked ? "picked" : ""}`}>
-        <StateIcon state={dot(r)} />
-        <span className="row-main">
-          <span className="row-name">
-            {when(r.started_ms)} <span className="job-run-outcome">· {runOutcome(r)}</span>
-          </span>
-          <span className="row-sub">
-            {[triggerLabel[r.trigger], runLength(r, now), usage].filter(Boolean).join(" · ")}
-          </span>
-        </span>
-        <span className="job-run-links">
-          {/* Another host's report has its own page too (#503). */}
-          {r.report != null && (
-            <a href={reportHash(r.report, host)} className="ghost">
-              Report
-            </a>
-          )}
-          {session && (
-            <a href={sessionHash(session.id, host)} className="ghost">
-              Session
-            </a>
-          )}
-        </span>
-      </div>
+    <div className={`row-slot job-run-slot ${picked ? "picked" : ""}`} data-pick>
+      {href ? (
+        <a className={cls} href={href}>
+          {inside}
+        </a>
+      ) : (
+        <div className={cls}>{inside}</div>
+      )}
+      {session && r.report != null && (
+        <a href={sessionHash(session.id, host)} className="ghost" title="The run's session, still open">
+          Session
+        </a>
+      )}
     </div>
   );
+}
+
+/** A job's prompt or command, its first two lines until you ask for the rest. */
+function JobText({ label, text }: { label: string; text: string }) {
+  const [all, setAll] = useState(false);
+  const long = text.length > 160 || text.trimEnd().split("\n").length > 2;
+  return (
+    <div className="job-text">
+      <h2 className="run-report-label">{label}</h2>
+      {long && (
+        <button aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show less" : "Show all"}
+        </button>
+      )}
+      <p className={long && !all ? "folded" : undefined}>{text}</p>
+    </div>
+  );
+}
+
+/** What a job's page says beside its prompt or command. */
+function jobFacts(j: Job): [string, string][] {
+  const r = j.run;
+  const facts: [string, string][] = [];
+  if (r.kind === "agent") {
+    facts.push(["Agent", agentModel(j)], ["Runs as", r.env === "inherit" ? "the daemon's login (inherit)" : r.env.file]);
+    const may = [r.permission, ...(r.allowed_tools ?? [])].filter(Boolean).join(", ");
+    if (may) facts.push(["May use", may]);
+  } else if (r.env !== "inherit") facts.push(["Env file", r.env.file]);
+  facts.push(["Folder", j.folder]);
+  if (j.quiet) facts.push(["When ok", "Quiet if it says nothing: no report, no push"]);
+  if (reportsTo(j) !== "auto") facts.push(["Reports", reportsTo(j) === "chat" ? "In Chat, whatever its folder" : "On Home, whatever its folder"]);
+  return facts;
 }
 
 const toJobs = () => (location.hash = HASH.jobs);
@@ -290,7 +333,6 @@ export function JobPage({ name, host }: { name: string; host: string }) {
     );
   }
   const j = v.job;
-  const r = j.run;
   return (
     <div className="page">
       <header className="topbar">
@@ -305,49 +347,6 @@ export function JobPage({ name, host }: { name: string; host: string }) {
         </div>
       </header>
       <main className="inbox job-page">
-        <dl className="job-facts">
-          {r.kind === "agent" ? (
-            <>
-              <dt>Agent</dt>
-              <dd>{agentModel(j)}</dd>
-              <dt>Runs as</dt>
-              <dd>{r.env === "inherit" ? "the daemon's login (inherit)" : r.env.file}</dd>
-              <dt>Prompt</dt>
-              <dd className="job-prompt">{r.prompt}</dd>
-              {(r.permission || (r.allowed_tools ?? []).length > 0) && (
-                <>
-                  <dt>May use</dt>
-                  <dd>{[r.permission, ...(r.allowed_tools ?? [])].filter(Boolean).join(", ")}</dd>
-                </>
-              )}
-            </>
-          ) : (
-            <>
-              <dt>Command</dt>
-              <dd className="job-prompt">{describeRun(j)}</dd>
-              {r.env !== "inherit" && (
-                <>
-                  <dt>Env file</dt>
-                  <dd>{r.env.file}</dd>
-                </>
-              )}
-            </>
-          )}
-          <dt>In</dt>
-          <dd>{j.folder}</dd>
-          {j.quiet && (
-            <>
-              <dt>When ok</dt>
-              <dd>Quiet if it says nothing: no report, no push</dd>
-            </>
-          )}
-          {reportsTo(j) !== "auto" && (
-            <>
-              <dt>Reports</dt>
-              <dd>{reportsTo(j) === "chat" ? "In Chat, whatever its folder" : "On Home, whatever its folder"}</dd>
-            </>
-          )}
-        </dl>
         <div className="job-actions">
           <button className="primary" onClick={runNow} title="Start a run now (r)">
             Run now
@@ -373,6 +372,8 @@ export function JobPage({ name, host }: { name: string; host: string }) {
             </button>
           )}
         </div>
+        <Facts facts={jobFacts(j)} />
+        <JobText label={j.run.kind === "agent" ? "Prompt" : "Command"} text={j.run.kind === "agent" ? j.run.prompt : describeRun(j)} />
         <section>
           <h2 className="section-title">
             Runs <span className="count">{list.length}</span>

@@ -54,6 +54,13 @@ the preview shows what it says. ↩ opens that host over `valk --remote`, where 
 answer it. A host that can't be read lists nothing. When nothing else needs you,
 Home names the hosts it hasn't heard from.
 
+A report's page says how the run went, then when it finished, how long it took,
+what started it, its tokens and cost, its agent and its folder. The trigger and
+tokens come from the job's history, so a run started by hand doesn't show them.
+An agent's reply is shown as markdown; a command's output is shown as it was
+printed. On a job's page, each run shows the first line of its report, skipping
+a heading.
+
 A scheduled job's report links back to its job: **Open job** (`o`) goes to the
 job's page, and **Run again** (`r`) starts a run now, as the job page's Run now
 does. Both act on the host the report came from. A run started by hand with
