@@ -4,14 +4,14 @@
 // last one was. Only the last owner's value is kept: another owner's is gone.
 
 export class Slot<T> {
-  private held: { owner: number; value: T } | null = null;
+  private held: { owner: string; value: T } | null = null;
 
   /** What `owner` last kept, if it was the last to keep anything. */
-  get(owner: number): T | null {
+  get(owner: string): T | null {
     return this.held?.owner === owner ? this.held.value : null;
   }
 
-  keep(owner: number, value: T): void {
+  keep(owner: string, value: T): void {
     this.held = { owner, value };
   }
 }

@@ -10,8 +10,8 @@ import { answeringLabel } from "../lib/answering";
 import type { Key } from "../lib/keys";
 import { age } from "../lib/time";
 import { HostTag } from "./Connections";
-import { HOME, sessionHash } from "../lib/fleet";
-import { adoptSession, answer, bootOn, findSession, itemsOn, closeOut, kill, openChoices, openQuestion, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
+import { HOME, sessionHash, sessionKey } from "../lib/fleet";
+import { adoptSession, answer, bootOn, findSession, itemsOn, sessionsOn, closeOut, kill, openChoices, openQuestion, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -30,7 +30,8 @@ import { Slot } from "../lib/slot";
 
 const VIEW_KEY = "valk.view";
 const MODE_KEY = "valk.mode";
-const DRAFT_KEY = (id: number) => `valk.draft.${id}`;
+/** By `sessionKey`: every machine numbers its sessions from 1. */
+const DRAFT_KEY = (session: string) => `valk.draft.${session}`;
 
 type Mode = "chat" | "terminal";
 
@@ -62,6 +63,8 @@ function defaultView(): "reflow" | "grid" {
  * (#494), and Watch, its work card, close-out and Add to the backlog, all on
  * its own host (#507). */
 export function SessionView({ id, host = HOME }: { id: number; host?: string }) {
+  // Which session this is: its number alone may be another machine's too.
+  const self = sessionKey(id, host);
   const info = useApp((s) => findSession(s, id, host));
   const far = host !== HOME;
   const canAdopt = useApp((s) => !!info && adoptable(info, itemsOn(s, host), bootOn(s, host)));
@@ -73,14 +76,14 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   const [menu, setMenu] = useState(false);
   // Move to a project (#497), open over a chat.
   const [moving, setMoving] = useState(false);
-  const sessions = useApp((s) => s.sessions);
+  const sessions = useApp((s) => sessionsOn(s, host));
   // The name while you're editing it; null when you aren't.
   const [naming, setNaming] = useState<string | null>(null);
   const cancelled = useRef(false);
-  const namingFor = useRef(id);
+  const namingFor = useRef(self);
   const startNaming = () => {
     cancelled.current = false;
-    namingFor.current = id;
+    namingFor.current = self;
     setNaming(info?.name ?? "");
   };
   // Beside the session list this view stays up from one session to the next:
@@ -88,7 +91,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   useEffect(() => {
     setMenu(false);
     setNaming(null);
-  }, [id]);
+  }, [self]);
   const wide = useWide();
   const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -96,14 +99,14 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   // What they answer: the screen's own words, else the daemon's line for the wait.
   const onScreen = useMemo(() => openQuestion(screen), [screen]);
   const question = onScreen ?? (info?.status.state === "needs_input" ? info.status.summary : null);
-  const sent = useApp((s) => answeringLabel(s.answering[id], choices, info?.status.seq));
+  const sent = useApp((s) => answeringLabel(s.answering[self], choices, info?.status.seq));
   const state = exited || info?.exited != null ? "exited" : (info?.status.state ?? "idle");
   const hasChat = !!info?.chat;
   // A chat (#452) opens in Chat whatever you last chose for work; Terminal is
   // a tab away, for this visit.
   const isChat = info?.kind === "chat";
   const [chatChosen, setChatChosen] = useState<Mode>("chat");
-  useEffect(() => setChatChosen("chat"), [id]);
+  useEffect(() => setChatChosen("chat"), [self]);
   const mode: Mode = hasChat ? (isChat ? chatChosen : chosen) : "terminal";
   const desktop = useDesktop();
   // The keyboard is the session's: you clicked into the terminal at desktop width.
@@ -115,7 +118,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   // null when it's shut, else the doc on show by key, or null for the list.
   const [docs, setDocs] = useState<Doc[] | null>(null);
   const [docsFailed, setDocsFailed] = useState<string | null>(null);
-  const [pane, setPane] = useState<Beside["pane"]>(() => besideKept.get(id)?.pane ?? null);
+  const [pane, setPane] = useState<Beside["pane"]>(() => besideKept.get(self)?.pane ?? null);
   // Its markdown and text files, and what the daemon said of
   // each path mentioned in its chat: the file it names, or null when refused.
   const [files, setFiles] = useState<SessionFile[] | null>(null);
@@ -123,21 +126,21 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   // Mentions are asked about in a batch, each path once per session.
   const asked = useRef(new Set<string>());
   const waiting = useRef<string[]>([]);
-  const idRef = useRef(id);
-  idRef.current = id;
+  const selfRef = useRef(self);
+  selfRef.current = self;
   const status = useApp((s) => s.status);
   const turn = info?.status.state;
   // Its changes, in the same place instead (#314): one pane beside it at a time.
-  const [changes, setChanges] = useState(() => besideKept.get(id)?.changes ?? false);
+  const [changes, setChanges] = useState(() => besideKept.get(self)?.changes ?? false);
   // Another session closes it; mounting again on this one doesn't.
-  const paneFor = useRef(id);
+  const paneFor = useRef(self);
   useEffect(() => {
-    if (paneFor.current === id) return;
-    paneFor.current = id;
+    if (paneFor.current === self) return;
+    paneFor.current = self;
     setPane(null);
     setChanges(false);
-  }, [id]);
-  useEffect(() => besideKept.keep(id, { pane, changes }), [id, pane, changes]);
+  }, [self]);
+  useEffect(() => besideKept.keep(self, { pane, changes }), [self, pane, changes]);
   // Docs opened any way (D, a mention, a file link) take its place.
   useEffect(() => {
     if (pane) setChanges(false);
@@ -148,7 +151,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
     setFiles(null);
     setPassing(new Map());
     asked.current = new Set();
-  }, [id]);
+  }, [self]);
   // Asked again as its turns go by, and when the pane opens: a doc it just wrote shows.
   const paneOpen = pane !== null;
   useEffect(() => {
@@ -179,16 +182,16 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       const first = waiting.current.length === 0;
       waiting.current.push(...fresh);
       if (!first) return;
-      const forId = id;
+      const askedFor = self;
       setTimeout(() => {
         const all = waiting.current.splice(0);
         // The daemon checks at most 100 a request.
         for (let at = 0; at < all.length; at += 100) {
           const check = all.slice(at, at + 100);
-          sessionFiles(forId, check, host).then(
+          sessionFiles(id, check, host).then(
             (got) =>
               setPassing((old) => {
-                if (forId !== idRef.current) return old;
+                if (askedFor !== selfRef.current) return old;
                 const next = new Map(old);
                 check.forEach((p) => next.set(p, null));
                 got.passing.forEach((m) => next.set(m.given, m.doc ? { doc: m.doc } : { file: m.path }));
@@ -200,7 +203,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
         }
       }, 50);
     },
-    [id],
+    [self], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const fileLinks: FileLinks = useMemo(
     () => ({ passing, ask: askFiles, open: (path) => setPane({ reading: { file: path } }) }),
@@ -238,7 +241,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   useEffect(() => {
     if (!info || !takeReply(id, host)) return;
     requestAnimationFrame(() => (dock.composer ? composer.current?.focus() : live && setTyping(true)));
-  }, [id, info === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [self, info === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = (next: Mode) => {
     if (isChat) return setChatChosen(next);
@@ -326,7 +329,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
               // Enter or tapping away saves (a phone's usual way out); Esc doesn't.
               onBlur={() => {
                 // A name typed for another session isn't this one's.
-                if (namingFor.current !== id) return setNaming(null);
+                if (namingFor.current !== self) return setNaming(null);
                 if (!cancelled.current && naming !== (info?.name ?? "")) void rename(id, naming.trim() || null, host);
                 setNaming(null);
               }}
@@ -347,7 +350,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
             {from && (
               <span className="muted">
                 {" · from chat "}
-                {from.chat !== null ? <a href={chatHash(from.chat)}>'{from.name}'</a> : `'${from.name}'`}
+                {from.chat !== null ? <a href={chatHash(from.chat, host)}>'{from.name}'</a> : `'${from.name}'`}
               </span>
             )}
           </div>
@@ -422,7 +425,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       <FileOpener.Provider value={fileLinks}>
         <div className={`session-main ${paneOpen || changes ? "with-docs" : ""}`}>
           {mode === "chat" ? (
-            <ChatView info={info} scroller={scroller} onTerminal={() => choose("terminal")} />
+            <ChatView info={info} host={host} scroller={scroller} onTerminal={() => choose("terminal")} />
           ) : (
             <ScreenView view={view} scroller={scroller} typing={typing} onTyping={setTyping} live={live} />
           )}
@@ -442,7 +445,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
           {changes && !pane && <SessionDiff session={id} host={host} turn={turn} onClose={() => setChanges(false)} onDocs={docsInstead} />}
           {/* Over the top of the screen, never pushing it down: a session
               sized to its pane would be resized just to show it. */}
-          <ReentryCard id={id} host={host} />
+          <ReentryCard key={self} id={id} host={host} />
         </div>
       </FileOpener.Provider>
       </DocOpener.Provider>
@@ -481,7 +484,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
             </div>
           )}
           {dock.keybar && <KeyBar />}
-          {dock.composer && <Composer key={id} id={id} area={composer} />}
+          {dock.composer && <Composer key={self} session={self} area={composer} />}
         </footer>
       )}
     </div>
@@ -531,8 +534,8 @@ interface Attachment {
 
 let attachmentKey = 0;
 
-function Composer({ id, area }: { id: number; area: RefObject<HTMLTextAreaElement | null> }) {
-  const [text, setText] = useState(() => localStorage.getItem(DRAFT_KEY(id)) ?? "");
+function Composer({ session, area }: { session: string; area: RefObject<HTMLTextAreaElement | null> }) {
+  const [text, setText] = useState(() => localStorage.getItem(DRAFT_KEY(session)) ?? "");
   const [files, setFiles] = useState<Attachment[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const sending = files.some((f) => f.path === null);
@@ -540,9 +543,9 @@ function Composer({ id, area }: { id: number; area: RefObject<HTMLTextAreaElemen
 
   // A draft survives the app being closed mid-sentence.
   useEffect(() => {
-    if (text) localStorage.setItem(DRAFT_KEY(id), text);
-    else localStorage.removeItem(DRAFT_KEY(id));
-  }, [id, text]);
+    if (text) localStorage.setItem(DRAFT_KEY(session), text);
+    else localStorage.removeItem(DRAFT_KEY(session));
+  }, [session, text]);
 
   useLayoutEffect(() => {
     const el = area.current;

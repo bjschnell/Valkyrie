@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getJson, type Review } from "../lib/api";
 import type { SessionId } from "../proto";
-import { HOME } from "../lib/fleet";
+import { HOME, sessionHash } from "../lib/fleet";
 import { useApp } from "../store";
 import { Back } from "./icons";
 import { Loading } from "./bits";
@@ -131,7 +131,7 @@ export function SessionDiff({
             </span>
           )}
         </span>
-        <a className="link session-docs-full" href={`#/s/${session}/review`}>
+        <a className="link session-docs-full" href={sessionHash(session, host, true)}>
           Review
         </a>
       </header>
