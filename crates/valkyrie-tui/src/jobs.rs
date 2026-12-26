@@ -27,7 +27,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use std::path::PathBuf;
 use valkyrie_proto::{
-    Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place, PushPolicy, SessionId, Trigger,
+    Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place, PushPolicy, RunReport,
+    SessionId, Trigger,
 };
 
 /// What a key on the page asks the app to do.
@@ -190,7 +191,11 @@ pub(crate) fn outcome(r: &JobRunRecord) -> String {
 
 /// How long it took, or has taken: "45s", "3m 05s", "1h 02m".
 pub(crate) fn length(r: &JobRunRecord, now_ms: u64) -> String {
-    let secs = r.ended_ms.unwrap_or(now_ms).saturating_sub(r.started_ms) / 1000;
+    span(r.ended_ms.unwrap_or(now_ms).saturating_sub(r.started_ms) / 1000)
+}
+
+/// Seconds, as a run's length.
+pub(crate) fn span(secs: u64) -> String {
     match secs {
         s if s < 60 => format!("{s}s"),
         s if s < 3600 => format!("{}m {:02}s", s / 60, s % 60),
@@ -228,6 +233,18 @@ fn trigger(t: Trigger) -> &'static str {
         Trigger::Now => "by hand",
         Trigger::Retry => "retry",
         Trigger::Fallback => "on the fallback model",
+        Trigger::Unknown => "",
+    }
+}
+
+/// Who or what started a run, on its report's page.
+pub(crate) fn started_by(t: Trigger) -> &'static str {
+    match t {
+        Trigger::Schedule => "schedule",
+        Trigger::Missed => "schedule, missed while down",
+        Trigger::Now => "you",
+        Trigger::Retry => "retry",
+        Trigger::Fallback => "fallback model",
         Trigger::Unknown => "",
     }
 }
@@ -531,6 +548,7 @@ impl Page {
         &self,
         frame: &mut ratatui::Frame,
         jobs: Option<&[JobView]>,
+        reports: &[RunReport],
         has_session: impl Fn(&JobRunRecord) -> bool,
         now_ms: u64,
         t: &Theme,
@@ -648,10 +666,17 @@ impl Page {
                         Some(runs) => {
                             for (i, r) in runs.iter().enumerate() {
                                 let here = i == o.cursor;
-                                if here {
-                                    at_cursor = lines.len();
-                                }
                                 lines.push(run_row(r, here, has_session(r), now_ms, inner, t));
+                                lines.extend(
+                                    reports
+                                        .iter()
+                                        .find(|x| Some(x.id) == r.report)
+                                        .and_then(|x| said_row(x, here, inner, t)),
+                                );
+                                if here {
+                                    // Its last line, to scroll to.
+                                    at_cursor = lines.len() - 1;
+                                }
                             }
                         }
                     }
@@ -861,6 +886,25 @@ fn run_row(
         line = line.style(style::Style::new().bg(t.selection));
     }
     line
+}
+
+/// Under a run: what its report says first, if it says anything.
+fn said_row(r: &RunReport, here: bool, width: usize, t: &Theme) -> Option<Line<'static>> {
+    let said = r.headline();
+    if said.is_empty() {
+        return None;
+    }
+    let mark = if here { "▌".fg(t.accent) } else { " ".into() };
+    let line = Line::from(vec![
+        mark,
+        "   ".into(),
+        fit(&said, width.saturating_sub(5)).fg(t.secondary()),
+    ]);
+    Some(if here {
+        line.style(style::Style::new().bg(t.selection))
+    } else {
+        line
+    })
 }
 
 /// Splits a command line as a shell would, quotes and backslashes only.
@@ -1706,7 +1750,7 @@ pub(crate) mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 24)).unwrap();
         terminal
-            .draw(|f| page.draw(f, Some(jobs), |_| false, 0, &crate::theme::VALKYRIE))
+            .draw(|f| page.draw(f, Some(jobs), &[], |_| false, 0, &crate::theme::VALKYRIE))
             .unwrap();
         terminal.backend().to_string()
     }
@@ -1838,7 +1882,7 @@ pub(crate) mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
         terminal
-            .draw(|f| page.draw(f, Some(&jobs), |_| false, 0, &crate::theme::VALKYRIE))
+            .draw(|f| page.draw(f, Some(&jobs), &[], |_| false, 0, &crate::theme::VALKYRIE))
             .unwrap();
         let shown = terminal.backend().to_string();
         assert!(

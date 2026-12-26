@@ -172,19 +172,119 @@ pub struct RunReport {
 }
 
 impl RunReport {
-    /// The message's first non-empty line, for a row or a push.
-    pub fn headline(&self) -> &str {
-        self.message
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("")
+    /// The message is a plain command's output, to show as it was printed: not
+    /// an agent's markdown, nor what the daemon says of a run that never
+    /// started or was lost.
+    pub fn is_output(&self) -> bool {
+        let daemons = |w: &str| w.starts_with("couldn't start") || w.starts_with("lost:");
+        self.agent == "generic" && !self.why.as_deref().is_some_and(daemons)
     }
+
+    /// What the message says first, in a line, for a row or a push: a command's
+    /// first line as printed, or an agent's first line of text without its
+    /// markdown marks. A heading only counts when there's nothing else.
+    pub fn headline(&self) -> String {
+        let mut lines = self.message.lines().map(str::trim);
+        if self.is_output() {
+            return lines.find(|l| !l.is_empty()).unwrap_or("").to_owned();
+        }
+        let mut heading = None;
+        for line in lines {
+            // Rules, table borders and fences have no words of their own.
+            if line.starts_with("```")
+                || line.starts_with("~~~")
+                || !line.chars().any(char::is_alphanumeric)
+            {
+                continue;
+            }
+            let hashes = line.len() - line.trim_start_matches('#').len();
+            if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+                heading.get_or_insert(&line[hashes..]);
+                continue;
+            }
+            return plain(line);
+        }
+        heading.map(plain).unwrap_or_default()
+    }
+}
+
+/// A line of markdown without its marks: a quote's or list item's, bold, code
+/// and links. What's in backticks stays as it is.
+fn plain(line: &str) -> String {
+    let mut line = line.trim();
+    for mark in ["> ", "- ", "* ", "+ ", "[ ] ", "[x] "] {
+        line = line.strip_prefix(mark).unwrap_or(line);
+    }
+    line.split('`')
+        .enumerate()
+        .map(|(i, part)| match i % 2 {
+            0 => unlinked(&part.replace("**", "")),
+            _ => part.to_owned(),
+        })
+        .collect()
+}
+
+/// `[label](https://…)` as its label.
+fn unlinked(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(mid) = rest.find("](") {
+        let (Some(open), Some(end)) = (rest[..mid].rfind('['), rest[mid..].find(')')) else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..mid]);
+        rest = &rest[mid + end + 1..];
+    }
+    out + rest
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn said(agent: &str, message: &str) -> RunReport {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "job": "mail", "session": 3, "cwd": "/", "agent": agent,
+            "ok": true, "message": message, "at_ms": 0,
+        }))
+        .unwrap()
+    }
+
+    /// The web app's `headline` answers the same (`reports.test.ts`).
+    #[test]
+    fn a_headline_is_the_first_text_without_its_marks() {
+        for (message, line) in [
+            ("\n  Three new mails.\nmore", "Three new mails."),
+            (
+                "## Review\n\n**Two** are safe: `a**b`.",
+                "Two are safe: a**b.",
+            ),
+            ("---\n- [PR 7](https://x.y/7) is *open*", "PR 7 is *open*"),
+            ("```sh\ncargo test\n```", "cargo test"),
+            ("# Only a title", "Only a title"),
+            ("#42 is merged", "#42 is merged"),
+            ("a [broken](link", "a [broken](link"),
+            ("", ""),
+        ] {
+            assert_eq!(said("claude", message).headline(), line, "{message}");
+        }
+        // A command's is as printed.
+        assert_eq!(said("generic", "# start\nok").headline(), "# start");
+    }
+
+    #[test]
+    fn only_a_commands_own_words_are_output() {
+        assert!(said("generic", "ok").is_output());
+        assert!(!said("claude", "ok").is_output());
+        for why in ["couldn't start", "lost: its session is gone"] {
+            let r = RunReport {
+                why: Some(why.into()),
+                ..said("generic", "The daemon restarted.")
+            };
+            assert!(!r.is_output(), "{why}");
+        }
+    }
 
     #[test]
     fn push_policy_reads_and_decides() {

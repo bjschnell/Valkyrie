@@ -280,7 +280,9 @@ fn reports_draws_the_list_a_report_and_what_can_be_done_with_it() {
     has(
         &one,
         &[
-            "● timed out · 2h ago · claude in /srv/mail",
+            "● Failed: timed out",
+            "finished ",
+            "agent claude · folder /srv/mail",
             "Said 2.",
             "a point",
             "r run again o job s session c reply esc back",
@@ -296,7 +298,7 @@ fn reports_draws_the_list_a_report_and_what_can_be_done_with_it() {
     let long = [long];
     let mut page = reports::Page::reading(7);
     has(&show(&page, &long, false, WIDE), &["line 1\n"]);
-    page.keys(b"jjjj", &long, none, no_job);
+    page.keys(b"jjjjj", &long, none, no_job);
     let down = show(&page, &long, false, WIDE);
     lacks(&down, &["line 1\n"]);
     page.keys(&b"j".repeat(300), &long, none, no_job);
@@ -312,6 +314,63 @@ fn reports_draws_the_list_a_report_and_what_can_be_done_with_it() {
         &["The run left no message."],
     );
     has(&show(&page, &[], false, WIDE), &["No such report"]);
+}
+
+/// The run's length, trigger and tokens come from the job's history; without
+/// it the page says what the report knows. A command's output keeps its columns
+/// and its `#` lines, and a line too wide goes on under itself.
+#[test]
+fn a_report_says_its_runs_facts_and_shows_output_as_printed() {
+    let show = |p: &reports::Page, r: &RunReport, size| {
+        let list = [r.clone()];
+        drawn(size, |f| p.draw(f, &list, |_| false, |_| true, NOW, T))
+    };
+    let mut r = report(9, true, true);
+    r.started = r.at_ms / 1000 - 95;
+    let mut page = reports::Page::reading(9);
+    assert_eq!(page.wants_run(), Some(9));
+    let before = show(&page, &r, WIDE);
+    has(&before, &["● Done", "took 1m 35s"]);
+    lacks(&before, &["started by", "tokens"]);
+
+    let mut run = a_run(3, "now", Some((221_000, true)));
+    run.usage = Some(of(
+        json!({"input_tokens": 48_200, "output_tokens": 1_900, "cost_usd": 0.061}),
+    ));
+    page.run_read(9, Some(run));
+    assert_eq!(page.wants_run(), None);
+    for size in [WIDE, NARROW] {
+        has(
+            &show(&page, &r, size),
+            &[
+                "took 3m 41s",
+                "started by you",
+                "tokens 48.2k in · 1.9k out · $0.061",
+            ],
+        );
+    }
+
+    r.agent = "generic".into();
+    r.ok = false;
+    r.why = Some("exited 1".into());
+    r.message = format!(
+        "# backup\nSOURCE    SIZE\n~/code  3.1 GB\n{}END",
+        "x".repeat(200)
+    );
+    let list = [r.clone()];
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(WIDE.0, WIDE.1)).unwrap();
+    terminal
+        .draw(|f| page.draw(f, &list, |_| false, |_| true, NOW, T))
+        .unwrap();
+    let raw = terminal.backend().to_string();
+    for want in ["Failed: exited 1", "# backup", "SOURCE    SIZE", "xEND"] {
+        assert!(raw.contains(want), "{want}: {raw}");
+    }
+    assert!(!raw.contains("generic"), "{raw}");
+
+    r.why = Some("asked a question".into());
+    has(&show(&page, &r, WIDE), &["● Asked a question"]);
 }
 
 #[test]
@@ -1149,7 +1208,16 @@ fn a_run(id: u64, trigger: &str, end: Option<(u64, bool)>) -> JobRunRecord {
 fn jobs_draws_the_list_a_job_and_its_runs() {
     let list = jobs_list();
     let show = |p: &jobs::Page, list: &[JobView], size| {
-        drawn(size, |f| p.draw(f, Some(list), |r| r.id == 3, NOW, T))
+        drawn(size, |f| {
+            p.draw(
+                f,
+                Some(list),
+                &[report(9, false, true)],
+                |r| r.id == 3,
+                NOW,
+                T,
+            )
+        })
     };
     let none = |_: &JobRunRecord| None;
     let mut page = jobs::Page::list();
@@ -1202,6 +1270,7 @@ fn jobs_draws_the_list_a_job_and_its_runs() {
             "1h 02m",
             "by hand",
             "report · session",
+            "Said 9.",
             "missed while down",
             "on the fallback model",
             "1m 05s",
@@ -1246,7 +1315,7 @@ fn a_proposed_jobs_dialog_explains_each_field_and_approves() {
         of(json!({"id": 6, "job": &news, "was": was, "by": "claude", "made_ms": 0}))
     };
     let none = |_: &JobRunRecord| None;
-    let show = |p: &jobs::Page| drawn(WIDE, |f| p.draw(f, Some(&[]), |_| false, NOW, T));
+    let show = |p: &jobs::Page| drawn(WIDE, |f| p.draw(f, Some(&[]), &[], |_| false, NOW, T));
     let change = jobs::Page::answer(&proposal(Some(&news)));
     has(&show(&change), &["Approve the change to news", "↩ approve"]);
     let mut page = jobs::Page::answer(&proposal(None));

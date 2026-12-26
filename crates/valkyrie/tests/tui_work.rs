@@ -237,7 +237,15 @@ fn a_failed_job_is_read_and_replied_to_from_home() {
     t.press("r", &["Runs · 1", "failed"]);
     t.press(ESC, &["Jobs · 1", "last exited 2"]);
     t.press(ESC, &["Home · 1 needs you", "sweep", "no space left"]);
-    t.press("\r", &["● exited 2 · <1m ago", "c reply"]);
+    t.press(
+        "\r",
+        &[
+            "● Failed: exited 2",
+            "started by you",
+            "no space left",
+            "c reply",
+        ],
+    );
     t.press(
         "c",
         &[
@@ -248,7 +256,7 @@ fn a_failed_job_is_read_and_replied_to_from_home() {
     t.leaves(ESC, &["Reply in a new chat"]);
     t.press(ESC, &["Home · all clear"]);
     t.press("u", &["Reports · 1", "sweep"]);
-    t.press("\r", &["● exited 2 · <1m ago"]);
+    t.press("\r", &["● Failed: exited 2"]);
 }
 
 #[test]

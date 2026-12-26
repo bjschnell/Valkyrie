@@ -7822,19 +7822,84 @@ html.with-tabs .composer-phone {
   font-weight: normal;
 }
 
-.run-report-body {
-  padding: var(--space-2) 0;
-  font-size: var(--text-md);
-  word-break: break-word;
+/* A report's page: how it went and what you can do, the run's facts, then what it
+   said on the surface docs have, or a command's output as it was printed. */
+.run-report-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
 }
 
 .run-report-state {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  margin-bottom: var(--space-2);
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  font: var(--type-heading);
+  color: var(--done);
+}
+
+.run-report-state.failed {
+  color: var(--blocked);
+}
+
+.run-report-label {
+  margin: 0;
   font: var(--type-label);
   color: var(--muted);
+}
+
+.run-report-body {
+  padding: var(--space-4) var(--space-45);
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.run-report-output {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-35) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border: 1px solid var(--line);
+  font: var(--text-sm)/1.5 var(--mono);
+  white-space: pre;
+  overflow-x: auto;
+}
+
+/* Named facts, as many beside each other as fit: a run's, a job's. */
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-35) 0;
+  border-block: 1px solid var(--line);
+}
+
+.facts > div {
+  min-width: 0;
+}
+
+.facts dt {
+  font: var(--type-label);
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: var(--space-05) 0 0;
+  font: var(--type-label);
+  overflow-wrap: anywhere;
+}
+
+.facts dd.mono {
+  font: var(--type-mono);
+  line-height: 1.5;
 }
 
 .run-report-empty {
@@ -7881,30 +7946,33 @@ html.with-tabs .composer-phone {
   margin-top: var(--space-2);
 }
 
-.job-facts {
+/* A job's prompt or command: two lines, so its runs stay near the top. */
+.job-text {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: var(--space-1) var(--space-3);
-  margin: 0;
-  padding: var(--space-2) 0;
-  font-size: var(--text-md);
+  grid-template-columns: 1fr auto;
+  gap: var(--space-1);
 }
 
-.job-facts dt {
+.job-text button {
   font: var(--type-label);
-  color: var(--soft);
+  color: var(--accent);
 }
 
-.job-facts dd {
-  margin: 0;
+.job-text p {
+  grid-column: 1 / -1;
   min-width: 0;
-  word-break: break-word;
+  margin: 0;
+  font: var(--text-sm)/1.5 var(--mono);
+  color: var(--soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
-.job-prompt {
-  white-space: pre-wrap;
-  font-family: var(--mono);
-  font-size: var(--text-sm);
+.job-text p.folded {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 .job-actions {
@@ -7914,14 +7982,50 @@ html.with-tabs .composer-phone {
   padding: var(--space-2) 0 var(--space-3);
 }
 
-.job-run-links {
-  flex: none;
+/* A run: the whole row opens its report, with its session beside it while open. */
+.job-run-slot {
   display: flex;
-  gap: var(--space-1);
+  align-items: center;
+  background: var(--surface);
 }
 
-.job-run-links a {
+.job-run-slot a {
   text-decoration: none;
+}
+
+.job-run {
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.job-run .state-icon {
+  margin-top: 6px;
+}
+
+.job-run > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  color: var(--faint);
+}
+
+.job-run-outcome.failed {
+  color: var(--blocked);
+}
+
+.job-run-said {
+  font-size: var(--text-md);
+  color: var(--soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-run-about {
+  margin-top: var(--space-05);
+  font-size: var(--text-xs);
+  color: var(--muted);
 }
 
 .job-form-err {

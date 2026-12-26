@@ -723,7 +723,7 @@ fn report_note(r: &RunReport, badge: usize) -> Note {
     };
     Note {
         title: format!("{} · {outcome}", r.job),
-        body: r.headline().to_owned(),
+        body: r.headline(),
         session: None,
         seq: 0,
         tag: format!("report-{}", r.id),
