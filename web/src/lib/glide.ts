@@ -24,6 +24,10 @@ function can(): boolean {
   );
 }
 
+/** Another transition started before this one showed: the page is right, only
+ * the animation is lost, as when a session's exit moves the list and its page. */
+const cutOff = () => {};
+
 /** Run `update`; when `shifts` says cards will change place, animate them. */
 export function glide(update: () => void, shifts: boolean): void {
   if (!shifts || !can()) return update();
@@ -35,6 +39,7 @@ export function glide(update: () => void, shifts: boolean): void {
   const done = () => {
     if (root.dataset.vt === "glide") delete root.dataset.vt;
   };
+  run.ready.catch(cutOff);
   void run.finished.then(done, done);
 }
 
@@ -47,5 +52,6 @@ export function pageTransition(kind: string, swap: () => void): void {
   const done = () => {
     if (root.dataset.vt === kind) delete root.dataset.vt;
   };
+  run.ready.catch(cutOff);
   void run.finished.then(done, done);
 }
