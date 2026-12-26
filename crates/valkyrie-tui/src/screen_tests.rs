@@ -1484,3 +1484,120 @@ fn the_backlogs_prompts_say_what_they_take_and_their_keys() {
     has(&press(b"l\x1b[B"), &["● codex", "as codex names it"]);
     lacks(&press(b"\x1b"), &["Launch #1"]);
 }
+
+// A list longer than the screen (backlog #646).
+
+/// `show` draws a list with its `i`th row selected: each of the `n` rows is on
+/// screen while it is, `want` of it and the line under it, if it has one. The
+/// rows that aren't, if any.
+fn follows(
+    what: &str,
+    n: usize,
+    show: impl Fn(usize) -> String,
+    want: impl Fn(usize) -> [String; 2],
+) -> Option<String> {
+    let hidden: Vec<usize> = (0..n)
+        .filter(|&i| {
+            let screen = show(i);
+            let [row, under] = want(i);
+            let mut lines = screen.lines().skip_while(|l| !l.contains(&row));
+            lines.next().is_none() || !lines.next().unwrap_or_default().contains(&under)
+        })
+        .collect();
+    (!hidden.is_empty()).then(|| format!("{what}: {hidden:?}"))
+}
+
+#[test]
+fn a_long_list_shows_the_selected_row_wherever_it_is() {
+    const N: usize = 39;
+    let mut hidden = Vec::new();
+    let j = |i: usize| b"j".repeat(i);
+    let tz = TimeZone::UTC;
+
+    let list: Vec<RunReport> = (1..=N as u64).map(|i| report(i, true, true)).collect();
+    hidden.extend(follows(
+        "reports",
+        N,
+        |i| {
+            let mut page = reports::Page::list();
+            page.keys(&j(i), &list, |_| None, |_: &RunReport| None::<String>);
+            drawn(NARROW, |f| page.draw(f, &list, |_| true, |_| true, NOW, T))
+        },
+        |i| [format!("▌ ● job{} ", i + 1), String::new()],
+    ));
+
+    let flagged: Vec<_> = (1..=N as u32)
+        .map(|i| {
+            let mut q = queued(i);
+            q.name = format!("app{i:02}");
+            q.flag = Some(of(json!({
+                "reason": "stuck", "pr": "https://github.com/o/r/pull/98", "seq": 7,
+                "step": {"action": "merge-base", "why": "conflicting"}
+            })));
+            q
+        })
+        .collect();
+    let waits = supervisor::waiting(&flagged, &[], &[]);
+    assert_eq!(waits.len(), N);
+    hidden.extend(follows(
+        "supervisor",
+        N,
+        |i| {
+            let mut page = supervisor::Page::default();
+            page.keys(&j(i), &waits);
+            drawn(WIDE, |f| page.draw(f, &waits, NOW, T))
+        },
+        |_| ["▌".into(), String::new()],
+    ));
+
+    let past: Vec<_> = (0..N as u64)
+        .map(|i| past(&format!("k{i}"), &format!("chat{i:02}"), NOW - i * HOUR))
+        .collect();
+    hidden.extend(follows(
+        "chat",
+        N,
+        |i| {
+            let mut page = chats::Page::default();
+            page.past = Some(past.clone());
+            page.keys(&j(i), &[], &[], &tz);
+            drawn(NARROW, |f| page.draw(f, &[], &[], NOW, &tz, T))
+        },
+        |i| [format!("› chat{i:02}"), "ended".into()],
+    ));
+
+    let command = json!({"kind": "command", "argv": ["df", "-h"], "env": "inherit"});
+    let jobs: Vec<JobView> = (0..N)
+        .map(|i| of(json!({"job": a_job(&format!("job{i:02}"), true, command.clone())})))
+        .collect();
+    let none = |_: &JobRunRecord| None;
+    hidden.extend(follows(
+        "jobs",
+        N,
+        |i| {
+            let mut page = jobs::Page::list();
+            page.keys(&j(i), &jobs, none);
+            drawn(NARROW, |f| {
+                page.draw(f, Some(&jobs), &[], |_| false, NOW, T)
+            })
+        },
+        |i| [format!("▌ ● job{i:02}"), "▌ df -h".into()],
+    ));
+    assert!(hidden.is_empty(), "selected but not on screen: {hidden:#?}");
+}
+
+#[test]
+fn a_long_report_scrolls_to_its_last_line() {
+    let mut long = report(7, true, false);
+    long.message = (1..80).map(|i| format!("line {i}\n\n")).collect();
+    long.message.push_str("the end");
+    let long = [long];
+    let mut page = reports::Page::reading(7);
+    page.keys(
+        &b"j".repeat(300),
+        &long,
+        |_| None,
+        |_: &RunReport| None::<String>,
+    );
+    let screen = drawn(WIDE, |f| page.draw(f, &long, |_| false, |_| false, NOW, T));
+    has(&screen, &["the end"]);
+}

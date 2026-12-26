@@ -11071,6 +11071,13 @@ pub(crate) fn section_block(t: &Theme) -> Block<'static> {
         .style(style::Style::new().bg(t.bg).fg(t.fg))
 }
 
+/// How many rows a section page has for its own text: `rect` less its frame's
+/// title, keys and the quiet row over them.
+pub(crate) fn section_room(rect: Rect, t: &Theme) -> usize {
+    let framed = section_block(t).title(" ").title_bottom(" ");
+    framed.inner(rect).height.into()
+}
+
 /// The detail beside a list, by the width there is (spec: Layout by width):
 /// none under 100 columns (the list alone; a detail is its own screen), a list
 /// of 56 columns up to 139, 62 up to 199, and 72 from 200 with the detail at

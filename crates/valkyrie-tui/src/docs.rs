@@ -1215,7 +1215,7 @@ impl Page {
                 }
             }
         }
-        let room = (rect.height as usize).saturating_sub(top.len() + 2);
+        let room = crate::section_room(rect, t).saturating_sub(top.len());
         let skip = at_cursor.1.saturating_sub(room).min(at_cursor.0);
         let mut lines = top;
         lines.extend(list.into_iter().skip(skip).take(room));
@@ -2364,5 +2364,26 @@ mod tests {
         );
         let _ = screen(&page, 60, 12);
         assert_eq!(page.keys(b"\t\r"), [Do::Open("file:docs/usage.md".into())]);
+    }
+
+    /// Longer than the screen, the list shows the selected doc's two lines
+    /// wherever it is (backlog #646).
+    #[test]
+    fn a_long_list_shows_the_selected_doc_wherever_it_is() {
+        let docs = (10..49).map(|i| doc(&i.to_string(), &format!("{i}.md"), false));
+        let mut page = Page::default();
+        page.loaded(Ok(listing(docs.collect())));
+        let mut hidden = Vec::new();
+        for at in 0..39 {
+            let s = screen(&page, 100, 24);
+            let mut lines = s.lines().skip_while(|l| !l.contains('▌'));
+            let shown = lines.next().is_some_and(|l| l.contains("title"))
+                && lines.next().is_some_and(|l| l.contains("docs-pass"));
+            if !shown {
+                hidden.push(at);
+            }
+            page.keys(b"j");
+        }
+        assert!(hidden.is_empty(), "selected but not on screen: {hidden:?}");
     }
 }

@@ -277,7 +277,7 @@ impl Page {
             }
         }
         // Keep the waiting row under the cursor in view; the log scrolls under it.
-        let room = (rect.height as usize).saturating_sub(2);
+        let room = crate::section_room(rect, t);
         let skip = (at_cursor + 1).saturating_sub(room);
         let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
 

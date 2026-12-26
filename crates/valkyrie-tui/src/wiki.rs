@@ -229,7 +229,7 @@ impl Page {
                 spans.extend(l.spans);
                 Line::from(spans)
             }));
-            let room = (rect.height as usize).saturating_sub(2);
+            let room = crate::section_room(rect, t);
             let scroll = (*scroll).min(lines.len().saturating_sub(room));
             let shown: Vec<Line> = lines.into_iter().skip(scroll).take(room).collect();
             let hints = [hint(" ↑↓ ", "scroll "), hint(" esc ", "back ")].concat();
@@ -342,7 +342,7 @@ impl Page {
                 at_cursor = (from, list.len());
             }
         }
-        let room = (rect.height as usize).saturating_sub(top.len() + 2);
+        let room = crate::section_room(rect, t).saturating_sub(top.len());
         let skip = at_cursor.1.saturating_sub(room).min(at_cursor.0);
         let mut lines = top;
         lines.extend(list.into_iter().skip(skip).take(room));
@@ -477,5 +477,31 @@ mod tests {
         assert_eq!(p.keys(b"\x1b"), vec![]);
         assert!(screen(&p).contains("2 pages"));
         assert_eq!(p.keys(b"\x1b"), vec![Do::Close]);
+    }
+
+    /// Longer than the screen, the list shows the selected page's two lines
+    /// wherever it is, and a page scrolls to its last line (backlog #646).
+    #[test]
+    fn a_long_list_shows_the_selected_page_and_a_long_page_its_end() {
+        let mut p = Page::new("/r/app".into());
+        let pages = (10..49).map(|i| page(&format!("p{i}"), None));
+        p.loaded(listing(pages.collect()));
+        let mut hidden = Vec::new();
+        for i in 10..49 {
+            let s = screen(&p);
+            if !(s.contains(&format!("▌ The p{i}")) && s.contains(&format!("How p{i} works"))) {
+                hidden.push(i);
+            }
+            p.keys(b"j");
+        }
+        assert!(hidden.is_empty(), "selected but not on screen: {hidden:?}");
+
+        let mut full = page("p10", None);
+        full.body = (0..60).map(|i| format!("line {i}\n\n")).collect();
+        full.body.push_str("the end");
+        p.read(full);
+        p.keys(&b"j".repeat(200));
+        let s = screen(&p);
+        assert!(s.contains("the end"), "{s}");
     }
 }

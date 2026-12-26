@@ -558,7 +558,7 @@ impl Page {
         frame.render_widget(Clear, rect);
         let inner = rect.width.saturating_sub(4) as usize;
         let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let room = (rect.height as usize).saturating_sub(2);
+        let room = crate::section_room(rect, t);
         let list = jobs.unwrap_or_default();
         let open = self
             .open
