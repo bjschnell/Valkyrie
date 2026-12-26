@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Settings' Connections tab: this machine's other hosts, adding and pairing
 // one, and what the lists elsewhere say of them.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { closePage, openPage, screen, within, type Page } from "../screen.testkit";
 import type { World } from "../store.testkit";
 
@@ -94,8 +94,14 @@ describe("the hosts", () => {
     expect(row().textContent).toContain("No pushes from it yet");
     await page.click(/^box/);
     page.http["/hosts/box/api/watch"] = { status: 404 };
+    page.http["/hosts/box/api/watch"] = { status: 404 };
+    const answer = fetch;
+    vi.stubGlobal("fetch", async (...a: Parameters<typeof fetch>) => (await new Promise((r) => setTimeout(r, 50)), answer(...a)));
     await page.click("Turn on pushes");
+    expect(button("Turning on…")!.disabled).toBe(true);
+    await page.pass(100);
     expect(page.text()).toContain("can't relay pushes yet");
+    vi.stubGlobal("fetch", answer);
     page.http["/hosts/box/api/watch"] = {};
     page.http["/api/watching"] = { body: { hosts: ["box"] } };
     await page.click("Turn on pushes");
@@ -108,7 +114,7 @@ describe("the hosts", () => {
     await open({ hosts: ["box:7900", "den"] });
     await page.press("{Enter}");
     expect(button("Remove")).toBeNull();
-    await page.press("jjk{Enter}");
+    await page.press("jjjk{Enter}");
     expect(row().getAttribute("aria-current")).toBe("true");
     expect(row().getAttribute("aria-expanded")).toBe("true");
     await page.press("{Enter}{Enter}{Escape}");
@@ -167,6 +173,20 @@ describe("one listed but not paired", () => {
     await page.click("Pair with a code");
     expect(field("Machine name").value).toBe("box:7900");
     expect(document.activeElement).toBe(field("Code"));
+  });
+
+  it("is filled in again after a pairing that worked", async () => {
+    await open({ paired: false });
+    page.http["/hosts/box/api/pair"] = { body: { token: "far" } };
+    await page.click(/^box/);
+    await page.click("Pair with a code");
+    await page.press(`${CODE}{Enter}`);
+    await page.pass(100);
+    expect(field("Machine name").value).toBe("");
+    page.store.useApp.setState({ hosts: { box: { ...page.state().hosts.box, status: "unpaired" } } });
+    await page.pass();
+    await page.click("Pair with a code");
+    expect(field("Machine name").value).toBe("box:7900");
   });
 
   it("has it from the start when you came to pair it, but not once it's paired", async () => {
@@ -228,6 +248,17 @@ describe("the host picker", () => {
     await page.pass();
     expect(page.hash()).toBe("#/settings/connections@box");
     expect(page.text()).toContain("the page for home");
+  });
+
+  it("can't leave a form for the pairing, and the page says it's connecting", async () => {
+    await open({ paired: false });
+    const { HostPicker, HostGate } = await import("./HostPicker");
+    await page.turn(<><HostPicker pair={false} /><HostGate host="box">page</HostGate></>);
+    expect(screen.getByRole<HTMLOptionElement>("option", { name: /^box/ }).disabled).toBe(true);
+    expect(page.text()).toContain("box isn't connected");
+    page.store.useApp.setState({ hosts: { box: { ...page.state().hosts.box, paired: true, status: "connecting" } } });
+    await page.pass();
+    expect(page.text()).toContain("Connecting to box");
   });
 
   it("isn't there with nothing to pick from", async () => {

@@ -49,6 +49,11 @@ describe("the picker", () => {
     expect(page.home.got("repo_edit").at(-1)).toMatchObject({ edit: { do: "add", path: "~/new" } });
     expect(page.text()).toContain("picked /home/u/new");
     expect(path()).toBeNull();
+    // Listed from now on, picked or not, and the field starts empty again.
+    await pick("No folder");
+    expect(within(select()).getByRole("option", { name: "new" })).toBeTruthy();
+    await pick("Add a repository…");
+    expect(path()!.value).toBe("");
   });
 
   it("stops adding with Escape, or by picking another", async () => {

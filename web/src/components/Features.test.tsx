@@ -15,7 +15,7 @@ const TREE = [
   it_(5, "Translate", { parent: 4, mine: true }),
 ];
 const OTHER = [it_(11, "Search"), it_(12, "Index", { parent: 11 })];
-const DONE = [it_(21, "Old thing", { status: "shipped" }), it_(22, "Its part", { parent: 21, status: "shipped" })];
+const DONE = [it_(21, "Old thing", { status: "shipped" }), it_(22, "Its part", { parent: 21, status: "shipped", priority: "p1" })];
 
 let page: Page;
 async function open({ items = [...TREE, ...OTHER, ...DONE], size = "wide", feature, queue = [], sessions = [agent(7, { name: "screen-work" })] }: { items?: object[]; size?: Size; feature?: number; queue?: object[]; sessions?: object[] } = {}) {
@@ -41,6 +41,8 @@ describe("the features", () => {
   it("are listed with how far each is, finished ones on asking", async () => {
     await open();
     expect(entries()).toEqual(["Pairing", "Search"]);
+    // The list, then the open one beside it.
+    expect([...document.querySelector(".features")!.children].map((e) => e.className)).toEqual(["feature-list", "feature"]);
     const pairing = within(list()).getByRole("button", { name: /Pairing/ });
     expect(pairing.textContent).toContain("1/4");
     expect(pairing.textContent).toContain("1 running");
@@ -48,6 +50,7 @@ describe("the features", () => {
     expect(within(list()).getByRole("button", { name: /Search/ }).textContent).toContain("next #12");
     await page.click("Show 1 finished");
     expect(entries()).toEqual(["Pairing", "Search", "Old thing"]);
+    expect(within(list()).getByRole("button", { name: /Old thing/ }).textContent).toContain("finished");
     await page.click("Hide finished");
     expect(entries()).toHaveLength(2);
   });
@@ -60,6 +63,8 @@ describe("the features", () => {
     await page.pass();
     expect(shown()).toBe("Search");
     expect(track()).toEqual(["Index"]);
+    // The next one is said once, by its number, in the open one's head.
+    expect(document.querySelector(".feature-head")!.textContent).toContain("next #12");
     expect(String(kept.mock.calls.at(-1)![2])).toMatch(/11/);
     kept.mockRestore();
   });
@@ -70,6 +75,12 @@ describe("the features", () => {
     expect(entries()).toContain("Old thing");
     // A finished one opens with its items shown.
     expect(track()).toEqual(["Its part"]);
+    // Its priority matters no more.
+    expect(row("Its part").textContent).not.toContain("p1");
+    const { Work } = await import("./Work");
+    await page.turn(<Work tab="features" feature={12} />);
+    expect(shown()).toBe("Search");
+    await page.turn(<Work tab="features" feature={22} />);
     expect(document.querySelector(".feature")!.textContent).not.toContain("nothing ready");
   });
 
@@ -87,6 +98,9 @@ describe("the features", () => {
     await open({ size: "phone" });
     expect(shown()).toBe("Pairing");
     expect(entries()).toEqual(["Search"]);
+    // Its counts have no entry to be in, and the others come after it.
+    expect(document.querySelector(".feature-head")!.textContent).toContain("1 running");
+    expect(document.querySelector(".features")!.firstElementChild!.className).toBe("feature");
     const top = vi.fn();
     vi.stubGlobal("scrollTo", top);
     await page.user.click(screen.getByRole("button", { name: /Search/ }));
@@ -94,6 +108,9 @@ describe("the features", () => {
     expect(shown()).toBe("Search");
     expect(entries()).toEqual(["Pairing"]);
     expect(top).toHaveBeenCalled();
+    closePage();
+    await open({ size: "phone", items: OTHER });
+    expect(screen.queryByRole("group", { name: "Other features" })).toBeNull();
   });
 });
 
@@ -118,6 +135,43 @@ describe("the open one", () => {
     closePage();
     await open({ queue: [{ session: 7, name: "s7", status: agent(7).status, flag: { reason: "CI red on PR #41: lint" } }] });
     expect(row("Screen").textContent).toContain("CI red on PR #41");
+  });
+
+  it("steps in no deeper than a phone has room for", async () => {
+    const chain = [1, 2, 3, 4, 5, 6].map((n) => it_(n, `Part ${n}`, n > 1 ? { parent: n - 1 } : {}));
+    const steps = () => [...document.querySelectorAll<HTMLElement>(".track-row")].map((r) => r.style.getPropertyValue("--col"));
+    await open({ items: chain });
+    expect(steps()).toEqual(["0", "1", "2", "3", "4"]);
+    closePage();
+    await open({ items: chain, size: "phone" });
+    expect(steps()).toEqual(["0", "1", "2", "2", "2"]);
+  });
+
+  it("says when nothing is ready to start", async () => {
+    await open({ items: [it_(1, "Pairing", { status: "active", sessions: [9] }), it_(3, "Screen", { parent: 1, pr: "https://g/x/pull/8" })] });
+    expect(document.querySelector(".feature-head")!.textContent).toContain("nothing ready to start");
+    expect(document.querySelector(".feature-head")!.textContent).not.toContain("next");
+  });
+
+  it("names itself next when nothing in it is, but not twice", async () => {
+    await open({ items: [it_(1, "Pairing"), it_(2, "Codes", { parent: 1, status: "shipped" })] });
+    const head = document.querySelector(".feature-head")!.textContent!;
+    expect(head).toContain("next up");
+    expect(head).not.toContain("next #1");
+  });
+
+  it("closes its card when you turn to another feature, and is brought into view", async () => {
+    const seen: string[] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { seen.push(this.textContent!); });
+    await open();
+    await page.press("j");
+    expect(seen.at(-1)).toContain("Pairing");
+    await page.user.click(row("Docs"));
+    const pick = async (name: RegExp) => (await page.user.click(within(list()).getByRole("button", { name })), await page.pass());
+    await pick(/Search/);
+    await pick(/Pairing/);
+    expect(row("Docs").getAttribute("aria-expanded")).toBe("false");
+    vi.restoreAllMocks();
   });
 
   it("says what should merge first", async () => {
@@ -177,6 +231,21 @@ describe("its keys", () => {
     await page.press("q");
     expect(page.hash()).toBe("#/");
   });
+});
+
+it("shows another machine's, with what's stuck there", async () => {
+  await open({ items: OTHER });
+  closePage();
+  page = await openPage({ size: "wide", box: true });
+  page.box.answers.list = { t: "sessions", sessions: [agent(7)] };
+  await page.pass(5_000);
+  await page.push(page.box, { t: "items", items: TREE });
+  await page.push(page.box, { t: "queue", items: [{ session: 7, name: "s7", status: agent(7).status, flag: { reason: "CI red on PR #41: lint" } }] });
+  page.store.useApp.setState((s) => ({ hosts: { box: { ...s.hosts.box, boot: 1 } } }));
+  page.store.pickHost("box");
+  const { Work } = await import("./Work");
+  await page.show(<Work tab="features" />);
+  expect(row("Screen").textContent).toContain("CI red on PR #41");
 });
 
 describe("the repository shown", () => {

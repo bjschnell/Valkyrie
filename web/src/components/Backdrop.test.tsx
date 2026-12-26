@@ -149,6 +149,28 @@ describe("a theme pack", () => {
     expect(warn).toHaveBeenCalled();
     expect(document.querySelector(".pack-layer")).toBeNull();
     expect(canvas()).toBeTruthy();
+    holdFrames();
+    document.documentElement.style.setProperty("--rain-glyphs", "runes");
+    const { Backdrop } = await import("./Backdrop");
+    await page.turn(<p />);
+    await page.turn(<Backdrop look="owl" />);
+    vi.useRealTimers();
+    await new Promise((r) => setTimeout(r, 30));
+    vi.useFakeTimers();
+    await page.pass();
+    drawn = [];
+    frame(100);
+    expect(new Set(drawn.map((d) => d.what))).toEqual(new Set(["Q"]));
+  });
+
+  it("is taken down when it finishes loading after you've left", async () => {
+    let ready = () => {};
+    await open({ mount: () => new Promise((r) => (ready = () => r({ update: (s: Said) => void said.push(s), destroy: () => void said.push("destroyed") }))) as never });
+    await page.turn(<p>gone</p>);
+    expect(said).toEqual(["mounted"]);
+    ready();
+    await page.pass();
+    expect(said).toEqual(["mounted", "destroyed"]);
   });
 });
 

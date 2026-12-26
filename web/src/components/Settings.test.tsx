@@ -50,6 +50,8 @@ describe("this browser's own", () => {
     await page.click(/^Dracula/, "radio");
     expect(document.documentElement.dataset.theme).toBeUndefined();
     expect(on(/^Home/, "radio")).toBe(true);
+    // One machine: nothing says which.
+    expect(screen.queryByRole("heading", { name: "Daemon" })).toBeNull();
     await page.click(/^Chat/, "radio");
     expect([on(/^Home/, "radio"), on(/^Chat/, "radio")]).toEqual([false, true]);
     expect((await import("../lib/openOn")).openOn()).toBe("chat");
@@ -132,6 +134,11 @@ describe("notifications", () => {
     await page.click("Not now");
     expect(page.text()).toBe("");
     expect(page.local.getItem("valk.pushHint")).toBe("no");
+    // Nor the next time the page opens.
+    const again = await import("./Notify");
+    await page.turn(<p />);
+    await page.turn(<again.NotifyHint />);
+    expect(page.text()).toBe("");
   });
 });
 
@@ -173,6 +180,10 @@ describe("a code for another device", () => {
     await page.click("New code");
     await page.pass(2_000);
     expect(about()).toContain("That code has expired.");
+    const asked = () => page.asked.filter((a) => a.path === "/api/pair/code/b").length;
+    const before = asked();
+    await page.pass(6_000);
+    expect(asked()).toBe(before);
   });
 
   it("says why there's none", async () => {
@@ -292,6 +303,18 @@ describe("updates and reviews", () => {
     await open({ updates: { install } });
     expect(section("Updates").textContent).toContain(said);
     expect(row(/Automatically update/).disabled).toBe(install === null);
+  });
+
+  it("follows what changes elsewhere, and asks nothing while disconnected", async () => {
+    await open({ updates: { on: false, status: "waiting" } });
+    expect(page.text()).not.toContain("waiting");
+    says({ web: { run: "taken" }, updates: { on: true, status: "building" } });
+    await page.pass(2_500);
+    expect(page.text()).toContain("Port taken");
+    expect(page.text()).toContain("building");
+    await page.drop(page.home);
+    // What was last known stays, not an error for asking nobody.
+    expect(page.text()).toContain("Something else listens");
   });
 
   it("turns updates on, says how they stand, and why not", async () => {

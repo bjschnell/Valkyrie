@@ -52,6 +52,14 @@ describe("pairing", () => {
     await page.press("{Enter}");
     expect(page.text()).toContain("pairing failed");
     expect(field().value).toBe("");
+    // The same code once more is another try.
+    await page.fill(field(), "KQ7-4M2");
+    await page.press("{Enter}");
+    expect(sent()).toHaveLength(3);
+    // It failing says enough: not that it isn't paired.
+    page.store.useApp.setState({ status: "unpaired" });
+    await page.pass();
+    expect(page.text()).not.toContain("isn't paired anymore");
   });
 
   it("takes a development daemon's token without asking", async () => {
@@ -60,6 +68,19 @@ describe("pairing", () => {
     await page.click("Pair");
     expect(sent()).toEqual([]);
     expect(page.state().token).toBe("dev-token");
+  });
+
+  it("has the desktop app pair its own window, asked once", async () => {
+    const app = window as { __VALK_DESKTOP__?: boolean };
+    app.__VALK_DESKTOP__ = true;
+    const to: string[] = [];
+    vi.spyOn(location, "href", "set").mockImplementation((v: string) => void to.push(v));
+    await open({ hash: `#pair=${LINK}`, reply: { status: 403, body: "used" } });
+    expect(to).toEqual(["valk-desktop://pair"]);
+    await page.fill(field(), "KQ7-4M2");
+    await page.press("{Enter}");
+    expect(to).toHaveLength(1);
+    delete app.__VALK_DESKTOP__;
   });
 
   it("tells a phone about the QR code, and one that was paired that it isn't", async () => {
@@ -112,6 +133,8 @@ describe("the desktop app's hosts", () => {
     await page.fill(field(), "-oProxy");
     expect(field().getAttribute("aria-invalid")).toBe("true");
     await page.press("{Enter}");
+    await page.user.click(field());
+    screen.getByRole("dialog").querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await page.fill(field(), " new ");
     await page.user.click(screen.getByText("Connect", { selector: "button" }));
     expect(to).toEqual(["valk-desktop://host/me%40den", "valk-desktop://local", "valk-desktop://host/new"]);
