@@ -7,7 +7,7 @@ import { movedFrom } from "../lib/moves";
 import { MoveChatDialog } from "./MoveChat";
 import { isNegative } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
-import type { Key } from "../lib/keys";
+import { composing, type Key } from "../lib/keys";
 import { age } from "../lib/time";
 import { HostTag } from "./Connections";
 import { HOME, sessionHash } from "../lib/fleet";
@@ -331,6 +331,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
                 setNaming(null);
               }}
               onKeyDown={(e) => {
+                if (composing(e)) return;
                 if (e.key === "Enter") e.currentTarget.blur();
                 else if (e.key === "Escape") {
                   cancelled.current = true;
@@ -642,7 +643,7 @@ function Composer({ id, area }: { id: number; area: RefObject<HTMLTextAreaElemen
           onKeyDown={(e) => {
             // A desktop keyboard sends with Enter (Shift-Enter for a new line);
             // a phone's return key adds a line, its send button sends.
-            if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer: fine)").matches) {
+            if (e.key === "Enter" && !e.shiftKey && !composing(e) && window.matchMedia("(pointer: fine)").matches) {
               e.preventDefault();
               send();
             }

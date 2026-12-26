@@ -6,6 +6,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatRow } from "../lib/chats";
+import { composing } from "../lib/keys";
 import { chatHash, HASH } from "../lib/routes";
 import { age } from "../lib/time";
 import { HostTag } from "./Connections";
@@ -107,7 +108,7 @@ function Reply({ chatKey, host }: { chatKey: string; host: string }) {
         enterKeyHint="send"
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer: fine)").matches) {
+          if (e.key === "Enter" && !e.shiftKey && !composing(e) && window.matchMedia("(pointer: fine)").matches) {
             e.preventDefault();
             void send();
           }

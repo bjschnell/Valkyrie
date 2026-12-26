@@ -4,6 +4,11 @@ import type { Modes } from "../proto";
 
 const enc = new TextEncoder();
 
+/** The key is an input method's: Enter here picks the word being composed, not
+ * Send. Safari ends the composing first and marks that Enter only by its code. */
+export const composing = (e: { nativeEvent: { isComposing: boolean }; keyCode: number }) =>
+  e.nativeEvent.isComposing || e.keyCode === 229;
+
 export type Key = "esc" | "tab" | "shift_tab" | "up" | "down" | "left" | "right" | "ctrl_c" | "enter";
 
 export function keyBytes(key: Key, modes?: Modes): number[] {

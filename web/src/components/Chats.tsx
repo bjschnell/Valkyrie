@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCached } from "../cache";
 import { allChatRows, chatHits, groupChats, liveOf, pastKeyOf, type ChatRow, type HostChats } from "../lib/chats";
+import { composing } from "../lib/keys";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { chatRuns } from "../lib/runs";
 import { chatReports, reportHash } from "../lib/reports";
@@ -252,7 +253,7 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
+            if (e.key === "Enter" && !composing(e)) {
               e.preventDefault();
               e.currentTarget.blur();
               if (count) pick(0);
