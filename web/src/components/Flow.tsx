@@ -363,12 +363,14 @@ export function StartOrchestrator({ panel, onClose }: { panel: Panel; onClose: (
             <span aria-hidden="true">{agent} ▾</span>
           </label>
           <span className="muted">in {root.project ? base(root.project) : ""}</span>
-          <button className="ghost" onClick={onClose}>
-            Keep driving
-          </button>
-          <button className="primary" disabled={busy} autoFocus onClick={() => void start()}>
-            {busy ? "Starting…" : "Start"}
-          </button>
+          <span className="flow-start-do">
+            <button className="ghost" onClick={onClose}>
+              Keep driving
+            </button>
+            <button className="primary" disabled={busy} autoFocus onClick={() => void start()}>
+              {busy ? "Starting…" : "Start"}
+            </button>
+          </span>
         </div>
       </div>
     </dialog>

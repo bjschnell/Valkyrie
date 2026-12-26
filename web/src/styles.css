@@ -4822,6 +4822,7 @@ html.with-tabs .offline-banner {
 .backlog-filter select,
 .launch select,
 .launch input,
+.item-note-add input,
 .launcher select {
   padding: var(--space-15) var(--space-25);
   border-radius: var(--radius-md);
@@ -4939,6 +4940,13 @@ html.with-tabs .offline-banner {
 .item-note-add input {
   flex: 1;
   min-width: 0;
+}
+
+/* 16px: a phone doesn't zoom in on focus. */
+@media (max-width: 899px) {
+  .item-note-add input {
+    font-size: var(--text-lg);
+  }
 }
 
 /* Every active decision, to pin --------------------------------- */
@@ -8891,8 +8899,12 @@ html.with-tabs .composer-phone {
   align-items: center;
   gap: var(--space-3);
 }
-.flow-start-foot .muted {
-  margin-right: auto;
+/* The two buttons wrap as one, still at the right (#618). */
+.flow-start-do {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto;
 }
 
 /* The decisions review queue (#550) ----------------------------------------- */
