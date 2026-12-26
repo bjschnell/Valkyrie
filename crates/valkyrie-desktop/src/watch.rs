@@ -167,7 +167,7 @@ pub async fn run(source: Source, front: impl Fn() -> bool, events: UnboundedSend
 
 /// The daemon speaks another protocol than this build.
 #[derive(Debug)]
-struct Outdated;
+pub(crate) struct Outdated;
 
 impl std::fmt::Display for Outdated {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -213,7 +213,7 @@ async fn connect(source: &Source) -> Result<(Client, Pushes, Option<tokio::proce
     }
 }
 
-async fn follow(
+pub(crate) async fn follow(
     source: &Source,
     tray: &mut Tray,
     front: &impl Fn() -> bool,

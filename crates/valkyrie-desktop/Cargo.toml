@@ -51,5 +51,6 @@ serde_json = { workspace = true, optional = true }
 tauri-build = { version = "2.7", optional = true , features = [] }
 
 [dev-dependencies]
+serde_json.workspace = true
 # Paused time, for the wait on a service that never answers.
 tokio = { workspace = true, features = ["test-util"] }
