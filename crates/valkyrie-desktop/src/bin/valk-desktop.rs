@@ -24,6 +24,7 @@ use tauri_plugin_opener::OpenerExt as _;
 use tauri_plugin_updater::UpdaterExt as _;
 use valkyrie_desktop::hosts::{self, Signal, Tunnel};
 use valkyrie_desktop::install;
+use valkyrie_desktop::page::{self, Goes};
 use valkyrie_desktop::pair::Pairing;
 use valkyrie_desktop::start::{self, Valk};
 use valkyrie_desktop::watch::{self, Board, Event, Report, Source};
@@ -35,13 +36,8 @@ const TRAY: &str = "valkyrie";
 const NAME: &str = "Valkyrie";
 
 /// Set before the page's own scripts run: the page then leaves notifications to
-/// the app, and tells it when it isn't paired (`PAIR_SIGNAL`).
+/// the app, and tells it when it isn't paired (`hosts::signal`).
 const PAGE_FLAG: &str = "window.__VALK_DESKTOP__ = true;";
-/// Where the page goes to say it isn't paired, or to switch hosts
-/// (`hosts::signal`). Never loaded: the window's navigation is where the app
-/// hears of it. A page can say only these, so it has no way to call into the
-/// app.
-const PAIR_SIGNAL: &str = "valk-desktop";
 /// Another machine's window is `host-PORT`, after the local port its tunnel has.
 const HOST_WINDOW: &str = "host-";
 
@@ -259,27 +255,25 @@ fn window(
         .initialization_script(PAGE_FLAG)
         .initialization_script(hosts::page_script(host, &known_hosts()))
         .on_navigation(move |to| {
-            if to.scheme() == PAIR_SIGNAL {
-                match hosts::signal(to.as_str()) {
-                    Some(Signal::Pair) => {
-                        tracing::info!(window = at, "the page isn't paired; asking at the window");
-                        ask_to_pair(&navigator, &at);
-                    }
-                    Some(Signal::Host(host)) => switch(&navigator, host),
-                    None => tracing::warn!("the page asked for something unknown"),
+            match goes(to, addr) {
+                Goes::Here => return true,
+                Goes::Said(Some(Signal::Pair)) => {
+                    tracing::info!(window = at, "the page isn't paired; asking at the window");
+                    ask_to_pair(&navigator, &at);
                 }
-                return false;
+                Goes::Said(Some(Signal::Host(host))) => switch(&navigator, host),
+                Goes::Said(None) => tracing::warn!("the page asked for something unknown"),
+                // A link out of the app belongs in the browser, not in this window.
+                Goes::Browser => outside(&navigator, to),
+                Goes::Nowhere => refused(to),
             }
-            if ours(to, addr) {
-                return true;
-            }
-            // A link out of the app belongs in the browser, not in this window.
-            outside(&navigator, to);
             false
         })
         .on_new_window(move |to, _features| {
-            if !ours(&to, addr) {
-                outside(&opener, &to);
+            match goes(&to, addr) {
+                Goes::Browser => outside(&opener, &to),
+                Goes::Said(_) | Goes::Nowhere => refused(&to),
+                Goes::Here => {}
             }
             NewWindowResponse::Deny
         })
@@ -325,12 +319,7 @@ fn switch(app: &AppHandle, host: Option<Host>) {
     let app = app.clone();
     app.clone()
         .dialog()
-        .message(format!(
-            "Connect to {host} over SSH?\n\n\
-             Valkyrie starts its web app there if it isn't running, and opens it in \
-             a window of its own. It's added to your hosts (`valk remote ls`). Your \
-             SSH key or agent must get in without a password."
-        ))
+        .message(page::ask_to_connect(&host))
         .title(NAME)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Connect".into(),
@@ -442,27 +431,24 @@ fn fail_soft(app: &AppHandle, why: &str) {
         .show(|_| {});
 }
 
-/// Hands a web link to the browser. Only a web link: any other scheme would go
-/// to whatever the system has for it (a file, a network share, a program's own
-/// handler), with no browser in between to ask.
+/// Hands a web link to the browser.
 fn outside(app: &AppHandle, url: &Url) {
-    if !matches!(url.scheme(), "http" | "https") {
-        tracing::warn!(
-            scheme = url.scheme(),
-            "not opening a link that isn't a web address"
-        );
-        return;
-    }
     if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
         tracing::warn!("open {url}: {e}");
     }
 }
 
-/// The web app's own pages: the one address the window was opened on.
-fn ours(url: &Url, addr: SocketAddr) -> bool {
-    url.scheme() == "http"
-        && url.host_str() == Some("127.0.0.1")
-        && url.port_or_known_default() == Some(addr.port())
+fn refused(url: &Url) {
+    tracing::warn!(
+        scheme = url.scheme(),
+        "not opening a link that isn't a web address"
+    );
+}
+
+/// What becomes of a link in the window opened on `addr`.
+fn goes(url: &Url, addr: SocketAddr) -> Goes {
+    let port = url.port_or_known_default();
+    page::goes(url.as_str(), url.scheme(), url.host_str(), port, addr)
 }
 
 /// Window `label` is on screen and has the keyboard: what it shows has been
@@ -499,17 +485,7 @@ fn ask_to_pair(app: &AppHandle, label: &str) {
     if shell.asking.swap(true, Ordering::SeqCst) {
         return;
     }
-    let message = match &host {
-        None => "Pair this app with Valkyrie on this computer?\n\n\
-                 It can then do what you do in a terminal: start agents, answer them \
-                 and type into their sessions."
-            .to_owned(),
-        Some(host) => format!(
-            "Pair this app with Valkyrie on {host}?\n\n\
-             It can then do there what you do in a terminal over SSH: start agents, \
-             answer them and type into their sessions."
-        ),
-    };
+    let message = page::ask_to_pair(host.as_ref());
     let app = app.clone();
     let label = label.to_owned();
     app.clone()
@@ -656,19 +632,11 @@ fn updatable() -> bool {
     match tauri::utils::platform::bundle_type() {
         Some(BundleType::AppImage | BundleType::Msi) => true,
         // Every macOS build says it's an .app, `cargo run` too.
-        Some(BundleType::App) => std::env::current_exe().is_ok_and(|exe| in_app_bundle(&exe)),
+        Some(BundleType::App) => {
+            std::env::current_exe().is_ok_and(|exe| install::in_app_bundle(&exe))
+        }
         _ => false,
     }
-}
-
-fn in_app_bundle(exe: &std::path::Path) -> bool {
-    exe.parent()
-        .is_some_and(|macos| macos.ends_with("Contents/MacOS"))
-        && exe
-            .ancestors()
-            .nth(3)
-            .and_then(|app| app.extension())
-            .is_some_and(|ext| ext == "app")
 }
 
 /// Looks for a newer app and offers it; nothing installs until Update is
@@ -885,23 +853,20 @@ mod tests {
         assert_eq!(host_of(&clicked(serde_json::json!({ "host": 3 }))), None);
     }
 
+    /// The rule is `page::goes`'s; this is that a real address reaches it whole.
     #[test]
-    fn only_the_web_apps_own_address_loads_in_the_window() {
+    fn a_link_is_read_as_the_window_gets_it() {
         let addr: SocketAddr = "127.0.0.1:8790".parse().unwrap();
-        let at = |url: &str| ours(&url.parse().unwrap(), addr);
-        assert!(at("http://127.0.0.1:8790/"));
-        assert!(at("http://127.0.0.1:8790/#pair=abc"));
-        assert!(at("http://127.0.0.1:8790/assets/index.js"));
-        // Another port, another spelling, another scheme, another machine: the
-        // browser's, not the window's.
-        assert!(!at("http://127.0.0.1:8791/"));
-        assert!(!at("http://localhost:8790/"));
-        assert!(!at("https://127.0.0.1:8790/"));
-        assert!(!at("http://127.0.0.1.example.com:8790/"));
-        assert!(!at("http://user@example.com:8790/"));
-        assert!(!at("https://github.com/bjschnell/Valkyrie"));
-        assert!(!at("valk-desktop://pair"));
-        assert!(!at("file:///etc/passwd"));
+        let at = |url: &str| goes(&url.parse().unwrap(), addr);
+        assert_eq!(at("http://127.0.0.1:8790/#pair=abc"), Goes::Here);
+        assert_eq!(at("http://127.0.0.1:8791/"), Goes::Browser);
+        assert_eq!(at("http://127.0.0.1.example.com:8790/"), Goes::Browser);
+        assert_eq!(at("http://user@example.com:8790/"), Goes::Browser);
+        // The scheme's own port, left out as a browser writes it.
+        let web: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        assert_eq!(goes(&"http://127.0.0.1/".parse().unwrap(), web), Goes::Here);
+        assert_eq!(at("valk-desktop://pair"), Goes::Said(Some(Signal::Pair)));
+        assert_eq!(at("file:///etc/passwd"), Goes::Nowhere);
     }
 
     /// The updater plugin reads this at start, and an app without it doesn't start.
@@ -920,18 +885,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["https://github.com/bjschnell/Valkyrie/releases/latest/download/latest.json"]
         );
-    }
-
-    #[test]
-    fn only_an_installed_mac_app_counts_as_one() {
-        let at = |path: &str| in_app_bundle(std::path::Path::new(path));
-        assert!(at("/Applications/Valkyrie.app/Contents/MacOS/valk-desktop"));
-        assert!(at(
-            "/Users/me/Applications/Valkyrie.app/Contents/MacOS/valk-desktop"
-        ));
-        // `cargo run`, and a binary that only looks the part.
-        assert!(!at("/Users/me/src/Valkyrie/target/release/valk-desktop"));
-        assert!(!at("/tmp/Contents/MacOS/valk-desktop"));
-        assert!(!at("valk-desktop"));
     }
 }
