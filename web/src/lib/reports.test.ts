@@ -5,10 +5,13 @@ import {
   allReports,
   chatReports,
   headline,
+  isOutput,
   inboxReports,
   outcome,
+  outcomeHeading,
   parseReportHash,
   replySeed,
+  reportFacts,
   reportHash,
   reportJob,
   reportSession,
@@ -42,6 +45,45 @@ describe("reports", () => {
     expect(headline(list[0])).toBe("Three new mails.");
     expect(headline(report({ message: "" }))).toBe("");
     expect(reportHash(7)).toBe("#/report/7");
+  });
+
+  // The daemon's `RunReport::headline` answers the same (report.rs).
+  it("quotes the first text without its marks, and a command's line as printed", () => {
+    for (const [message, line] of [
+      ["\n  Three new mails.\nmore", "Three new mails."],
+      ["## Review\n\n**Two** are safe: `a**b`.", "Two are safe: a**b."],
+      ["---\n- [PR 7](https://x.y/7) is *open*", "PR 7 is *open*"],
+      ["```sh\ncargo test\n```", "cargo test"],
+      ["# Only a title", "Only a title"],
+      ["#42 is merged", "#42 is merged"],
+      ["a [broken](link", "a [broken](link"],
+      ["", ""],
+    ])
+      expect(headline(report({ message }))).toBe(line);
+    expect(headline(report({ agent: "generic", message: "# start\nok" }))).toBe("# start");
+  });
+
+  it("tells a command's output from an agent's reply and the daemon's own words", () => {
+    expect(isOutput(report({ agent: "generic" }))).toBe(true);
+    expect(isOutput(report())).toBe(false);
+    for (const why of ["couldn't start", "lost: its session is gone"])
+      expect(isOutput(report({ agent: "generic", ok: false, why }))).toBe(false);
+  });
+
+  it("heads a report with its outcome, and lists only the facts it knows", () => {
+    expect(outcomeHeading(report())).toBe("Done");
+    expect(outcomeHeading(report({ ok: false, why: "exited 1" }))).toBe("Failed: exited 1");
+    expect(outcomeHeading(report({ ok: false, why: "asked a question" }))).toBe("Asked a question");
+    expect(outcomeHeading(report({ ok: false }))).toBe("Failed");
+    const names = (f: [string, string][]) => f.map(([k]) => k);
+    const r = report({ started: 100, at_ms: 195_000 });
+    expect(names(reportFacts(r, null))).toEqual(["Finished", "Took", "Agent", "Folder"]);
+    expect(names(reportFacts({ ...r, started: 0, agent: "generic" }, null, "box"))).toEqual(["Finished", "Folder", "Host"]);
+    const run = { id: 1, job: "mail", trigger: "now" as const, started_ms: 1000, ended_ms: 222_000 };
+    const usage = { input_tokens: 48_200, output_tokens: 1_900, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0.061 };
+    const facts = Object.fromEntries(reportFacts(r, { ...run, usage }));
+    expect(Object.fromEntries(reportFacts(r, null)).Took).toBe("1m 35s");
+    expect(facts).toMatchObject({ Took: "3m 41s", "Started by": "you", Tokens: "48.2k in · 1.9k out · $0.061" });
   });
 
   it("names another host's report by its page, and reads the address back (#503)", () => {

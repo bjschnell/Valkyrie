@@ -5969,6 +5969,7 @@ impl App {
     async fn open_report(&mut self, id: u64) {
         self.reports_page = Some(reports::Page::reading(id));
         self.read_report(id).await;
+        self.read_report_run().await;
     }
 
     /// Reply on a report (backlog #526): Chat, asking the first message of a
@@ -5994,6 +5995,40 @@ impl App {
         }
         if let Err(e) = self.client.mark_report_read(id).await {
             self.say(format!("couldn't mark it read: {e:#}"));
+        }
+    }
+
+    /// Reads the run the open report is of, for its length, trigger and tokens:
+    /// the job's last one when it's that, else from its history. A run started
+    /// by hand has none, and a daemon that doesn't answer leaves them out.
+    async fn read_report_run(&mut self) {
+        let Some(id) = self.reports_page.as_ref().and_then(|p| p.wants_run()) else {
+            return;
+        };
+        let jobs = self.jobs.as_deref();
+        let r = self.reports.iter().find(|r| r.id == id);
+        let Some(name) = r.and_then(|r| reports::report_job(r, jobs)) else {
+            return;
+        };
+        let is_it = |r: &valkyrie_proto::JobRunRecord| r.report == Some(id) && r.ended_ms.is_some();
+        let last = jobs
+            .unwrap_or_default()
+            .iter()
+            .find(|v| v.job.name == name)
+            .and_then(|v| v.last.clone())
+            .filter(is_it);
+        let run = match last {
+            Some(run) => Some(run),
+            None => {
+                let action = valkyrie_proto::JobAction::History { name: Some(name) };
+                match tokio::time::timeout(PREVIEW_WAIT, self.client.jobs(action)).await {
+                    Ok(Ok(valkyrie_proto::Reply::JobRuns { runs })) => runs.into_iter().find(is_it),
+                    _ => None,
+                }
+            }
+        };
+        if let Some(page) = &mut self.reports_page {
+            page.run_read(id, run);
         }
     }
 
@@ -6049,6 +6084,7 @@ impl App {
                 }
             }
         }
+        self.read_report_run().await;
     }
 
     /// A job run's session, while it's there: the same id, started when the run did.
@@ -8043,6 +8079,7 @@ impl App {
                 page.draw(
                     frame,
                     self.jobs.as_deref(),
+                    &self.reports,
                     |r| self.job_run_session(r).is_some(),
                     now_ms(),
                     self.settings.theme,
@@ -11308,7 +11345,7 @@ fn failed_row(
     width: usize,
     t: &Theme,
 ) -> Line<'static> {
-    let text = [reports::outcome(r), r.headline().to_owned()]
+    let text = [reports::outcome(r), r.headline()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -14261,7 +14298,14 @@ mod tests {
         terminal
             .draw(|frame| {
                 let page = app.jobs_page.as_ref().unwrap();
-                page.draw(frame, app.jobs.as_deref(), |_| false, 0, app.settings.theme);
+                page.draw(
+                    frame,
+                    app.jobs.as_deref(),
+                    &[],
+                    |_| false,
+                    0,
+                    app.settings.theme,
+                );
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -14840,10 +14884,16 @@ mod tests {
         app.on_input(b"r".to_vec()).await;
         assert_eq!(
             asked(),
-            [JobAction::Run {
-                name: "mail".into(),
-                retry: false
-            }]
+            [
+                // Its run, for the page's facts: looked for once.
+                JobAction::History {
+                    name: Some("mail".into())
+                },
+                JobAction::Run {
+                    name: "mail".into(),
+                    retry: false
+                }
+            ]
         );
         assert!(app.reports_page.is_some(), "r stays on the report");
         app.on_input(b"o".to_vec()).await;
