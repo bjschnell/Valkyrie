@@ -869,7 +869,7 @@ impl App {
     /// The daemon connection dropped, usually for an upgrade handoff: reconnect and
     /// put the same view back.
     async fn reconnect(&mut self, terminal: &mut Term) -> Result<Pushes> {
-        self.status = "daemon connection lost; reconnecting…".into();
+        self.say("daemon connection lost; reconnecting…".into());
         self.draw(terminal)?;
         let deadline = std::time::Instant::now() + RECONNECT_FOR;
         while std::time::Instant::now() < deadline {
@@ -904,7 +904,7 @@ impl App {
                 self.pinger.reset();
             }
             self.daemon = Some(info);
-            self.status = if same {
+            let said = if same {
                 "reconnected to the daemon".into()
             } else {
                 self.view = None;
@@ -913,8 +913,9 @@ impl App {
                 self.reset_outer_modes();
                 "the daemon restarted; restorable sessions came back with new ids".into()
             };
+            self.say(said);
             if let Err(e) = self.client.watch_queue().await {
-                self.status = format!("queue unavailable: {e:#}");
+                self.say(format!("queue unavailable: {e:#}"));
             }
             let _ = self.client.watch_notices(true).await;
             self.report_cell(None);
