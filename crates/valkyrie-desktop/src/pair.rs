@@ -8,7 +8,7 @@
 //! A launch mints at most one link, however often the page says it isn't paired:
 //! a page can't pull pairing codes on demand.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use std::path::Path;
 use valkyrie_proto::client::Client;
 
@@ -52,24 +52,34 @@ impl Pairing {
     /// to `url` here: as `link`, this machine's daemon vouches first, since the other
     /// one sees only `sshd`. That machine makes the link, at a terminal of its
     /// own there (`remote::pairing_link`).
+    ///
+    /// `alive` is whether the tunnel still holds the port at `url`: once it
+    /// doesn't, whatever has the port would get the code.
     pub async fn remote_link(
         &self,
         socket: &Path,
         host: &valkyrie_proto::remote::Host,
         url: &str,
         there: std::net::SocketAddr,
+        alive: impl Fn() -> bool,
     ) -> Result<Option<String>> {
         let mut asked = self.asked.lock().await;
         if *asked {
             return Ok(None);
         }
+        let holds = || match alive() {
+            true => Ok(()),
+            false => Err(anyhow!("the tunnel to {host} closed; connect to it again")),
+        };
+        holds()?;
         let client = daemon(socket).await?;
         *asked = true;
         client.vouch(WHAT).await?;
         let auth = valkyrie_proto::remote::Auth::Never;
-        Ok(Some(
-            valkyrie_proto::remote::pairing_link(host, auth, url, there).await?,
-        ))
+        let link = valkyrie_proto::remote::pairing_link(host, auth, url, there).await?;
+        // Making it takes seconds: long enough for the tunnel to go.
+        holds()?;
+        Ok(Some(link))
     }
 }
 
