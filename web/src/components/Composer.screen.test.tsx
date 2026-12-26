@@ -3,7 +3,7 @@
 // and what each daemon is asked. Composer.test.ts has the plain shell's requests.
 import { afterEach, describe, expect, it } from "vitest";
 import { item } from "../store.testkit";
-import { agent, closePage, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { agent, closePage, fireEvent, openPage, screen, within, type Page, type Size } from "../screen.testkit";
 
 const API = "/home/u/repos/api";
 const WEB = "/home/u/repos/web";
@@ -51,6 +51,15 @@ describe("a line", () => {
     expect(composer.composerDraft()).toBe("");
     expect(composer.lastRepo()).toBe(API);
     expect(composer.rememberedRan()).toEqual({ [API]: { agent: "claude" } });
+  });
+
+  it("leaves the Enter that ends a word being composed to the keyboard", async () => {
+    await open();
+    await page.fill(box(), "ログイン");
+    fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+    await page.pass();
+    expect(spawned()).toEqual([]);
+    expect(box().value).toBe("ログイン");
   });
 
   it("starts in your home folder when it names none", async () => {
@@ -185,6 +194,13 @@ describe("# finds a backlog item", () => {
     expect(page.home.got("launch_item")).toMatchObject([{ id: 1, agent: "claude", worktree: true }]);
     expect(page.hash()).toBe("#/s/40");
     expect(box().value).toBe("");
+  });
+
+  it("starts it on the agent it last ran on", async () => {
+    await open({}, { items: [task(1, { launch: { agent: "codex" } })] });
+    await page.fill(box(), "#1");
+    await page.press("{Enter}");
+    expect(page.home.got("launch_item")).toMatchObject([{ id: 1, agent: "codex" }]);
   });
 
   it("opens the session already on it", async () => {

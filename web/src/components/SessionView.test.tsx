@@ -121,7 +121,9 @@ describe("the conversation", () => {
     );
     for (const t of ["Fix login", "npm test", "denied", "It was a typo", "Compacted", "Working…"]) expect(page.text()).toContain(t);
     expect(page.text()).not.toContain("npm test -- login");
+    expect(screen.getByRole("button", { name: /^Bash/ }).getAttribute("aria-expanded")).toBe("false");
     await page.click(/^Bash/);
+    expect(screen.getByRole("button", { name: /^Bash/ }).getAttribute("aria-expanded")).toBe("true");
     expect(page.text()).toContain("$ npm test -- login");
   });
 
@@ -292,6 +294,18 @@ describe("writing to it", () => {
     await page.press("{Escape}");
     expect(document.activeElement).not.toBe(box());
     expect(box().value).toBe("half");
+  });
+
+  it("keeps each session's draft to itself", async () => {
+    await open({ others: [agent(2, { chat: "/t" })] });
+    await page.fill(box(), "for one");
+    const { SessionView } = await import("./SessionView");
+    const to = async (id: number) => (await page.store.open(id), await page.turn(<SessionView id={id} />));
+    await to(2);
+    expect(box().value).toBe("");
+    await page.fill(box(), "for two");
+    await to(1);
+    expect(box().value).toBe("for one");
   });
 
   it("takes a new line with a phone's Enter, and its button sends", async () => {

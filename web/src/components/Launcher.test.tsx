@@ -36,6 +36,25 @@ async function launcher(ready?: (p: Page) => void) {
 
 afterEach(closePage);
 
+it("goes back to where you came from, or home", async () => {
+  await launcher();
+  location.hash = "#/new";
+  let backs = 0;
+  Object.defineProperty(history, "back", { configurable: true, value: () => backs++ });
+  const length = (n: number) => Object.defineProperty(history, "length", { configurable: true, value: n });
+  try {
+    length(2);
+    await page.click("Back");
+    expect([backs, page.hash()]).toEqual([1, "#/new"]);
+    length(1);
+    await page.click("Back");
+    expect([backs, page.hash()]).toEqual([1, "#/"]);
+  } finally {
+    delete (history as Partial<History>).back;
+    delete (history as { length?: number }).length;
+  }
+});
+
 describe("starting a session", () => {
   beforeEach(() => launcher());
 
@@ -155,6 +174,14 @@ describe("picking a folder", () => {
     await page.click("Use ~/repos/plain");
     expect(field("Folder").value).toBe("~/repos/plain");
     expect(screen.queryByText("No folders here.")).toBeNull();
+  });
+
+  it("doesn't offer to add a repository it has", async () => {
+    const at = "/home/u/repos/api";
+    page.http[`/api/dirs?path=${encodeURIComponent(at)}`] = { body: { ...place("/home/u/repos/valk"), parent: null, dirs: [] } };
+    await page.click(/^Browse from/);
+    expect(screen.getByRole("button", { name: /^Use ~\/repos\/valk/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Add/ })).toBeNull();
   });
 
   it("goes back to the list with Done, leaving the folder as it was", async () => {

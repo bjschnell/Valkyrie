@@ -157,6 +157,11 @@ describe("the keys", () => {
     await open({ sessions: [chat(1)] });
     await page.press("n");
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "What's next" }));
+    closePage();
+    await open({ sessions: [chat(1)] }, { open: 1 });
+    location.hash = "#/chat/1";
+    await page.press("n");
+    expect(page.hash()).toBe("#/chat");
   });
 
   it("leave an open chat with Escape, or by its New chat button", async () => {

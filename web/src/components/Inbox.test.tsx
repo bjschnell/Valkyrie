@@ -255,6 +255,16 @@ describe("several prompts at once", () => {
     expect(page.home.got("input")).toEqual([]);
   });
 
+  it("are each answered on their own host", async () => {
+    await open({ ...asks, box: true, queue: [waits(1)], boxSessions: [agent(1)], ready: (p) => (asks.ready!(p), (p.box.answers.dump = { t: "text", text: PROMPT })) });
+    await waiting([waits(1, "needs_input", { name: "far" })], [], page.box);
+    await page.click(/2 prompts/);
+    await page.click("Allow 2");
+    await page.pass(1_000);
+    expect([page.home.typed(1), page.box.typed(1)]).toEqual([["\r"], ["\r"]]);
+    expect(page.toast()).toContain("2");
+  });
+
   it("isn't offered for one alone", async () => {
     await open({ ...asks, queue: [waits(1)] });
     expect(screen.queryByRole("button", { name: /waiting for a yes/ })).toBeNull();
