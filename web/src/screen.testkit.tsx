@@ -3,13 +3,13 @@
 // field by its label), clicks and types, and reads what's on the page and what
 // the daemons were sent. A test file starts with `// @vitest-environment happy-dom`,
 // and can't share its name with a `.test.ts`: `tsc` would skip it.
-import { act, cleanup, configure, render, screen, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { vi } from "vitest";
 import { start, stop, type Daemon, type World } from "./store.testkit";
 
-export { screen, within };
+export { fireEvent, screen, within };
 
 /** Noon, so that "today" and "yesterday" hold in every time zone. */
 export const NOON = new Date(2026, 0, 15, 12).getTime();
@@ -20,6 +20,12 @@ export const agent = (id: number, { status = {}, ...more }: { status?: object; [
   status: { agent: "claude", state: "working", ask: null, summary: null, since_ms: NOON - 300_000, seq: 1, seen: true, hooked: true, ...status },
 });
 
+/** A `screen` push's update: these lines, all of them. */
+export const grid = (lines: string[]) => ({
+  full: true, size: { cols: 80, rows: lines.length }, rows: lines.map((text, y) => ({ y, spans: [{ x: 0, text }] })),
+  cursor: { x: 0, y: 0, visible: true, shape: "block" }, modes: {}, title: null,
+});
+
 /** A window, by its width; a phone's has no mouse. */
 const WIDTHS = { phone: 390, desktop: 900, wide: 1400 };
 export type Size = keyof typeof WIDTHS;
@@ -28,6 +34,8 @@ export interface Page extends World {
   user: UserEvent;
   /** Draws `el`, once what it asks for has come. */
   show: (el: ReactElement) => Promise<void>;
+  /** Draws `el` in the place of what's shown: the same screen on something else. */
+  turn: (el: ReactElement) => Promise<void>;
   /** Clicks what has this name: a button, link, option… */
   click: (name: string | RegExp, role?: string) => Promise<void>;
   /** Presses keys, as `userEvent.keyboard` names them. */
@@ -89,12 +97,17 @@ export async function openPage({ size = "wide", box = false, ready }: {
     getElementError: (why) => new Error(`${why?.split("\n")[0]}\nThe page says: ${text()}`),
   });
   const user = userEvent.setup({ delay: null });
+  let shown: ReturnType<typeof render>;
   return {
     ...world,
     pass,
     user,
     show: async (el) => {
-      render(el);
+      shown = render(el);
+      await pass();
+    },
+    turn: async (el) => {
+      shown.rerender(el);
       await pass();
     },
     click: async (name, role = "button") => {

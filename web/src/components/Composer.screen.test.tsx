@@ -3,7 +3,7 @@
 // and what each daemon is asked. Composer.test.ts has the plain shell's requests.
 import { afterEach, describe, expect, it } from "vitest";
 import { item } from "../store.testkit";
-import { closePage, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { agent, closePage, openPage, screen, within, type Page, type Size } from "../screen.testkit";
 
 const API = "/home/u/repos/api";
 const WEB = "/home/u/repos/web";
@@ -170,7 +170,7 @@ describe("# finds a backlog item", () => {
   const items = [
     task(1, { title: "Login page" }),
     task(2, { title: "Login tests", blocked_by: [1] }),
-    task(3, { title: "Login docs", sessions: [{ id: 7, boot: 1 }] }),
+    task(3, { title: "Login docs", sessions: [7], boot: 1 }),
     task(4, { title: "", body: "Login from the body\nmore" }),
     task(5, { title: "Login nowhere", project: null }),
   ];
@@ -185,6 +185,15 @@ describe("# finds a backlog item", () => {
     expect(page.home.got("launch_item")).toMatchObject([{ id: 1, agent: "claude", worktree: true }]);
     expect(page.hash()).toBe("#/s/40");
     expect(box().value).toBe("");
+  });
+
+  it("opens the session already on it", async () => {
+    await open({}, { items, sessions: [agent(7)] });
+    await page.fill(box(), "#3");
+    expect(hits()[0].textContent).toContain("running");
+    await page.press("{Enter}");
+    expect(page.hash()).toBe("#/s/7");
+    expect(page.home.got("launch_item")).toEqual([]);
   });
 
   it("says what a blocked one waits for, and doesn't start it", async () => {
