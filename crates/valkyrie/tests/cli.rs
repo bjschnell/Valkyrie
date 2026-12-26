@@ -1383,7 +1383,10 @@ fn a_detached_valk_web_prints_no_pairing_link() {
         text.contains("`valk web pair` in your own terminal"),
         "{text}"
     );
-    assert!(text.contains(&format!("http://{addr}")), "{text}");
+    assert!(
+        text.contains(&format!("a phone can't open http://{addr}")),
+        "{text}"
+    );
 }
 
 /// Backlog #509: an upgrade hands the state-dir claim to the next image. It used to

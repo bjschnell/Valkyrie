@@ -503,12 +503,12 @@ fn setup_web_says_where_the_app_is_and_removes_the_old_service() {
     let said = ran.ok();
     assert!(said.starts_with(&here), "{said}");
     assert!(
-        said.ends_with("`valk web pair` in your own terminal adds a phone\n"),
+        said.ends_with("`valk web pair` in your own terminal pairs a device\n"),
         "{said}"
     );
     let said = w.human("valk web").ok();
     assert!(
-        said.starts_with(&here) && said.contains("pair a device: "),
+        said.starts_with(&here) && said.contains("pair a browser on this machine: "),
         "{said}"
     );
     assert_eq!(w.human("valk setup web --local").ok(), "");
