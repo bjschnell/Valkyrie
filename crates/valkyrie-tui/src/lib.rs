@@ -20107,13 +20107,18 @@ mod tests {
     async fn keys_after_one_that_opens_a_page_are_the_pages() {
         use valkyrie_proto::ClientMsg;
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-ahead-{}", std::process::id()));
+        // A folder each: Windows won't bind a pipe whose last holder is still open.
+        let at = |n: usize| dir.join(n.to_string());
         let mut answered = Vec::new();
         // Not `gm`: Memory lists the decision itself, and `a` there accepts it.
-        for open in [
+        for (n, open) in [
             "D", "W", "w", "h", "s", "u", "J", "F", "b", ",", ".", "?", "gb", "gc", "gj", "gh",
             "gw",
-        ] {
-            let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut app, sent) = answering_app(&at(n), vec![info(1)]).await;
             app.proposals = vec![proposed("/r/a", 1, "one")];
             app.selected = (0..9)
                 .find(|&i| {
@@ -20131,7 +20136,7 @@ mod tests {
         assert!(answered.is_empty(), "accepted behind: {answered:?}");
 
         // They do what they do there.
-        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        let (mut app, sent) = answering_app(&at(99), vec![info(1)]).await;
         app.on_input(b",jj".to_vec()).await;
         assert_eq!(app.settings_cursor, Some(2));
         app.on_input(b"\x1b".to_vec()).await;
