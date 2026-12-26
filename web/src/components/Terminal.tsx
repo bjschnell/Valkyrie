@@ -188,6 +188,11 @@ export function ScreenView({
   const ready = !!screen;
   useEffect(() => {
     if (!keys) return;
+    // The session these handlers were set up for: another may be open by the
+    // time an upload ends or the keyboard is given back.
+    const session = useApp.getState().openId;
+    const host = useApp.getState().openHost;
+    const isOpen = () => useApp.getState().openId === session && useApp.getState().openHost === host;
     const send = (data: number[] | null) => {
       if (!data) return;
       if (now.current.back) now.current.toLive();
@@ -260,10 +265,15 @@ export function ScreenView({
       if (!ready) return;
       const modes = openModes();
       if (clip.files.length) {
-        // A screenshot or a copied file goes up, and its path is pasted.
+        // A screenshot or a copied file goes up, and its path is pasted into the
+        // session you pasted it in, even if you've opened another by then.
         for (const file of clip.files) {
-          sendFile(file).then(
-            (path) => send([...pathBytes(path, openModes()), 0x20]),
+          sendFile(file, host).then(
+            (path) => {
+              if (isOpen()) return send([...pathBytes(path, openModes() ?? modes), 0x20]);
+              if (session === null || sendBytesTo(session, [...pathBytes(path, modes), 0x20], host)) return;
+              toast(`${file.name}: not connected; its path wasn't typed`);
+            },
             (err: Error) => toast(`${file.name}: ${err.message}`),
           );
         }
@@ -277,12 +287,9 @@ export function ScreenView({
     // the keyboard is given back. The keyboard can follow you to another session
     // (Alt-J): the one you left hears it lose focus, the next hears it gain it
     // once its screen, and so what it asked for, is here.
-    const session = useApp.getState().openId;
-    const host = useApp.getState().openHost;
     const report = (focused: boolean) => {
       if (session === null) return;
-      const open = useApp.getState().openId === session && useApp.getState().openHost === host;
-      const modes = open ? openModes() : shown.current?.id === session && shown.current.host === host ? shown.current.modes : undefined;
+      const modes = isOpen() ? openModes() : shown.current?.id === session && shown.current.host === host ? shown.current.modes : undefined;
       const data = focusBytes(focused, modes);
       if (data) sendBytesTo(session, data, host);
     };
