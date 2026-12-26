@@ -151,7 +151,7 @@ describe("the choices of waiting sessions", () => {
     let draw = () => {};
     Object.assign(w.document, {
       querySelector: () => ({}),
-      startViewTransition: (update: () => void) => ((draw = update), { finished: Promise.resolve() }),
+      startViewTransition: (update: () => void) => ((draw = update), { ready: Promise.resolve(), finished: Promise.resolve() }),
     });
     w.home.push({ t: "queue", items: [waiting(1, 2), waiting(2)] });
     await w.pass();

@@ -34,7 +34,7 @@ describe("after a page transition", () => {
       startViewTransition: (cb: () => void) => {
         started.push(root.dataset.vt ?? "");
         cb();
-        return { finished: new Promise<void>((r) => (end = r)) };
+        return { ready: Promise.resolve(), finished: new Promise<void>((r) => (end = r)) };
       },
     });
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
@@ -45,6 +45,33 @@ describe("after a page transition", () => {
       await Promise.resolve();
       glide(() => {}, true);
       expect(started).toEqual(["forward", "glide"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("a transition another one cuts off", () => {
+  // Its `ready` rejects; left alone, that's an error on the page (vitest fails on it too).
+  it.each([
+    ["a glide", () => glide(() => {}, true)],
+    ["a page transition", () => pageTransition("back", () => {})],
+  ])("%s ends quietly", async (_, run) => {
+    const root = { dataset: {} as Record<string, string> };
+    vi.stubGlobal("document", {
+      documentElement: root,
+      visibilityState: "visible",
+      querySelector: () => ({}),
+      startViewTransition: (cb: () => void) => {
+        cb();
+        return { ready: Promise.reject(new Error("skipped")), finished: Promise.resolve() };
+      },
+    });
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    try {
+      run();
+      await new Promise((r) => setTimeout(r));
+      expect(root.dataset.vt).toBeUndefined();
     } finally {
       vi.unstubAllGlobals();
     }

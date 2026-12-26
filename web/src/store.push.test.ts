@@ -162,6 +162,53 @@ describe("the open session", () => {
     expect(w.box.got("detach")).toHaveLength(1);
   });
 
+  // #636: the daemon takes a shell, or anything that succeeded, off its list.
+  it.each(HOSTS)("on host %j is gone once it exits and leaves the list", async (host, at) => {
+    w[at].answers.list = { t: "sessions", sessions: [session(1), session(2)] };
+    await w.pass(2_000);
+    await w.store.open(1, host);
+    await w.pass(2_000);
+    expect(w.state().openGone).toBe(false);
+    w[at].answers.list = { t: "sessions", sessions: [session(2)] };
+    w[at].push({ t: "exited", session: 1, code: 0 });
+    // Asked at once, not at the next two-second list.
+    await w.pass();
+    expect(w.state().openGone).toBe(true);
+    await w.store.open(2, host);
+    await w.pass(2_000);
+    expect(w.state().openGone).toBe(false);
+  });
+
+  it.each(HOSTS)("on host %j is gone when it was closed elsewhere", async (host, at) => {
+    w[at].answers.list = { t: "sessions", sessions: [session(1)] };
+    await w.store.open(1, host);
+    await w.pass(2_000);
+    w[at].answers.list = { t: "sessions", sessions: [] };
+    await w.pass(2_000);
+    expect(w.state().openGone).toBe(true);
+    await w.store.close();
+    expect(w.state().openGone).toBe(false);
+  });
+
+  it("that failed stays: it's still listed", async () => {
+    w.home.answers.list = { t: "sessions", sessions: [session(1)] };
+    await w.store.open(1);
+    w.home.push({ t: "exited", session: 1, code: 3 });
+    await w.pass(2_000);
+    expect(w.state()).toMatchObject({ exited: { code: 3 }, openGone: false });
+  });
+
+  it("isn't gone for a list it was never in, another host's, or a lost connection", async () => {
+    await w.store.open(1, "box");
+    await w.pass(2_000);
+    expect(w.state().openGone).toBe(false);
+    w.box.answers.list = { t: "sessions", sessions: [session(1)] };
+    await w.pass(2_000);
+    w.box.drop();
+    await w.pass(500);
+    expect(w.state().openGone).toBe(false);
+  });
+
   it("that can't be opened says why", async () => {
     w.home.answers.attach = new Error("no session 1");
     await w.store.open(1);

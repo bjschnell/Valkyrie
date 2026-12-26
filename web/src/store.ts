@@ -223,6 +223,9 @@ interface State {
   openHost: string;
   screen: Screen | null;
   exited: { code: number | null } | null;
+  /** The open session left its host's list: it exited with nothing to show for
+   * it (a shell, anything that succeeded), or was closed. A failure stays listed. */
+  openGone: boolean;
   /** The open session's agent conversation, from its transcript; `null` until it loads. */
   chat: Chat | null;
   /** The conversations Watch shows, by `sessionKey`, while it shows (#378, #507). */
@@ -289,6 +292,7 @@ export const useApp = create<State>(() => ({
   openHost: HOME,
   screen: null,
   exited: null,
+  openGone: false,
   chat: null,
   watchChats: {},
   pastChat: null,
@@ -681,7 +685,25 @@ function onSessionPush(host: string, msg: Extract<ServerMsg, { t: "screen" | "ch
   if (s.openHost !== host || msg.session !== s.openId) return;
   if (msg.t === "screen") showScreen(apply(latest(), msg.update));
   else if (msg.t === "chat") set({ chat: applyChat(s.chat, msg) });
-  else set({ exited: { code: msg.code } });
+  else {
+    set({ exited: { code: msg.code } });
+    // Whether it's still listed says if its page stays.
+    void (host === HOME ? refresh() : refreshHost(host));
+  }
+}
+
+// The open session has been in its host's list. One that never was (just
+// started, or hidden) isn't gone for being missing from it.
+let openListed = false;
+
+/** Checks the open session against a list its host just answered with. */
+function checkOpen(host: string, sessions: SessionInfo[]): void {
+  const s = get();
+  if (s.openId === null || s.openHost !== host) return;
+  const listed = sessions.some((x) => x.id === s.openId);
+  openListed ||= listed;
+  const openGone = !listed && (openListed || s.exited !== null);
+  if (openGone !== s.openGone) set({ openGone });
 }
 
 // ---- Other hosts ----
@@ -890,7 +912,9 @@ function onFarPush(name: string, msg: ServerMsg): void {
 async function refreshHost(name: string): Promise<void> {
   try {
     const reply = await farConns.get(name)?.request({ t: "list" });
-    if (reply?.t === "sessions") patchHost(name, { sessions: reply.sessions });
+    if (reply?.t !== "sessions") return;
+    patchHost(name, { sessions: reply.sessions });
+    checkOpen(name, reply.sessions);
   } catch {
     /* the connection reports itself */
   }
@@ -1071,6 +1095,7 @@ export async function refresh(): Promise<void> {
         () => set({ sessions: next }),
         moved(get().sessions.map((x) => x.id), next.map((x) => x.id)),
       );
+      checkOpen(HOME, next);
     }
   } catch {
     /* the connection reports itself */
@@ -1119,7 +1144,8 @@ export async function open(id: SessionId, host: string = HOME): Promise<void> {
     void connOf(was.openHost)?.request({ t: "detach" }).catch(() => {});
   }
   clearScreen();
-  set({ openId: id, openHost: host, screen: null, exited: null, chat: null });
+  openListed = false;
+  set({ openId: id, openHost: host, screen: null, exited: null, openGone: false, chat: null });
   // Followed whichever view shows, so switching to Chat is instant.
   connOf(host)?.send({ t: "chat", session: id });
   await attach(id);
@@ -1141,7 +1167,7 @@ export async function close(): Promise<void> {
   if (get().openId === null) return;
   const c = connOf(get().openHost);
   clearScreen();
-  set({ openId: null, openHost: HOME, screen: null, exited: null, chat: null });
+  set({ openId: null, openHost: HOME, screen: null, exited: null, openGone: false, chat: null });
   c?.send({ t: "chat", session: null });
   await c?.request({ t: "detach" }).catch(() => {});
 }
