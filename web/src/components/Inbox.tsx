@@ -1,6 +1,6 @@
 import { closeOut as offered, wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes } from "react";
 import {
   stateLabel,
   program,
@@ -12,10 +12,10 @@ import { allowRows, isNegative, weakSummary } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
-import { answer, answerAll, closeOut, findSession, kill, openOrchestrator, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
+import { answer, answerAll, closeOut, findSession, kill, moveSession, openOrchestrator, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
-import { Chevron, Eye, Gear, Plus } from "./icons";
+import { Chevron, Eye, Gear, Grip, Plus } from "./icons";
 import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
@@ -32,12 +32,16 @@ import { OrchestratorRow, useOrchestratorRuns } from "./Orchestrator";
 import { ReportRow } from "./Reports";
 import { inboxReports, reportHash } from "../lib/reports";
 import { inInbox, runLabel } from "../lib/runs";
+import { tabRows } from "../lib/sessionOrder";
+import { useReorder } from "../lib/useReorder";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { HostTag, openPairing, PairRow, useUnpaired } from "./Connections";
 
 const go = (id: number, host: string = HOME) => {
   location.hash = sessionHash(id, host);
 };
+
+const rowSlot = (key: string) => document.querySelector<HTMLElement>(`.row-slot[data-session="${key}"]`);
 
 /** Home: who needs you, with the answers right on the card, then every session.
  * `home`: the pane beside it shows the home composer (#275). */
@@ -135,6 +139,39 @@ export function Inbox({
     const m = key ? /^[sr](\d+)(?:@(.+))?$/.exec(key) : null;
     return m ? { id: Number(m[1]), host: m[2] ?? HOME } : null;
   };
+  // Reordering Sessions (#638): each host's among themselves, a split tab's rows as
+  // one, by its first. A lone tab has nowhere to go.
+  const layouts = useApp((s) => s.layouts);
+  const amongs = useMemo(() => {
+    const on = (host: string, list: SessionInfo[], splits: typeof layouts) =>
+      [host, tabRows(list, splits, inInbox, (id) => sessionKey(id, host))] as const;
+    return new Map([on(HOME, sessions, layouts), ...Object.entries(hosts).map(([host, h]) => on(host, h.sessions, h.layouts))]);
+  }, [sessions, layouts, hosts]);
+  // The cursor stays on the row it was on, wherever that is now.
+  const [follow, setFollow] = useState<{ key: string; scroll: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (!follow) return;
+    setFollow(null);
+    const i = order.indexOf(follow.key);
+    if (i < 0) return;
+    if (follow.scroll) pick(i);
+    else setSel(i);
+  }, [follow]);
+  const moveRow = (key: string, over: string, scroll: boolean) => {
+    const [from, to] = [sessionOf(`r${key}`), sessionOf(`r${over}`)];
+    if (!from || !to || key === over) return;
+    if (selected !== null) setFollow({ key: selected, scroll });
+    void moveSession(from.id, to.id, from.host);
+  };
+  const { mark, grip } = useReorder(rowSlot, (key: string, to, among) => moveRow(key, among[to].id, false));
+  // Only a row under Sessions: a card in Needs you isn't in this order.
+  const step = (by: 1 | -1) => {
+    const at = selected?.startsWith("r") ? sessionOf(selected) : null;
+    if (!at) return;
+    const among = amongs.get(at.host) ?? [];
+    const nth = among.findIndex((r) => r.keys.includes(sessionKey(at.id, at.host)));
+    if (nth >= 0 && among[nth + by]) moveRow(among[nth].id, among[nth + by].id, true);
+  };
   const open = () => {
     if (selected === "new") return void (location.hash = "#/new");
     if (selected === "orchestrator") return void openOrchestrator();
@@ -187,6 +224,8 @@ export function Inbox({
       Enter: open,
       o: open,
       Escape: close,
+      "<": () => step(-1),
+      ">": () => step(1),
       r: () => {
         const at = sessionOf(selected);
         if (at) location.hash = sessionHash(at.id, at.host, true);
@@ -204,6 +243,8 @@ export function Inbox({
 
   const row = ({ s, n, host }: { s: SessionInfo; n: number; host: string }) => {
     const key = sessionKey(s.id, host);
+    const among = amongs.get(host) ?? [];
+    const tab = among.find((r) => r.keys.includes(key));
     return (
       <SessionRow
         key={key}
@@ -212,6 +253,9 @@ export function Inbox({
         host={host}
         picked={selected === `r${key}`}
         current={beside === key}
+        // A split tab's rows lift together.
+        mark={tab && mark(tab.id) === "lifted" ? "lifted" : mark(key)}
+        grip={tab && grip(tab.id, among)}
         swiped={swiped === key}
         onSwipe={(open) => setSwiped((was) => (open ? key : was === key ? null : was))}
       />
@@ -624,6 +668,8 @@ function SessionRow({
   swiped,
   onSwipe,
   host,
+  mark,
+  grip,
 }: {
   s: SessionInfo;
   n: number;
@@ -634,6 +680,10 @@ function SessionRow({
   current: boolean;
   swiped: boolean;
   onSwipe: (open: boolean) => void;
+  /** What a drag has to say about this row: lifted, or where it would land (#638). */
+  mark: string;
+  /** What it's dragged by; none when there's nowhere to move it. */
+  grip?: HTMLAttributes<HTMLElement>;
 }) {
   const now = useApp((st) => st.now);
   const queued = useApp((st) => (host === HOME ? st.queue : (st.hosts[host]?.queue ?? [])).some((q) => q.session === s.id));
@@ -665,9 +715,10 @@ function SessionRow({
 
   return (
     <div
-      className="row-slot"
+      className={`row-slot ${mark} ${grip ? "grippable" : ""}`}
       data-pick
       data-glide
+      data-session={sessionKey(s.id, host)}
       style={{ "--vtn": `row-${sessionKey(s.id, host).replace("@", "-")}` } as CSSProperties}
     >
       <button
@@ -760,6 +811,12 @@ function SessionRow({
         >
           <Eye />
         </button>
+      )}
+      {/* For a pointer only: `<` and `>` do the same from the keyboard. */}
+      {x === 0 && grip && (
+        <span className="row-grip" aria-hidden title="Drag to reorder" {...grip}>
+          <Grip />
+        </span>
       )}
     </div>
   );

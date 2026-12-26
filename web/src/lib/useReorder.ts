@@ -1,14 +1,14 @@
-// Dragging a row up or down among its siblings (#579), by its grip. Pointer events
-// rather than HTML drag and drop, which touch screens don't have.
+// Dragging a row up or down among its siblings (#579, #638), by its grip. Pointer
+// events rather than HTML drag and drop, which touch screens don't have.
 
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 
 /** The rows a drag can go among: each with the last row drawn under it. */
-export type Among = { id: number; last: number }[];
+export type Among<K> = { id: K; last: K }[];
 
-interface Drag {
-  id: number;
-  among: Among;
+interface Drag<K> {
+  id: K;
+  among: Among<K>;
   /** Which of `among` it would be, dropped now. */
   to: number;
 }
@@ -17,9 +17,7 @@ interface Drag {
 const EDGE_PX = 72;
 const SPEED_PX = 14;
 
-const slot = (id: number) => document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`);
-
-/** What scrolls the board: an ancestor in the split view, else the document. */
+/** What scrolls the list: an ancestor in the split view, else the document. */
 function scroller(el: HTMLElement): HTMLElement {
   for (let at = el.parentElement; at; at = at.parentElement) {
     if (at.scrollHeight > at.clientHeight && /auto|scroll/.test(getComputedStyle(at).overflowY)) return at;
@@ -27,11 +25,16 @@ function scroller(el: HTMLElement): HTMLElement {
   return document.scrollingElement as HTMLElement;
 }
 
-export function useReorder(onDrop: (id: number, to: number) => void) {
-  const [drag, setDrag] = useState<Drag | null>(null);
+/** `slot` finds a row's element. `onDrop` also gets the rows as they were when the
+ * drag began, which `to` counts in: the list can change under a drag. */
+export function useReorder<K extends string | number>(
+  slot: (id: K) => HTMLElement | null,
+  onDrop: (id: K, to: number, among: Among<K>) => void,
+) {
+  const [drag, setDrag] = useState<Drag<K> | null>(null);
   const y = useRef(0);
   const latest = useRef(drag);
-  const show = (d: Drag | null) => {
+  const show = (d: Drag<K> | null) => {
     latest.current = d;
     setDrag(d);
   };
@@ -79,7 +82,7 @@ export function useReorder(onDrop: (id: number, to: number) => void) {
   }, [dragging]);
 
   /** The line that says where it goes: over a row, or under the last one. */
-  const mark = (id: number): string => {
+  const mark = (id: K): string => {
     if (!drag) return "";
     if (id === drag.id) return "lifted";
     if (drag.among[drag.to]?.id === drag.id) return "";
@@ -89,7 +92,7 @@ export function useReorder(onDrop: (id: number, to: number) => void) {
   };
 
   /** The grip's handlers, for the row `id` among `among`. */
-  const grip = (id: number, among: Among) => ({
+  const grip = (id: K, among: Among<K>) => ({
     onPointerDown: (e: PointerEvent<HTMLElement>) => {
       if (e.button !== 0 || !e.isPrimary) return;
       e.preventDefault();
@@ -105,7 +108,7 @@ export function useReorder(onDrop: (id: number, to: number) => void) {
     onPointerUp: () => {
       const d = latest.current;
       show(null);
-      if (d) onDrop(d.id, d.to);
+      if (d) onDrop(d.id, d.to, d.among);
     },
     onPointerCancel: () => show(null),
     onLostPointerCapture: () => latest.current && show(null),
