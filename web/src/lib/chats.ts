@@ -99,12 +99,17 @@ export function chatRows(sessions: SessionInfo[], past: PastSession[], host: str
   return rows.sort((a, b) => b.at - a.at);
 }
 
-/** The history key of chat session `s` once it has ended (#498): the past
- * chat that started in its folder in the same second. A session carries no
- * key of its own. */
-export function pastKeyOf(s: Pick<SessionInfo, "cwd" | "created_unix">, past: PastSession[]): string | null {
+/** The history key of chat session `s` once it has ended (#498), or null while
+ * its row isn't in. A session carries no key, but a key ends in its session's id
+ * (`<created ns>-<id>`). Ids are used again after a restart, so the folder and
+ * the second it started have to match too. */
+export function pastKeyOf(s: Pick<SessionInfo, "id" | "cwd" | "created_unix">, past: PastSession[]): string | null {
   const hit = past.find(
-    (p) => p.chat && p.cwd === s.cwd && Math.abs(Math.floor(p.started_ms / 1000) - s.created_unix) <= 1,
+    (p) =>
+      p.chat &&
+      p.key.endsWith(`-${s.id}`) &&
+      p.cwd === s.cwd &&
+      Math.abs(Math.floor(p.started_ms / 1000) - s.created_unix) <= 1,
   );
   return hit?.key ?? null;
 }

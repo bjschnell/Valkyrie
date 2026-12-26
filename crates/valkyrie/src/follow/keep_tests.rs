@@ -169,6 +169,9 @@ fn a_merge_is_built_and_switched_to_once_no_agent_is_mid_turn() {
             busy.store(0, SeqCst);
             until("the switch", || !heard.all("upgrade").is_empty());
             assert_eq!(heard.all("upgrade")[0]["exe"], w.exe().to_str().unwrap());
+            // The daemon notes the request before it answers it, and reads the note
+            // only as it answers (#654).
+            until("the note", || note.lock().unwrap().is_some());
             assert_eq!(
                 note.lock().unwrap().as_deref(),
                 Some(format!("{commit}\tmerged a PR\n").as_str())

@@ -266,6 +266,13 @@ export function App() {
   useEffect(() => {
     if (chatAt && at.page === "session") location.replace(chatHash(at.id, at.host));
   }, [chatAt, at]);
+  // A session that ended and left the list takes its page with it (#636), as in
+  // the TUI. Its review stays up while you read it, and a chat's page goes to
+  // its transcript (Chats). In place: Back must not land on it again.
+  const gone = useApp((s) => s.openGone && at.page === "session" && s.openId === at.id && s.openHost === at.host);
+  useEffect(() => {
+    if (gone) location.replace("#/");
+  }, [gone]);
   // The chords and following the queue go by home's sessions: another host's
   // open session is none of theirs.
   const openId = shownHost === HOME ? shownId : null;
