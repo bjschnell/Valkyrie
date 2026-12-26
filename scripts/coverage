@@ -4,6 +4,8 @@
     scripts/coverage                  both, a line per crate and the biggest gaps
     scripts/coverage rust|web         one of them
     scripts/coverage --missing PATH   also the uncovered lines of files matching PATH
+    scripts/coverage --check          fail if a crate or a folder of web/src is below its
+                                      floor in scripts/coverage-floors.toml, as CI does
 
 Needs llvm-cov and llvm-profdata of the LLVM rustc uses (`rustup component add
 llvm-tools`, or the distribution's llvm package) and, for the web, npm.
@@ -16,6 +18,7 @@ import argparse
 import collections
 import concurrent.futures
 import json
+import math
 import os
 import pathlib
 import re
@@ -24,9 +27,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "coverage"
+FLOORS = ROOT / "scripts" / "coverage-floors.toml"
 # Test binaries at once: more, and tests that wait on a daemon start timing out.
 SHARDS = 3
 
@@ -179,14 +184,38 @@ def group(path):
     return "/".join(parts[:3]) if len(parts) > 3 else "web/src"
 
 
+def share(sets):
+    """How many of the lines ran, and how many there are."""
+    hit = sum(sum(count > 0 for count in lines.values()) for lines in sets)
+    return hit, sum(len(lines) for lines in sets)
+
+
+def below_floor(files, floors):
+    """What's wrong with each crate's coverage, and each web folder's, against its floor."""
+    groups = collections.defaultdict(list)
+    for path, lines in files.items():
+        groups[group(path)].append(lines)
+    wrong = []
+    for name in sorted(groups.keys() | floors.keys()):
+        if name not in floors:
+            wrong.append(f"{name} has no floor: add one")
+        elif name not in groups:
+            wrong.append(f"{name} has a floor but no code: remove it")
+        else:
+            hit, all_ = share(groups[name])
+            if 100 * hit / all_ < floors[name]:
+                short = math.ceil(floors[name] * all_ / 100) - hit
+                wrong.append(
+                    f"{name} is at {100 * hit / all_:.2f}%, below its floor of {floors[name]}%:"
+                    f" cover {short} more line{'s' * (short != 1)}"
+                )
+    return wrong
+
+
 def report(files, missing):
     groups = collections.defaultdict(list)
     for path, lines in files.items():
         groups[group(path)].append(lines)
-    share = lambda sets: (
-        sum(sum(count > 0 for count in lines.values()) for lines in sets),
-        sum(len(lines) for lines in sets),
-    )
     row = lambda name, hit, all_: print(f"{name:44} {100 * hit / all_:5.1f}%  {all_ - hit:5} uncovered")
     print("\nby crate")
     for name, sets in sorted(groups.items()):
@@ -208,6 +237,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", nargs="?", choices=["rust", "web"])
     parser.add_argument("--missing", metavar="PATH")
+    parser.add_argument("--check", action="store_true", help="fail below the floors")
     parser.add_argument("-j", "--jobs", help="how many crates to build at once, as for cargo")
     args = parser.parse_args()
     files, passed = {}, True
@@ -219,6 +249,14 @@ def main():
     report(files, args.missing)
     if not passed:
         sys.exit(f"\nerror: some tests failed, so the numbers are low; logs in {OUT}")
+    if args.check:
+        floors = tomllib.loads(FLOORS.read_text())
+        if args.what:
+            floors = {k: v for k, v in floors.items() if k.startswith("web/") == (args.what == "web")}
+        wrong = below_floor(files, floors)
+        if wrong:
+            sys.exit("\n" + "\n".join(f"error: {w}" for w in wrong) + f"\n(floors: {FLOORS.relative_to(ROOT)})")
+        print("\nevery floor holds")
 
 
 if __name__ == "__main__":

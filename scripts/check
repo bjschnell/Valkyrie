@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # What CI's rust and web jobs run (.github/workflows/ci.yml), here, before a push.
 # A missing tool is an error, not a skip: a skipped lint is how a red CI happens.
-# Only CI covers the MSRV build and the Windows and macOS runners.
+# Only CI covers the MSRV build, the Windows and macOS runners, and the coverage
+# floors (`scripts/coverage --check` runs those here, in a few minutes).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -46,4 +47,4 @@ if [ -n "$(git ls-files -- web/dist)" ]; then
     die "web/dist is build output: git rm -r --cached web/dist"
 fi
 
-say "all of CI's checks pass here (MSRV, Windows and macOS run only in CI)"
+say "all of CI's checks pass here (MSRV, Windows, macOS and coverage run only in CI)"

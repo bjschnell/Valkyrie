@@ -170,6 +170,31 @@ jobs:
           test -z "$(git ls-files -- dist)" \
             || { echo "::error::web/dist is build output: git rm -r --cached web/dist"; exit 1; }
 
+  # Fails when a crate or a folder of web/src covers less than its floor in
+  # scripts/coverage-floors.toml. It runs on main too, so that pull requests find a
+  # build cache; not for a release, which tests a commit that already passed.
+  coverage:
+    if: ${{ !inputs.ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup component add llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target/coverage
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: scripts/coverage --check
+      # Why a test failed: the script keeps each binary's output in a file.
+      - if: failure()
+        run: grep -lE '^test result. FAILED|panicked at' target/coverage/*.log | xargs -r tail -n 200
+
   # The one check the Mainline ruleset requires, so adding, renaming or splitting a
   # job above never leaves pull requests waiting on a status nothing reports. It
   # runs whatever the jobs above did (`always()`): a gate skipped with them would
@@ -177,13 +202,13 @@ jobs:
   ci-pass:
     name: CI Pass
     if: always()
-    needs: [commits, rust, msrv, web]
+    needs: [commits, rust, msrv, web, coverage]
     runs-on: ubuntu-latest
     steps:
-      - name: Every job passed (commits may skip outside pull requests)
+      - name: Every job passed (commits may skip outside pull requests, coverage in a release)
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$NEEDS" | jq -e 'to_entries | all(.value.result == "success"
-            or (.key == "commits" and .value.result == "skipped"))' > /dev/null
+            or ((.key == "commits" or .key == "coverage") and .value.result == "skipped"))' > /dev/null
