@@ -46,6 +46,7 @@ mod repos;
 mod restore;
 mod review_run;
 mod session;
+mod starting;
 mod supervise;
 mod support;
 pub use supervise::on_context_change;
@@ -416,6 +417,8 @@ struct Registry {
     /// Items a launch is starting a session on, not yet recorded on the item: a
     /// second launch or a take meanwhile would put two sessions on one.
     launching: Mutex<HashSet<u32>>,
+    /// Sessions whose program runs and which aren't in `sessions` yet.
+    starting: starting::Starting,
     /// Items chain-continue handed to a session that hasn't taken them yet
     /// (backlog #363), kept off the ready watcher meanwhile.
     continuing: Mutex<HashMap<u32, std::time::Instant>>,
@@ -667,11 +670,16 @@ impl Registry {
         valkyrie_context::moves::live(&running)
     }
 
+    /// Session `id`. One just starting is waited for: its own program, a hook of
+    /// an agent's first, may ask before it's listed (backlog #440).
     fn get(&self, id: SessionId) -> Result<Arc<Session>> {
-        self.sessions
-            .locked()
-            .get(&id)
-            .cloned()
+        let listed = || self.sessions.locked().get(&id).cloned();
+        listed()
+            .or_else(|| {
+                self.starting.wait(id);
+                // Whether or not it waited: it may have been listed since.
+                listed()
+            })
             .with_context(|| format!("no session {id}"))
     }
 
@@ -939,6 +947,7 @@ fn new_registry(
             "reruns",
         ))),
         launching: Mutex::default(),
+        starting: Default::default(),
         continuing: Mutex::default(),
         chain_fresh: Mutex::default(),
         in_review: Mutex::default(),
@@ -1734,9 +1743,11 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 {
                     payload["valk_resets_at"] = at.into();
                 }
+                let turn = registry.starting.turn(session, sent_us);
                 match registry.get(session) {
                     Ok(s) => {
                         let heard = s.hook(&agent, sent_us, payload);
+                        drop(turn);
                         if let Some((cwd, seen)) = heard.seen {
                             let _ = registry.seen.send((session, cwd, seen));
                         }
@@ -2571,15 +2582,17 @@ fn spawn_with(
     );
     let id = registry.next_id.fetch_add(1, Ordering::Relaxed);
     let agent = foreground::agent_of(&spec.command).is_some();
+    let starting = registry.starting.begin(id);
     let session = Session::spawn(id, spec, &registry.host)?;
-    if agent {
-        registry.memory_taken(id);
-    }
     if conversation.is_some() {
         session.set_conversation(conversation);
     }
     let info = session.info();
     registry.sessions.locked().insert(id, session);
+    drop(starting);
+    if agent {
+        registry.memory_taken(id);
+    }
     registry.host.changed.notify_one();
     tracing::info!(session = id, command = ?info.command, "spawned");
     Ok(Reply::Session {
