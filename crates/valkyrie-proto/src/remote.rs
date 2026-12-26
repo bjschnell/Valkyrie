@@ -104,14 +104,19 @@ pub fn bridge(host: &Host, auth: Auth) -> std::process::Command {
 /// `ssh` forwarding local `port` to the other machine's `valk web`, on a
 /// connection of its own: one shared with others could go with them, and a
 /// forward through a shared one outlives the `ssh` that asked for it. It ends
-/// at once if the port is taken here. `there`: where that `valk web` listens
-/// (`start_web`).
+/// at once if the port is taken here, and says `FORWARDED` on stdout once it has
+/// it (`web_answers`). `there`: where that `valk web` listens (`start_web`).
 pub fn tunnel(host: &Host, auth: Auth, port: u16, there: SocketAddr) -> std::process::Command {
     let mut cmd = std::process::Command::new("ssh");
     if auth == Auth::Never {
         cmd.args(["-o", "BatchMode=yes"]);
     }
     cmd.args(["-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes"]);
+    // `ssh` runs it only once it listens on the port.
+    if SAYS_FORWARDED {
+        cmd.args(["-o", "PermitLocalCommand=yes", "-o"]);
+        cmd.arg(format!("LocalCommand=echo {FORWARDED}"));
+    }
     cmd.args(["-o", "ServerAliveInterval=30", "-N", "-L"]);
     // `[::1]:8790` for an IPv6 one, as `ssh` reads it.
     cmd.arg(format!("127.0.0.1:{port}:{}", reachable(there)));
@@ -374,19 +379,69 @@ fn reachable(there: SocketAddr) -> SocketAddr {
     }
 }
 
-/// Waits until a web app answers on local `port`: an HTTP status line, not just
-/// the tunnel's listener, which accepts before the other side is there.
-pub async fn web_answers(port: u16) -> Result<()> {
-    let deadline = tokio::time::Instant::now() + WEB_WAIT;
-    loop {
-        if http_answers(port).await {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() > deadline {
-            bail!("nothing answered for {} s", WEB_WAIT.as_secs());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+/// What a tunnel's `ssh` prints once the local port is its own.
+const FORWARDED: &str = "valk-forwarded";
+/// Whether it does. Not on Windows, where `LocalCommand` is untested: there a
+/// program that takes the port while `ssh` connects can still pass for the host.
+const SAYS_FORWARDED: bool = cfg!(unix);
+
+/// Fails, naming the port, if something here already has local `port`: it would
+/// answer in `host`'s place, and be sent its pairing code. For just before the
+/// tunnel starts; `web_answers` covers the time until `ssh` has the port.
+pub async fn port_free(host: &Host, port: u16) -> Result<()> {
+    let taken = || {
+        format!(
+            "port {port} here is taken, and {host}'s web app needs it: stop what \
+             listens on it (it may be {host}'s web app, already open)"
+        )
+    };
+    // Outside Linux, binding can succeed beside a program that listens on every
+    // address, so ask for an answer too.
+    let asked = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+    let wait = std::time::Duration::from_millis(500);
+    if matches!(tokio::time::timeout(wait, asked).await, Ok(Ok(_))) {
+        bail!(taken());
     }
+    tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .map(drop)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AddrInUse => anyhow::anyhow!(taken()),
+            _ => anyhow::anyhow!("can't use port {port} here for {host}'s web app: {e}"),
+        })
+}
+
+/// Waits until the other machine's web app answers on local `port` through the
+/// tunnel whose piped stdout is `ssh`: first for `ssh` to have the port, since
+/// until then whatever answers is another program; then for an HTTP status line,
+/// not just the tunnel's listener, which accepts before the other side is there.
+pub async fn web_answers(port: u16, ssh: Option<tokio::process::ChildStdout>) -> Result<()> {
+    let answers = async {
+        if SAYS_FORWARDED {
+            forwarded(ssh).await;
+        }
+        while !http_answers(port).await {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    };
+    tokio::time::timeout(WEB_WAIT, answers)
+        .await
+        .map_err(|_| anyhow::anyhow!("nothing answered for {} s", WEB_WAIT.as_secs()))
+}
+
+/// Until `ssh` says `FORWARDED`; for good if it never does.
+async fn forwarded(ssh: Option<tokio::process::ChildStdout>) {
+    use tokio::io::AsyncBufReadExt;
+    if let Some(ssh) = ssh {
+        let mut lines = tokio::io::BufReader::new(ssh).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            // Past anything the shell's startup files say.
+            if line.trim() == FORWARDED {
+                return;
+            }
+        }
+    }
+    std::future::pending().await
 }
 
 async fn http_answers(port: u16) -> bool {
@@ -504,23 +559,21 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(
-            args,
-            [
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ControlPath=none",
-                "-o",
-                "ExitOnForwardFailure=yes",
-                "-o",
-                "ServerAliveInterval=30",
-                "-N",
-                "-L",
-                "127.0.0.1:8791:127.0.0.1:8790",
-                "box"
-            ]
-        );
+        let mut wanted = vec![
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "ExitOnForwardFailure=yes",
+        ];
+        if cfg!(unix) {
+            wanted.extend(["-o", "PermitLocalCommand=yes"]);
+            wanted.extend(["-o", "LocalCommand=echo valk-forwarded"]);
+        }
+        wanted.extend(["-o", "ServerAliveInterval=30", "-N", "-L"]);
+        wanted.extend(["127.0.0.1:8791:127.0.0.1:8790", "box"]);
+        assert_eq!(args, wanted);
     }
 
     #[test]
