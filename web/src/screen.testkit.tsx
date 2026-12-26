@@ -1,7 +1,8 @@
 // A screen drawn in a DOM for its tests, over the store and the fake daemons of
 // store.testkit.ts. A test finds things as a person does (a button by its name, a
 // field by its label), clicks and types, and reads what's on the page and what
-// the daemons were sent. A test file starts with `// @vitest-environment happy-dom`.
+// the daemons were sent. A test file starts with `// @vitest-environment happy-dom`,
+// and can't share its name with a `.test.ts`: `tsc` would skip it.
 import { act, cleanup, configure, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactElement } from "react";
@@ -12,6 +13,12 @@ export { screen, within };
 
 /** Noon, so that "today" and "yesterday" hold in every time zone. */
 export const NOON = new Date(2026, 0, 15, 12).getTime();
+
+/** A session as `list` gives it, working until told otherwise; `status` is merged in. */
+export const agent = (id: number, { status = {}, ...more }: { status?: object; [k: string]: unknown } = {}) => ({
+  id, name: `s${id}`, command: ["claude"], cwd: "/home/u/repos/api", pid: 1, created_unix: NOON / 1000 - 600, title: null, clients: 0, exited: null, last_input_ms: 0, ...more,
+  status: { agent: "claude", state: "working", ask: null, summary: null, since_ms: NOON - 300_000, seq: 1, seen: true, hooked: true, ...status },
+});
 
 /** A window, by its width; a phone's has no mouse. */
 const WIDTHS = { phone: 390, desktop: 900, wide: 1400 };

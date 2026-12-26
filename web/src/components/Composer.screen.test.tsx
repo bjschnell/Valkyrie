@@ -10,10 +10,6 @@ const WEB = "/home/u/repos/web";
 const repo = (path: string) => ({ path, label: path, added: false });
 const task = (id: number, more: object = {}) =>
   item(id, { project: API, body: "", kind: "feature", priority: 2, blocked_by: [], sessions: [], updated: id, created: id, ...more });
-const live = (id: number, more: object = {}) => ({
-  id, name: `s${id}`, cwd: API, command: ["claude"], created_unix: id, exited: null, clients: 0, title: null,
-  status: { agent: "claude", state: "working", seq: 1, seen: true, summary: null, since_ms: 1, ask: null }, ...more,
-});
 
 let page: Page;
 let composer: typeof import("./Composer");
