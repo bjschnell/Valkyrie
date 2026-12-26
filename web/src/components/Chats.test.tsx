@@ -301,17 +301,18 @@ describe("an ended chat", () => {
     expect(page.hash()).toBe("#/chat/4");
   });
 
+  // A key ends in its session's id, as the daemon names its log: session 4's is `…-4`.
   it("takes the place of the open chat that just ended", async () => {
     await open({ sessions: [chat(4)] }, { open: 4 });
     expect(page.hash()).toBe("");
     page.home.answers.list = { t: "sessions", sessions: [] };
-    page.home.answers.history = { t: "history", sessions: [past("1-9", "Trip", NOON, { started_ms: NOON - 600_000 })] };
+    page.home.answers.history = { t: "history", sessions: [past("1-4", "Trip", NOON, { started_ms: NOON - 600_000 })] };
     await page.pass(5_000);
-    expect(page.hash()).toBe("#/chat/p/1-9");
+    expect(page.hash()).toBe("#/chat/p/1-4");
   });
 
   it("isn't what a dropped host's chat is", async () => {
-    await open({ box: true, boxSessions: [chat(4)], boxPast: [past("1-9", "Trip", NOON, { started_ms: NOON - 600_000 })] }, { open: 4, host: "box" });
+    await open({ box: true, boxSessions: [chat(4)], boxPast: [past("1-4", "Trip", NOON, { started_ms: NOON - 600_000 })] }, { open: 4, host: "box" });
     await page.drop(page.box, 4502);
     expect(page.hash()).toBe("");
   });
