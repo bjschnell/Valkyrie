@@ -46,8 +46,8 @@ use valkyrie_proto::client::DaemonInfo;
 use valkyrie_proto::codec::{read_frame, write_frame};
 use valkyrie_proto::{ClientMsg, SessionId};
 
-/// The built app (`web/dist`, committed, so building `valk` needs no Node).
-static DIST: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../web/dist");
+/// The web app, which `build.rs` builds from `web/`.
+static DIST: Dir = include_dir!("$OUT_DIR/dist");
 
 /// The WebSocket subprotocol; the device token rides as a second one,
 /// `bearer.<token>`, since browsers can't set headers on a WebSocket.

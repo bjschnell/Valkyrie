@@ -6,7 +6,8 @@ There are two ways in:
   prebuilt `valk`, a single static binary, to `~/.local/bin`. See
   [Prebuilt binary](#prebuilt-binary-no-checkout).
 - **From a checkout**: `./install.sh` builds `valk` from this checkout and installs it
-  to `~/.cargo/bin`. It installs Rust with rustup first if you don't have it (it asks).
+  to `~/.cargo/bin`. It installs Rust with rustup first if you don't have it (it asks), and needs
+  [Node](https://nodejs.org) 22.12 or later, with npm, to build the web app.
   Rerun it to update: if a daemon is running, the script hands it to the new binary
   with `valk upgrade`, and every session keeps running. If the `valk` on your PATH
   is already this checkout's `target/release/valk` (a symlink, say), the script
@@ -24,12 +25,15 @@ git clone https://github.com/bjschnell/Valkyrie.git ~/repos/valkyrie
 cd ~/repos/valkyrie && ./install.sh
 ```
 
-A C toolchain is needed for linking (`build-essential`, `base-devel`).
+A C toolchain is needed for linking (`build-essential`, `base-devel`), and Node 22.12 or
+later for the web app. A distribution's own `nodejs` can be older than that:
+`node --version` tells.
 
 ## macOS
 
 ```sh
 xcode-select --install            # the C toolchain, once
+brew install node                 # 22.12 or later, for the web app (or from nodejs.org)
 git clone https://github.com/bjschnell/Valkyrie.git ~/repos/valkyrie
 cd ~/repos/valkyrie && ./install.sh
 ```
@@ -107,7 +111,8 @@ State and transcripts live under `%LOCALAPPDATA%\Valkyrie`, and settings under
 Windows PowerShell; `SHELL` overrides the choice. Links open in your Windows browser,
 and pings play through the Windows sound API.
 
-From source, install Rust and the Visual Studio C++ build tools, then run:
+From source, install Rust, the Visual Studio C++ build tools and Node 22.12 or later,
+then run:
 
 ```powershell
 cargo build --locked --release -p valkyrie
@@ -215,7 +220,9 @@ whether main has moved. On edge it downloads the new edge build. From a checkout
 it fast-forwards the checkout to
 `origin/main` and runs `cargo build --release` there. It only does that when the
 checkout is on `main` with nothing uncommitted. It always builds into the checkout's
-own `target/`, even if `CARGO_TARGET_DIR` is set. Once the binary is ready, it waits
+own `target/`, even if `CARGO_TARGET_DIR` is set. The build runs `node` and `npm`, so
+they have to be on the daemon's PATH, not only your shell's (nvm and fnm add them to a
+shell). Once the binary is ready, it waits
 until no agent is mid-turn and hands the daemon over, so sessions keep running. An
 agent that has gone quiet in a long tool call counts as mid-turn. The web server and
 open TUIs follow the handoff as above. An update raises no notification; the settings

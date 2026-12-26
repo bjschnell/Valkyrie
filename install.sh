@@ -22,6 +22,16 @@ if ! command -v cc >/dev/null 2>&1; then
     die "install a C toolchain first, e.g. sudo apt install -y build-essential"
 fi
 
+# valkyrie-web's build.rs builds the web app with Node, and asks for the same version.
+if [ -z "${VALK_SKIP_WEB:-}" ] || [ "$VALK_SKIP_WEB" = 0 ]; then
+    node_version="$(node --version 2>/dev/null || echo none)"
+    IFS=. read -r node_major node_minor _ <<<"${node_version#v}"
+    if ! command -v npm >/dev/null 2>&1 || [ "$node_version" = none ] ||
+        [ "$node_major" -lt 22 ] || { [ "$node_major" -eq 22 ] && [ "$node_minor" -lt 12 ]; }; then
+        die "building the web app needs Node 22.12 or later with npm (node here: $node_version). Install it from https://nodejs.org, set VALK_SKIP_WEB=1 to build valk without the web app, or install a prebuilt valk with ./install-release.sh"
+    fi
+fi
+
 if ! command -v cargo >/dev/null 2>&1; then
     if [ -x "$HOME/.cargo/bin/cargo" ]; then
         export PATH="$HOME/.cargo/bin:$PATH"
