@@ -2643,6 +2643,35 @@ impl App {
         }
     }
 
+    /// Moves the session selected under Sessions past the next tab listed there, the
+    /// cursor with it. Tabs without a row (a chat's) keep their place.
+    async fn move_row(&mut self, down: bool) {
+        let Some(InboxRow::Session(id)) = self.row() else {
+            return self.say("< and > move a session under Sessions".into());
+        };
+        let Some(from) = self.tab_of(id) else {
+            return;
+        };
+        let mut listed: Vec<usize> = self
+            .listed()
+            .iter()
+            .filter_map(|s| self.tab_of(s.id))
+            .collect();
+        listed.dedup();
+        let to = if down {
+            listed.into_iter().find(|&t| t > from)
+        } else {
+            listed.into_iter().rev().find(|&t| t < from)
+        };
+        let Some(to) = to else {
+            return self.say(format!("already {}", if down { "last" } else { "first" }));
+        };
+        let anchor = self.anchor();
+        self.cursor_moved = true;
+        self.move_tab(id, to).await;
+        self.restore(anchor);
+    }
+
     /// Opens a tab's menu under the tab (beside it, for a column), the cursor on
     /// `item`.
     fn open_menu(&mut self, id: SessionId, item: usize) {
@@ -3962,6 +3991,7 @@ impl App {
                 "f · F",
                 "watch a session or stop · Watch: them side by side",
             ),
+            ("< · >", "move a session or a backlog item up · down"),
             ("n · s", "new session, typed · start the top ready item"),
             ("O", "the orchestrator: one agent over all your sessions"),
             ("# · ^f", "a backlog item to start · file what you typed"),
@@ -5684,6 +5714,8 @@ impl App {
                 None => self.say("f watches the selected session".into()),
             },
             HomeKey::Watch => self.open_watch().await,
+            HomeKey::MoveUp => self.move_row(false).await,
+            HomeKey::MoveDown => self.move_row(true).await,
             // On the composer, `s` starts the top ready item (spec: n · s).
             HomeKey::Supervisor if self.row() == Some(InboxRow::Compose) => {
                 self.start_ready().await
@@ -12539,6 +12571,9 @@ enum HomeKey {
     Follow,
     /// `F`: Watch, the sessions you watch side by side.
     Watch,
+    /// `<` and `>`: the selected session's tab one place up or down (backlog #638).
+    MoveUp,
+    MoveDown,
     Quit,
 }
 
@@ -12615,6 +12650,8 @@ fn home_keys_at(bytes: &[u8], map: &Keymap) -> Vec<(HomeKey, usize)> {
             b'o' => Some(HomeKey::Other),
             b'f' => Some(HomeKey::Follow),
             b'F' => Some(HomeKey::Watch),
+            b'<' => Some(HomeKey::MoveUp),
+            b'>' => Some(HomeKey::MoveDown),
             b'q' | 0x03 => Some(HomeKey::Quit),
             // A lone Esc: sequences and Alt keys were taken above.
             0x1b if rest.len() == 1 => Some(HomeKey::Back),
@@ -14952,6 +14989,61 @@ mod tests {
     /// drops when one asks (backlog #387). It keeps tab order whatever each one's
     /// state, and each row shows its tab number (Alt+digit). Rows carry no path,
     /// command or adapter column.
+    #[tokio::test]
+    async fn angle_brackets_move_the_selected_session_on_home() {
+        use valkyrie_proto::ClientMsg;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-order-{}", std::process::id()));
+        let mut chat = info(2);
+        chat.kind = valkyrie_proto::SessionKind::Chat;
+        let (mut app, sent) =
+            answering_app(&dir, vec![info(1), chat, info(3), info(4), info(5)]).await;
+        let leaf = |session| Box::new(Pane::Leaf { session });
+        app.layouts = vec![Pane::Split {
+            axis: valkyrie_proto::Axis::Rows,
+            ratio: 500,
+            a: leaf(3),
+            b: leaf(4),
+        }];
+        let select = |app: &mut App, id| {
+            app.selected = app
+                .inbox_rows()
+                .iter()
+                .position(|r| *r == InboxRow::Session(id))
+                .unwrap();
+        };
+        // By tab: past the chat, which has no row, and past both panes of a split.
+        select(&mut app, 1);
+        for (key, order, to) in [
+            (HomeKey::MoveDown, [2, 3, 4, 1, 5], Some(2)),
+            (HomeKey::MoveDown, [2, 3, 4, 5, 1], Some(3)),
+            (HomeKey::MoveDown, [2, 3, 4, 5, 1], None),
+            (HomeKey::MoveUp, [2, 3, 4, 1, 5], Some(2)),
+            (HomeKey::MoveUp, [2, 1, 3, 4, 5], Some(1)),
+            (HomeKey::MoveUp, [2, 1, 3, 4, 5], None),
+        ] {
+            sent.lock().unwrap().clear();
+            app.on_home_key(key).await;
+            let ids: Vec<_> = app.sessions.iter().map(|s| s.id).collect();
+            assert_eq!(ids, order);
+            assert_eq!(app.row(), Some(InboxRow::Session(1)), "the cursor follows");
+            let asked = sent.lock().unwrap().iter().find_map(|m| match m {
+                ClientMsg::Move { session: 1, to, .. } => Some(*to),
+                _ => None,
+            });
+            assert_eq!(asked, to);
+        }
+        // Not on a row that isn't a session's.
+        app.selected = 0;
+        sent.lock().unwrap().clear();
+        app.on_home_key(HomeKey::MoveDown).await;
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(
+            home_keys(b"<>", &Keymap::default()),
+            [HomeKey::MoveUp, HomeKey::MoveDown]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn inbox_sessions_list_every_session_in_tab_order() {
         use ratatui::Terminal;

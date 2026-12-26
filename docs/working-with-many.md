@@ -54,6 +54,20 @@ Valkyrie keeps one list for all your clients, so the terminal and the web app
 watch the same sessions. It's a view, not a layout: your tabs and splits stay
 as they are.
 
+## The order of your sessions
+
+Sessions keep the order you put them in, and nothing else reorders them: a new one goes
+last. There's one order for the TUI's tabs, its Home and the web app, kept across
+restarts, so moving a session in one moves it in all of them.
+
+- **On the web,** drag a row under Sessions by its dots: they show when the mouse is on
+  the row, and are always there on a phone. Or pick a row with `j` / `k` and press `<`
+  or `>`.
+- **In the TUI,** drag a tab, or press `<` or `>` on a session on Home.
+
+A split tab moves as one. Another machine's sessions are listed after this one's, and
+move among themselves.
+
 ## What happened while you were gone
 
 `valk summary` starts with **your moves**: everything only you can do, across

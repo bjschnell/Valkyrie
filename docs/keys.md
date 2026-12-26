@@ -19,6 +19,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `a` · `B` | on a row that reads `2 left: …`: continue with the next ready piece · return its item to the backlog |
 | | `↩` on `merge PR #N` | the review run: the ready PRs one at a time in merge order, `m` merge · `c` comment · `→` skip · `o` browser · `esc` leave ([review run](working-with-many.md#merging-the-ready-prs-in-one-pass)) |
 | | `f` · `F` | watch the selected session, or stop · Watch: up to four sessions side by side, live, the same as the web app's Watch tab ([Watch](working-with-many.md#watch-several-sessions-side-by-side)) |
+| | `<` · `>` | move the selected session up · down: its tab moves too, and the web app lists it there ([order](working-with-many.md#the-order-of-your-sessions)) |
 | | `w` · `h` | away summary · past sessions, `↩` resumes one |
 | | `s` | elsewhere, the supervisor: what waits on you and what it did ([supervisor](supervisor.md)) |
 | | `O` | the orchestrator: one agent that oversees all your sessions, started if none runs ([orchestrator](supervisor.md#the-orchestrator)) |

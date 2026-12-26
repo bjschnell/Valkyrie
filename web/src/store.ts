@@ -57,6 +57,7 @@ import type {
   ServerMsg,
   SessionId,
   SessionInfo,
+  Pane,
   Size,
   StepAction,
 } from "./proto";
@@ -72,6 +73,7 @@ import { HASH, itemHash } from "./lib/routes";
 import { diskPushed, type DiskLow } from "./lib/attention";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
 import { placed } from "./lib/place";
+import { moveTab } from "./lib/sessionOrder";
 import { editPatch, landed, overlay, statusToast, type Change, type Lists, type StatusSaid } from "./lib/optimistic";
 import { answeringLabel, batchSummary, choicesKey, type Answering } from "./lib/answering";
 import {
@@ -121,6 +123,8 @@ export interface FarHost {
   /** When it last answered (ms, this browser's clock); kept across visits. */
   seen: number | null;
   sessions: SessionInfo[];
+  /** Its split tabs, as on home's state. */
+  layouts: Pane[];
   queue: QueueItem[];
   /** Its backlog, proposals, launch offers and jobs, as on home's state, for
    * the per-host screens (#492). Empty while it isn't connected. */
@@ -144,9 +148,9 @@ export interface FarHost {
   boot: number;
 }
 
-type FarLists = Pick<FarHost, "sessions" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals" | "disk" | "memory">;
+type FarLists = Pick<FarHost, "sessions" | "layouts" | "queue" | "items" | "proposals" | "launches" | "jobs" | "reports" | "moves" | "jobProposals" | "disk" | "memory">;
 /** A far host's lists as they are before it connects, and after it drops. */
-const farLists = (): FarLists => ({ sessions: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [], disk: { low: [], since: 0 }, memory: null });
+const farLists = (): FarLists => ({ sessions: [], layouts: [], queue: [], items: [], proposals: [], launches: [], jobs: null, reports: [], moves: [], jobProposals: [], disk: { low: [], since: 0 }, memory: null });
 
 export interface Prompt {
   seq: number;
@@ -163,6 +167,8 @@ interface State {
   /** Set while `outdated`: the daemon's protocol and this app's. */
   mismatch: Mismatch | null;
   sessions: SessionInfo[];
+  /** The tabs with more than one pane: `sessions` are ordered by tab (#638). */
+  layouts: Pane[];
   queue: QueueItem[];
   /** What the running sessions' work leaves on you, most urgent first (#359). */
   moves: Move[];
@@ -261,6 +267,7 @@ export const useApp = create<State>(() => ({
   status: "connecting",
   mismatch: null,
   sessions: [],
+  layouts: [],
   queue: [],
   moves: [],
   proposals: [],
@@ -352,6 +359,9 @@ export const jobProposalsOn = (s: State, host: string): JobProposal[] =>
 export const jobsOn = (s: State, host: string): JobView[] | null => (host === HOME ? s.jobs : (s.hosts[host]?.jobs ?? null));
 export const sessionsOn = (s: State, host: string): SessionInfo[] =>
   host === HOME ? s.sessions : (s.hosts[host]?.sessions ?? NO_SESSIONS);
+const NO_LAYOUTS: Pane[] = [];
+export const layoutsOn = (s: State, host: string): Pane[] =>
+  host === HOME ? s.layouts : (s.hosts[host]?.layouts ?? NO_LAYOUTS);
 export const bootOn = (s: State, host: string): number => (host === HOME ? s.boot : (s.hosts[host]?.boot ?? 0));
 /** Why `host`'s supervisor flagged its `session`, if it did. Session ids repeat across
  * hosts, so another's queue never answers for it (#555). */
@@ -890,7 +900,7 @@ function onFarPush(name: string, msg: ServerMsg): void {
 async function refreshHost(name: string): Promise<void> {
   try {
     const reply = await farConns.get(name)?.request({ t: "list" });
-    if (reply?.t === "sessions") patchHost(name, { sessions: reply.sessions });
+    if (reply?.t === "sessions" && !moving.has(name)) patchHost(name, { sessions: reply.sessions, layouts: reply.layouts ?? [] });
   } catch {
     /* the connection reports itself */
   }
@@ -1065,16 +1075,39 @@ export async function refresh(): Promise<void> {
   for (const name of farConns.keys()) if (farConns.get(name)?.status === "open") void refreshHost(name);
   try {
     const reply = await conn?.request({ t: "list" });
-    if (reply?.t === "sessions") {
+    if (reply?.t === "sessions" && !moving.has(HOME)) {
       const next = reply.sessions;
       glide(
-        () => set({ sessions: next }),
+        () => set({ sessions: next, layouts: reply.layouts ?? [] }),
         moved(get().sessions.map((x) => x.id), next.map((x) => x.id)),
       );
     }
   } catch {
     /* the connection reports itself */
   }
+}
+
+/** Moves the daemon hasn't answered yet, by host. A list that comes meanwhile may
+ * have the order from before them, so it's left for the one asked after the last. */
+const moving = new Map<string, number>();
+
+/** Puts a session's tab in the place of `over`'s, for every client (#638): here at
+ * once, so the next move goes from what's on screen. */
+export async function moveSession(id: number, over: number, host: string = HOME): Promise<void> {
+  const moved = moveTab(sessionsOn(get(), host), layoutsOn(get(), host), id, over);
+  if (!moved) return;
+  moving.set(host, (moving.get(host) ?? 0) + 1);
+  if (host === HOME) set({ sessions: moved.sessions });
+  else patchHost(host, { sessions: moved.sessions });
+  try {
+    await need(host).request({ t: "move", session: id, to: moved.to });
+  } catch (e) {
+    toast(`Couldn't move it: ${(e as Error).message}`);
+  }
+  const left = (moving.get(host) ?? 1) - 1;
+  if (left > 0) return void moving.set(host, left);
+  moving.delete(host);
+  void (host === HOME ? refresh() : refreshHost(host));
 }
 
 /** Reads the choices off each waiting session's screen, when its turn changed.
