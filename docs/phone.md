@@ -41,7 +41,9 @@ changes its address and port, and sets the address phones open. How your
 devices reach it is up to you: Tailscale, a reverse proxy or a tunnel. With
 Tailscale, `valk web` tells you the one `tailscale serve` command to run if it
 isn't forwarded yet; otherwise set the phone URL to the address your devices
-open. The app installs and sends notifications only over HTTPS.
+open. Until there's one, `valk web` shows no QR code, since a phone can't open
+127.0.0.1: it says so, and gives a link and a short code for a browser on this
+machine. The app installs and sends notifications only over HTTPS.
 
 Scan the QR code it prints. The code works once, for ten minutes; the device
 stays paired until you revoke it.

@@ -190,3 +190,81 @@ fn a_daemon_killed_while_its_web_server_starts_takes_the_server_too() {
          holding port {port}"
     );
 }
+
+/// What `valk <args>` prints to a person at their own terminal, against the
+/// daemon on `dir`.
+fn at_a_terminal(dir: &Path, args: &str) -> String {
+    let (line, go) = common::after_setsid(&format!("{BIN} {args}; echo finished"));
+    let out = dir.join(format!("{}.out", args.replace([' ', '/', ':'], "-")));
+    common::outside_session("setsid")
+        .args(["-f", "script", "-qec", &line])
+        .arg(&out)
+        .env("SHELL", "/bin/sh")
+        .env("VALK_SOCKET", dir.join("d.sock"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    drop(go);
+    let start = Instant::now();
+    loop {
+        // After the line itself, which `script` quotes in its header.
+        let text = std::fs::read_to_string(&out).unwrap_or_default();
+        let said = text.split_once('\n').map_or("", |(_, said)| said);
+        if said.contains("finished") {
+            return said.replace('\r', "");
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(45),
+            "valk {args} didn't finish:\n{text}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Backlog #641: with no Tailscale and no phone URL, the address is this
+/// machine's own. A QR code of it sends a phone to itself, so none is shown: what
+/// a phone needs is said, and the code is for a browser here.
+#[test]
+fn a_loopback_address_is_no_qr_code_for_a_phone() {
+    let (scratch, port) = scratch("w641");
+    let dir = scratch.dir.clone();
+    let mut daemon = daemon(&dir, port);
+    let start = Instant::now();
+    while !dir.join("d.sock").exists() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no daemon");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let door = at_a_terminal(&dir, "web");
+    let pair = at_a_terminal(&dir, "web pair");
+    let phone = at_a_terminal(&dir, "web --url https://v.example.com pair");
+    let every = at_a_terminal(&dir, &format!("web --url http://0.0.0.0:{port} pair"));
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+
+    let local = format!("http://127.0.0.1:{port}");
+    for text in [&door, &pair] {
+        assert!(!text.contains("phones open"), "{text}");
+        assert!(!text.contains(['█', '▀', '▄']), "a QR code:\n{text}");
+        assert!(
+            text.contains(&format!("a phone can't open {local}")),
+            "{text}"
+        );
+        assert!(text.contains("Tailscale"), "{text}");
+        assert!(text.contains("Settings → Web server"), "{text}");
+        // A browser on this machine still pairs, by link or by code.
+        assert!(text.contains(&format!("{local}/#pair=")), "{text}");
+        assert!(text.contains("into the app's pairing screen"), "{text}");
+    }
+    // Every interface is no address either; a browser here gets one it can open.
+    assert!(
+        every.contains("a phone can't open http://0.0.0.0"),
+        "{every}"
+    );
+    assert!(every.contains(&format!("{local}/#pair=")), "{every}");
+    assert!(phone.contains('█'), "no QR code:\n{phone}");
+    assert!(!phone.contains("a phone can't open"), "{phone}");
+}

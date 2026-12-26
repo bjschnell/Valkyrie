@@ -335,7 +335,11 @@ pub async fn front_door(client: &valkyrie_proto::client::Client) -> anyhow::Resu
     };
     println!("the web app runs on http://{listen}, {reach}");
     let url = state.url.clone().unwrap_or(state.default_url.clone());
-    println!("  phones open {url}");
+    // Said with the pairing code below, when there's one.
+    let help = valkyrie_web::phone_help(&url);
+    if help.is_none() {
+        println!("  phones open {url}");
+    }
     if url.starts_with("https://") && listen.ip().is_loopback() {
         use valkyrie_web::tailscale;
         if !tailscale::serving(listen.port()) {
@@ -357,7 +361,10 @@ pub async fn front_door(client: &valkyrie_proto::client::Client) -> anyhow::Resu
     if client.vouch("pairing a phone").await.is_ok() {
         valkyrie_web::print_pairing(&valkyrie_web::store()?, &url, true)
     } else {
-        println!("  `valk web pair` in your own terminal adds a phone");
+        if let Some(help) = help {
+            println!("  {help}");
+        }
+        println!("  `valk web pair` in your own terminal pairs a device");
         Ok(())
     }
 }

@@ -584,22 +584,62 @@ pub fn local_url(listen: SocketAddr) -> String {
     format!("http://{addr}")
 }
 
+/// Why a phone can't open `url`, and what gives it a way in: `None` unless it names
+/// only this machine (`127.0.0.1`, `localhost`) or no address at all (`0.0.0.0`).
+pub fn phone_help(url: &str) -> Option<String> {
+    let uri: axum::http::Uri = url.parse().ok()?;
+    let host = uri.host()?.trim_start_matches('[').trim_end_matches(']');
+    let ip = host.parse::<std::net::IpAddr>().ok();
+    if ip.is_some_and(|ip| ip.is_unspecified()) {
+        return Some(format!(
+            "a phone can't open {url}: that means every address of this machine, not one\n  \
+             set the phone URL to one it can reach, in Settings → Web server\n  \
+             how: {PHONE_DOC}"
+        ));
+    }
+    (host.eq_ignore_ascii_case("localhost") || ip.is_some_and(|ip| ip.is_loopback())).then(|| {
+        format!(
+            "a phone can't open {url}: that address only works on this machine\n  \
+             to add one, install Tailscale and run `valk web` again, or put your own proxy or\n  \
+             tunnel in front and set its address as the phone URL in Settings → Web server\n  \
+             how: {PHONE_DOC}"
+        )
+    })
+}
+
+const PHONE_DOC: &str = "https://github.com/bjschnell/Valkyrie/blob/main/docs/phone.md";
+
 /// Prints a fresh pairing code as a QR code and a link; with `short`, also a short
 /// code to type into an app that can't open the link (an installed iPhone app).
+/// No QR code of an address a phone can't open: what it needs instead, and the link
+/// and code for a browser on this machine.
 /// Only on request: the server's start shouldn't open one into a service's log.
 pub fn print_pairing(store: &auth::Store, url: &str, short: bool) -> Result<()> {
+    let help = phone_help(url);
+    // A browser here can't count on opening 0.0.0.0 either.
+    let here = url
+        .strip_prefix("http://")
+        .and_then(|at| at.trim_end_matches('/').parse().ok())
+        .filter(|_| help.is_some())
+        .map(local_url);
+    let url = here.as_deref().unwrap_or(url);
     let link = pairing_link(store, url)?;
     let short = short.then(|| store.new_short_code(None)).transpose()?;
-    match qrcode::QrCode::new(link.as_bytes()) {
-        Ok(qr) => println!(
-            "\n{}\n",
-            qr.render::<qrcode::render::unicode::Dense1x2>()
-                .quiet_zone(true)
-                .build()
-        ),
-        Err(e) => println!("(no QR code: {e})"),
+    if let Some(help) = &help {
+        println!("\n  {help}\n");
+        println!("  pair a browser on this machine: open {link}");
+    } else {
+        match qrcode::QrCode::new(link.as_bytes()) {
+            Ok(qr) => println!(
+                "\n{}\n",
+                qr.render::<qrcode::render::unicode::Dense1x2>()
+                    .quiet_zone(true)
+                    .build()
+            ),
+            Err(e) => println!("(no QR code: {e})"),
+        }
+        println!("  pair a device: scan this, or open {link}");
     }
-    println!("  pair a device: scan this, or open {link}");
     match short {
         Some(short) => {
             println!(
@@ -1686,6 +1726,32 @@ fn content_type(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Backlog #641.
+    #[test]
+    fn a_phone_needs_a_way_in_to_an_address_only_this_machine_opens() {
+        for local in [
+            "http://127.0.0.1:8790",
+            "http://127.0.1.1:8790/",
+            "http://localhost:8790",
+            "http://[::1]:8790",
+        ] {
+            let help = phone_help(local).unwrap_or_else(|| panic!("{local}: no help"));
+            assert!(help.contains("install Tailscale"), "{help}");
+        }
+        for every in ["http://0.0.0.0:8790", "http://[::]:8790"] {
+            let help = phone_help(every).unwrap_or_else(|| panic!("{every}: no help"));
+            assert!(help.contains("set the phone URL"), "{help}");
+        }
+        for reachable in [
+            "https://thor.tail1.ts.net",
+            "http://192.168.1.20:8790",
+            "http://100.101.102.103:8790",
+            "https://localhost.example.com",
+        ] {
+            assert_eq!(phone_help(reachable), None, "{reachable}");
+        }
+    }
 
     #[test]
     fn the_apps_own_messages_keep_their_wire_shape() {
