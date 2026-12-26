@@ -191,3 +191,5 @@ of the rail switches hosts or connects to a new one, each in a window of its
 own. While a host's window is open, its agents count on the tray and notify
 you like this computer's, with the host in the title. The desktop app can't ask
 for a password, so it needs your SSH key or agent.
+If something else already listens on a host's port, connecting stops and names
+the port.

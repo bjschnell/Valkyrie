@@ -85,29 +85,32 @@ impl Tunnel {
     pub async fn open(host: &Host) -> Result<Tunnel> {
         let known = remote::add_host(&remote::hosts_file(), host)?;
         let there = remote::start_web(host, Auth::Never).await?;
+        remote::port_free(host, known.port).await?;
         let tunnel = remote::tunnel(host, Auth::Never, known.port, there);
         let mut ssh = tokio::process::Command::from(tunnel)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .context("couldn't run ssh")?;
-        tokio::select! {
-            answered = remote::web_answers(known.port) => answered
-                .with_context(|| format!("{host}'s web app didn't answer through the tunnel"))?,
-            status = ssh.wait() => {
-                let mut said = String::new();
-                if let Some(mut err) = ssh.stderr.take() {
-                    use tokio::io::AsyncReadExt;
-                    let _ = err.read_to_string(&mut said).await;
-                }
-                bail!(
-                    "the tunnel to {host} closed ({}): {}",
-                    status?,
-                    said.trim()
-                )
+        let forwarded = ssh.stdout.take();
+        let ended = tokio::select! {
+            answered = remote::web_answers(known.port, forwarded) => {
+                answered.with_context(|| {
+                    format!("{host}'s web app didn't answer through the tunnel")
+                })?;
+                ssh.try_wait()?
             }
+            status = ssh.wait() => Some(status?),
+        };
+        if let Some(status) = ended {
+            let mut said = String::new();
+            if let Some(mut err) = ssh.stderr.take() {
+                use tokio::io::AsyncReadExt;
+                let _ = err.read_to_string(&mut said).await;
+            }
+            bail!("the tunnel to {host} closed ({status}): {}", said.trim());
         }
         // From now on `ssh` complains each time a forwarded connection finds
         // nothing there (the host's `valk web` restarting): left in the pipe,
@@ -180,6 +183,143 @@ mod tests {
         );
         assert!(
             page_script(Some(&known[1].host), &[]).contains("{\"current\":\"me@b\",\"hosts\":[]}")
+        );
+    }
+}
+
+/// `Tunnel::open` over a stand-in for `ssh`.
+#[cfg(all(test, unix))]
+mod tunnel_tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    const APART: &str = "VALK_TEST_TUNNEL";
+
+    /// Runs `body` in a process of its own, with its own folders and `ssh`: a
+    /// script that does `forward` when asked for the tunnel, having written
+    /// `$HOME/forwarding`.
+    fn apart(name: &str, forward: &str, body: impl AsyncFnOnce(&Path, Host)) {
+        if let Some(dir) = std::env::var_os(APART) {
+            return tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(body(Path::new(&dir), Host::parse("box").unwrap()));
+        }
+        let dir = std::env::temp_dir().join(format!("valk-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let ssh = dir.join("bin/ssh");
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in\n\
+             *' -N '*) : > \"$HOME/forwarding\"; {forward};;\n\
+             *' web address') echo 127.0.0.1:8799;;\n\
+             esac\n"
+        );
+        std::fs::write(&ssh, script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([&format!("hosts::tunnel_tests::{name}"), "--exact"])
+            .env(APART, &dir)
+            .env("HOME", &dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("PATH", dir.join("bin"));
+        let out = cmd.output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn serve(listener: TcpListener) {
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 256]);
+                let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
+            }
+        });
+    }
+
+    /// Something that answers on `host`'s port once `ssh` has started.
+    fn answers_later(dir: &Path, host: &Host) -> u16 {
+        let port = remote::add_host(&remote::hosts_file(), host).unwrap().port;
+        // One nobody has: the first a host gets may be the user's own.
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let free = free.local_addr().unwrap().port();
+        give(port, free);
+        let forwarding = dir.join("forwarding");
+        std::thread::spawn(move || {
+            while !forwarding.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            serve(TcpListener::bind(("127.0.0.1", free)).unwrap());
+        });
+        free
+    }
+
+    /// The hosts file with `port` in place of `was`.
+    fn give(was: u16, port: u16) {
+        let file = remote::hosts_file();
+        let hosts = std::fs::read_to_string(&file).unwrap();
+        let hosts = hosts.replace(&format!("\"port\": {was}"), &format!("\"port\": {port}"));
+        std::fs::write(&file, hosts).unwrap();
+        assert_eq!(remote::hosts(&file).unwrap()[0].port, port);
+    }
+
+    /// Another program on the port would be shown as the host, and sent its
+    /// pairing code (backlog #648).
+    #[test]
+    fn a_taken_port_is_named() {
+        apart(
+            "a_taken_port_is_named",
+            "exec /bin/sleep 5",
+            async |dir, host| {
+                let other = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = other.local_addr().unwrap().port();
+                serve(other);
+                let was = remote::add_host(&remote::hosts_file(), &host).unwrap().port;
+                give(was, port);
+                let said = Tunnel::open(&host).await.err().expect("opened").to_string();
+                assert!(said.contains(&format!("port {port} ")), "{said}");
+                assert!(!dir.join("forwarding").exists(), "forwarded");
+            },
+        );
+    }
+
+    /// The same, taken between the check and `ssh` getting to it.
+    #[test]
+    fn a_port_taken_while_ssh_connects_is_not_the_tunnel() {
+        apart(
+            "a_port_taken_while_ssh_connects_is_not_the_tunnel",
+            "/bin/sleep 1; echo 'bind: Address already in use' >&2; exit 255",
+            async |dir, host| {
+                answers_later(dir, &host);
+                let said = Tunnel::open(&host).await.err().expect("opened").to_string();
+                assert!(
+                    said.starts_with("the tunnel to box closed (")
+                        && said.ends_with("bind: Address already in use"),
+                    "{said}"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_tunnel_opens_once_ssh_forwards_and_the_web_app_answers() {
+        apart(
+            "a_tunnel_opens_once_ssh_forwards_and_the_web_app_answers",
+            "echo valk-forwarded; exec /bin/sleep 20",
+            async |dir, host| {
+                let port = answers_later(dir, &host);
+                let mut tunnel = Tunnel::open(&host).await.unwrap();
+                assert_eq!(tunnel.port, port);
+                assert!(tunnel.alive());
+            },
         );
     }
 }

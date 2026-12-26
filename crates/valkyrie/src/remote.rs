@@ -325,22 +325,27 @@ pub async fn web(host: &Host) -> Result<()> {
     let known = remote::add_host(&remote::hosts_file(), host)?;
     let url = remote::local_url(known.port);
     let there = remote::start_web(host, Auth::Ask).await?;
+    remote::port_free(host, known.port).await?;
     let mut tunnel =
         tokio::process::Command::from(remote::tunnel(host, Auth::Ask, known.port, there))
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .context("couldn't run ssh")?;
-    tokio::select! {
-        answered = remote::web_answers(known.port) => {
-            answered.with_context(|| format!("{host}'s web app didn't answer on {url}"))?
+    let forwarded = tunnel.stdout.take();
+    let ended = tokio::select! {
+        answered = remote::web_answers(known.port, forwarded) => {
+            answered.with_context(|| format!("{host}'s web app didn't answer on {url}"))?;
+            tunnel.try_wait()?
         }
-        status = tunnel.wait() => bail!(
-            "the tunnel to {host}'s {there} closed ({}); is port {} free here?",
-            status?,
+        status = tunnel.wait() => Some(status?),
+    };
+    if let Some(status) = ended {
+        bail!(
+            "the tunnel to {host}'s {there} closed ({status}); is port {} free here?",
             known.port
-        ),
+        );
     }
     let link = remote::pairing_link(host, Auth::Ask, &url, there).await?;
     if valkyrie_tui::open_link(&link).is_ok() {
