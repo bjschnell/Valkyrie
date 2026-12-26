@@ -3,6 +3,23 @@
 Releases from 0.1.0 on follow [Semantic Versioning](https://semver.org) and are
 written by release-please from [Conventional Commits](docs/releasing.md).
 
+## [0.7.0](https://github.com/bjschnell/Valkyrie/compare/v0.6.0...v0.7.0) (2026-12-26)
+
+
+### Features
+
+* choose per feature whether a second agent reviews its PRs ([#635](https://github.com/bjschnell/Valkyrie/issues/635)) ([9820ef5](https://github.com/bjschnell/Valkyrie/commit/9820ef52fae18058004760f71b94eb5c2cc62dde))
+
+
+### Bug Fixes
+
+* **daemon:** hear an agent's first hooks while its session is starting ([1268af4](https://github.com/bjschnell/Valkyrie/commit/1268af49f96fb497f38ddf6fad3ff13a78af7985))
+* **daemon:** hear an agent's first hooks while its session is starting ([51f8645](https://github.com/bjschnell/Valkyrie/commit/51f8645f0cd70f9fd10b7fb028a978abfe81ed07))
+* **remote:** a tunnel opens only once ssh holds its local port ([#648](https://github.com/bjschnell/Valkyrie/issues/648)) ([36f03d7](https://github.com/bjschnell/Valkyrie/commit/36f03d7d22a06be982bff43e864d3b18a4c24309))
+* **web:** keep following a chat whose transcript is written over ([08143c9](https://github.com/bjschnell/Valkyrie/commit/08143c949623779f5797faf901247896c7466ff1))
+* **web:** keep following a chat whose transcript is written over, and test every transcript line ([569d5e9](https://github.com/bjschnell/Valkyrie/commit/569d5e92a026086631bb2a5d6e254a0f471ef2a0))
+* **web:** show no pairing QR for an address a phone can't open ([6d78bd0](https://github.com/bjschnell/Valkyrie/commit/6d78bd0b855847d54557a591cd9e780aa157a45f))
+
 ## [0.6.0](https://github.com/bjschnell/Valkyrie/compare/v0.5.0...v0.6.0) (2026-12-25)
 
 
