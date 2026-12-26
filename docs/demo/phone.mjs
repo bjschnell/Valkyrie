@@ -1,7 +1,7 @@
 // Draws phone screens from the web app: docs/images/phone.png (Home and a
 // session's chat), docs/images/phone-work.png (a finished agent's changes and the
 // backlog board) and docs/images/phone-flag.png (the supervisor's flag on a PR
-// that conflicts with main). The app is the built web/dist, and a stand-in daemon
+// that conflicts with main). The app is what `npm run build` puts in web/dist, and a stand-in daemon
 // answers its WebSocket with made-up sessions, so no pairing or live agents are
 // needed:
 //

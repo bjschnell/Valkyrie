@@ -66,6 +66,8 @@ jobs:
         shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
+      # The app opens the web server of the `valk` it carries, which has the web app.
+      VALK_SKIP_WEB: 1
       # Empty on a dry run: the latest release's `valk`, and no upload.
       TAG: ${{ inputs.release }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

@@ -60,8 +60,8 @@ BREAKING CHANGE: what users have to do differently.
   `agents`, `context`, `cli`, `install`, `deps`.
 - **Breaking:** put `!` before the colon (`feat(cli)!: rename valk ls to valk list`)
   and say what to do in a `BREAKING CHANGE:` footer.
-- Pick the type by what a user notices: a rebuilt `web/dist` that ships a fix is a
-  `fix(web)`, not a `build`.
+- Pick the type by what a user notices: a dependency bump that fixes a bug in the
+  web app is a `fix(web)`, not a `build`.
 - One change per commit, so each changelog line stands alone.
 - Retitle a revert `revert: <the reverted subject>`. git's default `Revert "..."` is
   let through but doesn't count toward a release.

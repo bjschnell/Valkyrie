@@ -42,9 +42,8 @@ say "web: npm ci, typecheck, test, build"
     npm test
     npm run build
 )
-if [ -n "$(git status --porcelain -- web/dist)" ]; then
-    git status --porcelain -- web/dist
-    die "web/dist is stale: commit the rebuilt web/dist"
+if [ -n "$(git ls-files -- web/dist)" ]; then
+    die "web/dist is build output: git rm -r --cached web/dist"
 fi
 
 say "all of CI's checks pass here (MSRV, Windows and macOS run only in CI)"

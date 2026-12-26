@@ -6,7 +6,7 @@ description: Run an isolated valk daemon, with its own web server, and fake agen
 # Verifying valkyrie changes
 
 Before opening or pushing to a PR, run `scripts/check`: it runs CI's rust and web
-checks (fmt, clippy, tests, shellcheck, web/dist up to date). If it stops on a
+checks (fmt, clippy, tests, shellcheck, the web tests and build). If it stops on a
 missing tool, ask the user to install it; don't push around it.
 
 ## Isolated daemon (never the user's)
@@ -26,8 +26,8 @@ $V dump <id>                                  # the screen the web app parses
 ```
 
 - Sessions spawn at 80 columns: keep fake screen lines under 80, or the PTY wraps them.
-- Web app changes ship via committed `web/dist` (embedded by `crates/valkyrie-web`):
-  `cd web && npm ci && npm run build`, then rebuild `valk`.
+- `cargo build` builds the web app too (`crates/valkyrie-web/build.rs`) and embeds it:
+  after a change in `web/`, rebuild `valk`.
 
 ## Web UI: pair with `dev-token`
 A `--dev` daemon's web server takes `dev-token` at the pairing screen, no code. Only
