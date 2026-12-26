@@ -1,0 +1,328 @@
+// @vitest-environment happy-dom
+// The app's shell: the rail and tab bar, the tabs in a section, the palette, the
+// '?' sheet, toasts, and what's said when the daemon is out of reach.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { agent, closePage, fireEvent, NOON, openPage, screen, within, type Page } from "../screen.testkit";
+import { item } from "../store.testkit";
+
+let page: Page;
+const decision = { id: 5, project: "/r/api", title: "Tabs, not spaces", body: "", kind: "decision", status: "proposed", created: NOON / 1000, updated: 7, provenance: { by: "claude" }, fresh: { confirmed: 0 } };
+
+afterEach(() => {
+  closePage();
+  vi.restoreAllMocks();
+});
+
+describe("the sections", () => {
+  const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+  it("are on the rail, with what waits on you on Home", async () => {
+    page = await openPage();
+    const { Rail } = await import("./Nav");
+    await page.show(<Rail at="backlog" />);
+    expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["New session", "Home", "Chat", "Backlog", "Work", "Jobs", "Memory", "History", "Settings"]);
+    expect(button("Backlog").getAttribute("aria-current")).toBe("page");
+    await page.push(page.home, { t: "queue", items: [{ session: 1, name: "s1", status: agent(1, { status: { state: "needs_input" } }).status }] });
+    expect(button("Home, 1").textContent).toContain("1");
+    await page.click("Jobs");
+    expect(page.hash()).toBe("#/jobs");
+    await page.click("New session");
+    expect(page.hash()).toBe("#/new");
+    await page.turn(<Rail at="chat" />);
+    await page.click("New chat");
+    expect(page.hash()).toBe("#/chat");
+  });
+
+  it("add no step to the history for the one you're on", async () => {
+    page = await openPage();
+    const { TabBar } = await import("./Nav");
+    await page.show(<TabBar at="inbox" />);
+    expect(screen.getAllByRole("button")).toHaveLength(7);
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+    await page.click("Home");
+    expect(page.hash()).toBe("");
+    await page.click("Chat");
+    await page.click("Home");
+    expect(page.hash()).toBe("#/");
+  });
+
+  it("load ahead when pointed at", async () => {
+    page = await openPage();
+    await page.pass(5_000);
+    const { TabBar } = await import("./Nav");
+    await page.show(<TabBar at="inbox" />);
+    const asked = page.home.got("history").length;
+    await page.user.hover(button("History"));
+    await page.pass();
+    expect(page.home.got("history").length).toBe(asked + 1);
+  });
+
+  it("never count past 99", async () => {
+    page = await openPage();
+    const queue = Array.from({ length: 120 }, (_, i) => ({ session: i + 1, name: `s${i}`, status: agent(i + 1, { status: { state: "needs_input" } }).status }));
+    await page.push(page.home, { t: "queue", items: queue });
+    const { TabBar } = await import("./Nav");
+    await page.show(<TabBar at={null} />);
+    expect(button("Home, 120").textContent).toContain("99+");
+  });
+});
+
+describe("a section's tabs", () => {
+  const current = () => document.querySelector(".section-tabs [aria-current]")?.textContent;
+
+  it("mark the one the address is in, by its longest name", async () => {
+    page = await openPage();
+    const { MemoryTabs } = await import("./Nav");
+    location.hash = "#/memory/docs/12";
+    await page.show(<MemoryTabs />);
+    expect(current()).toBe("Docs");
+    location.hash = "#/memory";
+    page.store.useApp.setState({ unreadDocs: 3 });
+    await page.pass();
+    expect(current()).toBe("Decisions");
+    expect(screen.getByRole("link", { name: /Docs/ }).textContent).toBe("Docs3");
+  });
+
+  it("stay put when you tap the one you're on, but leave a page inside it", async () => {
+    page = await openPage();
+    const { HistoryTabs } = await import("./Nav");
+    location.hash = "#/history";
+    await page.show(<HistoryTabs />);
+    const tap = () => fireEvent.click(screen.getByRole("link", { name: "Timeline" }));
+    expect(tap()).toBe(false);
+    location.hash = "#/history/x";
+    expect(tap()).toBe(true);
+  });
+
+  it("count the features and sessions watched", async () => {
+    page = await openPage({ box: true });
+    page.home.answers.list = { t: "sessions", sessions: [agent(1, { board: 1 })] };
+    page.box.answers.list = { t: "sessions", sessions: [agent(1, { board: 2 })] };
+    await page.pass(5_000);
+    const { WorkTabs } = await import("./Nav");
+    await page.show(<WorkTabs features={4} />);
+    expect(screen.getAllByRole("link").map((a) => a.textContent)).toEqual(["Flow", "Features4", "Watch2"]);
+  });
+});
+
+describe("the palette", () => {
+  const closed = vi.fn();
+  const sheet = vi.fn();
+  const open = async () => {
+    closed.mockClear();
+    sheet.mockClear();
+    page = await openPage({ box: true });
+    page.home.answers.list = { t: "sessions", sessions: [agent(1, { name: "login" })] };
+    page.box.answers.list = { t: "sessions", sessions: [agent(1, { name: "faraway" })] };
+    page.home.answers.docs = { t: "docs", docs: [{ id: 3, key: "3", title: "Pairing plan", kind: "plan", repo: "/r/api", path: "x.md" }], unread: 0 };
+    await page.pass(5_000);
+    await page.push(page.home, { t: "items", items: [item(4, { title: "Fix the lock", kind: "bug", status: "proposed", by: "claude", project: "/r/api" })] });
+    await page.push(page.home, { t: "proposals", items: [decision] });
+    const { Palette } = await import("./Palette");
+    await page.show(<><button>before</button></>);
+    screen.getByRole("button", { name: "before" }).focus();
+    await page.turn(<><button>before</button><Palette onClose={closed} onShortcuts={sheet} /></>);
+  };
+  const box = () => screen.getByRole<HTMLInputElement>("combobox");
+  const options = () => screen.queryAllByRole("option").map((o) => o.querySelector(".palette-label")!.textContent);
+  const picked = () => screen.getByRole("option", { selected: true }).querySelector(".palette-label")!.textContent;
+  const find = async (words: string) => page.fill(box(), words);
+
+  it("finds sessions, pages, docs, items and actions by typing", async () => {
+    await open();
+    expect(document.activeElement).toBe(box());
+    expect(options()[0]).toBe("New session");
+    for (const [words, label, hash] of [
+      ["login", "login", "#/s/1"], ["faraway", "faraway", "#/s/1@box"], ["connections", "Settings: Connections", "#/settings/connections"],
+      ["pairing plan", "Pairing plan", "#/memory/docs/3"], ["#4 fix", "#4 Fix the lock", "#/backlog/4"],
+    ]) {
+      await find(words);
+      expect(options()).toContain(label);
+      await page.user.click(screen.getAllByRole("option").find((o) => o.querySelector(".palette-label")!.textContent === label)!);
+      expect(page.hash()).toBe(hash);
+    }
+    expect(closed).toHaveBeenCalled();
+    await find("zzqqxx");
+    expect(page.text()).toContain("Nothing matches “zzqqxx”");
+    closed.mockClear();
+    await page.press("{ArrowDown}{Enter}");
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("goes by the arrows, round the ends, and by the pointer", async () => {
+    await open();
+    const all = options();
+    await page.press("{ArrowUp}");
+    expect(picked()).toBe(all.at(-1));
+    await page.press("{ArrowDown}{ArrowDown}");
+    expect(picked()).toBe(all[1]);
+    await page.user.hover(screen.getAllByRole("option")[3]);
+    expect(picked()).toBe(all[3]);
+    expect(box().getAttribute("aria-activedescendant")).toBe(screen.getByRole("option", { selected: true }).id);
+    await find("new");
+    expect(picked()).toBe(options()[0]);
+  });
+
+  it("keeps the row picked when more arrive above it", async () => {
+    await open();
+    await find("accept");
+    await page.press("{ArrowDown}");
+    const was = picked();
+    await page.push(page.home, { t: "proposals", items: [{ ...decision, id: 6, title: "Another" }, decision] });
+    expect(picked()).toBe(was);
+  });
+
+  it("runs actions: the sheet, the orchestrator, a look, accepting", async () => {
+    await open();
+    const choose = async (words: string) => (await find(words), await page.press("{Enter}"));
+    await choose("keyboard shortcuts");
+    expect(sheet).toHaveBeenCalled();
+    page.home.answers.supervisor_session = { t: "session", info: { id: 9 } };
+    await choose("open the orchestrator");
+    expect(page.hash()).toBe("#/s/9");
+    await choose("theme: nord");
+    expect(document.documentElement.dataset.theme).toBe("nord");
+    await choose("accept bug fix the lock");
+    expect(page.toast()).toContain("#4");
+    await choose("accept decision tabs");
+    expect(page.toast()).toMatch(/Accepted/i);
+  });
+
+  it("closes when the page moves, or with a click outside, and gives the keys back", async () => {
+    await open();
+    const dialog = screen.getByRole("dialog");
+    await page.user.pointer([{ keys: "[MouseLeft>]", target: box() }, { keys: "[/MouseLeft]", target: dialog }]);
+    expect(closed).not.toHaveBeenCalled();
+    await page.user.click(dialog);
+    expect(closed).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("hashchange"));
+    expect(closed).toHaveBeenCalledTimes(2);
+    await page.turn(<><button>before</button></>);
+    expect(document.activeElement!.textContent).toBe("before");
+  });
+});
+
+describe("the shortcuts sheet", () => {
+  it("lists this page's keys, then everywhere's, and closes as the palette does", async () => {
+    page = await openPage();
+    const closed = vi.fn();
+    const { Shortcuts } = await import("./Shortcuts");
+    await page.show(<Shortcuts page="inbox" onClose={closed} />);
+    const sections = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(sections.length).toBeGreaterThan(1);
+    expect(document.querySelectorAll("kbd").length).toBeGreaterThan(10);
+    expect(page.text()).toContain("or");
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await page.user.pointer([{ keys: "[MouseLeft>]", target: screen.getByRole("heading", { level: 2 }) }, { keys: "[/MouseLeft]", target: dialog }]);
+    expect(closed).not.toHaveBeenCalled();
+    await page.user.click(dialog);
+    window.dispatchEvent(new Event("hashchange"));
+    expect(closed).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a toast", () => {
+  const box = () => screen.getByRole("status");
+  const shown = () => box().className.includes("show");
+  const show = async () => {
+    page = await openPage();
+    const { Toast } = await import("./Toast");
+    await page.show(<Toast />);
+    return Toast;
+  };
+
+  it("says its words for a moment, from when it was raised", async () => {
+    const Toast = await show();
+    expect(box().textContent).toBe("");
+    page.store.toast("Saved");
+    await page.pass();
+    expect([box().textContent, shown()]).toEqual(["Saved", true]);
+    await page.pass(2_000);
+    // Another page's toast doesn't start it over.
+    await page.turn(<Toast key="again" />);
+    expect(shown()).toBe(true);
+    await page.pass(600);
+    expect(shown()).toBe(false);
+    await page.turn(<Toast key="third" />);
+    expect(shown()).toBe(false);
+  });
+
+  it("offers what can be done, longer, and goes once it is", async () => {
+    await show();
+    const undo = vi.fn();
+    page.store.toast("Dropped #4", { label: "Undo", run: undo });
+    await page.pass(3_000);
+    expect(shown()).toBe(true);
+    await page.click("Undo");
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(shown()).toBe(false);
+    expect(within(box()).queryByRole("button")).toBeNull();
+  });
+
+  it("opens what it's about, or takes one of several answers", async () => {
+    await show();
+    const did: string[] = [];
+    page.store.useApp.setState({ toast: { text: "claude filed #9", at: Date.now(), open: () => did.push("open"), actions: [{ label: "Accept", run: () => did.push("accept") }, { label: "Decline", run: () => did.push("decline") }] } as never });
+    await page.pass();
+    await page.click("Decline");
+    page.store.useApp.setState((s) => ({ toast: { ...s.toast!, at: Date.now() } }));
+    await page.pass();
+    await page.click("claude filed #9");
+    expect(did).toEqual(["decline", "open"]);
+  });
+});
+
+describe("out of reach", () => {
+  it("a banner says so and tries now", async () => {
+    page = await openPage();
+    const { OfflineBanner } = await import("./states");
+    await page.show(<OfflineBanner />);
+    expect(page.text()).toBe("");
+    page.store.useApp.setState({ status: "offline" });
+    await page.pass();
+    expect(page.text()).toContain("You're offline.");
+    page.store.useApp.setState({ status: "open" });
+    await page.drop(page.home);
+    expect(page.text()).toContain("Lost the daemon. Reconnecting…");
+    const was = page.home.socket;
+    await page.click("Retry now");
+    await page.pass(100);
+    expect(page.home.socket).not.toBe(was);
+    expect(page.text()).toBe("");
+  });
+
+  it("a failed load says why in plain words, and reconnects as it retries", async () => {
+    page = await openPage();
+    const { ErrorState } = await import("./states");
+    let done = () => {};
+    const retry = vi.fn(() => new Promise<void>((r) => (done = r)));
+    await page.show(<ErrorState what="the docs" why="not connected" onRetry={retry} />);
+    expect(page.text()).toContain("Couldn't load the docsValkyrie isn't reachable right now.");
+    await page.turn(<ErrorState what="the docs" why="no reply" onRetry={retry} />);
+    expect(page.text()).toContain("The daemon didn't answer in time.");
+    await page.drop(page.home);
+    const was = page.home.socket;
+    await page.click("Retry");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Retrying…" }).disabled).toBe(true);
+    await page.pass(100);
+    expect(page.home.socket).not.toBe(was);
+    done();
+    await page.pass();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("the pill names the connection, and reloads for a newer app", async () => {
+    page = await openPage();
+    const { ConnectionPill } = await import("./bits");
+    await page.show(<ConnectionPill />);
+    expect(page.text()).toBe("live");
+    page.store.useApp.setState({ status: "outdated" });
+    await page.pass();
+    expect(screen.getByTitle(/different protocols/).textContent).toBe("update valk");
+    const reload = vi.spyOn(location, "reload").mockImplementation(() => {});
+    page.store.useApp.setState({ status: "updated" });
+    await page.pass();
+    await page.click("reload");
+    expect(reload).toHaveBeenCalled();
+  });
+});
