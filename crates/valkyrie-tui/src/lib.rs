@@ -4003,7 +4003,12 @@ impl App {
             ("alt /", "find a session: type, ↩ attach"),
             ("q", "quit"),
         ];
-        let mut lines = vec![Line::default()];
+        // Blank lines for air, where the terminal has the rows; 80x24 doesn't.
+        let roomy = area.height >= 28;
+        let mut lines = Vec::new();
+        if roomy {
+            lines.push(Line::default());
+        }
         for (keys, does) in rows {
             lines.push(Line::from(vec![
                 format!("  {keys:<22}").fg(t.accent).bold(),
@@ -4011,17 +4016,21 @@ impl App {
             ]));
         }
         lines.push(Line::default());
-        lines.push(Line::from(
-            "  Still work for now: b backlog · D docs · W wiki · w h history · s supervisor · u reports · . keys"
-                .fg(t.muted),
-        ));
-        lines.push(Line::default());
+        for old in [
+            "  Still work for now: b backlog · D docs · W wiki · w h history",
+            "                      s supervisor · u reports · . keys",
+        ] {
+            lines.push(Line::from(old.fg(t.muted)));
+        }
+        if roomy {
+            lines.push(Line::default());
+        }
         lines.push(Line::from(vec![
             "  t".fg(t.accent).bold(),
             " starts the tutor, a walk through all of it".fg(t.secondary()),
         ]));
         let width = 78.min(area.width);
-        let height = (lines.len() as u16 + 3).min(area.height);
+        let height = (lines.len() as u16 + 2 + u16::from(roomy)).min(area.height);
         let rect = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -4071,7 +4080,11 @@ impl App {
             " esc ".fg(t.accent).bold(),
             "back".fg(t.dim()),
         ]));
-        let width = 34.min(main.width);
+        let block = panel(Line::from(" actions ".fg(t.fg).bold()), t, true);
+        // As wide as its longest line, with what the border and padding take.
+        let frame_width = main.width - block.inner(main).width;
+        let longest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+        let width = (longest + frame_width).min(main.width);
         let height = (lines.len() as u16 + 2).min(main.height);
         let rect = Rect::new(
             main.right().saturating_sub(width + 1),
@@ -4081,10 +4094,7 @@ impl App {
         )
         .intersection(main);
         frame.render_widget(ratatui::widgets::Clear, rect);
-        frame.render_widget(
-            Paragraph::new(lines).block(panel(Line::from(" actions ".fg(t.fg).bold()), t, true)),
-            rect,
-        );
+        frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
 
     /// Forgets a pending `g`, and the hint it put up.
@@ -20059,6 +20069,47 @@ mod tests {
         app.selected = 2;
         app.on_input(press(0, x + 1, y as u16)).await;
         assert!(opened().is_empty(), "no stale link");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The `?` sheet and `^\\`'s actions list show every line whole, down to an
+    /// 80x24 terminal: their longest lines were cut off at any size (#643, #620).
+    #[tokio::test]
+    async fn the_key_sheet_and_the_actions_list_cut_nothing_off() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-uncut-{}", std::process::id()));
+        let (app, _listener) = idle_app(&dir).await;
+        let mut cut = Vec::new();
+        for (width, height) in [(120, 30), (80, 24)] {
+            let screen = |draw: &dyn Fn(&mut ratatui::Frame)| -> String {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|frame| draw(frame)).unwrap();
+                let buffer = terminal.backend().buffer();
+                buffer
+                    .content()
+                    .chunks(width as usize)
+                    .map(|row| row.iter().map(|c| c.symbol()).collect::<String>() + "\n")
+                    .collect()
+            };
+            let sheet = screen(&|frame| app.draw_help(frame));
+            let actions = screen(&|frame| app.draw_which_key(frame, frame.area()));
+            for (screen, want) in [
+                (&sheet, "move · open or attach · back"),
+                (&sheet, "watch a session or stop · Watch: them side by side"),
+                (&sheet, "Still work for now: b backlog"),
+                (&sheet, "s supervisor"),
+                (&sheet, "u reports · . keys"),
+                (&sheet, "t starts the tutor, a walk through all of it"),
+                (&actions, "its docs and files, beside it"),
+                (&actions, "esc back"),
+            ] {
+                if !screen.contains(want) {
+                    cut.push(format!("{width}x{height}: {want:?}"));
+                }
+            }
+        }
+        assert!(cut.is_empty(), "cut off: {cut:#?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
