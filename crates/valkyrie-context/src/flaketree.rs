@@ -18,7 +18,7 @@ const MIN_LEAF: usize = 3;
 const SURE: f64 = 0.8;
 
 /// What the flake call reads about a red pull request, as yes-or-no signals.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Features {
     /// Every failed check's log names an open bug's panic or test.
     pub bug_match: bool,

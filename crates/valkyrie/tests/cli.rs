@@ -1355,6 +1355,152 @@ fn a_flag_raised_before_an_upgrade_is_lowered_after_it() {
     d.wait_for(&["dump", "2"], "carry on");
 }
 
+/// Backlog #692, #693: sessions blocked over a red pull request, one by the PR
+/// poll's flag and one by a stop `ci-fix` gave up on. An upgrade keeps the flag's
+/// link and step, and once CI is green both can be prompted again.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn a_red_prs_flag_keeps_its_step_over_an_upgrade_and_goes_once_green() {
+    use std::os::unix::fs::PermissionsExt;
+    const URL: &str = "https://github.com/o/r/pull/7";
+    let dir = temp("pr-flag");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // A stand-in `gh`: the user is `me`, and the pull request is what `pr` says.
+    let gh = format!(
+        "#!/bin/sh\ncase \"$1\" in\n  api) echo me ;;\n  pr) cat '{}' ;;\n  *) exit 1 ;;\nesac\n",
+        dir.join("pr").display()
+    );
+    std::fs::write(bin.join("gh"), gh).unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Swapped in whole, so a poll never reads half of it.
+    let at = dir.clone();
+    let ci = |conclusion: &str| {
+        let pr = serde_json::json!({
+            "state": "OPEN", "url": URL, "mergeable": "MERGEABLE", "baseRefName": "main",
+            "headRefOid": "h1", "author": {"login": "me"},
+            "statusCheckRollup": [{"name": "windows", "status": "COMPLETED",
+                "conclusion": conclusion, "detailsUrl": "https://ci.example/1"}],
+        });
+        std::fs::write(at.join("pr.new"), pr.to_string()).unwrap();
+        std::fs::rename(at.join("pr.new"), at.join("pr")).unwrap();
+    };
+    ci("FAILURE");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+        &["switch", "-q", "-c", "feat/x"],
+    ] {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    let socket = dir.join("run/o.sock");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let child = valk(&socket, &dir)
+        .arg("daemon")
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("VALK_PRS_EVERY_MS", "100")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let d = Daemon { child, socket, dir };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !d.socket.exists() {
+        assert!(Instant::now() < deadline, "daemon did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let hook_as = |id: &str, event: serde_json::Value| {
+        let mut cmd = valk(&d.socket, &d.dir);
+        cmd.env("VALK_SESSION", id);
+        let out = hook(cmd, event.to_string().as_bytes());
+        assert!(out.status.success(), "{out:?}");
+    };
+    for id in ["1", "2"] {
+        d.ok(&["new", "--cwd", repo.to_str().unwrap(), "--", "cat"]);
+        let prompt = serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "go",
+            "cwd": d.dir});
+        hook_as(id, prompt);
+    }
+    let mut stop = serde_json::json!({"hook_event_name": "Stop", "cwd": d.dir});
+    hook_as("1", stop.clone());
+    stop["valk_ci_fix_spent"] = serde_json::json!({"pr": URL, "blocks": 2});
+    hook_as("2", stop);
+    let (flag, gave_up) = (
+        "CI red on PR #7: windows",
+        "CI still red on PR #7 after 2 fixes",
+    );
+    d.wait_for(&["ls"], flag);
+    d.wait_for(&["ls"], gave_up);
+
+    // The flag on session 1's queue row, once its step is worked out.
+    let offered = || {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (client, mut events) = valkyrie_proto::client::Client::connect(&d.socket)
+                .await
+                .unwrap();
+            client.watch_queue().await.unwrap();
+            let step = async {
+                while let Some(event) = events.recv().await {
+                    if let valkyrie_proto::ServerMsg::Queue { items, .. } = event
+                        && let Some(flag) = items
+                            .into_iter()
+                            .find(|q| q.session == 1)
+                            .and_then(|q| q.flag)
+                        && flag.step.is_some()
+                    {
+                        return (flag.pr, flag.seq, flag.step);
+                    }
+                }
+                panic!("the daemon hung up");
+            };
+            tokio::time::timeout(Duration::from_secs(5), step)
+                .await
+                .expect("no step offered")
+        })
+    };
+    let before = offered();
+    assert_eq!(before.0, URL);
+    let text = d.ok(&["upgrade", "--exe", BIN]);
+    assert!(text.contains("2/2 sessions kept"), "{text}");
+    assert_eq!(offered(), before);
+    // A few polls on, CI is still red and both are still blocked on it.
+    std::thread::sleep(Duration::from_secs(1));
+    let listed = d.ok(&["ls"]);
+    assert!(
+        listed.contains(flag) && listed.contains(gave_up),
+        "{listed}"
+    );
+
+    ci("SUCCESS");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while d.ok(&["ls"]).contains("PR #7") {
+        let listed = d.ok(&["ls"]);
+        assert!(
+            Instant::now() < deadline,
+            "blocked on a green PR:\n{listed}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Typed in, not refused. `cat` never begins a turn, so there's no reply to wait for.
+    for id in ["1", "2"] {
+        let prompt = valk(&d.socket, &d.dir)
+            .args(["pane", "prompt", id, "carry on"])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _prompt = KillOnDrop(prompt);
+        d.wait_for(&["dump", id], "carry on");
+    }
+}
+
 /// Backlog #231/#246: a daemon whose socket is gone can't be reached again, so it
 /// exits instead of holding its sessions, memory and binary for good. Removing a
 /// test's directory, or an agent's scratch dir, stops whatever daemon ran in it.

@@ -824,6 +824,110 @@ async fn a_step_from_elsewhere_or_not_ready_is_refused() {
     assert!(why.contains("still working out its step"), "{why}");
 }
 
+/// Backlog #692: a session blocked over its pull request, by the poll's flag or by
+/// a stop `ci-fix` gave up on, rests as it did once that's green, closed or
+/// merged, and only then.
+#[tokio::test]
+async fn a_pr_with_nothing_left_to_fix_unblocks_its_session() {
+    use valkyrie_proto::AgentState;
+    let Some(dir) = alone("a_pr_with_nothing_left_to_fix_unblocks_its_session") else {
+        return;
+    };
+    let w = World::new(dir);
+    let red = [check("bamboo", None)];
+    let shows = |p: &Piece| {
+        let s = p.session.info().status;
+        (s.state, s.summary.unwrap_or_default())
+    };
+    let stop = |p: &Piece, spent: bool| {
+        p.session.hook(
+            "claude",
+            1,
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}),
+        );
+        let mut stop = json!({"hook_event_name": "Stop", "last_assistant_message": "Pushed."});
+        if spent {
+            stop["valk_ci_fix_spent"] = json!({"pr": p.url, "blocks": 2});
+        }
+        p.session.hook("claude", 1, stop);
+    };
+    let rested = (AgentState::ReviewReady, "Pushed.".to_owned());
+
+    let flagged = w.piece(1);
+    stop(&flagged, false);
+    w.offered(&flagged, "h1", &red).await;
+    assert_eq!(shows(&flagged).0, AgentState::Blocked);
+    assert!(w.poll(&flagged, "h1", &[], None).await.is_none());
+    assert_eq!(shows(&flagged), rested);
+    assert!(w.registry.supervisor.locked().offers.is_empty());
+    // Red again, it's flagged again.
+    w.offered(&flagged, "h2", &red).await;
+
+    let gave_up = w.piece(2);
+    stop(&gave_up, true);
+    let blocked = (
+        AgentState::Blocked,
+        "CI still red on PR #2 after 2 fixes".to_owned(),
+    );
+    w.red(&gave_up, "h1", &red).await;
+    assert_eq!(shows(&gave_up), blocked);
+    // Another pull request going green is no news here.
+    w.registry
+        .settle_pr(&Pr::merged("https://github.com/o/r/pull/9"));
+    assert_eq!(shows(&gave_up), blocked);
+    w.poll(&gave_up, "h1", &[], None).await;
+    assert_eq!(shows(&gave_up), rested);
+
+    // Merged: it rests before it's told, so the wrap-up is typed in, not left for a
+    // prompt nobody would send.
+    stop(&gave_up, true);
+    assert_eq!(shows(&gave_up), blocked);
+    let lookup: PrLookup = Arc::new(|_, url| Pr::merged(url));
+    w.registry.ship_merged_prs(lookup.clone()).await;
+    gave_up.heard(&gave_up.url).await;
+
+    // No poll reads this one's: its item has shipped. It's asked about by itself.
+    let shipped = w.piece(3);
+    w.registry.ship_merged_prs(lookup).await;
+    stop(&shipped, true);
+    let closed: PrLookup = Arc::new(|_, url| Pr::Closed { url: url.into() });
+    w.registry.read_blocked_prs(closed).await;
+    assert_eq!(shows(&shipped), rested);
+}
+
+/// Backlog #693: offers cross an upgrade. A step worked out is still the user's to
+/// take, one left stays left, and one the upgrade cut short is worked out again.
+#[tokio::test]
+async fn offers_outlive_an_upgrade() {
+    let Some(dir) = alone("offers_outlive_an_upgrade") else {
+        return;
+    };
+    let w = World::new(dir);
+    let red = [check("bamboo", None)];
+    let upgrade = || {
+        let mut sup = w.registry.supervisor.locked();
+        let saved = serde_json::to_vec(&sup.save_offers()).unwrap();
+        sup.offers.clear();
+        sup.restore_offers(serde_json::from_slice(&saved).unwrap());
+    };
+    let p = w.piece(1);
+    let (seq, step) = w.offered(&p, "h1", &red).await;
+    upgrade();
+    let kept = w.registry.flag_of(&p.session, p.id).unwrap();
+    assert_eq!((kept.pr, kept.step), (p.url.clone(), Some(step.clone())));
+
+    let sup = &w.registry.supervisor;
+    sup.locked().offers.get_mut(&p.id).unwrap().step = None;
+    upgrade();
+    assert!(w.registry.flag_of(&p.session, p.id).unwrap().working);
+    assert_eq!(w.offered(&p, "h1", &red).await, (seq, step));
+
+    w.take(&p, seq, StepAction::Leave).await.unwrap();
+    upgrade();
+    let left = w.red(&p, "h1", &red).await.unwrap();
+    assert!(left.step.is_none() && !left.working, "{left:?}");
+}
+
 /// What's read of a failure: its own job's lines, the end of a long log, each run
 /// once, and whether the job passed before. What can't be read is left out.
 #[test]

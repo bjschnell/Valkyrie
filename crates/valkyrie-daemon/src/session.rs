@@ -252,6 +252,9 @@ pub struct SavedSession {
     flagged: Option<String>,
     #[serde(default)]
     unflagged: Option<AgentStatus>,
+    /// The pull request it's blocked over (backlog #692).
+    #[serde(default)]
+    blocked_pr: Option<(String, u64)>,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -447,8 +450,12 @@ struct State {
     /// The reason the PR poll last showed this session blocked with, so a new
     /// reason replaces its own flag but nothing else's (`flag_blocked`).
     flagged: Option<String>,
-    /// How it rested before that flag, to go back to if the reason goes.
+    /// How it rested before that flag, or before a stop `ci-fix` gave up on, to go
+    /// back to if the reason goes.
     unflagged: Option<AgentStatus>,
+    /// The pull request it's blocked over and the transition that blocked it: the
+    /// PR poll's flag, or a stop `ci-fix` gave up on (`unblock_pr`).
+    blocked_pr: Option<(String, u64)>,
     /// Which live agents in the repository changed the same files as this one
     /// (`overlap`), shown beside its state.
     overlap: Option<String>,
@@ -716,6 +723,7 @@ impl Session {
             live_cwd: None,
             flagged: None,
             unflagged: None,
+            blocked_pr: None,
             overlap: None,
             foreign: Default::default(),
             report: None,
@@ -873,6 +881,7 @@ impl Session {
             live_cwd: None,
             flagged: saved.flagged,
             unflagged: saved.unflagged,
+            blocked_pr: saved.blocked_pr,
             overlap: None,
             foreign: Default::default(),
             report: None,
@@ -1142,6 +1151,7 @@ impl Session {
             moved_to: state.moved_to.clone(),
             flagged: state.flagged.clone(),
             unflagged: state.unflagged.clone(),
+            blocked_pr: state.blocked_pr.clone(),
             input: self
                 .input
                 .state
@@ -1561,6 +1571,27 @@ impl Session {
             }
         }
         if ours && state.tracker.hook(&events, sent_us, now, self.watching()) {
+            // `ci-fix` gave up on its pull request: blocked until that's green or
+            // merged, and at rest as an ordinary stop after (backlog #692).
+            if let Some(pr) = payload["valk_ci_fix_spent"]["pr"].as_str()
+                && state.tracker.status().state == AgentState::Blocked
+            {
+                let mut stop = payload.clone();
+                stop["valk_ci_fix_spent"] = Value::Null;
+                let ended = adapter.normalize(&stop).into_iter().find_map(|e| match e {
+                    AgentEvent::TurnEnded { summary } => Some(summary),
+                    _ => None,
+                });
+                if let Some(summary) = ended {
+                    let blocked = state.tracker.status().clone();
+                    state.blocked_pr = Some((pr.to_owned(), blocked.seq));
+                    state.unflagged = Some(AgentStatus {
+                        state: AgentState::ReviewReady,
+                        summary,
+                        ..blocked
+                    });
+                }
+            }
             self.after_change(&mut state, now);
         }
         Heard {
@@ -1781,6 +1812,16 @@ impl Session {
     /// showing an earlier flag of this kind takes the new reason (#69). Says
     /// the transition it raised, when it changed.
     pub fn flag_blocked(self: &Arc<Self>, summary: &str) -> Option<u64> {
+        self.raise_flag(summary, None)
+    }
+
+    /// `flag_blocked` over the pull request at `url`: it goes once that has nothing
+    /// left to fix (`unblock_pr`).
+    pub fn flag_pr(self: &Arc<Self>, url: &str, summary: &str) -> Option<u64> {
+        self.raise_flag(summary, Some(url))
+    }
+
+    fn raise_flag(self: &Arc<Self>, summary: &str, pr: Option<&str>) -> Option<u64> {
         let now = now_ms();
         let mut state = self.state.locked();
         let status = state.tracker.status().clone();
@@ -1792,6 +1833,14 @@ impl Session {
             && status.summary == state.flagged
             && state.flagged.as_deref() != Some(summary);
         if state.exited.is_some() || !(idle || reflag) {
+            // Raised by an image that didn't say over which pull request.
+            if status.state == AgentState::Blocked
+                && state.blocked_pr.is_none()
+                && state.flagged.as_deref() == Some(summary)
+                && status.summary == state.flagged
+            {
+                state.blocked_pr = pr.map(|url| (url.to_owned(), status.seq));
+            }
             return None;
         }
         let failed = AgentEvent::TurnFailed {
@@ -1806,6 +1855,8 @@ impl Session {
         if idle {
             state.unflagged = Some(status);
         }
+        let seq = state.tracker.status().seq;
+        state.blocked_pr = pr.map(|url| (url.to_owned(), seq));
         self.after_change(&mut state, now);
         Some(state.tracker.status().seq)
     }
@@ -1821,9 +1872,25 @@ impl Session {
             && status.seq == seq
             && status.state == AgentState::Blocked
             && status.summary == state.flagged;
-        if !shows {
-            return false;
-        }
+        shows && self.rest_again(&mut state, now)
+    }
+
+    /// The pull request the session is still blocked over, by the PR poll's flag or
+    /// a stop `ci-fix` gave up on.
+    pub fn blocked_pr(&self) -> Option<String> {
+        blocked_pr(&self.state.locked()).map(str::to_owned)
+    }
+
+    /// The pull request at `url` has nothing left to fix: a session still blocked
+    /// over it rests as it did before (backlog #692). Returns whether it did.
+    pub fn unblock_pr(&self, url: &str) -> bool {
+        let now = now_ms();
+        let mut state = self.state.locked();
+        blocked_pr(&state) == Some(url) && self.rest_again(&mut state, now)
+    }
+
+    /// Back to how the session rested before it was blocked.
+    fn rest_again(&self, state: &mut State, now: u64) -> bool {
         let Some(was) = state.unflagged.take() else {
             return false;
         };
@@ -1831,6 +1898,7 @@ impl Session {
             return false;
         }
         state.flagged = None;
+        state.blocked_pr = None;
         // Not `after_change`: this is the rest it already reported, not a new one.
         let status = state.tracker.status().clone();
         state.log(now, "state", json!({"status": status}));
@@ -3118,6 +3186,14 @@ fn scan_kind(due: bool, now: u64, last_output_ms: u64, last_scan_ms: u64) -> Opt
 /// A window changing hands, as the terminal tells the program: not you typing.
 pub(crate) fn focus_report(data: &[u8]) -> bool {
     matches!(data, b"\x1b[I" | b"\x1b[O")
+}
+
+/// The pull request a session is still blocked over.
+fn blocked_pr(state: &State) -> Option<&str> {
+    let status = state.tracker.status();
+    let (url, seq) = state.blocked_pr.as_ref()?;
+    (state.exited.is_none() && status.state == AgentState::Blocked && status.seq == *seq)
+        .then_some(url.as_str())
 }
 
 /// Between turns: idle, finished, or showing the PR poll's flag.
