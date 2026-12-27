@@ -6004,9 +6004,8 @@ html.with-tabs .page {
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
   padding: var(--space-15) var(--space-15) calc(env(safe-area-inset-bottom) + var(--space-15));
-  background: color-mix(in srgb, var(--surface) 86%, transparent);
-  backdrop-filter: blur(16px) saturate(150%);
-  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  /* Opaque: through a see-through bar, cards under it could still be read (#566). */
+  background: var(--surface);
   border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
   view-transition-name: tabbar;
 }
