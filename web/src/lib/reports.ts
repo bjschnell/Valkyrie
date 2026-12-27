@@ -103,12 +103,11 @@ export function outcomeHeading(r: RunReport): string {
 export const isOutput = (r: Pick<RunReport, "agent" | "why">) =>
   r.agent === "generic" && !/^(couldn't start|lost:)/.test(r.why ?? "");
 
-/** What the message says first, in a line, for a row: a command's first line as
- * printed, or an agent's first line of text without its markdown marks. A
- * heading only counts when there's nothing else. As `RunReport::headline`. */
+/** What the message says first, in a line, for a row: its first line of text
+ * without its markdown marks, a command's output included (#689). A heading only
+ * counts when there's nothing else. As `RunReport::headline`. */
 export function headline(r: RunReport): string {
   const lines = r.message.split("\n").map((l) => l.trim());
-  if (isOutput(r)) return lines.find((l) => l.length > 0) ?? "";
   let heading: string | null = null;
   for (const line of lines) {
     // Rules, table borders and fences have no words of their own.
@@ -120,6 +119,9 @@ export function headline(r: RunReport): string {
   return heading === null ? "" : plain(heading);
 }
 
+/** `*word*`, not a star that isn't around words (`*.rs`, `2 * 3`). */
+const EMPHASIS = /(?<![\p{L}\p{N}])\*(?=[\p{L}\p{N}])([^*]*[^*\s])\*(?![\p{L}\p{N}])/gu;
+
 /** A line of markdown without its marks: a quote's or list item's, bold, code
  * and links. What's in backticks stays as it is. */
 function plain(line: string): string {
@@ -127,7 +129,7 @@ function plain(line: string): string {
   for (const mark of ["> ", "- ", "* ", "+ ", "[ ] ", "[x] "]) if (text.startsWith(mark)) text = text.slice(mark.length);
   return text
     .split("`")
-    .map((part, i) => (i % 2 ? part : part.replaceAll("**", "").replace(/\[([^[\]]*)\]\([^)]*\)/g, "$1")))
+    .map((part, i) => (i % 2 ? part : part.replaceAll("**", "").replace(/\[([^[\]]*)\]\([^)]*\)/g, "$1").replace(EMPHASIS, "$1")))
     .join("");
 }
 

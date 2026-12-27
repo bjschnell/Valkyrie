@@ -8051,15 +8051,17 @@ html.with-tabs .composer-phone {
 /* Jobs (#477): the daemon's scheduled runs. Rows like any other; the dot is the
    last run's state (going, done, failed) and a paused job is idle. Its line and
    next fire are words, in the muted tone. */
-.job-cron,
-.job-next,
 .job-run-outcome {
   font-weight: normal;
   color: var(--muted);
 }
 
-.job-cron {
-  font-family: var(--mono);
+.job-when {
+  color: var(--soft);
+}
+/* How the last run went comes last: on a phone it wraps, not cut off. */
+.job-row .row-sub {
+  white-space: normal;
 }
 
 .job-row.paused .row-name {

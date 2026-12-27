@@ -180,16 +180,12 @@ impl RunReport {
         self.agent == "generic" && !self.why.as_deref().is_some_and(daemons)
     }
 
-    /// What the message says first, in a line, for a row or a push: a command's
-    /// first line as printed, or an agent's first line of text without its
-    /// markdown marks. A heading only counts when there's nothing else.
+    /// What the message says first, in a line, for a row or a push: its first
+    /// line of text without its markdown marks, a command's output included
+    /// (backlog #689). A heading only counts when there's nothing else.
     pub fn headline(&self) -> String {
-        let mut lines = self.message.lines().map(str::trim);
-        if self.is_output() {
-            return lines.find(|l| !l.is_empty()).unwrap_or("").to_owned();
-        }
         let mut heading = None;
-        for line in lines {
+        for line in self.message.lines().map(str::trim) {
             // Rules, table borders and fences have no words of their own.
             if line.starts_with("```")
                 || line.starts_with("~~~")
@@ -218,10 +214,37 @@ fn plain(line: &str) -> String {
     line.split('`')
         .enumerate()
         .map(|(i, part)| match i % 2 {
-            0 => unlinked(&part.replace("**", "")),
+            0 => unemphasized(&unlinked(&part.replace("**", ""))),
             _ => part.to_owned(),
         })
         .collect()
+}
+
+/// `*word*` as its word. A star that isn't around words (`*.rs`, `2 * 3`) stays.
+fn unemphasized(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('*') {
+        let (before, inner) = (&rest[..open], &rest[open + 1..]);
+        let opens = !before.ends_with(char::is_alphanumeric)
+            && inner.starts_with(|c: char| c.is_alphanumeric());
+        let close = inner.find('*').filter(|&end| {
+            !inner[..end].ends_with(char::is_whitespace)
+                && !inner[end + 1..].starts_with(char::is_alphanumeric)
+        });
+        out.push_str(before);
+        match close {
+            Some(end) if opens => {
+                out.push_str(&inner[..end]);
+                rest = &inner[end + 1..];
+            }
+            _ => {
+                out.push('*');
+                rest = inner;
+            }
+        }
+    }
+    out + rest
 }
 
 /// `[label](https://…)` as its label.
@@ -260,7 +283,8 @@ mod tests {
                 "## Review\n\n**Two** are safe: `a**b`.",
                 "Two are safe: a**b.",
             ),
-            ("---\n- [PR 7](https://x.y/7) is *open*", "PR 7 is *open*"),
+            ("---\n- [PR 7](https://x.y/7) is *open*", "PR 7 is open"),
+            ("2 * 3, *.rs and *.ts", "2 * 3, *.rs and *.ts"),
             ("```sh\ncargo test\n```", "cargo test"),
             ("# Only a title", "Only a title"),
             ("#42 is merged", "#42 is merged"),
@@ -269,8 +293,13 @@ mod tests {
         ] {
             assert_eq!(said("claude", message).headline(), line, "{message}");
         }
-        // A command's is as printed.
-        assert_eq!(said("generic", "# start\nok").headline(), "# start");
+        // A command's too.
+        for (output, line) in [
+            ("# Nightly tests\n\n412 passed.", "412 passed."),
+            ("# start", "start"),
+        ] {
+            assert_eq!(said("generic", output).headline(), line, "{output}");
+        }
     }
 
     #[test]

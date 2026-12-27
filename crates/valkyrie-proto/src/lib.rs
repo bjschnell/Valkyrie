@@ -27,6 +27,7 @@ pub mod quota;
 pub mod remote;
 pub mod report;
 pub mod repos;
+pub mod schedule;
 pub mod screen;
 pub mod search;
 pub mod supervisor;
