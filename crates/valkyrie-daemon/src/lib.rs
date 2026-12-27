@@ -129,6 +129,10 @@ struct Handoff {
     /// go (backlog #509); older images had none and the next one claims again.
     #[serde(default)]
     claim: Option<i32>,
+    /// Conflicts between live agents still open (backlog #627); older images had
+    /// none and the next poll opens them anew.
+    #[serde(default)]
+    tangles: Vec<overlap::SavedTangle>,
 }
 
 /// Run by the new binary on `daemon --handoff-check` with a sample handoff on stdin:
@@ -828,6 +832,7 @@ pub async fn resume(fd: RawFd, state_dir: &Path, hook_exe: &Path) -> Result<()> 
         }
     }
     *registry.layouts.locked() = handoff.layouts;
+    registry.untangling.locked().restore(handoff.tangles);
     let kept = registry.sessions.locked().len();
     tracing::info!(
         generation,
@@ -1061,6 +1066,9 @@ fn hand_off(registry: &Registry, listener: &Listener, exe: &Path) -> anyhow::Err
         .gate
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Held until the exec, so no conflict raises or lowers a flag under the snapshot.
+    // Before `sessions`, the order `raise_tangles` takes them in.
+    let untangling = registry.untangling.locked();
     // Held until the exec, so no session is added or removed under the snapshot.
     let sessions_guard = registry.sessions.locked();
     let sessions: Vec<Arc<Session>> = sessions_guard.values().cloned().collect();
@@ -1070,7 +1078,14 @@ fn hand_off(registry: &Registry, listener: &Listener, exe: &Path) -> anyhow::Err
     for session in &sessions {
         session.stop_io();
     }
-    let error = match exec_successor(registry, listener, exe, &sessions, orphans) {
+    let error = match exec_successor(
+        registry,
+        listener,
+        exe,
+        &sessions,
+        orphans,
+        untangling.save(),
+    ) {
         Err(e) => e,
         Ok(never) => match never {},
     };
@@ -1088,6 +1103,7 @@ fn hand_off(registry: &Registry, listener: &Listener, exe: &Path) -> anyhow::Err
         Err(e) => tracing::error!("I/O not restarted: {e}"),
     }
     drop(sessions_guard);
+    drop(untangling);
     drop(gate);
     registry.frozen.store(false, Ordering::SeqCst);
     error
@@ -1164,8 +1180,9 @@ fn exec_successor(
     exe: &Path,
     sessions: &[Arc<Session>],
     orphans: Vec<u32>,
+    tangles: Vec<overlap::SavedTangle>,
 ) -> Result<std::convert::Infallible> {
-    let handoff = snapshot(registry, listener.as_raw_fd(), sessions, orphans);
+    let handoff = snapshot(registry, listener.as_raw_fd(), sessions, orphans, tangles);
     let mut memfd = handoff_file(&registry.host.transcript_dir)?;
     let fd = memfd.as_raw_fd();
     memfd.write_all(&serde_json::to_vec(&handoff)?)?;
@@ -1210,6 +1227,7 @@ fn snapshot(
     listener: RawFd,
     sessions: &[Arc<Session>],
     orphans: Vec<u32>,
+    tangles: Vec<overlap::SavedTangle>,
 ) -> Handoff {
     Handoff {
         version: HANDOFF_VERSION,
@@ -1223,6 +1241,7 @@ fn snapshot(
         layouts: registry.layouts.locked().clone(),
         dev: registry.dev,
         claim: Some(CLAIM_FD.load(Ordering::SeqCst)).filter(|&fd| fd >= 0),
+        tangles,
     }
 }
 
@@ -1243,7 +1262,8 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
     );
     #[cfg(unix)]
     let sample = {
-        let mut sample = snapshot(registry, -1, &registry.all(), Vec::new());
+        let tangles = registry.untangling.locked().save();
+        let mut sample = snapshot(registry, -1, &registry.all(), Vec::new(), tangles);
         // Only the format matters; queued keystrokes (maybe a pasted secret) stay put.
         for saved in &mut sample.sessions {
             saved.input.clear();
@@ -1264,6 +1284,7 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
         layouts: Vec::new(),
         dev: registry.dev,
         claim: None,
+        tangles: Vec::new(),
     };
     let sample = serde_json::to_vec(&sample)?;
     let mut child = tokio::process::Command::new(exe)
