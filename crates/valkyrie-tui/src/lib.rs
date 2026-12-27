@@ -328,7 +328,7 @@ struct App {
     items: Vec<Item>,
     /// Unattended runs' reports, newest first, as last pushed (backlog #450).
     reports: Vec<RunReport>,
-    /// The Inbox's top row: a task to start or file (backlog #276).
+    /// The Inbox's composer: a task to start or file (backlog #276).
     composer: compose::Composer,
     /// Start agents: the composer's lines, one session each (backlog #280).
     batch: Option<batch::Batch>,
@@ -2207,7 +2207,7 @@ impl App {
     /// The composer, typing: its row selected, `with` the draft (`#`).
     async fn compose_focus(&mut self, with: &str) {
         self.cursor_moved = true;
-        self.selected = 0;
+        self.selected = self.compose_at();
         self.home_detail = false;
         self.composer.focus(with);
         self.sync_paste();
@@ -3840,16 +3840,12 @@ impl App {
     }
 
     /// The Inbox's rows in the order they're drawn: what waits on you by kind,
-    /// home's before the other hosts' (backlog #541) within each, then reports,
-    /// then every session in tab order, the waiting ones too (spec: Inbox,
+    /// home's before the other hosts' (backlog #541) within each, then New session
+    /// and the orchestrator (#687), then reports, then every session in tab order, the waiting ones too (spec: Inbox,
     /// backlog #387), each under the one whose agent started it (#668).
     fn inbox_rows(&self) -> Vec<InboxRow> {
         use far::Kind;
-        let mut rows = vec![InboxRow::Compose];
-        // Offered while none runs (#584); running, it's a row under Sessions.
-        if !self.orchestrator_runs() {
-            rows.push(InboxRow::Orchestrator);
-        }
+        let mut rows = Vec::new();
         let far = |rows: &mut Vec<InboxRow>, kind: Kind| {
             for (i, h) in self.far.hosts.iter().enumerate() {
                 rows.extend(h.needs.rows(kind).into_iter().map(|r| InboxRow::Far(i, r)));
@@ -3876,14 +3872,20 @@ impl App {
         far(&mut rows, Kind::Decide);
         rows.extend(self.job_proposals.iter().map(|p| InboxRow::Job(p.id)));
         far(&mut rows, Kind::Job);
-        if !self.launches.is_empty() {
-            rows.push(InboxRow::Ready);
-        }
-        far(&mut rows, Kind::Ready);
         if !self.filed().is_empty() {
             rows.push(InboxRow::Filed);
         }
         far(&mut rows, Kind::Filed);
+        // Last: nothing is blocked on an offer, so it isn't counted (#687).
+        if !self.launches.is_empty() {
+            rows.push(InboxRow::Ready);
+        }
+        far(&mut rows, Kind::Ready);
+        rows.push(InboxRow::Compose);
+        // Offered while none runs (#584); running, it's a row under Sessions.
+        if !self.orchestrator_runs() {
+            rows.push(InboxRow::Orchestrator);
+        }
         // Reports (backlog #450): beside Needs you, never in it.
         rows.extend(self.unread_reports().map(|r| InboxRow::Report(r.id)));
         rows.extend(self.nested().iter().map(|(s, _)| InboxRow::Session(s.id)));
@@ -5044,13 +5046,13 @@ impl App {
 
     /// The one count of what waits on you: every Needs-you row, a batched row
     /// counting its items. The header, the ⌂ and the status line all show it.
+    /// Not the offers to start (#687): nothing is blocked on them.
     fn need_you(&self) -> usize {
         self.queue.len()
             + self.moves.len()
             + self.proposals.len()
             + self.job_proposals.len()
             + self.failed_reports().count()
-            + self.launches.len()
             + self.filed().len()
             + usize::from(!self.disk.is_empty())
             + usize::from(self.low_memory.is_some())
@@ -5520,7 +5522,18 @@ impl App {
     /// Where the cursor rests until it's moved: the first row that waits on
     /// you, else the composer, so inbox zero is the composer (backlog #276).
     fn resting_row(&self) -> usize {
-        self.inbox_rows().iter().position(waits).unwrap_or(0)
+        self.inbox_rows()
+            .iter()
+            .position(|r| waits(r) && !offers(r))
+            .unwrap_or_else(|| self.compose_at())
+    }
+
+    /// The composer's row, under what waits on you.
+    fn compose_at(&self) -> usize {
+        self.inbox_rows()
+            .iter()
+            .position(|r| *r == InboxRow::Compose)
+            .unwrap_or(0)
     }
 
     fn clamp_selection(&mut self) {
@@ -8035,12 +8048,14 @@ impl App {
             {
                 self.show_ping(ping);
             }
+            let anchor = self.anchor();
             self.items = items;
             self.refresh_numbers();
             if let Some(page) = &mut self.backlog {
                 page.launches = launches.clone();
             }
             self.launches = launches;
+            self.restore(anchor);
             return Ok(true);
         }
         if let ServerMsg::Quota { quota, plans } = msg {
@@ -9072,7 +9087,9 @@ impl App {
         let listed = self.nested();
         let inner = area;
 
-        if self.need_you() == 0 && listed.is_empty() {
+        let rows = self.inbox_rows();
+        let quiet = |r: &InboxRow| matches!(r, InboxRow::Compose | InboxRow::Orchestrator);
+        if rows.iter().all(quiet) {
             let calm = if t.rain.is_some() {
                 Line::from(vec![
                     "> ".fg(t.accent).bold(),
@@ -9099,36 +9116,33 @@ impl App {
                 ])
                 .centered(),
             ];
-            let mut top = self.compose_row_lines(inner.width as usize);
-            let composer = top.len() as u16;
+            let mut start = self.compose_row_lines(inner.width as usize);
+            let composer = start.len() as u16;
             // Nothing runs, so neither does the orchestrator.
-            top.push(orchestrator_row(inner.width as usize, t));
-            let rows = top.len() as u16;
-            let [head, _, mid, _] = Layout::vertical([
-                Constraint::Length(rows),
-                Constraint::Fill(1),
+            start.push(orchestrator_row(inner.width as usize, t));
+            let [_, head, _, band, row] = Layout::vertical([
+                Constraint::Length(1),
                 Constraint::Length(lines.len() as u16),
-                Constraint::Fill(1),
+                Constraint::Length(1),
+                Constraint::Length(composer),
+                Constraint::Length(1),
             ])
             .areas(inner);
-            let [band, row] =
-                Layout::vertical([Constraint::Length(composer), Constraint::Length(1)]).areas(head);
             if self.row() == Some(InboxRow::Orchestrator)
-                && let Some(line) = top.last_mut()
+                && let Some(line) = start.last_mut()
             {
                 *line = picked_row(std::mem::take(line), t);
             }
             self.home_rows
                 .borrow_mut()
                 .extend([(band, Hit::Row(0)), (row, Hit::Row(1))]);
-            frame.render_widget(Paragraph::new(top), head);
-            frame.render_widget(Paragraph::new(lines), mid);
+            frame.render_widget(Paragraph::new(lines), head);
+            frame.render_widget(Paragraph::new(start), band.union(row));
             return;
         }
 
         // Each drawn line, and the selection row it is (none for labels).
         let width = inner.width as usize;
-        let rows = self.inbox_rows();
         let mut lines: Vec<(Option<usize>, Line<'static>)> = Vec::new();
         let label = |lines: &mut Vec<(Option<usize>, Line<'static>)>, name: &str, n: usize| {
             if !lines.is_empty() {
@@ -9152,16 +9166,7 @@ impl App {
                 ]),
             ));
         };
-        lines.extend(
-            self.compose_row_lines(width)
-                .into_iter()
-                .map(|line| (Some(0), line)),
-        );
-        if rows.get(1) == Some(&InboxRow::Orchestrator) {
-            lines.push((Some(1), orchestrator_row(width, t)));
-        }
         if self.need_you() == 0 {
-            lines.push((None, Line::default()));
             lines.push((
                 None,
                 Line::from(vec![
@@ -9174,9 +9179,14 @@ impl App {
         }
         for (i, row) in rows.iter().enumerate() {
             let line = match *row {
-                // Drawn above, its own lines.
-                InboxRow::Compose => continue,
-                InboxRow::Orchestrator => continue,
+                // Its own lines, apart from what waits above.
+                InboxRow::Compose => {
+                    lines.push((None, Line::default()));
+                    let band = self.compose_row_lines(width);
+                    lines.extend(band.into_iter().map(|line| (Some(i), line)));
+                    continue;
+                }
+                InboxRow::Orchestrator => orchestrator_row(width, t),
                 InboxRow::Queue(q) => {
                     let tab = self.tab_of(self.queue[q].session);
                     inbox_queue_row(None, &self.queue[q], tab, now, spin, width, t)
@@ -9245,7 +9255,7 @@ impl App {
                 let rect = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
                 hits.push((rect, Hit::Row(row)));
                 // The composer in the list draws its own selection: a band.
-                if row == 0 && self.compose_inline() {
+                if rows[row] == InboxRow::Compose && self.compose_inline() {
                     return line;
                 }
                 if row == self.selected {
@@ -12579,7 +12589,7 @@ enum Anchor {
 /// A row of the Inbox (spec: Inbox).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InboxRow {
-    /// "+ New session": the composer (backlog #276), always the top row.
+    /// "+ New session": the composer (backlog #276), under what waits on you (#687).
     Compose,
     /// Starts the orchestrator (backlog #584), under the composer while none runs.
     Orchestrator,
@@ -12600,7 +12610,8 @@ enum InboxRow {
     /// A job's latest failed run (backlog #527), by its report's id: it
     /// waits on you until the report is opened or the job runs again.
     Failed(u64),
-    /// Backlog items the supervisor offers to start, as one row.
+    /// Backlog items the supervisor offers to start, as one row: listed last
+    /// and never counted (#687).
     Ready,
     /// Items agents filed, not triaged, as one row.
     Filed,
@@ -12626,6 +12637,11 @@ fn waits(row: &InboxRow) -> bool {
         row,
         InboxRow::Session(_) | InboxRow::Compose | InboxRow::Orchestrator | InboxRow::Report(_)
     )
+}
+
+/// Offers to start: in Needs you, but nothing is blocked on them (#687).
+fn offers(row: &InboxRow) -> bool {
+    matches!(row, InboxRow::Ready | InboxRow::Far(_, far::Row::Ready))
 }
 
 /// The supervisor at a glance (`App::glance`).
@@ -13954,7 +13970,7 @@ mod tests {
         app.home_cols.set(140);
         app.queue = vec![queued(2)];
         app.cursor_moved = true;
-        app.selected = 2; // under the composer
+        app.selected = 0;
         assert_eq!(app.selection().0, Some(2));
         app.on_home_key(HomeKey::Enter).await;
         assert!(app.chats_page.is_some() || matches!(app.parked, Some(Parked::Chats(_))));
@@ -14452,7 +14468,7 @@ mod tests {
         app.sessions = vec![info(1), info(2)];
         app.queue = vec![queued(2)];
         app.cursor_moved = true;
-        app.selected = 3; // session 1, under the composer and the queue's row
+        app.selected = 3; // session 1, under the queue's row, the composer and the orchestrator
         assert!(
             app.on_push(ServerMsg::Proposals {
                 items: vec![proposed("/r/a", 1, "one"), proposed("/r/b", 1, "two")],
@@ -14476,19 +14492,19 @@ mod tests {
         assert_eq!(
             walk,
             [
-                // The composer, on top.
-                (None, None, None),
-                (None, None, None),
                 (None, Some(0), Some(2)),
                 // a/d answer the oldest proposal, the one the detail shows.
                 (Some("one".into()), None, None),
+                // The composer and the orchestrator, under what waits.
+                (None, None, None),
+                (None, None, None),
                 (None, None, Some(1)),
                 (None, None, Some(2)),
             ]
         );
 
         // On the decisions' row: it stays there as they're answered...
-        app.selected = 3;
+        app.selected = 1;
         app.on_push(ServerMsg::Proposals {
             items: vec![proposed("/r/b", 1, "two")],
         })
@@ -14496,7 +14512,7 @@ mod tests {
         assert_eq!(app.proposal().unwrap().title, "two");
         // ...and once none are left, the cursor stays where it was: on the next row.
         app.on_push(ServerMsg::Proposals { items: vec![] }).unwrap();
-        assert_eq!((app.selected, app.selection().0), (3, Some(1)));
+        assert_eq!((app.selected, app.row()), (1, Some(InboxRow::Compose)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -14726,8 +14742,6 @@ mod tests {
         assert_eq!(
             app.inbox_rows(),
             [
-                InboxRow::Compose,
-                InboxRow::Orchestrator,
                 far(far::Row::Disk),
                 InboxRow::Queue(0),
                 far(far::Row::Session(1)),
@@ -14735,17 +14749,19 @@ mod tests {
                 far(far::Row::Failed(4)),
                 far(far::Row::Job(5)),
                 far(far::Row::Ready),
+                InboxRow::Compose,
+                InboxRow::Orchestrator,
                 InboxRow::Session(1),
             ]
         );
-        assert_eq!(app.need_you(), 7);
+        assert_eq!(app.need_you(), 6, "not the offer to start");
         for (row, listed, detail) in [
-            (2, "box · 8.2 GB free", "8.2 GB free of 1.8 TB"),
-            (4, "deploy", "claude"),
-            (5, "box · login", "merge PR #7"),
-            (6, "box · exit 1", "no route to imap"),
-            (7, "box · backup", "restic"),
-            (8, "box · api#9 Fix login", "api#9  Fix login"),
+            (0, "box · 8.2 GB free", "8.2 GB free of 1.8 TB"),
+            (2, "deploy", "claude"),
+            (3, "box · login", "merge PR #7"),
+            (4, "box · exit 1", "no route to imap"),
+            (5, "box · backup", "restic"),
+            (6, "box · api#9 Fix login", "api#9  Fix login"),
         ] {
             app.selected = row;
             app.cursor_moved = true;
@@ -14768,7 +14784,7 @@ mod tests {
             assert_eq!(sent.lock().unwrap().len(), before);
         }
         // A move above it, and home's own disk: the cursor stays on its row.
-        app.selected = 5;
+        app.selected = 3;
         hear(
             &mut app,
             HostSaid::Push(Box::new(ServerMsg::Queue {
@@ -15009,9 +15025,11 @@ mod tests {
         assert_eq!(app.need_you(), 1, "a report never needs you");
         let rows = app.inbox_rows();
         assert_eq!(
-            rows[2..],
+            rows,
             [
                 InboxRow::Queue(0),
+                InboxRow::Compose,
+                InboxRow::Orchestrator,
                 InboxRow::Report(3),
                 InboxRow::Report(2),
                 InboxRow::Session(1)
@@ -15201,16 +15219,18 @@ mod tests {
         .unwrap();
         assert_eq!(app.need_you(), 1, "the waiting failure counts");
         assert_eq!(
-            app.inbox_rows()[2..],
+            app.inbox_rows(),
             [
                 InboxRow::Failed(3),
+                InboxRow::Compose,
+                InboxRow::Orchestrator,
                 InboxRow::Report(2),
                 InboxRow::Report(1),
                 InboxRow::Session(1)
             ]
         );
         assert_eq!(app.inbox_rows()[app.resting_row()], InboxRow::Failed(3));
-        app.selected = 2;
+        app.selected = 0;
         app.cursor_moved = true;
 
         let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
@@ -15408,8 +15428,8 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            [None, None, Some(2), Some(3), Some(1), Some(2)],
-            "the composer, the orchestrator, the ask, then every session in tab order"
+            [Some(2), None, None, Some(3), Some(1), Some(2)],
+            "the ask, the composer, the orchestrator, then every session in tab order"
         );
 
         for (width, height) in [(80, 24), (100, 30), (140, 40)] {
@@ -15475,9 +15495,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// One count of what waits on you: the queue, each proposal and each item
-    /// agents filed (not one an agent filed and took, nor an open one). The header,
-    /// the Inbox and the attached status line all say the same number.
     /// #584: Home offers the orchestrator under New session while none runs; running,
     /// it's a session like the others, drawn once. It never counts as waiting on you.
     #[tokio::test]
@@ -15533,14 +15550,14 @@ mod tests {
             }],
         })
         .unwrap();
-        assert_eq!(app.need_you(), 2);
+        assert_eq!(app.need_you(), 1, "an offer isn't counted (#687)");
         assert_eq!(
             app.inbox_rows(),
             [
-                InboxRow::Compose,
-                InboxRow::Orchestrator,
                 InboxRow::Decide,
-                InboxRow::Ready
+                InboxRow::Ready,
+                InboxRow::Compose,
+                InboxRow::Orchestrator
             ]
         );
         let home = home_screen(&app, 100);
@@ -15563,6 +15580,95 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// #687: what waits on you is first on Home, New session and the orchestrator
+    /// right under it; offers to start keep a row there, last and uncounted, and
+    /// the cursor doesn't open on them.
+    #[tokio::test]
+    async fn needs_you_is_first_and_offers_dont_count() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-first-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        let order = |app: &App, width: u16, names: &[&str]| {
+            let home = home_screen(app, width);
+            let list: Vec<String> = (home.iter().skip(1))
+                .map(|r| r.chars().take(usize::from(width) * 2 / 5).collect())
+                .collect();
+            let at: Vec<_> = names
+                .iter()
+                .map(|n| list.iter().position(|r| r.contains(n)))
+                .collect();
+            assert!(
+                at.iter().all(Option::is_some) && at.is_sorted(),
+                "{names:?} {at:?}: {home:#?}"
+            );
+        };
+        order(&app, 140, &["all clear", "New session", "Start the orch"]);
+        assert_eq!(app.row(), Some(InboxRow::Compose));
+
+        // Offers alone, with nothing running: drawn, and nothing needs you.
+        let offer = serde_json::json!({"t": "items", "items": [], "launches": [{"id": 1,
+            "project": "/r/api", "item": 9, "number": 9, "title": "Fix login",
+            "agent": "claude", "why": "next", "made": 1}]});
+        app.on_push(serde_json::from_value(offer).unwrap()).unwrap();
+        assert_eq!(app.need_you(), 0);
+        assert_eq!(app.row(), Some(InboxRow::Compose));
+        for sessions in [vec![], vec![info(1)]] {
+            app.sessions = sessions;
+            order(
+                &app,
+                140,
+                &[
+                    "nothing needs you",
+                    "1 to start",
+                    "New session",
+                    "Start the",
+                ],
+            );
+        }
+
+        app.queue = vec![queued(1)];
+        app.restore(Anchor::Session(None));
+        assert_eq!((app.need_you(), app.selected), (1, 0));
+        order(
+            &app,
+            140,
+            &[
+                "Needs you 1",
+                "1 to start",
+                "New session",
+                "Start the",
+                "Sessions 1",
+            ],
+        );
+
+        // The composer in the list, under what waits: `/` still goes to it.
+        app.on_input(b"/".to_vec()).await;
+        app.on_input(b"hi there".to_vec()).await;
+        assert_eq!(app.row(), Some(InboxRow::Compose));
+        order(
+            &app,
+            80,
+            &["Needs you 1", "1 to start", "› hi there", "Start the"],
+        );
+        // Rows coming in above, an ask or a filed item, leave the typing where it was.
+        let filed = serde_json::json!({"t": "items", "launches": [], "items": [{"id": 1,
+            "number": 1, "title": "Flaky test", "status": "proposed", "by": "claude",
+            "project": "/r/api", "created": 1, "updated": 0}]});
+        app.on_push(serde_json::from_value(filed).unwrap()).unwrap();
+        assert_eq!(app.row(), Some(InboxRow::Compose));
+        app.on_push(ServerMsg::Queue {
+            items: vec![queued(1), queued(2)],
+            moves: vec![],
+            replies: Vec::new(),
+        })
+        .unwrap();
+        app.on_input(b"!".to_vec()).await;
+        assert_eq!(app.composer.text, "hi there!");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One count of what waits on you: the queue, each proposal and each item
+    /// agents filed (not one an agent filed and took, nor an open one). The header,
+    /// the Inbox and the attached status line all say the same number.
     #[tokio::test]
     async fn one_count_is_shown_the_same_everywhere() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-count-{}", std::process::id()));
@@ -15596,11 +15702,11 @@ mod tests {
         assert_eq!(
             app.inbox_rows(),
             [
-                InboxRow::Compose,
-                InboxRow::Orchestrator,
                 InboxRow::Queue(0),
                 InboxRow::Decide,
                 InboxRow::Filed,
+                InboxRow::Compose,
+                InboxRow::Orchestrator,
                 InboxRow::Session(1),
                 InboxRow::Session(2)
             ]
@@ -16212,7 +16318,7 @@ mod tests {
 
         // One row for them all, counted; the detail reads the oldest, which a/d
         // answer.
-        app.selected = 2;
+        app.selected = 0;
         let text = render(&app);
         for want in ["Home 10", "10 decisions", "#10", "claude · /r/x", "accept"] {
             assert!(text.contains(want), "lacks {want:?}");
@@ -16339,7 +16445,7 @@ mod tests {
             replies: Vec::new(),
         })
         .unwrap();
-        assert_eq!(app.selected, 2, "the TUI opens on what waits");
+        assert_eq!(app.selected, 0, "the TUI opens on what waits");
         app.on_push(ServerMsg::Queue {
             items: vec![],
             moves: vec![],
@@ -16363,7 +16469,7 @@ mod tests {
         // Session 1's ask came in above; Sessions still lists all three, so the
         // cursor moves down one with its row (backlog #387).
         assert_eq!((app.selected, app.selection().0), (5, Some(3)));
-        app.selected = 2; // queue row for session 1
+        app.selected = 0; // queue row for session 1
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
             moves: vec![],
@@ -16384,7 +16490,7 @@ mod tests {
         assert_eq!((app.selected, app.selection()), (7, (Some(3), None)));
         // On its ask, the cursor follows the session down to its row under
         // Sessions once it's answered.
-        app.selected = 2;
+        app.selected = 0;
         assert_eq!(app.selection().0, Some(3));
         app.on_push(ServerMsg::Queue {
             items: vec![queued(2), queued(1)],
@@ -16475,7 +16581,7 @@ mod tests {
                 }
             })
             .collect();
-        app.selected = 2;
+        app.selected = 0;
         app.preview = Some((
             1,
             "● Running the auth tests\n  ⎿  $ cargo test -p auth\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No".into(),
@@ -16577,7 +16683,7 @@ mod tests {
         });
         app.sessions = vec![s];
         app.queue = vec![row];
-        app.selected = 2;
+        app.selected = 0;
         let (session, seq, step) = app.offered().unwrap();
         assert_eq!((session, seq, step.action), (4, 3, StepAction::Rerun));
         let mut terminal = Terminal::new(TestBackend::new(160, 14)).unwrap();
@@ -16698,7 +16804,7 @@ mod tests {
             240,
         );
         queue(&mut app, &[3]);
-        app.selected = 2;
+        app.selected = 0;
         app.preview = Some((3, docs.into()));
         let text = render(&app, "demo-1");
         assert!(text.contains("docs-pass") && text.contains("fixed 4 typos"));
@@ -16713,7 +16819,7 @@ mod tests {
             2,
         );
         queue(&mut app, &[1, 3]);
-        app.selected = 2;
+        app.selected = 0;
         app.preview = Some((
             1,
             format!(
@@ -17094,7 +17200,7 @@ mod tests {
         .unwrap();
         assert_eq!(app.need_you(), 2);
         let rows = app.inbox_rows();
-        assert_eq!(&rows[2..4], &[InboxRow::Move(0), InboxRow::Move(1)]);
+        assert_eq!(&rows[..2], &[InboxRow::Move(0), InboxRow::Move(1)]);
         // It rests on the first: a merge opens the review run (#365), nothing to do with `a`.
         assert_eq!(app.row(), Some(InboxRow::Move(0)));
         let footer = |app: &App| {
@@ -17107,7 +17213,7 @@ mod tests {
         assert!(footer(&app).contains("review run"), "{}", footer(&app));
         assert!(!footer(&app).contains("ship"), "{}", footer(&app));
         app.cursor_moved = true;
-        app.selected = 3;
+        app.selected = 1;
         assert_eq!(app.row(), Some(InboxRow::Move(1)));
         assert!(footer(&app).contains("ship"), "{}", footer(&app));
         app.on_home_key(HomeKey::Accept).await;
@@ -20051,11 +20157,11 @@ mod tests {
             !wide.contains("app#2"),
             "a blocked item isn't ready:\n{wide}"
         );
-        // Something waiting: the cursor starts there, and k goes back up.
+        // Something waiting: the cursor starts there, and j goes on to the composer.
         app.queue = vec![queued(1)];
         app.restore(Anchor::Session(None));
         assert_eq!(app.row(), Some(InboxRow::Queue(0)));
-        app.on_input(b"kk".to_vec()).await;
+        app.on_input(b"j".to_vec()).await;
         assert_eq!(app.row(), Some(InboxRow::Compose));
         app.queue.clear();
 
@@ -20151,9 +20257,10 @@ mod tests {
         app.on_input(b"fix the tests".to_vec()).await;
         let narrow = home_screen(&app, 80);
         assert_eq!(narrow[1].matches('╭').count(), 1, "one pane: {narrow:#?}");
-        assert!(narrow[2].contains("› fix the tests"), "{narrow:#?}");
+        assert!(narrow[2].contains("nothing needs you"), "{narrow:#?}");
+        assert!(narrow[4].contains("› fix the tests"), "{narrow:#?}");
         assert!(
-            narrow[3].contains("web · claude"),
+            narrow[5].contains("web · claude"),
             "the repository picked stays: {narrow:#?}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -20372,7 +20479,7 @@ mod tests {
         long.body = (0..80).map(|i| format!("line {i}\n")).collect();
         app.sessions.clear();
         app.proposals = vec![long];
-        app.selected = 2;
+        app.selected = 0;
         let width = 160;
         home_screen(&app, width);
         // The preview is the right-hand panel, past the lists' 62%.
@@ -20394,7 +20501,7 @@ mod tests {
         let mut d = proposed("/r/a", 1, "md one");
         d.body = "## Why\n\n**Bold** words, then [the ADR](https://x.dev/adr).".into();
         app.proposals = vec![d];
-        app.selected = 2;
+        app.selected = 0;
         let width = 160;
         let screen: Vec<String> = home_screen(&app, width);
         let all = screen.join("\n");
@@ -20767,9 +20874,9 @@ mod tests {
             total: 1_800_000_000_000,
         };
         app.on_push(ServerMsg::Disk { low: vec![low] }).unwrap();
-        assert_eq!(app.inbox_rows()[2], InboxRow::Disk);
+        assert_eq!(app.inbox_rows()[0], InboxRow::Disk);
         assert_eq!(app.need_you(), 1);
-        app.selected = 2;
+        app.selected = 0;
         assert_eq!(app.row(), Some(InboxRow::Disk));
         let rows = home_screen(&app, 120);
         assert!(
@@ -20808,9 +20915,9 @@ mod tests {
             }],
         };
         app.on_push(ServerMsg::Memory { low: Some(low) }).unwrap();
-        assert_eq!(app.inbox_rows()[2], InboxRow::Memory);
+        assert_eq!(app.inbox_rows()[0], InboxRow::Memory);
         assert_eq!(app.need_you(), 1);
-        app.selected = 2;
+        app.selected = 0;
         let rows = home_screen(&app, 120);
         for want in [
             "1 waiting · 3.1",

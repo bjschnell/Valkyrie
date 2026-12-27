@@ -151,7 +151,9 @@ fn the_supervisors_offers_are_left_and_taken() {
     t.press("a", &["to accept 1", "ready 1"]);
     t.press("a", &["#1 ready: R starts it, X leaves it"]);
     t.press("X", &["left #1: it's offered again once it changes"]);
-    t.press("gi", &["1 to start app#2", "offered by the supervisor"]);
+    // Nothing is blocked on an offer: it's listed, and the cursor rests under it.
+    t.press("gi", &["Home · all clear", "1 to start app#2"]);
+    t.press("k", &["offered by the supervisor"]);
     t.press(
         "\r",
         &[

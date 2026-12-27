@@ -20,8 +20,8 @@ import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
 import { ConnectionPill, StateIcon } from "./bits";
 import { EmptyState } from "./states";
-import { isMove, isRecord, MoveRow, openFailed, openMove, RecordRow, triage, useAttention } from "./Attention";
-import { needsBlocks, sessionKind, sessionRows } from "../lib/attention";
+import { EntryRow, isBatch, isMove, isRecord, MoveRow, openFailed, openMove, RecordRow, triage, useAttention } from "./Attention";
+import { needsBlocks, needsCount, sessionKind, sessionRows } from "../lib/attention";
 import { NotifyHint } from "./Notify";
 import { QuotaMeter } from "./Quota";
 import { Backdrop } from "./Backdrop";
@@ -71,7 +71,7 @@ export function Inbox({
   }, [status]);
   const look = useLook();
   const desktop = useDesktop();
-  // With a pane beside the list, New session is its top row and opens the composer there.
+  // With a pane beside the list, New session is a row of it and opens the composer there.
   const wide = useWide();
   const working = work.filter(
     (s) => s.exited === null && s.status.state === "working",
@@ -79,15 +79,19 @@ export function Inbox({
   const [sel, setSel] = useState(-1);
   // The record tapped open in Needs you; a picked one is open too.
   const [opened, setOpened] = useState<string | null>(null);
+  // The batch showing its list there (#687). One left in it stays a list.
+  const [listed, setListed] = useState<string | null>(null);
   // The one row swiped open to show its Close button.
   const [swiped, setSwiped] = useState<string | null>(null);
   // Everything waiting on you, drawn in its own order (#402): a low disk, then
   // sessions (Ask, Stuck) as cards, the moves a finished session's work leaves
-  // (#359), then records (Decide, Filed). Sessions lists every session in tab
+  // (#359), then records (Decide, Filed), and offers to start, which are drawn
+  // but not counted (#687). Sessions lists every session in tab
   // order whatever its state, the waiting ones too, so its rows never move and
   // its count never drops when one asks (#387). A row keeps its number, which
   // Alt+digit goes to.
   const needs = useAttention();
+  const count = needsCount(needs);
   const records = needs.filter(isRecord);
   const moves = needs.filter(isMove);
   // Other hosts' sessions follow home's, each tagged.
@@ -110,19 +114,19 @@ export function Inbox({
       .filter(([, h]) => h.status === "open")
       .map(([host, h]) => ({ host, reports: h.reports })),
   );
-  // What j/k move through, in the order they're drawn: `new` for New session,
-  // `orchestrator` for the row that starts it,
-  // keys (`s<id>` for a waiting session's card), `p<id>` for a report (`p<id>@box`
+  // What j/k move through, in the order they're drawn: what waits, by its key
+  // (`s<id>` for a waiting session's card), an open batch's list after its row,
+  // `new` for New session, `orchestrator` for the row that starts it, `p<id>` for a report (`p<id>@box`
   // for another host's), `r<id>` for a row under Sessions, `u<host>` for a host
   // to pair (#554): under Needs you, never in its count.
   const unpaired = useUnpaired();
   // Offered while none runs (#584); running, it's a row under Sessions.
   const orchestrator = useOrchestratorRuns() === false;
   const order = [
+    ...needs.flatMap((a) => (isBatch(a) && listed === a.key ? [a.key, ...a.list.map((e) => e.key)] : [a.key])),
+    ...unpaired.map((h) => `u${h}`),
     ...(wide ? ["new"] : []),
     ...(orchestrator ? ["orchestrator"] : []),
-    ...needs.map((a) => a.key),
-    ...unpaired.map((h) => `u${h}`),
     ...reports.map(({ r, host }) => `p${sessionKey(r.id, host)}`),
     ...rows.map(({ s, host }) => `r${sessionKey(s.id, host)}`),
   ];
@@ -171,6 +175,15 @@ export function Inbox({
     const to = at.among[at.among.findIndex((r) => r.id === at.id) + by];
     if (to) moveRow(at.id, to.id, true);
   };
+  // A batch's list opens and closes under its row; the pick keeps its place, or
+  // goes back to the row from inside a list that closes.
+  const toggleList = (key: string) => {
+    const inside = needs.some((a) => isBatch(a) && a.key === listed && a.list.some((e) => e.key === selected));
+    if (selected !== null) setFollow({ key: inside ? listed! : selected, scroll: false });
+    setOpened(null);
+    setListed(listed === key ? null : key);
+  };
+  const toggleCard = (key: string) => setOpened((was) => (was === key ? null : key));
   const open = () => {
     if (selected === "new") return void (location.hash = "#/new");
     if (selected === "orchestrator") return void openOrchestrator();
@@ -185,13 +198,16 @@ export function Inbox({
     const rec = records.find((r) => r.key === selected);
     if (rec?.kind === "filed") triage(rec);
     else if (rec?.kind === "failed") openFailed(rec);
-    else if (rec) setOpened(rec.key);
+    else if (rec && isBatch(rec) && rec.list.length > 1) {
+      if (listed !== rec.key) toggleList(rec.key);
+    } else if (selected !== null) setOpened(selected);
   };
   // Esc puts nothing back in the pane: the composer, with the keys still the list's.
   const close = () => {
     setOpened(null);
+    setListed(null);
     setSel(-1);
-    if (wide && opened === null && location.hash !== "#/new") location.hash = "#/new";
+    if (wide && opened === null && listed === null && location.hash !== "#/new") location.hash = "#/new";
   };
   // n is the composer beside the list, or the launcher without the room for one.
   const compose = () => {
@@ -204,7 +220,7 @@ export function Inbox({
   const to = (hash: string) => () => (location.hash = hash);
   // A phone at inbox zero pins the composer over the tab bar; with anything
   // waiting only the + shows (#275).
-  const phoneHome = !wide && !desktop && needs.length === 0;
+  const phoneHome = !wide && !desktop && count === 0;
   // Beside an open session, the keys are that session's.
   usePageKeys(
     "inbox",
@@ -288,6 +304,86 @@ export function Inbox({
       </header>
 
       <main className={`inbox ${phoneHome ? "with-composer" : ""}`}>
+        <section>
+          <h2 className="section-title">
+            Needs you <span className="count">{count}</span>
+          </h2>
+          <AllowAll />
+          {count === 0 && (
+            <div className="calm">
+              <div className="calm-mark">✓</div>
+              <div className="calm-title">All clear</div>
+              <div className="calm-sub">
+                {working
+                  ? `${working} working · nothing needs you`
+                  : "Nothing needs you"}
+              </div>
+              {work.length === 0 && (
+                <div className="calm-tutor">
+                  New here? <TutorButton label="Start the tutor" />
+                </div>
+              )}
+            </div>
+          )}
+          {needsBlocks(needs).map((b) =>
+            b.kind === "cards" ? (
+              <div className="cards" key={`cards-${b.list[0].key}`}>
+                {b.list.map(({ item, host, key }) => (
+                  <QueueCard
+                    key={key}
+                    item={item}
+                    host={host}
+                    info={(host === HOME ? sessions : hosts[host]?.sessions)?.find((s) => s.id === item.session)}
+                    picked={selected === key}
+                    current={beside === sessionKey(item.session, host)}
+                  />
+                ))}
+              </div>
+            ) : b.kind === "moves" ? (
+              <div className="list attn-records" key={`moves-${b.list[0].key}`}>
+                {b.list.map((a) => (
+                  <MoveRow key={a.key} a={a} picked={selected === a.key} />
+                ))}
+              </div>
+            ) : (
+              <div className="list attn-records" key={`records-${b.list[0].key}`}>
+                {b.list.map((a) => (
+                  <RecordRow
+                    key={a.key}
+                    a={a}
+                    picked={selected === a.key}
+                    open={opened === a.key}
+                    current={pane === a.key}
+                    onToggle={() => (isBatch(a) && (a.list.length > 1 || listed === a.key) ? toggleList(a.key) : toggleCard(a.key))}
+                    list={
+                      isBatch(a) &&
+                      listed === a.key &&
+                      a.list.map((e, i) => (
+                        <EntryRow
+                          key={e.key}
+                          e={e}
+                          picked={selected === e.key}
+                          open={opened === e.key}
+                          // The pane shows a batch's oldest.
+                          current={pane === a.key && i === 0}
+                          onToggle={() => toggleCard(e.key)}
+                        />
+                      ))
+                    }
+                  />
+                ))}
+              </div>
+            ),
+          )}
+          {unpaired.length > 0 && (
+            <div className="list pair-rows">
+              {unpaired.map((h) => (
+                <PairRow key={h} host={h} picked={selected === `u${h}`} />
+              ))}
+            </div>
+          )}
+        </section>
+
         {wide && (
           <div className={`row-slot new-row-slot ${selected === "new" ? "picked" : ""}`} data-pick>
             <button
@@ -304,73 +400,6 @@ export function Inbox({
           </div>
         )}
         {orchestrator && <OrchestratorRow picked={selected === "orchestrator"} keyed={wide} />}
-        <section>
-          <h2 className="section-title">
-            Needs you <span className="count">{needs.length}</span>
-          </h2>
-          <AllowAll />
-          {needs.length === 0 ? (
-            <div className="calm">
-              <div className="calm-mark">✓</div>
-              <div className="calm-title">All clear</div>
-              <div className="calm-sub">
-                {working
-                  ? `${working} working · nothing needs you`
-                  : "Nothing needs you"}
-              </div>
-              {work.length === 0 && (
-                <div className="calm-tutor">
-                  New here? <TutorButton label="Start the tutor" />
-                </div>
-              )}
-            </div>
-          ) : (
-            <>
-              {needsBlocks(needs).map((b) =>
-                b.kind === "cards" ? (
-                  <div className="cards" key={`cards-${b.list[0].key}`}>
-                    {b.list.map(({ item, host, key }) => (
-                      <QueueCard
-                        key={key}
-                        item={item}
-                        host={host}
-                        info={(host === HOME ? sessions : hosts[host]?.sessions)?.find((s) => s.id === item.session)}
-                        picked={selected === key}
-                        current={beside === sessionKey(item.session, host)}
-                      />
-                    ))}
-                  </div>
-                ) : b.kind === "moves" ? (
-                  <div className="list attn-records" key={`moves-${b.list[0].key}`}>
-                    {b.list.map((a) => (
-                      <MoveRow key={a.key} a={a} picked={selected === a.key} />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="list attn-records" key={`records-${b.list[0].key}`}>
-                    {b.list.map((a) => (
-                      <RecordRow
-                        key={a.key}
-                        a={a}
-                        picked={selected === a.key}
-                        open={opened === a.key}
-                        current={pane === a.key}
-                        onToggle={() => setOpened((was) => (was === a.key ? null : a.key))}
-                      />
-                    ))}
-                  </div>
-                ),
-              )}
-            </>
-          )}
-          {unpaired.length > 0 && (
-            <div className="list pair-rows">
-              {unpaired.map((h) => (
-                <PairRow key={h} host={h} picked={selected === `u${h}`} />
-              ))}
-            </div>
-          )}
-        </section>
 
         {reports.length > 0 && (
           <section>

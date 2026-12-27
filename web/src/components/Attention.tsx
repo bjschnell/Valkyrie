@@ -1,12 +1,13 @@
 // The records in the attention queue (#251): a disk running low (#300), agents
 // waiting for memory (#593), a job's
 // failed run (#527), decisions
-// agents proposed, the supervisor's ready items, and agent-filed backlog items
-// batched per repository. Each is a row with a square marker and its kind in a word
+// agents proposed and the supervisor's ready items, each batched as one row that
+// opens to its list (#687), proposed jobs, and agent-filed backlog items batched
+// per repository. Each is a row with a square marker and its kind in a word
 // (#338) that opens into the card that answers it; sessions keep their round dot
 // and their own card.
-import { useMemo, useState } from "react";
-import { attention, bytes, filedLine, memoryWhy, moveDo, moveOpens, recordLine, type Attn, type MoveAttn, type RecordAttn } from "../lib/attention";
+import { useMemo, useState, type ReactNode } from "react";
+import { attention, bytes, entryLine, filedLine, memoryWhy, moveDo, moveOpens, needsCount, recordLine, type Attn, type BatchAttn, type Entry, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
 import { HOME } from "../lib/fleet";
 import { headline, outcome, reportHash, waitingReports } from "../lib/reports";
@@ -19,7 +20,7 @@ import { ProposalCard } from "./Decisions";
 import { JobProposalCard } from "./JobProposalCard";
 import { Chevron } from "./icons";
 
-/** Everything waiting on you, in the order it's drawn: one list, one count. */
+/** Everything waiting on you, in the order it's drawn: one list. */
 export function useAttention(): Attn[] {
   const queue = useApp((s) => s.queue);
   const moves = useApp((s) => s.moves);
@@ -53,10 +54,15 @@ export function useAttention(): Attn[] {
   }, [queue, moves, proposals, launches, items, disk, memory, hosts, jobProposals, reports]);
 }
 
+/** How many wait on you: the one number the heading, badge and title show. */
+export const useNeedsCount = (): number => needsCount(useAttention());
+
 export type RecordItem = RecordAttn;
 
 export const isRecord = (a: Attn): a is RecordItem =>
-  a.kind === "decide" || a.kind === "filed" || a.kind === "disk" || a.kind === "memory" || a.kind === "failed";
+  a.kind !== "ask" && a.kind !== "stuck" && a.kind !== "done" && a.kind !== "move";
+
+export const isBatch = (a: Attn): a is BatchAttn => a.kind === "decide" || a.kind === "ready";
 
 export const isMove = (a: Attn): a is MoveAttn => a.kind === "move";
 
@@ -145,14 +151,16 @@ const goes = (a: RecordItem) => a.kind === "filed" || a.kind === "failed";
 
 /**
  * One record in Needs you. A Filed row opens the backlog to triage, a Failed
- * row its report; a Decide row opens into the card that answers it, while it's
- * picked or tapped open.
+ * row its report; another opens into the card that answers it, while it's picked
+ * or tapped open. One that batches several opens to their list instead, each
+ * its own row and card (#687).
  */
 export function RecordRow({
   a,
   picked,
   open,
   current,
+  list,
   onToggle,
 }: {
   a: RecordItem;
@@ -160,17 +168,20 @@ export function RecordRow({
   open: boolean;
   /** Its card is in the pane beside the list, so it isn't drawn here too. */
   current: boolean;
+  /** A batch's list, drawn under its row while it's open; no card then. */
+  list?: ReactNode;
   onToggle: () => void;
 }) {
   const now = useApp((s) => s.now);
   const { word, name, where, ask } = recordLine(a);
-  const shown = (open || picked) && !current && !goes(a);
+  const several = isBatch(a) && a.list.length > 1;
+  const shown = !list && !several && (open || picked) && !current && !goes(a);
   return (
     <div className={`attn-slot ${picked ? "picked" : ""}`} data-pick>
       <button
         className={`row attn-row ${picked ? "picked" : ""} ${current ? "current" : ""}`}
         aria-current={current || undefined}
-        aria-expanded={!goes(a) ? shown : undefined}
+        aria-expanded={!goes(a) ? shown || !!list : undefined}
         onClick={a.kind === "filed" ? () => triage(a) : a.kind === "failed" ? () => openFailed(a) : onToggle}
       >
         <span className={`attn-mark attn-${a.kind}`} aria-hidden />
@@ -194,26 +205,53 @@ export function RecordRow({
         )}
       </button>
       {shown && <RecordCard a={a} />}
+      {list && <div className="attn-list">{list}</div>}
     </div>
   );
 }
 
+/** One of an open batch's list (#687): its row, and the card that answers it
+ * while it's picked or tapped open. */
+export function EntryRow({ e, picked, open, current, onToggle }: { e: Entry; picked: boolean; open: boolean; current: boolean; onToggle: () => void }) {
+  const now = useApp((s) => s.now);
+  const { name, where, ask } = entryLine(e);
+  const shown = (open || picked) && !current;
+  return (
+    <div className={`attn-slot ${picked ? "picked" : ""}`} data-pick>
+      <button
+        className={`row attn-row ${picked ? "picked" : ""} ${current ? "current" : ""}`}
+        aria-current={current || undefined}
+        aria-expanded={shown}
+        onClick={onToggle}
+      >
+        <span className="row-main">
+          <span className="row-name">{name}</span>
+          <span className="row-sub">
+            <span className="attn-where">{where} · </span>
+            {ask}
+          </span>
+        </span>
+        <span className="row-age">{age(e.since, now)}</span>
+        <Chevron />
+      </button>
+      {shown && <EntryCard e={e} />}
+    </div>
+  );
+}
+
+const EntryCard = ({ e }: { e: Entry }) =>
+  e.what === "decision" ? <ProposalCard d={e.decision} host={e.host} /> : <LaunchCard offer={e.offer} host={e.host} />;
+
 /** The card that answers a record: Accept · Edit · Reject for a decision, Start or
  * Leave for a ready item, Approve · Edit · Reject for a proposed job, Accept or
- * drop for filed items. */
+ * drop for filed items. A batch's is its oldest's, as in the TUI. */
 export function RecordCard({ a }: { a: RecordItem }) {
   if (a.kind === "filed") return <FiledCard a={a} />;
   if (a.kind === "disk") return <DiskCard a={a} />;
   if (a.kind === "memory") return <MemoryCard a={a} />;
   if (a.kind === "failed") return <FailedCard a={a} />;
-  switch (a.what) {
-    case "decision":
-      return <ProposalCard d={a.decision} host={a.host} />;
-    case "launch":
-      return <LaunchCard offer={a.offer} host={a.host} />;
-    case "job":
-      return <JobProposalCard p={a.proposal} host={a.host} />;
-  }
+  if (a.kind === "job") return <JobProposalCard p={a.proposal} host={a.host} />;
+  return <EntryCard key={a.list[0].key} e={a.list[0]} />;
 }
 
 function LaunchCard({ offer, host }: { offer: LaunchOffer; host: string }) {

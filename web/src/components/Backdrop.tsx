@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { hasRain, packOf, type Look } from "../lib/theme";
 import { useApp } from "../store";
-import { useAttention } from "./Attention";
+import { useNeedsCount } from "./Attention";
 import { Rain } from "./Rain";
 
 /**
@@ -35,7 +35,7 @@ export function Backdrop({ look }: { look: Look }) {
 }
 
 function usePackState(): PackState {
-  const needs = useAttention().length;
+  const needs = useNeedsCount();
   const sessions = useApp((s) => s.sessions);
   const working = sessions.filter((s) => s.exited === null && s.status.state === "working");
   const since = working.map((s) => s.status.since_ms);

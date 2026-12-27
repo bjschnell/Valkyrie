@@ -59,14 +59,14 @@ describe("a proposed job (#522)", () => {
     ]);
   });
 
-  it("is a Decide row in Needs you, after the decisions, saying whose it is", () => {
+  it("is a row of its own in Needs you, after the decisions, saying whose it is", () => {
     const list = attention({ queue: [], proposals: [], launches: [], items: [], jobProposals: [proposal()] });
     expect(list.map((a) => a.key)).toEqual(["j4"]);
     const a = list[0];
-    if (a.kind !== "decide") throw new Error("not a record");
+    if (a.kind !== "job") throw new Error("not a record");
     expect(recordLine(a)).toEqual({ word: "Job", name: "mail", where: "from claude in assistant", ask: "a new job to approve" });
     const change = attention({ queue: [], proposals: [], launches: [], items: [], jobProposals: [proposal({ was: job() })] })[0];
-    if (change.kind !== "decide") throw new Error("not a record");
+    if (change.kind !== "job") throw new Error("not a record");
     expect(recordLine(change).ask).toBe("a change to approve");
     expect(proposer(proposal({ session_name: null }))).toBe("claude");
   });

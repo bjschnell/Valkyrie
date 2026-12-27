@@ -23,7 +23,7 @@ import { useCached } from "../cache";
 import { useRepos } from "./Repos";
 import { MAC } from "./Terminal";
 import type { ChatSettings, Item } from "../proto";
-import { useAttention } from "./Attention";
+import { useNeedsCount } from "./Attention";
 
 const DRAFT_KEY = "valk.compose.draft";
 const REPO_KEY = "valk.compose.repo";
@@ -610,7 +610,7 @@ export function SupervisorLine() {
 
 /** The pane beside the Inbox when nothing is picked: the composer, what's ready, the supervisor's line. */
 export function HomePane() {
-  const needs = useAttention().length;
+  const needs = useNeedsCount();
   return (
     <div className="home-pane">
       <div className="home-center">
