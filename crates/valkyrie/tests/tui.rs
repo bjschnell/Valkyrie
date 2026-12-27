@@ -32,7 +32,7 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
         "j",
         &["filed by agents, not accepted yet", "triage in the backlog"],
     );
-    t.press("jj", &[&at("worker"), "worker here"]);
+    t.press("jjjj", &[&at("worker"), "worker here"]);
     t.press("5", &["1-9 answer a session that asks"]);
     // Tab goes to the next that waits, round to the first.
     t.press("\t", &[&at("asker"), "1-9 answer"]);
@@ -50,8 +50,9 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
     comes(|| t.on.valk(&["todo", "show", "3"]), |s| s.contains("gate"));
     // One `x` asks, any other key keeps it, a second closes it.
     t.press("x", &["close gate? x again closes it"]);
+    // It's the top row, so k leaves the cursor there.
     t.leaves("k", &["x again closes it"]);
-    t.press("\t", &[&at("gate")]);
+    t.sees(&[&at("gate")]);
     t.press("x", &["x again closes it"]);
     t.leaves("x", &["x again closes it"]);
     t.sees(&["3 need you"]);
@@ -271,7 +272,7 @@ fn settings_and_keys_are_changed_on_their_pages_and_kept() {
 fn a_dropped_daemon_is_survived_and_a_lost_one_ends_it() {
     let t = Tui::open("dropped", (120, 36), busy);
     t.sees(&["Home · 4 need you"]);
-    t.press("jjjj", &[&at("worker")]);
+    t.press("jjjjjj", &[&at("worker")]);
     // What's to come back is written down a moment after it starts.
     t.on.saved("plain");
     tui::kill_daemon(&t.on.dir, tui::ON);

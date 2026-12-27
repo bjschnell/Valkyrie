@@ -1,7 +1,8 @@
-//! The home composer (backlog #276): "+ New session" is the Inbox's top row,
-//! and on it you describe a task and start an agent on it, file it to the
-//! backlog, or `#` find a backlog item to start. Never focused until asked
-//! (`/`, `#` or ↩ on the row; `n` is a blank shell), so the single-key grammar stays yours.
+//! The home composer (backlog #276): "+ New session" is a row of the Inbox,
+//! under what waits on you, and on it you describe a task and start an agent on
+//! it, file it to the backlog, or `#` find a backlog item to start. Never focused
+//! until asked (`/`, `#` or ↩ on the row; `n` is a blank shell), so the
+//! single-key grammar stays yours.
 
 use crate::backlog::{self, Lane};
 use crate::next_key;

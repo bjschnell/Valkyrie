@@ -397,3 +397,12 @@ it("shows a waiting record's card in the pane", async () => {
   expect(pane()!.textContent).toContain("Tabs, not spaces");
   expect(item(1)).toBeTruthy();
 });
+
+it("keeps the composer in the pane, and the badge off, with only offers to start (#687)", async () => {
+  await open({ sessions: [] });
+  await page.push(page.home, { t: "items", items: [], launches: [{ id: 3, project: "/r/api", item: 30, number: 12, title: "Login", agent: "codex", why: "next", made: NOON / 1000 }] });
+  await settle();
+  expect(pane()!.textContent).toContain("What's next?");
+  expect(document.title).toBe("Valkyrie");
+  expect(document.querySelector(".nav-badge")).toBeNull();
+});

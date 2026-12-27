@@ -9,7 +9,7 @@ import { HASH } from "../lib/routes";
 import { allDocs, decisionCards, pastSessions, supervisorLog, useApp, watchedNow } from "../store";
 import { fetchMemory } from "./DecisionList";
 import { HostButton } from "./Hosts";
-import { useAttention } from "./Attention";
+import { useNeedsCount } from "./Attention";
 import { Branches, Bubble, Clock, Gear, List, Pin, Plus, Rewind, Tray } from "./icons";
 import { focusComposer } from "./Composer";
 
@@ -91,7 +91,7 @@ export const PAGES = [
 /** The rail's one badge: everything waiting on you, on the Inbox (#251). Nothing
  * else gets a count of its own. */
 function useBadges(): Partial<Record<NavKey, number>> {
-  return { inbox: useAttention().length };
+  return { inbox: useNeedsCount() };
 }
 
 function go(d: Dest) {

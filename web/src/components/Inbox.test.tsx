@@ -52,7 +52,7 @@ const count = (title: string) => section(title)?.querySelector(".count")?.textCo
 const card = (name: string) => [...document.querySelectorAll<HTMLElement>(".card")].find((c) => c.querySelector(".card-name")?.textContent === name)!;
 const row = (name: string) => [...document.querySelectorAll<HTMLElement>(".row")].find((r) => r.querySelector(".row-name")?.textContent?.trim() === name)!;
 const press = async (el: HTMLElement) => (await page.user.click(el), await page.pass());
-const picked = () => document.querySelector("[data-pick].picked, [data-pick]:has(.picked)")?.querySelector(".row-name, .card-name")?.textContent?.trim();
+const picked = () => document.querySelector(".row.picked .row-name, .card-slot.picked .card-name")?.textContent?.trim();
 const alert = (text: string | RegExp) => expect(page.text()).toMatch(text);
 
 afterEach(() => (vi.restoreAllMocks(), closePage()));
@@ -359,8 +359,8 @@ describe("a record", () => {
   it("opens into the card that answers it", async () => {
     await open();
     await page.push(page.home, { t: "proposals", items: [decision] });
-    expect(row("Decision Tabs, not spaces").getAttribute("aria-expanded")).toBe("false");
-    await press(row("Decision Tabs, not spaces"));
+    expect(row("1 decision to review").getAttribute("aria-expanded")).toBe("false");
+    await press(row("1 decision to review"));
     alert("Since Tuesday.");
     await page.click("Accept");
     expect(count("Needs you")).toBe("0");
@@ -374,12 +374,61 @@ describe("a record", () => {
     const offer = { id: 3, project: "/r/api", item: 30, number: 12, title: "Login", agent: "codex", why: "nothing blocks it", made: NOON / 1000 };
     await open({ ready: (p) => (p.home.answers.answer_launch = { t: "text", text: "Left #12" }) });
     await page.push(page.home, { t: "items", items: [], launches: [offer] });
-    await press(row("Ready Login"));
+    // Drawn, but nothing is blocked on it (#687).
+    expect(count("Needs you")).toBe("0");
+    alert("Nothing needs you");
+    await press(row("1 ready to start"));
     alert("#12 Login");
     await page.click("Leave");
     expect(page.toast()).toBe("Left #12");
     await page.click("Start");
     expect(page.home.got("answer_launch").map((m) => [m.id, m.launch])).toEqual([[3, false], [3, true]]);
+  });
+
+  it("that's several opens to their list, each with its card (#687)", async () => {
+    await open();
+    const third = { ...decision, id: 7, title: "Wide tabs", created: decision.created + 5 };
+    await page.push(page.home, { t: "proposals", items: [third, decision, { ...decision, id: 6, title: "No semicolons", created: decision.created + 1 }] });
+    expect(count("Needs you")).toBe("3");
+    const batch = () => row("3 decisions to review") ?? row("2 decisions to review");
+    expect(batch().textContent).toContain("Tabs, not spaces · No semicolons · Wide tabs");
+    expect(row("No semicolons")).toBeUndefined();
+    await press(batch());
+    expect(batch().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    await press(row("No semicolons"));
+    await page.click("Accept");
+    expect(count("Needs you")).toBe("2");
+    expect([row("Tabs, not spaces"), row("Wide tabs")].every(Boolean)).toBe(true);
+    await press(batch());
+    expect(row("Wide tabs")).toBeUndefined();
+  });
+
+  it("that's several is stepped through with the keys, and Esc closes it (#687)", async () => {
+    await open({ size: "desktop" });
+    await page.push(page.home, { t: "proposals", items: [decision, { ...decision, id: 6, title: "No semicolons", created: decision.created + 1 }] });
+    await page.press("j{Enter}");
+    expect(picked()).toBe("2 decisions to review");
+    await page.press("j");
+    expect(picked()).toBe("Tabs, not spaces");
+    alert("Since Tuesday.");
+    await page.press("j");
+    expect(picked()).toBe("No semicolons");
+    await page.press("j");
+    expect(picked()).toBe("Start the orchestrator");
+    await page.press("k");
+    // Closed from inside with a click: the pick goes back to its row.
+    await press(row("2 decisions to review"));
+    expect(picked()).toBe("2 decisions to review");
+    await page.press("{Enter}");
+    expect(row("No semicolons")).toBeTruthy();
+    await page.press("{Escape}");
+    expect(row("No semicolons")).toBeUndefined();
+    // Opened above the pick, it stays on its row.
+    await page.press("jj");
+    expect(picked()).toBe("Start the orchestrator");
+    await press(row("2 decisions to review"));
+    expect(picked()).toBe("Start the orchestrator");
   });
 
   it("frees a full disk, on the host that's low", async () => {
@@ -410,7 +459,7 @@ describe("a record", () => {
     expect(section("Reports")).toBeNull();
     await press(row("Failed job2"));
     expect(page.hash()).toBe("#/report/2");
-    await press(row("Filed 1 item to accept · api"));
+    await press(row("1 item to accept · api"));
     expect(page.hash()).toMatch(/^#\/backlog/);
   });
 });
@@ -503,14 +552,14 @@ describe("the keys", () => {
       seen.push([picked(), page.hash()]);
     }
     expect(seen).toEqual([
-      ["New session", "#/new"],
-      ["Start the orchestrator", "#/s/9"],
       ["s1", "#/s/1"],
       ["ship #4", "#/backlog/40"],
       ["Failed job2", "#/report/2"],
-      ["Decision Tabs, not spaces", ""],
-      ["Filed 1 item to accept · api", expect.stringMatching(/^#\/backlog/)],
+      ["1 decision to review", ""],
+      ["1 item to accept · api", expect.stringMatching(/^#\/backlog/)],
       ["box: not paired on this device", "#/settings/connections@box"],
+      ["New session", "#/new"],
+      ["Start the orchestrator", "#/s/9"],
       ["job1 · done", "#/report/1"],
       ["s1", "#/s/1"],
     ]);

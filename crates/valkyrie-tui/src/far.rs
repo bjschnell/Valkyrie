@@ -76,8 +76,8 @@ pub(crate) enum Row {
     Failed(u64),
     Decide,
     Job(u64),
-    Ready,
     Filed,
+    Ready,
 }
 
 /// The kinds of rows, in the order Needs you draws them.
@@ -90,8 +90,8 @@ pub(crate) enum Kind {
     Failed,
     Decide,
     Job,
-    Ready,
     Filed,
+    Ready,
 }
 
 /// The items agents filed that wait on you, oldest first.
@@ -105,7 +105,8 @@ pub(crate) fn filed(items: &[Item]) -> Vec<&Item> {
 }
 
 impl Needs {
-    /// How many wait: a batched row counts its items, the disks are one.
+    /// How many wait: a batched row counts its items, the disks are one, and the
+    /// offers to start none (#687).
     pub(crate) fn count(&self) -> usize {
         usize::from(!self.disk.is_empty())
             + usize::from(self.memory.is_some())
@@ -114,7 +115,6 @@ impl Needs {
             + self.failed.len()
             + self.decisions.len()
             + self.jobs.len()
-            + self.launches.len()
             + self.filed.len()
     }
 

@@ -24,8 +24,8 @@ import { MAC, useDesktop, useWide } from "./components/Terminal";
 import { chord, chordTarget } from "./lib/chords";
 import { useSectionKeys } from "./lib/sectionKeys";
 import { showNeeds } from "./lib/badge";
-import { isRecord, RecordCard, useAttention } from "./components/Attention";
-import { waitingSessions } from "./lib/attention";
+import { isRecord, RecordCard, useAttention, type RecordItem } from "./components/Attention";
+import { needsCount, waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
 import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parsePairHash, parseThing, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
@@ -289,9 +289,9 @@ export function App() {
   }
   const paired = !!token && status !== "unpaired" && status !== "outdated";
   // Who needs you, on the app icon and the tab title (#187): the attention
-  // queue's one number, sessions and records alike (#251).
+  // queue's one number, sessions and records alike (#251, #687).
   const attn = useAttention();
-  const needs = attn.length;
+  const needs = needsCount(attn);
   // The waiting sessions in the queue's order, for Alt+N's key handler.
   const waitingNow = useRef<number[]>([]);
   waitingNow.current = waitingSessions(attn);
@@ -412,7 +412,8 @@ export function App() {
       .filter((id) => s.sessions.some((x) => x.id === id && x.kind !== "chat"))
       .join(","),
   );
-  const topRecord = attn.find(isRecord);
+  // Offers to start wait on nobody, so with only those it's the composer (#687).
+  const topRecord = attn.find((a): a is RecordItem => isRecord(a) && a.kind !== "ready");
   useEffect(() => {
     if (!wide || !paired || (at.page !== "inbox" && at.page !== "session")) return;
     if (shownHost !== HOME) return;
