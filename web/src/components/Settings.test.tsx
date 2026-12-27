@@ -334,6 +334,11 @@ describe("updates and reviews", () => {
     expect(within(section("Updates")).getByRole("status").textContent).toBe("Couldn't change itagents can't");
   });
 
+  it("says when updates and features couldn't be read, not that a change failed", async () => {
+    await open({ updates: new Error("too old"), reviews: new Error("too old") });
+    for (const name of ["Updates", "Features"]) expect(within(section(name)).getByRole("status").textContent).toBe("Couldn't read ittoo old");
+  });
+
   it("turns the second look at pull requests on and off, or says why not", async () => {
     await open();
     says({ reviews: "on" });
