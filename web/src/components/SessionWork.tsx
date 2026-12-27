@@ -2,10 +2,12 @@ import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { bootOn, closeOut, itemsOn, sessionsOn, useApp } from "../store";
 import { HOME } from "../lib/fleet";
 import { itemHash } from "../lib/routes";
-import { sessionWork, workLeft, workState, workTally } from "../lib/backlog";
+import { sessionWork, workLeft, workTally } from "../lib/backlog";
+import { flagsIn, workState } from "../lib/flow";
 import { closeOut as offered } from "../lib/wrap";
-import type { CloseAct, Item, SessionInfo } from "../proto";
+import type { CloseAct, Item, QueueItem, SessionInfo } from "../proto";
 
+const NO_QUEUE: QueueItem[] = [];
 const OPEN_KEY = "valk.sessionWork.open";
 
 function keptOpen(): boolean {
@@ -34,6 +36,8 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   const items = useApp((s) => itemsOn(s, host));
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
+  const queue = useApp((s) => (host === HOME ? s.queue : (s.hosts[host]?.queue ?? NO_QUEUE)));
+  const flags = useMemo(() => flagsIn(queue), [queue]);
   const openItem = (item: Item) => (location.hash = itemHash(item.id, host));
   const work = useMemo(() => sessionWork(items, boot, session), [items, boot, session]);
   const info = sessions.find((s) => s.id === session);
@@ -47,7 +51,7 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   };
   const left = workLeft(work);
   const clear = left === 0 && (!work.item || done(work.item));
-  const head = work.item ? workState(work.item, items, sessions, boot) : null;
+  const head = work.item ? workState(work.item, items, sessions, boot, flags) : null;
 
   // j/k move down the rows, Enter opens one (a button's own), Esc folds it up.
   const keys = (e: KeyboardEvent<HTMLUListElement>) => {
@@ -96,7 +100,7 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
             </li>
           )}
           {work.rows.map(({ role, item }) => {
-            const st = workState(item, items, sessions, boot);
+            const st = workState(item, items, sessions, boot, flags);
             return (
               <li key={item.id}>
                 <button className={`work-row ${done(item) ? "done" : ""}`} onClick={() => openItem(item)}>

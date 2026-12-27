@@ -70,7 +70,7 @@ describe("flow", () => {
       [3, "Next"],
       [4, "After #402"],
     ]);
-    expect(tally(p)).toEqual([{ state: "working", text: "1 working" }]);
+    expect(tally(p)).toEqual([{ state: "working", text: "1 running" }]);
     expect([alone.kind, alone.root.id]).toEqual(["single", 6]);
   });
 
@@ -100,13 +100,13 @@ describe("flow", () => {
     // Its turn over, what it left is yours, and it waits for news.
     expect(states(session(9, "idle")).slice(0, 2)).toEqual([
       ["needs", "merge PR #12"],
-      ["stopped", "its turn ended"],
+      ["review", "its turn ended"],
     ]);
     expect(at(session(9, "idle")).orchestrator?.state).toBe("waiting");
     // Just stopped, it can still be woken for them; not at a dialog of its own.
     const soon = (state: AgentState) => at(session(9, state), 60_000 + 5 * 60_000).branches.map((b) => b.state);
     expect(soon("idle")).toEqual(["waiting", "waiting", "needs"]);
-    expect(soon("needs_input")).toEqual(["needs", "stopped", "needs"]);
+    expect(soon("needs_input")).toEqual(["needs", "review", "needs"]);
   });
 
   it("holds the merge of a piece until its review settles, then its orchestrator gets to it first", () => {
@@ -143,20 +143,20 @@ describe("flow", () => {
 
   it("says working only while a turn runs", () => {
     const at = (state: AgentState) => one(seen([on(1, 8)], [session(8, state)]));
-    expect(at("working")).toEqual([1, "working", "Working 5m"]);
+    expect(at("working")).toEqual([1, "working", "Running 5m"]);
     expect(at("stale")).toEqual([1, "stopped", "Stopped 5m ago, no output"]);
-    expect(at("idle")).toEqual([1, "stopped", "Stopped 5m ago, its turn ended"]);
+    expect(at("idle")).toEqual([1, "review", "To review"]);
     expect(at("paused")[2]).toBe("Waiting: rate limit to reset");
     expect(at("needs_input")[2]).toBe("You: answer its question");
     expect(at("blocked")[1]).toBe("blocked");
-    expect(one(seen([on(1, 8)]))[2]).toBe("Stopped, no agent on it");
+    expect(one(seen([on(1, 8)]))[2]).toBe("To review");
   });
 
   it("takes the live status for what it does, and the last wrap-up for its stage", () => {
     const wrap = (stage: "verifying" | "planning", at_ms = 20_000) => ({ stage, at_ms, was: true });
     const at = (over: Partial<SessionInfo>) => one(seen([on(1, 8)], [session(8, "working", over)]));
-    expect(at({ wrap: wrap("verifying") })[2]).toBe("Working 5m, verifying");
-    expect(at({ wrap: wrap("verifying"), report: "tests 41/50" })[2]).toBe("Working 5m, tests 41/50");
+    expect(at({ wrap: wrap("verifying") })[2]).toBe("Running 5m, verifying");
+    expect(at({ wrap: wrap("verifying"), report: "tests 41/50" })[2]).toBe("Running 5m, tests 41/50");
     expect(at({ wrap: wrap("planning") })[0]).toBe(0);
     expect(at({ wrap: wrap("planning", 5_000) })[0]).toBe(1);
   });
@@ -172,6 +172,7 @@ describe("flow", () => {
     expect(one(seen([it5], [], { prs: [watched(5, "red")] }))[1]).toBe("blocked");
     expect(one(seen([it5]))[2]).toBe("Waiting: PR #5 open");
     expect(one(seen([{ ...it5, pr_closed: true }]))).toEqual([1, "stopped", "Stopped, PR closed without merging"]);
+    expect(one(seen([{ ...it5, pr_closed: true }], [session(8, "idle")]))[2]).toBe("Stopped 5m ago, PR closed without merging");
     expect(one(seen([{ ...it5, pr_merged: true }]))).toEqual([3, "done", "Merged 5m ago"]);
   });
 
@@ -201,6 +202,9 @@ describe("flow", () => {
     const s = seen([on(1, 8)], [session(8, "review_ready", { work: stalled })]);
     expect(one(s)[2]).toBe("Stopped 5m ago, commits not pushed");
     expect(one({ ...s, flags: new Map([[8, "PR #5 conflicts with main"]]) })[2]).toBe("Blocked: PR #5 conflicts with main");
+    // A turn running doesn't hide it; a dialog comes first.
+    const flagged = (state: AgentState) => one(seen([on(1, 8)], [session(8, state)], { flags: new Map([[8, "CI red"]]) }))[1];
+    expect([flagged("working"), flagged("needs_input")]).toEqual(["blocked", "needs"]);
   });
 
   it("doesn't let a session gone on to another item speak for this one", () => {
@@ -213,7 +217,8 @@ describe("flow", () => {
     expect(handover(p.branches[0])).toBe("Leaves its agent to work");
     expect(p.unstarted.map((i) => handoverUnstarted(i, items))).toEqual(["Starts an agent on it", "Starts an agent after #402"]);
     const [gone] = flow(seen([item(1), on(2, 8, { parent: 1 })]));
-    expect(handover(gone.branches[0])).toBe("Starts an agent on it again");
+    expect(handover(gone.branches[0])).toBe("Reads what its agent left, then carries it on or brings it to you");
+    expect(handover({ ...gone.branches[0], state: "stopped" })).toBe("Starts an agent on it again");
     const mine = item(4, { parent: 1, mine: true, blocked_by: [2] });
     expect(handover({ ...gone.branches[0], item: mine })).toBe(KEPT_DOES);
     expect(handoverUnstarted(mine, items)).toBe(KEPT_DOES);

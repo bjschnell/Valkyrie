@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
-use valkyrie_proto::flow::{Panel, Seen, flow};
+use valkyrie_proto::flow::{FlowState, Panel, Seen, flow};
 use valkyrie_proto::{
     AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
     PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
@@ -133,20 +133,73 @@ pub(crate) fn lane(item: &Item, sessions: &[SessionInfo], boot: u64) -> Lane {
     }
 }
 
-/// Where an item stands, in the words the web board has (`rowState`, backlog #578),
-/// and in its lane's color.
-pub(crate) fn work_state(
-    item: &Item,
-    all: &[Item],
-    sessions: &[SessionInfo],
-    boot: u64,
-    t: &Theme,
-) -> (String, style::Color) {
-    let lane = lane(item, sessions, boot);
-    (state_word(item, lane, all), lane.color(t))
+/// Where work under way stands, as Flow has it (backlog #688), with the first words of
+/// the supervisor's flag when that's what blocks it.
+pub(crate) struct Stands {
+    pub(crate) state: FlowState,
+    flag: Option<String>,
 }
 
-fn state_word(item: &Item, lane: Lane, all: &[Item]) -> String {
+/// `None` for an item nobody has started, or a finished one: its lane says it all.
+pub(crate) fn stands(item: &Item, seen: &Seen) -> Option<Stands> {
+    let b = valkyrie_proto::flow::stands(item, seen)?;
+    let flag = b
+        .session
+        .filter(|_| b.state == FlowState::Blocked)
+        .and_then(|s| seen.flags.get(&s.id))
+        .map(|f| f.split(':').next().unwrap_or(f).to_owned());
+    Some(Stands {
+        state: b.state,
+        flag,
+    })
+}
+
+/// What a list with no pull requests' checks works states out from: one that's open
+/// says so, and Flow says whose move it is.
+pub(crate) fn seen<'a>(
+    items: &'a [Item],
+    sessions: &'a [SessionInfo],
+    boot: u64,
+    flags: &'a HashMap<SessionId, String>,
+) -> Seen<'a> {
+    Seen {
+        items,
+        sessions,
+        boot,
+        flags,
+        prs: &[],
+        now_ms: 0,
+    }
+}
+
+/// Where an item stands, in the words and color Flow and the web have (`rowState`,
+/// backlog #578).
+pub(crate) fn work_state(item: &Item, seen: &Seen, t: &Theme) -> (String, style::Color) {
+    let lane = lane(item, seen.sessions, seen.boot);
+    let at = stands(item, seen);
+    (
+        state_word(item, lane, seen.items, at.as_ref()),
+        state_color(item, lane, at.as_ref(), t),
+    )
+}
+
+/// Its pull request is open and it's nobody's move, as far as these lists know.
+fn pr_waits(item: &Item, at: &Stands) -> bool {
+    at.state == FlowState::Waiting && item.pr.is_some() && !item.pr_closed
+}
+
+pub(crate) fn state_word(item: &Item, lane: Lane, all: &[Item], at: Option<&Stands>) -> String {
+    if let Some(at) = at {
+        return match at.state {
+            FlowState::Waiting if pr_waits(item, at) => match item.pr.as_deref().map(pr_number) {
+                Some(n) if n.starts_with('#') => format!("PR {n} open"),
+                _ => "PR open".into(),
+            },
+            FlowState::Blocked => at.flag.clone().unwrap_or_else(|| "blocked".into()),
+            FlowState::Done => "merged".into(),
+            state => state.tally_word(1).into(),
+        };
+    }
     match lane {
         Lane::Done => item.status.as_str().into(),
         Lane::Backlog if item.status == ItemStatus::Proposed => Lane::Proposed.title().into(),
@@ -155,13 +208,15 @@ fn state_word(item: &Item, lane: Lane, all: &[Item]) -> String {
             [one] => format!("after {one}"),
             [one, rest @ ..] => format!("after {one} +{}", rest.len()),
         },
-        Lane::Review if item.pr_closed => "PR closed".into(),
-        Lane::Review => match item.pr.as_deref().map(pr_number) {
-            Some(n) if n.starts_with('#') => format!("PR {n} open"),
-            Some(_) => "PR open".into(),
-            None => "to review".into(),
-        },
         _ => lane.title().into(),
+    }
+}
+
+pub(crate) fn state_color(item: &Item, lane: Lane, at: Option<&Stands>, t: &Theme) -> style::Color {
+    match at {
+        Some(at) if pr_waits(item, at) => t.done,
+        Some(at) => crate::flow::color(at.state, t),
+        None => lane.color(t),
     }
 }
 
@@ -718,7 +773,7 @@ pub(crate) struct Page {
     unfolded: HashSet<u32>,
     /// For the Flow stop: the PR poll's last read, asked for while it's shown.
     pub(crate) prs: Vec<WatchedPr>,
-    /// The reasons of the supervisor's flags, by session, for Flow and Features.
+    /// The reasons of the supervisor's flags, by session.
     pub(crate) flags: HashMap<SessionId, String>,
     /// The features with open pieces, each with whether a second agent reviews
     /// their pull requests (`reviewed`), as of the last keys.
@@ -1673,6 +1728,7 @@ impl Page {
         let trees = self.filter == Filter::Features;
         // Worked out once a draw: every row asks.
         let feats = valkyrie_proto::features(all);
+        let seen = seen(all, sessions, boot, &self.flags);
         if in_flow {
             let panels = self.panels(all, sessions, boot);
             let drawn = crate::flow::draw(&panels, self.cursor, list.width, now, t);
@@ -1740,10 +1796,12 @@ impl Page {
                     waits && (*l != Lane::Backlog || item.blocked_by != [first.id])
                 })
                 .map(|first| first_says(item, first, all));
+            let at = stands(item, &seen);
             lines.push(item_line(
                 item,
                 *lane,
-                &state_word(item, *lane, all),
+                &state_word(item, *lane, all, at.as_ref()),
+                state_color(item, *lane, at.as_ref(), t),
                 &group_tag(item, &feats),
                 hint.as_deref().unwrap_or(""),
                 usual.as_deref(),
@@ -1791,16 +1849,19 @@ impl Page {
                 .as_ref()
                 .filter(|(id, updated, _)| *id == item.id && *updated == item.updated)
                 .and_then(|(_, _, f)| f.as_ref());
-            // Work's Features tab keeps its own words; the board says the chain below.
-            let (said, blocked) = if trees {
+            // Work's Features tab says what it waits on; the board, the chain below.
+            let at = stands(item, &seen);
+            let (said, blocked) = if trees && at.is_none() {
                 (None, tags(item, &item.blocked_by, all))
             } else {
-                (Some(state_word(item, *lane, all)), Vec::new())
+                let word = state_word(item, *lane, all, at.as_ref());
+                (Some(word), Vec::new())
             };
             let mut text = detail_lines(
                 item,
                 *lane,
                 said.as_deref(),
+                !trees,
                 live(item, sessions, boot),
                 facts,
                 &blocked,
@@ -1813,7 +1874,7 @@ impl Page {
             let group = if shown {
                 Vec::new()
             } else {
-                feature_lines(item, &feats, all, sessions, boot, t)
+                feature_lines(item, &feats, &seen, t)
             };
             let at = text.len().min(2);
             text.splice(at..at, group);
@@ -2051,26 +2112,19 @@ fn group_tag(item: &Item, feats: &[Feature]) -> String {
 /// The detail pane's say on `item`'s feature (backlog #408): how far it is and
 /// what's next, then its whole tree, each item with where it stands, `item`
 /// marked.
-fn feature_lines(
-    item: &Item,
-    feats: &[Feature],
-    all: &[Item],
-    sessions: &[SessionInfo],
-    boot: u64,
-    t: &Theme,
-) -> Vec<Line<'static>> {
+fn feature_lines(item: &Item, feats: &[Feature], seen: &Seen, t: &Theme) -> Vec<Line<'static>> {
     let Some(f) = feats.iter().find(|f| f.contains(item.id)) else {
         return Vec::new();
     };
     let (done, of) = f.progress();
-    let next = f.next(all);
+    let next = f.next(seen.items);
     let mut head = format!(" feature {done}/{of} done");
     if let Some(n) = next {
         head.push_str(&format!(" · next #{}", n.number));
     }
     let mut out = vec![Line::from(head.fg(t.accent).bold())];
     for (depth, i) in &f.nodes {
-        let (word, color) = work_state(i, all, sessions, boot, t);
+        let (word, color) = work_state(i, seen, t);
         let mark = if i.id == item.id { "›" } else { " " };
         let fg = if i.closed() { t.muted } else { t.fg };
         out.push(Line::from(vec![
@@ -2126,7 +2180,7 @@ fn heading_says(lane: Lane, state: &str) -> bool {
         )
 }
 
-/// `state`: where it stands, as `state_word` has it, left out where the heading says
+/// `state`: where it stands, as `state_word` and `state_color` have it, left out where the heading says
 /// it. `usual`: the folder the page's title names, so the row doesn't. `hint`: what to start first, said
 /// where the title keeps `TITLE_MIN` columns, without the folder if it must.
 #[allow(clippy::too_many_arguments)]
@@ -2134,6 +2188,7 @@ fn item_line(
     item: &Item,
     lane: Lane,
     state: &str,
+    color: style::Color,
     group: &str,
     hint: &str,
     usual: Option<&str>,
@@ -2150,7 +2205,7 @@ fn item_line(
     let (state, state_fg) = if item.status == ItemStatus::Proposed {
         (Lane::Proposed.title(), Lane::Proposed.color(t))
     } else {
-        (state, lane.color(t))
+        (state, color)
     };
     let state = match heading_says(lane, state) {
         true => String::new(),
@@ -2250,29 +2305,29 @@ fn typing_line(typing: &Typing, width: usize, t: &Theme) -> Line<'static> {
 }
 
 /// The selected item in full: its state (`said`, or its lane's name), body, facts and
-/// notes.
+/// notes. `board`: it's read on the board, not on Work's tabs.
 #[allow(clippy::too_many_arguments)]
 fn detail_lines(
     item: &Item,
     lane: Lane,
     said: Option<&str>,
+    board: bool,
     live: Option<&SessionInfo>,
     facts: Option<&ItemFacts>,
     blocked: &[String],
     now: u64,
     t: &Theme,
 ) -> Vec<Line<'static>> {
+    let word = said.unwrap_or(lane.title());
     let mut out = vec![
         Line::from(vec![
             format!(" #{} ", item.number).fg(t.muted),
             item.title.clone().fg(t.fg).bold(),
         ]),
         Line::from(vec![
-            format!(" {} ", said.unwrap_or(lane.title()))
-                .fg(t.dim())
-                .bold(),
+            format!(" {word} ").fg(t.dim()).bold(),
             match (
-                said.is_none() && lane == Lane::Review && item.pr.is_some(),
+                lane == Lane::Review && item.pr.is_some() && !word.starts_with("PR "),
                 item.pr_closed,
             ) {
                 (true, true) => "· PR closed ".fg(t.muted),
@@ -2316,8 +2371,8 @@ fn detail_lines(
             " K keeps it for yourself, with no separate review of its PR".fg(t.muted),
         ));
     }
-    // Not on Work's tabs (`said` is None there): the order is the board's.
-    if said.is_some() && item.place.is_some() && !item.closed() {
+    // Not on Work's tabs: the order is the board's.
+    if board && item.place.is_some() && !item.closed() {
         out.push(Line::from(
             " placed by you: P puts it back in priority order".fg(t.muted),
         ));
@@ -2398,10 +2453,11 @@ mod tests {
             ..item(4, 0)
         };
         let t = crate::theme::DRACULA;
-        let text: Vec<String> = detail_lines(&piece, Lane::Backlog, None, None, None, &[], 0, &t)
-            .iter()
-            .map(|l| l.to_string())
-            .collect();
+        let text: Vec<String> =
+            detail_lines(&piece, Lane::Backlog, None, false, None, None, &[], 0, &t)
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
         assert_eq!(
             text[2], " by claude, accepted via plan (doc 21)",
             "{text:?}"
@@ -2916,17 +2972,19 @@ mod tests {
         };
         assert_eq!(lane(&untaken, &[], 7), Lane::Proposed);
         let t = crate::theme::DRACULA;
-        let text: Vec<String> = detail_lines(&filed, Lane::Running, None, None, None, &[], 0, &t)
-            .iter()
-            .map(|l| l.to_string())
-            .collect();
+        let text: Vec<String> =
+            detail_lines(&filed, Lane::Running, None, false, None, None, &[], 0, &t)
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
         assert!(text[2].contains("agent-filed by claude"), "{text:?}");
         // Its row says it still waits on the user's accept, in any lane (#435).
         let row = |item: &Item, lane| -> String {
             item_line(
                 item,
                 lane,
-                &state_word(item, lane, &[]),
+                &state_word(item, lane, &[], None),
+                lane.color(&t),
                 "",
                 "",
                 None,
@@ -3018,10 +3076,11 @@ mod tests {
         };
         assert_eq!(lane(&shipped, &[], 7), Lane::Done);
         let t = crate::theme::DRACULA;
-        let text: Vec<String> = detail_lines(&pr(1), Lane::Review, None, None, None, &[], 0, &t)
-            .iter()
-            .map(|l| l.to_string())
-            .collect();
+        let text: Vec<String> =
+            detail_lines(&pr(1), Lane::Review, None, false, None, None, &[], 0, &t)
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
         assert!(text[1].contains("review · PR open"), "{text:?}");
     }
 
@@ -3079,6 +3138,7 @@ mod tests {
                 i,
                 Lane::Backlog,
                 None,
+                false,
                 None,
                 None,
                 &[],
@@ -3100,6 +3160,7 @@ mod tests {
                 &piece,
                 Lane::Backlog,
                 "ready",
+                Lane::Backlog.color(&t),
                 " ↳#1",
                 "",
                 None,
@@ -3423,10 +3484,11 @@ mod tests {
             pr: Some(pr.into()),
             ..item(1, 1)
         };
-        let text: Vec<String> = detail_lines(&taken, Lane::Review, None, None, None, &[], 0, &t)
-            .iter()
-            .map(|l| l.to_string())
-            .collect();
+        let text: Vec<String> =
+            detail_lines(&taken, Lane::Review, None, false, None, None, &[], 0, &t)
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
         assert!(text.contains(&format!(" pr: {pr}")), "{text:?}");
     }
 
@@ -3692,7 +3754,7 @@ mod tests {
         );
         assert_eq!(group_tag(&numbered(13, 4), &feats), "");
         let text = |i: &Item| -> Vec<String> {
-            feature_lines(i, &feats, &all, &[], 7, &t)
+            feature_lines(i, &feats, &seen(&all, &[], 7, &HashMap::new()), &t)
                 .iter()
                 .map(|l| l.to_string())
                 .collect()
@@ -3711,14 +3773,114 @@ mod tests {
         assert!(text(&numbered(13, 4)).is_empty());
     }
 
+    /// Backlog #688: the same item has the same word and color on all three screens.
+    #[test]
+    fn an_item_reads_the_same_in_backlog_flow_and_features() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use valkyrie_proto::{Work, WorkSide};
+        let t = &crate::theme::DRACULA;
+        let on = |state| Some(session(4, state));
+        let mut stalled = session(4, AgentState::ReviewReady);
+        stalled.work = Some(Work {
+            side: Some(WorkSide::Stalled),
+            line: "stalled: uncommitted changes".into(),
+            ..Work::default()
+        });
+        let pr = "https://github.com/o/r/pull/9".to_owned();
+        let with = |f: &dyn Fn(&mut Item)| {
+            let mut spike = item(2, 1);
+            spike.kind = ItemKind::Spike;
+            spike.parent = Some(1);
+            spike.sessions = vec![4];
+            f(&mut spike);
+            spike
+        };
+        let plain = || with(&|_| ());
+        let closed = with(&|i| (i.pr, i.pr_closed) = (Some(pr.clone()), true));
+        let merged = with(&|i| (i.pr, i.pr_merged) = (Some(pr.clone()), true));
+        for (spike, live, word, color) in [
+            // Finished, with no pull request: its agent there, then gone.
+            (plain(), on(AgentState::ReviewReady), "to review", t.done),
+            (plain(), on(AgentState::Idle), "to review", t.done),
+            (plain(), None, "to review", t.done),
+            // Ended partway.
+            (plain(), on(AgentState::Interrupted), "stopped", t.stopped),
+            (plain(), on(AgentState::Stale), "stopped", t.stopped),
+            (plain(), Some(stalled), "stopped", t.stopped),
+            (closed, None, "stopped", t.stopped),
+            (merged, None, "merged", t.done),
+            (plain(), on(AgentState::Working), "running", t.working),
+            (plain(), on(AgentState::Blocked), "blocked", t.blocked),
+            (plain(), on(AgentState::NeedsInput), "needs you", t.needs),
+        ] {
+            let sessions: Vec<SessionInfo> = live.into_iter().collect();
+            let all = [item(1, 1), spike.clone()];
+            let said = |filter, flow: &str| {
+                let page = Page {
+                    filter,
+                    ..Page::default()
+                };
+                let rows = match filter {
+                    Filter::Flow => page.flow_rows(&all, &sessions, 7),
+                    Filter::Features => page.feature_rows(&all, &sessions, 7),
+                    _ => rows(&all, &sessions, 7),
+                };
+                let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+                terminal
+                    .draw(|f| page.draw(f, &rows, &all, &sessions, 7, 0, t))
+                    .unwrap();
+                let buffer = terminal.backend().buffer().clone();
+                let lines = buffer.content().chunks(140).map(|r| {
+                    let text: Vec<&str> = r.iter().map(|c| c.symbol()).collect();
+                    (text, r)
+                });
+                // The word somewhere on the screen, in its color.
+                lines.into_iter().any(|(text, cells)| {
+                    (0..text.len())
+                        .any(|at| text[at..].concat().starts_with(flow) && cells[at].fg == color)
+                })
+            };
+            let mut flow = word.to_owned();
+            flow[..1].make_ascii_uppercase();
+            if word == "needs you" {
+                flow = "You:".into();
+            }
+            let case = format!("{word}: {:?}", sessions.first().map(|s| s.status.state));
+            assert!(said(Filter::Flow, &flow), "Flow, {case}");
+            assert!(said(Filter::Features, word), "Features, {case}");
+            // The board's heading says `to review` and the like for its row.
+            let lane = lane(&spike, &sessions, 7);
+            let seen = [item(1, 1), spike.clone()];
+            let flags = HashMap::new();
+            let board = work_state(&spike, &super::seen(&seen, &sessions, 7, &flags), t);
+            assert_eq!(board, (word.to_owned(), color), "Backlog, {case}");
+            assert!(
+                heading_says(lane, word) || said(Filter::All, word),
+                "Backlog, {case}"
+            );
+        }
+    }
+
     #[test]
     fn each_row_shows_its_state_and_still_fits_the_width() {
         let t = crate::theme::DRACULA;
         for lane in Lane::ORDER {
             for width in [40u16, 80] {
                 let one = item(1, 1);
-                let word = state_word(&one, lane, &[]);
-                let line = item_line(&one, lane, &word, " ↳#2", "", None, true, width, &t);
+                let word = state_word(&one, lane, &[], None);
+                let line = item_line(
+                    &one,
+                    lane,
+                    &word,
+                    lane.color(&t),
+                    " ↳#2",
+                    "",
+                    None,
+                    true,
+                    width,
+                    &t,
+                );
                 let text = line.to_string();
                 assert_eq!(
                     text.contains(&word),
@@ -3966,11 +4128,12 @@ mod tests {
         // The row keeps only what's still open of what it waits on.
         assert_eq!(rows[2].1.blocked_by, [3]);
         let t = crate::theme::DRACULA;
-        let word = state_word(&rows[2].1, Lane::Backlog, &all);
+        let word = state_word(&rows[2].1, Lane::Backlog, &all, None);
         let line: String = item_line(
             &rows[2].1,
             Lane::Backlog,
             &word,
+            Lane::Backlog.color(&t),
             "",
             "",
             None,
@@ -4063,6 +4226,7 @@ mod tests {
                 i,
                 Lane::Backlog,
                 Some("ready"),
+                true,
                 None,
                 None,
                 &[],

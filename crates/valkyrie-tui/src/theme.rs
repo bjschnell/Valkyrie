@@ -21,15 +21,17 @@ pub struct Theme {
     pub fg: Color,
     /// The faint text level: kinds, priorities, repos, ids, ages.
     pub muted: Color,
-    // A theme is a skin: these nine tokens (spec: Marks and color) are all that
-    // carry meaning. `needs`, `blocked`, `done` and `working` are the ask, stuck,
-    // finished and working states; `accent` is decisions, selection, keys in hints
+    // A theme is a skin: these ten tokens (spec: Marks and color) are all that
+    // carry meaning. `needs`, `blocked`, `stopped`, `done` and `working` are the ask,
+    // stuck, ended partway, finished and working states; `accent` is decisions, selection, keys in hints
     // and the active section; `fg`, `secondary()`, `dim()` and `muted` (faint) are
     // the four text levels. Nothing else changes with state.
     /// Brand color: the logo, the selection marker, keys in hints, decisions.
     pub accent: Color,
     pub needs: Color,
     pub blocked: Color,
+    /// Work that ended partway: the web's `--interrupted`, the same in each look.
+    pub stopped: Color,
     pub done: Color,
     pub working: Color,
     /// Digital rain in these colors falls through the home screen's empty rows,
@@ -74,6 +76,7 @@ pub const DRACULA: Theme = Theme {
     accent: hex(0xbd93f9),
     needs: hex(0xf1fa8c),
     blocked: hex(0xff5555),
+    stopped: hex(0xffb86c),
     done: hex(0x50fa7b),
     working: hex(0x8be9fd),
     rain: None,
@@ -111,6 +114,7 @@ pub const CYBERPUNK: Theme = Theme {
     accent: hex(0xff2a6d),
     needs: hex(0xf9f002),
     blocked: hex(0xff003c),
+    stopped: hex(0xff9e00),
     done: hex(0x00ff9f),
     working: hex(0x05d9e8),
     rain: Some(Rain {
@@ -152,6 +156,7 @@ pub const BLACKOUT: Theme = Theme {
     accent: hex(0xc9a7ff),
     needs: hex(0xfff3a0),
     blocked: hex(0xff8a9e),
+    stopped: hex(0xffc39e),
     done: hex(0x8dffbf),
     working: hex(0x9ae6ff),
     rain: None,
@@ -189,6 +194,7 @@ pub const CATPPUCCIN: Theme = Theme {
     accent: hex(0xcba6f7),
     needs: hex(0xf9e2af),
     blocked: hex(0xf38ba8),
+    stopped: hex(0xfab387),
     done: hex(0xa6e3a1),
     working: hex(0x89dceb),
     rain: None,
@@ -226,6 +232,7 @@ pub const NORD: Theme = Theme {
     accent: hex(0x88c0d0),
     needs: hex(0xebcb8b),
     blocked: hex(0xbf616a),
+    stopped: hex(0xd18a74),
     done: hex(0xa3be8c),
     working: hex(0x81a1c1),
     rain: None,
@@ -263,6 +270,7 @@ pub const GRUVBOX: Theme = Theme {
     accent: hex(0xfe8019),
     needs: hex(0xfabd2f),
     blocked: hex(0xfb4934),
+    stopped: hex(0x8ec07c),
     done: hex(0xb8bb26),
     working: hex(0x83a598),
     rain: None,
@@ -300,6 +308,7 @@ pub const TOKYONIGHT: Theme = Theme {
     accent: hex(0x7aa2f7),
     needs: hex(0xe0af68),
     blocked: hex(0xf7768e),
+    stopped: hex(0xff9e64),
     done: hex(0x9ece6a),
     working: hex(0x7dcfff),
     rain: None,
@@ -337,6 +346,7 @@ pub const MATRIX: Theme = Theme {
     accent: hex(0x00ff41),
     needs: hex(0xd8ff3e),
     blocked: hex(0xff3b3b),
+    stopped: hex(0xffb000),
     done: hex(0x00ff41),
     working: hex(0x3dffd2),
     rain: Some(Rain {
@@ -378,6 +388,7 @@ pub const VIOLET: Theme = Theme {
     accent: hex(0xc8b4ff),
     needs: hex(0xffe8a6),
     blocked: hex(0xff7d9c),
+    stopped: hex(0xffc59c),
     done: hex(0xa9f0d1),
     working: hex(0xa3d4ff),
     rain: Some(Rain {
@@ -420,6 +431,7 @@ pub const VALKYRIE: Theme = Theme {
     accent: hex(0x9d6bff),
     needs: hex(0xffe36e),
     blocked: hex(0xff4d6d),
+    stopped: hex(0xff9e5e),
     done: hex(0x39ff7a),
     working: hex(0xc77dff),
     rain: Some(Rain {
@@ -463,6 +475,7 @@ pub const NETRUNNER: Theme = Theme {
     accent: hex(0x00f0ff),
     needs: hex(0xfff700),
     blocked: hex(0xff1e3c),
+    stopped: hex(0xff8a00),
     done: hex(0x39ff14),
     working: hex(0x8a5cff),
     rain: Some(Rain {
@@ -504,6 +517,7 @@ pub const SOLARIZED: Theme = Theme {
     accent: hex(0x268bd2),
     needs: hex(0xb58900),
     blocked: hex(0xdc322f),
+    stopped: hex(0xe8652e),
     done: hex(0x859900),
     working: hex(0x2aa198),
     rain: None,
@@ -541,6 +555,7 @@ pub const ONEDARK: Theme = Theme {
     accent: hex(0x61afef),
     needs: hex(0xe5c07b),
     blocked: hex(0xe06c75),
+    stopped: hex(0xd19a66),
     done: hex(0x98c379),
     working: hex(0x56b6c2),
     rain: None,
@@ -578,6 +593,7 @@ pub const ROSEPINE: Theme = Theme {
     accent: hex(0xc4a7e7),
     needs: hex(0xf6c177),
     blocked: hex(0xeb6f92),
+    stopped: hex(0xea9a97),
     done: hex(0x9ccfd8),
     working: hex(0x3e8fb0),
     rain: None,
@@ -615,6 +631,7 @@ pub const MONOKAI: Theme = Theme {
     accent: hex(0x66d9ef),
     needs: hex(0xe6db74),
     blocked: hex(0xf92672),
+    stopped: hex(0xfd971f),
     done: hex(0xa6e22e),
     working: hex(0xae81ff),
     rain: None,
@@ -652,6 +669,7 @@ pub const SOLARIZEDLIGHT: Theme = Theme {
     accent: hex(0x268bd2),
     needs: hex(0xb58900),
     blocked: hex(0xdc322f),
+    stopped: hex(0xb64314),
     done: hex(0x859900),
     working: hex(0x2aa198),
     rain: None,
@@ -689,6 +707,7 @@ pub const CATPPUCCINLATTE: Theme = Theme {
     accent: hex(0x8839ef),
     needs: hex(0xdf8e1d),
     blocked: hex(0xd20f39),
+    stopped: hex(0x9c3a01),
     done: hex(0x40a02b),
     working: hex(0x04a5e5),
     rain: None,
@@ -726,6 +745,7 @@ pub const GRUVBOXLIGHT: Theme = Theme {
     accent: hex(0xaf3a03),
     needs: hex(0xb57614),
     blocked: hex(0x9d0006),
+    stopped: hex(0x3a6b4d),
     done: hex(0x79740e),
     working: hex(0x076678),
     rain: None,
@@ -875,6 +895,8 @@ impl Theme {
         let border = or("border", mix(bg, fg, 0.2));
         let needs = or("needs", DRACULA.needs);
         let blocked = or("blocked", DRACULA.blocked);
+        // As the web's (`vars` in crates/valkyrie-web/src/themes.rs).
+        let stopped = or("interrupted", mix(blocked, hex(0xffb040), 0.5));
         let done = or("done", DRACULA.done);
         let working = or("working", accent);
         let base = [
@@ -938,6 +960,7 @@ impl Theme {
             accent,
             needs,
             blocked,
+            stopped,
             done,
             working,
             rain,
@@ -1086,6 +1109,25 @@ mod tests {
         }
         assert_eq!(Theme::by_name(" Cyberpunk\n").unwrap().name, "cyberpunk");
         assert!(Theme::by_name("nope").is_none());
+    }
+
+    /// Backlog #688: work that ended partway is one color in both apps, in every look.
+    #[test]
+    fn stopped_is_the_webs_color() {
+        let css = include_str!("../../../web/src/styles.css");
+        for theme in THEMES {
+            let look = match theme.name {
+                "dracula" => css,
+                name => {
+                    css.split_once(&format!(":root[data-theme=\"{name}\"] {{"))
+                        .unwrap()
+                        .1
+                }
+            };
+            let (_, value) = look.split_once("--interrupted: #").unwrap();
+            let web = hex(u32::from_str_radix(&value[..6], 16).unwrap());
+            assert_eq!(theme.stopped, web, "{}", theme.name);
+        }
     }
 
     fn pack(toml: &[(&str, &str)]) -> Pack {

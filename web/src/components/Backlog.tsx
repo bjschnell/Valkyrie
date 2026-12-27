@@ -38,6 +38,7 @@ import { MicButton } from "./Mic";
 import { FeatureReviews } from "./Reviews";
 import { Whose } from "./Whose";
 import { usePageKeys } from "../lib/pageKeys";
+import { stands } from "../lib/flow";
 import { featureHash, HASH } from "../lib/routes";
 
 type Agent = BriefAgent;
@@ -121,16 +122,6 @@ export function RepoPicker({ choices, repo, pick }: { choices: ReturnType<typeof
 let lastQuery = "";
 
 const back = () => (history.length > 1 ? history.back() : (location.hash = HASH.backlog));
-
-/** The edge color of a card, as the inbox's cards show a session's state. */
-const EDGE: Record<Lane, string> = {
-  proposed: "",
-  needs: "state-needs_input",
-  running: "state-working",
-  review: "state-review_ready",
-  backlog: "",
-  done: "",
-};
 
 const itemSlot = (id: number) => document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`);
 
@@ -710,7 +701,8 @@ export function ItemCard({
   const live = liveSession(item, sessions, boot);
   // The supervisor's flag on its session: a red or conflicting PR.
   const flag = useApp((s) => (live ? flagOn(s, host, live.id) : undefined));
-  const where = rowState(item, lane, items, flag, (id) => refFrom(item, id, items));
+  const at = stands(item, items, sessions, boot, new Map(live && flag ? [[live.id, flag]] : []));
+  const where = rowState(item, lane, items, at, (id) => refFrom(item, id, items));
   const chain = inTree ? null : chainLine(item, lane, items, sessions, boot);
   // Accept, Open, Launch: Launch beside Open while only takes are live (it hands
   // the item over), Accept beside it for an agent's own filed work.
@@ -801,7 +793,7 @@ export function ItemCard({
         </span>
       )}
       {expanded && (
-      <article ref={cardRef} className={`card item-card ${EDGE[lane]} ${lane === "done" ? "item-done" : ""}`}>
+      <article ref={cardRef} className={`card item-card ${at ? `state-${where.state}` : ""} ${lane === "done" ? "item-done" : ""}`}>
         {feature && !inTree && (
           <div className="item-feature">
             <div className="item-feature-head">

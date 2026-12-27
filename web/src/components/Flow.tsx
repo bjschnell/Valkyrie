@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BRIEF_AGENTS, base, inRepo, kept, startAgent, type BriefAgent, type RepoFilter } from "../lib/backlog";
-import { AHEAD_DRAWN, STAGES, aheadWord, flow, flowLine, handover, handoverUnstarted, tally, type Branch, type FlowState, type Panel } from "../lib/flow";
+import { AHEAD_DRAWN, STAGES, aheadWord, flagsIn, flow, flowLine, handover, handoverUnstarted, tally, type Branch, type FlowState, type Panel } from "../lib/flow";
 import { HOME, sessionHash } from "../lib/fleet";
 import { featureHash, HASH } from "../lib/routes";
 import { age } from "../lib/time";
@@ -37,7 +37,7 @@ export function useFlow(repo: RepoFilter, shown: boolean): Panel[] {
     };
   }, [host, shown, items]);
   return useMemo(() => {
-    const flags = new Map(queue.flatMap((q) => (q.flag ? [[q.session, q.flag.reason] as const] : [])));
+    const flags = flagsIn(queue);
     // Read again at least every `PRS_EVERY`, with the PRs.
     return flow({ items, sessions, boot, flags, prs, now: Date.now() }).filter((p) => inRepo(p.root, repo));
   }, [items, sessions, boot, queue, prs, repo]);
@@ -264,7 +264,7 @@ const GLYPH: Partial<Record<Mark, string>> = {
 
 /** What a circle says beyond a branch's states: a stage's place, and where an item
  * stands on the Features tab's track (#484). */
-type Mark = FlowState | "off" | "passed" | "ahead" | "review" | "next" | "open" | "shipped";
+type Mark = FlowState | "off" | "passed" | "ahead" | "next" | "open" | "shipped";
 
 /** One circle. Its color says the state, and its icon says it again. */
 export function Node({ state, size }: { state: Mark; size: number }) {

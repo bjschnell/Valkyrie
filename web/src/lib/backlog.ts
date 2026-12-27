@@ -3,6 +3,7 @@
 
 import { ITEM_KINDS } from "../proto";
 import { bySpot, spot } from "./place";
+import type { FlowState } from "./flow";
 import type { Item, ItemChange, ItemFacts, ItemKind, ItemNote, KeptItem, LaunchOffer, Priority, SessionInfo, ShippedItem } from "../proto";
 
 export type Lane = "proposed" | "needs" | "running" | "review" | "backlog" | "done";
@@ -290,33 +291,48 @@ export function tree<T extends { item: Item }>(rows: T[]): (T & { depth: number 
 /** What an item is called in a list of several repositories: `api#2`, or `#2`. */
 export const itemRef = (item: Item) => `${item.project ? base(item.project) : ""}#${item.number}`;
 
-/** A row's state as a dot and a word (#252): the dot is a session state's color.
- * `flag` is the supervisor's reason on its live session (`CI red on PR #41: …`). */
+/** Where work under way stands, as Flow has it (`stands` in flow.ts), with the
+ * supervisor's reason when that's what blocks it (`CI red on PR #41: …`). */
+export interface Stands {
+  state: FlowState;
+  flag?: string;
+}
+
+export interface RowState {
+  state: "needs_input" | "blocked" | "stopped" | "working" | "review_ready" | "idle" | "exited";
+  word: string;
+}
+
+/** A row's state as a dot and a word (#252), the same in Backlog, Flow and Features
+ * (#688). `at` is null for an item nobody has started or a finished one. */
 export function rowState(
   item: Item,
   lane: Lane,
   items: Item[],
-  flag?: string,
+  at: Stands | null = null,
   name: (id: number) => string = (id) => `#${itemNo(items, id)}`,
-): { state: "needs_input" | "blocked" | "working" | "review_ready" | "idle" | "exited"; word: string } {
-  if (flag) return { state: "blocked", word: flag.split(":")[0] };
-  switch (lane) {
+): RowState {
+  switch (at?.state) {
     case "needs":
       return { state: "needs_input", word: "needs you" };
-    case "running":
+    case "blocked":
+      return { state: "blocked", word: at.flag?.split(":")[0] ?? "blocked" };
+    case "stopped":
+      return { state: "stopped", word: "stopped" };
+    case "working":
       return { state: "working", word: "running" };
+    case "waiting":
+      if (item.pr && !item.pr_closed) return { state: "review_ready", word: `PR #${item.pr.split("/").pop()} open` };
+      return { state: "working", word: "waiting" };
     case "review":
-      if (item.pr_closed) return { state: "idle", word: "PR closed" };
-      return { state: "review_ready", word: item.pr ? `PR #${item.pr.split("/").pop()} open` : "to review" };
+      return { state: "review_ready", word: "to review" };
     case "done":
-      return { state: "exited", word: item.status };
-    case "proposed":
-      return { state: "idle", word: TO_ACCEPT };
-    default: {
-      const waits = waitingOn(item, items);
-      return { state: "idle", word: waits.length ? `after ${waits.map(name).join(", ")}` : "ready" };
-    }
+      return { state: "review_ready", word: "merged" };
   }
+  if (lane === "done") return { state: "exited", word: item.status };
+  if (lane === "proposed") return { state: "idle", word: TO_ACCEPT };
+  const waits = waitingOn(item, items);
+  return { state: "idle", word: waits.length ? `after ${waits.map(name).join(", ")}` : "ready" };
 }
 
 /** The last part of a path: a repository's name. */
@@ -585,13 +601,6 @@ export function workTally(w: SessionWork): string {
   return w.item && !closed(w.item) ? `only #${w.item.number} left` : "all clear";
 }
 
-/** Where an item in a session's work stands: the board's own words and colors (#578). */
-export function workState(item: Item, items: Item[], sessions: SessionInfo[], boot: number): ReturnType<typeof rowState> {
-  const at = lane(item, sessions, boot);
-  if (at === "backlog" && item.status === "proposed") return rowState(item, "proposed", items);
-  return rowState(item, at, items, undefined, (id) => refFrom(item, id, items));
-}
-
 /** The item `item` hangs under in a feature tree (#408), as
  * `valkyrie_proto::tree_parent`: the item it's a piece of, else the first it waits
  * on, in its own repository. One place only, so an item waiting on two features'
@@ -673,18 +682,19 @@ export function treeRows(f: Feature, open: boolean, deepest = Infinity): TreeRow
 
 /** Whose move an item in a feature is (#484), for its mark and its segment of the
  * progress: `next` is the one to start next, `open` waits its turn. */
-export type PieceState = "done" | "needs" | "blocked" | "working" | "review" | "next" | "open";
+export type PieceState = "done" | "needs" | "blocked" | "stopped" | "working" | "review" | "next" | "open";
 
 /** In the order a feature's progress draws them. */
-const PIECE_ORDER: PieceState[] = ["done", "needs", "blocked", "working", "review", "next", "open"];
+const PIECE_ORDER: PieceState[] = ["done", "needs", "blocked", "stopped", "working", "review", "next", "open"];
 
 /** Where an item in a feature stands: `rowState`'s words, and the next one named. */
-export function pieceState(item: Item, lane: Lane, items: Item[], next: boolean, flag?: string): { state: PieceState; word: string } {
+export function pieceState(item: Item, lane: Lane, items: Item[], next: boolean, at: Stands | null = null): { state: PieceState; word: string } {
   if (next) return { state: "next", word: "next up" };
-  const { state, word } = rowState(item, lane, items, flag);
-  const as: Record<typeof state, PieceState> = {
+  const { state, word } = rowState(item, lane, items, at);
+  const as: Record<RowState["state"], PieceState> = {
     needs_input: "needs",
     blocked: "blocked",
+    stopped: "stopped",
     working: "working",
     review_ready: "review",
     idle: "open",
@@ -702,6 +712,7 @@ export function pieceTally(states: PieceState[]): { state: PieceState; text: str
   const word: [PieceState, string][] = [
     ["needs", "needs you"],
     ["blocked", "blocked"],
+    ["stopped", "stopped"],
     ["working", "running"],
     ["review", "in review"],
   ];

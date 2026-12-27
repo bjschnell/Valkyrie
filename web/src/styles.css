@@ -606,7 +606,8 @@ html.with-rail .job-dock .save {
 .state-blocked { --state: var(--blocked); }
 .state-review_ready { --state: var(--done); }
 .state-interrupted { --state: var(--interrupted); }
-.state-stale { --state: var(--interrupted); }
+.state-stale,
+.state-stopped { --state: var(--interrupted); }
 .state-working { --state: var(--working); }
 .state-paused { --state: var(--working); }
 
@@ -1185,6 +1186,7 @@ html.with-tabs .offline-banner {
 .state-text-blocked,
 .state-text-interrupted,
 .state-text-stale { --state: var(--blocked); color: var(--blocked); }
+.state-text-stopped { --state: var(--interrupted); color: var(--interrupted); }
 .state-text-review_ready { --state: var(--done); color: var(--done); }
 .state-text-working,
 .state-text-paused { --state: var(--working); color: var(--working); }
@@ -4081,6 +4083,7 @@ html.with-tabs .offline-banner {
  * on its mark, its word and its segment of the progress. */
 .piece-needs { --state: var(--needs); }
 .piece-blocked { --state: var(--blocked); }
+.piece-stopped { --state: var(--interrupted); }
 .piece-working { --state: var(--working); }
 .piece-review,
 .piece-done { --state: var(--done); }
@@ -4375,6 +4378,7 @@ html.with-tabs .offline-banner {
 }
 .track-mark.piece-needs,
 .track-mark.piece-blocked,
+.track-mark.piece-stopped,
 .track-mark.piece-working,
 .track-mark.piece-review {
   box-shadow: 0 0 16px color-mix(in srgb, var(--state) 33%, transparent);
@@ -8665,7 +8669,7 @@ html.with-tabs .composer-phone {
   stroke-dasharray: 3 2.4;
 }
 .flow-play { fill: var(--muted); }
-/* The Features track's own marks (#484). */
+/* What's to review, on both; then the Features track's own marks (#484). */
 .flow-review { --state: var(--done); }
 .flow-node.flow-review .flow-ring {
   fill: var(--page);

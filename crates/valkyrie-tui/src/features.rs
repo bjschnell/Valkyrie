@@ -2,17 +2,16 @@
 //! its heading, which is its root's row, with a cell of progress for each item. Its
 //! finished items, and the finished features, fold into a row of their own.
 
-use crate::backlog::{Lane, live, pr_number};
+use crate::backlog::{Lane, live};
 use crate::flow::Drawn;
-use crate::theme::{Theme, state_icon};
+use crate::theme::Theme;
 use crate::{age, fit};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use std::collections::HashMap;
 use unicode_width::UnicodeWidthStr;
-use valkyrie_proto::{
-    AgentState, Feature, Item, ItemStatus, Priority, SessionId, SessionInfo, TreeRow,
-};
+use valkyrie_proto::flow::FlowState;
+use valkyrie_proto::{Feature, Item, ItemStatus, Priority, SessionId, SessionInfo, TreeRow};
 
 /// The fold of the finished features, beside each feature's own, kept by its root.
 pub(crate) const FINISHED: u32 = 0;
@@ -101,6 +100,8 @@ struct Stands {
     mark: &'static str,
     word: String,
     color: Color,
+    /// Its state on Flow, once it's under way.
+    state: Option<FlowState>,
 }
 
 fn stands(item: &Item, lane: Lane, next: bool, seen: &Seen) -> Stands {
@@ -109,29 +110,28 @@ fn stands(item: &Item, lane: Lane, next: bool, seen: &Seen) -> Stands {
         mark,
         word: word.to_owned(),
         color,
+        state: None,
     };
     if next {
         return says("▸", "next up", t.fg);
     }
-    let on = live(item, seen.sessions, seen.boot);
-    if let Some(flag) = on.and_then(|s| seen.flags.get(&s.id)) {
-        return says("✗", flag.split(':').next().unwrap_or(flag), t.blocked);
-    }
-    let mut out = match lane {
-        Lane::Needs => says("!", "needs you", t.needs),
-        Lane::Running => {
-            let frame = seen.now / crate::SPIN_EVERY.as_millis() as u64;
-            let mark = state_icon(AgentState::Working, frame as usize);
-            says(mark, "running", t.working)
+    let around = crate::backlog::seen(seen.all, seen.sessions, seen.boot, seen.flags);
+    let at = crate::backlog::stands(item, &around);
+    let mut out = match (&at, lane) {
+        (Some(at), _) => {
+            let word = crate::backlog::state_word(item, lane, seen.all, Some(at));
+            let color = crate::backlog::state_color(item, lane, Some(at), t);
+            let mark = match at.state {
+                // Its pull request is open: there to look at, too.
+                FlowState::Waiting if color == t.done => FlowState::Review,
+                state => state,
+            };
+            says(crate::flow::mark(mark, seen.now), &word, color)
         }
-        Lane::Review if item.pr_closed => says("○", "PR closed", t.muted),
-        Lane::Review => match &item.pr {
-            Some(pr) => says("●", &format!("PR {} open", pr_number(pr)), t.done),
-            None => says("●", "to review", t.done),
-        },
-        Lane::Done | Lane::Fold => says("✓", item.status.as_str(), t.muted),
-        Lane::Proposed | Lane::Backlog => says("○", "ready", t.muted),
+        (None, Lane::Done | Lane::Fold) => says("✓", item.status.as_str(), t.muted),
+        _ => says("○", "ready", t.muted),
     };
+    out.state = at.map(|a| a.state);
     // One nobody accepted says so whatever its lane (#435).
     if item.status == ItemStatus::Proposed {
         out.word = Lane::Proposed.title().into();
@@ -274,13 +274,15 @@ fn heading(
         .map(|(_, i)| {
             let lane = crate::backlog::lane(i, seen.sessions, seen.boot);
             let s = stands(i, lane, false, seen);
-            match (lane, s.mark) {
-                (Lane::Done, _) => (0, t.done),
-                (_, "!") => (1, t.needs),
-                (_, "✗") => (2, t.blocked),
-                (Lane::Running, _) => (3, t.working),
-                (Lane::Review, "●") => (4, t.done),
-                _ => (5, t.dim()),
+            match s.state {
+                _ if lane == Lane::Done => (0, t.done),
+                Some(FlowState::NeedsYou) => (1, t.needs),
+                Some(FlowState::Blocked) => (2, t.blocked),
+                Some(FlowState::Stopped) => (3, t.stopped),
+                Some(FlowState::Working) => (4, t.working),
+                Some(FlowState::Waiting) if s.color != t.done => (4, t.working),
+                Some(_) => (5, t.done),
+                None => (6, t.dim()),
             }
         })
         .collect();
@@ -292,7 +294,7 @@ fn heading(
         // Shape too, not color alone: solid is done, thin hasn't started.
         match rank {
             0 => "━",
-            5 => "─",
+            6 => "─",
             _ => "╍",
         }
         .fg(color)

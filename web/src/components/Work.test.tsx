@@ -49,11 +49,11 @@ afterEach(() => {
 describe("what's in flight", () => {
   it("shows a feature's pieces, each at its stage, and items on their own", async () => {
     await open({ prs: [{ url: PR(9), project: "/r/api", state: "green", detail: "" }] });
-    expect(branch("Codes").getAttribute("aria-label")).toBe("#2 Codes. In progress. Working 5m, tests 4/9");
+    expect(branch("Codes").getAttribute("aria-label")).toBe("#2 Codes. In progress. Running 5m, tests 4/9");
     expect(branch("Codes").textContent).toContain("claude · coder");
     expect(branch("Screen").getAttribute("aria-label")).toMatch(/PR open\. You: merge PR #9$/);
     expect(branch("Keys").getAttribute("aria-label")).toContain("Shipped");
-    expect(document.querySelector(".flow-tally")!.textContent).toBe("1 needs you1 working");
+    expect(document.querySelector(".flow-tally")!.textContent).toBe("1 needs you1 running");
     const todo = within(screen.getByRole("list", { name: "Not started" })).getAllByRole("button").map((b) => b.textContent);
     expect(todo).toEqual(["Yours#6Words", "After #2#5Docs"]);
     expect(within(screen.getByRole("region", { name: "On their own" })).getAllByRole("button")).toHaveLength(1);

@@ -1,8 +1,8 @@
 // Flow (backlog #538): the work in flight as a graph. Mirrors `valkyrie_proto::flow`:
 // each feature is an orchestrator with a branch for every piece under way, each item
 // on its own is one branch, and every branch runs through the same four stages.
-import type { Item, PieceReview, SessionInfo, Stage, WatchedPr } from "../proto";
-import { agentFiled, features, itemNo, kept, liveSession, order, waitingOn } from "./backlog";
+import type { Item, PieceReview, QueueItem, SessionInfo, Stage, WatchedPr } from "../proto";
+import { agentFiled, features, itemNo, kept, lane, liveSession, order, refFrom, rowState, waitingOn, type Stands } from "./backlog";
 
 /** Finished pieces a feature still draws; the rest are a count. */
 export const FINISHED_DRAWN = 3;
@@ -27,8 +27,10 @@ const FOLD: Record<Stage, number> = {
   shipped: DONE,
 };
 
-/** Whose move it is at a branch's current stage. `working` only while a turn runs. */
-export type FlowState = "working" | "waiting" | "needs" | "blocked" | "stopped" | "done";
+/** Whose move it is at a branch's current stage. `working` only while a turn runs.
+ * `stopped`: its work ended partway. `review`: its agent finished with no pull request
+ * to say so (a spike, say), or nobody is on it, so what it left is yours to look at. */
+export type FlowState = "working" | "waiting" | "needs" | "blocked" | "stopped" | "review" | "done";
 
 export interface Branch {
   item: Item;
@@ -37,7 +39,8 @@ export interface Branch {
   /** Its place in `STAGES`. */
   stage: number;
   state: FlowState;
-  /** What it's doing, or what it waits for; may be empty. */
+  /** What it's doing, or what it waits for; may be empty. For `review`, how the agent
+   * left it, which `flowLine` leaves out. */
   detail: string;
   /** When it entered `state` (ms since the epoch), where that's known. */
   since: number | null;
@@ -98,7 +101,7 @@ export function flow(seen: Seen): Panel[] {
     const resting = live?.status.state === "review_ready" || live?.status.state === "idle";
     const any = (...states: FlowState[]) => p.branches.some((b) => states.includes(b.state));
     // Between turns while its pieces move: that's its job, not a stop.
-    if (p.orchestrator?.state === "stopped" && resting && any("working", "waiting", "needs")) {
+    if ((p.orchestrator?.state === "stopped" || p.orchestrator?.state === "review") && resting && any("working", "waiting", "needs")) {
       p.orchestrator = { ...p.orchestrator, state: "waiting", detail: any("working") ? "its agents are working" : "news on its pieces" };
     }
     heads.push(p);
@@ -137,7 +140,7 @@ function handToOrchestrator(p: Panel, seen: Seen) {
   const lead = p.orchestrator?.session;
   if (!lead) return;
   p.branches = p.branches.map((b) =>
-    (b.state === "needs" || b.state === "stopped") && led(b, reviewOf(b.item, seen), lead, seen.now) ? { ...b, state: "waiting", detail: "the feature orchestrator" } : b,
+    (b.state === "needs" || b.state === "stopped" || b.state === "review") && led(b, reviewOf(b.item, seen), lead, seen.now) ? { ...b, state: "waiting", detail: "the feature orchestrator" } : b,
   );
 }
 
@@ -213,6 +216,26 @@ function prName(url: string): string {
   return n !== null ? `PR #${n}` : "the PR";
 }
 
+const CLOSED = "PR closed without merging";
+
+/** Where one item stands, for the lists that show it on its own: Backlog and Features
+ * say the state Flow does (#688). Null when it isn't under way. They don't read pull
+ * requests' checks: an open one says so, and Flow says whose move it is. */
+export function stands(item: Item, items: Item[], sessions: SessionInfo[], boot: number, flags: Map<number, string>): Stands | null {
+  if (!inFlight(item)) return null;
+  const { state, session } = branch(item, liveSession(item, sessions, boot), { items, sessions, boot, flags, prs: [], now: 0 });
+  return { state, flag: state === "blocked" && session ? flags.get(session.id) : undefined };
+}
+
+/** Where an item in a session's work stands: the board's own words and colors (#578). */
+export function workState(item: Item, items: Item[], sessions: SessionInfo[], boot: number, flags: Map<number, string>): ReturnType<typeof rowState> {
+  const at = lane(item, sessions, boot);
+  return rowState(item, at === "backlog" && item.status === "proposed" ? "proposed" : at, items, stands(item, items, sessions, boot, flags), (id) => refFrom(item, id, items));
+}
+
+/** The supervisor's flags in a queue, by session. */
+export const flagsIn = (queue: QueueItem[]) => new Map(queue.flatMap((q) => (q.flag ? [[q.session, q.flag.reason] as const] : [])));
+
 function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
   const made = (stage: number, state: FlowState, detail: string, since: number | null = null): Branch => ({
     item,
@@ -253,19 +276,21 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
     }
   };
   if (!on) {
-    const [state, detail] = ofPr() ?? ["stopped", item.pr_closed ? "PR closed without merging" : "no agent on it"];
+    const [state, detail] = ofPr() ?? (item.pr_closed ? ["stopped", CLOSED] : ["review", "no agent on it"]);
     return made(stage, state, detail);
   }
   const say = (state: FlowState, detail: string) => made(stage, state, detail, on.status.since_ms);
   const summary = on.status.summary ?? "";
   const flag = seen.flags.get(on.id);
+  // What's stuck comes first, a turn running or not: only a dialog is before it.
+  if (flag && on.status.state !== "needs_input") return say("blocked", flag);
   switch (on.status.state) {
     case "working":
       return say("working", on.report ?? (wrap?.stage === "verifying" ? "verifying" : ""));
     case "needs_input":
       return say("needs", summary || "answer its question");
     case "blocked":
-      return say("blocked", flag ?? summary);
+      return say("blocked", summary);
     case "paused":
       return say("waiting", "rate limit to reset");
     case "stale":
@@ -273,7 +298,6 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
     case "interrupted":
       return say("stopped", "interrupted");
     default: {
-      if (flag) return say("blocked", flag);
       const asks = work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined;
       const you = asks?.find((y) => !mergeWaits(y, item, seen));
       if (you && work?.side === "asked_you") return say("needs", you);
@@ -281,12 +305,13 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
       if (pr?.[0] === "blocked") return say(...pr);
       if (you) return say("needs", you);
       if (pr) return say(...pr);
-      return say("stopped", work?.side === "stalled" ? work.line.replace(/^(stalled: )+/, "") : "its turn ended");
+      if (work?.side === "stalled") return say("stopped", work.line.replace(/^(stalled: )+/, ""));
+      return item.pr_closed ? say("stopped", CLOSED) : say("review", "its turn ended");
     }
   }
 }
 
-/** The words under a branch's circle: "Working 12m, tests 41/50", "You: merge PR
+/** The words under a branch's circle: "Running 12m, tests 41/50", "You: merge PR
  * #523". `age` writes the time since a moment. */
 export function flowLine(b: Branch, age: (since: number) => string): string {
   const at = b.since === null ? "" : ` ${age(b.since)}`;
@@ -295,9 +320,11 @@ export function flowLine(b: Branch, age: (since: number) => string): string {
   const said = (word: string) => (b.detail ? `${word}: ${b.detail}` : word);
   switch (b.state) {
     case "working":
-      return timed(`Working${at}`);
+      return timed(`Running${at}`);
     case "stopped":
       return timed(`Stopped${ago}`);
+    case "review":
+      return "To review";
     case "waiting":
       return said("Waiting");
     case "needs":
@@ -315,8 +342,9 @@ export function tally(p: Panel): { state: FlowState; text: string }[] {
     ["needs", "needs you"],
     ["blocked", "blocked"],
     ["stopped", "stopped"],
+    ["review", "to review"],
     ["waiting", "waiting"],
-    ["working", "working"],
+    ["working", "running"],
   ];
   return word.flatMap(([state, w]) => {
     const n = p.branches.filter((b) => b.state === state).length;
@@ -341,6 +369,8 @@ export function handover(b: Branch): string {
     case "blocked":
     case "stopped":
       return b.session ? "Prompts its agent to carry on" : "Starts an agent on it again";
+    case "review":
+      return "Reads what its agent left, then carries it on or brings it to you";
     case "done":
       return "Nothing left to do";
   }

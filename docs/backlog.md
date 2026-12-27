@@ -98,9 +98,12 @@ The Flow tab beside it shows only what's under way, as a graph. Every branch is 
 item going through four stages: Design, In progress, PR open, Done. The circle it's
 at says whose move it is: a spinner while an agent's turn is running (and only
 then), a clock while CI or a rate limit is waited on, `!` when it needs you, `×`
-when it's blocked, a pause when it stopped with work left, a check when it's done.
-The words by it say more: `Working 12m, tests 41/50`, `You: merge PR #523`. Design
-and In progress are what the agent last said in a wrap-up; PR open and Done are
+when it's blocked, a pause when it stopped partway (interrupted, gone quiet, not
+committed or pushed, or its pull request closed unmerged), a dot in a ring when it's
+to review (its agent finished with no pull request, as a spike does, or nobody is on
+it), a check when it's done. The words by it say more: `Running 12m, tests 41/50`,
+`You: merge PR #523`. Backlog and Features say the same state in the same color; only
+Flow reads an open pull request's checks, so there they say `PR #523 open`. Design and In progress are what the agent last said in a wrap-up; PR open and Done are
 checked.
 
 A feature's branches fan out from its **feature orchestrator**: an agent on the feature's own
