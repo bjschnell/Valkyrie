@@ -169,7 +169,9 @@ pub fn check(body: &str, user: bool) -> Result<Settings, String> {
 }
 
 /// The watcher's flag a supervisor step answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Trigger {
     /// The item's pull request conflicts with its base.
     Conflicting,
