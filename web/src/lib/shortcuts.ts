@@ -66,7 +66,7 @@ function everywhere(mac: boolean): Section {
       { keys: [[alt, "P"]], does: "Back to the last session" },
       { keys: [[alt, "H"]], does: "Home, from a session" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
-      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Home, Chat, Backlog, Work, Jobs, Memory, History (not in a session)" },
+      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Home, Chat, Backlog, Work, Jobs, Memory, History (in a session, only with the list beside it, where g on its own waits a moment)" },
     ],
   };
 }

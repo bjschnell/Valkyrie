@@ -22,11 +22,12 @@ import { ReviewRun } from "./components/ReviewRun";
 import { SessionView } from "./components/SessionView";
 import { MAC, useDesktop, useWide } from "./components/Terminal";
 import { chord, chordTarget } from "./lib/chords";
+import { useSectionKeys } from "./lib/sectionKeys";
 import { showNeeds } from "./lib/badge";
 import { isRecord, RecordCard, useAttention } from "./components/Attention";
 import { waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
-import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parsePairHash, parseThing, SECTION_KEYS, type MemoryShelf, type Thing } from "./lib/routes";
+import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parsePairHash, parseThing, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
 import { paletteKey } from "./lib/palette";
 import { parseReportHash } from "./lib/reports";
@@ -361,29 +362,13 @@ export function App() {
     if (!desktop || !paired) setPalette(false);
   }, [desktop, paired]);
 
-  // g then i, c, b, w, j, m or h goes to a section (#249), when you aren't typing. Not on
-  // a session or its review, where g is the page's own (top of the screen).
-  const page = at.page;
-  useEffect(() => {
-    if (!desktop || !paired || page === "session" || page === "review") return;
-    let armed = 0;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-      if ((e.target as Element | null)?.closest?.("textarea, input, select, [contenteditable], dialog")) return;
-      const to = SECTION_KEYS[e.key];
-      if (armed && Date.now() - armed < 1500 && to) {
-        armed = 0;
-        e.preventDefault();
-        // The second key is the chord's, not the page's (Inbox has its own b and h).
-        e.stopImmediatePropagation();
-        if (location.hash !== to) location.hash = to;
-        return;
-      }
-      armed = e.key === "g" ? Date.now() : 0;
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [desktop, paired, page]);
+  // With the room for it, the session list stays beside the open session.
+  const wide = useWide();
+  // g then a letter goes to a section, but not on a review or a session with the
+  // window to itself: g is the page's own there (top of the screen). A session beside
+  // the list may be one Home opened by itself, so there g waits for the letter (#633).
+  const session = at.page === "session";
+  useSectionKeys(desktop && paired && at.page !== "review" && (!session || wide), session);
 
   // The '?' sheet (#189): the keys of the page you're on, from anywhere you
   // aren't typing (a terminal that has the keyboard is typing: the palette's
@@ -416,9 +401,6 @@ export function App() {
   useEffect(() => {
     if (!desktop || !paired) setSheet(false);
   }, [desktop, paired]);
-
-  // With the room for it, the session list stays beside the open session.
-  const wide = useWide();
 
   // Beside the list, the pane shows the top waiting session rather than
   // nothing, and moves on to the next once it's answered (#248). With only
