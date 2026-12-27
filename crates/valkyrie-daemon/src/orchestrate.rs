@@ -246,7 +246,7 @@ impl Registry {
         root.sessions.iter().rev().copied().find(|id| {
             let live = self
                 .get(*id)
-                .is_ok_and(|s| !s.exited() && s.agent_behind().is_some());
+                .is_ok_and(|s| !s.exited() && s.agent_behind().is_some() && s.runs_agent());
             live && self
                 .item_of_in(items, *id)
                 .is_some_and(|on| on.id == root.id || on.parent == Some(root.id))
@@ -867,6 +867,40 @@ mod tests {
         w.tick();
         w.take(&lead);
         assert_eq!(w.woken(&lead)[3], "#3 work: shipped");
+    }
+
+    /// A shell the orchestrator opened, on the feature's item after it, isn't
+    /// taken for the orchestrator: the news goes on to the agent (backlog #645).
+    #[tokio::test]
+    async fn a_shell_on_the_feature_is_not_its_orchestrator() {
+        let w = World::new("orchestrate-shell");
+        let root = w.item(None, &[]);
+        let one = w.item(Some(root), &[]);
+        let (lead, agent) = (w.on(root), w.on(one));
+        let spec = SpawnSpec {
+            command: vec!["sleep".into(), "30".into()],
+            cwd: Some(w.repo.clone()),
+            size: Size { cols: 80, rows: 10 },
+            ..Default::default()
+        };
+        let Reply::Session { info } = crate::spawn(&w.registry, spec).unwrap() else {
+            panic!("no session");
+        };
+        let shell = w.registry.get(info.id).unwrap();
+        shell.driven_by("claude");
+        {
+            let b = w.registry.backlog.locked();
+            b.taken(root, info.id, w.registry.boot, &[], None, None, None, 2)
+                .unwrap();
+            assert_eq!(b.get(root).unwrap().sessions, [lead.id, shell.id]);
+        }
+        work(&agent);
+        w.tick();
+        stop(&agent);
+        w.tick();
+        w.take(&lead);
+        assert_eq!(w.woken(&lead).len(), 1);
+        assert!(w.woken(&shell).is_empty());
     }
 
     /// What a piece asks is its orchestrator's, not a move of the user's, until it

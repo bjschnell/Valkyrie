@@ -252,7 +252,7 @@ impl Registry {
             .sessions
             .iter()
             .filter_map(|id| self.get(*id).ok())
-            .find(|s| !s.exited() && s.agent_behind().is_some())
+            .find(|s| !s.exited() && s.agent_behind().is_some() && s.runs_agent())
         else {
             return;
         };
@@ -610,7 +610,7 @@ mod tests {
                 panic!("no session");
             };
             let s = registry.get(info.id).unwrap();
-            s.driven_by("claude");
+            s.as_agent("claude");
             s
         };
         let lookup: PrLookup = Arc::new(|_, pr| Pr::merged(pr));
@@ -805,7 +805,7 @@ mod tests {
         // #after waits on a: never started while a's PR is in review.
         let after = add("after a", Some(parent), &[a]);
         let b = add("piece b", Some(parent), &[]);
-        let agent = || {
+        let spawn = || {
             let spec = SpawnSpec {
                 command: vec!["sleep".into(), "30".into()],
                 cwd: Some(repo.clone()),
@@ -819,8 +819,11 @@ mod tests {
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");
             };
-            let s = registry.get(info.id).unwrap();
-            s.driven_by("claude");
+            registry.get(info.id).unwrap()
+        };
+        let agent = || {
+            let s = spawn();
+            s.as_agent("claude");
             s
         };
         let url = |piece: u32| format!("https://github.com/o/r/pull/{piece}");
@@ -983,11 +986,21 @@ mod tests {
         // which the ready watcher leaves to it.
         let e = add("piece e", Some(parent), &[]);
         let three = agent();
+        // A shell it opened, first on the item, is passed over (backlog #645).
+        let shell = spawn();
+        shell.driven_by("claude");
+        take(&shell, d, true);
         take(&three, d, true);
         assert!(three.resting());
         registry.ship_merged_prs(lookup.clone()).await;
         assert!(registry.continuing().contains(&e), "e not handed on");
         assert!(three.take_merged().is_empty(), "typed, not saved");
+        let steps = |s: &crate::session::Session| {
+            let log = dir.join(format!("state/sessions/{}.events.jsonl", s.key()));
+            let log = std::fs::read_to_string(log).unwrap_or_default();
+            log.contains("\"trigger\":\"review\"")
+        };
+        assert!(steps(&three) && !steps(&shell), "handed to the shell");
         registry.dispatch_tick().await;
         let offered = registry.dispatch.locked().pending();
         assert!(offered.iter().all(|o| o.item != e), "{offered:?}");

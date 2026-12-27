@@ -54,11 +54,11 @@ impl Registry {
             .ok_or_else(|| anyhow!("{} isn't a pull request the PR poll watches", pr_label(url)))
     }
 
-    /// The running session whose pull request `url` is, the most recently active.
+    /// The running agent session whose pull request `url` is, the most recently active.
     fn pr_session(&self, url: &str) -> Option<Arc<Session>> {
         self.listed()
             .into_iter()
-            .filter(|s| !s.exited() && s.pr_url().as_deref() == Some(url))
+            .filter(|s| !s.exited() && s.runs_agent() && s.pr_url().as_deref() == Some(url))
             .max_by_key(|s| s.info().status.since_ms)
     }
 
@@ -199,7 +199,8 @@ impl Registry {
                 if session.exited() {
                     return;
                 }
-                if session.agent_behind().is_some() && session.resting() {
+                let agent = session.agent_behind().is_some() && session.runs_agent();
+                if agent && session.resting() {
                     session.prompt(&prompt);
                     return;
                 }
@@ -282,6 +283,57 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{told:#}").contains("is for the user"), "{told:#}");
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+    }
+
+    /// A comment goes to the PR's agent, not to a shell it opened there since
+    /// (backlog #645).
+    #[tokio::test]
+    async fn a_comment_goes_to_the_agent_not_its_shell() {
+        let (registry, dir) = registry("review-shell");
+        as_caller(None);
+        let url = "https://github.com/o/r/pull/12".to_owned();
+        let spawn = |name: &str| {
+            let spec = valkyrie_proto::SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                cwd: Some(dir.0.clone()),
+                name: Some(name.into()),
+                size: RESUME_SIZE,
+                ..Default::default()
+            };
+            let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+                panic!("no session");
+            };
+            let s = registry.get(info.id).unwrap();
+            s.driven_by("claude");
+            s.saw_pr(valkyrie_context::lifecycle::PrSeen::Open {
+                url: url.clone(),
+                red: false,
+                conflicts: false,
+                green: true,
+            });
+            s
+        };
+        let agent = spawn("author");
+        agent.as_agent("claude");
+        std::thread::sleep(Duration::from_millis(5));
+        let shell = spawn("shell");
+        assert!(shell.info().status.since_ms > agent.info().status.since_ms);
+        let said = registry
+            .comment_pr(url.clone(), "split it".into(), None)
+            .await
+            .unwrap();
+        assert!(matches!(&said, Reply::Text { text } if text == "sent to author"));
+        // With the agent gone, the shell still isn't who hears it.
+        registry.kill_session(agent.id).unwrap();
+        for _ in 0..500 {
+            if registry.pr_session(&url).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(registry.pr_session(&url).is_none());
+        shell.kill();
         AS_CALLER.with(|c| *c.borrow_mut() = None);
     }
 
