@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { agent, closePage, fireEvent, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
 import { item } from "../store.testkit";
+import { trackInput } from "../lib/input";
 import type { Daemon } from "../store.testkit";
 
 /** A waiting session in the queue. */
@@ -440,6 +441,49 @@ describe("other hosts", () => {
 });
 
 describe("the keys", () => {
+  // The page's Enter is for its j/k pick; on a button you tabbed to, it's the button's (#582).
+  it("leave Enter to a button you tabbed to, until j or k moves the pick", async () => {
+    const stop = trackInput();
+    await open({
+      sessions: [agent(1), agent(2)],
+      ready: (p) => {
+        p.home.answers.repos = { t: "repos", list: { repos: [{ path: "/r/web", label: "/r/web", added: false }], folders: [], hidden: [] } };
+        p.home.answers.add_item = { t: "item", item: { id: 9 } };
+      },
+    });
+    const { Composer } = await import("./Composer");
+    await page.turn(<><Inbox /><Composer /></>);
+    const tabTo = async (to: HTMLElement) => {
+      for (let i = 0; i < 40 && document.activeElement !== to; i++) await page.press("{Tab}");
+      expect(document.activeElement).toBe(to);
+    };
+    // A session's row, with nothing picked.
+    await tabTo(row("s2"));
+    await page.press("{Enter}");
+    expect(page.hash()).toBe("#/s/2");
+    // The pick moved since, so Enter is its again.
+    location.hash = "";
+    await page.press("j{Enter}");
+    expect(page.hash()).toBe("#/new");
+    // Beside the list.
+    await page.fill(screen.getByRole("textbox"), "Dark mode for web");
+    await tabTo(screen.getByRole("button", { name: /^File to backlog/ }));
+    await page.press("{Enter}");
+    expect(page.home.got("add_item")).toHaveLength(1);
+    stop();
+  });
+
+  it("keep Enter for the pick after a click", async () => {
+    const stop = trackInput();
+    await open({ sessions: [agent(1), agent(2)] });
+    await page.press("j");
+    await press(row("s2"));
+    expect(page.hash()).toBe("#/s/2");
+    await page.press("{Enter}");
+    expect(page.hash()).toBe("#/new");
+    stop();
+  });
+
   it("go through all of it in the order it's drawn, and Enter opens each", async () => {
     await open({
       box: true,
