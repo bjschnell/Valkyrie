@@ -2,11 +2,15 @@ name: test
 
 on:
   # Main only: a branch with a pull request is tested by the pull_request event, and
-  # running both doubled the load on the scarce macOS runners. A tag push runs this
-  # through release.yml instead.
+  # running both tested every push twice. A tag push runs this through release.yml
+  # instead.
   push:
     branches: [main]
+  # The label events are for `macos`, which adds the macOS jobs (see plan): putting it
+  # on or taking it off runs everything again without a push. Any other label starts
+  # a run that skips every job.
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_call:
     inputs:
       # What to test: release.yml passes the tag, which can be older than the push
@@ -18,13 +22,38 @@ on:
 permissions:
   contents: read
 
+# A run for another label gets a group of its own, or it would cancel the real one.
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    test-${{ github.workflow }}-${{ github.ref }}${{
+      github.event.label && github.event.label.name != 'macos'
+      && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Picks the platforms for the rust and desktop jobs. A pull request leaves macOS out
+  # unless it has the `macos` label: those runners are slow and often a long wait.
+  # Everything else tests all three: a push to main, and a release, where the event is
+  # the one that started the calling workflow, never a pull request.
+  #
+  # Every other job needs this one, so skipping it (for another label) skips them.
+  plan:
+    if: ${{ !(github.event.label && github.event.label.name != 'macos') }}
+    runs-on: ubuntu-latest
+    outputs:
+      os: ${{ steps.os.outputs.os }}
+    steps:
+      - id: os
+        env:
+          MACOS: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'macos') }}
+        run: |
+          os='["ubuntu-latest", "windows-latest", "macos-26-intel"]'
+          [ "$MACOS" = true ] || os='["ubuntu-latest", "windows-latest"]'
+          echo "os=$os" | tee -a "$GITHUB_OUTPUT"
+
   # release-please reads commit subjects to pick the next version (docs/releasing.md).
   commits:
+    needs: plan
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -47,14 +76,16 @@ jobs:
           done
           exit "$status"
   rust:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        # Every platform release.yml ships a binary for. macOS is tested on Intel,
+        # Every platform release.yml ships a binary for, though a pull request leaves
+        # macOS out unless it's labelled (see plan). macOS is tested on Intel,
         # though the release is arm64: GitHub's arm64 macOS pool is short, and about
         # one job in five was cancelled after 15 minutes without a runner. No code
         # here depends on the architecture, and build.yml still compiles for arm64.
-        os: [ubuntu-latest, windows-latest, macos-26-intel]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     runs-on: ${{ matrix.os }}
     # Counts from when a runner picks the job up, so a hang fails fast. A job no
     # runner ever takes is cancelled by GitHub after 15 minutes, whatever this says.
@@ -88,6 +119,7 @@ jobs:
 
   # The rust-version Cargo.toml promises.
   msrv:
+    needs: plan
     runs-on: ubuntu-latest
     # Also what a contributor without Node builds.
     env:
@@ -105,13 +137,14 @@ jobs:
   # The desktop app (ADR-0020) is behind a feature the jobs above leave off: it
   # needs a system webview, and a newer Rust than the workspace promises. Not one
   # of CI Pass's needs until the app ships (phase 4): a release of `valk` doesn't
-  # wait on three builds of an app that isn't in it. A red run still shows.
+  # wait on the builds of an app that isn't in it. A red run still shows.
   desktop:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        # Intel macOS for the same reason as the rust job.
-        os: [ubuntu-latest, windows-latest, macos-26-intel]
+        # The same platforms as the rust job.
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 45 }}
     # The desktop app opens `valk`'s web server; the web app isn't served from it.
@@ -147,6 +180,7 @@ jobs:
       - run: cargo test -p valkyrie-desktop --features window --locked --no-fail-fast
 
   web:
+    needs: plan
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -174,6 +208,7 @@ jobs:
   # scripts/coverage-floors.toml. It runs on main too, so that pull requests find a
   # build cache; not for a release, which tests a commit that already passed.
   coverage:
+    needs: plan
     if: ${{ !inputs.ref }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -198,14 +233,17 @@ jobs:
   # The one check the Mainline ruleset requires, so adding, renaming or splitting a
   # job above never leaves pull requests waiting on a status nothing reports. It
   # runs whatever the jobs above did (`always()`): a gate skipped with them would
-  # count as passing.
+  # count as passing. For the same reason a run for another label, which tests nothing,
+  # reports under another name: as `CI Pass` it would replace the real result.
   ci-pass:
-    name: CI Pass
+    name: ${{ github.event.label && github.event.label.name != 'macos' && 'Label ignored' || 'CI Pass' }}
     if: always()
-    needs: [commits, rust, msrv, web, coverage]
+    needs: [plan, commits, rust, msrv, web, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed (commits may skip outside pull requests, coverage in a release)
+        # Skipped only for another label.
+        if: needs.plan.result != 'skipped'
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

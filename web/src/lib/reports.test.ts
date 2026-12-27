@@ -48,11 +48,12 @@ describe("reports", () => {
   });
 
   // The daemon's `RunReport::headline` answers the same (report.rs).
-  it("quotes the first text without its marks, and a command's line as printed", () => {
+  it("quotes the first text without its marks, a command's too", () => {
     for (const [message, line] of [
       ["\n  Three new mails.\nmore", "Three new mails."],
       ["## Review\n\n**Two** are safe: `a**b`.", "Two are safe: a**b."],
-      ["---\n- [PR 7](https://x.y/7) is *open*", "PR 7 is *open*"],
+      ["---\n- [PR 7](https://x.y/7) is *open*", "PR 7 is open"],
+      ["2 * 3, *.rs and *.ts", "2 * 3, *.rs and *.ts"],
       ["```sh\ncargo test\n```", "cargo test"],
       ["# Only a title", "Only a title"],
       ["#42 is merged", "#42 is merged"],
@@ -60,7 +61,8 @@ describe("reports", () => {
       ["", ""],
     ])
       expect(headline(report({ message }))).toBe(line);
-    expect(headline(report({ agent: "generic", message: "# start\nok" }))).toBe("# start");
+    expect(headline(report({ agent: "generic", message: "# Nightly tests\n\n412 passed." }))).toBe("412 passed.");
+    expect(headline(report({ agent: "generic", message: "# start" }))).toBe("start");
   });
 
   it("tells a command's output from an agent's reply and the daemon's own words", () => {

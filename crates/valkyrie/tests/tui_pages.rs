@@ -215,13 +215,19 @@ fn a_job_is_added_run_paused_edited_and_removed() {
     t.press("n", &["New job", "0 7 * * 1-5"]);
     let form = format!("tidy\t0 7 * * 1-5\t{}\t \t{tidy}", t.on.repo.display());
     t.press(&form, &["● a command", "name tidy", "bin/tidy"]);
-    t.press("\r", &["next Mon", "None yet: r runs it now."]);
+    t.press(
+        "\r",
+        &["Weekdays at 07:00 · next Mon", "None yet: r runs it now."],
+    );
     t.press("r", &["Runs · 1", "ok by hand", "report"]);
     t.press("p", &["paused"]);
     comes(|| t.on.valk(&["jobs", "list"]), |s| s.contains("paused"));
     t.press("p", &["· next "]);
     t.press("e", &["Edit tidy", "when 0 7 * * 1-5"]);
-    t.press("\x150 9 * * *\r", &["0 9 * * * · next"]);
+    t.press(
+        "\x150 9 * * *\r",
+        &["Every day at 09:00 · next", "cron line 0 9 * * *"],
+    );
     // The list shows the report's first line too: wait for what only the report has.
     t.press("\r", &["swept 3 files", "started by you"]);
     t.press(ESC, &["Runs · 1"]);

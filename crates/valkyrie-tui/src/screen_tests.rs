@@ -1225,7 +1225,13 @@ fn jobs_draws_the_list_a_job_and_its_runs() {
         has(&show(&page, &[], size), &["None yet: n adds one"]);
         has(&show(&page, &list, size), &["news", "disk"]);
     }
-    has(&show(&page, &list, WIDE), &["paused", "last failed"]);
+    has(
+        &show(&page, &list, WIDE),
+        &[
+            "Every day at 07:00 · paused",
+            "next in 1 h · last run failed",
+        ],
+    );
 
     assert_eq!(
         page.keys(b"\r", &list, none),
@@ -1580,7 +1586,12 @@ fn a_long_list_shows_the_selected_row_wherever_it_is() {
                 page.draw(f, Some(&jobs), &[], |_| false, NOW, T)
             })
         },
-        |i| [format!("▌ ● job{i:02}"), "▌ df -h".into()],
+        |i| {
+            [
+                format!("▌ ● job{i:02}"),
+                "▌ Every day at 07:00 · paused".into(),
+            ]
+        },
     ));
     assert!(hidden.is_empty(), "selected but not on screen: {hidden:#?}");
 }

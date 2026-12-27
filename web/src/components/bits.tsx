@@ -59,7 +59,7 @@ export function Facts({ facts }: { facts: [string, string][] }) {
       {facts.map(([k, v]) => (
         <div key={k}>
           <dt>{k}</dt>
-          <dd className={k === "Folder" || k === "Env file" ? "mono" : undefined}>{v}</dd>
+          <dd className={k === "Folder" || k === "Env file" || k === "Cron line" ? "mono" : undefined}>{v}</dd>
         </div>
       ))}
     </dl>
