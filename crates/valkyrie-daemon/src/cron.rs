@@ -2,7 +2,8 @@
 //! day of month, month, day of week) with `*`, lists, ranges, steps and
 //! names, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`, read in the
 //! daemon's local time. As in Vixie cron, a line that restricts both the day of
-//! month and the day of week fires on a day matching either.
+//! month and the day of week fires on a day matching either. A step from `*`
+//! (`*/5`) isn't such a restriction: with it, a day has to match both.
 //!
 //! Across a clock change it follows the wall clock: a time the change skips
 //! doesn't fire, and one it repeats fires twice.
@@ -21,8 +22,9 @@ pub struct Cron {
     months: u16,
     /// Bits 0..=6, Sunday 0.
     weekdays: u8,
-    any_day: bool,
-    any_weekday: bool,
+    /// The day field starts with `*`: every day, or a step through them (`*/5`).
+    star_day: bool,
+    star_weekday: bool,
 }
 
 const MONTHS: [&str; 12] = [
@@ -61,19 +63,18 @@ impl Cron {
             days: days as u32,
             months: months as u16,
             weekdays: weekdays as u8,
-            any_day: fields[2].starts_with('*'),
-            any_weekday: fields[4].starts_with('*'),
+            star_day: fields[2].starts_with('*'),
+            star_weekday: fields[4].starts_with('*'),
         })
     }
 
     fn day_matches(&self, z: &ZonedDateTime) -> bool {
         let day = self.days & (1 << z.day()) != 0;
         let weekday = self.weekdays & (1 << z.weekday().to_sunday_zero_offset()) != 0;
-        match (self.any_day, self.any_weekday) {
-            (true, true) => true,
-            (true, false) => weekday,
-            (false, true) => day,
-            (false, false) => day || weekday,
+        if self.star_day || self.star_weekday {
+            day && weekday
+        } else {
+            day || weekday
         }
     }
 
@@ -233,6 +234,30 @@ mod tests {
         assert_eq!(
             next("0 8 1 * 1", "2026-12-18T00:00:00"),
             "2026-12-21T08:00:00"
+        );
+    }
+
+    /// A step on a day field keeps to its days (#700), and with the other day
+    /// field it fires on a day matching both, as in Vixie cron.
+    #[test]
+    fn a_day_step_fires_only_on_its_days() {
+        for (line, at) in [
+            // The 1st, 6th, 11th and so on to the 31st.
+            ("0 9 */5 * *", "2026-12-31T09:00:00"),
+            // Sunday, Tuesday, Thursday, Saturday.
+            ("0 9 * * */2", "2026-12-27T09:00:00"),
+            // An odd day that's a Monday: not the 28th.
+            ("0 9 */2 * 1", "2027-01-11T09:00:00"),
+            // The 1st, if it's one of those weekdays: Friday isn't.
+            ("0 9 1 * */2", "2027-04-01T09:00:00"),
+            // A step of 1 is every day.
+            ("0 9 */1 * *", "2026-12-27T09:00:00"),
+        ] {
+            assert_eq!(next(line, "2026-12-26T23:00:00"), at, "{line}");
+        }
+        assert_eq!(
+            next("0 9 * * */2", "2026-12-27T10:00:00"),
+            "2026-12-29T09:00:00"
         );
     }
 
