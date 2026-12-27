@@ -256,6 +256,17 @@ describe("its changes, in a pane", () => {
     expect(isOpen("a.ts")).toBe(true);
   });
 
+  it("keeps them all closed when you closed the last one, and opens the first changes to come", async () => {
+    const draw = await open(diff([]));
+    page.http["/api/review/1"] = diff([file("a.ts"), file("b.ts")]);
+    await page.pass(5_000);
+    expect([isOpen("a.ts"), isOpen("b.ts")]).toEqual([true, true]);
+    await page.press("{Enter}j{Enter}");
+    await page.pass(5_000);
+    await page.turn(draw("review_ready"));
+    expect([isOpen("a.ts"), isOpen("b.ts")]).toEqual([false, false]);
+  });
+
   it("isn't read while the page is hidden", async () => {
     await open();
     const before = reads();

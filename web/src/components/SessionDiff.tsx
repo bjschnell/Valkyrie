@@ -40,6 +40,8 @@ export function SessionDiff({
   const [review, setReview] = useState<Review | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
+  // Whether the first ones were opened for you: from then on it's yours, all closed too.
+  const opened = useRef(false);
   const [picked, setPicked] = useState(0);
   const cards = useRef<(HTMLElement | null)[]>([]);
 
@@ -49,7 +51,10 @@ export function SessionDiff({
       const r = await getJson<Review>(token, `/api/review/${session}`, host);
       setReview(r);
       setError(null);
-      setOpen((was) => (was.size ? was : firstOpen(r.files)));
+      if (!opened.current && r.files.length > 0) {
+        opened.current = true;
+        setOpen(firstOpen(r.files));
+      }
     } catch (e) {
       // A diff it had stays; with none, the pane says why.
       setError((e as Error).message);
@@ -60,6 +65,7 @@ export function SessionDiff({
     setReview(null);
     setError(null);
     setOpen(new Set());
+    opened.current = false;
     setPicked(0);
   }, [session, host]);
   useEffect(() => {
