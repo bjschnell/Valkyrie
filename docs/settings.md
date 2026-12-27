@@ -131,6 +131,13 @@ to paired devices.
   `VALK_MEMORY_HOLD` overrides it): the gigabytes of memory to keep available.
   While less would be left, [agents wait](supervisor.md#when-memory-is-low) to
   start or wake. Linux only.
+- `recording_days` (default 30; `off` keeps them for good; `VALK_RECORDING_DAYS`
+  overrides it): how many days the daemon keeps a session's screen recording
+  (`sessions/<name>.raw` in the state folder) after its last output. It checks
+  every hour. A session still open keeps its recording, and so does one with
+  labels for `valk replay` saved next to it as `<name>.labels.jsonl`; labels
+  kept anywhere else don't count. The session's event log, which holds your
+  prompts, is never deleted.
 
 ## Where settings are kept
 

@@ -37,7 +37,9 @@ pub fn replay(events: &Path) -> Result<Replay> {
     let stem = name
         .strip_suffix(".events.jsonl")
         .context("expected a <stem>.events.jsonl file")?;
-    let raw = std::fs::read(format!("{stem}.raw")).with_context(|| format!("read {stem}.raw"))?;
+    let raw = std::fs::read(format!("{stem}.raw")).with_context(|| {
+        format!("read {stem}.raw (recordings are deleted after `recording_days`, 30 by default)")
+    })?;
     let text = std::fs::read_to_string(events)?;
 
     let mut screen = VtScreen::new(Size { cols: 80, rows: 24 });

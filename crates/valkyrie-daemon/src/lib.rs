@@ -41,6 +41,7 @@ pub mod piece_review;
 mod promote;
 mod pty;
 mod quota;
+mod recordings;
 mod reports;
 mod repos;
 mod restore;
@@ -1012,6 +1013,7 @@ async fn serve_forever(
     tokio::spawn(chat_life::watch_idle_chats(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
+    tokio::spawn(recordings::run(registry.clone()));
     tokio::spawn(memory::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
     tokio::spawn(orchestrate::run(registry.clone()));
