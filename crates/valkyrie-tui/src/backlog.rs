@@ -12,6 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use unicode_width::UnicodeWidthStr;
 use valkyrie_proto::flow::{Panel, Seen, flow};
 use valkyrie_proto::{
     AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
@@ -1595,6 +1596,34 @@ impl Page {
             .iter()
             .filter(|(l, _)| !matches!(l, Lane::Done | Lane::Fold))
             .count();
+        // The folder most rows are for: the title names it, so they don't. The Work
+        // tabs draw their own rows.
+        let usual = match self.filter.is_work() {
+            true => None,
+            false => crate::usual(rows.iter().map(|(_, i)| folder(i))),
+        };
+        let mostly = usual.as_ref().map(|name| {
+            let all = rows.iter().all(|(_, i)| folder(i) == *name);
+            format!("· {} {name} ", if all { "in" } else { "mostly" })
+        });
+        let offer = self.waiting_launch(rows).map(|o| {
+            // Shorter where the rest leaves less room: only this names its two keys.
+            let label = match self.filter {
+                Filter::All => 0,
+                f => f.label().width() + 1,
+            };
+            let rest = " Backlog ".len()
+                + label
+                + format!("{open} open ").len()
+                + mostly.as_ref().map_or(0, |m| m.width());
+            let repo = crate::base_name(&o.project);
+            let (n, name) = (o.number, crate::fit(&repo, 16));
+            let whole = format!(" {name}#{n} ready: R starts it, X leaves it ");
+            if rest + whole.width() < rect.width as usize {
+                return whole;
+            }
+            format!(" {}#{n} ready: R starts, X leaves ", crate::fit(&repo, 10))
+        });
         let block = crate::section_block(t)
             .title(Line::from(
                 [
@@ -1614,14 +1643,8 @@ impl Page {
                         f => vec![format!("{} ", f.label()).fg(t.accent).bold()],
                     },
                     vec![format!("{open} open ").fg(t.muted)],
-                    match self.waiting_launch(rows) {
-                        Some(o) => vec![
-                            format!(" #{} ready: R starts it, X leaves it ", o.number)
-                                .fg(t.accent)
-                                .bold(),
-                        ],
-                        None => vec![],
-                    },
+                    mostly.map_or(vec![], |m| vec![m.fg(t.muted)]),
+                    offer.map_or(vec![], |o| vec![o.fg(t.accent).bold()]),
                 ]
                 .concat(),
             ))
@@ -1723,6 +1746,7 @@ impl Page {
                 &state_word(item, *lane, all),
                 &group_tag(item, &feats),
                 hint.as_deref().unwrap_or(""),
+                usual.as_deref(),
                 i == self.cursor,
                 list.width,
                 t,
@@ -2085,7 +2109,25 @@ const STATE: usize = 14;
 /// The least of a title a row keeps to say what to start first.
 const TITLE_MIN: usize = 16;
 
-/// `state`: where it stands, as `state_word` has it. `hint`: what to start first, said
+/// The folder an item is for, by name.
+fn folder(item: &Item) -> String {
+    item.project
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map_or("no folder".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Whether the heading over `lane`'s rows says `state` already (#686).
+fn heading_says(lane: Lane, state: &str) -> bool {
+    state == lane.title()
+        || matches!(
+            (lane, state),
+            (Lane::Review, "to review") | (Lane::Backlog, "ready")
+        )
+}
+
+/// `state`: where it stands, as `state_word` has it, left out where the heading says
+/// it. `usual`: the folder the page's title names, so the row doesn't. `hint`: what to start first, said
 /// where the title keeps `TITLE_MIN` columns, without the folder if it must.
 #[allow(clippy::too_many_arguments)]
 fn item_line(
@@ -2094,15 +2136,12 @@ fn item_line(
     state: &str,
     group: &str,
     hint: &str,
+    usual: Option<&str>,
     selected: bool,
     width: u16,
     t: &Theme,
 ) -> Line<'static> {
-    let folder = item
-        .project
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .map_or("no folder".into(), |n| n.to_string_lossy().into_owned());
+    let folder = folder(item);
     let head = format!(" #{:<4}", item.number);
     let prio = format!("{:<3}", item.priority.as_str());
     let kind = format!("{:<8}", item.kind.as_str());
@@ -2113,15 +2152,26 @@ fn item_line(
     } else {
         (state, lane.color(t))
     };
-    let state = format!("{:<STATE$}", fit(state, STATE - 1));
-    let mut folder = format!("  {}", fit(&folder, 16));
+    let state = match heading_says(lane, state) {
+        true => String::new(),
+        false => format!("  {}", fit(state, STATE)),
+    };
+    let mut folder = match usual == Some(folder.as_str()) {
+        true => String::new(),
+        false => format!("  {}", fit(&folder, 16)),
+    };
     let mut hint = match hint {
         "" => String::new(),
         hint => format!("  {hint}"),
     };
     let yours = if item.kept() { " yours" } else { "" };
-    let fixed =
-        head.len() + prio.len() + kind.len() + STATE + group.chars().count() + yours.len() + 1;
+    let fixed = head.len()
+        + prio.len()
+        + kind.len()
+        + state.chars().count()
+        + group.chars().count()
+        + yours.len()
+        + 1;
     let room = |hint: &str, folder: &str| {
         (width as usize).saturating_sub(fixed + hint.chars().count() + folder.chars().count())
     };
@@ -2131,6 +2181,9 @@ fn item_line(
         } else {
             hint.clear();
         }
+    }
+    if room(&hint, &folder) == 0 {
+        folder.clear();
     }
     let room = room(&hint, &folder);
     let title_fg = match lane {
@@ -2142,11 +2195,11 @@ fn item_line(
         head.fg(t.muted),
         prio.fg(t.muted),
         kind.fg(t.muted),
-        state.fg(state_fg),
-        // Padded, so the folders line up at the right.
+        // Padded, so what follows lines up at the right.
         format!("{:<room$}", fit(&item.title, room)).fg(title_fg),
         group.to_owned().fg(t.accent),
         yours.fg(t.fg),
+        state.fg(state_fg),
         hint.fg(t.secondary()),
         folder.fg(t.muted),
     ]);
@@ -2875,6 +2928,7 @@ mod tests {
                 &state_word(item, lane, &[]),
                 "",
                 "",
+                None,
                 false,
                 90,
                 &t,
@@ -2891,12 +2945,18 @@ mod tests {
                 row(&filed, l)
             );
         }
-        assert!(row(&untaken, Lane::Proposed).contains("to accept"));
+        assert!(
+            !row(&untaken, Lane::Proposed).contains("to accept"),
+            "its heading says it"
+        );
         let accepted = Item {
             status: ItemStatus::Open,
             ..filed.clone()
         };
-        assert!(row(&accepted, Lane::Running).contains("running"));
+        assert!(
+            !row(&accepted, Lane::Running).contains("to accept"),
+            "accepted, and its heading says it's running"
+        );
         // Never launched before it's accepted; accepting it is a key away.
         let rows = rows(&[filed], &[], 7);
         assert_eq!(rows[0].0, Lane::Review, "taken: it waits on review");
@@ -3035,7 +3095,17 @@ mod tests {
         assert!(said(&piece).contains("no separate review: K hands it"));
         for width in [60, 80] {
             let t = crate::theme::DRACULA;
-            let line = item_line(&piece, Lane::Backlog, "ready", " ↳#1", "", true, width, &t);
+            let line = item_line(
+                &piece,
+                Lane::Backlog,
+                "ready",
+                " ↳#1",
+                "",
+                None,
+                true,
+                width,
+                &t,
+            );
             assert!(line.to_string().contains(" yours"), "{line}");
             assert_eq!(line.width(), width as usize);
         }
@@ -3647,9 +3717,13 @@ mod tests {
             for width in [40u16, 80] {
                 let one = item(1, 1);
                 let word = state_word(&one, lane, &[]);
-                let line = item_line(&one, lane, &word, " ↳#2", "", true, width, &t);
+                let line = item_line(&one, lane, &word, " ↳#2", "", None, true, width, &t);
                 let text = line.to_string();
-                assert!(text.contains(&word), "{lane:?} at {width}: {text:?}");
+                assert_eq!(
+                    text.contains(&word),
+                    !heading_says(lane, &word),
+                    "{lane:?} at {width}: {text:?}"
+                );
                 assert_eq!(
                     line.width(),
                     width as usize,
@@ -3657,6 +3731,84 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Backlog #686: a row spends its width on the title, not on what the page says once.
+    #[test]
+    fn rows_leave_out_what_the_page_says_once() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let t = crate::theme::DRACULA;
+        let named = |id: u32, repo: &str, title: &str| Item {
+            project: Some(PathBuf::from("/r").join(repo)),
+            title: title.into(),
+            ..item(id, 1)
+        };
+        let long = "Always-on assistant host: Valkyrie replaces the gateway";
+        let mut review = named(1, "app", long);
+        review.sessions = vec![9];
+        let mut open = named(2, "app", "Pair checks the address");
+        open.pr = Some("https://github.com/o/app/pull/20".into());
+        let mut all = vec![
+            review,
+            open,
+            named(3, "app", "A stats page"),
+            named(4, "other", "Elsewhere"),
+        ];
+        let mut page = Page {
+            launches: vec![
+                serde_json::from_value(serde_json::json!({
+                    "id": 4, "project": "/r/other", "item": 4, "number": 4, "title": "Elsewhere", "agent": "claude", "why": "", "made": 0,
+                }))
+                .unwrap(),
+            ],
+            ..Page::default()
+        };
+        let screen = |page: &Page, all: &[Item], w: u16| {
+            let rows = rows(all, &[], 7);
+            let mut terminal = Terminal::new(TestBackend::new(w, 30)).unwrap();
+            terminal
+                .draw(|f| page.draw(f, &rows, all, &[], 7, 0, &t))
+                .unwrap();
+            let cells = terminal.backend().buffer().content().chunks(w as usize);
+            cells
+                .map(|r| r.iter().map(|c| c.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        for (w, shows) in [(70, 40), (80, 55), (100, 25), (140, 34)] {
+            let s = screen(&page, &all, w);
+            let text = s.join("\n");
+            let row = |tag: &str| s.iter().find(|l| l.contains(tag)).unwrap();
+            let start: String = long.chars().take(shows).collect();
+            assert!(row(" #1 ").contains(&start), "{w}: {text}");
+            // The list alone: beside it, the detail says what it likes.
+            let list = |tag: &str| row(tag).split('│').next().unwrap().to_string();
+            assert!(!list(" #1 ").contains("to review"), "{w}: {text}");
+            assert!(list(" #2 ").contains("PR #20 open"), "{w}: {text}");
+            assert!(!list(" #3 ").contains("ready"), "{w}: {text}");
+            // The odd one out says its repository, the rest leave it to the title.
+            assert!(!list(" #3 ").contains("app"), "{w}: {text}");
+            assert!(list(" #4 ").contains("other"), "{w}: {text}");
+            assert!(text.contains("4 open · mostly app"), "{w}: {text}");
+            assert!(text.contains("other#4 ready: R starts"), "{w}: {text}");
+            assert!(text.contains("X leaves"), "{w}: {text}");
+        }
+        // One repository in all: the title says so. No usual one: every row does.
+        page.launches.clear();
+        all.pop();
+        assert!(
+            screen(&page, &all, 100)
+                .join("\n")
+                .contains("3 open · in app")
+        );
+        all[0].project = Some("/r/other".into());
+        all.pop();
+        let s = screen(&page, &all, 100);
+        assert!(!s.join("\n").contains("mostly"), "{s:#?}");
+        assert!(
+            s.iter().any(|l| l.contains("#2 ") && l.contains("app")),
+            "{s:#?}"
+        );
     }
 
     /// Backlog #578: a chain made with `--after` alone, no parent.
@@ -3696,7 +3848,10 @@ mod tests {
         let text = narrow.join("\n");
         assert!(text.contains(" ready 1"), "{text}");
         assert!(text.contains(" waiting on another 2"), "{text}");
-        assert!(row(2, &narrow).contains("ready"), "{text}");
+        assert!(
+            !row(2, &narrow).contains("ready"),
+            "its heading does: {text}"
+        );
         assert!(row(3, &narrow).contains("after #2"), "{text}");
         let last = row(4, &narrow);
         assert!(
@@ -3811,11 +3966,21 @@ mod tests {
         assert_eq!(rows[2].1.blocked_by, [3]);
         let t = crate::theme::DRACULA;
         let word = state_word(&rows[2].1, Lane::Backlog, &all);
-        let line: String = item_line(&rows[2].1, Lane::Backlog, &word, "", "", false, 90, &t)
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
+        let line: String = item_line(
+            &rows[2].1,
+            Lane::Backlog,
+            &word,
+            "",
+            "",
+            None,
+            false,
+            90,
+            &t,
+        )
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
         assert!(line.contains("p0") && line.contains("after #3"), "{line}");
         // Backlog #239: named by its number in the repository, not the global id;
         // one in another repository by that repository too.

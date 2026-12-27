@@ -310,7 +310,7 @@ fn a_pull_request_is_read_commented_on_and_merged_from_home() {
         s.valk(&["new", "--name", "worker", "--", worker.to_str().unwrap()]);
     });
     let log = || std::fs::read_to_string(t.on.dir.join("gh.log")).unwrap();
-    t.sees(&["merge PR #7", "accept #1", "↩ review run"]);
+    t.sees(&["● merge PR #7", "accept #1", "↩ review run"]);
     t.press(
         "gi\r",
         &[
@@ -326,8 +326,8 @@ fn a_pull_request_is_read_commented_on_and_merged_from_home() {
     t.press("m", &["review run over: merged 1"]);
     let merge = "pr merge https://github.com/o/r/pull/7 --merge";
     assert!(log().contains(merge), "{}", log());
-    // Read again, it's no longer yours to merge.
-    t.leaves("", &["merge PR #7"]);
+    // Read again, it's no longer yours to merge: the session's row says it was.
+    t.leaves("", &["● merge PR #7"]);
 }
 
 /// A program's picture lands where it drew it, below the tabs, on your terminal.
