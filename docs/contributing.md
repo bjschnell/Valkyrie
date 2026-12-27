@@ -14,13 +14,14 @@ lists the lines no test runs. When you add tests, raise the floor.
 
 CI tests a pull request on Linux and Windows. macOS is tested once it's merged, and
 again before a release, because its runners are slow and often a long wait. Put the
-`macos` label on a pull request that changes Mac-specific code (`cfg(target_os = "macos")`,
-launchd, `osascript`, the macOS side of the desktop app) or that you expect to
-behave differently there, such as path, process or socket handling. The label runs CI again
-with the macOS jobs, no push needed, and `CI Pass` then waits for the Rust tests on macOS;
-taking it off runs CI again without them. Wait for the new run before
-merging: until it finishes, GitHub can still show the previous run's `CI Pass`.
-Only people with triage access can add a label, so if you don't have it, ask in the pull request.
+`macos` label on a pull request that changes Mac-specific code (`cfg(target_os =
+"macos")`, launchd, `osascript`, the macOS side of the desktop app) or that you expect
+to behave differently there, such as path, process or socket handling. The label runs CI
+again with the macOS jobs, no push needed, once any run in progress is done, and `CI
+Pass` then waits for the Rust tests on macOS; taking it off runs CI again without them.
+Wait for the new run before merging: until it finishes, GitHub can still show the
+previous run's `CI Pass`. Only people with triage access can add a label, so if you
+don't have it, ask in the pull request.
 
 To try the web app against a throwaway daemon, give it its own state and socket and
 start it with `--dev --web ADDR`: it keeps a web server of its own on `ADDR`
