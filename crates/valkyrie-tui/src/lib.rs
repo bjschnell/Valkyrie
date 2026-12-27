@@ -7526,20 +7526,14 @@ impl App {
         }
     }
 
-    /// What the backlog's Flow stop shows besides the items and sessions: the PRs'
-    /// state and the supervisor's flags. A daemon slow to answer leaves the PRs as
+    /// What the backlog shows besides the items and sessions: the supervisor's flags,
+    /// and on its Flow stop the PRs' state. A daemon slow to answer leaves the PRs as
     /// they were; one never read shows as open and no more.
     async fn load_flow(&mut self) {
         let flags = self.flag_reasons();
         let Some(page) = &mut self.backlog else {
             return;
         };
-        if !matches!(
-            page.filter,
-            backlog::Filter::Flow | backlog::Filter::Features
-        ) {
-            return;
-        }
         page.flags = flags;
         if page.filter != backlog::Filter::Flow {
             return;
@@ -9509,7 +9503,9 @@ impl App {
         if work.is_empty() {
             return Vec::new();
         }
-        let state = |i: &Item| backlog::work_state(i, &self.items, &self.sessions, boot, t);
+        let flags = self.flag_reasons();
+        let seen = backlog::seen(&self.items, &self.sessions, boot, &flags);
+        let state = |i: &Item| backlog::work_state(i, &seen, t);
         let mut lines = Vec::new();
         if let Some(item) = work.item {
             let (word, color) = state(item);

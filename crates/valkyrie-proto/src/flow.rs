@@ -54,8 +54,12 @@ pub enum FlowState {
     Waiting,
     NeedsYou,
     Blocked,
-    /// No turn is running and there's work left.
+    /// Its work ended partway: interrupted, gone quiet mid-turn, not committed or
+    /// pushed, or its pull request closed without merging.
     Stopped,
+    /// Its agent finished with no pull request to say so (a spike, say), or nobody is
+    /// on it: what it left is for the user to look at.
+    Review,
     Done,
 }
 
@@ -67,14 +71,15 @@ pub struct Branch<'a> {
     pub session: Option<&'a SessionInfo>,
     pub stage: FlowStage,
     pub state: FlowState,
-    /// What it's doing, or what it waits for; may be empty.
+    /// What it's doing, or what it waits for; may be empty. For `Review`, how the
+    /// agent left it, which `line` leaves out.
     pub detail: String,
     /// When it entered `state` (ms since the epoch), where that's known.
     pub since_ms: Option<u64>,
 }
 
 impl Branch<'_> {
-    /// The words under its circle: "Working 12m, tests 41/50", "You: merge PR
+    /// The words under its circle: "Running 12m, tests 41/50", "You: merge PR
     /// #523". `age` writes the time since a moment, as the client does elsewhere.
     pub fn line(&self, age: impl Fn(u64) -> String) -> String {
         let age = self.since_ms.map(age);
@@ -89,10 +94,11 @@ impl Branch<'_> {
         };
         match self.state {
             FlowState::Working => timed(match age {
-                Some(a) => format!("Working {a}"),
-                None => "Working".into(),
+                Some(a) => format!("Running {a}"),
+                None => "Running".into(),
             }),
             FlowState::Stopped => timed(format!("Stopped{ago}")),
+            FlowState::Review => "To review".into(),
             FlowState::Waiting => said("Waiting"),
             FlowState::NeedsYou => said("You"),
             FlowState::Blocked => said("Blocked"),
@@ -170,6 +176,7 @@ impl<'a> Panel<'a> {
             FlowState::NeedsYou,
             FlowState::Blocked,
             FlowState::Stopped,
+            FlowState::Review,
             FlowState::Waiting,
             FlowState::Working,
         ]
@@ -188,8 +195,9 @@ impl FlowState {
             Self::NeedsYou => "need you",
             Self::Blocked => "blocked",
             Self::Stopped => "stopped",
+            Self::Review => "to review",
             Self::Waiting => "waiting",
-            Self::Working => "working",
+            Self::Working => "running",
             Self::Done => "done",
         }
     }
@@ -243,7 +251,7 @@ pub fn flow<'a>(seen: Seen<'a>) -> Vec<Panel<'a>> {
             ..
         } = &mut p.head
             && moving
-            && o.state == FlowState::Stopped
+            && matches!(o.state, FlowState::Stopped | FlowState::Review)
             && o.session.is_some_and(|s| {
                 matches!(s.status.state, AgentState::ReviewReady | AgentState::Idle)
             })
@@ -342,7 +350,10 @@ fn hand_to_orchestrator(p: &mut Panel, seen: &Seen) {
         return;
     };
     for b in &mut p.branches {
-        let yours = matches!(b.state, FlowState::NeedsYou | FlowState::Stopped);
+        let yours = matches!(
+            b.state,
+            FlowState::NeedsYou | FlowState::Stopped | FlowState::Review
+        );
         let review = review_of(b.item, seen);
         if yours && led(b.item, b.session, review, lead, seen.now_ms) {
             (b.state, b.detail) = (FlowState::Waiting, "the feature orchestrator".into());
@@ -483,6 +494,14 @@ fn pr_name(url: &str) -> String {
     pr_number(url).map_or_else(|| "the PR".into(), |n| format!("PR #{n}"))
 }
 
+const CLOSED: &str = "PR closed without merging";
+
+/// Where one item stands, for the lists that show it on its own: Backlog and
+/// Features say the state Flow does (backlog #688). `None` when it isn't under way.
+pub fn stands<'a>(item: &'a Item, seen: &Seen<'a>) -> Option<Branch<'a>> {
+    in_flight(item).then(|| branch(item, session_of(item, seen), seen))
+}
+
 fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) -> Branch<'a> {
     let made = |stage, state, detail: String, since_ms| Branch {
         item,
@@ -550,19 +569,20 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
         .filter_map(pr_number)
         .collect();
     let Some(s) = on else {
-        let (state, detail) = of_pr().unwrap_or_else(|| {
-            let why = if item.pr_closed {
-                "PR closed without merging"
-            } else {
-                "no agent on it"
-            };
-            (FlowState::Stopped, why.into())
+        let (state, detail) = of_pr().unwrap_or_else(|| match item.pr_closed {
+            true => (FlowState::Stopped, CLOSED.into()),
+            false => (FlowState::Review, "no agent on it".into()),
         });
         return made(stage, state, detail, None);
     };
     let since = Some(s.status.since_ms);
     let summary = || s.status.summary.clone().unwrap_or_default();
+    let flag = seen.flags.get(&s.id);
     let (state, detail) = match s.status.state {
+        // What's stuck comes first, a turn running or not: only a dialog is before it.
+        _ if flag.is_some() && s.status.state != AgentState::NeedsInput => {
+            (FlowState::Blocked, flag.cloned().unwrap_or_default())
+        }
         AgentState::Working => {
             let checking = wrap.is_some_and(|w| w.stage == Some(Stage::Verifying));
             let what = match &s.report {
@@ -579,10 +599,7 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
                 what.unwrap_or_else(|| "answer its question".into()),
             )
         }
-        AgentState::Blocked => {
-            let why = seen.flags.get(&s.id).cloned().unwrap_or_else(summary);
-            (FlowState::Blocked, why)
-        }
+        AgentState::Blocked => (FlowState::Blocked, summary()),
         AgentState::Paused => (FlowState::Waiting, "rate limit to reset".into()),
         AgentState::Stale => (FlowState::Stopped, "no output".into()),
         AgentState::Interrupted => (FlowState::Stopped, "interrupted".into()),
@@ -596,9 +613,7 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
                 .find(|y| !merge_waits(y, item.pr.as_deref().and_then(pr_number), &held))
                 .cloned();
             let asked = work.is_some_and(|w| w.side == Some(WorkSide::AskedYou));
-            if let Some(why) = seen.flags.get(&s.id) {
-                (FlowState::Blocked, why.clone())
-            } else if let Some(you) = you.clone().filter(|_| asked) {
+            if let Some(you) = you.clone().filter(|_| asked) {
                 (FlowState::NeedsYou, you)
             } else if let Some((FlowState::Blocked, why)) = of_pr() {
                 (FlowState::Blocked, why)
@@ -609,11 +624,12 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
             } else {
                 let why = work
                     .filter(|w| w.side == Some(WorkSide::Stalled))
-                    .map(|w| w.line.trim_start_matches("stalled: ").to_owned());
-                (
-                    FlowState::Stopped,
-                    why.unwrap_or_else(|| "its turn ended".into()),
-                )
+                    .map(|w| w.line.trim_start_matches("stalled: ").to_owned())
+                    .or(item.pr_closed.then(|| CLOSED.into()));
+                match why {
+                    Some(why) => (FlowState::Stopped, why),
+                    None => (FlowState::Review, "its turn ended".into()),
+                }
             }
         }
     };
@@ -827,7 +843,8 @@ mod tests {
         w.sessions[0].status.state = AgentState::Idle;
         let now = states(&w);
         assert_eq!(now[0], (FlowState::NeedsYou, "merge PR #12".into()));
-        assert_eq!(now[1].0, FlowState::Stopped);
+        assert_eq!(now[1].0, FlowState::Review);
+        assert_eq!(w.flow()[0].tally()[1], (FlowState::Review, 1));
         let panels = w.flow();
         let Head::Feature { orchestrator, .. } = &panels[0].head else {
             panic!()
@@ -933,7 +950,7 @@ mod tests {
         use FlowStage::Building;
         assert_eq!(
             at(AgentState::Working),
-            (Building, FlowState::Working, "Working 5m".into())
+            (Building, FlowState::Working, "Running 5m".into())
         );
         assert_eq!(
             at(AgentState::Stale),
@@ -945,19 +962,14 @@ mod tests {
         );
         assert_eq!(
             at(AgentState::Idle),
-            (
-                Building,
-                FlowState::Stopped,
-                "Stopped 5m ago, its turn ended".into()
-            )
+            (Building, FlowState::Review, "To review".into()),
+            "finished, with no pull request"
         );
+        assert_eq!(at(AgentState::Interrupted).2, "Stopped 5m ago, interrupted");
         assert_eq!(at(AgentState::Paused).2, "Waiting: rate limit to reset");
         assert_eq!(at(AgentState::NeedsInput).2, "You: answer its question");
         assert_eq!(at(AgentState::Blocked).1, FlowState::Blocked);
-        assert_eq!(
-            World::new(vec![on(1, 8)], vec![]).one().2,
-            "Stopped, no agent on it"
-        );
+        assert_eq!(World::new(vec![on(1, 8)], vec![]).one().2, "To review");
     }
 
     #[test]
@@ -970,9 +982,9 @@ mod tests {
             ..Wrap::default()
         });
         let mut w = World::new(vec![on(1, 8)], vec![s]);
-        assert_eq!(w.one().2, "Working 5m, verifying");
+        assert_eq!(w.one().2, "Running 5m, verifying");
         w.sessions[0].report = Some("tests 41/50".into());
-        assert_eq!(w.one().2, "Working 5m, tests 41/50");
+        assert_eq!(w.one().2, "Running 5m, tests 41/50");
         w.sessions[0].wrap.as_mut().unwrap().stage = Some(Stage::Planning);
         assert_eq!(w.one().0, FlowStage::Design);
         // A wrap-up from before it joined this item was about another.
@@ -1025,6 +1037,9 @@ mod tests {
                 "Stopped, PR closed without merging".into()
             )
         );
+        w.sessions = vec![session(8, AgentState::Idle)];
+        assert_eq!(w.one().2, "Stopped 5m ago, PR closed without merging");
+        w.sessions.clear();
         w.items[0].pr_merged = true;
         assert_eq!(
             w.one(),
@@ -1095,6 +1110,11 @@ mod tests {
         assert_eq!(w.one().2, "Stopped 5m ago, commits not pushed");
         w.flags.insert(8, "PR #5 conflicts with main".into());
         assert_eq!(w.one().2, "Blocked: PR #5 conflicts with main");
+        // A turn running doesn't hide it; a dialog comes first.
+        w.sessions[0].status.state = AgentState::Working;
+        assert_eq!(w.one().1, FlowState::Blocked);
+        w.sessions[0].status.state = AgentState::NeedsInput;
+        assert_eq!(w.one().1, FlowState::NeedsYou);
     }
 
     #[test]

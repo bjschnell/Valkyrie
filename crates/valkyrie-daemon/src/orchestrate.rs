@@ -216,13 +216,19 @@ fn news(
         let on = b.session.map(|s| s.id);
         if on == Some(me)
             || on.is_some_and(settling)
-            || b.session
-                .is_some_and(|s| s.status.state == AgentState::NeedsInput)
+            || b.session.is_some_and(|s| {
+                // At a dialog, or mid-turn: there's nothing to do about it yet.
+                matches!(
+                    s.status.state,
+                    AgentState::NeedsInput | AgentState::Working | AgentState::Paused
+                )
+            })
         {
             continue;
         }
         let word = match b.state {
-            FlowState::Stopped => "stopped",
+            // Finished or partway, its agent stopped, and what's next is this one's call.
+            FlowState::Stopped | FlowState::Review => "stopped",
             FlowState::NeedsYou => "waits",
             FlowState::Blocked => "blocked",
             FlowState::Working | FlowState::Waiting | FlowState::Done => continue,

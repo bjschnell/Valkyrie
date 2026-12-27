@@ -325,17 +325,17 @@ fn highlight(line: Line<'static>, t: &Theme) -> Line<'static> {
     Line::from(spans.collect::<Vec<_>>())
 }
 
-fn color(state: FlowState, t: &Theme) -> Color {
+pub(crate) fn color(state: FlowState, t: &Theme) -> Color {
     t.state(match state {
+        FlowState::Stopped => return t.stopped,
         FlowState::Working | FlowState::Waiting => AgentState::Working,
         FlowState::NeedsYou => AgentState::NeedsInput,
         FlowState::Blocked => AgentState::Blocked,
-        FlowState::Stopped => AgentState::Interrupted,
-        FlowState::Done => AgentState::ReviewReady,
+        FlowState::Review | FlowState::Done => AgentState::ReviewReady,
     })
 }
 
-fn mark(state: FlowState, now: u64) -> &'static str {
+pub(crate) fn mark(state: FlowState, now: u64) -> &'static str {
     match state {
         FlowState::Working => {
             let frame = now / crate::SPIN_EVERY.as_millis() as u64;
@@ -345,6 +345,8 @@ fn mark(state: FlowState, now: u64) -> &'static str {
         FlowState::NeedsYou => "!",
         FlowState::Blocked => "✗",
         FlowState::Stopped => "‖",
+        // Not the filled dot of a stage it has passed.
+        FlowState::Review => "◉",
         FlowState::Done => "✓",
     }
 }
@@ -416,7 +418,7 @@ mod tests {
     fn a_feature_fans_out_and_an_item_stands_alone() {
         let (text, d) = drawn(true, 120, 2);
         let all = text.join("\n");
-        assert!(text[0].contains("#1 item 1") && text[0].contains("1 working"));
+        assert!(text[0].contains("#1 item 1") && text[0].contains("1 running"));
         // The marks sit under their stages' names, the fork before them.
         let col = |line: &str, s: &str| line[..line.find(s).unwrap()].width();
         assert_eq!(col(&text[1], "Design"), 1 + ROOT + FORK, "{all}");
@@ -424,7 +426,7 @@ mod tests {
         assert_eq!(col(&text[2], "○"), col(&text[1], "PR open"), "{all}");
         assert_eq!(col(&text[4], "◷"), col(&text[1], "PR open"), "{all}");
         assert!(text[2].contains("feature orchestrator") && text[2].contains("─┬─"));
-        assert!(text[3].contains("Working 5m") && text[4].contains("└─"));
+        assert!(text[3].contains("Running 5m") && text[4].contains("└─"));
         assert!(all.contains("Waiting: PR #9 open") && all.contains("Next: #4 item 4"));
         assert!(all.contains("On their own") && all.contains("Stopped 5m ago, interrupted"));
         assert_eq!(d.cursor_line, 5, "the second branch's second line");
@@ -472,6 +474,6 @@ mod tests {
             }
         }
         let (text, _) = drawn(true, 60, 1);
-        assert!(text.iter().any(|l| l.contains("In progress. Working 5m")));
+        assert!(text.iter().any(|l| l.contains("In progress. Running 5m")));
     }
 }
