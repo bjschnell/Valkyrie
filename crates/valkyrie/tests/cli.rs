@@ -1235,6 +1235,108 @@ fn only_a_dev_daemon_says_so_and_an_upgrade_keeps_its_mode() {
     }
 }
 
+/// Backlog #627: a conflict's flag outlives a daemon upgrade as itself. It stays
+/// while the conflict does, and goes once the other session ends, so the flagged
+/// one can be prompted again.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn a_flag_raised_before_an_upgrade_is_lowered_after_it() {
+    let dir = temp("upgrade-flag");
+    let git = |at: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("foo.rs"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+
+    let socket = dir.join("run/o.sock");
+    let child = valk(&socket, &dir)
+        .arg("daemon")
+        .env("VALK_OVERLAPS_EVERY_MS", "100")
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let d = Daemon { child, socket, dir };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !d.socket.exists() {
+        assert!(Instant::now() < deadline, "daemon did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Two agents between turns, each with its own version of foo.rs.
+    let hook_as = |id: &str, event: &str| {
+        let mut cmd = valk(&d.socket, &d.dir);
+        cmd.env("VALK_SESSION", id);
+        let event = serde_json::json!({"hook_event_name": event, "prompt": "go", "cwd": d.dir});
+        let out = hook(cmd, event.to_string().as_bytes());
+        assert!(out.status.success(), "{out:?}");
+    };
+    for (id, name) in [("1", "api"), ("2", "web")] {
+        let at = d.dir.join(name);
+        let path = at.to_str().unwrap();
+        git(&repo, &["worktree", "add", "-q", "-b", name, path]);
+        std::fs::write(at.join("foo.rs"), format!("{name}\n")).unwrap();
+        if id == "1" {
+            // Committed long ago, so it owns the conflict.
+            let old = "--date=@1000000000 +0000";
+            git(&at, &["commit", "-q", "-am", name, old]);
+        }
+        d.ok(&["new", "--name", name, "--cwd", path, "--", "cat"]);
+        hook_as(id, "UserPromptSubmit");
+        hook_as(id, "Stop");
+    }
+    let untangle = || {
+        let mut cmd = valk(&d.socket, &d.dir);
+        let out = cmd
+            .env("VALK_SESSION", "2")
+            .args(["untangle", "both need it"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !untangle().contains("Put to the user") {
+        assert!(Instant::now() < deadline, "no conflict: {}", d.ok(&["ls"]));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let flag = "can't work around #1 api's lines";
+    d.wait_for(&["ls"], flag);
+
+    let text = d.ok(&["upgrade", "--exe", BIN]);
+    assert!(text.contains("2/2 sessions kept"), "{text}");
+    // A few polls on, the conflict is still there and so is its flag.
+    std::thread::sleep(Duration::from_secs(1));
+    let listed = d.ok(&["ls"]);
+    assert!(listed.contains(flag), "the flag went early:\n{listed}");
+
+    d.ok(&["kill", "1"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while d.ok(&["ls"]).contains(flag) {
+        assert!(
+            Instant::now() < deadline,
+            "still blocked with nobody to conflict with:\n{}",
+            d.ok(&["ls"])
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Typed in, not refused. `cat` never begins a turn, so there's no reply to wait for.
+    let prompt = valk(&d.socket, &d.dir)
+        .args(["pane", "prompt", "2", "carry on"])
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _prompt = KillOnDrop(prompt);
+    d.wait_for(&["dump", "2"], "carry on");
+}
+
 /// Backlog #231/#246: a daemon whose socket is gone can't be reached again, so it
 /// exits instead of holding its sessions, memory and binary for good. Removing a
 /// test's directory, or an agent's scratch dir, stops whatever daemon ran in it.

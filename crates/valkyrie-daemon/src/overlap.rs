@@ -62,6 +62,7 @@ use crate::activity::plain;
 use crate::lock::Locked;
 use crate::work;
 use crate::worktree::{GIT_TIMEOUT, git_out, git_raw};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use valkyrie_context::git::Git;
@@ -530,7 +531,7 @@ fn notes(
 
 /// How a conflict's owner was picked (backlog #349): the first rule that tells
 /// the two sessions apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Rule {
     /// One has an open pull request and the other doesn't.
     Pr,
@@ -567,7 +568,7 @@ impl Rule {
 
 /// Two live agents' work conflicting on one file, open until a poll merges
 /// their snapshots cleanly. Its owner is picked once, when it opens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Tangle {
     pub owner: SessionId,
     pub rule: Rule,
@@ -584,12 +585,20 @@ pub(crate) struct Tangle {
     choice: Option<StepAction>,
 }
 
+/// Why a conflict went to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Why {
+    /// Still conflicting after [`ESCALATE_TURNS`] of the other agent's turns.
+    Turns,
+    /// The other agent said it can't work around the owner's lines.
+    Stuck,
+}
+
 /// A conflict that went to the user's queue (backlog #350).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Escalation {
-    /// "turns": still conflicting after [`ESCALATE_TURNS`] of the other
-    /// agent's; "stuck": it said it can't work around the owner's lines.
-    why: &'static str,
+    why: Why,
     /// The agent's own line, for "stuck".
     said: Option<String>,
     /// The flag it raised on the other session, once that rested.
@@ -632,6 +641,26 @@ pub(crate) struct Untangling {
     pub tangles: Tangles,
     /// When a poll first saw each session's change to each file, in seconds.
     seen: HashMap<(SessionId, String), u64>,
+}
+
+/// An open conflict as it crosses an upgrade handoff: JSON has no tuple keys.
+pub(crate) type SavedTangle = ((SessionId, SessionId, String), Tangle);
+
+#[cfg(unix)]
+impl Untangling {
+    /// The open conflicts, for the next daemon image: the flags they raised
+    /// cross with their sessions, and only a conflict takes its flag back
+    /// (backlog #627).
+    pub fn save(&self) -> Vec<SavedTangle> {
+        self.tangles
+            .iter()
+            .map(|(k, t)| (k.clone(), t.clone()))
+            .collect()
+    }
+
+    pub fn restore(&mut self, saved: Vec<SavedTangle>) {
+        self.tangles = saved.into_iter().collect();
+    }
 }
 
 /// A conflict that's over: its pair merges cleanly ("resolved") or one of its
@@ -758,7 +787,7 @@ fn settle(
             .map_or(0, |n| n.saturating_sub(t.prompts));
         if clashing.contains(key) && t.escalable() && turns >= ESCALATE_TURNS {
             t.escalated = Some(Escalation {
-                why: "turns",
+                why: Why::Turns,
                 said: None,
                 seq: None,
             });
@@ -1510,8 +1539,8 @@ impl Registry {
                 .unwrap_or_default();
             let file = plain(&key.2, MAX_FILE);
             let reason = match esc.why {
-                "stuck" => format!("can't work around #{owner} {name}'s lines in {file}"),
-                _ => format!("conflict with #{owner} {name} on {file} won't settle"),
+                Why::Stuck => format!("can't work around #{owner} {name}'s lines in {file}"),
+                Why::Turns => format!("conflict with #{owner} {name} on {file} won't settle"),
             };
             if let Some(seq) = s.flag_blocked(&reason) {
                 esc.seq = Some(seq);
@@ -1538,7 +1567,7 @@ impl Registry {
                 continue;
             }
             t.escalated = Some(Escalation {
-                why: "stuck",
+                why: Why::Stuck,
                 said: Some(said.clone()),
                 seq: None,
             });
@@ -1943,7 +1972,7 @@ mod tests {
             250,
         );
         let esc = u.tangles[&key].escalated.clone().unwrap();
-        assert_eq!((esc.why, esc.seq), ("turns", None));
+        assert_eq!((esc.why, esc.seq), (Why::Turns, None));
         // The user let both run: it doesn't go to them again.
         let t = u.tangles.get_mut(&key).unwrap();
         (t.escalated, t.choice) = (None, Some(StepAction::Leave));
@@ -2975,6 +3004,63 @@ mod watch_tests {
         registry.watch_overlaps().await;
         assert_eq!(w.info().status.state, before, "{:?}", w.info().status);
         assert_eq!((w.flag(), w.info().overlap), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #627: what an upgrade carries over is enough to act on a flag: the
+    /// user still gets a conflict's choices, and a pull request's flag still
+    /// takes a new reason and still counts as resting.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn flags_still_work_after_an_upgrade() {
+        use crate::lock::Locked;
+        use std::os::fd::IntoRawFd;
+        let dir = std::env::temp_dir().join(format!("valkyrie-reflag-{}", std::process::id()));
+        let (api, web) = tangled(&dir);
+        let old = registry(&dir);
+        let (a, w) = (agent(&old, &api, "api"), agent(&old, &web, "web"));
+        old.watch_overlaps().await;
+        old.untangle(w.info().id, "stuck on it").unwrap();
+        a.flag_blocked("CI red on PR #1: lint").unwrap();
+        let conflict = old.flag_of(&w, w.info().id).unwrap();
+        assert!(conflict.conflict.is_some());
+
+        let new = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            3,
+            1,
+            7,
+            false,
+        )
+        .unwrap()
+        .0;
+        let tangles = serde_json::to_vec(&old.untangling.locked().save()).unwrap();
+        let tangles = serde_json::from_slice(&tangles).unwrap();
+        new.untangling.locked().restore(tangles);
+        let adopt = |s: &crate::session::Session| {
+            let json = serde_json::to_vec(&s.save()).unwrap();
+            let mut saved: crate::session::SavedSession = serde_json::from_slice(&json).unwrap();
+            // Both images live in this process: the new one gets its own fd.
+            // SAFETY: the old session holds this fd open.
+            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(saved.fd) };
+            saved.fd = fd.try_clone_to_owned().unwrap().into_raw_fd();
+            let s = crate::session::Session::adopt(saved, &new.host, 1).unwrap();
+            new.sessions.locked().insert(s.info().id, s.clone());
+            s
+        };
+        let (a2, w2) = (adopt(&a), adopt(&w));
+
+        let kept = new.flag_of(&w2, w2.info().id).unwrap();
+        assert_eq!((kept.seq, &kept.step), (conflict.seq, &conflict.step));
+        assert!(kept.conflict.is_some(), "the user's choices went");
+        assert!(a2.resting(), "{:?}", a2.info().status);
+        let again = "PR #1 conflicts with main";
+        assert!(a2.flag_blocked(again).is_some(), "the old reason stuck");
+        assert_eq!(a2.info().status.summary.as_deref(), Some(again));
+        a.kill();
+        w.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -244,6 +244,12 @@ pub struct SavedSession {
     origin: Option<Origin>,
     #[serde(default)]
     moved_to: Vec<Moved>,
+    /// The flag it was given and how it rested before: without them a flag it
+    /// still shows couldn't be replaced or taken back (backlog #627).
+    #[serde(default)]
+    flagged: Option<String>,
+    #[serde(default)]
+    unflagged: Option<AgentStatus>,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -856,8 +862,8 @@ impl Session {
             fg_group: None,
             fg_checked_ms: 0,
             live_cwd: None,
-            flagged: None,
-            unflagged: None,
+            flagged: saved.flagged,
+            unflagged: saved.unflagged,
             overlap: None,
             foreign: Default::default(),
             report: None,
@@ -1124,6 +1130,8 @@ impl Session {
             run: state.run.clone(),
             origin: state.origin.clone(),
             moved_to: state.moved_to.clone(),
+            flagged: state.flagged.clone(),
+            unflagged: state.unflagged.clone(),
             input: self
                 .input
                 .state
