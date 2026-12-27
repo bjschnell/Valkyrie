@@ -179,7 +179,7 @@ fn history_opens_what_ran_and_copies_a_summary() {
     t.press(HOME, &["24 h away:", "/ worker"]);
     t.press(ESC, &["24 h away: 2 in flight, 1 finished", "Your moves 1"]);
     t.press("y", &["copied the summary as markdown"]);
-    t.press("]]", &["3 days: 1 stuck, 1 working, 1 finished"]);
+    t.press("]]", &["3 days: 1 asks, 1 working, 1 finished"]);
     t.press("/", &["esc clear"]);
     t.press("work\r", &["/ work", "Today 2"]);
     t.press(ESC, &["Today 3"]);

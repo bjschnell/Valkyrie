@@ -20,7 +20,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use valkyrie_context::digest as core;
 use valkyrie_proto::{
-    Digest, DigestEntry, Door, Lane, Move, Outcome, PastSession, SessionId, SupervisorEntry,
+    AgentState, Digest, DigestEntry, Door, Lane, Move, Outcome, PastSession, SessionId,
+    SupervisorEntry,
 };
 
 /// How far back History looks.
@@ -601,7 +602,7 @@ impl Page {
 
     /// One summary line: how long the window is, then each outcome counted in
     /// its state's word and color.
-    fn summary(&self, d: &Digest, t: &Theme) -> Line<'static> {
+    fn summary(&self, d: &Digest, asks: &dyn Fn(SessionId) -> bool, t: &Theme) -> Line<'static> {
         let mut spans: Vec<Span> = vec![" ".into()];
         // Short, as the spec has it: `9 h away:`, `Today:`, `3 days:`.
         let lead = match self.win {
@@ -626,11 +627,12 @@ impl Page {
                 })
                 .collect()
         } else {
-            Outcome::ALL
-                .iter()
-                .map(|&o| {
-                    let n = of_kind().filter(|e| e.outcome == o).count();
-                    (n, word(o), color(o, t))
+            // What waits on you first, then as the digest ranks them.
+            std::iter::once(Shown::Asks)
+                .chain(Outcome::ALL.iter().map(|&o| Shown::Is(o)))
+                .map(|o| {
+                    let n = of_kind().filter(|e| Shown::of(e, asks) == o).count();
+                    (n, o.word(), o.color(t))
                 })
                 .collect()
         };
@@ -673,24 +675,32 @@ impl Page {
     /// A row as listed: time, marker, name, repository, what happened. Under
     /// Since you left's groups (`grouped`) the group says the outcome, and the
     /// row gives its room to the agent's own words.
-    fn line(row: &Row, width: usize, grouped: bool, tz: &TimeZone, t: &Theme) -> Line<'static> {
+    fn line(
+        row: &Row,
+        width: usize,
+        grouped: bool,
+        asks: &dyn Fn(SessionId) -> bool,
+        tz: &TimeZone,
+        t: &Theme,
+    ) -> Line<'static> {
         let fit = crate::fit;
         let clock = clock(row.at_ms(), tz);
         let (mark, name, repo, happened) = match row {
             Row::Day(..) => return Line::default(),
             Row::Entry(e) => {
-                let mark = match e.outcome {
-                    Outcome::Abandoned => "○".fg(t.muted),
-                    o => "●".fg(color(o, t)),
+                let shown = Shown::of(e, asks);
+                let mark = match shown {
+                    Shown::Is(Outcome::Abandoned) => "○".fg(t.muted),
+                    o => "●".fg(o.color(t)),
                 };
                 let said = e.line();
                 let mut happened = if said.is_empty() {
-                    vec![word(e.outcome).fg(color(e.outcome, t))]
+                    vec![shown.word().fg(shown.color(t))]
                 } else if grouped {
                     vec![said.to_owned().fg(t.secondary())]
                 } else {
                     vec![
-                        word(e.outcome).fg(color(e.outcome, t)),
+                        shown.word().fg(shown.color(t)),
                         format!(" · {said}").fg(t.secondary()),
                     ]
                 };
@@ -766,7 +776,13 @@ impl Page {
 
     /// The selected row in full: what, where, the outcome, the agent's last
     /// words, and how to open or resume it.
-    fn detail(&self, row: &Row, tz: &TimeZone, t: &Theme) -> Vec<Line<'static>> {
+    fn detail(
+        &self,
+        row: &Row,
+        asks: &dyn Fn(SessionId) -> bool,
+        tz: &TimeZone,
+        t: &Theme,
+    ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         match row {
             Row::Day(..) => {}
@@ -777,8 +793,9 @@ impl Page {
                 place.extend(e.branch.clone());
                 place.extend(e.pr.clone());
                 lines.push(Line::from(place.join(" · ").fg(t.muted)));
+                let shown = Shown::of(e, asks);
                 lines.push(Line::from(vec![
-                    word(e.outcome).fg(color(e.outcome, t)).bold(),
+                    shown.word().fg(shown.color(t)).bold(),
                     if e.line().is_empty() {
                         "".into()
                     } else {
@@ -871,7 +888,13 @@ impl Page {
         lines
     }
 
-    pub(crate) fn draw(&self, frame: &mut ratatui::Frame, t: &Theme) {
+    /// `asks` says which live sessions wait on your answer now (`Shown`).
+    pub(crate) fn draw(
+        &self,
+        frame: &mut ratatui::Frame,
+        asks: impl Fn(SessionId) -> bool,
+        t: &Theme,
+    ) {
         let tz = TimeZone::system();
         let area = frame.area();
         // Nearly the whole screen, like the backlog page.
@@ -966,7 +989,7 @@ impl Page {
             ),
             (None, None) => top.push(" Loading…".fg(t.muted).into()),
             (Some(d), None) => {
-                top.push(self.summary(d, t));
+                top.push(self.summary(d, &asks, t));
                 if self.rows.is_empty() {
                     top.push(Line::default());
                     top.push(
@@ -1005,7 +1028,7 @@ impl Page {
                     ]));
                 }
                 _ => {
-                    let mut line = Self::line(row, width, self.win == Window::Away, &tz, t);
+                    let mut line = Self::line(row, width, self.win == Window::Away, &asks, &tz, t);
                     if i == self.cursor {
                         at = lines.len();
                         line.spans[0] = "▌".fg(t.accent);
@@ -1032,7 +1055,7 @@ impl Page {
 
         if let (Some(area), Some(row)) = (detail_area, self.selected()) {
             frame.render_widget(
-                Paragraph::new(self.detail(row, &tz, t))
+                Paragraph::new(self.detail(row, &asks, &tz, t))
                     .wrap(Wrap { trim: false })
                     .block(Block::new().padding(ratatui::widgets::Padding::new(1, 1, 1, 0))),
                 area,
@@ -1064,14 +1087,40 @@ fn word(o: Outcome) -> &'static str {
     }
 }
 
-/// Each outcome's color, as the session states it matches use them.
-fn color(o: Outcome, t: &Theme) -> Color {
-    match o {
-        Outcome::Stuck => t.blocked,
-        Outcome::Abandoned => t.muted,
-        Outcome::Waiting => t.dim(),
-        Outcome::Working => t.working,
-        Outcome::Shipped | Outcome::Done => t.done,
+/// An entry's outcome as History shows it. The digest's `stuck` holds a live
+/// session waiting on your answer too: that one asks, as on Home and in the web
+/// app's History. The rest are stuck: blocked, interrupted, CI red.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shown {
+    Asks,
+    Is(Outcome),
+}
+
+impl Shown {
+    fn of(e: &DigestEntry, asks: &dyn Fn(SessionId) -> bool) -> Self {
+        match e.outcome {
+            Outcome::Stuck if e.session.is_some_and(asks) => Self::Asks,
+            o => Self::Is(o),
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Asks => crate::theme::state_word(AgentState::NeedsInput),
+            Self::Is(o) => word(o),
+        }
+    }
+
+    /// Its color, as the session state it matches uses it.
+    fn color(self, t: &Theme) -> Color {
+        match self {
+            Self::Asks => t.needs,
+            Self::Is(Outcome::Stuck) => t.blocked,
+            Self::Is(Outcome::Abandoned) => t.muted,
+            Self::Is(Outcome::Waiting) => t.dim(),
+            Self::Is(Outcome::Working) => t.working,
+            Self::Is(Outcome::Shipped | Outcome::Done) => t.done,
+        }
     }
 }
 
@@ -1294,7 +1343,8 @@ mod tests {
         let screen = |p: &Page| -> String {
             let mut term =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-            term.draw(|f| p.draw(f, &crate::theme::DRACULA)).unwrap();
+            term.draw(|f| p.draw(f, |_| false, &crate::theme::DRACULA))
+                .unwrap();
             let cells = &term.backend().buffer().content;
             cells.iter().map(|c| c.symbol()).collect()
         };
@@ -1323,7 +1373,8 @@ mod tests {
         for width in [80u16, 140] {
             let mut term =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
-            term.draw(|f| p.draw(f, &crate::theme::DRACULA)).unwrap();
+            term.draw(|f| p.draw(f, |_| false, &crate::theme::DRACULA))
+                .unwrap();
             let screen: String = term
                 .backend()
                 .buffer()
@@ -1344,6 +1395,52 @@ mod tests {
             }
             assert!(!screen.contains("old step"));
             assert_eq!(screen.contains("2 prompts"), width >= 140, "{width}");
+        }
+    }
+
+    /// The digest calls a session waiting on your answer stuck; it's drawn as it
+    /// is on Home, yellow and "asks", and only what is stuck is red (#672).
+    #[test]
+    fn a_session_waiting_on_you_is_the_ask_color_and_a_stuck_one_is_red() {
+        let now = 1_795_000_000_000;
+        let t = &crate::theme::DRACULA;
+        for win in [Window::Away, Window::Today] {
+            let digest: Digest = serde_json::from_value(serde_json::json!({
+                "since_ms": now - 3 * 3_600_000, "until_ms": now, "away": true, "by": "day",
+                "entries": [
+                    entry("k1", "asker", "stuck", now - 60_000, Some(1)),
+                    entry("k2", "redci", "stuck", now - 120_000, Some(2)),
+                ],
+                "markdown": "",
+            }))
+            .unwrap();
+            let mut p = Page {
+                win,
+                ..Page::default()
+            };
+            p.loaded(Ok(digest), Ok(vec![]), Ok(vec![]), &TimeZone::UTC);
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 24)).unwrap();
+            term.draw(|f| p.draw(f, |id| id == 1, t)).unwrap();
+            let buf = term.backend().buffer();
+            let rows: Vec<&[ratatui::buffer::Cell]> = buf.content.chunks(140).collect();
+            let text =
+                |r: &[ratatui::buffer::Cell]| -> String { r.iter().map(|c| c.symbol()).collect() };
+            let mark = |name: &str| {
+                let row = rows
+                    .iter()
+                    .find(|r| text(r).contains(&format!("● {name}")))
+                    .unwrap_or_else(|| panic!("{win:?}: no row for {name}"));
+                row.iter().find(|c| c.symbol() == "●").unwrap().fg
+            };
+            assert_eq!(mark("asker"), t.needs, "{win:?}");
+            assert_eq!(mark("redci"), t.blocked, "{win:?}");
+            let screen: String = rows.iter().map(|r| text(r)).collect();
+            // The selected one's detail says it too.
+            assert!(screen.contains("asks · asker detail"), "{win:?}");
+            if win == Window::Today {
+                assert!(screen.contains("1 asks, 1 stuck"));
+            }
         }
     }
 
@@ -1403,7 +1500,8 @@ mod tests {
         p.keys(b"\x1b", &tz);
 
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 24)).unwrap();
-        term.draw(|f| p.draw(f, &crate::theme::DRACULA)).unwrap();
+        term.draw(|f| p.draw(f, |_| false, &crate::theme::DRACULA))
+            .unwrap();
         let screen: String = term
             .backend()
             .buffer()

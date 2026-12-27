@@ -346,7 +346,6 @@ impl Page {
     }
 
     /// The dialog is up: it has the keyboard, text included.
-    #[cfg(test)]
     pub(crate) fn typing(&self) -> bool {
         self.form.is_some()
     }
