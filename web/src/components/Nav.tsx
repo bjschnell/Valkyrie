@@ -3,7 +3,7 @@
 // desktop as a rail with New at its head and Settings at its foot. The pages
 // inside a section are tabs at the top of it (SectionTabs).
 
-import { type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { prefetch } from "../cache";
 import { HASH } from "../lib/routes";
 import { allDocs, decisionCards, pastSessions, supervisorLog, useApp, watchedNow } from "../store";
@@ -164,6 +164,41 @@ export function TabBar({ at }: { at: NavKey | null }) {
   );
 }
 
+/** Keeps the current tab in sight in a row too narrow for them all (#673), and
+ * says which ends are cut (`data-cut`), for the fade that hints at more. Moves
+ * only the row: scrollIntoView could scroll the page too. */
+function useTabInSight(current?: string) {
+  const row = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const nav = row.current;
+    if (!nav) return;
+    const mark = () => {
+      const left = nav.scrollLeft > 1;
+      const right = nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 1;
+      if (left || right) nav.dataset.cut = left && right ? "both" : left ? "left" : "right";
+      else delete nav.dataset.cut;
+    };
+    const center = () => {
+      const on = nav.querySelector('[aria-current="page"]');
+      if (on) {
+        const [a, b] = [nav.getBoundingClientRect(), on.getBoundingClientRect()];
+        nav.scrollLeft += b.left + b.width / 2 - (a.left + a.width / 2);
+      }
+      mark();
+    };
+    center();
+    nav.addEventListener("scroll", mark, { passive: true });
+    // A turned phone, a font that lands late or a new count moves the tabs.
+    const sizes = new ResizeObserver(center);
+    for (const el of [nav, ...nav.children]) sizes.observe(el);
+    return () => {
+      nav.removeEventListener("scroll", mark);
+      sizes.disconnect();
+    };
+  }, [current]);
+  return row;
+}
+
 /**
  * The pages inside a section, as tabs under its top bar. `counts` puts a number
  * on a tab (unread docs), never a badge on the nav.
@@ -185,8 +220,9 @@ export function SectionTabs({
   const current = tabs
     .filter((t) => here === t.hash || here.startsWith(`${t.hash}/`))
     .sort((a, b) => b.hash.length - a.hash.length)[0];
+  const row = useTabInSight(current?.hash);
   return (
-    <nav className="seg section-tabs" aria-label={label}>
+    <nav ref={row} className="seg section-tabs" aria-label={label}>
       {tabs.map((t) => {
         const on = t === current;
         const n = counts?.[t.label];

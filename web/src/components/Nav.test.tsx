@@ -105,6 +105,32 @@ describe("a section's tabs", () => {
     expect(current()).toBe("Reports");
   });
 
+  it("scroll the current one into sight, and say which ends are cut", async () => {
+    page = await openPage();
+    const { MemoryTabs } = await import("./Nav");
+    // Nothing is laid out here: a 350px row of eight 100px tabs.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(350);
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(800);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const row = this.closest(".section-tabs");
+      if (!row || row === this) return new DOMRect(0, 0, 350, 30);
+      return new DOMRect([...row.children].indexOf(this) * 100 - row.scrollLeft, 0, 100, 30);
+    });
+    const row = () => document.querySelector<HTMLElement>(".section-tabs")!;
+    location.hash = "#/memory/docs";
+    await page.show(<MemoryTabs />);
+    expect(row().scrollLeft).toBe(475);
+    row().scrollLeft = 450;
+    fireEvent.scroll(row());
+    expect(row().dataset.cut).toBe("left");
+    row().scrollLeft = 200;
+    fireEvent.scroll(row());
+    expect(row().dataset.cut).toBe("both");
+    row().scrollLeft = 0;
+    fireEvent.scroll(row());
+    expect(row().dataset.cut).toBe("right");
+  });
+
   it("count the features and sessions watched", async () => {
     page = await openPage({ box: true });
     page.home.answers.list = { t: "sessions", sessions: [agent(1, { board: 1 })] };
