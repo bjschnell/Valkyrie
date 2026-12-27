@@ -20,7 +20,7 @@ use anyhow::{Result, bail};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use valkyrie_proto::{AgentState, AgentStatus, HeldStart, LowMemory, SessionId, SpawnSpec};
+use valkyrie_proto::{AgentState, HeldStart, LowMemory, SessionId, SpawnSpec};
 
 /// How often what waits is looked at again.
 const EVERY: Duration = Duration::from_secs(5);
@@ -287,7 +287,7 @@ impl Registry {
                 return true;
             }
         }
-        if !data.contains(&b'\r') || !runs_agent(&to.info().status) || !to.resting() {
+        if !data.contains(&b'\r') || !to.runs_agent() || !to.resting() {
             return false;
         }
         let what = format!("a prompt to {}", to.info().name);
@@ -382,15 +382,10 @@ impl Registry {
     /// Whether a prompt to `session` would wake it: it's an agent's, not at work.
     pub(crate) fn wakes(&self, session: SessionId) -> bool {
         self.get(session).is_ok_and(|s| {
-            let status = s.info().status;
-            runs_agent(&status) && !matches!(status.state, AgentState::Working | AgentState::Stale)
+            let state = s.info().status.state;
+            s.runs_agent() && !matches!(state, AgentState::Working | AgentState::Stale)
         })
     }
-}
-
-/// Whether an agent runs there itself: `agent_behind` counts a shell one drives.
-fn runs_agent(status: &AgentStatus) -> bool {
-    status.hooked || status.agent != "generic"
 }
 
 fn keys_key(session: SessionId) -> String {

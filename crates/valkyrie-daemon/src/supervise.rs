@@ -760,6 +760,10 @@ impl Registry {
         {
             bail!("the machine is low on memory: {why}");
         }
+        // Both type a prompt, which a shell an agent opened would run.
+        if matches!(action, StepAction::MergeBase | StepAction::CiFix) && !session.runs_agent() {
+            bail!("no agent runs in session {id}");
+        }
         let prompts = session.prompts();
         let said = match action {
             StepAction::Leave => format!("left session {id}'s flag for you"),
@@ -1897,7 +1901,9 @@ mod tests {
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");
             };
-            registry.get(info.id).unwrap()
+            let s = registry.get(info.id).unwrap();
+            s.as_agent("claude");
+            s
         };
         let url = |n: u32| format!("https://github.com/o/r/pull/{n}");
         let with_pr = |session: &Arc<crate::session::Session>, n: u32| {
@@ -2156,7 +2162,9 @@ mod tests {
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");
             };
-            registry.get(info.id).unwrap()
+            let s = registry.get(info.id).unwrap();
+            s.as_agent("claude");
+            s
         };
         let url = "https://github.com/o/r/pull/1";
         let s = spawn();

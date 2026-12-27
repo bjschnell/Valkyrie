@@ -68,6 +68,9 @@ impl Registry {
                 let Some(CloseOut::Left { next: Some(n), .. }) = close else {
                     bail!("nothing in its chain is ready to go on to");
                 };
+                if !session.runs_agent() {
+                    bail!("no agent runs in session {id}");
+                }
                 let items = self.backlog.locked().load();
                 let root = session.info().cwd;
                 let Some(next) = items

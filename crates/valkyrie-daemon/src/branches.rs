@@ -304,7 +304,7 @@ mod tests {
             };
             let s = registry.get(info.id).unwrap();
             if agent {
-                s.driven_by("claude");
+                s.as_agent("claude");
             }
             s
         };
@@ -463,7 +463,7 @@ mod tests {
                 panic!("no session");
             };
             let s = registry.get(info.id).unwrap();
-            s.driven_by("claude");
+            s.as_agent("claude");
             s
         };
         let (a, b, c, on_main) = (spawn(&mine), spawn(&old), spawn(&theirs), spawn(&repo));

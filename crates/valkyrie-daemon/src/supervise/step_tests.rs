@@ -150,7 +150,15 @@ impl World {
         some.map(str::to_owned).collect()
     }
 
+    /// A stand-in agent at rest, with a pull request.
     fn piece(&self, n: u32) -> Piece {
+        let p = self.program(n);
+        p.session.as_agent("claude");
+        p
+    }
+
+    /// A program an agent opened, with a pull request; what's typed is kept.
+    fn program(&self, n: u32) -> Piece {
         let typed = self.dir.join(format!("typed-{n}"));
         let take = format!("stty raw -echo; exec cat > {}", typed.display());
         let spec = SpawnSpec {
@@ -177,8 +185,10 @@ impl World {
             1,
         )
         .unwrap();
+        let session = self.registry.get(info.id).unwrap();
+        session.driven_by("claude");
         Piece {
-            session: self.registry.get(info.id).unwrap(),
+            session,
             id: info.id,
             url,
             typed,
@@ -699,6 +709,27 @@ async fn an_accepted_ci_gh_takes_its_steps_and_stops_at_the_limits() {
     r.turn();
     let (_, step) = w.offered(&r, "h1", &bamboo).await;
     assert_eq!(step.action, StepAction::CiFix);
+}
+
+/// A shell an agent opened shows the flag, but neither a policy nor the user has
+/// a prompt typed into it (backlog #645).
+#[tokio::test]
+async fn a_step_isnt_typed_into_a_shell_an_agent_opened() {
+    let Some(dir) = alone("a_step_isnt_typed_into_a_shell_an_agent_opened") else {
+        return;
+    };
+    let w = World::new(dir);
+    w.policy("template: merge-base\non: conflicting");
+    let p = w.program(1);
+    let flag = w.poll(&p, "h1", &[], Some("main")).await.unwrap();
+    assert_eq!(flag.step.unwrap().action, StepAction::MergeBase);
+    let why = w.refused(&p, flag.seq, StepAction::MergeBase).await;
+    assert_eq!(why, format!("no agent runs in session {}", p.id));
+    // Past when a prompt and its Enter would have landed.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(std::fs::read_to_string(&p.typed).unwrap_or_default(), "");
+    assert!(w.recorded().is_empty());
+    w.take(&p, flag.seq, StepAction::Leave).await.unwrap();
 }
 
 /// Low on memory, a policy doesn't wake an agent. The user still can.

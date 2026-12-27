@@ -1657,6 +1657,11 @@ impl Registry {
         if session.flag().map(|(s, _)| s) != Some(seq) {
             anyhow::bail!("session {id} has moved on since: nothing to take");
         }
+        // A shell an agent opened has nobody to tell: it can only be left.
+        let agent = session.runs_agent();
+        if !agent && action != StepAction::Leave {
+            anyhow::bail!("no agent runs in session {id}");
+        }
         let owner = t.owner;
         let (oname, obranch) = t
             .sides
@@ -1723,7 +1728,9 @@ impl Registry {
         session.log_step(serde_json::json!({
             "untangle": action.as_str(), "file": file_key, "owner": owner,
         }));
-        session.prompt(&prompt);
+        if agent {
+            session.prompt(&prompt);
+        }
         self.host.changed.notify_one();
         Ok(Some(said))
     }
@@ -2408,7 +2415,7 @@ mod watch_tests {
             panic!("no session");
         };
         let s = registry.get(info.id).unwrap();
-        s.driven_by("claude");
+        s.as_agent("claude");
         s
     }
 
