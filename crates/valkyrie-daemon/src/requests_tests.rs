@@ -984,6 +984,7 @@ async fn conflicting(w: &World, repo: &Path) -> Arc<Session> {
     let (c, _pushes) = w.client();
     let filed = c.add_item(item("has a PR", repo)).await.unwrap();
     let s = w.start("author", repo, "sleep 60").await;
+    s.as_agent("claude");
     w.as_caller(Some("claude"), Some(s.clone()));
     c.take_item(
         filed.id,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, leads, adoptable, acceptTag, sessionWork, workLeft, workState, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
+import { GROUPS, leads, adoptable, acceptTag, sessionWork, workLeft, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
+import { workState } from "./flow";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
@@ -234,9 +235,9 @@ describe("rowState", () => {
     const all = [item({ id: 1, blocked_by: [2] }), item({ id: 2, number: 7 })];
     expect(rowState(all[0], "backlog", all)).toEqual({ state: "idle", word: "after #7" });
     expect(rowState(all[1], "backlog", all)).toEqual({ state: "idle", word: "ready" });
-    expect(rowState(item({ pr: "https://github.com/o/r/pull/41" }), "review", all).word).toBe("PR #41 open");
-    expect(rowState(item(), "review", all, "CI red on PR #41: test")).toEqual({ state: "blocked", word: "CI red on PR #41" });
-    expect(rowState(item(), "needs", all).state).toBe("needs_input");
+    expect(rowState(item({ pr: "https://github.com/o/r/pull/41" }), "review", all, { state: "waiting" }).word).toBe("PR #41 open");
+    expect(rowState(item(), "review", all, { state: "blocked", flag: "CI red on PR #41: test" })).toEqual({ state: "blocked", word: "CI red on PR #41" });
+    expect(rowState(item(), "needs", all, { state: "needs" }).state).toBe("needs_input");
   });
 
   // #435: a row the user still has to accept says so in every lane.
@@ -248,9 +249,9 @@ describe("rowState", () => {
     expect(acceptTag(untaken, rowState(untaken, "proposed", all).word)).toBe(false);
     // An agent's own filed work keeps its lane's word, with the tag beside it.
     const own = item({ status: "proposed", by: "claude", sessions: [4], taken: [4], filed_by: [7, 4] });
-    for (const l of ["running", "review", "needs"] as const) expect(acceptTag(own, rowState(own, l, all).word)).toBe(true);
-    expect(rowState(own, "running", all).word).toBe("running");
-    expect(acceptTag(item(), rowState(item(), "review", all).word)).toBe(false);
+    for (const state of ["working", "review", "needs"] as const) expect(acceptTag(own, rowState(own, "running", all, { state }).word)).toBe(true);
+    expect(rowState(own, "running", all, { state: "working" }).word).toBe("running");
+    expect(acceptTag(item(), rowState(item(), "review", all, { state: "review" }).word)).toBe(false);
   });
 });
 
@@ -589,11 +590,11 @@ describe("a session's work (#346)", () => {
 
   it("words a row's state as the TUI does", () => {
     const sessions = [session(2, "working"), session(3, "idle")];
-    expect(workState(item({ sessions: [2] }), [], sessions, 7)).toEqual({ state: "working", word: "running" });
-    expect(workState(item({ sessions: [3], pr: "https://x/pull/4" }), [], sessions, 7).word).toBe("PR #4 open");
-    expect(workState(item({ status: "shipped" }), [], sessions, 7)).toEqual({ state: "exited", word: "shipped" });
-    expect(workState(item({}), [], sessions, 7).word).toBe("ready");
-    expect(workState(item({ status: "proposed", filed_by: [7, 1] }), [], sessions, 7).word).toBe("to accept");
+    expect(workState(item({ sessions: [2] }), [], sessions, 7, new Map())).toEqual({ state: "working", word: "running" });
+    expect(workState(item({ sessions: [3], pr: "https://x/pull/4" }), [], sessions, 7, new Map()).word).toBe("PR #4 open");
+    expect(workState(item({ status: "shipped" }), [], sessions, 7, new Map())).toEqual({ state: "exited", word: "shipped" });
+    expect(workState(item({}), [], sessions, 7, new Map()).word).toBe("ready");
+    expect(workState(item({ status: "proposed", filed_by: [7, 1] }), [], sessions, 7, new Map()).word).toBe("to accept");
   });
 });
 
@@ -738,10 +739,10 @@ describe("features", () => {
     const items = [p(1), p(2, [1])];
     expect(pieceState(items[0], "backlog", items, true)).toEqual({ state: "next", word: "next up" });
     expect(pieceState(items[1], "backlog", items, false)).toEqual({ state: "open", word: "after #401" });
-    expect(pieceState(items[1], "running", items, false, "CI red on PR #4: test")).toEqual({ state: "blocked", word: "CI red on PR #4" });
+    expect(pieceState(items[1], "running", items, false, { state: "blocked", flag: "CI red on PR #4: test" })).toEqual({ state: "blocked", word: "CI red on PR #4" });
     expect(pieceState(p(3, [], "shipped"), "done", items, false)).toEqual({ state: "done", word: "shipped" });
     expect(inPieceOrder(["open", "needs", "done", "next", "working"])).toEqual(["done", "needs", "working", "next", "open"]);
-    expect(pieceTally(["needs", "done", "needs", "review", "open"]).map((t) => t.text)).toEqual(["2 need you", "1 in review"]);
+    expect(pieceTally(["needs", "done", "needs", "stopped", "review", "open"]).map((t) => t.text)).toEqual(["2 need you", "1 stopped", "1 in review"]);
   });
 
   it("moves in the list or the tree, and between them with h and l", () => {

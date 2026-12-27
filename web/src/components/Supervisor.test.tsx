@@ -43,7 +43,8 @@ describe("the supervisor", () => {
   it("says when there's none, and when it's off", async () => {
     await open();
     expect(page.text()).toContain("No open pull request of yours");
-    expect(page.text()).toContain("watches PRs and the backlog");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("History");
+    expect(document.querySelector(".title-sub")).toBeNull();
     await page.click("Open the backlog");
     expect(page.hash()).toBe("#/backlog");
     closePage();

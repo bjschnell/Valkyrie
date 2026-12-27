@@ -1,7 +1,7 @@
 //! The keeper and what `valk web` says of it, with a stand-in for the server.
 
 use super::*;
-use crate::alone_tests::{Answer, alone, calls, daemon, until};
+use crate::alone_tests::{Answer, alone, calls, daemon, until_or};
 use valkyrie_proto::Reply;
 use valkyrie_proto::client::Client;
 
@@ -20,9 +20,16 @@ fn kill(pid: i32) {
     unsafe { libc::kill(pid, libc::SIGKILL) };
 }
 
-fn free_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
+/// Two ports nothing listens on, below those the system hands out by itself
+/// (from 32768 on Linux, 49152 on macOS). From `bind(":0")`, another test could be
+/// given one before the server gets it, or both could be the same: the server then
+/// never moves (backlog #696).
+fn two_free_ports() -> (u16, u16) {
+    let from = (std::process::id() % 5000) as u16 * 2;
+    let mut free = (0..10_000)
+        .map(|i| 20_000 + (from + i) % 10_000)
+        .filter(|&port| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    (free.next().unwrap(), free.next().unwrap())
 }
 
 #[test]
@@ -44,24 +51,45 @@ fn the_server_follows_the_settings_while_the_daemon_runs() {
             calls.retain(|c| c.starts_with("server "));
             calls
         };
-        let (one, two) = (free_port(), free_port());
+        // The keeper's own log, shown when the test fails.
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .init();
+        let (one, two) = two_free_ports();
         set(web::LISTEN, &format!("\"127.0.0.1:{one}\""));
+        let saw = || {
+            let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+            let taken = |port: u16| std::net::TcpListener::bind(("127.0.0.1", port)).is_err();
+            format!(
+                "servers started: {:#?}\npid: {}, alive: {}\nrecord: {:?}\nsettings: {:?}\n\
+                 port {one} taken: {}, port {two} taken: {}",
+                servers(),
+                pid(),
+                pid() > 1 && alive(pid()),
+                read(record_file()),
+                read(valkyrie_proto::config_dir().join("settings.toml")),
+                taken(one),
+                taken(two),
+            )
+        };
+        let until = |what: &str, is: &dyn Fn() -> bool| until_or(what, is, saw);
         let socket = dir.join("d.sock");
         let tokio = tokio::runtime::Runtime::new().unwrap();
         tokio.spawn(keep(dir.join("bin/server"), socket.clone(), Mode::Settings));
 
-        until("the server", || pid() != 0);
+        until("the server", &|| pid() != 0);
         let first = pid();
         let args = format!(
             "server --socket {} web --managed --listen",
             socket.display()
         );
         assert_eq!(servers(), [format!("{args} 127.0.0.1:{one}")]);
-        until("its record", || record_file().exists());
+        until("its record", &|| record_file().exists());
 
         // Moved: the old one goes before the new one starts.
         set(web::LISTEN, &format!("\"127.0.0.1:{two}\""));
-        until("the move", || {
+        until("the move", &|| {
             servers().len() == 2 && ![0, first].contains(&pid())
         });
         assert!(!alive(first));
@@ -70,17 +98,17 @@ fn the_server_follows_the_settings_while_the_daemon_runs() {
         // Off: gone, with its record, so no later daemon takes it for its own.
         let second = pid();
         set(KEY, "off");
-        until("the stop", || !alive(second));
-        until("no record", || !record_file().exists());
+        until("the stop", &|| !alive(second));
+        until("no record", &|| !record_file().exists());
 
         // On again; and one that dies is started again.
         set(KEY, "on");
-        until("the start", || {
+        until("the start", &|| {
             servers().len() == 3 && ![0, second].contains(&pid())
         });
         let third = pid();
         kill(third);
-        until("the next one", || {
+        until("the next one", &|| {
             servers().len() == 4 && ![0, third].contains(&pid())
         });
         tokio.shutdown_background();

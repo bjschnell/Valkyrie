@@ -70,7 +70,7 @@ export function WikiView() {
           <Back />
         </button>
         <div className="title">
-          <h1 className="title-name">{reading ? reading.title : "Wiki"}</h1>
+          <h1 className="title-name">{reading ? reading.title : "Memory"}</h1>
           {reading?.summary && <div className="title-sub">{reading.summary}</div>}
         </div>
         <HostPicker />

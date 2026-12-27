@@ -55,7 +55,9 @@ impl Registry {
             let Ok(session) = self.get(id) else {
                 continue;
             };
-            if session.exited() || session.agent_behind().is_none() || !told.insert(id) {
+            // Not a shell or a TUI an agent opened: it'd be keystrokes there.
+            let agent = session.agent_behind().is_some() && session.runs_agent();
+            if session.exited() || !agent || !told.insert(id) {
                 continue;
             }
             // Only between turns: never into a turn, or a question to the user.
@@ -80,7 +82,8 @@ impl Registry {
         let root = root.to_path_buf();
         for s in self.listed() {
             let id = s.info().id;
-            if s.exited() || s.agent_behind().is_none() || told.contains(&id) {
+            let agent = s.agent_behind().is_some() && s.runs_agent();
+            if s.exited() || !agent || told.contains(&id) {
                 continue;
             }
             if project::root(&s.info().cwd) != root {
@@ -167,7 +170,7 @@ mod tests {
             };
             let s = registry.get(info.id).unwrap();
             if agent {
-                s.driven_by("claude");
+                s.as_agent("claude");
             }
             s
         };
@@ -230,6 +233,70 @@ mod tests {
         assert_eq!(registry.ship_merged_prs(lookup).await, 0);
         for s in [&idle, &busy, &other] {
             assert_eq!(told(s).len(), 1);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A shell an agent opened on the PR's branch gets no keystrokes: the notice
+    /// would run there, backticks and all. The agent after it still hears it, as
+    /// the first of the item's sessions (backlog #645).
+    #[tokio::test]
+    async fn a_shell_an_agent_opened_is_not_typed_into() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-merged-sh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        registry.supervisor.locked().context_on = Some(|| true);
+        let state = dir.join("state");
+        let spawn = |command: &[&str]| {
+            let spec = SpawnSpec {
+                command: command.iter().map(|&c| c.to_owned()).collect(),
+                cwd: Some(repo.clone()),
+                size: Size { cols: 80, rows: 10 },
+                // Never the user's shell history (decision #129).
+                env: vec![
+                    ("HOME".into(), Some("/nonexistent".into())),
+                    ("HISTFILE".into(), None),
+                ],
+                ..Default::default()
+            };
+            let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+                panic!("no session");
+            };
+            registry.get(info.id).unwrap()
+        };
+        let (shell, elsewhere, agent) = (spawn(&["sh"]), spawn(&["sh"]), spawn(&["sleep", "30"]));
+        shell.driven_by("claude");
+        elsewhere.driven_by("claude");
+        agent.as_agent("claude");
+        assert!(shell.resting() && agent.resting());
+        let url = "https://github.com/o/r/pull/9";
+        let own = [shell.info().id, agent.info().id];
+        registry.announce_merge(url, "main", &own, &repo, None);
+        assert!(told(&state, &shell).is_empty(), "typed into a shell");
+        assert!(shell.take_merged().is_empty());
+        assert!(told(&state, &elsewhere).is_empty() && elsewhere.take_merged().is_empty());
+        assert_eq!(told(&state, &agent), [true]);
+        for s in [&shell, &elsewhere, &agent] {
+            s.kill();
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -46,7 +46,7 @@ describe("the wiki", () => {
     expect(page.text()).toContain("Check it against the code");
     // Back is the list first, then Home.
     await page.press("{Escape}");
-    expect(title()).toBe("Wiki");
+    expect(title()).toBe("Memory");
     await page.press("q");
     expect(page.hash()).toBe("#/");
   });
@@ -65,7 +65,7 @@ describe("the wiki", () => {
       expect(page.text()).not.toContain("opening…");
       page.box.release();
       await page.pass();
-      expect(title()).toBe("Wiki");
+      expect(title()).toBe("Memory");
       expect(page.text()).not.toContain("Theirs");
       expect(page.toast()).toBeUndefined();
       page.store.pickHost("box");
@@ -89,7 +89,7 @@ describe("the wiki", () => {
     page.home.answers.wiki_page = new Error("no such page");
     await page.click(/API/);
     expect(page.toast()).toBe("Couldn't open it: no such page");
-    expect(title()).toBe("Wiki");
+    expect(title()).toBe("Memory");
   });
 
   it("shows the repository you picked, and remembers it", async () => {

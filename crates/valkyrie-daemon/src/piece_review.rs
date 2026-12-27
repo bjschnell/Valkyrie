@@ -765,7 +765,7 @@ impl Registry {
             .rev()
             .filter(|_| item.boot == self.boot)
             .filter_map(|id| self.get(*id).ok())
-            .find(|s| !s.exited() && s.agent_behind().is_some());
+            .find(|s| !s.exited() && s.agent_behind().is_some() && s.runs_agent());
         let Some(agent) = agent.filter(|_| self.may_type()) else {
             return unsettled(t, "its review found problems and no agent is on it");
         };
@@ -1027,6 +1027,26 @@ mod tests {
             s
         }
 
+        /// A plain program an agent opened, on the piece.
+        fn shell(&self) -> Arc<Session> {
+            let spec = SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                cwd: Some(self.repo.clone()),
+                size: Size { cols: 80, rows: 10 },
+                ..Default::default()
+            };
+            let Reply::Session { info } = crate::spawn(&self.registry, spec).unwrap() else {
+                panic!("no session");
+            };
+            let b = self.registry.backlog.locked();
+            b.launched(self.piece, info.id, self.registry.boot, &[], None, 1)
+                .unwrap();
+            drop(b);
+            let s = self.registry.get(info.id).unwrap();
+            s.driven_by("claude");
+            s
+        }
+
         /// The poll reads the pull request at `head`.
         async fn read(&self, head: &str, green: bool) {
             let pr = Pr::Open {
@@ -1207,6 +1227,8 @@ mod tests {
     async fn findings_go_to_the_pieces_agent_and_end_after_two_rounds() {
         let w = World::new("rounds");
         let agent = w.agent(true);
+        // A shell the agent opened, last on the item, isn't told (backlog #645).
+        let shell = w.shell();
         let one = w.commit("a", "1\n");
         w.read(&one, true).await;
         w.tick(0).await;
@@ -1216,6 +1238,12 @@ mod tests {
         let told = |w: &World| matches!(w.track().state, State::Found { told: Some(_) });
         w.tick(2 * MINUTE).await;
         assert!(told(&w), "{:?}", w.track());
+        let prompted = |s: &Session| {
+            let log = format!("state/sessions/{}.events.jsonl", s.key());
+            let log = std::fs::read_to_string(w.dir.join(log)).unwrap_or_default();
+            log.contains("a review of PR #12 found something")
+        };
+        assert!(prompted(&agent) && !prompted(&shell));
         let note = w.registry.backlog.locked().get(w.piece).unwrap().notes;
         assert!(note[0].text.contains("the button is dead") && !note[0].in_brief());
         // At rest, but the pull request may have a fix: read first.

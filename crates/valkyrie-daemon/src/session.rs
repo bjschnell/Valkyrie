@@ -2514,6 +2514,24 @@ impl Session {
         state.driven_by.clone()
     }
 
+    /// Whether an agent runs here itself, by its hooks or in the foreground. What
+    /// the daemon types on its own goes only to these: [`Self::agent_behind`] also
+    /// counts a shell, an editor or a TUI that an agent opened or typed into,
+    /// where a prompt lands as keystrokes (backlog #645).
+    pub fn runs_agent(&self) -> bool {
+        let state = self.state.locked();
+        let status = state.tracker.status();
+        status.hooked || status.agent != "generic"
+    }
+
+    /// Makes a test's stand-in program one an agent runs in, at rest.
+    #[cfg(all(test, unix))]
+    pub fn as_agent(self: &Arc<Self>, agent: &str) {
+        self.driven_by(agent);
+        self.hook(agent, 1, json!({"hook_event_name": "SessionStart"}));
+        assert!(self.runs_agent() && self.resting());
+    }
+
     /// Whether this is a bare shell left at its prompt, unused since `quiet_ms`
     /// before `now`: what's left in a tab when its agent was stopped with Ctrl+C,
     /// so closing it loses nothing (backlog #235). A shell running a command has

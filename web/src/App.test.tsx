@@ -57,7 +57,7 @@ describe("each address", () => {
     ["#/work", "Work", "Work"], ["#/work/features", "Work", "Work"], ["#/work/features/3", "Work", "Work"], ["#/work/watch", "Work", "Work"],
     ["#/jobs", "Jobs", "Jobs"], ["#/jobs/new", "New job", "Jobs"], ["#/job/news", "news", "Jobs"], ["#/job/%E0%A4%A", "Jobs", "Jobs"],
     ["#/memory", "Memory", "Memory"], ["#/memory/review", "Memory", "Memory"], ["#/memory/docs", "Memory", "Memory"], ["#/memory/docs/3", "", "Memory"], ["#/memory/wiki", "Memory", "Memory"],
-    ["#/history", "History", "History"], ["#/history/search", "History", "History"], ["#/history/supervisor", "Supervisor", "History"], ["#/history/reports", "Reports", "History"], ["#/report/7", "Report", "History"],
+    ["#/history", "History", "History"], ["#/history/search", "History", "History"], ["#/history/supervisor", "History", "History"], ["#/history/reports", "History", "History"], ["#/report/7", "Report", "History"],
     ["#/settings", "Settings", "Settings"], ["#/settings/connections", "Settings", "Settings"], ["#/settings/connections@box", "Settings", "Settings"],
     ["#/nowhere", "Home", "Home"],
   ];
@@ -68,6 +68,22 @@ describe("each address", () => {
     for (const [hash, title, where] of PAGES) {
       await go(hash);
       if (section() !== where || (title && !page.text().includes(title))) wrong.push(`${hash}: ${section()}, ${heading()}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("is headed by its section's name on every tab", async () => {
+    await open({ size: "desktop" });
+    const wrong: string[] = [];
+    for (const [hash, name] of [
+      ["#/backlog", "Backlog"], ["#/jobs", "Jobs 0"], ["#/settings", "Settings"], ["#/settings/connections", "Settings"],
+      ["#/work", "Work"], ["#/work/features", "Work"], ["#/work/watch", "Work"],
+      ["#/memory", "Memory"], ["#/memory/review", "Memory"], ["#/memory/wiki", "Memory"], ["#/memory/docs", "Memory"],
+      ["#/history", "History"], ["#/history/supervisor", "History"], ["#/history/reports", "History"],
+    ]) {
+      await go(hash);
+      const at = document.querySelector("h1")?.textContent;
+      if (at !== name) wrong.push(`${hash}: ${at}`);
     }
     expect(wrong).toEqual([]);
   });

@@ -424,6 +424,38 @@ h1[tabindex="-1"]:focus {
   margin: var(--space-25) 0 0 max(var(--space-35), calc((100% - 720px) / 2 + var(--space-35)));
 }
 
+/* On a desktop every page starts at the same left edge, under its heading, however
+   wide its column is (#685). A phone's fill the screen anyway. */
+html.with-rail :is(.inbox, .launcher) {
+  margin-left: 0;
+}
+
+html.with-rail .section-tabs {
+  margin-left: var(--space-35);
+}
+
+/* No section title above the jobs: their count is in the heading. */
+.jobs-list {
+  margin-top: var(--space-4);
+}
+
+.title-name .count {
+  display: inline-block;
+  margin-left: var(--space-1);
+  vertical-align: middle;
+}
+
+/* A job form's Save: pinned under the form, not across the window. */
+html.with-rail .job-dock {
+  padding: var(--space-2) var(--space-35) var(--space-25);
+  background: none;
+  border-top: 0;
+}
+
+html.with-rail .job-dock .save {
+  flex: none;
+  padding-inline: var(--space-7);
+}
 
 .section-title {
   display: flex;
@@ -574,7 +606,8 @@ h1[tabindex="-1"]:focus {
 .state-blocked { --state: var(--blocked); }
 .state-review_ready { --state: var(--done); }
 .state-interrupted { --state: var(--interrupted); }
-.state-stale { --state: var(--interrupted); }
+.state-stale,
+.state-stopped { --state: var(--interrupted); }
 .state-working { --state: var(--working); }
 .state-paused { --state: var(--working); }
 
@@ -1061,6 +1094,20 @@ button.title-name {
   border-color: var(--blocked);
 }
 
+/* One box, not two (#685): alone in a list it's the box, beside rows the list is. */
+.list:has(> .state:only-child) {
+  border: 0;
+  background: none;
+}
+
+.list > .state {
+  margin: 0;
+}
+
+.list > .state:not(:only-child) {
+  border: 0;
+}
+
 .state-title {
   font-weight: var(--weight-bold);
 }
@@ -1139,6 +1186,7 @@ html.with-tabs .offline-banner {
 .state-text-blocked,
 .state-text-interrupted,
 .state-text-stale { --state: var(--blocked); color: var(--blocked); }
+.state-text-stopped { --state: var(--interrupted); color: var(--interrupted); }
 .state-text-review_ready { --state: var(--done); color: var(--done); }
 .state-text-working,
 .state-text-paused { --state: var(--working); color: var(--working); }
@@ -4046,6 +4094,7 @@ html.with-tabs .offline-banner {
  * on its mark, its word and its segment of the progress. */
 .piece-needs { --state: var(--needs); }
 .piece-blocked { --state: var(--blocked); }
+.piece-stopped { --state: var(--interrupted); }
 .piece-working { --state: var(--working); }
 .piece-review,
 .piece-done { --state: var(--done); }
@@ -4340,6 +4389,7 @@ html.with-tabs .offline-banner {
 }
 .track-mark.piece-needs,
 .track-mark.piece-blocked,
+.track-mark.piece-stopped,
 .track-mark.piece-working,
 .track-mark.piece-review {
   box-shadow: 0 0 16px color-mix(in srgb, var(--state) 33%, transparent);
@@ -5912,7 +5962,7 @@ a.mem-reached-what {
 }
 
 /* The pages the nav reaches don't need a way back to the inbox. */
-html.with-rail:is([data-page="backlog"], [data-page="work"], [data-page="docs"], [data-page="decisions"], [data-page="digest"], [data-page="past"], [data-page="search"], [data-page="supervisor"], [data-page="wiki"], [data-page="settings"])
+html.with-rail:is([data-page="backlog"], [data-page="work"], [data-page="docs"], [data-page="decisions"], [data-page="digest"], [data-page="past"], [data-page="search"], [data-page="supervisor"], [data-page="reports"], [data-page="wiki"], [data-page="settings"], [data-page="connections"])
   .topbar
   > .icon-btn[aria-label="Back"]:first-child,
 html.with-tabs .topbar > .icon-btn[aria-label="Back"]:first-child {
@@ -8635,7 +8685,7 @@ html.with-tabs .composer-phone {
   stroke-dasharray: 3 2.4;
 }
 .flow-play { fill: var(--muted); }
-/* The Features track's own marks (#484). */
+/* What's to review, on both; then the Features track's own marks (#484). */
 .flow-review { --state: var(--done); }
 .flow-node.flow-review .flow-ring {
   fill: var(--page);

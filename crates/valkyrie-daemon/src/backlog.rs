@@ -1737,7 +1737,9 @@ mod tests {
             let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
                 panic!("no session");
             };
-            registry.get(info.id).unwrap()
+            let s = registry.get(info.id).unwrap();
+            s.as_agent("claude");
+            s
         };
         let (idle, busy, old, behind) = (spawn(), spawn(), spawn(), spawn());
         let url = |n: u32| format!("https://github.com/o/r/pull/{n}");

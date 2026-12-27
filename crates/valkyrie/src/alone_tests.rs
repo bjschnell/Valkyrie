@@ -97,10 +97,16 @@ pub fn calls(dir: &Path) -> Vec<String> {
 
 /// Waits for `what` to become true, 20 s at most.
 #[track_caller]
-pub fn until(what: &str, mut is: impl FnMut() -> bool) {
+pub fn until(what: &str, is: impl FnMut() -> bool) {
+    until_or(what, is, String::new);
+}
+
+/// [`until`], which ends with what `saw` says when it never does.
+#[track_caller]
+pub fn until_or(what: &str, mut is: impl FnMut() -> bool, saw: impl Fn() -> String) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !is() {
-        assert!(Instant::now() < deadline, "never: {what}");
+        assert!(Instant::now() < deadline, "never: {what}\n{}", saw());
         std::thread::sleep(Duration::from_millis(10));
     }
 }

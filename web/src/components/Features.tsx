@@ -22,6 +22,7 @@ import {
   type TreeRow,
 } from "../lib/backlog";
 import { HOME } from "../lib/fleet";
+import { flagsIn, stands } from "../lib/flow";
 import { featureHash } from "../lib/routes";
 import { age } from "../lib/time";
 import type { Item, QueueItem } from "../proto";
@@ -151,11 +152,12 @@ export function Features({ at, side, card }: { at: ReturnType<typeof useFeatures
   const queue = useApp((s) => (host === HOME ? s.queue : (s.hosts[host]?.queue ?? NO_QUEUE)));
   const { list, open, rows } = at;
 
+  const flags = flagsIn(queue);
   const look = (item: Item, next: Item | null) => {
     const lane = laneOf(item, sessions, boot);
     const live = liveSession(item, sessions, boot);
-    const flag = live ? queue.find((q) => q.session === live.id)?.flag?.reason : undefined;
-    return { lane, who: live?.name ?? null, ...pieceState(item, lane, items, next?.id === item.id, flag) };
+    const at = stands(item, items, sessions, boot, flags);
+    return { lane, who: live?.name ?? null, ...pieceState(item, lane, items, next?.id === item.id, at) };
   };
 
   const box = useRef<HTMLDivElement>(null);
