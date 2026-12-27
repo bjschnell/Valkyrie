@@ -121,7 +121,8 @@ impl Registry {
         if !self.supervisor.locked().on() {
             return Err("the supervisor is off".to_owned());
         }
-        if to.agent_behind().is_none() {
+        // Not a shell or a TUI an agent opened: it'd be keystrokes there.
+        if to.agent_behind().is_none() || !to.runs_agent() {
             return Err("not an agent session".to_owned());
         }
         let state = to.info().status.state;
@@ -157,15 +158,15 @@ impl Registry {
         }
     }
 
-    /// What the supervisor session hears on each prompt: every other live agent
-    /// session, one line each.
+    /// What the supervisor session hears on each prompt: every other live
+    /// session an agent runs in, one line each.
     pub(crate) fn roster(&self, me: SessionId) -> String {
         let mut text = String::from(
             "Valkyrie orchestrator roster (live agent sessions; prompt only idle or done ones):",
         );
         let mut any = false;
         for s in self.listed() {
-            if s.id == me || s.exited() || s.is_supervisor() {
+            if s.id == me || s.exited() || s.is_supervisor() || !s.runs_agent() {
                 continue;
             }
             let Some(agent) = s.agent_behind() else {
@@ -325,11 +326,14 @@ mod tests {
             };
             let s = registry.get(info.id).unwrap();
             if agent {
-                s.driven_by("claude");
+                s.as_agent("claude");
             }
             s
         };
         let (idle, busy, shell) = (spawn(true), spawn(true), spawn(false));
+        // A plain shell an agent opened: no agent runs in it (#694).
+        let opened = spawn(false);
+        opened.driven_by("claude");
         busy.hook(
             "claude",
             1,
@@ -342,6 +346,7 @@ mod tests {
         assert!(roster.contains(&format!("#{} ", busy.id)), "{roster}");
         assert!(roster.contains("working"), "{roster}");
         assert!(!roster.contains(&format!("#{} ", shell.id)), "{roster}");
+        assert!(!roster.contains(&format!("#{} ", opened.id)), "{roster}");
         assert!(!roster.contains(&format!("#{} ", me.id)), "{roster}");
         // It hears it on its prompts; nobody else does.
         let Reply::Text { text } = registry.siblings(me.id).unwrap() else {
@@ -353,12 +358,15 @@ mod tests {
         };
         assert!(!text.contains("orchestrator roster"), "{text}");
 
-        // It may type into an idle agent, not a busy one or a human's shell.
+        // It may type into an idle agent, not a busy one or a shell, whoever
+        // opened it.
         assert!(registry.overseer_may_type(&me, &idle).is_ok());
         assert!(registry.overseer_may_type(&me, &me).is_ok());
         let why = registry.overseer_may_type(&me, &busy).unwrap_err();
         assert!(why.contains("working"), "{why}");
         assert!(registry.overseer_may_type(&me, &shell).is_err());
+        let why = registry.overseer_may_type(&me, &opened).unwrap_err();
+        assert_eq!(why, "not an agent session");
         // Nor anywhere while the supervisor is off.
         registry.supervisor.locked().set_on(false).unwrap();
         assert!(registry.overseer_may_type(&me, &idle).is_err());
