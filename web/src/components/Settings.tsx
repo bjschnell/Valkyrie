@@ -305,6 +305,14 @@ function WebServerSettings({ host: daemon }: { host: string }) {
             </span>
           </div>
         )}
+        {!run && error && (
+          <div className="row" role="status">
+            <span className="row-main">
+              <span className="row-name">Couldn't read its settings</span>
+              <span className="row-sub">{error}</span>
+            </span>
+          </div>
+        )}
       </div>
       <h2 className="section-title">Listen on</h2>
       <div className="list" role="radiogroup" aria-label="Listen on">
@@ -462,7 +470,7 @@ function FollowMainSettings({ host }: { host: string }) {
         {(error ?? (on && state?.status)) && (
           <div className="row" role="status">
             <span className="row-main">
-              <span className="row-name">{error ? "Couldn't change it" : state?.status}</span>
+              <span className="row-name">{error ? (state ? "Couldn't change it" : "Couldn't read it") : state?.status}</span>
               {error && <span className="row-sub">{error}</span>}
             </span>
           </div>
@@ -502,7 +510,7 @@ function PieceReviewSettings({ host }: { host: string }) {
         {error && (
           <div className="row" role="status">
             <span className="row-main">
-              <span className="row-name">Couldn't change it</span>
+              <span className="row-name">{on === null ? "Couldn't read it" : "Couldn't change it"}</span>
               <span className="row-sub">{error}</span>
             </span>
           </div>
