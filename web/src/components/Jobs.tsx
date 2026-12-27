@@ -1,7 +1,7 @@
 // Jobs (#477): the daemon's scheduled runs (#451), a section of their own: the
 // schedules you manage going forward, where History looks back. The list shows
-// each job's line, next fire, what it runs and its last run; a job's page shows
-// its runs, each linking to its report (which stays in History's Reports, #450)
+// each job's schedule in words, its next fire and how its last run went (#689); a
+// job's page shows its cron line, what it runs and its runs, each linking to its report (which stays in History's Reports, #450)
 // and its session while that's open. Run now is the page's one primary button.
 // Adding and editing go to the daemon, so its checks are `valk jobs add`'s.
 import { useEffect, useMemo, useState } from "react";
@@ -9,7 +9,7 @@ import type { AgentState, Job, JobRunRecord, JobView } from "../proto";
 import {
   canRetry,
   agentModel,
-  describeRun,
+  joinArgv,
   emptyDraft,
   fromDraft,
   jobEditHash,
@@ -21,6 +21,8 @@ import {
   runOutcome,
   runSession,
   runState,
+  rowLine,
+  schedule,
   toDraft,
   triggerLabel,
   usageLine,
@@ -61,14 +63,11 @@ function JobRow({ v, picked, host, tagged }: { v: JobView; picked: boolean; host
         <StateIcon state={j.paused ? "idle" : dot(v.last)} />
         <span className="row-main">
           <span className="row-name">
-            {j.name} <span className="job-cron">{j.cron}</span> <span className="job-next">· {nextLine(v)}</span>
+            {j.name}
           </span>
           <span className="row-sub">
             {tagged && <HostTag host={host} />}
-            {describeRun(j)}
-            {j.quiet && " · quiet"}
-            {reportsTo(j) !== "auto" && ` · reports to ${reportsTo(j)}`}
-            {v.last && ` · last ${runOutcome(v.last)}`}
+            <span className="job-when">{schedule(j)}</span> · {rowLine(v, now)}
           </span>
         </span>
         <span className="row-age">{v.last ? age(v.last.started_ms, now) : ""}</span>
@@ -244,7 +243,7 @@ function JobText({ label, text }: { label: string; text: string }) {
 /** What a job's page says beside its prompt or command. */
 function jobFacts(j: Job): [string, string][] {
   const r = j.run;
-  const facts: [string, string][] = [];
+  const facts: [string, string][] = [["Cron line", j.cron]];
   if (r.kind === "agent") {
     facts.push(["Agent", agentModel(j)], ["Runs as", r.env === "inherit" ? "the daemon's login (inherit)" : r.env.file]);
     const may = [r.permission, ...(r.allowed_tools ?? [])].filter(Boolean).join(", ");
@@ -342,7 +341,7 @@ export function JobPage({ name, host }: { name: string; host: string }) {
         <div className="title">
           <h1 className="title-name">{j.name}</h1>
           <div className="title-sub">
-            {j.cron} · {nextLine(v)}{host !== HOME && ` · on ${host}`}
+            {schedule(j)} · {nextLine(v)}{host !== HOME && ` · on ${host}`}
           </div>
         </div>
       </header>
@@ -373,7 +372,7 @@ export function JobPage({ name, host }: { name: string; host: string }) {
           )}
         </div>
         <Facts facts={jobFacts(j)} />
-        <JobText label={j.run.kind === "agent" ? "Prompt" : "Command"} text={j.run.kind === "agent" ? j.run.prompt : describeRun(j)} />
+        <JobText label={j.run.kind === "agent" ? "Prompt" : "Command"} text={j.run.kind === "agent" ? j.run.prompt : joinArgv(j.run.argv)} />
         <section>
           <h2 className="section-title">
             Runs <span className="count">{list.length}</span>

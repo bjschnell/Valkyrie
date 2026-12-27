@@ -46,22 +46,26 @@ describe("the list", () => {
     await page.show(<Jobs.JobsView />);
   };
 
-  it("says what each runs, when next, and how the last run went", async () => {
+  it("says when each runs in words, when next, and how the last run went", async () => {
     await open({
       jobs: [
         view("news", { quiet: true, reports: "personal" }, { last: run(1) }),
         view("tidy", { run: tidy, paused: true }, { last: run(2, { ok: false, why: "exited 3" }) }),
         view("once", { run: { ...claude, fallback_model: "sonnet" } }, { next_ms: null, last: run(3, { ended_ms: null }) }),
+        view("odd", { cron: "*/7 * * * *" }, { last: run(4, { ok: false, why: "skipped: still running (session 4)" }) }),
+        view("fresh"),
+        view("off", { paused: true }),
       ],
     });
-    expect(names()[0]).toMatch(/^news 0 7 \* \* \* · next \w+ 15 Jan 13:00$/);
-    expect(names()[1]).toContain("· paused");
-    expect(names()[2]).toContain("· never");
-    expect(row("news").textContent).toContain("claude haiku as /home/u/haiku.env · quiet · reports to chat · last ok");
-    expect(row("tidy").textContent).toContain("tidy '--all files' · last exited 3");
-    expect(row("once").textContent).toContain("claude haiku (fallback sonnet)");
-    expect(row("once").textContent).toContain("last running");
-    expect(document.querySelector(".count")!.textContent).toBe("3");
+    expect(names()).toEqual(["news", "tidy", "once", "odd", "fresh", "off"]);
+    const sub = (name: string) => row(name).querySelector(".row-sub")!.textContent;
+    expect(sub("news")).toBe("Every day at 07:00 · next in 1 h · last run ok");
+    expect(sub("tidy")).toBe("Every day at 07:00 · paused · last run failed: exited 3");
+    expect(sub("once")).toBe("Every day at 07:00 · no next run · running now");
+    expect(sub("odd")).toBe("*/7 * * * * · next in 1 h · last run skipped: still running (session 4)");
+    expect(sub("fresh")).toBe("Every day at 07:00 · next in 1 h · hasn't run yet");
+    expect(sub("off")).toBe("Every day at 07:00 · paused");
+    expect(document.querySelector(".count")!.textContent).toBe("6");
     await press(row("tidy"));
     expect(page.hash()).toBe("#/job/tidy");
   });
@@ -143,6 +147,8 @@ describe("a job's page", () => {
   it("says what it runs, as whom, and what it may do", async () => {
     await open(view("news", { quiet: true, reports: "project", run: { ...claude, permission: "acceptEdits", allowed_tools: ["Read", "Bash(gh:*)"] } }));
     expect([...document.querySelectorAll(".facts > *, dl > *")].map((e) => e.textContent).join(" | ")).toContain("claude haiku");
+    expect(document.querySelector(".title-sub")!.textContent).toMatch(/^Every day at 07:00 · next \w+ 15 Jan 13:00$/);
+    expect(page.text()).toContain("Cron line0 7 * * *");
     for (const t of ["/home/u/haiku.env", "acceptEdits, Read, Bash(gh:*)", "/home/u/notes", "Quiet if it says nothing", "On Home, whatever its folder", "Read the news", "No runs yet"]) expect(page.text()).toContain(t);
   });
 

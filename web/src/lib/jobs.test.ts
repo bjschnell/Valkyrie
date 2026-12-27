@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Job, JobRunRecord, JobView } from "../proto";
 import { HOME } from "./fleet";
-import { addHost, agentModel, mergeJobs, describeRun, emptyDraft, fromDraft, hostRowLine, joinArgv, reportsTo, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
+import { addHost, agentModel, mergeJobs, emptyDraft, fromDraft, hostRowLine, joinArgv, reportsTo, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
 
 const run = (over: Partial<JobRunRecord> = {}): JobRunRecord => ({
   id: 1,
@@ -67,7 +67,6 @@ describe("jobs", () => {
   it("shows a job's fallback model beside its model, and the form sets and clears it", () => {
     const pi: Job = { ...agentJob, run: { ...(agentJob.run as Extract<Job["run"], { kind: "agent" }>), agent: "pi", model: "qwen", fallback_model: "claude-haiku-5-5" } };
     expect(agentModel(pi)).toBe("pi qwen (fallback claude-haiku-5-5)");
-    expect(describeRun(pi)).toMatch(/^pi qwen \(fallback claude-haiku-5-5\) as /);
     const d = toDraft(pi);
     expect(d.fallback).toBe("claude-haiku-5-5");
     const fb = (j: Job | string) => typeof j !== "string" && j.run.kind === "agent" && j.run.fallback_model;

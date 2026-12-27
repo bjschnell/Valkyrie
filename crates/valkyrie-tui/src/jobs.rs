@@ -1,7 +1,8 @@
 //! Jobs (backlog #477): the daemon's scheduled runs (#451), a section of their
 //! own (`g j`, or `J` from home): schedules you manage going forward, where
-//! History looks back. The list shows each job's line, next fire, what it runs
-//! and its last run; ↩ opens a job with its runs, each leading to its report
+//! History looks back. The list shows each job's schedule in words, its next
+//! fire and how its last run went (#689); ↩ opens a job with its cron line, what
+//! it runs and its runs, each leading to its report
 //! (which stays in History's Reports, #450) or its session while that's open.
 //! `r` runs it now, `R` retries a failed run, `p` pauses or resumes, `e` edits,
 //! `x` twice removes, `n` adds one. Adding and editing go to the daemon, which
@@ -26,6 +27,7 @@ use ratatui::style::{self, Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use std::path::PathBuf;
+use valkyrie_proto::schedule::{cron_words, next_words};
 use valkyrie_proto::{
     Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place, PushPolicy, RunReport,
     SessionId, Trigger,
@@ -249,14 +251,6 @@ pub(crate) fn started_by(t: Trigger) -> &'static str {
     }
 }
 
-/// What a job runs, in a line: "claude haiku as inherit", or its command.
-pub(crate) fn describe(job: &Job) -> String {
-    match &job.run {
-        JobRun::Agent { env, .. } => format!("{} as {}", agent_model(job), env.describe()),
-        JobRun::Command { argv, .. } => join_argv(argv),
-    }
-}
-
 /// An agent job's agent and model, and its fallback as `valk jobs list` says
 /// it: "pi lan/qwen (fallback claude-haiku-5-5)". Empty for a command job.
 pub(crate) fn agent_model(job: &Job) -> String {
@@ -291,6 +285,62 @@ pub(crate) fn next_line(v: &JobView) -> String {
     } else {
         v.next_ms
             .map_or("never".into(), |ms| format!("next {}", when(ms)))
+    }
+}
+
+/// When a job runs, in words, or its cron line where words won't do.
+fn schedule(j: &Job) -> String {
+    cron_words(&j.cron).unwrap_or_else(|| j.cron.clone())
+}
+
+/// What a job's row says after its schedule: when it's next (or that it's
+/// paused), then how its last run went.
+fn row_line(v: &JobView, now_ms: u64) -> String {
+    let next = match v.next_ms {
+        _ if v.job.paused => "paused".into(),
+        Some(ms) => next_words(ms as i64 - now_ms as i64),
+        None => "no next run".into(),
+    };
+    if v.job.paused && v.last.is_none() {
+        return next;
+    }
+    format!("{next} · {}", last_line(v.last.as_ref()))
+}
+
+/// How a job's last run went: "last run ok", "last run failed: exited 1".
+fn last_line(r: Option<&JobRunRecord>) -> String {
+    let Some(r) = r else {
+        return "hasn't run yet".into();
+    };
+    match (run_state(r), &r.why) {
+        (RunState::Running, _) => "running now".into(),
+        (RunState::Ok, _) => "last run ok".into(),
+        (RunState::Failed, None) => "last run failed".into(),
+        // These say how it went by themselves, and some aren't failures.
+        (RunState::Failed, Some(why))
+            if [
+                "skipped",
+                "lost",
+                "couldn't start",
+                "asked a question",
+                "stopped for a permission",
+                "waits for input",
+            ]
+            .iter()
+            .any(|w| why.starts_with(w)) =>
+        {
+            format!("last run {why}")
+        }
+        (RunState::Failed, Some(why)) => format!("last run failed: {why}"),
+    }
+}
+
+/// The last part of a job's folder, to name it on its row.
+fn folder_name(path: &std::path::Path) -> String {
+    let short = crate::short_path(path);
+    match path.file_name() {
+        Some(name) if short != "~" => name.to_string_lossy().into_owned(),
+        _ => short,
     }
 }
 
@@ -570,16 +620,17 @@ impl Page {
                 let mut lines = vec![
                     Line::default(),
                     Line::from(vec![
-                        format!(" {} ", j.cron).fg(t.secondary()),
+                        format!(" {} ", schedule(j)).fg(t.secondary()),
                         format!("· {}", next_line(v)).fg(t.muted),
                     ]),
                 ];
                 let fact = |k: &str, v: String| {
                     Line::from(vec![
-                        format!(" {k:<9}").fg(t.muted),
-                        fit(&v, inner.saturating_sub(10)).fg(t.fg),
+                        format!(" {k:<10}").fg(t.muted),
+                        fit(&v, inner.saturating_sub(11)).fg(t.fg),
                     ])
                 };
+                lines.push(fact("cron line", j.cron.clone()));
                 match &j.run {
                     JobRun::Agent {
                         prompt,
@@ -764,7 +815,7 @@ fn state_color(s: Option<RunState>, t: &Theme) -> Color {
 }
 
 /// A job's two rows: the dot (its last run's state; idle when paused or never
-/// run), name, line and next fire; then what it runs and how the last run went.
+/// run), name and folder; then its schedule, next fire and how the last run went.
 fn job_rows(
     v: &JobView,
     host: Option<&str>,
@@ -783,36 +834,31 @@ fn job_rows(
         .as_ref()
         .map(|r| crate::age(r.started_ms, now_ms))
         .unwrap_or_default();
-    let head = format!("{}  {}", j.name, j.cron);
-    let next = format!(" · {}", next_line(v));
-    let room = width.saturating_sub(head.chars().count() + when.chars().count() + 8);
-    let next = fit(&next, room);
-    let pad = room.saturating_sub(next.chars().count());
+    let room = width.saturating_sub(j.name.chars().count() + when.chars().count() + 8);
+    let folder = fit(&format!("  {}", folder_name(&j.folder)), room);
+    let pad = room.saturating_sub(folder.chars().count());
     let name_color = if j.paused { t.secondary() } else { t.fg };
     let mut first = Line::from(vec![
         mark("▌"),
         " ● ".fg(state_color(state, t)),
         j.name.clone().fg(name_color).bold(),
-        format!("  {}", j.cron).fg(t.secondary()),
-        next.fg(t.muted),
+        folder.fg(t.muted),
         " ".repeat(pad).into(),
         format!("  {when}").fg(t.muted),
     ]);
-    let mut sub = host.map(|h| format!("{h} · ")).unwrap_or_default();
-    sub.push_str(&describe(j));
-    if j.quiet {
-        sub.push_str(" · quiet");
-    }
-    if let Some(p) = j.reports {
-        sub.push_str(&format!(" · reports to {}", p.as_reports()));
-    }
-    if let Some(r) = &v.last {
-        sub.push_str(&format!(" · last {}", outcome(r)));
-    }
+    let host = host.map(|h| format!("{h} · ")).unwrap_or_default();
+    let mut room = width.saturating_sub(5);
+    let mut part = |text: String| {
+        let text = fit(&text, room);
+        room = room.saturating_sub(text.chars().count());
+        text
+    };
     let mut second = Line::from(vec![
         mark("▌"),
         "   ".into(),
-        fit(&sub, width.saturating_sub(5)).fg(t.muted),
+        part(host).fg(t.muted),
+        part(schedule(j)).fg(t.secondary()),
+        part(format!(" · {}", row_line(v, now_ms))).fg(t.muted),
     ]);
     if here {
         first = first.style(style::Style::new().bg(t.selection));
@@ -1695,10 +1741,7 @@ pub(crate) mod tests {
             allowed_tools: vec![],
             mcp_config: None,
         };
-        assert_eq!(
-            describe(&job),
-            "pi lan/qwen (fallback anthropic/haiku) as inherit"
-        );
+        assert_eq!(agent_model(&job), "pi lan/qwen (fallback anthropic/haiku)");
         let mut f = Form::edit(&job);
         assert_eq!(f.fallback.text(), "anthropic/haiku");
         f.field = Field::Fallback;
@@ -1745,6 +1788,59 @@ pub(crate) mod tests {
         assert_eq!(shown.matches("check_urgent.py").count(), 2, "{shown}");
     }
 
+    /// A row in words (#689): the folder by the name, then when it runs, when
+    /// it's next and how the last run went; the cron line only where words won't do.
+    #[test]
+    fn a_row_says_when_it_runs_and_how_the_last_run_went() {
+        let mut odd = view("odd", Some(run(1, Some(true), None)));
+        odd.job.cron = "*/7 * * * *".into();
+        let mut off = view("off", None);
+        off.job.paused = true;
+        let mut asked = view("asked", Some(run(1, Some(false), None)));
+        asked.last.as_mut().unwrap().why = Some("asked a question".into());
+        let mut lost = view("lost", Some(run(1, Some(false), None)));
+        lost.last.as_mut().unwrap().why = Some("lost: its session is gone".into());
+        let mut jobs = [
+            view("bad", Some(run(1, Some(false), None))),
+            view("going", Some(run(1, None, None))),
+            view("new", None),
+            odd,
+            off,
+            asked,
+            lost,
+        ];
+        for v in &mut jobs {
+            v.next_ms = Some(10 * 3_600_000);
+        }
+        let shown = draw(&Page::list(), &jobs);
+        for want in [
+            "bad  tmp",
+            "Every day at 07:00 · next in 10 h · last run failed: exited 1",
+            "Every day at 07:00 · next in 10 h · running now",
+            "Every day at 07:00 · next in 10 h · hasn't run yet",
+            "*/7 * * * * · next in 10 h · last run ok",
+            "Every day at 07:00 · paused ",
+            "last run asked a question",
+            "last run lost: its session is gone",
+        ] {
+            assert!(shown.contains(want), "{want}: {shown}");
+        }
+        assert!(
+            !shown.contains("true"),
+            "the command is on its page: {shown}"
+        );
+        let mut page = Page::list();
+        page.keys(b"\r", &jobs, |_| None);
+        let shown = draw(&page, &jobs);
+        for want in [
+            "Every day at 07:00 · next ",
+            "cron line 0 7 * * *",
+            "command   true",
+        ] {
+            assert!(shown.contains(want), "{want}: {shown}");
+        }
+    }
+
     fn draw(page: &Page, jobs: &[JobView]) -> String {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 24)).unwrap();
@@ -1783,8 +1879,8 @@ pub(crate) mod tests {
         let shown = draw(&page, &jobs);
         for want in [
             "Jobs · 3",
-            "home · true",
-            "huginn · true",
+            "home · Every day at 07:00",
+            "huginn · Every day at 07:00",
             "laptop  unreachable: no answer",
             "nas  not linked: turn on its pushes",
             "idle  no jobs",
@@ -1890,8 +1986,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A quiet job (#514): the dialog's last field toggles it, the list says
-    /// so, and a quiet run reads "ok · quiet".
+    /// A quiet job (#514): the dialog's last field toggles it, and a quiet
+    /// run reads "ok · quiet".
     #[test]
     fn the_dialog_toggles_quiet_and_a_quiet_run_says_so() {
         let mut job = view("mail", None).job;
@@ -1928,7 +2024,7 @@ pub(crate) mod tests {
     }
 
     /// A job's reports override (#526): the dialog's last field turns it by
-    /// folder → chat → inbox, editing keeps it, and the list and page say so.
+    /// folder → chat → inbox, editing keeps it, and the page says so.
     #[test]
     fn the_dialog_sets_where_a_jobs_reports_go() {
         let mut job = view("mail", None).job;

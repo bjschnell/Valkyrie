@@ -58,8 +58,8 @@ A report's page says how the run went, then when it finished, how long it took,
 what started it, its tokens and cost, its agent and its folder. The trigger and
 tokens come from the job's history, so a run started by hand doesn't show them.
 An agent's reply is shown as markdown; a command's output is shown as it was
-printed. On a job's page, each run shows the first line of its report, skipping
-a heading.
+printed. In a list, on a job's page and in a notification, a report shows its
+first line of text, without headings or markdown marks.
 
 A scheduled job's report links back to its job: **Open job** (`o`) goes to the
 job's page, and **Run again** (`r`) starts a run now, as the job page's Run now
@@ -90,7 +90,10 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
 ```
 
 - **When.** Five fields (minute hour day month weekday) in the daemon's local
-  time, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`.
+  time, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. The jobs
+  screens say it in words ("Weekdays at 07:00"), with the cron line on the job's
+  own page. A line with no short, exact wording shows as it is. Another host's
+  times are on that host's clock.
 - **Agent runs** use `claude -p`, `codex exec` or `pi -p`, with the model
   pinned per job (pi can run on a local model, below). `--prompt @FILE` reads the prompt from a file in the folder
   at each run.
