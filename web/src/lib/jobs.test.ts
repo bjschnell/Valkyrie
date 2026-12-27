@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Job, JobRunRecord, JobView } from "../proto";
 import { HOME } from "./fleet";
-import { addHost, agentModel, mergeJobs, emptyDraft, fromDraft, hostRowLine, joinArgv, reportsTo, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
+import { addHost, agentModel, mergeJobs, emptyDraft, fromDraft, hostRowLine, joinArgv, nextLine, reportsTo, rowLine, runLength, runOutcome, splitArgv, toDraft, usageLine, type JobsHost } from "./jobs";
 
 const run = (over: Partial<JobRunRecord> = {}): JobRunRecord => ({
   id: 1,
@@ -101,6 +101,18 @@ describe("jobs", () => {
     const built = fromDraft({ ...d, env: "inherit" });
     expect(typeof built).toBe("object");
     expect(fromDraft({ ...d, kind: "command", command: "true" })).toMatchObject({ run: { kind: "command", env: "inherit" } });
+  });
+
+  it("says a due run is held, until when and why (#706)", () => {
+    const at = Date.now() + 3_600_000;
+    const held = { why: "the week's quota is at 100%", resets_at: Math.floor(at / 1000) };
+    const v: JobView = { job: agentJob, next_ms: at, held, last: null };
+    const said = /^held until .*\d\d.*: the week's quota is at 100%/;
+    expect(nextLine(v)).toMatch(said);
+    expect(rowLine(v, Date.now())).toMatch(said);
+    expect(rowLine(v, Date.now())).toMatch(/ · hasn't run yet$/);
+    expect(nextLine({ ...v, held: { ...held, resets_at: null } })).toBe("held: the week's quota is at 100%");
+    expect(nextLine({ ...v, job: { ...agentJob, paused: true } })).toBe("paused");
   });
 });
 

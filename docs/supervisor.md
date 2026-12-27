@@ -125,6 +125,8 @@ week resets:
   offered again, or the policy takes it. If the pull request changed meanwhile,
   the step is only offered.
 - Rerunning failed jobs isn't held: it wakes no agent.
+- A [scheduled agent job](jobs.md#scheduled-jobs) that comes due waits too, then
+  runs once.
 - Codex agents aren't held, since they don't spend Claude's week. A Copilot agent
   waits on Copilot's own plan.
 

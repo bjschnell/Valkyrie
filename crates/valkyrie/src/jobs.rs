@@ -617,6 +617,14 @@ pub(crate) fn when(ms: u64) -> String {
         .unwrap_or_default()
 }
 
+/// A due run that waits for the quota (backlog #706), as the TUI says it.
+fn held_run(held: &valkyrie_proto::QuotaHeld) -> String {
+    match held.resets_at {
+        Some(at) => format!("held until {}: {}", when(at * 1000), held.why),
+        None => format!("held: {}", held.why),
+    }
+}
+
 fn print_jobs(jobs: &[JobView]) {
     if jobs.is_empty() {
         println!("No jobs. Add one with `valk jobs add NAME --cron ...`.");
@@ -642,6 +650,8 @@ fn print_jobs(jobs: &[JobView]) {
         };
         let next = if j.paused {
             "paused".to_owned()
+        } else if let Some(held) = &v.held {
+            held_run(held)
         } else {
             v.next_ms
                 .map_or("never".to_owned(), |ms| format!("next {}", when(ms)))
@@ -689,6 +699,7 @@ fn run_line(r: &JobRunRecord) -> String {
     let trigger = match r.trigger {
         Trigger::Schedule => "scheduled",
         Trigger::Missed => "missed while down",
+        Trigger::Held => "waited for quota",
         Trigger::Now => "by hand",
         Trigger::Retry => "retry",
         Trigger::Fallback => "on the fallback model",

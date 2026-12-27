@@ -232,6 +232,7 @@ fn trigger(t: Trigger) -> &'static str {
     match t {
         Trigger::Schedule => "scheduled",
         Trigger::Missed => "missed while down",
+        Trigger::Held => "waited for quota",
         Trigger::Now => "by hand",
         Trigger::Retry => "retry",
         Trigger::Fallback => "on the fallback model",
@@ -244,6 +245,7 @@ pub(crate) fn started_by(t: Trigger) -> &'static str {
     match t {
         Trigger::Schedule => "schedule",
         Trigger::Missed => "schedule, missed while down",
+        Trigger::Held => "schedule, waited for quota",
         Trigger::Now => "you",
         Trigger::Retry => "retry",
         Trigger::Fallback => "fallback model",
@@ -282,9 +284,20 @@ pub(crate) fn when(ms: u64) -> String {
 pub(crate) fn next_line(v: &JobView) -> String {
     if v.job.paused {
         "paused".into()
+    } else if let Some(held) = &v.held {
+        held_run(held)
     } else {
         v.next_ms
             .map_or("never".into(), |ms| format!("next {}", when(ms)))
+    }
+}
+
+/// A due run that waits for the quota (backlog #706), when it goes first: `held
+/// until Thu 08:00: the week's quota is at 100%`.
+fn held_run(held: &valkyrie_proto::QuotaHeld) -> String {
+    match crate::held_until(held) {
+        Some(at) => format!("held until {at}: {}", held.why),
+        None => crate::held_line(held),
     }
 }
 
@@ -298,6 +311,7 @@ fn schedule(j: &Job) -> String {
 fn row_line(v: &JobView, now_ms: u64) -> String {
     let next = match v.next_ms {
         _ if v.job.paused => "paused".into(),
+        _ if v.held.is_some() => v.held.as_ref().map(held_run).unwrap_or_default(),
         Some(ms) => next_words(ms as i64 - now_ms as i64),
         None => "no next run".into(),
     };
@@ -1587,6 +1601,7 @@ pub(crate) mod tests {
                 },
             },
             next_ms: Some(0),
+            held: None,
             last,
         }
     }
@@ -1800,8 +1815,17 @@ pub(crate) mod tests {
         asked.last.as_mut().unwrap().why = Some("asked a question".into());
         let mut lost = view("lost", Some(run(1, Some(false), None)));
         lost.last.as_mut().unwrap().why = Some("lost: its session is gone".into());
+        let mut held = view("held", Some(run(1, Some(true), None)));
+        held.held = Some(valkyrie_proto::QuotaHeld {
+            why: "the week's quota is at 100%".into(),
+            resets_at: None,
+        });
+        assert_eq!(next_line(&held), "held: the week's quota is at 100%");
+        held.held.as_mut().unwrap().resets_at = Some(1_798_400_000);
+        assert!(next_line(&held).starts_with("held until "));
         let mut jobs = [
             view("bad", Some(run(1, Some(false), None))),
+            held,
             view("going", Some(run(1, None, None))),
             view("new", None),
             odd,
@@ -1820,6 +1844,8 @@ pub(crate) mod tests {
             "Every day at 07:00 · next in 10 h · hasn't run yet",
             "*/7 * * * * · next in 10 h · last run ok",
             "Every day at 07:00 · paused ",
+            "Every day at 07:00 · held until ",
+            ": the week's quota is at 100%",
             "last run asked a question",
             "last run lost: its session is gone",
         ] {

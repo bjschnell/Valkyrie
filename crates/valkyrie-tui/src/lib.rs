@@ -14634,6 +14634,7 @@ mod tests {
             jobs: vec![JobView {
                 job,
                 next_ms: None,
+                held: None,
                 last: None,
             }],
             proposals: Vec::new(),
