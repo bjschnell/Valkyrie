@@ -504,20 +504,25 @@ mod tests {
         );
         assert_eq!(ask(&sh("cat"), "plain", &dir, t).unwrap(), "plain");
         assert!(ask(&sh("exit 3"), "", &dir, t).is_err());
+        // The sleeps far outlast the limit, so only waiting for one can reach it:
+        // a loaded machine stalls for seconds (backlog #695).
+        let limit = Duration::from_secs(30);
         let start = Instant::now();
-        assert!(ask(&sh("sleep 5"), "", &dir, Duration::from_millis(200)).is_err());
-        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(ask(&sh("sleep 60"), "", &dir, Duration::from_millis(200)).is_err());
+        let took = start.elapsed();
+        assert!(took < limit, "gave up only after {took:?}");
         // Exits, but a child it left behind keeps stdout open.
         let start = Instant::now();
         assert!(
             ask(
-                &sh("sleep 5 & echo hi"),
+                &sh("sleep 60 & echo hi"),
                 "",
                 &dir,
                 Duration::from_millis(300)
             )
             .is_err()
         );
-        assert!(start.elapsed() < Duration::from_secs(3));
+        let took = start.elapsed();
+        assert!(took < limit, "waited {took:?} on the child left behind");
     }
 }
