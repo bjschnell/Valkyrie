@@ -1801,7 +1801,7 @@ fn handoff_resumes_a_session_for_another_agent() {
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let valk = |args: &[&str], summary: bool| {
+    let run = |args: &[&str], summary: bool| {
         let mut cmd = common::outside_session(BIN);
         cmd.args(args)
             .current_dir(&repo)
@@ -1811,7 +1811,10 @@ fn handoff_resumes_a_session_for_another_agent() {
         if summary {
             cmd.env("VALK_EXTRACTOR", &model);
         }
-        let out = cmd.output().unwrap();
+        cmd.output().unwrap()
+    };
+    let valk = |args: &[&str], summary: bool| {
+        let out = run(args, summary);
         assert!(out.status.success(), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
     };
@@ -1826,7 +1829,20 @@ fn handoff_resumes_a_session_for_another_agent() {
         false,
     );
     let id = id.trim();
-    std::thread::sleep(Duration::from_millis(500));
+    // Refused until the agent's first hook has named its transcript.
+    let since = Instant::now();
+    loop {
+        let out = run(&["handoff", id, "--no-summary"], false);
+        if out.status.success() {
+            break;
+        }
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            why.contains("has no agent transcript") && since.elapsed() < Duration::from_secs(30),
+            "{out:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     let plain = valk(&["handoff", id, "--no-summary"], false);
     assert!(plain.starts_with("# Handoff from web (claude, "), "{plain}");
