@@ -71,7 +71,10 @@ describe("the list", () => {
     expect(page.text()).not.toContain("No jobs yet");
     await page.push(page.home, { t: "jobs", jobs: [] });
     expect(page.text()).toContain("No jobs yet");
-    await press(screen.getAllByRole("button", { name: "New job" })[1]);
+    // The page's one filled button; the empty list's offer is a plain one.
+    const adds = screen.getAllByRole("button", { name: "New job" });
+    expect(adds.map((b) => b.className)).toEqual(["primary", "ghost"]);
+    await press(adds[1]);
     expect(page.hash()).toBe("#/jobs/new");
   });
 

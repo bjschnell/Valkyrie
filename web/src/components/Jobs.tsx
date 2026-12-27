@@ -137,10 +137,7 @@ export function JobsView() {
     Escape: () => (sel >= 0 ? setSel(-1) : toInbox()),
   });
   const section = (
-    <section>
-      <h2 className="section-title">
-        Jobs <span className="count">{count}</span>
-      </h2>
+    <section className="jobs-list" aria-label="Jobs">
       <div className="list">
         {(() => {
           let i = -1;
@@ -165,11 +162,12 @@ export function JobsView() {
     <div className="page">
       <header className="topbar">
         <div className="title">
-          <h1 className="title-name">Jobs</h1>
-          <div className="title-sub">runs the daemon starts on a schedule</div>
+          <h1 className="title-name">
+            Jobs <span className="count">{count}</span>
+          </h1>
         </div>
         <HostPicker value={picked} onPick={choose} all />
-        <button className="ghost" onClick={add} title="Add a job (a)">
+        <button className="primary" onClick={add} title="Add a job (a)">
           New job
         </button>
       </header>
@@ -536,7 +534,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
         )}
       </main>
       </HostGate>
-      <footer className="dock item-dock">
+      <footer className="dock item-dock job-dock">
         <button className="primary save" disabled={busy} onClick={() => void save()}>
           {busy ? "Saving…" : proposal !== undefined ? "Approve" : "Save"}
         </button>

@@ -94,8 +94,7 @@ export function ReportsView() {
           <Back />
         </button>
         <div className="title">
-          <h1 className="title-name">Reports</h1>
-          <div className="title-sub">what unattended runs left when they ended</div>
+          <h1 className="title-name">History</h1>
         </div>
       </header>
       <HistoryTabs />
