@@ -8,9 +8,10 @@
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
 import { atHost } from "./routes";
-import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, LowMemory, Move, QueueItem, RunReport, SessionInfo } from "../proto";
+import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, LowMemory, Move, Pane, QueueItem, RunReport, SessionInfo } from "../proto";
 import { proposer } from "./jobProposals";
 import { headline, outcome, type HostReport } from "./reports";
+import { nested } from "./sessionOrder";
 
 export type AttnKind = "disk" | "memory" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "filed";
 
@@ -270,17 +271,21 @@ export function memoryWhy(low: LowMemory): string {
 
 /** The Inbox's Sessions rows, each with its tab number (Alt+digit goes to it):
  * every session, the ones waiting on you too, so the count is how many you have
- * going and never drops when one asks (#387). */
+ * going and never drops when one asks (#387). Each is under the one whose agent
+ * started it, `depth` deep (#668). */
 export const sessionRows = (
   sessions: SessionInfo[],
-  far: { host: string; sessions: SessionInfo[] }[] = [],
+  layouts: Pane[] = [],
+  far: { host: string; sessions: SessionInfo[]; layouts: Pane[] }[] = [],
   keep: (s: SessionInfo) => boolean = () => true,
-) => [
+) => {
   // Numbered before `keep`: Alt+digit counts chats and personal runs too (#529).
-  ...sessions.map((s, i) => ({ s, n: i + 1, host: HOME })).filter(({ s }) => keep(s)),
-  // Another host's rows have no Alt+digit: those go by home's tab order.
-  ...far.flatMap((h) => h.sessions.filter(keep).map((s) => ({ s, n: 0, host: h.host }))),
-];
+  const number = new Map(sessions.map((s, i) => [s, i + 1]));
+  const on = (host: string, list: SessionInfo[], splits: Pane[]) =>
+    // Another host's rows have no Alt+digit: those go by home's tab order.
+    nested(list, splits, keep).flatMap(({ tab, depth }) => tab.map((s) => ({ s, n: (host === HOME && number.get(s)) || 0, host, depth })));
+  return [...on(HOME, sessions, layouts), ...far.flatMap((h) => on(h.host, h.sessions, h.layouts))];
+};
 
 /** One block of Needs you as the Inbox draws it: waiting sessions as cards,
  * moves as rows, records as rows. */

@@ -543,7 +543,26 @@ async fn sessions(w: &World, repo: &Path) {
     );
     w.as_caller(Some("claude"), w.registry.get(first).ok());
     assert_eq!(w.raw(json!({"t": "my_turn"})).await.unwrap()["t"], "turn");
+    // What an agent starts names its session (#668); the user's names nobody,
+    // even from a shell in one.
+    let started_by = |id| w.registry.get(id).unwrap().info().started_by;
+    assert_eq!(started_by(second), None);
+    let (agents, _pushes) = w.client();
+    let third = agents.spawn(sh("sleep 60")).await.unwrap().id;
+    let pane = agents.split(second, Side::Right, sh("sleep 60")).await;
+    let pane = pane.unwrap().id;
+    assert_eq!(
+        (started_by(third), started_by(pane)),
+        (Some(first), Some(first))
+    );
+    w.as_caller(None, w.registry.get(first).ok());
+    let (users, _pushes) = w.client();
+    let own = users.spawn(sh("sleep 60")).await.unwrap().id;
+    assert_eq!(started_by(own), None);
     w.as_user();
+    for id in [third, pane, own] {
+        c.kill(id).await.unwrap();
+    }
 
     c.kill(second).await.unwrap();
     assert_eq!(ids().await, [first]);
@@ -904,10 +923,22 @@ async fn launches(w: &World, repo: &Path) {
         .await
         .unwrap();
     assert!(info.name.contains("by hand"), "{}", info.name);
+    assert_eq!(w.registry.get(info.id).unwrap().info().started_by, None);
     refused(
         c.launch_item(filed.id, "claude", false, SIZE, None).await,
         "session",
     );
+    // An agent's launch names the agent's session (#668).
+    let next = c.add_item(item("by an agent", repo)).await.unwrap();
+    w.as_caller(Some("claude"), w.registry.get(info.id).ok());
+    let (agent, _pushes) = w.client();
+    let launched = agent.launch_item(next.id, "claude", false, SIZE, None);
+    let launched = launched.await.unwrap().id;
+    w.as_user();
+    let by = w.registry.get(launched).unwrap().info().started_by;
+    assert_eq!(by, Some(info.id));
+    c.kill(launched).await.unwrap();
+    c.delete_item(next.id).await.unwrap();
     c.kill(info.id).await.unwrap();
 
     let offers = c.launch_offers().await.unwrap();

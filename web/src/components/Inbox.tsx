@@ -32,7 +32,7 @@ import { OrchestratorRow, useOrchestratorRuns } from "./Orchestrator";
 import { ReportRow } from "./Reports";
 import { inboxReports, reportHash } from "../lib/reports";
 import { inInbox, runLabel } from "../lib/runs";
-import { tabRows } from "../lib/sessionOrder";
+import { MAX_INDENT, rowMoves } from "../lib/sessionOrder";
 import { useReorder } from "../lib/useReorder";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { HostTag, openPairing, PairRow, useUnpaired } from "./Connections";
@@ -91,11 +91,13 @@ export function Inbox({
   const records = needs.filter(isRecord);
   const moves = needs.filter(isMove);
   // Other hosts' sessions follow home's, each tagged.
+  const layouts = useApp((s) => s.layouts);
   const rows = sessionRows(
     sessions,
+    layouts,
     Object.entries(hosts)
       .filter(([, h]) => h.status === "open")
-      .map(([host, h]) => ({ host, sessions: h.sessions })),
+      .map(([host, h]) => ({ host, sessions: h.sessions, layouts: h.layouts })),
     inInbox,
   );
   // Unattended runs' reports (#450): beside Needs you, never in it or its
@@ -140,12 +142,10 @@ export function Inbox({
     return m ? { id: Number(m[1]), host: m[2] ?? HOME } : null;
   };
   // Reordering Sessions (#638): each host's among themselves, a split tab's rows as
-  // one, by its first. A lone tab has nowhere to go.
-  const layouts = useApp((s) => s.layouts);
-  const amongs = useMemo(() => {
-    const on = (host: string, list: SessionInfo[], splits: typeof layouts) =>
-      [host, tabRows(list, splits, inInbox, (id) => sessionKey(id, host))] as const;
-    return new Map([on(HOME, sessions, layouts), ...Object.entries(hosts).map(([host, h]) => on(host, h.sessions, h.layouts))]);
+  // one, by its first, and those an agent started among each other (#668).
+  const movable = useMemo(() => {
+    const on = (host: string, list: SessionInfo[], splits: typeof layouts) => [...rowMoves(list, splits, inInbox, (id) => sessionKey(id, host))];
+    return new Map([...on(HOME, sessions, layouts), ...Object.entries(hosts).flatMap(([host, h]) => on(host, h.sessions, h.layouts))]);
   }, [sessions, layouts, hosts]);
   // The cursor stays on the row it was on, wherever that is now.
   const [follow, setFollow] = useState<{ key: string; scroll: boolean } | null>(null);
@@ -166,11 +166,10 @@ export function Inbox({
   const { mark, grip } = useReorder(rowSlot, (key: string, to, among) => moveRow(key, among[to].id, false));
   // Only a row under Sessions: a card in Needs you isn't in this order.
   const step = (by: 1 | -1) => {
-    const at = selected?.startsWith("r") ? sessionOf(selected) : null;
+    const at = selected?.startsWith("r") ? movable.get(selected.slice(1)) : undefined;
     if (!at) return;
-    const among = amongs.get(at.host) ?? [];
-    const nth = among.findIndex((r) => r.keys.includes(sessionKey(at.id, at.host)));
-    if (nth >= 0 && among[nth + by]) moveRow(among[nth].id, among[nth + by].id, true);
+    const to = at.among[at.among.findIndex((r) => r.id === at.id) + by];
+    if (to) moveRow(at.id, to.id, true);
   };
   const open = () => {
     if (selected === "new") return void (location.hash = "#/new");
@@ -241,21 +240,22 @@ export function Inbox({
     { off: beside != null || run },
   );
 
-  const row = ({ s, n, host }: { s: SessionInfo; n: number; host: string }) => {
+  const row = ({ s, n, host, depth }: (typeof rows)[number]) => {
     const key = sessionKey(s.id, host);
-    const among = amongs.get(host) ?? [];
-    const tab = among.find((r) => r.keys.includes(key));
+    const moves = movable.get(key);
     return (
       <SessionRow
         key={key}
         s={s}
         n={n}
         host={host}
+        depth={depth}
+        starter={depth ? rows.find((r) => r.host === host && r.s.id === s.started_by)?.s.name : undefined}
         picked={selected === `r${key}`}
         current={beside === key}
-        // A split tab's rows lift together.
-        mark={tab && mark(tab.id) === "lifted" ? "lifted" : mark(key)}
-        grip={tab && grip(tab.id, among)}
+        // A split tab's rows lift together, with what its agents started.
+        mark={moves?.lifted.some((id) => mark(id) === "lifted") ? "lifted" : mark(key)}
+        grip={moves && moves.among.length > 0 ? grip(moves.id, moves.among) : undefined}
         swiped={swiped === key}
         onSwipe={(open) => setSwiped((was) => (open ? key : was === key ? null : was))}
       />
@@ -668,6 +668,8 @@ function SessionRow({
   swiped,
   onSwipe,
   host,
+  depth,
+  starter,
   mark,
   grip,
 }: {
@@ -675,6 +677,10 @@ function SessionRow({
   n: number;
   /** The session's machine. */
   host: string;
+  /** How many sessions it's under: an agent there started it (#668). */
+  depth: number;
+  /** The name of the one it's under. */
+  starter?: string;
   picked: boolean;
   /** Open in the pane beside the list. */
   current: boolean;
@@ -715,11 +721,11 @@ function SessionRow({
 
   return (
     <div
-      className={`row-slot ${mark} ${grip ? "grippable" : ""}`}
+      className={`row-slot ${mark} ${grip ? "grippable" : ""} ${depth ? "nested" : ""}`}
       data-pick
       data-glide
       data-session={sessionKey(s.id, host)}
-      style={{ "--vtn": `row-${sessionKey(s.id, host).replace("@", "-")}` } as CSSProperties}
+      style={{ "--vtn": `row-${sessionKey(s.id, host).replace("@", "-")}`, "--depth": Math.min(depth, MAX_INDENT) } as CSSProperties}
     >
       <button
         className="row-close"
@@ -786,6 +792,7 @@ function SessionRow({
             {resets && state === "paused" ? ` · resets ${resets}` : ""}
             {s.report ? <span className="report"> · {s.report}</span> : null}
             {s.ghost ? <span> · {s.ghost}</span> : null}
+            {starter && <span className="sr-only"> · started by {starter}</span>}
           </span>
           {s.overlap ? (
             <span className="row-sub row-overlap">

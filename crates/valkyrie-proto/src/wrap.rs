@@ -445,6 +445,7 @@ mod tests {
             kind: Default::default(),
             origin: None,
             moved_to: Vec::new(),
+            started_by: None,
         }
     }
 

@@ -1409,9 +1409,11 @@ mod tests {
         let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
         let other = w.item(None, &[]);
         // Doesn't come back, so the ids after it shift.
-        w.on(other);
+        let gone = w.on(other);
         let (lead, agent) = (w.resumable(root), w.resumable(one));
         let was = lead.info().id;
+        agent.set_started_by(was);
+        lead.set_started_by(gone.info().id);
         let items = w.registry.backlog.locked().load();
         assert_eq!(w.registry.driven(&items).get(&two), Some(&was));
 
@@ -1424,6 +1426,9 @@ mod tests {
         let piece = items.iter().find(|i| i.id == two).unwrap();
         assert_eq!(w.registry.lead_of(piece, &items).session, by);
         assert_eq!(w.session_on(one).conversation(), agent.conversation());
+        assert_eq!(w.session_on(one).info().started_by, by, "not renumbered");
+        // Its starter's old id is someone else's now.
+        assert_eq!(w.session_on(root).info().started_by, None);
     }
 
     /// A restart isn't news: what the orchestrator was told stays told, though the

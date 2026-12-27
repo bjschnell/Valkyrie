@@ -205,6 +205,8 @@ pub struct SavedSession {
     rank: Option<u64>,
     #[serde(default)]
     driven_by: Option<String>,
+    #[serde(default)]
+    started_by: Option<SessionId>,
     /// Its last prompt was an agent's: the turn it began may end after the
     /// upgrade, and the correction reader mustn't take it for yours (#552).
     #[serde(default)]
@@ -301,6 +303,9 @@ pub struct RestoreEntry {
     /// A chat's moves to a project (backlog #497).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moved_to: Vec<Moved>,
+    /// The session whose agent started it (backlog #668), numbered as `boot` had it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<SessionId>,
 }
 
 fn is_full(p: &ContextProfile) -> bool {
@@ -395,6 +400,8 @@ struct State {
     /// The agent that started this session or typed into it (ADR-0007 §4): what
     /// runs here may be the agent's doing, so it can only propose decisions.
     driven_by: Option<String>,
+    /// The session whose agent started it (backlog #668); renumbered on restore.
+    started_by: Option<SessionId>,
     /// The agent whose typing came last (`valk send` from its process), until a
     /// prompt takes it or the user types: that prompt is the agent's, not the
     /// user's (backlog #548).
@@ -693,6 +700,7 @@ impl Session {
             origin: spec.origin.clone(),
             moved_to: Vec::new(),
             driven_by: None,
+            started_by: None,
             sent_by: None,
             keys: 0,
             turns: 0,
@@ -848,6 +856,7 @@ impl Session {
             origin: saved.origin,
             moved_to: saved.moved_to,
             driven_by: saved.driven_by,
+            started_by: saved.started_by,
             sent_by: None,
             keys: 0,
             turns: 0,
@@ -1115,6 +1124,7 @@ impl Session {
             conversation: state.conversation.clone(),
             account: state.account.clone(),
             driven_by: state.driven_by.clone(),
+            started_by: state.started_by,
             last_prompt_sent: state.last_prompt_sent,
             prompts: state.prompts,
             hidden: self.hidden,
@@ -2448,6 +2458,12 @@ impl Session {
         }
     }
 
+    /// Names the session whose agent started this one (backlog #668), as it runs now.
+    pub fn set_started_by(&self, by: SessionId) {
+        self.state.locked().started_by = Some(by);
+        self.changed.notify_one();
+    }
+
     /// Whether the session shows a merge guard confirm (ADR-0015 §1), which only the
     /// user may answer.
     pub fn at_guard_confirm(&self) -> bool {
@@ -2593,6 +2609,7 @@ impl Session {
             prompts: state.prompts,
             origin: state.origin.clone(),
             moved_to: state.moved_to.clone(),
+            started_by: state.started_by,
         })
     }
 
@@ -2646,6 +2663,7 @@ impl Session {
             kind: self.kind,
             origin: state.origin.clone(),
             moved_to: state.moved_to.clone(),
+            started_by: state.started_by,
         }
     }
 

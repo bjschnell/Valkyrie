@@ -223,6 +223,7 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
     // last time keeps: for the backlog items they were on (#615).
     let mut of_boot = HashMap::new();
     let mut links = Vec::new();
+    let mut started = Vec::new();
     for (place, entry) in list.sessions.into_iter().enumerate() {
         let adapter = valkyrie_agents::adapter_for(&entry.command);
         let Some(command) = adapter.restore(&entry.command, entry.conversation.as_deref()) else {
@@ -282,6 +283,9 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
                 if entry.origin.is_some() || !entry.moved_to.is_empty() {
                     links.push((info.id, entry.origin.clone(), entry.moved_to.clone()));
                 }
+                if let (Some(by), Some(boot)) = (entry.started_by, entry.boot) {
+                    started.push((info.id, (boot, by)));
+                }
                 restored += 1;
             }
             Ok(_) => {}
@@ -292,6 +296,12 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
         }
     }
     relink(registry, &was, links);
+    // One whose starter didn't come back is listed on its own (backlog #668).
+    for (id, by) in started {
+        if let (Some(by), Ok(s)) = (of_boot.get(&by), registry.get(id)) {
+            s.set_started_by(*by);
+        }
+    }
     // Before anything looks at the backlog: one look, and a feature whose
     // orchestrator isn't found is forgotten.
     let mut relinked = Vec::new();
