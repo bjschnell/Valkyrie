@@ -1,7 +1,8 @@
 // The plan's quota as the home screens show it (protocol 30); the TUI's is
 // crates/valkyrie-tui/src/quota.rs, with the same names and thresholds.
 
-import type { Quota } from "../proto";
+import type { Quota, QuotaHeld } from "../proto";
+import { resetTime } from "./paused";
 import { age } from "./time";
 
 /** Past this the reading says how old it is. */
@@ -9,6 +10,14 @@ const FRESH_MS = 5 * 60 * 1000;
 /** From here a window's share is a warning, and from `FULL` it needs you. */
 const LOW = 75;
 const FULL = 90;
+
+/** Why a launch or a step waits (#306): `held: the week's quota is at 100%, resets
+ * Thu 08:00`, as the TUI's `held_line` says it. */
+export const heldLine = (h: QuotaHeld, nowMs: number = Date.now()): string =>
+  `held: ${h.why}${h.resets_at == null ? "" : `, resets ${resetTime(h.resets_at, nowMs)}`}`;
+
+/** The same on a line of its own, in a card. */
+export const heldNote = (h: QuotaHeld, nowMs?: number): string => heldLine(h, nowMs).replace("h", "H");
 
 export type Level = "ok" | "low" | "full" | "reset";
 

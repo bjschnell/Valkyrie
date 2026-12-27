@@ -5048,7 +5048,8 @@ impl App {
     /// counting its items. The header, the ⌂ and the status line all show it.
     /// Not the offers to start (#687): nothing is blocked on them.
     fn need_you(&self) -> usize {
-        self.queue.len()
+        // A step the quota holds waits for its reset, not for you (backlog #306).
+        self.queue.iter().filter(|q| !step_held(q)).count()
             + self.moves.len()
             + self.proposals.len()
             + self.job_proposals.len()
@@ -8716,10 +8717,9 @@ impl App {
         if said.is_empty() {
             // Why the supervisor offers the selected row's step, beside its keys.
             if let Some((_, _, step)) = self.offered() {
-                return (
-                    Line::from(format!(" {} ", step.why).fg(t.muted).italic()),
-                    None,
-                );
+                let held = step.held.as_ref().map(|h| format!(" · {}", held_line(h)));
+                let why = format!(" {}{} ", step.why, held.unwrap_or_default());
+                return (Line::from(why.fg(t.muted).italic()), None);
             }
             return (Line::from("─".repeat(width as usize).fg(t.border)), None);
         }
@@ -11534,14 +11534,20 @@ fn ready_row(
     width: usize,
     t: &Theme,
 ) -> Line<'static> {
-    let what: Vec<String> = launches
+    let mut what: Vec<String> = launches
         .iter()
         .map(|l| format!("{}#{} {}", base_name(&l.project), l.number, l.title))
         .collect();
     let since = launches.iter().map(|l| l.made).min();
+    // All waiting for the quota: that first, a long title would push it off.
+    let held = launches.iter().all(|l| l.held.is_some());
+    if held && let Some(h) = launches.first().and_then(|l| l.held.as_ref()) {
+        what.insert(0, held_line(h));
+    }
+    let word = if held { "held" } else { "to start" };
     record_row(
-        "■".fg(t.accent),
-        &format!("{} to start", launches.len()),
+        "■".fg(if held { t.muted } else { t.accent }),
+        &format!("{} {word}", launches.len()),
         hosted(host, what.join(" · "), t),
         age(since.unwrap_or_default() * 1000, now),
         width,
@@ -11709,15 +11715,52 @@ fn filed_lines(filed: &[&Item], t: &Theme) -> Vec<Line<'static>> {
 
 /// The ready items, a line each, for the preview.
 fn ready_lines(launches: &[valkyrie_proto::LaunchOffer], t: &Theme) -> Vec<Line<'static>> {
-    launches
-        .iter()
-        .map(|l| {
-            Line::from(vec![
-                format!("{}#{}  ", base_name(&l.project), l.number).fg(t.muted),
-                l.title.clone().fg(t.fg),
-            ])
-        })
-        .collect()
+    let mut lines = Vec::new();
+    for l in launches {
+        lines.push(Line::from(vec![
+            format!("{}#{}  ", base_name(&l.project), l.number).fg(t.muted),
+            l.title.clone().fg(t.fg),
+        ]));
+        lines.extend(l.held.as_ref().map(|h| held_line(h).fg(t.muted).into()));
+    }
+    if launches.iter().any(|l| l.held.is_some()) {
+        lines.push(Line::default());
+        lines.push(
+            "What you start yourself isn't held."
+                .fg(t.secondary())
+                .into(),
+        );
+    }
+    lines
+}
+
+/// Whether the step offered on `q` waits for the plan's quota (backlog #306).
+pub(crate) fn step_held(q: &QueueItem) -> bool {
+    let step = q.flag.as_ref().and_then(|f| f.step.as_ref());
+    step.is_some_and(|s| s.held.is_some())
+}
+
+/// `held: the week's quota is at 100%, resets Thu 08:00`.
+pub(crate) fn held_line(held: &valkyrie_proto::QuotaHeld) -> String {
+    held_at(held, now_ms() / 1000, &jiff::tz::TimeZone::system())
+}
+
+/// When what's held resets, in local time.
+pub(crate) fn held_until(held: &valkyrie_proto::QuotaHeld) -> Option<String> {
+    let tz = jiff::tz::TimeZone::system();
+    let at = held.resets_at?;
+    Some(reset_time(at, now_ms() / 1000, &tz))
+}
+
+fn held_at(held: &valkyrie_proto::QuotaHeld, now_secs: u64, tz: &jiff::tz::TimeZone) -> String {
+    match held.resets_at {
+        Some(at) => format!(
+            "held: {}, resets {}",
+            held.why,
+            reset_time(at, now_secs, tz)
+        ),
+        None => format!("held: {}", held.why),
+    }
 }
 
 /// A move in full, for the preview.
@@ -11923,7 +11966,10 @@ fn inbox_queue_row(
         && let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref())
     {
         text.push("  → ".fg(t.muted));
-        text.push(step.action.label().fg(t.accent).bold());
+        match &step.held {
+            Some(_) => text.push(format!("held: {}", step.action.label()).fg(t.muted)),
+            None => text.push(step.action.label().fg(t.accent).bold()),
+        }
     }
     if let Some(report) = &q.report {
         text.push("  ▸ ".fg(t.muted));
@@ -12260,7 +12306,16 @@ fn paused_line(s: &AgentStatus, now_secs: u64, tz: &jiff::tz::TimeZone) -> Strin
     let Some(at) = s.resets_at else {
         return format!("paused · {window}");
     };
-    let when = jiff::Timestamp::from_second(at as i64)
+    format!(
+        "paused · {window} · resets {}",
+        reset_time(at, now_secs, tz)
+    )
+}
+
+/// When a quota window resets: `00:20`, the day too when it's a day or more off
+/// (`Thu 08:00`).
+fn reset_time(at: u64, now_secs: u64, tz: &jiff::tz::TimeZone) -> String {
+    jiff::Timestamp::from_second(at as i64)
         .map(|ts| {
             let format = if at.saturating_sub(now_secs) >= 86_400 {
                 "%a %H:%M"
@@ -12271,8 +12326,7 @@ fn paused_line(s: &AgentStatus, now_secs: u64, tz: &jiff::tz::TimeZone) -> Strin
                 .strftime(format)
                 .to_string()
         })
-        .unwrap_or_default();
-    format!("paused · {window} · resets {when}")
+        .unwrap_or_default()
 }
 
 fn age(since_ms: u64, now_ms: u64) -> String {
@@ -13071,6 +13125,25 @@ fn beside_key(m: &valkyrie_proto::FileMention) -> String {
 mod tests {
     use super::*;
     use valkyrie_proto::{Cursor, Span};
+
+    #[test]
+    fn a_hold_says_why_and_until_when() {
+        let tz = jiff::tz::TimeZone::UTC;
+        let mut held = valkyrie_proto::QuotaHeld {
+            why: "the week's quota is at 100%".into(),
+            resets_at: Some(1_798_762_800),
+        };
+        assert_eq!(
+            held_at(&held, 1_798_759_200, &tz),
+            "held: the week's quota is at 100%, resets 00:20"
+        );
+        assert_eq!(
+            held_at(&held, 1_798_762_800 - 6 * 86_400, &tz),
+            "held: the week's quota is at 100%, resets Fri 00:20"
+        );
+        held.resets_at = None;
+        assert_eq!(held_at(&held, 0, &tz), "held: the week's quota is at 100%");
+    }
 
     #[test]
     fn a_paused_row_names_its_window_and_reset() {
@@ -15542,6 +15615,7 @@ mod tests {
                 why: "next in the backlog".into(),
                 waived: Vec::new(),
                 made: 0,
+                held: None,
             }],
         })
         .unwrap();
@@ -15571,6 +15645,17 @@ mod tests {
         assert!(
             ready.contains("Fix login") && !ready.contains("sqlx"),
             "{ready}"
+        );
+        // Held for the quota (backlog #306): it says so first.
+        app.launches[0].held = Some(valkyrie_proto::QuotaHeld {
+            why: "week at 100%".into(),
+            resets_at: None,
+        });
+        let home = home_screen(&app, 100);
+        let held = home.iter().find(|l| l.contains("1 held"));
+        assert!(
+            held.is_some_and(|l| l.contains("held: week at 100%")),
+            "{home:#?}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -16672,6 +16757,7 @@ mod tests {
                 action: StepAction::Rerun,
                 why: "ci / windows matches #17".into(),
                 alt: Some(StepAction::CiFix),
+                held: None,
             }),
             working: false,
             conflict: None,
@@ -16705,6 +16791,17 @@ mod tests {
         ] {
             assert!(text.contains(want), "lacks {want:?}");
         }
+        // Held for the quota (backlog #306), it's there to take and isn't counted.
+        assert_eq!(app.need_you(), 1);
+        let step = app.queue[0].flag.as_mut().unwrap().step.as_mut();
+        step.unwrap().held = Some(valkyrie_proto::QuotaHeld {
+            why: "the week's quota is at 100%".into(),
+            resets_at: None,
+        });
+        assert_eq!(app.need_you(), 0);
+        assert!(app.offered().is_some());
+        let home = home_screen(&app, 200).join("\n");
+        assert!(home.contains("held: the week's quota is at 100%"), "{home}");
         // Without a step yet, nothing to take.
         app.queue[0].flag.as_mut().unwrap().step = None;
         assert!(app.offered().is_none());

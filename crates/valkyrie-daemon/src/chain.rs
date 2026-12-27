@@ -124,7 +124,7 @@ impl Registry {
         };
         let now = crate::session::now_ms() / 1000;
         let held = self
-            .quota_held(&session.agent_behind().unwrap_or_default(), now)
+            .quota_why(&session.agent_behind().unwrap_or_default(), now)
             .or_else(|| self.memory_short(Some(id)));
         if let Some(why) = held {
             tracing::info!(session = id, item = next.id, why, "chain continue held");
@@ -311,7 +311,7 @@ impl Registry {
         let now = crate::session::now_ms() / 1000;
         let what = format!("#{} {}", next.number, next.title);
         let held = self
-            .quota_held(&session.agent_behind().unwrap_or_default(), now)
+            .quota_why(&session.agent_behind().unwrap_or_default(), now)
             .or_else(|| self.memory_held(&format!("item {}", next.id), &what, Some(id)));
         if let Some(why) = held {
             // Looked at again on the next green read, once the week's quota or the
@@ -424,12 +424,18 @@ impl Registry {
     pub(crate) async fn start_fresh(self: &Arc<Self>) {
         let fresh: Vec<Fresh> = std::mem::take(&mut *self.chain_fresh.locked());
         for f in fresh {
-            // Looked at again on the next tick, its item kept for it meanwhile.
             let what = match self.backlog.locked().get(f.item) {
                 Ok(i) => format!("#{} {}", i.number, i.title),
                 Err(_) => "a chain's next piece".to_owned(),
             };
-            if (self.memory_held(&format!("item {}", f.item), &what, None)).is_some() {
+            // The quota ran out since it was handed on (backlog #306), maybe for
+            // days: the piece keeps its brief and goes back to the ready items,
+            // where it shows as held.
+            let quota = self.quota_why(&f.agent, crate::session::now_ms() / 1000);
+            // Looked at again on the next tick, its item kept for it meanwhile.
+            if quota.is_none()
+                && (self.memory_held(&format!("item {}", f.item), &what, None)).is_some()
+            {
                 self.continuing.locked().insert(f.item, Instant::now());
                 self.chain_fresh.locked().push(f);
                 continue;
@@ -445,6 +451,11 @@ impl Registry {
                     item = f.item,
                     "couldn't note the handoff on its card: {e:#}"
                 );
+            }
+            if let Some(why) = quota {
+                tracing::info!(item = f.item, why, "a chain's fresh session held");
+                self.continuing.locked().remove(&f.item);
+                continue;
             }
             let started = self
                 .launch_item(

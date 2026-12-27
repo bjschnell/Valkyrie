@@ -10,6 +10,7 @@ import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
 import { atHost } from "./routes";
 import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, LowMemory, Move, Pane, QueueItem, RunReport, SessionInfo } from "../proto";
+import { heldLine } from "./quota";
 import { proposer } from "./jobProposals";
 import { headline, outcome, type HostReport } from "./reports";
 import { nested } from "./sessionOrder";
@@ -158,11 +159,14 @@ export function attention(w: Waiting): Attn[] {
   return out.sort((a, b) => rank(a) - rank(b) || (a.kind === "move" ? 0 : a.since - b.since));
 }
 
+/** A flagged session whose step waits for the quota's reset, not for you (#306). */
+const stepHeld = (a: Attn) => "item" in a && !!a.item.flag?.step?.held;
+
 /** How many wait on you: the heading's, the badge's and the notifications' one
  * number, as the TUI and `notify.rs` count it. A batched row counts what's in it,
  * offers to start none (#687). */
 export const needsCount = (list: Attn[]): number =>
-  list.reduce((n, a) => n + (a.kind === "ready" ? 0 : a.kind === "decide" ? a.list.length : a.kind === "filed" ? a.items.length : 1), 0);
+  list.reduce((n, a) => n + (a.kind === "ready" || stepHeld(a) ? 0 : a.kind === "decide" ? a.list.length : a.kind === "filed" ? a.items.length : 1), 0);
 
 /** The waiting home sessions' ids, in the queue's order: the chords and
  * following the queue go by these. */
@@ -233,8 +237,12 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
   if (a.kind === "filed") return says(filedLine(a), a.items.map((i) => i.title));
   if (a.kind === "decide")
     return says(`${a.list.length} decision${a.list.length === 1 ? "" : "s"} to review`, a.list.map((e) => entryLine(e).name));
-  if (a.kind === "ready")
-    return says(`${a.list.length} ready to start`, a.list.map((e) => `${entryLine(e).where} ${entryLine(e).name}`));
+  if (a.kind === "ready") {
+    const held = a.list.flatMap((e) => (e.what === "launch" && e.offer.held ? [heldLine(e.offer.held)] : []));
+    const all = held.length === a.list.length;
+    const titles = a.list.map((e) => `${entryLine(e).where} ${entryLine(e).name}`);
+    return says(`${a.list.length} ${all ? "held" : "ready to start"}`, all ? [...held.slice(0, 1), ...titles] : titles);
+  }
   if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: from(), ask: diskLine(a.low) };
   if (a.kind === "memory") return { word: "Memory low", name: "Memory low", where: from(), ask: memoryLine(a.low) };
   if (a.kind === "failed")
@@ -264,7 +272,7 @@ export function entryLine(e: Entry): { name: string; where: string; ask: string 
   return {
     name: e.offer.title,
     where: `${base(e.offer.project)}#${e.offer.number}`,
-    ask: e.offer.why ? `start it? · ${e.offer.why}` : "start it?",
+    ask: e.offer.held ? heldLine(e.offer.held) : e.offer.why ? `start it? · ${e.offer.why}` : "start it?",
   };
 }
 

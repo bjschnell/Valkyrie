@@ -26,6 +26,19 @@ pub struct PlanQuota {
     pub quota: Quota,
 }
 
+/// Work Valkyrie would start by itself that waits for the plan's quota to reset
+/// (backlog #306). The user can still start it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct QuotaHeld {
+    /// One line: "the week's quota is at 100%".
+    pub why: String,
+    /// When the window resets (seconds since the epoch), if said: a client shows
+    /// it in its own time zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
+}
+
 /// One rate-limit window, e.g. the five-hour one or the week.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

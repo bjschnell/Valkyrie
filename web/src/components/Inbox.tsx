@@ -12,6 +12,7 @@ import { allowRows, isNegative, weakSummary } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
+import { heldNote } from "../lib/quota";
 import { answer, answerAll, closeOut, findSession, kill, moveSession, openOrchestrator, refreshUnreadDocs, setWatch, takeStep, useApp } from "../store";
 import { stepChoices } from "../lib/step";
 import { useLook } from "../lib/theme";
@@ -635,6 +636,7 @@ function StepOffer({ item, host }: { item: QueueItem; host: string }) {
       <p className="step-why">
         <span className="step-label">Supervisor:</span> {flag.step!.why}
       </p>
+      {flag.step!.held && <p className="step-why">{heldNote(flag.step!.held)}</p>}
       {flag.conflict ? <ConflictSides conflict={flag.conflict} /> : null}
       <div className="step-actions">
         {choices.map((c) => (

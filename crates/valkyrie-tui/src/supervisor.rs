@@ -416,19 +416,40 @@ fn describe(w: &Wait) -> (&'static str, String, String) {
     match w {
         Wait::Flag {
             name, reason, step, ..
-        } => (
-            "PR",
-            format!("{name}: {reason}"),
-            match step.alt {
-                Some(alt) => format!("a {} · o {} · d leave", step.action.label(), alt.label()),
-                None => format!("a {} · d leave", step.action.label()),
-            },
-        ),
-        Wait::Launch(o) => (
-            "ready",
-            format!("#{} {} ({})", o.number, o.title, o.why),
-            "a start · d leave".into(),
-        ),
+        } => {
+            let does = match step.held {
+                Some(_) => format!("{} anyway", step.action.label()),
+                None => step.action.label().to_owned(),
+            };
+            (
+                "PR",
+                match &step.held {
+                    Some(h) => format!("{name}: {reason} · {}", crate::held_line(h)),
+                    None => format!("{name}: {reason}"),
+                },
+                match step.alt {
+                    Some(alt) => format!("a {does} · o {} · d leave", alt.label()),
+                    None => format!("a {does} · d leave"),
+                },
+            )
+        }
+        // Held for the quota (backlog #306): that's why it hasn't started.
+        Wait::Launch(o) => match &o.held {
+            Some(h) => (
+                "held",
+                // Until when first: the keys leave little room for the rest.
+                match crate::held_until(h) {
+                    Some(at) => format!("#{} {} (until {at}: {})", o.number, o.title, h.why),
+                    None => format!("#{} {} ({})", o.number, o.title, h.why),
+                },
+                "a start anyway · d leave".into(),
+            ),
+            None => (
+                "ready",
+                format!("#{} {} ({})", o.number, o.title, o.why),
+                "a start · d leave".into(),
+            ),
+        },
         Wait::Policy(d) => (
             "policy",
             format!("#{} {}", d.id, d.title),
@@ -477,6 +498,41 @@ mod tests {
     }
 
     #[test]
+    fn what_the_quota_holds_says_so_and_starts_anyway() {
+        let held = valkyrie_proto::QuotaHeld {
+            why: "the week's quota is at 100%".into(),
+            resets_at: None,
+        };
+        let mut offer = launch();
+        offer.held = Some(held.clone());
+        assert_eq!(
+            describe(&Wait::Launch(offer)),
+            (
+                "held",
+                "#0 fix it (the week's quota is at 100%)".into(),
+                "a start anyway · d leave".into()
+            )
+        );
+        let (_, what, keys) = describe(&Wait::Flag {
+            session: 4,
+            name: "app".into(),
+            reason: "CI red".into(),
+            seq: 7,
+            step: Step {
+                action: StepAction::CiFix,
+                why: "looks real".into(),
+                alt: Some(StepAction::Rerun),
+                held: Some(held),
+            },
+        });
+        assert_eq!(what, "app: CI red · held: the week's quota is at 100%");
+        assert_eq!(
+            keys,
+            "a ask its agent to fix CI anyway · o rerun failed jobs · d leave"
+        );
+    }
+
+    #[test]
     fn c_opens_the_orchestrator_even_with_nothing_waiting() {
         let mut page = Page::default();
         assert_eq!(page.keys(b"c", &[]), vec![Do::OpenSession]);
@@ -493,6 +549,7 @@ mod tests {
                 action: StepAction::MergeBase,
                 why: "conflicting".into(),
                 alt: None,
+                held: None,
             },
         };
         let waits = [

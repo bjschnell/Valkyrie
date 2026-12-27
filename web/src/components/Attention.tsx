@@ -10,6 +10,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { attention, bytes, entryLine, filedLine, memoryWhy, moveDo, moveOpens, needsCount, recordLine, type Attn, type BatchAttn, type Entry, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
 import { HOME } from "../lib/fleet";
+import { heldNote } from "../lib/quota";
 import { headline, outcome, reportHash, waitingReports } from "../lib/reports";
 import { docHash, HASH, itemHash } from "../lib/routes";
 import { openToReply } from "../lib/reply";
@@ -267,7 +268,7 @@ function LaunchCard({ offer, host }: { offer: LaunchOffer; host: string }) {
   return (
     <section className="supervisor-card">
       <div className="supervisor-card-head">
-        <span className="tag">ready</span>
+        <span className="tag">{offer.held ? "held" : "ready"}</span>
         <span className="supervisor-card-title">
           #{offer.number} {offer.title}
         </span>
@@ -276,12 +277,13 @@ function LaunchCard({ offer, host }: { offer: LaunchOffer; host: string }) {
         {offer.why} · on {launchesOn(offer)} · {base(offer.project)}
         {host !== HOME && ` · on ${host}`}
       </div>
+      {offer.held && <div className="supervisor-card-sub">{heldNote(offer.held)}</div>}
       <div className="order-actions">
         <button className="ghost" disabled={busy} onClick={() => void act(false)}>
           Leave
         </button>
         <button className="primary" disabled={busy} onClick={() => void act(true)}>
-          Start
+          {offer.held ? "Start anyway" : "Start"}
         </button>
       </div>
     </section>

@@ -246,6 +246,10 @@ pub struct Step {
     pub why: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alt: Option<StepAction>,
+    /// No policy takes it until the quota resets; the user still can (backlog
+    /// #306; optional, so no protocol bump).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<crate::QuotaHeld>,
 }
 
 /// What the supervisor can do for a flagged session. Each is a fixed template;

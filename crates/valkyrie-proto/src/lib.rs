@@ -74,7 +74,7 @@ pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use memory::{HeldStart, LowMemory};
 pub use place::{PlaceAt, Placed, place};
-pub use quota::{PlanQuota, Quota, QuotaLimit};
+pub use quota::{PlanQuota, Quota, QuotaHeld, QuotaLimit};
 pub use report::{Place, PushPolicy, RunReport, Unattended};
 pub use repos::{
     ContextProfile, FolderProfile, KnownRepo, PROFILE_ENV, RepoEdit, RepoList, ScanFolder,

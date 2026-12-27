@@ -267,7 +267,8 @@ impl Watch {
 
     /// A new queue from the daemon. `visible`: a web app is on screen.
     fn queue(&mut self, items: &[QueueItem], visible: bool, now_ms: u64) {
-        self.queue_len = items.len();
+        // A step the quota holds waits for its reset, not for you (backlog #306).
+        self.queue_len = items.iter().filter(|i| !step_held(i)).count();
         // Gone from the queue, or moved on: nothing to push for it.
         self.pending.retain(|id, p| {
             items
@@ -296,6 +297,13 @@ impl Watch {
         });
         for item in items {
             let seq = item.status.seq;
+            // Not news until the quota resets, and then it is.
+            if step_held(item) {
+                self.pending.remove(&item.session);
+                self.reminders.remove(&item.session);
+                self.handled.remove(&item.session);
+                continue;
+            }
             if self.handled.insert(item.session, seq) == Some(seq) {
                 // The same transition, filled in since (a flag's step): push that.
                 if let Some(p) = self.pending.get_mut(&item.session) {
@@ -528,7 +536,12 @@ impl Watch {
     /// news once, after the same grace, so one you start or leave at once, or that
     /// the next look replaces, stays quiet.
     fn launches(&mut self, offers: &[LaunchOffer], visible: bool, now_ms: u64) {
-        let ids: std::collections::HashSet<u64> = offers.iter().map(|o| o.id).collect();
+        // One the quota holds isn't news until that resets (backlog #306).
+        let ids: std::collections::HashSet<u64> = offers
+            .iter()
+            .filter(|o| o.held.is_none())
+            .map(|o| o.id)
+            .collect();
         self.launches_new.retain(|(o, _)| ids.contains(&o.id));
         let closing = &mut self.closing;
         self.launches_shown.retain(|item| {
@@ -539,7 +552,11 @@ impl Watch {
             still
         });
         for o in offers {
-            if self.launches_known.contains(&o.id) || !self.launches_started || visible {
+            if o.held.is_some()
+                || self.launches_known.contains(&o.id)
+                || !self.launches_started
+                || visible
+            {
                 continue;
             }
             self.launches_new.push((o.clone(), now_ms));
@@ -694,6 +711,12 @@ impl Watch {
         }
         notes
     }
+}
+
+/// Whether the step offered on `item` waits for the plan's quota.
+fn step_held(item: &QueueItem) -> bool {
+    let step = item.flag.as_ref().and_then(|f| f.step.as_ref());
+    step.is_some_and(|s| s.held.is_some())
 }
 
 /// Needing you always is; stopping on a failure is only if you didn't watch it. A
@@ -1375,6 +1398,7 @@ mod tests {
             why: "next in the backlog; 1 of 3 agent sessions running".into(),
             waived: Vec::new(),
             made: 0,
+            held: None,
         };
         let mut w = Watch::default();
         // Waiting when the server started: not news.
@@ -1390,6 +1414,71 @@ mod tests {
         w.launches(&[offer(3, 6)], false, AWAY);
         w.launches(&[], false, AWAY + 1);
         assert!(!w.has_pending());
+    }
+
+    /// Backlog #306: what the week's quota holds is no push and no badge until it
+    /// resets, then one push.
+    #[test]
+    fn what_the_quota_holds_pushes_once_it_resets() {
+        use valkyrie_proto::{Flag, QuotaHeld, Step, StepAction};
+        let why = |held: bool| {
+            held.then(|| QuotaHeld {
+                why: "the week's quota is at 100%".into(),
+                resets_at: Some(9),
+            })
+        };
+        let offer = |held: bool| LaunchOffer {
+            id: 2,
+            project: "/r".into(),
+            item: 5,
+            number: 5,
+            title: "item 5".into(),
+            agent: "claude".into(),
+            model: String::new(),
+            why: "next".into(),
+            waived: Vec::new(),
+            made: 0,
+            held: why(held),
+        };
+        let flagged = |held: bool| {
+            let mut i = item(1, AgentState::Blocked, 7, false);
+            i.flag = Some(Flag {
+                reason: "PR #98 conflicts with main".into(),
+                pr: "https://github.com/o/r/pull/98".into(),
+                seq: 7,
+                step: Some(Step {
+                    action: StepAction::MergeBase,
+                    why: "conflicting".into(),
+                    alt: None,
+                    held: why(held),
+                }),
+                working: false,
+                conflict: None,
+            });
+            i
+        };
+        let mut w = Watch::default();
+        w.queue(&[], false, 0);
+        w.launches(&[], false, 0);
+        w.queue(&[flagged(true)], false, AWAY);
+        w.launches(&[offer(true)], false, AWAY);
+        assert!(!w.has_pending());
+        assert_eq!(w.badge(), 0);
+        w.queue(&[flagged(false)], false, AWAY);
+        w.launches(&[offer(false)], false, AWAY);
+        assert_eq!(w.badge(), 1);
+        let notes = w.due(AWAY + GRACE_MS, 0, false);
+        let mut titles: Vec<_> = notes.iter().map(|n| n.title.as_str()).collect();
+        titles.sort_unstable();
+        assert_eq!(
+            titles,
+            [
+                "Ready to start: #5 item 5",
+                "proj1 · PR #98 conflicts with main"
+            ]
+        );
+        w.launches(&[offer(false)], false, AWAY + GRACE_MS + 1);
+        assert!(w.due(AWAY + 2 * GRACE_MS, 0, false).is_empty(), "once");
     }
 
     #[test]
@@ -1424,6 +1513,7 @@ mod tests {
                     action: StepAction::MergeBase,
                     why: "the branch conflicts with its base".into(),
                     alt: None,
+                    held: None,
                 }),
                 working: !step,
                 conflict: None,
@@ -1573,6 +1663,7 @@ mod tests {
             why: "ready".into(),
             waived: Vec::new(),
             made: 0,
+            held: None,
         };
         let mut w = Watch::default();
         w.launches(&[], false, 0);

@@ -110,7 +110,7 @@ impl Needs {
     pub(crate) fn count(&self) -> usize {
         usize::from(!self.disk.is_empty())
             + usize::from(self.memory.is_some())
-            + self.queue.len()
+            + self.queue.iter().filter(|q| !crate::step_held(q)).count()
             + self.moves.len()
             + self.failed.len()
             + self.decisions.len()

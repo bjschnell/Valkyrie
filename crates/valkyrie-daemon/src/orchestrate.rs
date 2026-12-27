@@ -520,7 +520,7 @@ impl Registry {
             return;
         }
         let agent = session.agent_behind().unwrap_or_default();
-        if let Some(why) = self.quota_held(&agent, crate::session::now_ms() / 1000) {
+        if let Some(why) = self.quota_why(&agent, crate::session::now_ms() / 1000) {
             tracing::debug!(session = me, why, "orchestrator's news held");
             return;
         }
