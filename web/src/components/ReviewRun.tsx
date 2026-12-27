@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PrReview } from "../proto";
 import { ordinal, prLabel, runQueue, runSummary } from "../lib/reviewRun";
+import { composing } from "../lib/keys";
 import { HASH } from "../lib/routes";
 import { usePageKeys } from "../lib/pageKeys";
 import { commentPr, mergePr, reviewPr, supervisorWatch, toast, useApp } from "../store";
@@ -213,7 +214,7 @@ export function ReviewRun() {
                   placeholder="Its session hears this as its next prompt"
                   onChange={(e) => setComment(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    if (e.key === "Enter" && !e.shiftKey && !composing(e)) {
                       e.preventDefault();
                       void send();
                     } else if (e.key === "Escape") {

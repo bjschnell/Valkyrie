@@ -2,7 +2,7 @@
 // The Chat section: its list of live and ended chats, job runs and reports on
 // every host, the search, reading an ended chat, and Settings' Chat group.
 import { afterEach, describe, expect, it } from "vitest";
-import { agent, closePage, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { agent, closePage, NOON, openPage, pickWord, screen, within, type Page, type Size } from "../screen.testkit";
 
 const DAY = 86_400_000;
 const chat = (id: number, more: Parameters<typeof agent>[1] = {}) => agent(id, { kind: "chat", chat: "/t.jsonl", cwd: "/home/u/chat", ...more });
@@ -219,6 +219,10 @@ describe("the search", () => {
     await page.fill(search(), "soup");
     await page.pass(200);
     expect(listed()).toEqual(["1 chat", "Chat"]);
+    // Picking an input method's word isn't leaving the box.
+    pickWord(search());
+    await page.pass();
+    expect(document.activeElement).toBe(search());
     await page.click(/Chat ?…/);
     expect(page.hash()).toBe("#/chat/p/1-1");
   });
@@ -262,6 +266,15 @@ describe("an ended chat", () => {
     await page.press("and{Shift>}{Enter}{/Shift}back?{Enter}");
     expect(page.home.got("resume")).toMatchObject([{ key: "1-1", text: "and\nback?" }]);
     expect(page.hash()).toBe("#/chat/8");
+  });
+
+  it("doesn't start on the Enter that picks an input method's word", async () => {
+    await open(setup, { past: "1-1" });
+    await page.fill(reply(), "日本");
+    pickWord(reply());
+    await page.pass();
+    expect(page.home.got("resume")).toEqual([]);
+    expect(reply().value).toBe("日本");
   });
 
   it("keeps your reply when it can't start", async () => {

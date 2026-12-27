@@ -26,6 +26,13 @@ export const grid = (lines: string[]) => ({
   cursor: { x: 0, y: 0, visible: true, shape: "block" }, modes: {}, title: null,
 });
 
+/** Enter picking the word an input method is composing, as Chrome and Firefox
+ * report it and then as Safari does. */
+export const pickWord = (field: Element) => {
+  fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+};
+
 /** A window, by its width; a phone's has no mouse. */
 const WIDTHS = { phone: 390, desktop: 900, wide: 1400 };
 export type Size = keyof typeof WIDTHS;

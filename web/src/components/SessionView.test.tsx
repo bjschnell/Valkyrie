@@ -2,7 +2,7 @@
 // A session's page: its conversation and terminal, answering it, writing to it,
 // its name, menu, keys, and the docs and changes beside it.
 import { afterEach, describe, expect, it } from "vitest";
-import { agent, closePage, fireEvent, grid, openPage, screen, within, type Page, type Size } from "../screen.testkit";
+import { agent, closePage, fireEvent, grid, openPage, pickWord, screen, within, type Page, type Size } from "../screen.testkit";
 import { item } from "../store.testkit";
 
 const PROMPT = grid(["Bash command", "  rm -rf build", "", "Do you want to proceed?", "❯ 1. Yes", "  2. No, tell Claude what to do"]);
@@ -96,6 +96,16 @@ describe("its name", () => {
     await page.pass();
     expect(renames()).toEqual(["sign in", null]);
     expect(screen.queryByRole("textbox", { name: "Session name" })).toBeNull();
+  });
+
+  it("is still being typed when Enter picks an input method's word", async () => {
+    await open({ info: { name: "login" } });
+    const field = await edit();
+    await page.fill(field, "日本");
+    pickWord(field);
+    await page.pass();
+    expect(renames()).toEqual([]);
+    expect(document.activeElement).toBe(field);
   });
 
   it("stays as it was with Escape, or when nothing changed", async () => {
@@ -285,6 +295,15 @@ describe("writing to it", () => {
     expect(page.home.typed(1)).toEqual(["go on", "\r"]);
     expect(box().value).toBe("");
     expect(page.local.getItem("valk.draft.1")).toBeNull();
+  });
+
+  it("isn't sent by the Enter that picks an input method's word", async () => {
+    await open();
+    await page.fill(box(), "日本");
+    pickWord(box());
+    await page.pass(1_000);
+    expect(page.home.typed(1)).toEqual([]);
+    expect(box().value).toBe("日本");
   });
 
   it("opens on the draft you left, and lets go of the keyboard with Escape", async () => {
