@@ -424,6 +424,38 @@ h1[tabindex="-1"]:focus {
   margin: var(--space-25) 0 0 max(var(--space-35), calc((100% - 720px) / 2 + var(--space-35)));
 }
 
+/* On a desktop every page starts at the same left edge, under its heading, however
+   wide its column is (#685). A phone's fill the screen anyway. */
+html.with-rail :is(.inbox, .launcher) {
+  margin-left: 0;
+}
+
+html.with-rail .section-tabs {
+  margin-left: var(--space-35);
+}
+
+/* No section title above the jobs: their count is in the heading. */
+.jobs-list {
+  margin-top: var(--space-4);
+}
+
+.title-name .count {
+  display: inline-block;
+  margin-left: var(--space-1);
+  vertical-align: middle;
+}
+
+/* A job form's Save: pinned under the form, not across the window. */
+html.with-rail .job-dock {
+  padding: var(--space-2) var(--space-35) var(--space-25);
+  background: none;
+  border-top: 0;
+}
+
+html.with-rail .job-dock .save {
+  flex: none;
+  padding-inline: var(--space-7);
+}
 
 .section-title {
   display: flex;
@@ -1059,6 +1091,20 @@ button.title-name {
 
 .state-error {
   border-color: var(--blocked);
+}
+
+/* One box, not two (#685): alone in a list it's the box, beside rows the list is. */
+.list:has(> .state:only-child) {
+  border: 0;
+  background: none;
+}
+
+.list > .state {
+  margin: 0;
+}
+
+.list > .state:not(:only-child) {
+  border: 0;
 }
 
 .state-title {
@@ -5901,7 +5947,7 @@ a.mem-reached-what {
 }
 
 /* The pages the nav reaches don't need a way back to the inbox. */
-html.with-rail:is([data-page="backlog"], [data-page="work"], [data-page="docs"], [data-page="decisions"], [data-page="digest"], [data-page="past"], [data-page="search"], [data-page="supervisor"], [data-page="wiki"], [data-page="settings"])
+html.with-rail:is([data-page="backlog"], [data-page="work"], [data-page="docs"], [data-page="decisions"], [data-page="digest"], [data-page="past"], [data-page="search"], [data-page="supervisor"], [data-page="reports"], [data-page="wiki"], [data-page="settings"], [data-page="connections"])
   .topbar
   > .icon-btn[aria-label="Back"]:first-child,
 html.with-tabs .topbar > .icon-btn[aria-label="Back"]:first-child {

@@ -84,7 +84,7 @@ export function DocsList() {
           <Back />
         </button>
         <div className="title">
-          <h1 className="title-name">Docs</h1>
+          <h1 className="title-name">Memory</h1>
         </div>
         <HostPicker />
       </header>

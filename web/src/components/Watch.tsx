@@ -101,9 +101,7 @@ export function Watch() {
       <header className="topbar">
         <div className="title">
           <h1 className="title-name">Work</h1>
-          <div className="title-sub">
-            {tiles.length === 0 ? "sessions side by side, live" : `${tiles.length} of ${WATCH_MAX} · live`}
-          </div>
+          {tiles.length > 0 && <div className="title-sub">{`${tiles.length} of ${WATCH_MAX} · live`}</div>}
         </div>
       </header>
       <WorkTabs features={features} />
