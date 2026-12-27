@@ -865,6 +865,7 @@ Because Valkyrie owns the screen, the `interrupted?` check reads the session's o
 ### 14.6 Fixtures and tests
 - Every session writes `<ns>-<id>.events.jsonl` (mode 0600) next to its `.raw`. It records everything the tracker consumed, each tagged with the transcript byte offset: start (agent, size), output marks (≤4/s), hooks (slimmed payloads), bells, screen scans, attach/detach, seen, resize, exit, and every resulting state.
 - `valk replay <events.jsonl> [--labels <labels.jsonl>]` re-feeds the transcript up to each offset and re-runs normalize + scan + tracker with the **current** code. It prints the timeline, drift from the recorded states, and time-weighted accuracy against hand labels (`{"at": <s>, "state": …}` lines; a replayed `interrupted` counts as a correct `idle`). `valk render <raw>` prints a transcript's screen for labeling.
+- Recordings expire (2026-12-26, backlog #368): every hour the daemon deletes each `.raw` nothing was written to for `recording_days` (30; `off` keeps them), as two months of them came to over a gigabyte. A live session's stays, since a handoff rebuilds its screen from it, and so does one with `<ns>-<id>.labels.jsonl` next to it. `.events.jsonl` is never deleted.
 - Gate: `crates/valkyrie/tests/fixtures/*.events.jsonl` with labels must replay at ≥95%. Unit tests cover normalize per agent, the state table, ranking and seen, and `scan` against recorded screens (Claude trust/permission/idle/done, Codex trust/approval/reviewing/busy/idle).
 
 #### M1 results (2026-10-06, Claude Code 2.1.292, haiku, isolated daemon)
