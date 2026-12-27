@@ -1237,9 +1237,10 @@ export function sendBytes(data: number[]): boolean {
   return id !== null && data.length > 0 && input(id, data);
 }
 
-/** Bytes for one session, whichever is open: what's owed to the one you just left. */
-export function sendBytesTo(session: SessionId, data: number[], host: string = HOME): void {
-  connOf(host)?.send({ t: "input", session, data });
+/** Bytes for one session, whichever is open: what's owed to the one you just
+ * left. False when its machine isn't connected; saying so is the caller's. */
+export function sendBytesTo(session: SessionId, data: number[], host: string = HOME): boolean {
+  return connOf(host)?.send({ t: "input", session, data }) ?? false;
 }
 
 /** The modes of the open session's program as last heard, ahead of the frame that shows them. */
