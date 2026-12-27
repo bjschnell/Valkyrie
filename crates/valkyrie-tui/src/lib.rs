@@ -4737,10 +4737,20 @@ impl App {
     /// lone `H` is History, as in `g h` (#581). Also where each name is.
     fn strip_line(&self, width: u16, now: u64) -> (Line<'static>, Vec<(u16, u16, Section)>) {
         let narrow = width < 100;
-        let full = self.strip_with(width, now, narrow);
+        let full = self.strip_with(width, now, narrow, true);
+        if narrow {
+            return full;
+        }
+        // Memory's tabs drop their counts before the name goes, which would move
+        // every section along (#686).
+        let named = |strip: &(Line, _)| strip.0.spans[1].content == WORDMARK;
+        let full = match named(&full) {
+            true => full,
+            false => self.strip_with(width, now, false, false),
+        };
         // A letter for the other sections too, rather than cut this one's tabs.
-        if !narrow && full.0.width() > width as usize {
-            return self.strip_with(width, now, true);
+        if full.0.width() > width as usize {
+            return self.strip_with(width, now, true, true);
         }
         full
     }
@@ -4751,6 +4761,7 @@ impl App {
         width: u16,
         now: u64,
         short: bool,
+        counts: bool,
     ) -> (Line<'static>, Vec<(u16, u16, Section)>) {
         let t = self.settings.theme;
         // The rune as an accent chip, then the name where there's room (#286).
@@ -4761,7 +4772,7 @@ impl App {
         let mut spans = vec![rune.fg(t.bg).bg(t.accent).bold()];
         let narrow = width < 100;
         if !narrow {
-            spans.push(" VALKYRIE".fg(t.accent).bold());
+            spans.push(WORDMARK.fg(t.accent).bold());
         }
         let here = self.section();
         let mut places = Vec::new();
@@ -4792,6 +4803,7 @@ impl App {
         // The section's tabs, the one open marked, and the keys between them.
         let open = self.memory_tab();
         let counted = |tab: memory::Tab, name: &str| match &self.memory {
+            _ if !counts && open != MemoryTab::Page(tab) => name.to_string(),
             Some(page) => match page.count(tab, &self.proposals) {
                 Some(n) => format!("{name} {n}"),
                 None => name.to_string(),
@@ -4842,7 +4854,7 @@ impl App {
             _ => Vec::new(),
         };
         if !tabs.is_empty() && !narrow {
-            spans.push("    ".into());
+            spans.push(if counts { "    " } else { "  " }.into());
             for (i, (name, on)) in tabs.iter().enumerate() {
                 if i > 0 {
                     spans.push(" · ".fg(t.muted));
@@ -4853,11 +4865,13 @@ impl App {
                     name.to_string().fg(t.dim())
                 });
             }
-            spans.push("  [ ]".fg(t.accent).bold());
+            if counts {
+                spans.push("  [ ]".fg(t.accent).bold());
+            }
         }
         // Too long for the width: the name goes before the tabs are cut, then
         // the `[ ]` hint (the page's footer says it too).
-        let named = !narrow && spans.get(1).is_some_and(|s| s.content == " VALKYRIE");
+        let named = !narrow && spans.get(1).is_some_and(|s| s.content == WORDMARK);
         if named && Line::from(spans.clone()).width() > width as usize {
             let cut = spans.remove(1).width() as u16;
             for (from, to, _) in &mut places {
@@ -11671,14 +11685,30 @@ fn base_name(path: &Path) -> String {
     )
 }
 
-/// Inbox name and repo columns, in cells.
-const INBOX_NAME: usize = 14;
-const INBOX_REPO: usize = 7;
+/// The name most of `names` are, when more than half are: a list says it once, at the
+/// top, and its rows name only the others (#686).
+fn usual(names: impl Iterator<Item = String>) -> Option<String> {
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut all = 0;
+    for name in names {
+        *counts.entry(name).or_default() += 1;
+        all += 1;
+    }
+    let (name, most) = counts.into_iter().max_by_key(|(_, n)| *n)?;
+    (most * 2 > all).then_some(name)
+}
+
+/// The app's name on the strip.
+const WORDMARK: &str = " VALKYRIE";
+
+/// What an Inbox row's text keeps, in cells, beside a name too long for both.
+const INBOX_TEXT: usize = 16;
 
 /// An Inbox row: a gutter for the cursor, a session's tab number (faint; the
 /// Alt+digit that goes to it, 1–9), the marker, the name (bold, italic when it's the agent's
-/// topic), the repo (faint), one line, and the age right-aligned. The path,
-/// command and adapter are the detail's, not the row's.
+/// topic), then one line and the age, both right-aligned. The name takes what the
+/// line leaves (#686); the repo (faint) goes before the line where it all fits. The
+/// path, command and adapter are the detail's, not the row's.
 fn inbox_row(
     (state, spin): (AgentState, usize),
     (tab, name, auto): (Option<usize>, &str, bool),
@@ -11688,8 +11718,6 @@ fn inbox_row(
     width: usize,
     t: &Theme,
 ) -> Line<'static> {
-    let name = pad(&fit(name, INBOX_NAME), INBOX_NAME).fg(t.fg).bold();
-    let name = if auto { name.italic() } else { name };
     let repo = cwd
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -11702,15 +11730,38 @@ fn inbox_row(
         " ".into(),
         format!("{tab} ").fg(t.dim()),
         format!("{} ", state_icon(state, spin)).fg(t.state(state)),
-        name,
-        " ".into(),
-        pad(&fit(&repo, INBOX_REPO), INBOX_REPO).fg(t.muted),
-        " ".into(),
     ];
     let used: usize = spans.iter().map(Span::width).sum();
     let age = format!(" {age:>4} ");
     let room = width.saturating_sub(used + age.width());
-    let mut left = room;
+    let mut text = text;
+    // A line can start with what set it off from something before it.
+    if let Some(first) = text.first_mut() {
+        first.content = first.content.trim_start().to_string().into();
+    }
+    let said: usize = text.iter().map(Span::width).sum();
+    // The repo, whole or not at all: cut to a few letters it says nothing.
+    let gap = if said == 0 { 0 } else { " · ".width() };
+    if !repo.is_empty() && name.width() + 2 + repo.width() + gap + said <= room {
+        if gap > 0 {
+            text.insert(0, " · ".fg(t.muted));
+        }
+        text.insert(0, repo.fg(t.muted));
+    }
+    let said: usize = text.iter().map(Span::width).sum();
+    let keep = if said == 0 {
+        0
+    } else {
+        said.min(INBOX_TEXT) + 2
+    };
+    let name = fit(name, room.saturating_sub(keep));
+    let mut left = room.saturating_sub(name.width());
+    let name = name.fg(t.fg).bold();
+    spans.push(if auto { name.italic() } else { name });
+    // At least two cells between the name and the line, which ends at the age.
+    let gap = left.saturating_sub(said).max(2).min(left);
+    spans.push(" ".repeat(gap).into());
+    left -= gap;
     for span in text {
         if left == 0 {
             break;
@@ -15522,9 +15573,28 @@ mod tests {
         assert_eq!(app.section(), Section::Memory);
         let wide = strip(&app, 130);
         assert!(
-            wide.contains("Decisions · Review · Skills · Docs · Wiki · Lessons  [ ]"),
+            wide.contains("Decisions · Review · Skills · Docs · Wiki · Lessons"),
             "{wide}"
         );
+        // Nor does its row of tabs move the sections along (#686).
+        let mut page = memory::Page::new(memory::Tab::Decisions);
+        page.decisions = Some(
+            (0..103)
+                .map(|i| Decision {
+                    status: valkyrie_proto::DecisionStatus::Active,
+                    ..proposed("/r/app", i, "Use sqlx")
+                })
+                .collect(),
+        );
+        app.docs = None;
+        app.memory = Some(page);
+        let counted = strip(&app, 140);
+        assert!(counted.contains("Decisions 103 · Review"), "{counted}");
+        assert!(counted.contains("Lessons"), "{counted}");
+        app.memory = None;
+        let home = strip(&app, 140);
+        assert_eq!(counted.find("Memory"), home.find("Memory"), "{counted}");
+        app.docs = Some(docs::Page::default());
         // Short of room, the other sections are a letter before a tab is cut.
         let tight = strip(&app, 110);
         assert!(
@@ -15536,6 +15606,71 @@ mod tests {
             "{tight}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #686: a name is cut only for what its row says, and never for blanks.
+    #[test]
+    fn a_home_rows_name_takes_what_its_line_leaves() {
+        let t = &theme::DRACULA;
+        let row = |name: &str, repo: &str, text: &str, width: usize| {
+            let text = match text {
+                "" => vec![],
+                text => vec![text.to_string().into()],
+            };
+            let state = (AgentState::Working, 0);
+            let cwd = Path::new("/r").join(repo);
+            let line = inbox_row(
+                state,
+                (Some(0), name, false),
+                &cwd,
+                text,
+                "2m".into(),
+                width,
+                t,
+            );
+            assert_eq!(line.width(), width, "{line}");
+            line.to_string()
+        };
+        let name = "#669 Lots of new features have been introduced";
+        // Home's list at 100, 140 and 80 columns.
+        for width in [47, 60, 78] {
+            // Nothing to say: the whole room, and the repo where it fits.
+            assert!(row(name, "app", "", width).contains(&name[..34]), "{width}");
+            let short = row("second reviewer", "valkyrie", "", width);
+            assert!(
+                short.contains("second reviewer") && short.ends_with("valkyrie   2m "),
+                "{short}"
+            );
+            // Both long: the line keeps its start, the name has the rest.
+            let long = row(
+                name,
+                "app",
+                "Permission: Bash cargo test -p valkyrie-web",
+                width,
+            );
+            assert!(long.contains("Permission: Bas"), "{long}");
+            assert!(long.contains(&name[..17]), "{long}");
+            assert!(!long.contains("app"), "no room for the repo: {long}");
+        }
+        assert!(row("deploy", "app", "done", 78).contains("app · done"));
+        // Wide characters are two cells each, and too narrow is still a row.
+        row(
+            "修复登录页面的问题修复登录页面的问题",
+            "app",
+            "完成了所有的测试",
+            47,
+        );
+        for width in 12..30 {
+            row(name, "app", "Permission", width);
+        }
+    }
+
+    #[test]
+    fn a_list_has_a_usual_name_when_most_share_it() {
+        let of = |names: &[&str]| usual(names.iter().map(|n| n.to_string()));
+        assert_eq!(of(&["a", "b", "a"]).as_deref(), Some("a"));
+        assert_eq!(of(&["a", "b"]), None);
+        assert_eq!(of(&[]), None);
     }
 
     /// Attaching from a section's page sets it aside; coming home puts it back

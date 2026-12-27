@@ -214,7 +214,7 @@ enum Row {
 #[derive(Debug)]
 pub(crate) struct Page {
     pub(crate) tab: Tab,
-    decisions: Option<Vec<Decision>>,
+    pub(crate) decisions: Option<Vec<Decision>>,
     /// The retro's lessons, newest first; `None` until the daemon answers.
     lessons: Option<Vec<Lesson>>,
     /// Why the lessons couldn't be read, while the decisions could.
@@ -913,8 +913,11 @@ impl Page {
             }
             Row::Decision(i) => {
                 let d = &self.decisions.as_ref().expect("listed")[i];
+                // Its heading says the kind, but not for a habit, which can be any.
                 let words = match self.tab {
-                    Tab::Decisions => format!("{} · {}", d.kind.as_str(), repo_name(&d.project)),
+                    Tab::Decisions if d.project.as_os_str() == USER_SCOPE => {
+                        format!("{} · {}", d.kind.as_str(), repo_name(&d.project))
+                    }
                     _ => repo_name(&d.project),
                 };
                 flagged = self.overrides_of(d).is_some_and(|o| o.flagged);
@@ -1820,7 +1823,7 @@ mod overrides {
         page.overrides_loaded(Ok(vec![overridden(1, true), overridden(2, false)]));
         let wide = screen(&page, 160);
         for want in [
-            "overridden · policy · api",
+            "overridden · api",
             "overridden in 3 of the 5 sessions it kept going",
             "what you said instead, newest first:",
             "· interrupted · api, session fix login",
@@ -1833,7 +1836,7 @@ mod overrides {
             assert!(wide.contains(want), "lacks {want:?}");
         }
         // Only the flagged one is marked on its row.
-        assert_eq!(wide.matches("overridden · policy").count(), 1);
+        assert_eq!(wide.matches("overridden · ").count(), 1);
         // Not flagged: its tally still shows, ↩ stays first.
         page.keys(b"j", &[]);
         let wide = screen(&page, 160);
@@ -1841,7 +1844,7 @@ mod overrides {
         assert!(wide.contains("↩ read  e reword"), "footer");
         // A failed load keeps what was there.
         page.overrides_loaded(Err("gone".into()));
-        assert!(screen(&page, 160).contains("overridden · policy"));
+        assert!(screen(&page, 160).contains("overridden · api"));
     }
 
     #[test]
