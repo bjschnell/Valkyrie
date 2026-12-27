@@ -1164,7 +1164,22 @@ impl App {
                 self.partial = partial;
                 return;
             }
-            return self.backlog_keys(&bytes).await;
+            // Over a session: `,` and `?` first, and the dialog they open has the
+            // keys (backlog #697). A click isn't the page's here either.
+            let partial = std::mem::take(&mut self.partial);
+            for input in mouse::split(&bytes) {
+                match input {
+                    Input::Mouse(m) if m.kind == MouseKind::Press => self.help = false,
+                    Input::Mouse(_) => {}
+                    // A key earlier in the read closed the backlog.
+                    Input::Bytes(keys) if self.backlog.is_none() => {
+                        Box::pin(self.on_input(keys)).await;
+                    }
+                    Input::Bytes(keys) => Box::pin(self.home_screen_keys(keys)).await,
+                }
+            }
+            self.partial = partial;
+            return;
         }
         if self.settings_cursor.is_some() {
             return self.settings_keys(&bytes).await;
@@ -1188,7 +1203,7 @@ impl App {
                 match (&self.view, input) {
                     // A key earlier in the read opened the backlog page.
                     (_, Input::Bytes(rest)) if self.backlog.is_some() => {
-                        Box::pin(self.backlog_keys(&rest)).await;
+                        Box::pin(self.home_screen_keys(rest)).await;
                     }
                     (_, Input::Mouse(_)) if self.backlog.is_some() => {}
                     // The key sheet is open over the session: keys are its, and a
@@ -3980,7 +3995,8 @@ impl App {
     /// Whether `,` and `?` are the app's over the open page: it isn't being typed
     /// into, nor asking something. Reading counts, unlike for `sections_listen`.
     fn dialogs_listen(&self) -> bool {
-        self.view.is_none()
+        // Over a session only the backlog opens; the other pages wait behind it.
+        (self.view.is_none() || self.backlog.is_some())
             && self.page_open()
             && !self.dialog_open()
             && !self.searching()
@@ -4019,12 +4035,10 @@ impl App {
     /// Attaches from a dialog over a section's page: the page waits for you to
     /// come back, or closes if it's one that doesn't.
     async fn attach_from_dialog(&mut self, id: SessionId) {
-        if self.view.is_none() {
-            self.park();
-            self.supervisor = None;
-            self.reports_page = None;
-            self.jobs_page = None;
-        }
+        self.park();
+        self.supervisor = None;
+        self.reports_page = None;
+        self.jobs_page = None;
         self.attach(id).await;
         self.unpark_unless_attached();
     }
@@ -20580,6 +20594,56 @@ mod tests {
         assert!(app.backlog.as_ref().unwrap().typing.is_some());
         app.on_input(b",?".to_vec()).await;
         assert!(!app.dialog_open());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// They open over the backlog opened from a session too (`^\\` `b`): Esc goes
+    /// back to the backlog, then the session, which gets none of it (#697).
+    #[tokio::test]
+    async fn settings_and_the_key_sheet_open_over_a_sessions_backlog() {
+        use valkyrie_proto::ClientMsg;
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-over-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1), info(2)]).await;
+        app.view = Some(Attached::new(1, "app".into(), None));
+        app.on_input(vec![TABS_KEY, b'b']).await;
+        assert!(app.backlog.is_some() && app.view.is_some());
+
+        app.on_input(b"?".to_vec()).await;
+        assert!(app.help);
+        app.on_input(b"n".to_vec()).await;
+        assert!(app.help && app.backlog.as_ref().unwrap().typing.is_none());
+        // A press closes the sheet and goes no further.
+        app.on_input(b"\x1b[<0;5;5M".to_vec()).await;
+        assert!(!app.help && app.backlog.is_some());
+
+        app.on_input(b",jj".to_vec()).await;
+        assert_eq!(app.settings_cursor, Some(2));
+        app.on_input(b"\x1b[<0;5;5M".to_vec()).await;
+        app.on_input(b"k".to_vec()).await;
+        assert_eq!(app.settings_cursor, Some(1));
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.settings_cursor.is_none() && app.backlog.is_some());
+
+        // Into a new item they're typed.
+        app.on_input(b"n".to_vec()).await;
+        app.on_input(b",?".to_vec()).await;
+        assert!(!app.dialog_open());
+        app.on_input(b"\x1b".to_vec()).await;
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.backlog.is_none() && app.view.is_some());
+
+        app.on_input(vec![TABS_KEY, b'b']).await;
+        app.on_input(b"?".to_vec()).await;
+        // What the sheet starts is attached with the backlog out of its way.
+        app.help = false;
+        app.attach_from_dialog(2).await;
+        assert_eq!(app.view.as_ref().map(|v| v.id), Some(2));
+        assert!(app.backlog.is_none());
+
+        app.client.list().await.unwrap();
+        let sent = sent.lock().unwrap();
+        assert!(!sent.iter().any(|m| matches!(m, ClientMsg::Input { .. })));
+        drop(sent);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
