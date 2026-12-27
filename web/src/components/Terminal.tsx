@@ -350,9 +350,13 @@ export function ScreenView({
       timer = window.setTimeout(run, RESIZE_MS);
     });
     observer.observe(el);
+    // The app's own font can land after the first fit, and its cells are another
+    // width: fit again (#684).
+    document.fonts?.addEventListener("loadingdone", run);
     return () => {
       clearTimeout(timer);
       observer.disconnect();
+      document.fonts?.removeEventListener("loadingdone", run);
     };
   }, [fit, ref]);
 

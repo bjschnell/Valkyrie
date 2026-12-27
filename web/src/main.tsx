@@ -4,6 +4,7 @@ import { App } from "./App";
 import { trackInput } from "./lib/input";
 import { applyOpenOn } from "./lib/openOn";
 import { registerWorker } from "./lib/push";
+import "./fonts.css";
 import "./styles.css";
 
 // Open on: Chat (#499), before the app reads the address.

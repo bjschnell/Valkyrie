@@ -382,6 +382,29 @@ describe("its size", () => {
     expect(resized).toEqual([]);
   });
 
+  it("fits again when the app's font lands, its cells another width", async () => {
+    const fonts = new EventTarget();
+    Object.defineProperty(document, "fonts", { value: fonts, configurable: true });
+    const width = CELL.w;
+    try {
+      await open();
+      await click();
+      CELL.w = 10;
+      fonts.dispatchEvent(new Event("loadingdone"));
+      await page.pass(200);
+      expect(sizes()).toEqual([{ cols: 100, rows: 20 }, { cols: 80, rows: 20 }]);
+      // Not the pane's once you leave it.
+      await key("Enter", { ctrlKey: true, shiftKey: true });
+      CELL.w = 8;
+      fonts.dispatchEvent(new Event("loadingdone"));
+      await page.pass(200);
+      expect(sizes()).toHaveLength(2);
+    } finally {
+      CELL.w = width;
+      Reflect.deleteProperty(document, "fonts");
+    }
+  });
+
   it("stays as it is while reflowed", async () => {
     await open({ typing: true, view: "reflow" });
     expect(sizes()).toEqual([]);
