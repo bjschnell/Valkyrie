@@ -22,13 +22,16 @@ on:
 permissions:
   contents: read
 
-# A run for another label gets a group of its own, or it would cancel the real one.
+# A run for another label gets a group of its own, or it would replace the real one.
+# Adding `macos` waits for the run in progress: cancelling it would leave a failed
+# `CI Pass` on the same commit, which Valkyrie, for one, reads as a red pull request.
+# Taking it off does cancel, so a stalled macOS job isn't waited for.
 concurrency:
   group: >-
     test-${{ github.workflow }}-${{ github.ref }}${{
       github.event.label && github.event.label.name != 'macos'
       && format('-label-{0}', github.run_id) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
 
 jobs:
   # Picks the platforms for the rust and desktop jobs. A pull request leaves macOS out
