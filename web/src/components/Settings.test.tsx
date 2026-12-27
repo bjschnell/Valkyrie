@@ -287,6 +287,12 @@ describe("the web server", () => {
   });
 
   it("can't be changed before it's known", async () => {
+    await open({ web: new Error("older than this app") });
+    expect(within(section("Web server")).getByRole("status").textContent).toBe("Couldn't read its settingsolder than this app");
+    says({});
+    await page.pass(20_000);
+    expect(section("Web server").textContent).not.toContain("Couldn't read");
+    closePage();
     await open({ web: new Error("no") });
     expect(row(/Start with Valkyrie/).disabled).toBe(true);
     expect(field("Port").disabled).toBe(true);
@@ -326,6 +332,11 @@ describe("updates and reviews", () => {
     says({ updates: new Error("agents can't") });
     await page.click(/Automatically update/, "switch");
     expect(within(section("Updates")).getByRole("status").textContent).toBe("Couldn't change itagents can't");
+  });
+
+  it("says when updates and features couldn't be read, not that a change failed", async () => {
+    await open({ updates: new Error("too old"), reviews: new Error("too old") });
+    for (const name of ["Updates", "Features"]) expect(within(section(name)).getByRole("status").textContent).toBe("Couldn't read ittoo old");
   });
 
   it("turns the second look at pull requests on and off, or says why not", async () => {
