@@ -272,7 +272,7 @@ fn an_item_launches_in_its_own_worktree_and_ships_clean() {
     assert!(list.contains("#1") && list.contains("to review"), "{list}");
     // A pull request open waits on review, whatever its session does.
     let three = list.lines().find(|l| l.starts_with("#2 ")).unwrap_or("");
-    assert!(three.contains("PR open"), "{list}");
+    assert!(three.contains("PR #7 open"), "{list}");
 
     // What the agent fixed along the way, filed and taken in one go: proposed, but
     // tracked like any taken item; and never launched before the user accepts it.
@@ -287,7 +287,7 @@ fn an_item_launches_in_its_own_worktree_and_ships_clean() {
     assert!(wait_for(&out.join("add-take-note")).starts_with("noted on #5"));
     let six = list.lines().find(|l| l.starts_with("#5 ")).unwrap_or("");
     assert!(
-        six.contains("PR open") && six.ends_with(" (PR) (agent-filed)"),
+        six.contains("PR #7 open") && six.ends_with(" (PR) (agent-filed)"),
         "{list}"
     );
     // One repository's items, named by any of its worktrees; or those with no folder.

@@ -143,14 +143,9 @@ pub(crate) struct Stands {
 /// `None` for an item nobody has started, or a finished one: its lane says it all.
 pub(crate) fn stands(item: &Item, seen: &Seen) -> Option<Stands> {
     let b = valkyrie_proto::flow::stands(item, seen)?;
-    let flag = b
-        .session
-        .filter(|_| b.state == FlowState::Blocked)
-        .and_then(|s| seen.flags.get(&s.id))
-        .map(|f| f.split(':').next().unwrap_or(f).to_owned());
     Some(Stands {
         state: b.state,
-        flag,
+        flag: valkyrie_proto::flow::flag_word(&b, seen).map(str::to_owned),
     })
 }
 
@@ -183,22 +178,9 @@ pub(crate) fn work_state(item: &Item, seen: &Seen, t: &Theme) -> (String, style:
     )
 }
 
-/// Its pull request is open and it's nobody's move, as far as these lists know.
-fn pr_waits(item: &Item, at: &Stands) -> bool {
-    at.state == FlowState::Waiting && item.pr.is_some() && !item.pr_closed
-}
-
 pub(crate) fn state_word(item: &Item, lane: Lane, all: &[Item], at: Option<&Stands>) -> String {
     if let Some(at) = at {
-        return match at.state {
-            FlowState::Waiting if pr_waits(item, at) => match item.pr.as_deref().map(pr_number) {
-                Some(n) if n.starts_with('#') => format!("PR {n} open"),
-                _ => "PR open".into(),
-            },
-            FlowState::Blocked => at.flag.clone().unwrap_or_else(|| "blocked".into()),
-            FlowState::Done => "merged".into(),
-            state => state.tally_word(1).into(),
-        };
+        return valkyrie_proto::flow::word(item, at.state, at.flag.as_deref());
     }
     match lane {
         Lane::Done => item.status.as_str().into(),
@@ -214,7 +196,7 @@ pub(crate) fn state_word(item: &Item, lane: Lane, all: &[Item], at: Option<&Stan
 
 pub(crate) fn state_color(item: &Item, lane: Lane, at: Option<&Stands>, t: &Theme) -> style::Color {
     match at {
-        Some(at) if pr_waits(item, at) => t.done,
+        Some(at) if valkyrie_proto::flow::pr_waits(item, at.state) => t.done,
         Some(at) => crate::flow::color(at.state, t),
         None => lane.color(t),
     }
@@ -385,14 +367,6 @@ pub(crate) fn rows_of(
         *l != Lane::Done || done <= DONE_SHOWN
     });
     out
-}
-
-/// `#412` for a GitHub pull request URL, else `PR`.
-pub(crate) fn pr_number(pr: &str) -> String {
-    pr.rsplit_once("/pull/")
-        .map(|(_, n)| n.trim_end_matches('/'))
-        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or_else(|| "PR".into(), |n| format!("#{n}"))
 }
 
 /// Done items shown at the bottom of the page.
