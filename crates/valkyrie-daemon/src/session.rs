@@ -2501,7 +2501,7 @@ impl Session {
     }
 
     /// Makes a test's stand-in program one an agent runs in, at rest.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn as_agent(self: &Arc<Self>, agent: &str) {
         self.driven_by(agent);
         self.hook(agent, 1, json!({"hook_event_name": "SessionStart"}));
