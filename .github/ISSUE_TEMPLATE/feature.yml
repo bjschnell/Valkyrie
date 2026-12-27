@@ -1,0 +1,26 @@
+name: Feature request
+description: Something you'd like Valkyrie to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: What gets in your way today, and how you work around it.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: A rough idea is fine.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where would you use it?
+      multiple: true
+      options:
+        - Terminal app
+        - Web or phone app
+        - Desktop app
+        - Command line
