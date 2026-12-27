@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MemoryTabs } from "./Nav";
 import type { WikiListing, WikiPage } from "../proto";
 import { toast, wikiExplore, wikiListing, wikiPage } from "../store";
@@ -115,15 +115,24 @@ function Listing({
   const { data: listing, failed, reload } = useCached(`wiki:${repo}${atHost(host)}`, () => wikiListing(repo, host), undefined, host);
   const [opening, setOpening] = useState<string | null>(null);
 
+  // A page that comes after you moved on to another wiki, or left, is dropped.
+  const shown = useRef(0);
+  useEffect(() => {
+    setOpening(null);
+    return () => void shown.current++;
+  }, [repo, host]);
+
   const read = async (slug: string) => {
     if (opening !== null) return;
+    const from = shown.current;
     setOpening(slug);
     try {
-      onRead(await wikiPage(repo, slug, host));
+      const page = await wikiPage(repo, slug, host);
+      if (from === shown.current) onRead(page);
     } catch (e) {
-      toast(`Couldn't open it: ${(e as Error).message}`);
+      if (from === shown.current) toast(`Couldn't open it: ${(e as Error).message}`);
     } finally {
-      setOpening(null);
+      if (from === shown.current) setOpening(null);
     }
   };
 
