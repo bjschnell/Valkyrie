@@ -1,0 +1,52 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a security problem? Don't post it here. [Report it privately](https://github.com/bjschnell/Valkyrie/security/policy).
+  - type: input
+    id: version
+    attributes:
+      label: Valkyrie version
+      description: What `valk --version` prints.
+      placeholder: valk 0.6.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      description: And your terminal, or your browser if it's about the web app.
+      placeholder: macOS 26, Ghostty
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and its version
+      description: Leave it empty if no agent is involved.
+      placeholder: Claude Code 2.1.358
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `valk` and press `n`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: screen
+    attributes:
+      label: What was on the screen
+      description: >-
+        A screenshot, or the output of `valk dump <session>` (`valk ls` lists the
+        sessions). This issue is public, so take out anything private first.
