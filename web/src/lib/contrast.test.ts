@@ -8,6 +8,9 @@ const LOOKS = [
   .../export const LOOKS: Look\[\] = \[([^\]]*)\]/.exec(readFileSync(new URL("./theme.ts", import.meta.url), "utf8"))![1].matchAll(/"(\w+)"/g),
 ].map((m) => m[1]);
 
+/** The tokens each look sets itself, before the default's fill in the rest. */
+let own: Record<string, string[]> = {};
+
 /** Each look's own hex tokens; the default look is the bare `:root` block that sets `--page`. */
 function palettes(): Record<string, Record<string, string>> {
   const out: Record<string, Record<string, string>> = {};
@@ -17,6 +20,7 @@ function palettes(): Record<string, Record<string, string>> {
     for (const v of m[2].matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})\s*;/gi)) vars[v[1]] = v[2];
     out[m[1] ?? "default"] = vars;
   }
+  own = Object.fromEntries(Object.entries(out).map(([k, v]) => [k, Object.keys(v)]));
   const base = out.default;
   for (const k of Object.keys(out)) if (k !== "default") out[k] = { ...base, ...out[k] };
   return out;
@@ -37,6 +41,8 @@ const ratio = (a: string, b: string) => {
 const TEXT = ["fg", "soft", "muted"];
 /** State and accent colors, as labels on a page, panel or card (and the page's color on them, as pills). */
 const STATUS = ["idle", "accent", "accent2", "needs", "blocked", "done", "working", "interrupted"];
+/** Ids, ages and hints: quiet, but still read (#691). Not on a raised chip: use muted there. */
+const FAINT = "faint";
 const AA = 4.5;
 
 describe("theme contrast", () => {
@@ -44,6 +50,11 @@ describe("theme contrast", () => {
 
   it("has a palette for every look", () => {
     expect(Object.keys(all).sort()).toEqual([...LOOKS].sort());
+  });
+
+  // Without its own, a look would be checked with the default's and drawn with a mix.
+  it("every look sets its own faint text", () => {
+    expect(LOOKS.filter((l) => !own[l].includes(FAINT))).toEqual([]);
   });
 
   for (const [look, t] of Object.entries(all)) {
@@ -56,6 +67,7 @@ describe("theme contrast", () => {
         }
       };
       for (const k of TEXT) check(k, ["page", "surface", "card", "raised"]);
+      check(FAINT, ["page", "surface", "card"]);
       for (const k of STATUS) check(k, ["page", "surface", "card"]);
       check("on-accent", ["accent"]);
       expect(fails).toEqual([]);
