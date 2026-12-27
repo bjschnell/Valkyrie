@@ -1207,6 +1207,24 @@ impl Daemon {
             })
             .collect()
     }
+
+    /// The pid of the daemon's one child whose command line contains `marker`. A
+    /// program just started has none to read for a moment, so it's waited for.
+    #[track_caller]
+    fn child(&self, marker: &str) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let found = self.children(marker);
+            if let [pid] = found[..] {
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "not one child with {marker:?}: {found:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 impl Drop for Daemon {
@@ -1243,8 +1261,7 @@ fn only_a_dev_daemon_says_so_and_an_upgrade_keeps_its_mode() {
 fn a_daemon_exits_once_its_socket_is_gone() {
     let mut d = Daemon::start("socket-gone");
     d.ok(&["new", "--", "sleep", "300"]);
-    let session = d.children("sleep");
-    assert_eq!(session.len(), 1, "{session:?}");
+    let session = d.child("sleep");
     remove_test_dir(&d.dir);
     let deadline = Instant::now() + Duration::from_secs(15);
     while d.child.try_wait().unwrap().is_none() {
@@ -1255,7 +1272,7 @@ fn a_daemon_exits_once_its_socket_is_gone() {
         std::thread::sleep(Duration::from_millis(100));
     }
     // Its session goes with it (the PTY hangs up) instead of living on under PID 1.
-    let proc = PathBuf::from(format!("/proc/{}", session[0]));
+    let proc = PathBuf::from(format!("/proc/{session}"));
     let deadline = Instant::now() + Duration::from_secs(5);
     while proc.exists() {
         assert!(Instant::now() < deadline, "the session outlived the daemon");
@@ -1509,8 +1526,7 @@ fn upgrade_survives_a_lost_transcript_and_finishes_pending_kills() {
     ]);
     let script = r#"while read -r line; do echo "got: $line"; done"#;
     d.ok(&["new", "--", "bash", "--norc", "-c", script]);
-    let stubborn = d.children("stubborn-marker");
-    assert_eq!(stubborn.len(), 1, "{stubborn:?}");
+    let stubborn = d.child("stubborn-marker");
     d.ok(&["kill", "1"]);
     for entry in std::fs::read_dir(d.dir.join("valkyrie/sessions")).unwrap() {
         let path = entry.unwrap().path();
@@ -1523,7 +1539,7 @@ fn upgrade_survives_a_lost_transcript_and_finishes_pending_kills() {
     d.ok(&["send", "2", r"still here\r"]);
     d.wait_for(&["dump", "2"], "got: still here");
     let deadline = Instant::now() + Duration::from_secs(3);
-    while Path::new(&format!("/proc/{}", stubborn[0])).exists() {
+    while Path::new(&format!("/proc/{stubborn}")).exists() {
         assert!(
             Instant::now() < deadline,
             "killed program survived the handoff (or is a zombie)"

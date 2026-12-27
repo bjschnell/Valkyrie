@@ -1861,7 +1861,10 @@ mod tests {
                 )
                 .unwrap();
         }
-        let now = now_ms();
+        // Not the clock's: the ticks below must fall on either side of the hour,
+        // whenever this runs.
+        let next_hour = (now_ms() / 3_600_000 + 1) * 3_600_000;
+        let now = next_hour - 1_000;
         // As if the daemon had been down for five hours.
         for e in &mut registry.jobs.book.locked().jobs {
             e.since_ms = now - 5 * 3_600_000;
@@ -1876,10 +1879,9 @@ mod tests {
         );
         let (sid, _) = first[0].session.unwrap();
         // Owed once: the next tick has nothing to fire.
-        registry.tick_jobs(now + 1_000);
+        registry.tick_jobs(next_hour - 1);
         assert_eq!(runs(&registry).len(), 1);
         // The next hour comes while it still runs.
-        let next_hour = (now / 3_600_000 + 1) * 3_600_000 + 1_000;
         registry.tick_jobs(next_hour);
         let all = runs(&registry);
         assert_eq!(all.len(), 2);
