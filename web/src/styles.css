@@ -7705,6 +7705,20 @@ html.with-tabs .composer-phone {
   border-top: 1px solid var(--line);
 }
 
+/* What the tile's choices answer (#594), over them in one block. In a short tile a
+   long one gives way, so the reply box under them stays whole. */
+.tile-question {
+  flex: 0 1 auto;
+  min-height: 3em;
+  max-height: 25%;
+  padding: var(--space-2) var(--space-3) 0;
+  border-top: 1px solid var(--line);
+}
+
+.tile-question + .tile-choices {
+  border-top: 0;
+}
+
 /* A line to the agent, under its chat: Enter sends. */
 .tile-say {
   display: block;

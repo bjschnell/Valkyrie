@@ -183,6 +183,9 @@ function Tile({ w, picked, onPick }: { w: Watched; picked: boolean; onPick: () =
   const said = wrapShown(s.status.state, s.wrap, s.work) ?? s.status.summary;
   // The choices on its screen, while it waits on you.
   const choices = queued ? (prompt?.choices ?? []) : [];
+  // What they answer, whole and just over them (#594); the line under its name is
+  // the same question cut short.
+  const question = choices.length > 0 ? prompt?.question : null;
   return (
     <section
       className={`tile state-${state} ${picked ? "picked" : ""}`}
@@ -202,15 +205,25 @@ function Tile({ w, picked, onPick }: { w: Watched; picked: boolean; onPick: () =
           ×
         </button>
       </header>
-      {(said || s.report) && (
+      {!question && (said || s.report) && (
         <p className="tile-said">
           {said}
           {s.report ? <span className="report"> · {s.report}</span> : null}
         </p>
       )}
       <ChatView info={s} host={host} chat={chat} scroller={scroller} onTerminal={() => open(s.id, host)} />
+      {question && (
+        <p className="dock-question tile-question" id={`asked-${key}`}>
+          {question}
+        </p>
+      )}
       {choices.length > 0 && (
-        <div className={`choices tile-choices ${sent !== null ? "answering" : ""}`} aria-busy={sent !== null}>
+        <div
+          className={`choices tile-choices ${sent !== null ? "answering" : ""}`}
+          role="group"
+          aria-labelledby={question ? `asked-${key}` : undefined}
+          aria-busy={sent !== null}
+        >
           {choices.map((c, i) => (
             <button
               key={i}
