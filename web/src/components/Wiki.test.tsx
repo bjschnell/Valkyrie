@@ -51,6 +51,29 @@ describe("the wiki", () => {
     expect(page.hash()).toBe("#/");
   });
 
+  it.each([
+    ["machine", async () => (page.store.pickHost(""), await page.pass())],
+    ["repository", async () => (await page.user.selectOptions(repo(), "/r/web"), await page.pass())],
+  ])("drops a page that comes once you've picked another %s", async (_, away) => {
+    await open({ box: true, pages: [wikiPage("api"), wikiPage("db")] }, "box");
+    for (const answer of [{ t: "wiki_page", page: wikiPage("api", { body: "Theirs" }) }, new Error("gone")]) {
+      page.box.answers.wiki_page = answer;
+      page.box.holding = true;
+      await page.click(/API/);
+      await away();
+      // The other's pages can be opened meanwhile.
+      expect(page.text()).not.toContain("opening…");
+      page.box.release();
+      await page.pass();
+      expect(title()).toBe("Wiki");
+      expect(page.text()).not.toContain("Theirs");
+      expect(page.toast()).toBeUndefined();
+      page.store.pickHost("box");
+      await page.user.selectOptions(repo(), "/r/api");
+      await page.pass();
+    }
+  });
+
   it("reads a page that isn't stale without a warning, and one at a time", async () => {
     await open({ pages: [wikiPage("api"), wikiPage("db")] });
     page.home.answers.wiki_page = { t: "wiki_page", page: wikiPage("api", { body: "x" }) };
