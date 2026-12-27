@@ -54,7 +54,7 @@ export function PastChatView({ chatKey, host, row }: { chatKey: string; host: st
             <p className="muted">Its agent never said where it keeps this one. A reply still starts it again.</p>
           </div>
         ) : (
-          <ChatView info={undefined} scroller={scroller} onTerminal={() => {}} chat={chat} moved={row?.moved ?? []} />
+          <ChatView info={undefined} host={host} scroller={scroller} onTerminal={() => {}} chat={chat} moved={row?.moved ?? []} />
         )}
         </HostGate>
       </div>

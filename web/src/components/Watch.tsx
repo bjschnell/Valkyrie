@@ -208,7 +208,7 @@ function Tile({ w, picked, onPick }: { w: Watched; picked: boolean; onPick: () =
           {s.report ? <span className="report"> · {s.report}</span> : null}
         </p>
       )}
-      <ChatView info={s} chat={chat} scroller={scroller} onTerminal={() => open(s.id, host)} />
+      <ChatView info={s} host={host} chat={chat} scroller={scroller} onTerminal={() => open(s.id, host)} />
       {choices.length > 0 && (
         <div className={`choices tile-choices ${sent !== null ? "answering" : ""}`} aria-busy={sent !== null}>
           {choices.map((c, i) => (

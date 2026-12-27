@@ -541,6 +541,97 @@ describe("a chat", () => {
   });
 });
 
+describe("beside another machine's session of the same number", () => {
+  const go = async (host: string) => {
+    const { SessionView } = await import("./SessionView");
+    await page.store.open(1, host);
+    await page.turn(<SessionView id={1} host={host} />);
+  };
+  const both = async (setup: Setup = {}, home: object = {}) => {
+    await open({ ...setup, host: "box", ready: (p) => {
+      p.home.answers.list = { t: "sessions", sessions: [agent(1, { name: "here", chat: "/h.jsonl", ...home }), agent(7, { name: "not box's" })] };
+      setup.ready?.(p);
+    } });
+  };
+
+  it("keeps a draft for each: words for one never sit in the other's box", async () => {
+    await both();
+    await page.fill(box(), "for box");
+    await go("");
+    expect(box().value).toBe("");
+    await page.fill(box(), "for home");
+    await go("box");
+    expect(box().value).toBe("for box");
+    await page.click("Send");
+    await page.pass(1_000);
+    expect(page.box.typed(1)).toEqual(["for box", "\r"]);
+    expect(page.home.typed(1)).toEqual([]);
+    expect(page.local.getItem("valk.draft.1")).toBe("for home");
+  });
+
+  it("dims the choices of the one you answered, and only its", async () => {
+    const waits = { status: { state: "needs_input" } };
+    await both({ info: waits }, waits);
+    await shows(PROMPT, page.box);
+    page.box.holding = true;
+    await page.click(/No, tell Claude/);
+    await page.pass(500);
+    const busy = () => document.querySelector(".dock-choices")!.getAttribute("aria-busy");
+    expect(busy()).toBe("true");
+    expect(button(/No, tell Claude/)!.className).toContain("sent");
+    await go("");
+    await shows(PROMPT);
+    expect(busy()).toBe("false");
+    page.box.release();
+    await page.pass();
+  });
+
+  it("links to the review of its own", async () => {
+    await both({ info: { status: { state: "review_ready" } } });
+    await page.push(page.box, { t: "chat", session: 1, reset: true, items: [{ k: "say", id: "a", text: "Done" }] });
+    expect(screen.getByRole("link", { name: "Review the changes" }).getAttribute("href")).toBe("#/s/1@box/review");
+    await page.press("C");
+    expect(within(beside("Changes in this session")!).getByRole("link", { name: "Review" }).getAttribute("href")).toBe("#/s/1@box/review");
+  });
+
+  it("links a chat's moves to sessions there, and a session back to its chat there", async () => {
+    const moved = agent(7, { name: "moved", origin: { kind: "chat", session: 1, name: "Trip" } });
+    await both({ info: { kind: "chat", moved_to: [{ session: 7, cwd: "/r/api" }] }, others: [moved] });
+    await page.push(page.box, { t: "chat", session: 1, reset: true, items: [{ k: "say", id: "a", text: "Hi" }] });
+    expect(screen.getByRole("link", { name: /Moved to api/ }).getAttribute("href")).toBe("#/s/7@box");
+    closePage();
+    const chat = agent(7, { kind: "chat", moved_to: [{ session: 1, cwd: "/r/api" }] });
+    await both({ info: { origin: { kind: "chat", session: 7, name: "Trip" } }, others: [chat] });
+    await page.push(page.box, { t: "chat", session: 1, reset: true, items: [{ k: "user", id: "a", text: "Moved from chat 'Trip': read brief.md" }] });
+    expect(screen.getByRole("link", { name: "'Trip'" }).getAttribute("href")).toBe("#/chat/7@box");
+    expect(screen.getByRole("link", { name: /open the chat/i }).getAttribute("href")).toBe("#/chat/7@box");
+  });
+
+  it("starts over: the menu, a half-typed name, its docs pane and docs are the other's", async () => {
+    await both({ docs: [doc("1", "Box plan"), doc("2", "Box notes")] });
+    page.home.answers.docs = { t: "docs", docs: [] };
+    await page.press("D");
+    expect(beside("Docs and files from this session")?.textContent ?? page.text()).toContain("Box plan");
+    await page.click("s1");
+    await page.fill(screen.getByRole("textbox", { name: "Session name" }), "half");
+    await go("");
+    expect(page.text()).not.toContain("Box plan");
+    expect(document.querySelector(".session-docs")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Session name" })).toBeNull();
+    expect([page.home.got("rename"), page.box.got("rename")]).toEqual([[], []]);
+    expect(screen.getByRole("heading").textContent).toBe("here");
+  });
+
+  it("asks the machine it's on about the files its chat mentions", async () => {
+    await both();
+    await go("");
+    await page.push(page.home, { t: "chat", session: 1, reset: true, items: [{ k: "say", id: "a", text: "See `src/a.md`." }] });
+    await page.pass(100);
+    const asked = (d: Page["home"]) => d.got("session_files").some((m) => (m.check as string[]).includes("src/a.md"));
+    expect([asked(page.home), asked(page.box)]).toEqual([true, false]);
+  });
+});
+
 describe("when it ends", () => {
   it.each([
     [2, "Exited with code 2."],
