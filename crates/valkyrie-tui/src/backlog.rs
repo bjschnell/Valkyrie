@@ -1673,11 +1673,25 @@ impl Page {
                 + mostly.as_ref().map_or(0, |m| m.width());
             let repo = crate::base_name(&o.project);
             let (n, name) = (o.number, crate::fit(&repo, 16));
-            let whole = format!(" {name}#{n} ready: R starts it, X leaves it ");
+            // Held for the quota (backlog #306): R still starts it.
+            let (ready, anyway) = match &o.held {
+                Some(_) => ("held", " anyway"),
+                None => ("ready", ""),
+            };
+            let whole = match &o.held {
+                Some(h) => format!(
+                    " {name}#{n} {}: R starts it anyway, X leaves it ",
+                    crate::held_line(h)
+                ),
+                None => format!(" {name}#{n} ready: R starts it, X leaves it "),
+            };
             if rest + whole.width() < rect.width as usize {
                 return whole;
             }
-            format!(" {}#{n} ready: R starts, X leaves ", crate::fit(&repo, 10))
+            format!(
+                " {}#{n} {ready}: R starts{anyway}, X leaves ",
+                crate::fit(&repo, 10)
+            )
         });
         let block = crate::section_block(t)
             .title(Line::from(
@@ -2582,6 +2596,7 @@ mod tests {
             why: "next in the backlog; 0 of 3 agent sessions running".into(),
             waived: Vec::new(),
             made: 0,
+            held: None,
         }];
         let answer = |launch| Do::AnswerLaunch {
             project: "/r/app".into(),

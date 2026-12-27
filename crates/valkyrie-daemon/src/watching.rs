@@ -111,6 +111,11 @@ impl Watching {
         self.prs.values().map(|e| e.pr.clone()).collect()
     }
 
+    /// How `url` was last read and at which head, while it's watched.
+    pub(crate) fn at(&self, url: &str) -> Option<(PrState, &str)> {
+        self.prs.get(url).map(|e| (e.pr.state, e.head.as_str()))
+    }
+
     /// `url` as last read, while it's watched.
     pub(crate) fn get(&self, url: &str) -> Option<WatchedPr> {
         self.prs.get(url).map(|e| e.pr.clone())

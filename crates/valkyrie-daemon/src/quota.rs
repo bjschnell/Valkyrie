@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use valkyrie_proto::{PlanQuota, Quota, QuotaLimit};
+use valkyrie_proto::{PlanQuota, Quota, QuotaHeld, QuotaLimit};
 
 /// The reading pushed to queue watchers.
 pub(crate) type Held = Option<Arc<Quota>>;
@@ -113,24 +113,56 @@ pub(crate) fn copilot_reading(user: &serde_json::Value, at: u64) -> Option<Quota
 
 /// Why work on a plan other than Claude's should wait at `now`: any of its
 /// windows at or past `hold` percent and not reset since.
-pub(crate) fn plan_held(plan: &str, held: Option<&Quota>, hold: u8, now: u64) -> Option<String> {
+pub(crate) fn plan_held(plan: &str, held: Option<&Quota>, hold: u8, now: u64) -> Option<QuotaHeld> {
     let full = held?
         .limits
         .iter()
         .filter(|l| !l.resets_at.is_some_and(|at| at <= now))
         .find(|l| l.used >= hold)?;
-    Some(format!(
-        "{plan}'s {} quota is at {}% (hold at {hold}%)",
-        full.name.replace('_', " "),
-        full.used
-    ))
+    let what = format!("{plan}'s {} quota", full.name.replace('_', " "));
+    Some(holding(&what, full, hold))
+}
+
+/// `what` is past `hold`; the hold itself is said only when it isn't the default.
+fn holding(what: &str, limit: &QuotaLimit, hold: u8) -> QuotaHeld {
+    let set = match hold {
+        HOLD => String::new(),
+        n => format!(" (quota_hold is {n}%)"),
+    };
+    QuotaHeld {
+        why: format!("{what} is at {}%{set}", limit.used),
+        resets_at: limit.resets_at,
+    }
+}
+
+/// `held` in a line for an agent or a log: the reset in this machine's time, the
+/// day too when it's a day or more off.
+fn said(held: &QuotaHeld, now: u64, tz: &jiff::tz::TimeZone) -> String {
+    let when = held.resets_at.and_then(|at| {
+        let ts = jiff::Timestamp::from_second(i64::try_from(at).ok()?).ok()?;
+        let format = match at.saturating_sub(now) {
+            86_400.. => "%a %H:%M",
+            _ => "%H:%M",
+        };
+        Some(
+            ts.to_zoned_datetime(tz.clone())
+                .strftime(format)
+                .to_string(),
+        )
+    });
+    match when {
+        Some(when) => format!("{}, resets {when}", held.why),
+        None => held.why.clone(),
+    }
 }
 
 impl Registry {
     /// Why work Valkyrie would start on its own in a session of `agent` should
     /// wait: Copilot's on its own plan (backlog #468), the rest on Claude's week.
-    pub(crate) fn quota_held(&self, agent: &str, now: u64) -> Option<String> {
+    /// Never Codex's: it spends neither, and its own isn't read yet (backlog #307).
+    pub(crate) fn quota_held(&self, agent: &str, now: u64) -> Option<QuotaHeld> {
         match agent {
+            "codex" => None,
             "copilot" => plan_held(
                 "Copilot",
                 self.plans.borrow().get("copilot").map(|q| &**q),
@@ -139,6 +171,12 @@ impl Registry {
             ),
             _ => held_back(self.quota.borrow().as_deref(), hold(), now),
         }
+    }
+
+    /// `quota_held` in a line, with when it resets.
+    pub(crate) fn quota_why(&self, agent: &str, now: u64) -> Option<String> {
+        self.quota_held(agent, now)
+            .map(|held| said(&held, now, &jiff::tz::TimeZone::system()))
     }
 
     /// Whether the five-hour window `agent` works in is at or past `most` percent and
@@ -250,8 +288,9 @@ fn reset_of(quota: &Quota, window: &str, now: u64) -> Option<u64> {
 }
 
 /// The default for `quota_hold`: the share of the seven-day window past which
-/// work Valkyrie would start on its own waits (backlog #306).
-pub(crate) const HOLD: u8 = 95;
+/// work Valkyrie would start on its own waits (backlog #306). All of it: the user
+/// would rather use the whole week.
+pub(crate) const HOLD: u8 = 100;
 
 /// `quota_hold` from `settings.toml`, a percent of the seven-day window, else
 /// [`HOLD`].
@@ -265,16 +304,13 @@ pub(crate) fn hold() -> u8 {
 /// Why work Valkyrie starts on its own should wait at `now`: the week's window
 /// at or past `hold` percent, as of a reading whose window hasn't reset yet.
 /// `None` without a reading: nothing says to wait.
-pub(crate) fn held_back(held: Option<&Quota>, hold: u8, now: u64) -> Option<String> {
+pub(crate) fn held_back(held: Option<&Quota>, hold: u8, now: u64) -> Option<QuotaHeld> {
     let week = held?.limits.iter().find(|l| l.name == "seven_day")?;
     // Past its reset, the reading says nothing of this week.
     if week.resets_at.is_some_and(|at| at <= now) || week.used < hold {
         return None;
     }
-    Some(format!(
-        "the week's quota is at {}% (hold at {hold}%)",
-        week.used
-    ))
+    Some(holding("the week's quota", week, hold))
 }
 
 fn save(path: &Path, quota: &Quota) -> anyhow::Result<()> {
@@ -343,6 +379,7 @@ mod tests {
         assert!(
             held_back(Some(&week(95, 900)), 95, 200)
                 .unwrap()
+                .why
                 .contains("95%")
         );
         // Reset since the reading.
@@ -405,10 +442,33 @@ mod tests {
         assert_eq!(plan_held("Copilot", None, 95, 5), None);
         assert_eq!(plan_held("Copilot", Some(&plan(94)), 95, 5), None);
         assert_eq!(
-            plan_held("Copilot", Some(&plan(96)), 95, 5).as_deref(),
-            Some("Copilot's premium interactions quota is at 96% (hold at 95%)")
+            plan_held("Copilot", Some(&plan(96)), 95, 5),
+            Some(QuotaHeld {
+                why: "Copilot's premium interactions quota is at 96% (quota_hold is 95%)".into(),
+                resets_at: Some(900),
+            })
         );
         assert_eq!(plan_held("Copilot", Some(&plan(100)), 95, 900), None);
+    }
+
+    #[test]
+    fn a_hold_says_when_the_window_resets() {
+        let held = |resets_at| QuotaHeld {
+            why: "the week's quota is at 100%".into(),
+            resets_at,
+        };
+        let utc = jiff::tz::TimeZone::UTC;
+        // 1970-01-01 02:00, a Thursday.
+        let at = 7_200;
+        assert_eq!(
+            said(&held(Some(at)), 0, &utc),
+            "the week's quota is at 100%, resets 02:00"
+        );
+        assert_eq!(
+            said(&held(Some(at + 86_400)), 0, &utc),
+            "the week's quota is at 100%, resets Fri 02:00"
+        );
+        assert_eq!(said(&held(None), 0, &utc), "the week's quota is at 100%");
     }
 
     #[test]

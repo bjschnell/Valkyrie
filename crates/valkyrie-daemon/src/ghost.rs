@@ -349,7 +349,7 @@ impl Registry {
         if let Some(why) = Runner::for_session(&agent).unsupported() {
             return Some(why);
         }
-        self.quota_held(&agent, crate::context::now_secs())
+        self.quota_why(&agent, crate::context::now_secs())
             .or_else(|| self.memory_short(Some(s.id)))
     }
 

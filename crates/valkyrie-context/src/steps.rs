@@ -405,7 +405,7 @@ pub fn proposal(offer: &Offer) -> (String, String) {
          stops it.\n"
     } else if launch {
         "> Accepted, it starts the next ready item while fewer than max_running agent \
-         sessions run in the repository; retiring it stops it.\n"
+         sessions run in the repository and the week's quota is under quota_hold; retiring it stops it.\n"
     } else if carry {
         "> Accepted, a session whose item ships takes the next ready piece of its chain \
          (a sibling under the same parent, or an item that waited on it) in the same \

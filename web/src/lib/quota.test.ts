@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { label, read } from "./quota";
+import { heldLine, heldNote, label, read } from "./quota";
+import { resetTime } from "./paused";
 
 const quota = (five: number, resets: number) => ({
   at: 1000,
@@ -7,6 +8,15 @@ const quota = (five: number, resets: number) => ({
     { name: "five_hour", used: five, resets_at: resets },
     { name: "seven_day_opus", used: 10 },
   ],
+});
+
+describe("heldLine", () => {
+  it("says why and when it resets, if known", () => {
+    const why = "the week's quota is at 100%";
+    expect(heldLine({ why })).toBe(`held: ${why}`);
+    expect(heldLine({ why, resets_at: 7200 }, 0)).toBe(`held: ${why}, resets ${resetTime(7200, 0)}`);
+    expect(heldNote({ why })).toBe(`Held: ${why}`);
+  });
 });
 
 describe("quota", () => {

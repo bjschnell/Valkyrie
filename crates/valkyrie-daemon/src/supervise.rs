@@ -10,7 +10,8 @@
 //! Once the user has taken the same step on the same trigger in two sessions, a
 //! `policy` for it is proposed; accepted, the step runs without asking, unless the
 //! Context setting is off, and its outcome is measured for `valk decisions
-//! health`. `valk supervise off` stops all of it. Nothing reaches an agent but a
+//! health`. Past `quota_hold` no policy wakes an agent: the step is shown as held
+//! until the quota resets (backlog #306). `valk supervise off` stops all of it. Nothing reaches an agent but a
 //! fixed template.
 
 use crate::Registry;
@@ -29,8 +30,8 @@ use valkyrie_context::flaketree::{self, Features};
 use valkyrie_context::policy::{self, Trigger};
 use valkyrie_context::{outcome, project, steps};
 use valkyrie_proto::{
-    AutoMode, DecisionKind, Flag, Item, ItemKind, ItemStatus, NewDecision, NoWindow, Provenance,
-    Reply, SessionId, Step, StepAction, SupervisorEntry,
+    AutoMode, DecisionKind, Flag, Item, ItemKind, ItemStatus, NewDecision, NoWindow, PrState,
+    Provenance, QuotaHeld, Reply, SessionId, Step, StepAction, SupervisorEntry,
 };
 
 /// Flake calls asked of the model per hour, at most.
@@ -340,6 +341,7 @@ pub(crate) fn pick(conflicts: bool, verdict: &Verdict, rerun_spent: bool) -> Opt
             action: StepAction::MergeBase,
             why: "the branch conflicts with its base".into(),
             alt: None,
+            held: None,
         });
     }
     Some(match verdict {
@@ -347,16 +349,19 @@ pub(crate) fn pick(conflicts: bool, verdict: &Verdict, rerun_spent: bool) -> Opt
             action: StepAction::CiFix,
             why: format!("{why}, but this commit was rerun once already"),
             alt: None,
+            held: None,
         },
         Verdict::Rerun(why) => Step {
             action: StepAction::Rerun,
             why: why.clone(),
             alt: Some(StepAction::CiFix),
+            held: None,
         },
         Verdict::CiFix(why) => Step {
             action: StepAction::CiFix,
             why: why.clone(),
             alt: None,
+            held: None,
         },
         Verdict::Unsure => return None,
     })
@@ -374,12 +379,14 @@ pub(crate) fn cancelled_step(reruns: u32) -> Step {
                  times on this push"
             ),
             alt: None,
+            held: None,
         };
     }
     Step {
         action: StepAction::Rerun,
         why: "every failed check was cancelled before it ran (no runner, say)".into(),
         alt: Some(StepAction::CiFix),
+        held: None,
     }
 }
 
@@ -477,6 +484,7 @@ impl Registry {
             action: StepAction::CiFix,
             why: "the rules couldn't place the failure".into(),
             alt: (!spent).then_some(StepAction::Rerun),
+            held: None,
         });
         self.take_or_offer(work, session, seq, offer, step).await;
     }
@@ -499,7 +507,11 @@ impl Registry {
             why = step.why,
             "supervisor offers a step"
         );
-        if let Some(policy) = self.policy_for(&offer, &step) {
+        let mut step = step;
+        step.held = self.step_held(session, step.action);
+        if step.held.is_none()
+            && let Some(policy) = self.policy_for(&offer, &step)
+        {
             let key = (offer.pr.clone(), step.action, offer.head.clone());
             match self
                 .run_step(session, &offer, &step, step.action, seq, Some(policy))
@@ -529,6 +541,114 @@ impl Registry {
         // Only if the flag is still the one this was worked out for.
         if sup.offers.get(&session).is_some_and(|o| o.seq == seq) {
             sup.offers.insert(session, offer);
+        }
+        drop(sup);
+        self.host.changed.notify_one();
+    }
+
+    /// Why no policy should take `action` on `session` now: it wakes the agent, and
+    /// the plan's quota is past `quota_hold` (backlog #306).
+    fn step_held(&self, session: SessionId, action: StepAction) -> Option<QuotaHeld> {
+        if !matches!(action, StepAction::MergeBase | StepAction::CiFix) {
+            return None;
+        }
+        let agent = self.get(session).ok()?.agent_behind().unwrap_or_default();
+        self.quota_held(&agent, crate::context::now_secs())
+    }
+
+    /// Looks at the quota again for the steps offered: past the hold they say so,
+    /// and once it resets the policy that would have taken one does, if its pull
+    /// request still is as it was then.
+    pub(crate) async fn free_held_steps(&self) {
+        let offers: Vec<(SessionId, Offer, Step)> = {
+            let sup = self.supervisor.locked();
+            sup.offers
+                .iter()
+                .filter_map(|(&id, o)| Some((id, o.clone(), o.step.clone()?)))
+                .collect()
+        };
+        for (session, offer, mut step) in offers {
+            let seq = offer.seq;
+            if self
+                .get(session)
+                .ok()
+                .and_then(|s| s.flag())
+                .is_none_or(|f| f.0 != seq)
+            {
+                continue;
+            }
+            let held = self.step_held(session, step.action);
+            if step.held == held {
+                continue;
+            }
+            let freed = held.is_none();
+            if freed {
+                match self.as_offered(&offer) {
+                    // Not read this time: the next look knows.
+                    None => continue,
+                    Some(true) => {}
+                    Some(false) => {
+                        step.held = None;
+                        self.show_step(session, seq, step);
+                        continue;
+                    }
+                }
+            }
+            step.held = held;
+            let policy = self.policy_for(&offer, &step).filter(|_| freed);
+            let Some(policy) = policy else {
+                self.show_step(session, seq, step);
+                continue;
+            };
+            // Taken out while it runs, so the user can't take it too.
+            {
+                let mut sup = self.supervisor.locked();
+                match sup.offers.get_mut(&session).filter(|o| o.seq == seq) {
+                    Some(o) if o.step.is_some() => o.step = None,
+                    _ => continue,
+                }
+            }
+            match self
+                .run_step(session, &offer, &step, step.action, seq, Some(policy))
+                .await
+            {
+                Ok(said) => {
+                    tracing::info!(session, policy, said, "a policy took a held step");
+                    let key = (offer.pr.clone(), step.action, offer.head.clone());
+                    let mut sup = self.supervisor.locked();
+                    sup.automatic.insert(key);
+                    sup.offers.remove(&session);
+                    drop(sup);
+                    self.host.changed.notify_one();
+                }
+                Err(e) => {
+                    tracing::info!(session, policy, "offering the held step instead: {e:#}");
+                    self.show_step(session, seq, step);
+                }
+            }
+        }
+    }
+
+    /// Whether `offer`'s pull request still has the trouble it had, on the same
+    /// commit; `None` when the last poll couldn't read it.
+    fn as_offered(&self, offer: &Offer) -> Option<bool> {
+        let watching = self.watching.locked();
+        let Some((state, head)) = watching.at(&offer.pr) else {
+            return Some(false);
+        };
+        let trouble = match offer.trigger() {
+            Trigger::Conflicting => PrState::Conflicting,
+            _ => PrState::Red,
+        };
+        (state != PrState::Unknown).then_some(state == trouble && head == offer.head)
+    }
+
+    /// Shows `step` on `session`'s row, if its flag's offer is still the one raised
+    /// at `seq`.
+    fn show_step(&self, session: SessionId, seq: u64, step: Step) {
+        let mut sup = self.supervisor.locked();
+        if let Some(o) = sup.offers.get_mut(&session).filter(|o| o.seq == seq) {
+            o.step = Some(step);
         }
         drop(sup);
         self.host.changed.notify_one();

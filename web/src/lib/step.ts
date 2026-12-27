@@ -20,7 +20,8 @@ export function stepChoices(flag: Flag | undefined): StepChoice[] {
   return actions.map((action, i) => ({
     action,
     // Leaving a conflict between agents lets both run (backlog #350).
-    label: action === "leave" && flag?.conflict ? "Let both run" : STEP_LABEL[action],
+    // The quota holds only policies: you can still take it (#306).
+    label: action === "leave" && flag?.conflict ? "Let both run" : i === 0 && step.held ? `${STEP_LABEL[action]} anyway` : STEP_LABEL[action],
     primary: i === 0 && action !== "leave",
   }));
 }

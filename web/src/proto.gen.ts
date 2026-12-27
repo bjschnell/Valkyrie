@@ -1391,7 +1391,12 @@ waived?: Array<number>,
 /**
  * Seconds since the epoch.
  */
-made: number, };
+made: number, 
+/**
+ * No policy starts it until the quota resets; the user still can (backlog
+ * #306; optional, so no protocol bump).
+ */
+held?: QuotaHeld | null, };
 
 /**
  * A lesson as Memory's Lessons tab lists it (#425): the label, the project it's
@@ -1912,6 +1917,21 @@ at: number,
  * The plan's windows, shortest first.
  */
 limits: Array<QuotaLimit>, };
+
+/**
+ * Work Valkyrie would start by itself that waits for the plan's quota to reset
+ * (backlog #306). The user can still start it.
+ */
+export type QuotaHeld = { 
+/**
+ * One line: "the week's quota is at 100%".
+ */
+why: string, 
+/**
+ * When the window resets (seconds since the epoch), if said: a client shows
+ * it in its own time zone.
+ */
+resets_at?: number | null, };
 
 /**
  * One rate-limit window, e.g. the five-hour one or the week.
@@ -2613,7 +2633,12 @@ export type Step = { action: StepAction,
 /**
  * One line: "every failed check matches #17", "conflicting".
  */
-why: string, alt?: StepAction | null, };
+why: string, alt?: StepAction | null, 
+/**
+ * No policy takes it until the quota resets; the user still can (backlog
+ * #306; optional, so no protocol bump).
+ */
+held?: QuotaHeld | null, };
 
 /**
  * What the supervisor can do for a flagged session. Each is a fixed template;

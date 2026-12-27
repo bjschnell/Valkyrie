@@ -1360,7 +1360,7 @@ mod tests {
         assert!(w.registry.review_shown(URL).is_none());
         set(true);
         let full = serde_json::json!({"at": crate::session::now_ms() / 1000,
-            "limits": [{"name": "seven_day", "used": 99}]});
+            "limits": [{"name": "seven_day", "used": 100}]});
         let full = serde_json::from_value(full).unwrap();
         w.registry.quota.send_replace(Some(Arc::new(full)));
         let three = w.commit("a", "3\n");

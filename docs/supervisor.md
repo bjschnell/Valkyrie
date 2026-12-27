@@ -86,7 +86,7 @@ itself:
 - It takes the next piece on a new branch off the base in its own worktree,
   with the piece's brief. While it gets there, the piece isn't offered to anyone
   else.
-- Past `quota_hold` (95% of the week unless `settings.toml` says otherwise), it
+- Past `quota_hold` (100% of the week unless `settings.toml` says otherwise), it
   stops instead, and its tab says the continue is held and why.
 - Every third item goes to a fresh session instead, with the piece's brief and
   a note of the last wrap, so one session's context doesn't keep growing. That
@@ -112,6 +112,24 @@ session starts the piece by itself:
 - The PR left in review stays a "merge PR #N" on Home and in the review run
   while the agent works on the next piece. When it merges, the agent is told,
   and it carries on with the piece it's on.
+
+## When the week's quota is spent
+
+Once the week's quota reaches `quota_hold` (100% unless `settings.toml` says
+otherwise), no policy starts a ready item or wakes an agent to fix CI or merge the
+base. What's offered stays in Needs you, marked held, with the reason and when the
+week resets:
+
+- You can still take it: **Start anyway**, or the step with "anyway" after it.
+- It isn't counted and isn't pushed to your phone until the week resets. Then it's
+  offered again, or the policy takes it. If the pull request changed meanwhile,
+  the step is only offered.
+- Rerunning failed jobs isn't held: it wakes no agent.
+- Codex agents aren't held, since they don't spend Claude's week. A Copilot agent
+  waits on Copilot's own plan.
+
+The quota is read from running Claude sessions. If your week resets early, what's
+held stays held until one of them reports the new number: prompt any Claude session.
 
 ## When memory is low
 
@@ -263,7 +281,7 @@ Guards:
 
 - at most one a session an hour;
 - not with the supervisor or Context off, or `ghost = off` in `settings.toml`;
-- not once the week's quota is at `quota_hold` percent (95 by default).
+- not once the week's quota is at `quota_hold` percent (100 by default).
 
 Every suggestion is recorded in `supervisor.jsonl`, along with how the next
 attempt went (worked, failed the same way, failed another way, or never came).

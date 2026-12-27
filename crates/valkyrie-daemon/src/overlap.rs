@@ -1659,6 +1659,7 @@ impl Registry {
                     t.rule.why()
                 ),
                 alt: Some(StepAction::Combine),
+                held: None,
             }),
             working: false,
             conflict: Some(valkyrie_proto::Conflict {

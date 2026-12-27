@@ -159,6 +159,10 @@ impl World {
 
     /// A program an agent opened, with a pull request; what's typed is kept.
     fn program(&self, n: u32) -> Piece {
+        self.program_of(n, "claude")
+    }
+
+    fn program_of(&self, n: u32, agent: &str) -> Piece {
         let typed = self.dir.join(format!("typed-{n}"));
         let take = format!("stty raw -echo; exec cat > {}", typed.display());
         let spec = SpawnSpec {
@@ -186,7 +190,7 @@ impl World {
         )
         .unwrap();
         let session = self.registry.get(info.id).unwrap();
-        session.driven_by("claude");
+        session.driven_by(agent);
         Piece {
             session,
             id: info.id,
@@ -513,6 +517,7 @@ async fn the_model_is_asked_only_what_the_rules_cant_place() {
         action: StepAction::CiFix,
         why: "the rules couldn't place the failure".into(),
         alt: Some(StepAction::Rerun),
+        held: None,
     };
     assert_eq!(place("I can't tell.").await, unplaced);
     // It can't run at all.
@@ -775,6 +780,111 @@ async fn a_policy_wakes_no_agent_while_memory_is_low() {
     assert!(w.registry.supervisor.locked().taken.is_empty());
     let outcomes = w.registry.context.locked().outcomes(&w.root, now());
     assert!(outcomes.is_empty(), "{outcomes:?}");
+}
+
+/// The week's quota spent, a policy wakes no agent: its step shows as held, and is
+/// the user's to take. Once the week resets the policy takes it, unless the pull
+/// request moved on (backlog #306).
+#[tokio::test]
+async fn a_policys_step_waits_for_the_weeks_quota() {
+    let Some(dir) = alone("a_policys_step_waits_for_the_weeks_quota") else {
+        return;
+    };
+    let w = World::new(dir);
+    let id = w.policy("template: merge-base\non: conflicting");
+    let week = |used, resets_at| {
+        let limit = valkyrie_proto::QuotaLimit {
+            name: "seven_day".into(),
+            used,
+            resets_at: Some(resets_at),
+        };
+        let quota = valkyrie_proto::Quota {
+            at: now(),
+            limits: vec![limit],
+        };
+        w.registry.quota.send_replace(Some(Arc::new(quota)));
+    };
+    let resets = now() + 9000;
+    let held = |flag: &Option<Flag>| {
+        let step = flag.clone().expect("a flag").step.expect("a step");
+        assert_eq!(step.action, StepAction::MergeBase);
+        step.held.map(|h| (h.why, h.resets_at))
+    };
+    let full = Some(("the week's quota is at 100%".to_owned(), Some(resets)));
+    let typed = |p: &Piece| std::fs::read_to_string(&p.typed).unwrap_or_default();
+    let show = |p: &Piece| w.registry.flag_of(&p.session, p.id);
+    week(100, resets);
+
+    // Held, and still the user's to take.
+    let p = w.piece(1);
+    let flag = w.poll(&p, "h1", &[], Some("main")).await;
+    assert_eq!(held(&flag), full);
+    let seq = flag.unwrap().seq;
+    w.take(&p, seq, StepAction::MergeBase).await.unwrap();
+    p.heard("Merge `main` into your branch").await;
+
+    // Looked at again it's held still, then taken once the week resets.
+    let q = w.piece(2);
+    w.poll(&q, "h1", &[], Some("main")).await;
+    w.registry.free_held_steps().await;
+    assert_eq!(held(&show(&q)), full);
+    assert_eq!(typed(&q), "");
+    week(100, now() - 1);
+    w.registry.free_held_steps().await;
+    q.heard("PR #2 conflicts with `main`").await;
+    assert_eq!(show(&q).unwrap().step, None);
+    let step = StepAction::MergeBase;
+    assert_eq!(w.recorded(), [(step, step, None), (step, step, Some(id))]);
+
+    // On another commit by then, it's only offered.
+    week(100, resets);
+    let r = w.piece(3);
+    let flag = w.poll(&r, "h1", &[], Some("main")).await;
+    assert_eq!(held(&flag), full);
+    w.poll(&r, "h2", &[], Some("main")).await;
+    week(3, resets);
+    w.registry.free_held_steps().await;
+    assert_eq!(held(&show(&r)), None);
+    assert_eq!(typed(&r), "");
+
+    // The quota running out marks a step that was only offered.
+    week(100, resets);
+    w.registry.free_held_steps().await;
+    assert_eq!(held(&show(&r)), full);
+}
+
+/// A rerun wakes no agent, so the quota doesn't hold it, and neither does Claude's
+/// week a Codex agent.
+#[tokio::test]
+async fn the_weeks_quota_holds_no_rerun_and_no_codex_agent() {
+    let Some(dir) = alone("the_weeks_quota_holds_no_rerun_and_no_codex_agent") else {
+        return;
+    };
+    let w = World::new(dir);
+    let limit = valkyrie_proto::QuotaLimit {
+        name: "seven_day".into(),
+        used: 100,
+        resets_at: Some(now() + 9000),
+    };
+    let quota = valkyrie_proto::Quota {
+        at: now(),
+        limits: vec![limit],
+    };
+    w.registry.quota.send_replace(Some(Arc::new(quota)));
+    let p = w.piece(1);
+    let mut cancelled = check("lint", Some(7));
+    cancelled.cancelled = true;
+    let (_, step) = w.offered(&p, "h1", &[cancelled]).await;
+    assert_eq!((step.action, step.held), (StepAction::Rerun, None));
+
+    w.policy("template: merge-base\non: conflicting");
+    let q = w.program_of(2, "codex");
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+    q.session.hook("codex", 1, start);
+    assert!(q.session.runs_agent() && q.session.resting());
+    assert_eq!(q.session.agent_behind().as_deref(), Some("codex"));
+    w.poll(&q, "h1", &[], Some("main")).await;
+    q.heard("PR #2 conflicts with `main`").await;
 }
 
 /// Steps offered elsewhere are never a flagged session's to take, whoever asks,

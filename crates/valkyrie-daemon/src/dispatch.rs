@@ -14,7 +14,8 @@
 //! An offer is the user's to take or leave, from the board. Taken on two items,
 //! a `launch` policy is proposed (ADR-0019 §3); accepted, the next ready item
 //! starts without asking, once per item per daemon, never with the Context
-//! setting off or `valk supervise off`.
+//! setting off or `valk supervise off`. Past `quota_hold` no policy starts one:
+//! the offer says it's held and until when, and goes on after (backlog #306).
 
 use crate::Registry;
 use crate::context::Peer;
@@ -324,6 +325,7 @@ impl Registry {
             .filter_map(|i| i.project.clone())
             .collect();
         let max = self.dispatch.locked().max.unwrap_or_else(max_running);
+        let now = now_secs();
         let mut changed = false;
         let mut starts: Vec<LaunchOffer> = Vec::new();
         let mut asks: Vec<(u32, Vec<u32>)> = Vec::new();
@@ -358,7 +360,13 @@ impl Registry {
                     continue;
                 }
                 if let Some(at) = at.filter(|at| book.pending[*at].item == id) {
-                    if book.short.remove(&id) {
+                    // Past the week's quota it's shown as held, and a policy may
+                    // start it once that resets (backlog #306).
+                    let held = self.quota_held(&book.pending[at].agent, now);
+                    let was = std::mem::replace(&mut book.pending[at].held, held.clone());
+                    changed |= was != held;
+                    let freed = was.is_some() && !book.automatic.contains(&id);
+                    if held.is_none() && (book.short.remove(&id) || freed) {
                         starts.push(book.pending[at].clone());
                     }
                     continue;
@@ -372,6 +380,7 @@ impl Registry {
                     .map_or(("claude".to_owned(), String::new()), |l| {
                         (l.agent.clone(), l.model.clone())
                     });
+                let held = self.quota_held(&agent, now);
                 let offer = LaunchOffer {
                     id: book.next_id(),
                     project: project.clone(),
@@ -382,7 +391,8 @@ impl Registry {
                     model,
                     why: why(item, &items, &waived, model_why.as_deref(), n, max),
                     waived,
-                    made: now_secs(),
+                    made: now,
+                    held,
                 };
                 tracing::info!(
                     project = %project.display(),
@@ -395,7 +405,7 @@ impl Registry {
                 }
                 book.pending.push(offer.clone());
                 changed = true;
-                if !book.automatic.contains(&id) {
+                if offer.held.is_none() && !book.automatic.contains(&id) {
                     starts.push(offer);
                 }
             }
@@ -457,7 +467,9 @@ impl Registry {
     /// answer is kept until one of them changes, and the watcher looks again.
     fn ask_blocker(self: &Arc<Self>, id: u32, waits: Vec<u32>, items: &[Item]) {
         let mode = crate::extract::mode(&self.host.context_dir);
-        if mode == AutoMode::Off {
+        // The model spends Claude's week too. Asked past it, its failure would stand
+        // as an answer (backlog #306).
+        if mode == AutoMode::Off || self.quota_held("claude", now_secs()).is_some() {
             return;
         }
         let Some(item) = items.iter().find(|i| i.id == id).cloned() else {
@@ -655,6 +667,7 @@ pub(crate) async fn run(registry: Arc<Registry>) {
             _ = interval.tick() => {}
             _ = registry.dispatch_kick.notified() => tokio::time::sleep(SETTLE).await,
         }
+        registry.free_held_steps().await;
         registry.dispatch_tick().await;
     }
 }
@@ -948,6 +961,35 @@ mod tests {
                 now,
             )
             .unwrap();
+        // The week's quota spent, it's only offered, and says why and until when;
+        // once the window resets, the policy may start it.
+        let week = |resets_at| {
+            let limit = valkyrie_proto::QuotaLimit {
+                name: "seven_day".into(),
+                used: 100,
+                resets_at: Some(resets_at),
+            };
+            registry
+                .quota
+                .send_replace(Some(Arc::new(valkyrie_proto::Quota {
+                    at: now,
+                    limits: vec![limit],
+                })));
+        };
+        let sessions = || registry.backlog.locked().get(ids[3]).unwrap().sessions;
+        week(now + 9000);
+        registry.dispatch_tick().await;
+        registry.dispatch_tick().await;
+        assert!(sessions().is_empty(), "started past the week's quota");
+        let held = offered();
+        assert_eq!(held[0].item, ids[3]);
+        let why = held[0].held.clone().expect("held");
+        assert_eq!(why.why, "the week's quota is at 100%");
+        assert_eq!(why.resets_at, Some(now + 9000));
+        assert_eq!(*registry.launches.borrow(), Arc::new(held));
+        // A Codex agent doesn't spend it.
+        assert_eq!(registry.quota_held("codex", now), None);
+        week(now - 1);
         // Low on memory it's only offered, and says why; with room, it starts.
         let memory = |available| {
             let now = crate::memory::Reading {
@@ -962,6 +1004,7 @@ mod tests {
         let fourth = registry.backlog.locked().get(ids[3]).unwrap();
         assert!(fourth.sessions.is_empty(), "started while low on memory");
         assert_eq!(offered()[0].item, ids[3]);
+        assert_eq!(offered()[0].held, None);
         let low = registry.low_memory.borrow().clone().unwrap();
         assert_eq!(low.held.len(), 1);
         assert_eq!(low.held[0].what, "#4 item 4");

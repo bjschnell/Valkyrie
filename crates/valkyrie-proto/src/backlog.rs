@@ -897,6 +897,10 @@ pub struct LaunchOffer {
     pub waived: Vec<u32>,
     /// Seconds since the epoch.
     pub made: u64,
+    /// No policy starts it until the quota resets; the user still can (backlog
+    /// #306; optional, so no protocol bump).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<crate::QuotaHeld>,
 }
 
 /// An item `ShipMerged` shipped.
