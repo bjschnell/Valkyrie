@@ -284,7 +284,11 @@ fn a_dropped_daemon_is_survived_and_a_lost_one_ends_it() {
     t.press("gi", &["Sessions 1", "plain"]);
     // From a session it goes home: the ids are other sessions' now.
     t.press("\x1b1", &["1 plain", "$"]);
+    t.resize(80, 24);
     tui::kill_daemon(&t.on.dir, tui::ON);
+    // Said over the session too, or it only looks stuck (backlog #642).
+    let said = t.sees(&["daemon connection lost; reconnecting…"]);
+    assert!(said.contains("1 plain"), "{said}");
     t.on.valk(&["ls"]);
     t.sees(&["the daemon restarted", "Home · "]);
     tui::kill_daemon(&t.on.dir, tui::ON);
