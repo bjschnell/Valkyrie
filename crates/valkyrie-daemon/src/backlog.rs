@@ -879,6 +879,7 @@ impl Registry {
                 .unwrap_or(Pr::Unknown);
             // A merge this poll read may have left it conflicting (backlog #215).
             let pr = self.foresee(&url, pr);
+            self.settle_pr(&pr);
             // What its sessions' rows check their wrap-ups against (backlog #355).
             self.saw_item_pr(&item, &pr);
             // A piece's green head is reviewed before the user is asked (#571).
@@ -907,11 +908,14 @@ impl Registry {
             // How the steps policies took turned out, before a new flag can follow.
             self.judge_steps(&url, &pr);
             if let Pr::Open {
-                failed, conflicts, ..
+                url: pr_url,
+                failed,
+                conflicts,
+                ..
             } = &pr
                 && let Some(summary) = pr_summary(&url, failed, conflicts.as_deref())
             {
-                for (session, seq) in self.flag_pr(&item, &url, &summary) {
+                for (session, seq) in self.flag_pr(&item, pr_url, &summary) {
                     self.offer_step(
                         &crate::supervise::Watched::of_item(&item),
                         session,
@@ -1008,16 +1012,18 @@ impl Registry {
     /// (#69), which comes when other work merges, long after the agent's last
     /// stop. Seen once, the same flag isn't raised again; it's raised anew when the
     /// session goes idle again or `summary` changes (`Session::flag_blocked`).
-    /// Returns the sessions it flagged, each with the transition it raised.
+    /// Returns the sessions whose step is to be worked out, each with the transition
+    /// that raised its flag: those it flagged, and any an upgrade cut short.
     fn flag_pr(&self, item: &Item, url: &str, summary: &str) -> Vec<(SessionId, u64)> {
         if item.boot != self.boot {
             return Vec::new();
         }
         let mut flagged = Vec::new();
         for &id in &item.sessions {
-            if let Ok(session) = self.get(id)
-                && let Some(seq) = session.flag_blocked(summary)
-            {
+            let Ok(session) = self.get(id) else {
+                continue;
+            };
+            if let Some(seq) = session.flag_pr(url, summary) {
                 tracing::info!(
                     item = item.id,
                     session = id,
@@ -1026,9 +1032,58 @@ impl Registry {
                     "flagged a PR"
                 );
                 flagged.push((id, seq));
+            } else if let Some(seq) = self.unfinished_offer(&session, summary) {
+                flagged.push((id, seq));
             }
         }
         flagged
+    }
+
+    /// `pr` as the poll read it. Once it merged, closed, or has every check done
+    /// with nothing red or conflicting, the sessions blocked over it rest again
+    /// (backlog #692), so they can be prompted.
+    pub(crate) fn settle_pr(&self, pr: &Pr) {
+        let url = match pr {
+            Pr::Merged { url, .. } | Pr::Closed { url } => url,
+            Pr::Open {
+                url,
+                failed,
+                conflicts: None,
+                settled: true,
+                ..
+            } if failed.is_empty() => url,
+            _ => return,
+        };
+        for session in self.all() {
+            if session.unblock_pr(url) {
+                let id = session.info().id;
+                tracing::info!(session = id, pr = url, "took back a PR's flag");
+                self.drop_offer(id);
+                self.reraise_tangles(id);
+            }
+        }
+    }
+
+    /// Reads the pull requests sessions are blocked over that this pass hasn't: one
+    /// whose item shipped or moved on, or whose session left its branch.
+    pub(crate) async fn read_blocked_prs(&self, lookup: PrLookup) {
+        let mut asked = std::collections::HashSet::new();
+        for session in self.all() {
+            let Some(url) = session.blocked_pr() else {
+                continue;
+            };
+            if self.watching.locked().read_now(&url) || !asked.insert(url.clone()) {
+                continue;
+            }
+            let dir = Some(session.info().cwd)
+                .filter(|d| d.is_dir())
+                .unwrap_or_else(std::env::temp_dir);
+            let ask = Arc::clone(&lookup);
+            let pr = tokio::task::spawn_blocking(move || ask(&dir, &url))
+                .await
+                .unwrap_or(Pr::Unknown);
+            self.settle_pr(&pr);
+        }
     }
 
     /// Deletes item `id`, for the user only, since it can't be undone (drop is the
@@ -1887,16 +1942,16 @@ mod tests {
         assert_eq!(registry.ship_merged_prs(red).await, 0);
         assert_eq!(state(&idle).seq, flagged.seq);
         assert!(state(&idle).seen);
-        // Green, or still running, says nothing.
-        let green: PrLookup = Arc::new(|_, pr| Pr::Open {
+        // Still running says nothing.
+        let running: PrLookup = Arc::new(|_, pr| Pr::Open {
             url: pr.to_owned(),
             failed: vec![],
             conflicts: None,
             head: String::new(),
-            settled: true,
+            settled: false,
             author: String::new(),
         });
-        registry.ship_merged_prs(green).await;
+        registry.ship_merged_prs(running).await;
         assert_eq!(state(&busy).state, AgentState::Working);
         assert_eq!(state(&idle).seq, flagged.seq);
         // Still blocked on its red CI when main moves: the new reason replaces the

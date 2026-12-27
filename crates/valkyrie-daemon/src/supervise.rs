@@ -18,6 +18,7 @@ use crate::context::Peer;
 use crate::lock::Locked;
 use crate::work::{Check, GH_TIMEOUT, Pr};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -83,7 +84,7 @@ impl Watched {
 }
 
 /// What the supervisor offers on one flagged session.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Offer {
     /// The transition the flag raised; anything newer means it moved on.
     seq: u64,
@@ -210,6 +211,9 @@ pub(crate) fn judge(
 #[derive(Default)]
 pub(crate) struct Supervisor {
     offers: HashMap<SessionId, Offer>,
+    /// Flags whose step an upgrade cut short, by session with the transition that
+    /// raised them: the next poll works it out again (backlog #693).
+    unfinished: HashMap<SessionId, u64>,
     /// The PR head each pull request was last rerun at: once per head.
     reruns: HashMap<String, String>,
     path: PathBuf,
@@ -244,6 +248,22 @@ impl Supervisor {
             path,
             ..Self::default()
         }
+    }
+
+    /// The offers, for the next daemon image (backlog #693).
+    #[cfg(unix)]
+    pub(crate) fn save_offers(&self) -> Vec<(SessionId, Offer)> {
+        self.offers.iter().map(|(id, o)| (*id, o.clone())).collect()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn restore_offers(&mut self, saved: Vec<(SessionId, Offer)>) {
+        self.unfinished = saved
+            .iter()
+            .filter(|(_, o)| o.step.is_none())
+            .map(|(id, o)| (*id, o.seq))
+            .collect();
+        self.offers = saved.into_iter().collect();
     }
 
     fn save(&self) {
@@ -610,6 +630,22 @@ impl Registry {
             })
             .map(|i| (i.id, format!("{}\n{}", i.title, i.body)))
             .collect()
+    }
+
+    /// The transition that raised the flag `session` still shows for `reason`, when
+    /// an upgrade cut its step short; once, for the caller to work it out.
+    pub(crate) fn unfinished_offer(
+        &self,
+        session: &crate::session::Session,
+        reason: &str,
+    ) -> Option<u64> {
+        let (seq, _) = session.flag().filter(|(_, r)| r == reason)?;
+        let id = session.info().id;
+        let mut sup = self.supervisor.locked();
+        if sup.unfinished.get(&id) != Some(&seq) {
+            return None;
+        }
+        sup.unfinished.remove(&id)
     }
 
     /// The flag `session` shows, with its offer, for its queue row.

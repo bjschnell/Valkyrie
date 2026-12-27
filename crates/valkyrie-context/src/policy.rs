@@ -529,7 +529,7 @@ pub fn checks(project: &[Decision]) -> Option<(String, Source)> {
 /// A failed check on a pull request, named the way GitHub shows it, with the link
 /// to its logs: a check run's `detailsUrl`, or a commit status's
 /// `targetUrl` for CI that runs outside GitHub Actions (Jenkins, Bamboo).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Check {
     pub name: String,
     /// Empty when the CI gave none.

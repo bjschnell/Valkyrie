@@ -138,6 +138,7 @@ impl Registry {
             self.supervisor.locked().quiet.remove(&key);
             // A merge this poll read may have left it conflicting (backlog #215).
             let pr = self.foresee(&url, pr);
+            self.settle_pr(&pr);
             self.saw_pr_for(&sessions, &pr);
             if !on {
                 if !matches!(pr, Pr::Open { .. }) {
@@ -200,16 +201,20 @@ impl Registry {
                 let Ok(session) = self.get(place.session) else {
                     continue;
                 };
-                let Some(seq) = session.flag_blocked(&summary) else {
+                let seq = if let Some(seq) = session.flag_pr(&url, &summary) {
+                    tracing::info!(
+                        session = place.session,
+                        pr = url,
+                        summary,
+                        "flagged a PR found by branch"
+                    );
+                    flagged += 1;
+                    seq
+                } else if let Some(seq) = self.unfinished_offer(&session, &summary) {
+                    seq
+                } else {
                     continue;
                 };
-                tracing::info!(
-                    session = place.session,
-                    pr = url,
-                    summary,
-                    "flagged a PR found by branch"
-                );
-                flagged += 1;
                 let work = Watched {
                     item: None,
                     dir: place.cwd.clone(),

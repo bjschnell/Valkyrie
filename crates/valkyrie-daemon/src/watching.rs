@@ -101,6 +101,11 @@ impl Watching {
         (self.pass, self.ended)
     }
 
+    /// Whether this pass read `url`, or tried to.
+    pub(crate) fn read_now(&self, url: &str) -> bool {
+        self.prs.get(url).is_some_and(|e| e.seen == self.pass)
+    }
+
     /// Every PR as last read, unordered.
     pub(crate) fn all(&self) -> Vec<WatchedPr> {
         self.prs.values().map(|e| e.pr.clone()).collect()

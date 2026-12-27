@@ -1510,9 +1510,14 @@ impl Registry {
             return;
         };
         let other = c.tangle.other();
-        if !self.get(other).is_ok_and(|s| s.unflag(seq)) {
-            return;
+        if self.get(other).is_ok_and(|s| s.unflag(seq)) {
+            self.reraise_tangles(other);
         }
+    }
+
+    /// Session `other`'s flag was taken back: any conflict whose flag that one had
+    /// replaced is raised again by the next `raise_tangles`.
+    pub(crate) fn reraise_tangles(&self, other: SessionId) {
         let mut u = self.untangling.locked();
         for t in u.tangles.values_mut().filter(|t| t.other() == other) {
             if let Some(esc) = &mut t.escalated {
@@ -3011,6 +3016,31 @@ mod watch_tests {
         registry.watch_overlaps().await;
         assert_eq!(w.info().status.state, before, "{:?}", w.info().status);
         assert_eq!((w.flag(), w.info().overlap), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #692: a pull request's flag replaced a conflict's. Once it merges the
+    /// conflict, still open, shows again; its own flag isn't the merge's to take.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_conflict_shows_again_once_the_pr_flag_over_it_goes() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-overflag-{}", std::process::id()));
+        let (api, web) = tangled(&dir);
+        let registry = registry(&dir);
+        let (a, w) = (agent(&registry, &api, "api"), agent(&registry, &web, "web"));
+        registry.watch_overlaps().await;
+        registry.untangle(w.info().id, "stuck on it").unwrap();
+        let conflict = w.flag().unwrap().1;
+        let url = "https://github.com/o/r/pull/1";
+        assert!(w.flag_pr(url, "CI red on PR #1: lint").is_some());
+        registry.settle_pr(&crate::work::Pr::merged(url));
+        assert_eq!(w.flag(), None);
+        registry.watch_overlaps().await;
+        assert_eq!(w.flag().unwrap().1, conflict);
+        registry.settle_pr(&crate::work::Pr::merged(url));
+        assert_eq!(w.flag().unwrap().1, conflict);
+        a.kill();
+        w.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

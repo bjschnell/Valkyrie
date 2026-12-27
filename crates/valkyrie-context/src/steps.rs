@@ -27,7 +27,7 @@ pub const CLOSE_WITHIN_MS: u64 = 15 * 60 * 1000;
 /// How the supervisor found a flagged pull request: recorded with
 /// each step so `valk decisions health` can say whether watching branches with
 /// no backlog item overreaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Via {
     /// Recorded on a backlog item (`Item.pr`), or a launch of one.
     #[default]
