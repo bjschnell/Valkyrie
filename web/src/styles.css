@@ -208,6 +208,11 @@ h1[tabindex="-1"]:focus {
   border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
 }
 
+/* Opaque on a phone: cards scrolled under it could still be read (#674, as #566). */
+html:not(.with-rail) .topbar {
+  background: var(--page);
+}
+
 .brand {
   flex: 1;
   display: flex;
@@ -1503,6 +1508,21 @@ html.with-tabs .offline-banner {
 
 .section-tabs .seg-item {
   flex: none;
+}
+
+/* An end with more tabs past it fades out (#673). */
+.section-tabs[data-cut] {
+  --cut-left: 0px;
+  --cut-right: 0px;
+  mask-image: linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent);
+}
+
+.section-tabs:is([data-cut="left"], [data-cut="both"]) {
+  --cut-left: 28px;
+}
+
+.section-tabs:is([data-cut="right"], [data-cut="both"]) {
+  --cut-right: 28px;
 }
 
 .keybar::-webkit-scrollbar {
@@ -8949,8 +8969,9 @@ html.with-tabs .composer-phone {
   .flow-start-list li {
     flex-wrap: wrap;
   }
+  /* A real basis, so the switch drops under the text rather than squeezing it (#675). */
   .flow-start-list li > span:not(.whose) {
-    flex: 1;
+    flex: 1 1 60%;
   }
 }
 .item-whose {
