@@ -51,6 +51,8 @@ export function ReviewView({ id, host = HOME }: { id: number; host?: string }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
+  /** The session whose first files were opened, by its address. */
+  const opened = useRef("");
   const [reply, setReply] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const cards = useRef<(HTMLElement | null)[]>([]);
@@ -69,13 +71,17 @@ export function ReviewView({ id, host = HOME }: { id: number; host?: string }) {
       if (s && s.status.state === "review_ready" && !s.status.seen) {
         void markSeen({ session: id, name: s.name, cwd: s.cwd, status: s.status }, host);
       }
-      setOpen((was) => (was.size ? was : firstOpen(r.files)));
+      // Opened for you once: from then on it's yours, all closed too.
+      if (opened.current !== back && r.files.length > 0) {
+        opened.current = back;
+        setOpen(firstOpen(r.files));
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [token, id, host]);
+  }, [token, id, host, back]);
 
   useEffect(() => {
     void load();

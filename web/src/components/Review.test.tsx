@@ -50,6 +50,15 @@ describe("a session's changes", () => {
     expect([...lines].map((l) => l.textContent)).toEqual(["fn main", "4same", "5old line", "5new line"]);
   });
 
+  it("stay closed when read again after you closed them all", async () => {
+    await open();
+    await page.user.click(head("a.ts"));
+    await page.user.click(head("b.md"));
+    await page.press("r");
+    expect(page.asked.filter((q) => q.path === path("")).length).toBe(2);
+    expect([isOpen("a.ts"), isOpen("b.md")]).toEqual(["false", "false"]);
+  });
+
   it("open until there's enough to read, and open or close with a tap", async () => {
     await open({ body: diff([file("a.ts", { added: 100 }), file("b.ts", { added: 80 }), file("c.ts")]) });
     expect([isOpen("a.ts"), isOpen("b.ts"), isOpen("c.ts")]).toEqual(["true", "false", "false"]);
