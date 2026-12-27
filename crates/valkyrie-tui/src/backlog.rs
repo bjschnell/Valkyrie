@@ -2346,7 +2346,12 @@ fn detail_lines(
             ) {
                 (true, true) => "· PR closed ".fg(t.muted),
                 (true, false) => "· PR open ".fg(t.muted),
-                (false, _) => "".into(),
+                (false, _) => match &item.stopped {
+                    Some(why) if live.is_none() && lane == Lane::Review && item.pr.is_none() => {
+                        format!("· {why} ").fg(t.muted)
+                    }
+                    _ => "".into(),
+                },
             },
             format!("· {} ", item.priority.as_str()).fg(t.muted),
             match live {
@@ -2507,6 +2512,7 @@ mod tests {
             mine: false,
             reviews: None,
             pr_closed: false,
+            stopped: None,
             joined: Default::default(),
             notes: Vec::new(),
             launch: None,
@@ -2975,6 +2981,7 @@ mod tests {
             mine: false,
             reviews: None,
             pr_closed: false,
+            stopped: None,
             joined: Default::default(),
             ..filed.clone()
         };
@@ -3813,6 +3820,7 @@ mod tests {
         };
         let plain = || with(&|_| ());
         let closed = with(&|i| (i.pr, i.pr_closed) = (Some(pr.clone()), true));
+        let cut_off = with(&|i| i.stopped = Some("interrupted".into()));
         let merged = with(&|i| (i.pr, i.pr_merged) = (Some(pr.clone()), true));
         for (spike, live, word, color) in [
             // Finished, with no pull request: its agent there, then gone.
@@ -3824,6 +3832,8 @@ mod tests {
             (plain(), on(AgentState::Stale), "stopped", t.stopped),
             (plain(), Some(stalled), "stopped", t.stopped),
             (closed, None, "stopped", t.stopped),
+            // Its session is gone, and the item kept why it stopped (#698).
+            (cut_off, None, "stopped", t.stopped),
             (merged, None, "merged", t.done),
             (plain(), on(AgentState::Working), "running", t.working),
             (plain(), on(AgentState::Blocked), "blocked", t.blocked),

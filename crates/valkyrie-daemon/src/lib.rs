@@ -482,6 +482,8 @@ impl Registry {
         let Some(s) = removed else {
             anyhow::bail!("no session {session}");
         };
+        // Before the hangup, which its agent may answer with one last hook.
+        self.note_end(&s);
         s.kill();
         self.host.changed.notify_one();
         // A kill just before a reboot must not come back.
@@ -1397,6 +1399,9 @@ async fn upgrade(registry: &Registry, exe: PathBuf) -> Result<Reply> {
 async fn publish_queue(registry: Arc<Registry>) {
     loop {
         registry.host.changed.notified().await;
+        for s in registry.all().iter().filter(|s| s.exited()) {
+            registry.note_end(s);
+        }
         let both = (
             registry.compute_queue(),
             registry.compute_moves(),

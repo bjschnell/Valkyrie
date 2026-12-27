@@ -571,7 +571,10 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
     let Some(s) = on else {
         let (state, detail) = of_pr().unwrap_or_else(|| match item.pr_closed {
             true => (FlowState::Stopped, CLOSED.into()),
-            false => (FlowState::Review, "no agent on it".into()),
+            false => match &item.stopped {
+                Some(why) => (FlowState::Stopped, why.clone()),
+                None => (FlowState::Review, "no agent on it".into()),
+            },
         });
         return made(stage, state, detail, None);
     };

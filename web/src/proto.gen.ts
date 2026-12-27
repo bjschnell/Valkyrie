@@ -931,6 +931,12 @@ pr?: string | null,
  */
 pr_closed?: boolean, 
 /**
+ * Why the last session on it ended partway ("interrupted", "uncommitted
+ * changes"), kept once the session is gone (backlog #698). Cleared when a
+ * session starts on it, or its last one ends with nothing left undone.
+ */
+stopped?: string | null, 
+/**
  * The daemon `boot` and session of the agent that wrote it down (`valk todo
  * add`, with or without `--take`). That session may take it while it's still
  * proposed: its own find, which the user said to go ahead with in that

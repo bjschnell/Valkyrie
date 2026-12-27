@@ -829,6 +829,7 @@ export function ItemCard({
             {live.name} · {live.status.state.replace("_", " ")}
           </div>
         )}
+        {lane === "review" && !live && !pr && item.stopped && <div className="item-live">Stopped: {item.stopped}</div>}
         {lane === "review" && pr && (
           <div className="item-live">{item.pr_closed ? "PR closed without merging" : "PR open"}</div>
         )}

@@ -70,6 +70,25 @@ impl Registry {
         });
     }
 
+    /// Keeps on `session`'s item whether it ended partway, once, as it ends: with
+    /// the session gone, nothing else says so (backlog #698). An item it moved on
+    /// from stays as it was.
+    pub(crate) fn note_end(&self, session: &crate::session::Session) {
+        if !session.note_end() {
+            return;
+        }
+        let Some(item) = self.item_of(session.id) else {
+            return;
+        };
+        let why = session.partway();
+        let noted = self.backlog.locked().stopped(item.id, why.as_deref());
+        match noted {
+            Ok(Some(_)) => self.refresh_items(),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(id = item.id, "couldn't record how it ended: {e:#}"),
+        }
+    }
+
     /// Writes an item down: an agent's is proposed until the user accepts it. With
     /// `take` (its branch and pull request), it's also taken for the caller's
     /// session in the same step, as `take_item` would: an agent tracking work it
@@ -1978,6 +1997,88 @@ mod tests {
         for s in [idle, busy, old, behind] {
             s.kill();
         }
+        // Best effort: on Windows a just-killed child can still hold the dir.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An item says why its last session left it partway once the session is gone
+    /// (backlog #698), whether the user closed it or its agent quit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_item_keeps_how_its_last_session_ended() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-ended-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let publisher = tokio::spawn(crate::publish_queue(registry.clone()));
+        let start = |hooks: &[&str]| {
+            let spec = SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                cwd: Some(dir.clone()),
+                size: Size { cols: 40, rows: 10 },
+                ..Default::default()
+            };
+            let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+                panic!("no session");
+            };
+            let s = registry.get(info.id).unwrap();
+            s.as_agent("claude");
+            for (at, name) in (1..).zip(hooks) {
+                let hook = serde_json::json!({"hook_event_name": name, "prompt": "go"});
+                s.hook("claude", at, hook);
+            }
+            s
+        };
+        let id = {
+            let b = registry.backlog.locked();
+            let new = NewItem {
+                title: "x".into(),
+                ..Default::default()
+            };
+            b.add(&new, "human", 1).unwrap().id
+        };
+        let on = |s: &Arc<crate::session::Session>| {
+            let b = registry.backlog.locked();
+            b.launched(id, s.id, registry.boot, &[], None, 1).unwrap();
+        };
+        let why = || registry.backlog.locked().get(id).unwrap().stopped;
+
+        let cut = start(&["UserPromptSubmit"]);
+        on(&cut);
+        registry.kill_session(cut.id).unwrap();
+        assert_eq!(why().as_deref(), Some("closed mid-turn"));
+        let sent = registry.items.borrow().clone();
+        assert_eq!(sent[0].stopped, why(), "clients hear of it");
+
+        // One that finished leaves nothing to say.
+        let done = start(&["UserPromptSubmit", "Stop"]);
+        on(&done);
+        assert_eq!(why(), None, "a new session is on it");
+        registry.kill_session(done.id).unwrap();
+        assert_eq!(why(), None);
+
+        // Its agent quits mid-turn: the hook it sends reads as idle, and the program
+        // ends by itself.
+        let quit = start(&["UserPromptSubmit", "SessionEnd"]);
+        on(&quit);
+        quit.kill();
+        for _ in 0..200 {
+            if why().is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(why().as_deref(), Some("closed mid-turn"));
+        publisher.abort();
         // Best effort: on Windows a just-killed child can still hold the dir.
         let _ = std::fs::remove_dir_all(&dir);
     }

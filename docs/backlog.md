@@ -99,7 +99,8 @@ item going through four stages: Design, In progress, PR open, Done. The circle i
 at says whose move it is: a spinner while an agent's turn is running (and only
 then), a clock while CI or a rate limit is waited on, `!` when it needs you, `×`
 when it's blocked, a pause when it stopped partway (interrupted, gone quiet, not
-committed or pushed, or its pull request closed unmerged), a dot in a ring when it's
+committed or pushed, or its pull request closed unmerged; an item keeps this once
+its session is closed, until another starts on it), a dot in a ring when it's
 to review (its agent finished with no pull request, as a spike does, or nobody is on
 it), a check when it's done. The words by it say more: `Running 12m, tests 41/50`,
 `You: merge PR #523`. Backlog and Features say the same state in the same color; only

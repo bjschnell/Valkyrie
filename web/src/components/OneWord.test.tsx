@@ -27,6 +27,7 @@ it.each([
   ["stopped", "interrupted", {}, live("stale")],
   ["stopped", "interrupted", {}, live("review_ready", { work: stalled })],
   ["stopped", "interrupted", { pr, pr_closed: true }, null],
+  ["stopped", "interrupted", { stopped: "interrupted" }, null],
   ["merged", "done", { pr, pr_merged: true }, null],
   ["running", "working", {}, live("working")],
   ["blocked", "blocked", {}, live("blocked")],
