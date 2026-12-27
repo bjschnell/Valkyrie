@@ -207,9 +207,10 @@ pub struct Watch {
 
 impl Watch {
     /// Takes in one of a daemon's pushes, home's or a followed host's (`relay`),
-    /// so both watch the same things (backlog #524): what to send at once. The
-    /// badge may have changed either way.
-    pub(crate) fn take(&mut self, msg: &ServerMsg, visible: bool, now_ms: u64) -> Vec<Note> {
+    /// or the desktop app's (backlog #647), so all watch the same things (backlog
+    /// #524): what to send at once. The badge may have changed either way. The
+    /// only way in from outside: a new kind handled here reaches them all.
+    pub fn take(&mut self, msg: &ServerMsg, visible: bool, now_ms: u64) -> Vec<Note> {
         match msg {
             ServerMsg::Queue {
                 items,
@@ -245,7 +246,7 @@ impl Watch {
     /// The push for a `valk notify`. Always sent, even with the app open: nothing in
     /// the app shows a notice. Its tag is its own, so notices don't replace each
     /// other; asking for you is urgent.
-    pub fn notice(&mut self, text: &str, sound: Option<NoticeSound>, now_ms: u64) -> Note {
+    fn notice(&mut self, text: &str, sound: Option<NoticeSound>, now_ms: u64) -> Note {
         Note {
             title: "Valkyrie".into(),
             body: text.into(),
@@ -265,7 +266,7 @@ impl Watch {
     }
 
     /// A new queue from the daemon. `visible`: a web app is on screen.
-    pub fn queue(&mut self, items: &[QueueItem], visible: bool, now_ms: u64) {
+    fn queue(&mut self, items: &[QueueItem], visible: bool, now_ms: u64) {
         self.queue_len = items.len();
         // Gone from the queue, or moved on: nothing to push for it.
         self.pending.retain(|id, p| {
@@ -323,7 +324,7 @@ impl Watch {
     /// Chats' unread replies (backlog #530): a new one is pending, as a session
     /// that needs you is. One read, or that the chat went on from, since its push
     /// is closed with the next push.
-    pub fn replies(&mut self, items: &[ChatReply], visible: bool, now_ms: u64) {
+    fn replies(&mut self, items: &[ChatReply], visible: bool, now_ms: u64) {
         let still = |key: &str, seq: u64| items.iter().any(|r| r.key == key && r.seq == seq);
         self.replies_new.retain(|(r, _)| still(&r.key, r.seq));
         let closing = &mut self.closing;
@@ -356,7 +357,7 @@ impl Watch {
     /// The reports of unattended runs (backlog #450): a new unread one pushes at
     /// once if its job's policy says so. One read since its push is closed with
     /// the next push. What was there when the server started isn't news.
-    pub fn reports(&mut self, items: &[RunReport]) -> Vec<Note> {
+    fn reports(&mut self, items: &[RunReport]) -> Vec<Note> {
         self.failed_len = items.iter().filter(|r| waits(r)).count();
         let closing = &mut self.closing;
         self.reports_shown.retain(|id| {
@@ -390,7 +391,7 @@ impl Watch {
     /// request, unless the app is on screen to show it. Each counts on the
     /// badge; one answered since its push is closed with the next push. What
     /// was there when the server started isn't news.
-    pub fn job_proposals(&mut self, items: &[JobProposal], visible: bool) -> Vec<Note> {
+    fn job_proposals(&mut self, items: &[JobProposal], visible: bool) -> Vec<Note> {
         self.jobs_len = items.len();
         let closing = &mut self.closing;
         self.jobs_shown.retain(|id| {
@@ -440,7 +441,7 @@ impl Watch {
     /// The disks running low (backlog #542): one that just started pushes at once,
     /// unless the app is on screen to show it. All of them are one row in the
     /// app, so one on the badge and one push, closed once every disk has room.
-    pub fn disks(&mut self, low: &[LowDisk], visible: bool, now_ms: u64) -> Option<Note> {
+    fn disks(&mut self, low: &[LowDisk], visible: bool, now_ms: u64) -> Option<Note> {
         self.disk_low = !low.is_empty();
         if !self.disk_low && std::mem::take(&mut self.disk_shown) {
             self.closing.push("disk".into());
@@ -491,13 +492,13 @@ impl Watch {
 
     /// How many moves the Inbox lists: counted on the badge, never pushed, since
     /// becoming your move is no news on its own (doc 14, backlog #359).
-    pub fn moves(&mut self, n: usize) {
+    fn moves(&mut self, n: usize) {
         self.moves_len = n;
     }
 
     /// The decisions waiting on review: new ones are pending, as
     /// sessions are, so you hear about them once you're away.
-    pub fn proposals(&mut self, items: &[Decision], visible: bool, now_ms: u64) {
+    fn proposals(&mut self, items: &[Decision], visible: bool, now_ms: u64) {
         let keys: std::collections::HashSet<_> = items
             .iter()
             .map(|d| (d.project.clone(), d.id, d.updated))
@@ -526,7 +527,7 @@ impl Watch {
     /// The ready items the supervisor offers to start: a new one is
     /// news once, after the same grace, so one you start or leave at once, or that
     /// the next look replaces, stays quiet.
-    pub fn launches(&mut self, offers: &[LaunchOffer], visible: bool, now_ms: u64) {
+    fn launches(&mut self, offers: &[LaunchOffer], visible: bool, now_ms: u64) {
         let ids: std::collections::HashSet<u64> = offers.iter().map(|o| o.id).collect();
         self.launches_new.retain(|(o, _)| ids.contains(&o.id));
         let closing = &mut self.closing;
@@ -550,7 +551,7 @@ impl Watch {
     /// The backlog's share of what waits on you, as the app counts it (#251): each
     /// ready item offered to start, and the items agents filed that nobody kept
     /// or dropped, one per repository.
-    pub fn records(&mut self, items: &[Item], launches: usize) {
+    fn records(&mut self, items: &[Item], launches: usize) {
         let filed: std::collections::HashSet<_> = items
             .iter()
             .filter(|i| i.status == ItemStatus::Proposed && !i.agent_filed())

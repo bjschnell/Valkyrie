@@ -28,7 +28,6 @@ use valkyrie_desktop::page::{self, Goes};
 use valkyrie_desktop::pair::Pairing;
 use valkyrie_desktop::start::{self, Valk};
 use valkyrie_desktop::watch::{self, Board, Event, Report, Source};
-use valkyrie_proto::SessionId;
 use valkyrie_proto::remote::{self, Host};
 
 const WINDOW: &str = "main";
@@ -133,13 +132,13 @@ fn main() {
                 let app = app.handle().clone();
                 tauri::async_runtime::spawn(async move { update(&app, false).await });
             }
-            // A click on a notification brings the window up on its session.
+            // A click on a notification brings the window up on its page.
             // Registered before the first one is shown: those shown before a
             // handler exists report nothing.
             let clicked = app.handle().clone();
             app.notification().on_action(move |performed| {
                 if performed.action_id() == "tap" {
-                    open(&clicked, host_of(performed), session_of(performed));
+                    open(&clicked, host_of(performed), page_of(performed));
                 }
             })?;
             let app = app.handle().clone();
@@ -708,30 +707,30 @@ fn say(app: &AppHandle, what: &str) {
     app.dialog().message(what).title(NAME).show(|_| {});
 }
 
-/// Where a notification keeps the session it is about, for its click.
-const SESSION: &str = "session";
-/// Where it keeps the machine that session is on, when it isn't this one.
+/// Where a notification keeps the page its click opens (`watch::opens`).
+const PAGE: &str = "page";
+/// Where it keeps the machine that page is on, when it isn't this one.
 const HOST: &str = "host";
 
-/// The session a clicked notification is about, if it is about one.
-fn session_of(performed: &tauri_plugin_notification::ActionPerformed) -> Option<SessionId> {
-    let session = performed.notification()?.extra().get(SESSION)?;
-    SessionId::try_from(session.as_u64()?).ok()
+/// The page a clicked notification opens, if it names one of the web app's.
+fn page_of(performed: &tauri_plugin_notification::ActionPerformed) -> Option<String> {
+    let page = performed.notification()?.extra().get(PAGE)?.as_str()?;
+    page.starts_with("#/").then(|| page.to_owned())
 }
 
-/// The machine a clicked notification's session is on: `None` for this one,
+/// The machine a clicked notification's page is on: `None` for this one,
 /// or for a name that isn't a host.
 fn host_of(performed: &tauri_plugin_notification::ActionPerformed) -> Option<Host> {
     let host = performed.notification()?.extra().get(HOST)?;
     Host::parse(host.as_str()?).ok()
 }
 
-/// Brings `host`'s window up (this computer's for `None`), on `session` when
-/// there is one. The page routes by its hash (`#/s/12`), so it opens the
-/// session as a link to it would. Before the page has loaded there is nothing
+/// Brings `host`'s window up (this computer's for `None`), on `page` when
+/// there is one. The web app routes by its hash (`#/s/12`), so it opens the
+/// page as a link to it would. Before the page has loaded there is nothing
 /// to route, and the window just comes up. A host whose window has closed since
 /// is connected to again.
-fn open(app: &AppHandle, host: Option<Host>, session: Option<SessionId>) {
+fn open(app: &AppHandle, host: Option<Host>, page: Option<String>) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
         let label = match &host {
@@ -747,8 +746,11 @@ fn open(app: &AppHandle, host: Option<Host>, session: Option<SessionId>) {
                 label
             }
         };
-        if let (Some(session), Some(window)) = (session, app.get_webview_window(&label)) {
-            let _ = window.eval(format!("location.hash = '#/s/{session}';"));
+        if let (Some(page), Some(window)) = (page, app.get_webview_window(&label)) {
+            // As a JSON string: a chat's key comes from the daemon, maybe another
+            // machine's, and must not end the script's own string.
+            let page = serde_json::Value::from(page);
+            let _ = window.eval(format!("location.hash = {page};"));
         }
     });
 }
@@ -768,13 +770,14 @@ fn window_of(app: &AppHandle, host: &Host) -> Option<String> {
 fn told(app: &AppHandle, board: &mut Board, from: Option<Host>, event: Event) {
     tracing::debug!(host = ?from, ?event, "from a daemon");
     if let Event::Notify(note) = event {
+        let page = watch::opens(&note);
         let mut builder = app
             .notification()
             .builder()
             .title(watch::titled(from.as_ref(), &note.title))
             .body(note.body);
-        if let Some(session) = note.session {
-            builder = builder.extra(SESSION, session);
+        if let Some(page) = page {
+            builder = builder.extra(PAGE, page);
         }
         if let Some(host) = &from {
             builder = builder.extra(HOST, host.as_str());
@@ -818,38 +821,30 @@ mod tests {
     }
 
     #[test]
-    fn a_clicked_notification_names_its_session() {
+    fn a_clicked_notification_names_its_page() {
+        let page = |extra| page_of(&clicked(extra));
         assert_eq!(
-            session_of(&clicked(serde_json::json!({ "session": 12 }))),
-            Some(12)
+            page(serde_json::json!({ "page": "#/report/7" })).as_deref(),
+            Some("#/report/7")
         );
-        // `valk notify` says something about no session: the window just comes up.
-        assert_eq!(session_of(&clicked(serde_json::json!({}))), None);
-        assert_eq!(
-            session_of(&clicked(serde_json::json!({ "session": "12" }))),
-            None
-        );
-        assert_eq!(
-            session_of(&clicked(serde_json::json!({ "session": -1 }))),
-            None
-        );
-        assert_eq!(
-            session_of(&clicked(
-                serde_json::json!({ "session": u64::from(u32::MAX) + 1 })
-            )),
-            None
-        );
+        // `valk notify` is about no page: the window just comes up.
+        assert_eq!(page(serde_json::json!({})), None);
+        assert_eq!(page(serde_json::json!({ "page": 12 })), None);
+        assert_eq!(page(serde_json::json!({ "page": "https://x.test/" })), None);
     }
 
     #[test]
     fn a_clicked_notification_names_its_machine() {
         assert_eq!(
             host_of(&clicked(
-                serde_json::json!({ "session": 3, "host": "me@box" })
+                serde_json::json!({ "page": "#/s/3", "host": "me@box" })
             )),
             Some(Host::parse("me@box").unwrap())
         );
-        assert_eq!(host_of(&clicked(serde_json::json!({ "session": 3 }))), None);
+        assert_eq!(
+            host_of(&clicked(serde_json::json!({ "page": "#/s/3" }))),
+            None
+        );
         // Nothing `ssh` could read as an option, whatever the notification holds.
         assert_eq!(
             host_of(&clicked(serde_json::json!({ "host": "-oProxyCommand=sh" }))),

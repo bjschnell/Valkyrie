@@ -6,9 +6,11 @@
 //! notifications say which machine they're from.
 //!
 //! When to notify is the web app's rule for a phone's push
-//! (`valkyrie_web::notify`), with the window in front standing for an app on
-//! screen: nothing while you're looking at the window or typing into a
-//! session, and each thing once.
+//! (`valkyrie_web::notify`, all of it through `Watch::take`), with the window in
+//! front standing for an app on screen: a session, a reply, a decision or a ready
+//! item waits until you're neither looking at the window nor typing into a
+//! session; a job's report and a `valk notify` show at once, as do a proposed job
+//! and a low disk unless the window is in front. Each thing once.
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
@@ -61,7 +63,7 @@ pub enum Event {
     Outdated,
     /// How many sessions need you: the number on the tray icon.
     Count(usize),
-    /// Show this; clicking it opens `Note::session`.
+    /// Show this; clicking it opens `opens`.
     Notify(Note),
     /// Not followed any more: another machine's window closed. Never sent by
     /// `run`; whoever stops it says so.
@@ -78,29 +80,18 @@ pub struct Tray {
 impl Tray {
     /// What a push from the daemon changes. `front`: the window is in front.
     pub fn on(&mut self, msg: &ServerMsg, front: bool, now_ms: u64) -> Vec<Event> {
-        match msg {
-            ServerMsg::Queue { items, .. } => {
-                self.watch.queue(items, front, now_ms);
-                if self.count == Some(items.len()) {
-                    return Vec::new();
-                }
-                self.count = Some(items.len());
-                vec![Event::Count(items.len())]
-            }
-            ServerMsg::Proposals { items } => {
-                self.watch.proposals(items, front, now_ms);
-                Vec::new()
-            }
-            ServerMsg::Items { launches, .. } => {
-                self.watch.launches(launches, front, now_ms);
-                Vec::new()
-            }
-            // A `valk notify` is for you wherever you are looking.
-            ServerMsg::Notice { text, sound, .. } => {
-                vec![Event::Notify(self.watch.notice(text, *sound, now_ms))]
-            }
-            _ => Vec::new(),
+        // Every message, not a list of them here: what the phone hears of, this
+        // does too (backlog #647).
+        let notes = self.watch.take(msg, front, now_ms);
+        let mut events = Vec::new();
+        if let ServerMsg::Queue { items, .. } = msg
+            && self.count != Some(items.len())
+        {
+            self.count = Some(items.len());
+            events.push(Event::Count(items.len()));
         }
+        events.extend(notes.into_iter().map(Event::Notify));
+        events
     }
 
     /// Something waits that may be worth a notification once you're away.
@@ -377,6 +368,16 @@ impl Board {
     }
 }
 
+/// Where a click on `note` takes the window, as the page's hash: its session, or
+/// the page it names (a report, a chat). `None` just brings the window up.
+pub fn opens(note: &Note) -> Option<String> {
+    match (note.session, &note.url) {
+        (Some(id), _) => Some(format!("#/s/{id}")),
+        (None, Some(url)) => url.strip_prefix('/').map(str::to_owned),
+        (None, None) => None,
+    }
+}
+
 /// A notification's title, saying which machine it's from when it isn't
 /// this one.
 pub fn titled(from: Option<&Host>, title: &str) -> String {
@@ -389,7 +390,10 @@ pub fn titled(from: Option<&Host>, title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use valkyrie_proto::{AgentState, AgentStatus, AskKind, NoticeSound, QueueItem, SessionId};
+    use valkyrie_proto::{
+        AgentState, AgentStatus, AskKind, ChatReply, Job, JobEnv, JobProposal, JobRun, LowDisk,
+        NoticeSound, PushPolicy, QueueItem, RunReport, SessionId,
+    };
 
     fn item(session: SessionId, seq: u64) -> QueueItem {
         QueueItem {
@@ -452,6 +456,7 @@ mod tests {
         let notes = tray.due(14 * MINUTE, 11 * MINUTE, false);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].session, Some(1));
+        assert_eq!(opens(&notes[0]).as_deref(), Some("#/s/1"));
         // Once.
         assert_eq!(tray.due(20 * MINUTE, 11 * MINUTE, false), []);
     }
@@ -479,6 +484,143 @@ mod tests {
             panic!("{events:?}");
         };
         assert_eq!((note.body.as_str(), note.session), ("deploy done", None));
+        assert_eq!(opens(note), None);
+    }
+
+    /// The notifications among `events`.
+    fn notes(events: Vec<Event>) -> Vec<Note> {
+        let note = |e| match e {
+            Event::Notify(note) => Some(note),
+            _ => None,
+        };
+        events.into_iter().filter_map(note).collect()
+    }
+
+    // One test per kind the phone's push has beside sessions, decisions, ready
+    // items and notices (backlog #647).
+
+    #[test]
+    fn a_chats_reply_notifies_once_you_are_away() {
+        let replies = |replies: Vec<ChatReply>| ServerMsg::Queue {
+            items: Vec::new(),
+            moves: Vec::new(),
+            replies,
+        };
+        let reply = ChatReply {
+            key: "1-1".into(),
+            name: "weekend plans".into(),
+            text: "Try the coast".into(),
+            seq: 2,
+        };
+        let mut tray = Tray::default();
+        tray.on(&replies(vec![]), false, 0);
+        // Never at once, and never on the count: it waits on nobody.
+        assert_eq!(tray.on(&replies(vec![reply]), false, 10 * MINUTE), []);
+        assert!(tray.waiting());
+        assert_eq!(tray.due(11 * MINUTE, 11 * MINUTE - 1000, false), []);
+        let due = tray.due(14 * MINUTE, 11 * MINUTE, false);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].title, "weekend plans · replied");
+        assert_eq!(due[0].body, "Try the coast");
+        assert_eq!(opens(&due[0]).as_deref(), Some("#/chat/p/1-1"));
+        assert_eq!(tray.due(20 * MINUTE, 11 * MINUTE, false), []);
+    }
+
+    #[test]
+    fn a_failed_job_notifies_at_once() {
+        let failed = RunReport {
+            id: 3,
+            job: "mail".into(),
+            job_name: None,
+            session: 7,
+            started: 0,
+            cwd: "/".into(),
+            agent: "claude".into(),
+            ok: false,
+            why: Some("asked a question".into()),
+            message: "Which inbox?".into(),
+            at_ms: 0,
+            read: false,
+            push: PushPolicy::OnFailure,
+            place: Default::default(),
+            waiting: true,
+        };
+        let mut tray = Tray::default();
+        tray.on(&ServerMsg::Reports { items: vec![] }, false, 0);
+        let msg = ServerMsg::Reports {
+            items: vec![failed],
+        };
+        let told = notes(tray.on(&msg, false, 1));
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].title, "mail · asked a question");
+        assert_eq!(told[0].body, "Which inbox?");
+        assert_eq!(opens(&told[0]).as_deref(), Some("#/report/3"));
+        assert_eq!(notes(tray.on(&msg, false, 2)), []);
+    }
+
+    #[test]
+    fn a_proposed_job_notifies_unless_the_window_shows_it() {
+        let proposal = |id: u64| JobProposal {
+            id,
+            job: Job {
+                name: format!("job{id}"),
+                cron: "@daily".into(),
+                folder: "/h".into(),
+                profile: None,
+                push: Default::default(),
+                timeout_secs: None,
+                paused: false,
+                quiet: false,
+                reports: None,
+                run: JobRun::Command {
+                    argv: vec!["true".into()],
+                    env: JobEnv::Inherit,
+                },
+            },
+            was: None,
+            by: "claude".into(),
+            session: None,
+            session_name: None,
+            made_ms: 0,
+        };
+        let jobs = |ids: &[u64]| ServerMsg::Jobs {
+            jobs: Vec::new(),
+            proposals: ids.iter().map(|id| proposal(*id)).collect(),
+        };
+        let mut tray = Tray::default();
+        tray.on(&jobs(&[]), false, 0);
+        let told = notes(tray.on(&jobs(&[1]), false, 1));
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].title, "A new job: job1, to approve");
+        assert_eq!(notes(tray.on(&jobs(&[1, 2]), true, 2)), []);
+    }
+
+    #[test]
+    fn a_low_disk_notifies_once_not_again_for_its_toast() {
+        let disk = |paths: &[&str]| ServerMsg::Disk {
+            low: paths
+                .iter()
+                .map(|p| LowDisk {
+                    path: p.into(),
+                    free: 8_200_000_000,
+                    total: 1_800_000_000_000,
+                })
+                .collect(),
+        };
+        let toast = ServerMsg::Notice {
+            text: "Disk low".into(),
+            sound: None,
+            disk: true,
+        };
+        let mut tray = Tray::default();
+        tray.on(&disk(&[]), false, 0);
+        let told = notes(tray.on(&disk(&["/a"]), false, 1));
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].title, "Disk low");
+        // The daemon says it as a toast too.
+        assert_eq!(notes(tray.on(&toast, false, 2)), []);
+        // In front, the window shows it.
+        assert_eq!(notes(tray.on(&disk(&["/a", "/b"]), true, 3)), []);
     }
 
     fn label(tooltip: &str, title: Option<&str>) -> Label {
