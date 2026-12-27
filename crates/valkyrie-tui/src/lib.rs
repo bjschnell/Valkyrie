@@ -14576,10 +14576,9 @@ mod tests {
             .collect();
         let all = text.join("\n");
         assert!(
-            all.contains("mail  0 7 * * *") && all.contains("never"),
+            all.contains("Every day at 07:00 · no next run · hasn't run yet"),
             "{all}"
         );
-        assert!(all.contains("claude haiku as inherit · quiet"), "{all}");
         assert!(all.contains("n new job"), "{all}");
 
         app.on_input(b"\rrp".to_vec()).await;

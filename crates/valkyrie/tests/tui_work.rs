@@ -237,7 +237,7 @@ fn a_failed_job_is_read_and_replied_to_from_home() {
     t.press(&form, &["● a command", "bin/sweep"]);
     t.press("\r", &["None yet: r runs it now."]);
     t.press("r", &["Runs · 1", "failed"]);
-    t.press(ESC, &["Jobs · 1", "last exited 2"]);
+    t.press(ESC, &["Jobs · 1", "last run failed: exited 2"]);
     t.press(ESC, &["Home · 1 needs you", "sweep", "no space left"]);
     t.press(
         "\r",

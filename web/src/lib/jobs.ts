@@ -7,12 +7,7 @@ import type { Job, JobEnv, JobRunRecord, JobView, PushPolicy, RunUsage, SessionI
 import { HOME, reach, UNPAIRED, type Reach } from "./fleet";
 import type { Status } from "../net/conn";
 import { atHost } from "./routes";
-
-/** What a job runs, in a line: "claude haiku as inherit", or its command. */
-export function describeRun(job: Job): string {
-  const r = job.run;
-  return r.kind === "agent" ? `${agentModel(job)} as ${envLabel(r.env)}` : joinArgv(r.argv);
-}
+import { cronWords, nextWords } from "./schedule";
 
 /** An agent job's agent and model, and its fallback as `valk jobs list` says
  * it: "pi lan/qwen (fallback claude-haiku-5-5)". Empty for a command job. */
@@ -89,6 +84,27 @@ export function when(ms: number): string {
 
 /** When it fires next: "next Thu 18 Dec 07:00", "paused" or "never". */
 export const nextLine = (v: JobView) => (v.job.paused ? "paused" : v.next_ms != null ? `next ${when(v.next_ms)}` : "never");
+
+/** When a job runs, in words, or its cron line where words won't do. */
+export const schedule = (j: Job) => cronWords(j.cron) ?? j.cron;
+
+/** What a job's row says after its schedule: when it's next (or that it's
+ * paused), then how its last run went. */
+export function rowLine(v: JobView, now: number): string {
+  const next = v.job.paused ? "paused" : v.next_ms != null ? nextWords(v.next_ms - now) : "no next run";
+  if (v.job.paused && !v.last) return next;
+  return `${next} · ${lastLine(v.last)}`;
+}
+
+/** How a job's last run went: "last run ok", "last run failed: exited 1". */
+export function lastLine(r: JobRunRecord | null | undefined): string {
+  if (!r) return "hasn't run yet";
+  const s = runState(r);
+  if (s !== "failed") return s === "ok" ? "last run ok" : "running now";
+  if (!r.why) return "last run failed";
+  // These say how it went by themselves, and some aren't failures.
+  return /^(skipped|lost|couldn't start|asked a question|stopped for a permission|waits for input)/.test(r.why) ? `last run ${r.why}` : `last run failed: ${r.why}`;
+}
 
 /** Retry is for a job whose last finished run failed. */
 export const canRetry = (v: JobView) => v.last != null && runState(v.last) === "failed";
