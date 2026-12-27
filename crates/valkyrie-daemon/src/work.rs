@@ -444,10 +444,12 @@ fn parse_pr(v: &Value) -> Pr {
         .filter(|c| is(c, &["SUCCESS"]))
         .map(|c| name(c))
         .collect();
+    let runs = workflow_runs(&rollup);
     let failed = rollup
         .iter()
         .filter(|c| is(c, FAILED))
         .filter(|c| !(is(c, &["CANCELLED"]) && passed.contains(&name(c))))
+        .filter(|c| !superseded(c, &runs))
         .map(|c| {
             let url = text(c, &["detailsUrl", "targetUrl"]);
             Check {
@@ -484,6 +486,111 @@ fn parse_pr(v: &Value) -> Pr {
         settled,
         author: v["author"]["login"].as_str().unwrap_or("").to_owned(),
     }
+}
+
+/// One GitHub Actions run's checks on a commit, without the ones it skipped: those
+/// say nothing, and their times are off by a second.
+struct WorkflowRun<'a> {
+    workflow: &'a str,
+    id: u64,
+    checks: Vec<&'a Value>,
+}
+
+/// The checks on a commit by the Actions run they came from. GitHub lists every
+/// run's, not only the newest's.
+fn workflow_runs<'a>(rollup: &[&'a Value]) -> Vec<WorkflowRun<'a>> {
+    let mut runs: Vec<WorkflowRun> = Vec::new();
+    for &c in rollup {
+        let Some(id) = c["detailsUrl"].as_str().and_then(actions_run) else {
+            continue;
+        };
+        if c["conclusion"] == "SKIPPED" {
+            continue;
+        }
+        match runs.iter_mut().find(|r| r.id == id) {
+            Some(run) => run.checks.push(c),
+            None => runs.push(WorkflowRun {
+                workflow: c["workflowName"].as_str().unwrap_or(""),
+                id,
+                checks: vec![c],
+            }),
+        }
+    }
+    runs
+}
+
+/// A check's `startedAt` or `completedAt`. All are UTC in one format, so they
+/// compare as text; `gh` prints year 1 for one that hasn't happened.
+fn check_time<'a>(check: &'a Value, key: &str) -> Option<&'a str> {
+    check[key]
+        .as_str()
+        .filter(|t| !t.is_empty() && !t.starts_with("0001-"))
+}
+
+impl WorkflowRun<'_> {
+    fn started(&self) -> Option<&str> {
+        self.checks
+            .iter()
+            .filter_map(|c| check_time(c, "startedAt"))
+            .min()
+    }
+
+    /// When its last check finished; `None` while one hasn't.
+    fn ended(&self) -> Option<&str> {
+        let ends: Option<Vec<&str>> = self
+            .checks
+            .iter()
+            .map(|c| check_time(c, "completedAt"))
+            .collect();
+        ends?.into_iter().max()
+    }
+
+    fn check(&self, name: &Value) -> Option<&Value> {
+        self.checks.iter().copied().find(|c| c["name"] == *name)
+    }
+
+    /// The failed check that ran after all the others and so sums the run up, as
+    /// this repository's `CI Pass` does.
+    fn failed_gate(&self) -> Option<&Value> {
+        self.checks.iter().copied().find(|gate| {
+            let start = check_time(gate, "startedAt");
+            gate["conclusion"] == "FAILURE"
+                && self.checks.len() > 1
+                && self
+                    .checks
+                    .iter()
+                    .filter(|c| c["name"] != gate["name"])
+                    .all(|c| check_time(c, "completedAt").is_some_and(|end| Some(end) <= start))
+        })
+    }
+}
+
+/// Whether a later run of the same workflow on the same commit replaced this
+/// check's result (#705), as GitHub's own merge check has it: it ran the check
+/// again, or it passed the gate the check's run failed (a job only the older run
+/// had, such as macOS before its label came off). A run that overlaps isn't later:
+/// a push and its pull request each run CI, and a failure in either counts (#83).
+fn superseded(check: &Value, runs: &[WorkflowRun]) -> bool {
+    let Some(run) = check["detailsUrl"]
+        .as_str()
+        .and_then(actions_run)
+        .and_then(|id| runs.iter().find(|r| r.id == id))
+    else {
+        return false;
+    };
+    let Some(ended) = run.ended() else {
+        return false;
+    };
+    let gate = run.failed_gate();
+    runs.iter()
+        .filter(|r| r.id != run.id && r.workflow == run.workflow)
+        .filter(|r| r.started().is_some_and(|started| started >= ended))
+        .any(|later| {
+            later.check(&check["name"]).is_some()
+                || gate
+                    .and_then(|g| later.check(&g["name"]))
+                    .is_some_and(|g| g["conclusion"] == "SUCCESS")
+        })
 }
 
 /// The run id in a GitHub Actions link (`…/actions/runs/<id>/job/<job>`), on
@@ -898,6 +1005,108 @@ mod tests {
             failed(json!([run("CANCELLED"), lint])),
             ["test / rust (macos-latest)"]
         );
+    }
+
+    /// GitHub keeps every run's checks on a commit; only the newest word on each
+    /// counts (#705). Times and names are from pull request #661.
+    #[test]
+    fn a_later_run_on_the_same_commit_replaces_an_older_ones_failures() {
+        let check = |run: u64, name: &str, conclusion: &str, start: &str, end: &str| {
+            let status = if conclusion.is_empty() {
+                "IN_PROGRESS"
+            } else {
+                "COMPLETED"
+            };
+            let at = |t: &str| match t {
+                "" => "0001-01-01T00:00:00Z".to_owned(),
+                t => format!("2026-12-27T{t}Z"),
+            };
+            json!({"__typename": "CheckRun", "workflowName": "test", "name": name,
+                   "status": status, "conclusion": conclusion,
+                   "startedAt": at(start), "completedAt": at(end),
+                   "detailsUrl": format!("https://github.com/o/r/actions/runs/{run}/job/1")})
+        };
+        let failed = |runs: &[&[Value]]| match parse_pr(&json!({
+            "state": "OPEN", "url": "u", "statusCheckRollup": runs.concat()
+        })) {
+            Pr::Open { failed, .. } => failed.into_iter().map(|c| c.name).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        // The macos label comes off mid-run: the run is cancelled, and its gate fails.
+        let cancelled = [
+            check(1, "plan", "SUCCESS", "07:13:33", "07:13:36"),
+            check(1, "rust", "CANCELLED", "07:13:43", "07:15:28"),
+            check(1, "rust (macos)", "CANCELLED", "07:13:40", "07:15:31"),
+            check(1, "CI Pass", "FAILURE", "07:15:37", "07:15:39"),
+        ];
+        assert_eq!(
+            failed(&[&cancelled]),
+            ["test / rust", "test / rust (macos)", "test / CI Pass"]
+        );
+        let green = [
+            check(2, "plan", "SUCCESS", "07:15:47", "07:15:50"),
+            check(2, "rust", "SUCCESS", "07:15:55", "07:20:10"),
+            check(2, "CI Pass", "SUCCESS", "07:21:16", "07:21:19"),
+        ];
+        assert!(failed(&[&cancelled, &green]).is_empty());
+        assert!(failed(&[&green, &cancelled]).is_empty());
+
+        // The same for a macOS job that failed.
+        let red = [
+            check(1, "rust", "SUCCESS", "07:13:43", "07:15:28"),
+            check(1, "rust (macos)", "FAILURE", "07:13:40", "07:15:31"),
+            check(1, "CI Pass", "FAILURE", "07:15:37", "07:15:39"),
+        ];
+        assert!(failed(&[&red, &green]).is_empty());
+
+        // While the later run goes, a check it hasn't got to yet still counts.
+        let going = [
+            check(2, "rust", "", "07:15:55", ""),
+            check(2, "plan", "SUCCESS", "07:15:47", "07:15:50"),
+        ];
+        assert_eq!(
+            failed(&[&red, &going]),
+            ["test / rust (macos)", "test / CI Pass"]
+        );
+
+        // An unrelated label starts a run that skips everything: it clears nothing.
+        let ignored = [
+            check(3, "rust", "SKIPPED", "07:30:42", "07:30:41"),
+            check(3, "rust (macos)", "SKIPPED", "07:30:42", "07:30:41"),
+            check(3, "Label ignored", "SUCCESS", "07:30:46", "07:30:49"),
+        ];
+        assert_eq!(
+            failed(&[&red, &ignored]),
+            ["test / rust (macos)", "test / CI Pass"]
+        );
+
+        // The later run's own failure counts, once.
+        let red_again = [
+            check(4, "rust", "FAILURE", "07:40:00", "07:41:00"),
+            check(4, "CI Pass", "FAILURE", "07:41:05", "07:41:06"),
+        ];
+        assert_eq!(
+            failed(&[&green, &red_again]),
+            ["test / rust", "test / CI Pass"]
+        );
+
+        // A push and its pull request run side by side: neither replaces the other.
+        let beside = [
+            check(5, "rust", "SUCCESS", "07:13:50", "07:16:00"),
+            check(5, "CI Pass", "SUCCESS", "07:16:05", "07:16:06"),
+        ];
+        assert_eq!(
+            failed(&[&red, &beside]),
+            ["test / rust (macos)", "test / CI Pass"]
+        );
+
+        // No gate to go by: a job the later run doesn't have stays red.
+        let ungated = [
+            check(1, "rust (macos)", "FAILURE", "07:13:40", "07:15:31"),
+            check(1, "lint", "FAILURE", "07:13:41", "07:14:00"),
+        ];
+        let lint = [check(2, "lint", "SUCCESS", "07:15:47", "07:15:50")];
+        assert_eq!(failed(&[&ungated, &lint]), ["test / rust (macos)"]);
     }
 
     /// A read is settled once every check finished and GitHub knows whether it
