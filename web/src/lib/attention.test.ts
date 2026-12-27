@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, memoryLine, memoryWhy, moveDo, moveOpens, needsBlocks, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import { attention, bytes, diskLine, filedLine, memoryLine, memoryWhy, moveDo, moveOpens, needsBlocks, needsCount, entryLine, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
 import { HOME } from "./fleet";
 import type { AgentState, Decision, Door, Item, JobProposal, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
 
@@ -53,18 +53,45 @@ describe("attention", () => {
     // Same ids and paths on both machines: no row stands in for the other's.
     expect(new Set(got.map((a) => a.key)).size).toBe(10);
     const far = got.filter((a) => a.kind !== "disk" && a.host === "box");
-    expect(far.map((a) => a.key)).toEqual(["mship:ship #4@box", "l/r/api:1@box", "d/r/api#7@box", "j3@box", "f/r/api@box"]);
-    for (const a of far) if (a.kind === "decide" || a.kind === "filed") expect(recordLine(a).where).toMatch(/(^| · )on box$/);
+    expect(far.map((a) => a.key)).toEqual(["mship:ship #4@box", "decide@box", "j3@box", "f/r/api@box", "ready@box"]);
+    for (const a of far) if (a.kind === "decide" || a.kind === "ready" || a.kind === "job" || a.kind === "filed") expect(recordLine(a).where).toMatch(/(^| · )on box$/);
     for (const a of got) if (a.kind === "decide" && a.host === "") expect(recordLine(a).where).not.toMatch(/(^| )on /);
   });
-  it("orders Ask, Stuck, Done, Decide, Filed, oldest first within each", () => {
+  it("orders Ask, Stuck, Done, Decide, Filed, Ready, oldest first within each", () => {
     const got = list({
       queue: [q(1, "review_ready", 5), q(2, "needs_input", 9), q(3, "blocked", 1), q(4, "needs_input", 3)],
       proposals: [decision(7, 2)],
       launches: [offer(1, 1)],
       items: [item(10, "/r/web", 0)],
     });
-    expect(got.map((a) => a.key)).toEqual(["s4", "s2", "s3", "s1", "l/r/api:1", "d/r/api#7", "f/r/web"]);
+    expect(got.map((a) => a.key)).toEqual(["s4", "s2", "s3", "s1", "decide", "f/r/web", "ready"]);
+  });
+
+  it("folds decisions and offers to start into a row each per host, oldest first inside (#687)", () => {
+    const got = list({
+      proposals: [decision(7, 9), decision(8, 2)],
+      launches: [offer(1, 4), offer(2, 3)],
+      far: [{ host: "box", queue: [], proposals: [decision(7, 1)], launches: [], items: [] }],
+    });
+    expect(got.map((a) => ("list" in a ? [a.key, a.since, a.list.map((e) => e.key)] : a.key))).toEqual([
+      ["decide@box", 1000, ["d/r/api#7@box"]],
+      ["decide", 2000, ["d/r/api#8", "d/r/api#7"]],
+      ["ready", 3000, ["l/r/api:2", "l/r/api:1"]],
+    ]);
+  });
+
+  // The same as `the_badge_counts_everything_the_app_counts` in notify.rs, and the
+  // TUI's `one_count_is_shown_the_same_everywhere`.
+  it("counts what's in a batched row, and offers to start not at all (#687)", () => {
+    const got = list({
+      queue: [q(1, "needs_input", 0)],
+      proposals: [decision(1, 0), decision(2, 0)],
+      launches: [offer(1, 1)],
+      items: [item(1, "/r/api", 0), item(2, "/r/api", 0), item(3, "/r/web", 0), item(4, "/r/api", 0, { filed_by: [1, 9], taken: [9] }), item(5, "/r/web", 0, { status: "open" })],
+    });
+    expect(needsCount(got)).toBe(6);
+    expect(needsCount(list({ launches: [offer(1, 1), offer(2, 1)] }))).toBe(0);
+    expect(needsCount(list({ far: [{ host: "box", queue: [], proposals: [decision(1, 0), decision(2, 0)], launches: [offer(1, 1)], items: [] }] }))).toBe(2);
   });
 
   it("batches agent-filed items per repository, one row each", () => {
@@ -96,7 +123,7 @@ describe("moves (#359)", () => {
       moves: [mv("approve", "approve plan (doc 20)", { to: "doc", id: 20 }, 9), mv("merge", "merge PR #12", { to: "pr", url: "https://g/o/r/pull/12" }, 1)],
       proposals: [decision(7, 0)],
     });
-    expect(got.map((a) => a.key)).toEqual(["s1", "mapprove:approve plan (doc 20)", "mmerge:merge PR #12", "d/r/api#7"]);
+    expect(got.map((a) => a.key)).toEqual(["s1", "mapprove:approve plan (doc 20)", "mmerge:merge PR #12", "decide"]);
     expect(waitingSessions(got)).toEqual([1]);
   });
 
@@ -177,21 +204,22 @@ describe("filedLine", () => {
 describe("recordLine", () => {
   // #338: a decision an agent proposed and a ready item the supervisor offers
   // used to share one violet square and read alike; kinds are words (UI rule 4).
-  it("names each record's kind in a word of its own", () => {
+  it("says each record's kind in words of its own", () => {
     const got = list({
       proposals: [decision(7, 2)],
       launches: [offer(1, 1)],
       items: [item(10, "/r/web", 0)],
       disk: { low: [{ path: "/srv", free: 1, total: 2 }], since: 0 },
     });
-    const words = got.map((a) => (a.kind === "decide" || a.kind === "filed" || a.kind === "disk" ? recordLine(a).word : ""));
-    expect(words).toEqual(["Disk low", "Ready", "Decision", "Filed"]);
+    const names = got.map((a) => (a.kind === "decide" || a.kind === "ready" || a.kind === "filed" || a.kind === "disk" ? recordLine(a).name : ""));
+    expect(names).toEqual(["Disk low", "1 decision to review", "1 item to accept · web", "1 ready to start"]);
   });
 
   it("says what a ready item is: a backlog item to start, not a decision", () => {
     const [a] = list({ launches: [{ ...offer(1, 1), title: "Fix login", number: 42, why: "next in the backlog" }] });
-    if (a.kind !== "decide") throw new Error(a.kind);
-    expect(recordLine(a)).toEqual({ word: "Ready", name: "Fix login", where: "api#42", ask: "start it? · next in the backlog" });
+    if (a.kind !== "ready") throw new Error(a.kind);
+    expect(recordLine(a)).toMatchObject({ name: "1 ready to start", ask: "api#42 Fix login" });
+    expect(entryLine(a.list[0])).toEqual({ name: "Fix login", where: "api#42", ask: "start it? · next in the backlog" });
   });
 });
 

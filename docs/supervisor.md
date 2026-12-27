@@ -320,7 +320,7 @@ valk supervise orchestrator            # start it (or find the one running); pri
 valk supervise orchestrator --attach   # and open it in the TUI
 ```
 
-- **Web:** **Start the orchestrator** at the top of Home (`O`). It's also on the phone's
+- **Web:** **Start the orchestrator** under Needs you on Home (`O`). It's also on the phone's
   New session screen, on History → Supervisor, and in the command palette (`Ctrl+K`),
   which finds it by "orchestrator" or "supervisor".
 - **TUI:** **Start the orchestrator** under New session on Home, or `O` from any row

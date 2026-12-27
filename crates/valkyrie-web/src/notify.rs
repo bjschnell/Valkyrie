@@ -224,7 +224,7 @@ impl Watch {
             }
             ServerMsg::Proposals { items } => self.proposals(items, visible, now_ms),
             ServerMsg::Items { items, launches } => {
-                self.records(items, launches.len());
+                self.records(items);
                 self.launches(launches, visible, now_ms);
             }
             ServerMsg::Reports { items } => return self.reports(items),
@@ -549,18 +549,16 @@ impl Watch {
     }
 
     /// The backlog's share of what waits on you, as the app counts it (#251): each
-    /// ready item offered to start, and the items agents filed that nobody kept
-    /// or dropped, one per repository.
-    fn records(&mut self, items: &[Item], launches: usize) {
-        let filed: std::collections::HashSet<_> = items
+    /// item agents filed that nobody kept or dropped. Not the ready items offered
+    /// to start: nothing is blocked on them (#687).
+    fn records(&mut self, items: &[Item]) {
+        self.records_len = items
             .iter()
             .filter(|i| i.status == ItemStatus::Proposed && !i.agent_filed())
-            .map(|i| i.project.clone())
-            .collect();
-        self.records_len = launches + filed.len();
+            .count();
     }
 
-    /// The app icon's badge: the attention queue's length, as the open app shows it.
+    /// The app icon's badge: how many wait on you, as the open app counts them.
     pub(crate) fn badge(&self) -> usize {
         self.queue_len
             + self.moves_len
@@ -1338,8 +1336,8 @@ mod tests {
         let mut w = Watch::default();
         w.queue(&[item(1, AgentState::NeedsInput, 1, false)], false, 0);
         w.proposals(&[decision(1, "a"), decision(2, "b")], false, 0);
-        // Filed by agents: one row per repository. One an agent took for its own
-        // work isn't waiting on you, nor is one you kept.
+        // Each item agents filed counts. One an agent took for its own work isn't
+        // waiting on you, nor is one you kept.
         let mut taken = backlog(4, "/r/api", ItemStatus::Proposed);
         (taken.filed_by, taken.taken) = (Some((1, 9)), vec![9]);
         let items = [
@@ -1349,10 +1347,17 @@ mod tests {
             taken,
             backlog(5, "/r/web", ItemStatus::Open),
         ];
-        w.records(&items, 1);
-        // 1 session + 2 decisions + 2 filed rows + 1 launch.
+        let launches = vec![
+            serde_json::from_str(
+                r#"{"id":1,"project":"/r/api","item":9,"number":9,"title":"t","agent":"claude","why":"next","made":1}"#,
+            )
+            .unwrap(),
+        ];
+        let items = items.to_vec();
+        w.take(&ServerMsg::Items { items, launches }, false, 0);
+        // 1 session + 2 decisions + 3 filed items, and not the offer to start (#687).
         assert_eq!(w.notice("x", None, 1).badge, 6);
-        w.records(&[], 0);
+        w.records(&[]);
         w.proposals(&[], false, 0);
         assert_eq!(w.notice("x", None, 1).badge, 1);
     }

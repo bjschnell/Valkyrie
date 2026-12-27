@@ -1213,8 +1213,8 @@ html.with-tabs .offline-banner {
   background: var(--blocked);
 }
 
-/* A record's kind, in a word: Decision, Ready, Filed. One width, so the
-   names after it line up. */
+/* A record's kind, in a word, where its name doesn't say it: Failed, Job. One
+   width, so the names after it line up. */
 .attn-kind {
   display: inline-block;
   min-width: 8ch;
@@ -1225,6 +1225,17 @@ html.with-tabs .offline-banner {
 
 .attn-records {
   margin-top: var(--space-3);
+}
+
+/* A low disk or memory, over the sessions' cards. */
+.attn-records + .cards {
+  margin-top: var(--space-3);
+}
+
+/* A batch's list, under its row (#687): in line with the row's name. */
+.attn-list {
+  padding-left: var(--space-5);
+  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
 
 .attn-slot + .attn-slot {
@@ -6554,6 +6565,11 @@ html[data-input="key"] :is(.card, .hint, .menu) {
 .new-row-slot {
   margin: var(--space-2) 0 var(--space-1);
   border-radius: var(--radius-md);
+}
+
+/* Under Needs you (#687): apart from its last card. */
+section + .new-row-slot {
+  margin-top: var(--space-4);
 }
 
 .new-row {
