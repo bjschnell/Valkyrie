@@ -176,6 +176,11 @@ impl Page {
         self.listing.is_some()
     }
 
+    /// Text goes to it: a search, or a comment being written.
+    pub(crate) fn typing(&self) -> bool {
+        self.search.typing || self.reader.as_ref().is_some_and(|r| r.comments.is_open())
+    }
+
     pub(crate) fn at_list(&self) -> bool {
         self.reader.is_none() && self.trash.is_none() && !self.search.typing
     }

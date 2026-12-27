@@ -25,11 +25,11 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `O` | the orchestrator: one agent that oversees all your sessions, started if none runs ([orchestrator](supervisor.md#the-orchestrator)) |
 | | `u` | reports: what each unattended run left when it ended, read ones too; `↩` reads one, `s` opens its session while it's there, and a scheduled job's report runs its job again (`r`) or opens it (`o`). Unread ones are also listed under Reports on Home ([reports](jobs.md#reports-from-unattended-runs)) |
 | | `W` | the selected session's repository wiki: read pages, `s` maps the repository, `S` rewrites stale pages ([wiki](wiki.md)) |
-| | `,` · `.` | settings · keys |
-| | `?` | the tutor: an agent that teaches Valkyrie, one lesson at a time |
+| | `.` | keys |
 | Watch | `j` / `k` · `↩` | the next / previous tile · attach it (`Alt-h` comes back to Watch) |
 | | `/` · `1`–`9` | write a line to the tile (`↩` sends it, `Esc` drops it) · answer the tile that asks |
 | | `f` · `Esc` | stop watching it · back to Home |
+| Home and pages | `,` · `?` | settings (on Chat, the chat settings) · every key, with the tutor at its foot (`t`): an agent that teaches Valkyrie, one lesson at a time |
 | Pages | `a` · `d` · `e` | accept · reject (or drop) · edit, wherever there's one to answer or change |
 | | `x` · `z` · `/` | delete, then `x` again to confirm · undo the last answer (Memory) or delete (Docs) · search the list (`↩` keeps it, `Esc` clears it) |
 | | `[` / `]` | the section's tabs: the backlog's filter row (All · Ready · Running · Review · Pull requests), Work's (Flow · Features · Watch), Memory's tabs, History's window (`h` / `l` there pick all, work, chats or jobs). Lists stay up to date on their own, so there's no reload key. |

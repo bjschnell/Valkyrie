@@ -1072,7 +1072,11 @@ impl App {
         if self.switcher.is_some() {
             return self.switcher_input(bytes).await;
         }
-        if self.view.is_none() && self.backlog.is_none() && !self.mini_open() {
+        // A dialog over the backlog has the keys, as over the other pages.
+        if self.view.is_none()
+            && (self.backlog.is_none() || self.dialog_open())
+            && !self.mini_open()
+        {
             // Home: reports are clicks, and never typed into a prompt.
             if let Some(cut) = mouse::unfinished(&bytes) {
                 self.partial = bytes.split_off(cut);
@@ -1139,15 +1143,16 @@ impl App {
                 for input in mouse::split(&bytes) {
                     match input {
                         Input::Mouse(m) => self.on_home_mouse(m).await,
-                        // A click or key earlier in the read left the backlog.
-                        Input::Bytes(keys) if self.backlog.is_none() => {
+                        // A click or key earlier in the read left the backlog, or
+                        // opened a dialog over it.
+                        Input::Bytes(keys) if self.backlog.is_none() || self.dialog_open() => {
                             Box::pin(self.on_input(keys)).await;
                         }
                         Input::Bytes(keys) => {
                             let Some(rest) = self.section_keys(keys).await else {
                                 continue;
                             };
-                            if self.backlog.is_none() {
+                            if self.backlog.is_none() || self.dialog_open() {
                                 Box::pin(self.on_input(rest)).await;
                             } else {
                                 self.backlog_keys(&rest).await;
@@ -1250,6 +1255,13 @@ impl App {
         if self.keys_page.is_some() {
             return self.keys_page_keys(&bytes);
         }
+        // `,` or `?` over a page opened one of these in this read.
+        if self.help {
+            return self.help_keys(&bytes).await;
+        }
+        if self.settings_cursor.is_some() {
+            return self.settings_keys(&bytes).await;
+        }
         // `g b` opened it in this read.
         if self.backlog.is_some() {
             return self.backlog_keys(&bytes).await;
@@ -1283,9 +1295,6 @@ impl App {
         }
         if self.docs.is_some() {
             return self.docs_keys(&bytes).await;
-        }
-        if self.settings_cursor.is_some() {
-            return self.settings_keys(&bytes).await;
         }
         if self.renaming.is_some() {
             return self.rename_keys(&bytes).await;
@@ -1327,6 +1336,10 @@ impl App {
             }
             return;
         }
+        // Settings and its pages take keys only: a click isn't the page's behind.
+        if self.dialog_open() {
+            return;
+        }
         // The strip stays on top of every section page.
         if m.kind == MouseKind::Press
             && let Some(Hit::Section(section)) = self.home_hit(Position::new(m.x, m.y))
@@ -1347,7 +1360,6 @@ impl App {
             return self.page_keys(&keys).await;
         }
         if self.backlog.is_some()
-            || self.keys_page.is_some()
             || self.digest.is_some()
             || self.supervisor.is_some()
             || self.reports_page.is_some()
@@ -1356,7 +1368,6 @@ impl App {
             || self.wiki.is_some()
             || self.memory.is_some()
             || self.prs.is_some()
-            || self.settings_cursor.is_some()
             || self.renaming.is_some()
         {
             return;
@@ -1438,6 +1449,20 @@ impl App {
             self.memory_keys(keys).await;
         } else if self.digest.is_some() {
             self.digest_keys(keys).await;
+        } else if self.docs.is_some() {
+            self.docs_keys(keys).await;
+        } else if self.wiki.is_some() {
+            self.wiki_keys(keys).await;
+        } else if self.supervisor.is_some() {
+            self.supervisor_keys(keys).await;
+        } else if self.reports_page.is_some() {
+            self.reports_keys(keys).await;
+        } else if self.jobs_page.is_some() {
+            self.jobs_keys(keys).await;
+        } else if self.chats_page.is_some() {
+            self.chats_keys(keys).await;
+        } else if self.watch.is_some() {
+            self.watch_keys(keys).await;
         }
     }
 
@@ -3444,7 +3469,7 @@ impl App {
             .map(|s| s.id);
         if let Some(id) = running {
             self.conn_page = None;
-            return self.attach(id).await;
+            return self.attach_from_dialog(id).await;
         }
         let exe = match std::env::current_exe() {
             Ok(exe) => exe.display().to_string(),
@@ -3467,7 +3492,7 @@ impl App {
             Ok(info) => {
                 self.conn_page = None;
                 self.refresh().await;
-                self.attach(info.id).await;
+                self.attach_from_dialog(info.id).await;
             }
             Err(e) => self.say(format!("couldn't open {name}: {e:#}")),
         }
@@ -3938,6 +3963,68 @@ impl App {
             && self.prs.as_ref().is_none_or(prs::Page::at_list)
     }
 
+    /// The key sheet, or settings with the pages it opens, is up: over home or a
+    /// section's page, it has the keyboard.
+    fn dialog_open(&self) -> bool {
+        self.help
+            || self.settings_cursor.is_some()
+            || self.keys_page.is_some()
+            || self.web_page.is_some()
+            || self.conn_page.is_some()
+    }
+
+    /// Whether `,` and `?` are the app's over the open page: it isn't being typed
+    /// into, nor asking something. Reading counts, unlike for `sections_listen`.
+    fn dialogs_listen(&self) -> bool {
+        self.view.is_none()
+            && self.page_open()
+            && !self.dialog_open()
+            && !self.searching()
+            && self.backlog.as_ref().is_none_or(|p| p.typing.is_none())
+            && self.docs.as_ref().is_none_or(|p| !p.typing())
+            && self.wiki.as_ref().is_none_or(|p| !p.typing())
+            && self.jobs_page.as_ref().is_none_or(|p| !p.typing())
+            && self.chats_page.as_ref().is_none_or(chats::Page::at_list)
+            && self.watch.as_ref().is_none_or(watch::Page::at_list)
+            && self.digest.as_ref().is_none_or(digest::Page::at_list)
+    }
+
+    /// `,` or `?` over a section's page: settings or the key sheet, as on Home
+    /// (rule 9, backlog #671). Chat's `,` stays its own settings. Whether it was one.
+    async fn dialog_key(&mut self, key: &[u8]) -> bool {
+        let chats = self.chats_page.is_some() && self.reports_page.is_none();
+        if !(key == b"?" || key == b"," && !chats) || !self.dialogs_listen() {
+            return false;
+        }
+        self.drop_g();
+        // The page has no use for it, but any other key disarms a delete there.
+        Box::pin(self.page_keys(key)).await;
+        if key == b"?" {
+            self.help = true;
+        } else {
+            self.open_settings().await;
+        }
+        true
+    }
+
+    async fn open_settings(&mut self) {
+        self.read_daemons().await;
+        self.settings_cursor = Some(0);
+    }
+
+    /// Attaches from a dialog over a section's page: the page waits for you to
+    /// come back, or closes if it's one that doesn't.
+    async fn attach_from_dialog(&mut self, id: SessionId) {
+        if self.view.is_none() {
+            self.park();
+            self.supervisor = None;
+            self.reports_page = None;
+            self.jobs_page = None;
+        }
+        self.attach(id).await;
+        self.unpark_unless_attached();
+    }
+
     /// `g i/c/b/w/j/m/h` go to a section and `[ ]` cycle the section's tabs, before
     /// the page has the keys; `g g` is the page's own `g` (to the top). Returns
     /// the keys left for the page, from the first one that isn't these.
@@ -3946,8 +4033,15 @@ impl App {
             self.drop_g();
         }
         let mut rest: &[u8] = &bytes;
-        while !rest.is_empty() && self.sections_listen() {
+        while !rest.is_empty() {
             let key = next_key(rest);
+            if self.dialog_key(key).await {
+                rest = &rest[key.len()..];
+                break;
+            }
+            if !self.sections_listen() {
+                break;
+            }
             if std::mem::take(&mut self.g_pending) {
                 self.status.clear();
                 match Section::ALL.iter().find(|s| s.key() == key) {
@@ -5572,10 +5666,7 @@ impl App {
                 self.clamp_selection();
                 self.update_preview().await;
             }
-            HomeKey::Settings => {
-                self.read_daemons().await;
-                self.settings_cursor = Some(0);
-            }
+            HomeKey::Settings => self.open_settings().await,
             HomeKey::Rename => {
                 if let Some(id) = selected {
                     let name = self
@@ -6759,7 +6850,7 @@ impl App {
         match self.client.tutor("claude".into(), size, spawn_env()).await {
             Ok(info) => {
                 self.refresh().await;
-                self.attach(info.id).await;
+                self.attach_from_dialog(info.id).await;
             }
             Err(e) => self.say(format!("couldn't start the tutor: {e:#}")),
         }
@@ -8129,7 +8220,12 @@ impl App {
             }
             self.draw_mini(frame);
             if let Some(page) = &self.digest {
-                page.draw(frame, self.settings.theme);
+                let asks = |id| {
+                    self.queue
+                        .iter()
+                        .any(|q| q.session == id && q.status.state == AgentState::NeedsInput)
+                };
+                page.draw(frame, asks, self.settings.theme);
             }
             if let Some(page) = &self.supervisor {
                 page.draw(frame, &self.waiting(), now_ms(), self.settings.theme);
@@ -15796,7 +15892,10 @@ mod tests {
                 "supervisor",
                 Box::new(|f| supervisor::Page::default().draw(f, &[], 0, t)),
             ),
-            ("history", Box::new(|f| digest::Page::default().draw(f, t))),
+            (
+                "history",
+                Box::new(|f| digest::Page::default().draw(f, |_| false, t)),
+            ),
             (
                 "memory",
                 Box::new(|f| memory::Page::new(memory::Tab::Decisions).draw(f, &[], t)),
@@ -20340,6 +20439,61 @@ mod tests {
             }
         }
         assert!(cut.is_empty(), "cut off: {cut:#?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `,` and `?` open settings and the key sheet from every section, not only
+    /// Home; Esc goes back to the page, and one typing keeps the key (#671).
+    #[tokio::test]
+    async fn settings_and_the_key_sheet_open_from_every_section() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-rule9-{}", std::process::id()));
+        // A folder each: Windows won't bind a pipe whose last holder is still open.
+        let at = |n: usize| dir.join(n.to_string());
+        let pages = ["gb", "gw", "gj", "gm", "gh", "gc", "D", "F", "s", "u"];
+        for (n, open) in pages.into_iter().enumerate() {
+            let (mut app, _sent) = answering_app(&at(n), vec![info(1)]).await;
+            // Off the composer, where `s` starts an item.
+            app.selected = 1;
+            app.on_input(open.into()).await;
+            assert!(app.page_open(), "{open}");
+            let section = app.section();
+            app.on_input(b"?".to_vec()).await;
+            assert!(app.help, "{open} ?");
+            // The sheet has the keys, sections' too.
+            app.on_input(b"j".to_vec()).await;
+            app.on_input(b"gi".to_vec()).await;
+            assert!(app.help && app.section() == section, "{open} ? gi");
+            app.on_input(b"\x1b".to_vec()).await;
+            assert!(!app.help && app.page_open(), "{open} ? esc");
+
+            // Chat's `,` is its own settings.
+            if open != "gc" {
+                app.on_input(b",jj".to_vec()).await;
+                assert_eq!(app.settings_cursor, Some(2), "{open} ,jj");
+                app.on_input(b"k".to_vec()).await;
+                assert_eq!(app.settings_cursor, Some(1), "{open} , k");
+                app.on_input(b"\x1b".to_vec()).await;
+                assert_eq!(app.settings_cursor, None, "{open} , esc");
+            }
+            assert!(app.page_open() && app.section() == section, "{open} , esc");
+        }
+
+        // Into a search they're typed.
+        for (n, open) in ["gb", "gm", "gh"].into_iter().enumerate() {
+            let (mut app, _sent) = answering_app(&at(20 + n), vec![info(1)]).await;
+            app.on_input(open.into()).await;
+            app.on_input(b"/".to_vec()).await;
+            app.on_input(b",".to_vec()).await;
+            app.on_input(b"?".to_vec()).await;
+            assert!(!app.dialog_open(), "{open} / ,?");
+        }
+        // So are they into a new backlog item.
+        let (mut app, _sent) = answering_app(&at(30), vec![info(1)]).await;
+        app.on_input(b"gb".to_vec()).await;
+        app.on_input(b"n".to_vec()).await;
+        assert!(app.backlog.as_ref().unwrap().typing.is_some());
+        app.on_input(b",?".to_vec()).await;
+        assert!(!app.dialog_open());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

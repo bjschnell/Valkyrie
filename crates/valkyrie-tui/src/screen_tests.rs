@@ -976,7 +976,7 @@ fn day(entries: Vec<DigestEntry>, moves: Value) -> Digest {
 }
 
 fn history(page: &digest::Page, size: (u16, u16)) -> String {
-    drawn(size, |f| page.draw(f, T))
+    drawn(size, |f| page.draw(f, |_| false, T))
 }
 
 #[test]

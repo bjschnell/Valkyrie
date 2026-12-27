@@ -53,6 +53,11 @@ impl Page {
         self.reading.is_none() && self.confirm.is_none() && !self.starting && !self.search.typing
     }
 
+    /// A search is being typed, or it asked something and the next key answers.
+    pub(crate) fn typing(&self) -> bool {
+        self.search.typing || self.confirm.is_some() || self.starting
+    }
+
     pub(crate) fn new(repo: PathBuf) -> Self {
         Page {
             repo,
