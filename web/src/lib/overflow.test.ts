@@ -25,3 +25,12 @@ describe("the list beside a session on desktop (#195)", () => {
     expect(hidden).toMatch(/visibility:\s*hidden/);
   });
 });
+
+describe("the section tabs' strip (#702)", () => {
+  // It scrolls sideways, so it also clips what's drawn outside a tab: a focus ring
+  // there lost its top and bottom.
+  it("draws a tab's focus ring inside the tab", () => {
+    expect(rule(".seg.section-tabs")).toMatch(/overflow-x:\s*auto/);
+    expect(rule(".section-tabs .seg-item:focus-visible")).toMatch(/outline-offset:\s*var\(--focus-ring-inset\)/);
+  });
+});
