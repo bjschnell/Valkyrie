@@ -68,6 +68,24 @@ restarts, so moving a session in one moves it in all of them.
 A split tab moves as one. Another machine's sessions are listed after this one's, and
 move among themselves.
 
+### Sessions an agent started
+
+On Home, a session an agent started sits under that agent's session, stepped in: what
+an orchestrator launched, and what any other agent started with `valk new`,
+`valk todo launch` or `valk pane split`. The ones not stepped in are yours, or
+Valkyrie's own (a job, a review).
+
+- **It's only how Home draws them.** The tab order stays the same, and so does the
+  number beside a session, so the numbers down the list can skip about.
+- `<`, `>` and dragging move one among those the same agent started. Moving the agent's
+  session takes them along.
+- A pane an agent opens in its own tab stays with that tab.
+- Close the agent's session and the ones it started stay, on their own.
+
+A session you start yourself stays on its own, also when a feature orchestrator drives
+it: Flow shows which agent drives what. Sessions from before Valkyrie kept track of
+this do too.
+
 ## What happened while you were gone
 
 `valk summary` starts with **your moves**: everything only you can do, across

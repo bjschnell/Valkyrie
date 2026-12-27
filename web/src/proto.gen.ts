@@ -2509,7 +2509,13 @@ origin?: Origin | null,
 /**
  * A chat's moves to a project (backlog #497), oldest first.
  */
-moved_to?: Array<Moved>, };
+moved_to?: Array<Moved>, 
+/**
+ * The session whose agent started it (backlog #668), which Home lists it
+ * under (`nest`). None for one the user or the daemon started; it may name
+ * one that has gone since.
+ */
+started_by?: number | null, };
 
 /**
  * What a session is for.

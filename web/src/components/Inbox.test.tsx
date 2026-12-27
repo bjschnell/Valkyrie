@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Home: what needs you, answered on its card, then the reports and every
 // session, on every connected host.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { agent, closePage, fireEvent, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
 import { item } from "../store.testkit";
 import { trackInput } from "../lib/input";
@@ -55,7 +55,7 @@ const press = async (el: HTMLElement) => (await page.user.click(el), await page.
 const picked = () => document.querySelector("[data-pick].picked, [data-pick]:has(.picked)")?.querySelector(".row-name, .card-name")?.textContent?.trim();
 const alert = (text: string | RegExp) => expect(page.text()).toMatch(text);
 
-afterEach(closePage);
+afterEach(() => (vi.restoreAllMocks(), closePage()));
 
 describe("with nothing going", () => {
   it("says so, and offers a first session and the tutor", async () => {
@@ -566,5 +566,62 @@ describe("the keys", () => {
     expect(row("s1").getAttribute("aria-current")).toBe("true");
     await page.press("b");
     expect(page.hash()).toBe("");
+  });
+});
+
+describe("sessions an agent started", () => {
+  const names = () => [...section("Sessions")!.querySelectorAll(".row-name")].map((r) => r.textContent);
+  const slot = (name: string) => row(name).closest<HTMLElement>(".row-slot")!;
+  const depth = (name: string) => slot(name).style.getPropertyValue("--depth");
+  const team = [agent(1), agent(2), agent(3, { started_by: 1 }), agent(4, { started_by: 1 }), agent(5, { started_by: 3 }), agent(6, { started_by: 5 })];
+
+  it("are under that agent's, stepped in, and say whose they are", async () => {
+    await open({ sessions: team });
+    expect(names()).toEqual(["s1", "s3", "s5", "s6", "s4", "s2"]);
+    expect(["s1", "s3", "s5", "s6", "s2"].map(depth)).toEqual(["0", "1", "2", "2", "0"]);
+    expect(row("s3").textContent).toContain("started by s1");
+    expect(row("s2").textContent).not.toContain("started by");
+    // The number is still what Alt+digit goes to.
+    expect(row("s2").querySelector(".row-n")!.textContent).toBe("2");
+    expect(count("Sessions")).toBe("6");
+  });
+
+  it("are another host's own, whatever home's ids are", async () => {
+    await open({ box: true, sessions: [agent(1), agent(2)], boxSessions: [agent(1, { name: "b1" }), agent(3, { name: "b3", started_by: 1 })] });
+    expect(names()).toEqual(["s1", "s2", "b1", "b3"]);
+    expect(depth("b3")).toBe("1");
+  });
+
+  it("move among themselves from the keyboard, with what they started", async () => {
+    await open({ sessions: team, ready: (p) => (p.home.answers.move = { t: "done" }) });
+    await page.press("jjjj"); // New session, the orchestrator, s1, s3
+    expect(picked()).toBe("s3");
+    page.home.answers.list = { t: "sessions", sessions: [team[0], team[1], team[3], team[2], team[4], team[5]] };
+    await page.press(">");
+    expect(names()).toEqual(["s1", "s4", "s3", "s5", "s6", "s2"]);
+    expect(picked()).toBe("s3");
+    // Last there: it doesn't leave the group.
+    await page.press(">");
+    expect(names()).toEqual(["s1", "s4", "s3", "s5", "s6", "s2"]);
+  });
+
+  it("lift and move with the agent's when that's dragged", async () => {
+    await open({ sessions: team, ready: (p) => (p.home.answers.move = { t: "done" }) });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const i = [...document.querySelectorAll(".row-slot")].indexOf(this);
+      return { top: 200 + i * 50, bottom: 250 + i * 50, left: 0, right: 0, width: 0, height: 50 } as DOMRect;
+    });
+    Element.prototype.setPointerCapture = () => {};
+    const at = (clientY: number) => ({ pointerId: 1, isPrimary: true, button: 0, clientY });
+    const grip = slot("s1").querySelector(".row-grip")!;
+    fireEvent.pointerDown(grip, at(225));
+    expect(["s1", "s3", "s6"].every((n) => slot(n).className.includes("lifted"))).toBe(true);
+    expect(slot("s2").className).not.toContain("lifted");
+    fireEvent.pointerMove(grip, at(900));
+    expect(slot("s2").className).toContain("drop-under");
+    page.home.answers.list = { t: "sessions", sessions: [team[1], team[0], ...team.slice(2)] };
+    fireEvent.pointerUp(grip, at(900));
+    await page.pass();
+    expect(names()).toEqual(["s2", "s1", "s3", "s5", "s6", "s4"]);
   });
 });

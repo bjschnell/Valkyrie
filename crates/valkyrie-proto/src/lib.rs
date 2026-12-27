@@ -20,6 +20,7 @@ pub mod job;
 pub mod labels;
 pub mod layout;
 pub mod memory;
+pub mod nest;
 pub mod pastes;
 pub mod place;
 pub mod quota;
@@ -377,6 +378,11 @@ pub struct SessionInfo {
     /// A chat's moves to a project (backlog #497), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moved_to: Vec<Moved>,
+    /// The session whose agent started it (backlog #668), which Home lists it
+    /// under (`nest`). None for one the user or the daemon started; it may name
+    /// one that has gone since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<SessionId>,
 }
 
 fn is_full(p: &ContextProfile) -> bool {

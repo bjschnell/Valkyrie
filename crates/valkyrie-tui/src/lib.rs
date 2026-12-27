@@ -77,6 +77,7 @@ use theme::{Theme, state_icon, state_word};
 use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use valkyrie_proto::client::{Client, DaemonInfo, Pushes};
+use valkyrie_proto::nest::{MAX_INDENT, Nested, nest};
 use valkyrie_proto::{
     AgentState, AgentStatus, ClientBuild, CloseAct, CloseOut, Color, CursorShape, Decision, Item,
     ItemChange, KeptItem, Modes, NewItem, Pane, QueueItem, ReviewAction, Row, RunReport,
@@ -2666,7 +2667,8 @@ impl App {
     }
 
     /// Moves the session selected under Sessions past the next tab listed there, the
-    /// cursor with it. Tabs without a row (a chat's) keep their place.
+    /// cursor with it: one an agent started among those of the same agent, and what
+    /// it started stays under it (#668). Tabs without a row (a chat's) keep their place.
     async fn move_row(&mut self, down: bool) {
         let Some(InboxRow::Session(id)) = self.row() else {
             return self.say("< and > move a session under Sessions".into());
@@ -2674,16 +2676,18 @@ impl App {
         let Some(from) = self.tab_of(id) else {
             return;
         };
-        let mut listed: Vec<usize> = self
-            .listed()
+        let tabs = self.listed_tabs();
+        let nested = nest(&tabs);
+        let own = |n: &&Nested| tabs[n.tab].iter().any(|s| s.id == id);
+        let under = nested.iter().find(own).and_then(|n| n.under);
+        let mut beside = nested
             .iter()
-            .filter_map(|s| self.tab_of(s.id))
-            .collect();
-        listed.dedup();
+            .filter(|n| n.under == under)
+            .filter_map(|n| self.tab_of(tabs[n.tab][0].id));
         let to = if down {
-            listed.into_iter().find(|&t| t > from)
+            beside.find(|&t| t > from)
         } else {
-            listed.into_iter().rev().find(|&t| t < from)
+            beside.rfind(|&t| t < from)
         };
         let Some(to) = to else {
             return self.say(format!("already {}", if down { "last" } else { "first" }));
@@ -3813,7 +3817,7 @@ impl App {
     /// The Inbox's rows in the order they're drawn: what waits on you by kind,
     /// home's before the other hosts' (backlog #541) within each, then reports,
     /// then every session in tab order, the waiting ones too (spec: Inbox,
-    /// backlog #387).
+    /// backlog #387), each under the one whose agent started it (#668).
     fn inbox_rows(&self) -> Vec<InboxRow> {
         use far::Kind;
         let mut rows = vec![InboxRow::Compose];
@@ -3857,7 +3861,7 @@ impl App {
         far(&mut rows, Kind::Filed);
         // Reports (backlog #450): beside Needs you, never in it.
         rows.extend(self.unread_reports().map(|r| InboxRow::Report(r.id)));
-        rows.extend(self.listed().iter().map(|s| InboxRow::Session(s.id)));
+        rows.extend(self.nested().iter().map(|(s, _)| InboxRow::Session(s.id)));
         rows
     }
 
@@ -4997,14 +5001,31 @@ impl App {
     /// asks (backlog #387). Tab order whatever their state, so a row never moves;
     /// the panes of a split tab sit together.
     fn listed(&self) -> Vec<&SessionInfo> {
-        self.tabs()
-            .into_iter()
-            .flatten()
-            .map(|i| &self.sessions[i])
-            // Chats have a section of their own (backlog #452).
-            .filter(|s| !s.kind.is_chat())
-            // So do personal jobs' runs, there too (backlog #529).
-            .filter(|s| !personal_run(s))
+        self.listed_tabs().into_iter().flatten().collect()
+    }
+
+    /// `listed`, by tab.
+    fn listed_tabs(&self) -> Vec<Vec<&SessionInfo>> {
+        let kept = |tab: Vec<usize>| -> Vec<&SessionInfo> {
+            tab.into_iter()
+                .map(|i| &self.sessions[i])
+                // Chats have a section of their own (backlog #452).
+                .filter(|s| !s.kind.is_chat())
+                // So do personal jobs' runs, there too (backlog #529).
+                .filter(|s| !personal_run(s))
+                .collect()
+        };
+        let tabs = self.tabs().into_iter().map(kept);
+        tabs.filter(|tab| !tab.is_empty()).collect()
+    }
+
+    /// `listed` as Home draws it, each under the one whose agent started it
+    /// (#668), with how many it's under.
+    fn nested(&self) -> Vec<(&SessionInfo, usize)> {
+        let tabs = self.listed_tabs();
+        nest(&tabs)
+            .iter()
+            .flat_map(|n| tabs[n.tab].iter().map(|&s| (s, n.depth)))
             .collect()
     }
 
@@ -8952,7 +8973,7 @@ impl App {
     /// to the frame (backlog #286). `area` is inside the frame.
     fn draw_inbox(&self, frame: &mut ratatui::Frame, area: Rect, now: u64, spin: usize) {
         let t = self.settings.theme;
-        let listed = self.listed();
+        let listed = self.nested();
         let inner = area;
 
         if self.need_you() == 0 && listed.is_empty() {
@@ -9092,12 +9113,17 @@ impl App {
                     reports::row(r, false, now, width, t)
                 }
                 InboxRow::Session(id) => {
-                    let s = listed.iter().find(|s| s.id == id).expect("listed");
+                    let &(s, depth) = listed.iter().find(|(s, _)| s.id == id).expect("listed");
                     // The group's label before its first row.
                     if i == 0 || !matches!(rows[i - 1], InboxRow::Session(_)) {
                         label(&mut lines, "Sessions", listed.len());
                     }
-                    inbox_session_row(s, self.tab_of(id), now, spin, width, t)
+                    let step = "  ".repeat(depth.min(MAX_INDENT));
+                    let room = width.saturating_sub(step.len());
+                    let mut line = inbox_session_row(s, self.tab_of(id), now, spin, room, t);
+                    // After the gutter and the tab number, which keep their column.
+                    line.spans.insert(2, step.into());
+                    line
                 }
             };
             lines.push((Some(i), line));
@@ -13253,6 +13279,7 @@ mod tests {
             kind: Default::default(),
             origin: None,
             moved_to: Vec::new(),
+            started_by: None,
         }
     }
 
@@ -15181,6 +15208,70 @@ mod tests {
             home_keys(b"<>", &Keymap::default()),
             [HomeKey::MoveUp, HomeKey::MoveDown]
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #668: a session an agent started is drawn under that agent's, and
+    /// `<` and `>` move it among the others there. Tab numbers stay the tabs'.
+    #[tokio::test]
+    async fn sessions_an_agent_started_sit_under_it_and_move_among_themselves() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-nest-{}", std::process::id()));
+        let session = |id, name: &str, by| {
+            let mut s = info(id);
+            s.name = name.into();
+            s.started_by = by;
+            s
+        };
+        let sessions = vec![
+            session(1, "lead", None),
+            session(2, "mine", None),
+            session(3, "first", Some(1)),
+            session(4, "second", Some(1)),
+            session(5, "deeper", Some(3)),
+            session(6, "deepest", Some(5)),
+        ];
+        let (mut app, _sent) = answering_app(&dir, sessions).await;
+        let ids = |app: &App| app.nested().iter().map(|(s, _)| s.id).collect::<Vec<_>>();
+        assert_eq!(ids(&app), [1, 3, 5, 6, 4, 2]);
+        // Find a session keeps the tabs' order.
+        assert_eq!(app.listed()[1].id, 2);
+
+        let home = home_screen(&app, 100);
+        let col = |name: &str, tab: &str| {
+            let row = home.iter().find(|r| r.contains(name)).unwrap();
+            let at = row.find(name).unwrap();
+            assert!(row[..at].contains(tab), "{name} isn't tab {tab}: {row}");
+            row[..at].chars().count()
+        };
+        let lead = col("lead", "1");
+        assert_eq!(col("mine", "2"), lead);
+        assert_eq!(col("first", "3"), lead + 2);
+        assert_eq!(col("second", "4"), lead + 2);
+        assert_eq!(col("deeper", "5"), lead + 4);
+        assert_eq!(col("deepest", "6"), lead + 4, "steps in twice at most");
+
+        let pick = |app: &mut App, id| {
+            let rows = app.inbox_rows();
+            app.selected = rows
+                .iter()
+                .position(|r| *r == InboxRow::Session(id))
+                .unwrap();
+        };
+        // What it started comes along, and the cursor stays on it.
+        pick(&mut app, 3);
+        app.move_row(true).await;
+        assert_eq!(ids(&app), [1, 4, 3, 5, 6, 2]);
+        assert_eq!(app.selection().0, Some(3));
+        // Not out of its group, either way.
+        app.move_row(true).await;
+        assert_eq!(ids(&app), [1, 4, 3, 5, 6, 2]);
+        pick(&mut app, 1);
+        app.move_row(true).await;
+        assert_eq!(ids(&app), [2, 1, 4, 3, 5, 6]);
+
+        // Its starter closed, it's on its own.
+        app.sessions.retain(|s| s.id != 1);
+        assert_eq!(app.nested().iter().filter(|(_, d)| *d == 0).count(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

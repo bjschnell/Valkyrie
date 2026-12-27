@@ -3019,6 +3019,7 @@ mod watch_tests {
         let (api, web) = tangled(&dir);
         let old = registry(&dir);
         let (a, w) = (agent(&old, &api, "api"), agent(&old, &web, "web"));
+        w.set_started_by(a.info().id);
         old.watch_overlaps().await;
         old.untangle(w.info().id, "stuck on it").unwrap();
         a.flag_blocked("CI red on PR #1: lint").unwrap();
@@ -3051,6 +3052,7 @@ mod watch_tests {
             s
         };
         let (a2, w2) = (adopt(&a), adopt(&w));
+        assert_eq!(w2.info().started_by, Some(a2.info().id));
 
         let kept = new.flag_of(&w2, w2.info().id).unwrap();
         assert_eq!((kept.seq, &kept.step), (conflict.seq, &conflict.step));

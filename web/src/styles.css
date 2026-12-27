@@ -795,6 +795,16 @@ h1[tabindex="-1"]:focus {
   transition: none;
 }
 
+/* A session an agent started, under that agent's (#668), as Backlog draws an item's
+   pieces. */
+.row-slot.nested > .row {
+  padding-left: calc(var(--space-35) + var(--depth) * var(--space-5));
+  background-image: linear-gradient(var(--divider), var(--divider));
+  background-size: 1px 100%;
+  background-position: calc(var(--space-35) + var(--depth) * var(--space-5) - var(--space-25)) 0;
+  background-repeat: no-repeat;
+}
+
 .row-close {
   position: absolute;
   inset: 0 0 0 auto;

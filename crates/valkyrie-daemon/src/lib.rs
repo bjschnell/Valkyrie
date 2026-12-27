@@ -2528,7 +2528,8 @@ fn spawn(registry: &Registry, spec: valkyrie_proto::SpawnSpec) -> Result<Reply> 
 
 /// Starts `spec` as a new pane on `side` of `at`, in `at`'s tab, right after it in
 /// the tab order so the tab's panes stay together.
-/// Marks a session a connection just started as its agent's doing, if it is one.
+/// Marks a session a connection just started as its agent's doing, if it is one,
+/// and names that agent's session (backlog #668).
 fn mark_driven(
     registry: &Registry,
     result: &Result<Reply>,
@@ -2540,6 +2541,9 @@ fn mark_driven(
         && let Ok(s) = registry.get(info.id)
     {
         s.driven_by(agent);
+        if let Some(by) = registry.caller(peer).session {
+            s.set_started_by(by.id);
+        }
     }
 }
 
