@@ -1323,6 +1323,18 @@ async fn supervisor(w: &World, repo: &Path) {
     assert!(c.supervisor_log().await.unwrap().1);
     let info = start().await.unwrap();
     assert_eq!(start().await.unwrap().id, info.id, "one at a time");
+    // It can't type into a plain shell an agent opened (#694).
+    w.as_agent();
+    let opened = w.start("opened", repo, "cat").await;
+    assert!(opened.driven() && !opened.runs_agent());
+    w.as_caller(Some("claude"), w.registry.get(info.id).ok());
+    let (orchestrator, _pushes) = w.client();
+    refused(
+        orchestrator.type_keys(opened.id, b"hi\r".to_vec()).await,
+        "not an agent session",
+    );
+    opened.kill();
+    w.as_user();
     c.kill(info.id).await.unwrap();
 
     refused(
