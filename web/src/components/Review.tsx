@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getJson, type Change, type FileDiff, type Review } from "../lib/api";
+import { composing } from "../lib/keys";
 import { diffRows, splitPath } from "../lib/diff";
 import { HOME, sessionHash } from "../lib/fleet";
 import { findSession, markSeen, sendTo, toast, useApp } from "../store";
@@ -198,7 +199,7 @@ export function ReviewView({ id, host = HOME }: { id: number; host?: string }) {
             placeholder="Ask for changes"
             onChange={(e) => setReply(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer: fine)").matches) {
+              if (e.key === "Enter" && !e.shiftKey && !composing(e) && window.matchMedia("(pointer: fine)").matches) {
                 e.preventDefault();
                 send(reply);
               }

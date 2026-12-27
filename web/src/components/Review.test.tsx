@@ -2,7 +2,7 @@
 // Reading what changed: one session's diff with its replies, and the review
 // run, which merges the ready PRs one at a time.
 import { afterEach, describe, expect, it } from "vitest";
-import { agent, closePage, openPage, screen, type Page, type Size } from "../screen.testkit";
+import { agent, closePage, openPage, pickWord, screen, type Page, type Size } from "../screen.testkit";
 
 const file = (path: string, more: object = {}) => ({ path, status: "modified", added: 1, removed: 1, binary: false, cut: false, patch: "@@ -4,2 +4,2 @@ fn main\n same\n-old line\n+new line", ...more });
 const diff = (files: object[], more: object = {}) => ({ root: "/r", branch: "fix-login", files, omitted: 0, ...more });
@@ -133,6 +133,16 @@ describe("a session's changes", () => {
     await page.click("Send");
     await page.pass(1_000);
     expect(page.home.typed(1)[0]).toBe("a\rb");
+  });
+
+  it("don't go with the Enter that picks an input method's word", async () => {
+    await open();
+    const box = screen.getByPlaceholderText<HTMLTextAreaElement>("Ask for changes");
+    await page.fill(box, "日本");
+    pickWord(box);
+    await page.pass(1_000);
+    expect(page.home.typed(1)).toEqual([]);
+    expect(box.value).toBe("日本");
   });
 
   it("keep your reply when it couldn't be sent", async () => {
@@ -280,7 +290,12 @@ describe("the review run", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
     await page.press(" {Enter}");
     expect(page.home.got("comment_pr")).toEqual([]);
-    await page.press("Why?{Enter}");
+    await page.press("Why?");
+    // Picking an input method's word isn't sending it.
+    pickWord(box()!);
+    await page.pass();
+    expect(page.home.got("comment_pr")).toEqual([]);
+    await page.press("{Enter}");
     expect(page.home.got("comment_pr")).toEqual([{ t: "comment_pr", url: url(1), text: "Why?" }]);
     expect(page.toast()).toBe("Comment sent to s1");
     expect(box()).toBeNull();

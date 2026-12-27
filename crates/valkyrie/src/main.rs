@@ -2061,13 +2061,27 @@ async fn say_if_held(client: &Client, session: SessionId) {
     }
 }
 
+/// How long a daemon may hang up on `Hello` before it's taken for an old one.
+const HELLO_WAIT: Duration = Duration::from_millis(500);
+
 async fn connect(socket: &Path) -> Result<(Client, Pushes)> {
     #[cfg(unix)]
     if let Some(remote) = REMOTE.get() {
         return remote.connect(socket).await;
     }
-    let conn = start_or_connect(socket).await?;
-    match conn.0.hello().await {
+    // One that's stopping, or restarting, still takes a connection for a moment
+    // and hangs up: asked again, it's gone and started afresh, or back. Only one
+    // that keeps hanging up is what the last arm takes it for.
+    let until = std::time::Instant::now() + HELLO_WAIT;
+    let (conn, hello) = loop {
+        let conn = start_or_connect(socket).await?;
+        let hello = conn.0.hello().await;
+        if hello.is_ok() || std::time::Instant::now() >= until {
+            break (conn, hello);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    match hello {
         Ok(p) if p == valkyrie_proto::PROTOCOL => Ok(conn),
         Ok(p) => bail!(
             "the running daemon speaks protocol {p}, this valk {}; run `valk upgrade` \

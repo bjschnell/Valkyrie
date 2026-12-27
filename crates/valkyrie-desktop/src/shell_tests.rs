@@ -363,14 +363,14 @@ async fn another_machines_link_is_made_there_once_this_daemon_vouched() {
     let refusing = Daemon::new(&dir.join("no"), PROTOCOL, Some("not for an agent"));
     let pairing = Pairing::new();
     let asked = pairing
-        .remote_link(&refusing.socket, &host, url, there)
+        .remote_link(&refusing.socket, &host, url, there, || true)
         .await;
     assert!(asked.unwrap_err().to_string().contains("not for an agent"));
     assert!(!log.exists(), "the other machine wasn't asked");
 
     let daemon = Daemon::new(&dir, PROTOCOL, None);
     let pairing = Pairing::new();
-    let ask = || pairing.remote_link(&daemon.socket, &host, url, there);
+    let ask = || pairing.remote_link(&daemon.socket, &host, url, there, || true);
     let link = ask().await.unwrap();
     assert_eq!(link.as_deref(), Some("http://127.0.0.1:9100/#pair=c0de"));
     assert_eq!(ask().await.unwrap(), None);
@@ -384,6 +384,40 @@ async fn another_machines_link_is_made_there_once_this_daemon_vouched() {
         ssh.trim_end()
             .ends_with("web --listen 127.0.0.1:8790 open --print")
     );
+}
+
+/// Whatever has the port once the tunnel's gone would get the code (backlog #652).
+#[cfg(unix)]
+#[tokio::test]
+async fn no_code_goes_to_a_host_whose_tunnel_closed() {
+    let Some(dir) = apart("no_code_goes_to_a_host_whose_tunnel_closed", &[]) else {
+        return;
+    };
+    let log = dir.join("log");
+    script(
+        dir.join("bin/ssh"),
+        &format!(
+            "echo \"$*\" >> '{}'; echo 'http://127.0.0.1:8790/#pair=c0de'",
+            log.display()
+        ),
+    );
+    let host = Host::parse("box").unwrap();
+    let there = "127.0.0.1:8790".parse().unwrap();
+    let url = "http://127.0.0.1:9100";
+    let daemon = Daemon::new(&dir, PROTOCOL, None);
+    let closed = "the tunnel to box closed; connect to it again";
+
+    // Before Pair: nobody is asked, and the launch's one try is still there.
+    let pairing = Pairing::new();
+    let link = pairing.remote_link(&daemon.socket, &host, url, there, || false);
+    assert_eq!(link.await.unwrap_err().to_string(), closed);
+    assert_eq!(daemon.vouched(), 0);
+    assert!(!log.exists(), "the other machine was asked");
+    // While the other machine makes the code: it isn't used.
+    let until_asked = || !log.exists();
+    let link = pairing.remote_link(&daemon.socket, &host, url, there, until_asked);
+    assert_eq!(link.await.unwrap_err().to_string(), closed);
+    assert_eq!(daemon.vouched(), 1);
 }
 
 // hosts.

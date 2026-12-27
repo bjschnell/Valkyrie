@@ -295,6 +295,34 @@ describe("pasting and copying", () => {
     expect(page.toast()).toBe("b.txt: too big");
   });
 
+  it("types a pasted file's path where you pasted it, whatever is open when it's up", async () => {
+    await open({ typing: true, modes: { bracketed_paste: true }, host: "box" });
+    page.http["/hosts/box/api/upload?name=a.txt"] = page.http["/api/upload?name=a.txt"] = { body: { path: "/up/a.txt" } };
+    const pasteThenOpen = async (session: number, host: string) => {
+      fireEvent.paste(window, { clipboardData: { files: [new File(["x"], "a.txt")], getData: () => "" } });
+      await act(() => page.store.open(session, host));
+      await page.pass(10);
+    };
+    // The same number on another machine is another session.
+    await pasteThenOpen(1, "");
+    expect(page.box.typed(1)).toEqual(["\x1b[200~/up/a.txt\x1b[201~ "]);
+    await push(["$ "]);
+    await pasteThenOpen(2, "");
+    expect(page.home.typed(1)).toEqual(["/up/a.txt "]);
+    expect(page.home.typed(2)).toEqual([]);
+    // Its machine went away meanwhile: it says so rather than dropping it.
+    await page.store.open(1, "box");
+    await push(["$ "], {}, {}, page.box);
+    fireEvent.paste(window, { clipboardData: { files: [new File(["x"], "a.txt")], getData: () => "" } });
+    await act(() => {
+      page.box.drop();
+      return page.store.open(2, "");
+    });
+    await page.pass(10);
+    expect(page.toast()).toBe("a.txt: not connected; its path wasn't typed");
+    expect(page.home.typed(2)).toEqual([]);
+  });
+
   /** Selects from one place in the grid to another. */
   const select = (from: [number, number], to: [number, number]) => {
     const text = (line: number) => document.querySelectorAll(".line")[line].firstChild!.firstChild!;

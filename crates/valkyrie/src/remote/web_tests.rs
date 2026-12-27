@@ -10,14 +10,18 @@ use std::net::SocketAddr;
 /// exit with, `$ADDRESS` what `valk web address` prints and `$LINK` `valk web
 /// open`. The tunnel says it's forwarded, as `ssh` runs its `LocalCommand` then,
 /// and holds until `$HOME/closed` is there; with `$HOME/late`, it finds the port
-/// taken only after a while.
+/// taken only after a while. With `$HOME/drops`, it closes while the link is made.
 const SSH: &str = r#"case "$*" in
   *" web up") exit "$UP";;
   *" setup web --local") exit "$SETUP";;
   *" web address") echo "Welcome to box"; echo "$ADDRESS";;
   *" -N "*) if [ -e "$HOME/late" ]; then /bin/sleep 1; exit 255; fi
-    echo valk-forwarded; until [ -e "$HOME/closed" ]; do /bin/sleep 0.02; done; exit 255;;
-  *" open --print") printf '%s\r\n' "$LINK"; echo "from there" >&2;;
+    echo valk-forwarded; until [ -e "$HOME/closed" ]; do /bin/sleep 0.02; done
+    : > "$HOME/ended"; exit 255;;
+  *" open --print") if [ -e "$HOME/drops" ]; then
+      : > "$HOME/closed"; until [ -e "$HOME/ended" ]; do /bin/sleep 0.02; done; /bin/sleep 0.2
+    fi
+    printf '%s\r\n' "$LINK"; echo "from there" >&2;;
   *" bridge") [ -e "$HOME/reply" ] || { echo "me@box: Permission denied" >&2; exit 255; }
     /usr/bin/head -c 1 > /dev/null; /bin/cat "$HOME/reply"; /bin/cat > /dev/null;;
   *) echo "not faked: $*" >&2; exit 1;;
@@ -191,6 +195,25 @@ fn a_port_taken_while_ssh_connects_is_not_the_tunnel() {
         );
         assert!(!asked(dir).iter().any(|a| a.contains("open")), "paired");
     });
+}
+
+/// Whatever has the port by then would get the code (backlog #652).
+#[test]
+fn a_tunnel_that_closes_while_the_link_is_made_opens_nothing() {
+    let test = concat!(
+        module_path!(),
+        "::a_tunnel_that_closes_while_the_link_is_made_opens_nothing"
+    );
+    let ran = there(test, &[], async |dir, host| {
+        answering(dir, &host);
+        std::fs::write(dir.join("home/drops"), "").unwrap();
+        let said = web(&host).await.unwrap_err().to_string();
+        assert!(said.starts_with("the tunnel to box closed ("), "{said}");
+        assert!(asked(dir).iter().any(|a| a.ends_with("open --print")));
+    });
+    if let Some(ran) = ran {
+        assert!(!ran.out.contains("#pair="), "{}", ran.out);
+    }
 }
 
 #[test]

@@ -425,7 +425,10 @@ fn a_daemon_of_another_version_is_named() {
     let hello =
         json!({"t": "ok", "req": 1, "reply": {"t": "hello", "protocol": 999, "generation": 0}});
     let why = w
-        .human(&format!("valk --socket {} ls", fake("new", Some(hello))))
+        .human(&format!(
+            "valk --socket {} ls",
+            fake("new", Some(hello.clone()))
+        ))
         .refused();
     assert!(
         why.contains("the running daemon speaks protocol 999, this valk"),
@@ -435,6 +438,25 @@ fn a_daemon_of_another_version_is_named() {
         .human(&format!("valk --socket {} ls", fake("old", None)))
         .refused();
     assert!(why.contains("is older than this valk"), "{why}");
+    // One that hangs up only at first was stopping or restarting: asked again.
+    let path = w.dir.join("run/back");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let answer = valkyrie_proto::codec::encode(&hello).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for (n, c) in listener.incoming().enumerate() {
+            let mut c = c.unwrap();
+            let _ = c.read(&mut [0; 4096]);
+            if n > 0 {
+                let _ = c.write_all(&answer);
+                let _ = c.read(&mut [0; 4096]);
+            }
+        }
+    });
+    let why = w
+        .human(&format!("valk --socket {} ls", path.display()))
+        .refused();
+    assert!(why.contains("speaks protocol 999"), "{why}");
     let long = w.dir.join("x".repeat(120));
     let why = w
         .human(&format!("valk --socket {} ls", long.display()))

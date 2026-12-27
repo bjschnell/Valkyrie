@@ -11,9 +11,9 @@ import {
   TOOL_STATUS_LABEL,
   type ToolItem,
 } from "../lib/chat";
-import { useApp } from "../store";
+import { sessionsOn, useApp } from "../store";
 import { isMoveBrief, moveLine, movedFrom, movesOf } from "../lib/moves";
-import { sessionHash } from "../lib/fleet";
+import { HOME, sessionHash } from "../lib/fleet";
 import { chatHash } from "../lib/routes";
 import type { Chat } from "../lib/chat";
 import { Markdown } from "./Markdown";
@@ -31,12 +31,15 @@ import { DocRefs } from "./docRefs";
  */
 export function ChatView({
   info,
+  host = HOME,
   scroller,
   onTerminal,
   chat: given,
   moved,
 }: {
   info: SessionInfo | undefined;
+  /** The machine it's on: what it links to is there too. */
+  host?: string;
   scroller: RefObject<HTMLDivElement | null>;
   onTerminal: () => void;
   /** Another conversation than the open session's: a tile's on Watch. */
@@ -47,7 +50,7 @@ export function ChatView({
   const open = useApp((s) => s.chat);
   const chat = given === undefined ? open : given;
   const now = useApp((s) => s.now);
-  const sessions = useApp((s) => s.sessions);
+  const sessions = useApp((s) => sessionsOn(s, host));
   const from = info && given === undefined ? movedFrom(info, sessions) : null;
   const moves =
     moved !== undefined
@@ -94,7 +97,7 @@ export function ChatView({
           b.k === "tools" ? (
             <ToolGroup key={b.id} tools={b.tools} live={working && i === list.length - 1} />
           ) : (
-            <Entry key={b.item.id} item={b.item} now={now} from={from} />
+            <Entry key={b.item.id} item={b.item} now={now} from={from} host={host} />
           ),
         )}
         {working && (
@@ -105,7 +108,7 @@ export function ChatView({
         {info?.status.state === "review_ready" && (
           <div className="chat-done">
             Finished.{" "}
-            <a className="link" href={`#/s/${info.id}/review`}>
+            <a className="link" href={sessionHash(info.id, host, true)}>
               Review the changes
             </a>
           </div>
@@ -122,7 +125,7 @@ export function ChatView({
           <div className="chat-moved">
             {moves.map((m, i) => (
               <div className="chat-mark" key={i}>
-                {m.live ? <a href={sessionHash(m.session)}>{moveLine(m)} →</a> : <span>{moveLine(m)}</span>}
+                {m.live ? <a href={sessionHash(m.session, host)}>{moveLine(m)} →</a> : <span>{moveLine(m)}</span>}
               </div>
             ))}
             <div className="muted msg-time">What you say here from now on doesn't reach {moves.length === 1 ? "it" : "them"}.</div>
@@ -133,7 +136,7 @@ export function ChatView({
   );
 }
 
-function Entry({ item, now, from }: { item: ChatItem; now: number; from: ReturnType<typeof movedFrom> }) {
+function Entry({ item, now, from, host }: { item: ChatItem; now: number; from: ReturnType<typeof movedFrom>; host: string }) {
   switch (item.k) {
     case "user":
       // A session moved from a chat (#497) opens on a pointer to its brief.
@@ -145,7 +148,7 @@ function Entry({ item, now, from }: { item: ChatItem; now: number; from: ReturnT
               It starts on the summary you reviewed{from.chat !== null && (
                 <>
                   {" · "}
-                  <a href={chatHash(from.chat)}>open the chat</a>
+                  <a href={chatHash(from.chat, host)}>open the chat</a>
                 </>
               )}
             </div>

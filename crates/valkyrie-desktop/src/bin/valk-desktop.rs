@@ -525,8 +525,13 @@ async fn paired(app: &AppHandle, label: &str) {
         let Some((host, port, there, pairing)) = remote else {
             return;
         };
+        let alive = || {
+            let mut remotes = shell.remotes.lock().unwrap();
+            remotes.get_mut(label).is_some_and(|r| r.tunnel.alive())
+        };
+        let url = remote::local_url(port);
         pairing
-            .remote_link(&shell.socket, &host, &remote::local_url(port), there)
+            .remote_link(&shell.socket, &host, &url, there, alive)
             .await
     };
     match link {
