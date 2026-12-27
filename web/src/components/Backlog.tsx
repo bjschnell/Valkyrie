@@ -1338,7 +1338,8 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
 
         <label className="field">
           <span className="field-label">Repository</span>
-          <RepoSelect value={folder} onChange={setFolder} none="Not sure yet" disabled={!!item?.checkout} host={host} />
+          {/* An edit can change an item's repository, not take it off (#679). */}
+          <RepoSelect value={folder} onChange={setFolder} none={item?.project ? undefined : "Not sure yet"} disabled={!!item?.checkout} host={host} />
         </label>
       </main>
       </HostGate>

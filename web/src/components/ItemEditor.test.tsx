@@ -228,6 +228,18 @@ describe("changing one", () => {
     expect(page.hash()).toBe("#/s/30");
   });
 
+  it("can move it to a repository, but not take one off", async () => {
+    await open({ id: 1 });
+    expect(within(repo()).queryByRole("option", { name: "Not sure yet" })).toBeNull();
+    await page.user.selectOptions(repo(), "/r/web");
+    await page.click("Save");
+    await settle();
+    expect(changes()).toEqual([[1, { do: "edit", cwd: "/r/web" }]]);
+    closePage();
+    await open({ id: 1, items: [it_(1, "Loose", { project: null })] });
+    expect(within(repo()).getByRole("option", { name: "Not sure yet" })).toBeTruthy();
+  });
+
   it("doesn't start a second agent, nor one on what's done", async () => {
     await open({ id: 1, items: [it_(1, "Busy", { sessions: [7] })], sessions: [agent(7)] });
     expect(button("Save & relaunch").disabled).toBe(true);
