@@ -1312,6 +1312,16 @@ html.with-tabs .offline-banner {
   background: var(--blocked);
 }
 
+/* The install's upkeep (#373): nobody waits for it. */
+.attn-mark.attn-doctor {
+  background: var(--idle);
+}
+
+.doctor-finding {
+  margin-top: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
 /* A record's kind, in a word, where its name doesn't say it: Failed, Job. One
    width, so the names after it line up. */
 .attn-kind {

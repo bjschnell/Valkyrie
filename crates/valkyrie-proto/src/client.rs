@@ -1176,6 +1176,22 @@ impl Client {
         }
     }
 
+    /// Checks the install (`ClientMsg::Doctor`): what it found, and what `fix` did.
+    pub async fn doctor(&self, fix: bool) -> Result<(Vec<crate::Finding>, Vec<String>)> {
+        match self.request(|req| ClientMsg::Doctor { req, fix }).await? {
+            Reply::Doctor { findings, fixed } => Ok((findings, fixed)),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// Takes the findings shown off Home until there's another.
+    pub async fn hide_findings(&self) -> Result<()> {
+        match self.request(|req| ClientMsg::HideFindings { req }).await? {
+            Reply::Done => Ok(()),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// Whether the supervisor runs; with `on`, sets it first.
     /// What the supervisor did, newest first, and whether it's on.
     pub async fn supervisor_log(&self) -> Result<(Vec<crate::SupervisorEntry>, bool)> {
