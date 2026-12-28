@@ -467,19 +467,163 @@ mod tests {
             session,
             cwd: dir.0.clone(),
         };
-        let was = std::collections::HashMap::from([(40, chat.id), (41, work.id)]);
+        let was =
+            std::collections::HashMap::from([((Some(3), 40), chat.id), ((Some(3), 41), work.id)]);
         crate::restore::relink(
             &registry,
             &was,
             vec![
-                (chat.id, None, vec![moved(41), moved(42)]),
-                (work.id, Some(origin), Vec::new()),
+                (chat.id, Some(3), None, vec![moved(41), moved(42)]),
+                (work.id, Some(3), Some(origin), Vec::new()),
             ],
         );
         assert_eq!(chat.info().moved_to, [moved(work.id), moved(0)]);
         assert_eq!(work.info().origin.unwrap().session, chat.id);
         chat.kill();
         work.kill();
+    }
+
+    /// Starts `n` programs no restart brings back, so the numbers after them
+    /// shift at the next one.
+    fn passing(registry: &Registry, n: usize) {
+        for _ in 0..n {
+            let spec = SpawnSpec {
+                command: vec!["sleep".into(), "30".into()],
+                size: Size { cols: 40, rows: 10 },
+                ..Default::default()
+            };
+            spawn(registry, spec).unwrap();
+        }
+    }
+
+    /// The next daemon on `registry`'s state, after a restart that isn't an
+    /// upgrade: another boot, and session ids from 1 again.
+    fn restarted(registry: &Registry, dir: &Path) -> std::sync::Arc<Registry> {
+        crate::restore::save_now(registry).unwrap();
+        for s in registry.all() {
+            s.kill();
+        }
+        let next = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            Path::new("/bin/true"),
+            1,
+            0,
+            registry.boot + 1,
+            false,
+        )
+        .unwrap()
+        .0;
+        crate::restore::restore(&next, &next.restore_file);
+        next
+    }
+
+    /// A stand-in agent of its own in `dir/<name>`, which a restart resumes while
+    /// its program is there.
+    fn agent(dir: &Path, name: &str) -> PathBuf {
+        let home = dir.join(name);
+        std::fs::create_dir_all(&home).unwrap();
+        let program = home.join("claude");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    /// A chat a restart brings back.
+    fn lasting_chat(registry: &Registry, dir: &Path) -> std::sync::Arc<Session> {
+        let program = agent(dir, "chat");
+        let s = chat(registry, dir, &[program.to_str().unwrap()]);
+        s.set_conversation(Some("chat".into()));
+        s.set_account(registry.chats.get().env.clone());
+        s
+    }
+
+    /// A session called `name`, moved out of `chat`, on its own [`agent`].
+    fn move_out(registry: &Registry, dir: &Path, chat: &Session, name: &str) -> SessionId {
+        let spec = SpawnSpec {
+            command: vec![agent(dir, name).to_str().unwrap().into()],
+            cwd: Some(dir.join(name)),
+            name: Some(name.into()),
+            size: Size { cols: 40, rows: 10 },
+            origin: Some(Origin {
+                session: chat.id,
+                kind: OriginKind::Chat,
+                name: "trip plans".into(),
+            }),
+            ..Default::default()
+        };
+        let Reply::Session { info } = spawn(registry, spec).unwrap() else {
+            panic!("no session");
+        };
+        let s = registry.get(info.id).unwrap();
+        s.set_conversation(Some(name.into()));
+        chat.add_moved(Moved {
+            session: info.id,
+            cwd: dir.join(name),
+        });
+        info.id
+    }
+
+    fn named(registry: &Registry, name: &str) -> std::sync::Arc<Session> {
+        let all = registry.all();
+        let found = all.iter().find(|s| s.info().name == name);
+        found.unwrap_or_else(|| panic!("no {name}")).clone()
+    }
+
+    /// A moved session that misses a restart and comes back at the next has its
+    /// origin numbered two boots ago: it isn't linked to whichever session had
+    /// that number since (backlog #629).
+    #[tokio::test]
+    async fn a_session_back_after_two_restarts_isnt_linked_to_another() {
+        let dir = Scratch::new("relink-origin");
+        let first = registry(&dir.0);
+        passing(&first, 2);
+        let was = lasting_chat(&first, &dir.0).id;
+        move_out(&first, &dir.0, &first.get(was).unwrap(), "early");
+
+        let program = dir.0.join("early/claude");
+        std::fs::remove_file(&program).unwrap();
+        let second = restarted(&first, &dir.0);
+        let late = move_out(&second, &dir.0, &named(&second, "trip plans"), "late");
+        assert_eq!(late, was, "the move didn't get the chat's old number");
+
+        agent(&dir.0, "early");
+        let third = restarted(&second, &dir.0);
+        let (chat, late) = (named(&third, "trip plans"), named(&third, "late"));
+        let origin = named(&third, "early").origin().unwrap();
+        assert_eq!((origin.session, origin.name.as_str()), (0, "trip plans"));
+        assert_eq!(late.origin().unwrap().session, chat.id);
+        assert_eq!(chat.info().moved_to.last().unwrap().session, late.id);
+        for s in third.all() {
+            s.kill();
+        }
+    }
+
+    /// A chat's move that doesn't come back is gone, though a session that had
+    /// its number a boot earlier comes back then (backlog #629).
+    #[tokio::test]
+    async fn a_move_that_is_gone_isnt_another_with_its_number() {
+        let dir = Scratch::new("relink-moved");
+        let first = registry(&dir.0);
+        passing(&first, 1);
+        let chat = lasting_chat(&first, &dir.0);
+        let early = move_out(&first, &dir.0, &chat, "early");
+
+        std::fs::remove_file(dir.0.join("early/claude")).unwrap();
+        let second = restarted(&first, &dir.0);
+        let late = move_out(&second, &dir.0, &named(&second, "trip plans"), "late");
+        assert_eq!(late, early, "the moves didn't share a number");
+
+        agent(&dir.0, "early");
+        std::fs::remove_file(dir.0.join("late/claude")).unwrap();
+        let third = restarted(&second, &dir.0);
+        named(&third, "early");
+        let moved = named(&third, "trip plans").info().moved_to;
+        let sessions: Vec<_> = moved.iter().map(|m| m.session).collect();
+        assert_eq!(sessions, [0, 0], "{moved:?}");
+        for s in third.all() {
+            s.kill();
+        }
     }
 
     fn chat_free(registry: &Registry, dir: &Path) -> std::sync::Arc<Session> {

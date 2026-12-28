@@ -164,22 +164,29 @@ pub fn save_now(registry: &Registry) -> Result<()> {
     write(&registry.restore_file, &json)
 }
 
+/// A session as a list names it: its id, and the daemon boot that id is of. An
+/// entry that failed to come back keeps both, so the id alone may be another
+/// session's by the next restart (backlog #629). No boot in an older daemon's list.
+type Was = (Option<u64>, SessionId);
+
+/// A session that came back, by its id now, with the links its entry had and the
+/// boot their ids are of.
+type Links = (
+    SessionId,
+    Option<u64>,
+    Option<valkyrie_proto::Origin>,
+    Vec<valkyrie_proto::Moved>,
+);
+
 /// Renumbers the links between chats and the sessions moved out of them
-/// (backlog #497) to the ids they came back as. A move whose session didn't
-/// come back is kept as session 0 (#505); an origin whose chat didn't keeps its name, with an id
-/// no chat names back, so it draws no link.
-pub(crate) fn relink(
-    registry: &Registry,
-    was: &HashMap<SessionId, SessionId>,
-    links: Vec<(
-        SessionId,
-        Option<valkyrie_proto::Origin>,
-        Vec<valkyrie_proto::Moved>,
-    )>,
-) {
-    for (id, origin, moved_to) in links {
+/// (backlog #497) to the ids they came back as, each looked up in the boot of the
+/// entry that had it. A move whose session didn't come back is kept as session 0
+/// (#505); an origin whose chat didn't keeps its name, with an id no chat names
+/// back, so it draws no link.
+pub(crate) fn relink(registry: &Registry, was: &HashMap<Was, SessionId>, links: Vec<Links>) {
+    for (id, boot, origin, moved_to) in links {
         let origin = origin.map(|mut o| {
-            o.session = was.get(&o.session).copied().unwrap_or(0);
+            o.session = was.get(&(boot, o.session)).copied().unwrap_or(0);
             o
         });
         // A move whose session didn't come back keeps its repo as session 0,
@@ -187,7 +194,7 @@ pub(crate) fn relink(
         let moved_to = moved_to
             .into_iter()
             .map(|mut m| {
-                m.session = was.get(&m.session).copied().unwrap_or(0);
+                m.session = was.get(&(boot, m.session)).copied().unwrap_or(0);
                 m
             })
             .collect();
@@ -219,8 +226,8 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
     // The session each came back as was, and its links (backlog #497), to
     // renumber once every one is back.
     let mut was = HashMap::new();
-    // The same with the boot each id is of, which one that failed to come back
-    // last time keeps: for the backlog items they were on (#615).
+    // The same for those whose boot is known: for the backlog items they were
+    // on (#615).
     let mut of_boot = HashMap::new();
     let mut links = Vec::new();
     let mut started = Vec::new();
@@ -275,13 +282,18 @@ pub fn restore(registry: &Registry, path: &Path) -> usize {
                 }
                 ids.insert(place as SessionId, info.id);
                 if let Some(old) = entry.id {
-                    was.insert(old, info.id);
+                    was.insert((entry.boot, old), info.id);
                     if let Some(boot) = entry.boot {
                         of_boot.insert((boot, old), info.id);
                     }
                 }
                 if entry.origin.is_some() || !entry.moved_to.is_empty() {
-                    links.push((info.id, entry.origin.clone(), entry.moved_to.clone()));
+                    links.push((
+                        info.id,
+                        entry.boot,
+                        entry.origin.clone(),
+                        entry.moved_to.clone(),
+                    ));
                 }
                 if let (Some(by), Some(boot)) = (entry.started_by, entry.boot) {
                     started.push((info.id, (boot, by)));
