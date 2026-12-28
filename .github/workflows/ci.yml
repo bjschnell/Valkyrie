@@ -230,6 +230,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
         working-directory: web
+      - run: scripts/coverage_test.py
       - run: scripts/coverage --check
       # Why a test failed: the script keeps each binary's output in a file.
       - if: failure()
