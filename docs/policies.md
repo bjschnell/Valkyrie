@@ -85,6 +85,11 @@ failures, the agent is asked to rerun them and wait, with no code change, up to
 three times per push; after that the stop goes through to you, still red. A new
 push starts the count again.
 
+GitHub keeps every CI run's checks on a commit. When a later run of the same
+workflow repeats a check, or passes the summary check the older run failed (`CI
+Pass` here), the older result no longer counts. Two runs going at the same time,
+as a push and its pull request start, both count.
+
 CI is usually still running when the agent stops, so it goes red later. The
 [supervisor](supervisor.md) catches that on its next look at the pull request
 and, with `ci: gh` set, types ci-fix's text into the idle agent without asking.
