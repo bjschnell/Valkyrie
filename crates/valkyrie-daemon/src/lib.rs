@@ -126,6 +126,10 @@ struct Handoff {
     /// the image handing off, never from whoever asked for the upgrade.
     #[serde(default)]
     dev: bool,
+    /// The `--web ADDR` it was started with (backlog #653). In here and not on the
+    /// next image's command line, which an older one might refuse after the exec.
+    #[serde(default)]
+    web: Option<std::net::SocketAddr>,
     /// The state-dir claim's fd, kept open across the exec so the lock is never let
     /// go (backlog #509); older images had none and the next one claims again.
     #[serde(default)]
@@ -247,7 +251,7 @@ pub fn claim(state_dir: &Path, socket: &Path) -> Result<Claim> {
 /// `None`, logged, when neither works: the daemon serves its sessions anyway.
 #[cfg(unix)]
 pub fn resume_claim(handoff_fd: RawFd, state_dir: &Path, socket: &Path) -> Option<Claim> {
-    if let Some(fd) = handed_claim(handoff_fd) {
+    if let Some(fd) = handed(handoff_fd).claim {
         set_cloexec(fd, true);
         match adopt_claim(fd, state_dir) {
             Ok(claim) => return Some(claim),
@@ -267,16 +271,27 @@ pub fn resume_claim(handoff_fd: RawFd, state_dir: &Path, socket: &Path) -> Optio
     }
 }
 
-/// The claim fd in the handoff, read without moving the memfd's offset (`resume`
-/// reads it all later).
+/// The `--web ADDR` the image that wrote the handoff on `handoff_fd` was started
+/// with, for the new one to keep its web server there (backlog #653).
 #[cfg(unix)]
-fn handed_claim(handoff_fd: RawFd) -> Option<RawFd> {
+pub fn resume_web(handoff_fd: RawFd) -> Option<std::net::SocketAddr> {
+    handed(handoff_fd).web
+}
+
+/// What the new image needs of the handoff before `resume`.
+#[cfg(unix)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Handed {
+    claim: Option<RawFd>,
+    web: Option<std::net::SocketAddr>,
+}
+
+/// Read without moving the memfd's offset (`resume` reads it all later). Nothing,
+/// when it can't be.
+#[cfg(unix)]
+fn handed(handoff_fd: RawFd) -> Handed {
     use std::os::unix::fs::FileExt;
-    #[derive(Deserialize)]
-    struct Claimed {
-        #[serde(default)]
-        claim: Option<i32>,
-    }
     // SAFETY: borrowed for the read only; `resume` takes ownership later.
     let memfd = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(handoff_fd) });
     let mut json = Vec::new();
@@ -285,10 +300,10 @@ fn handed_claim(handoff_fd: RawFd) -> Option<RawFd> {
         match memfd.read_at(&mut buf, json.len() as u64) {
             Ok(0) => break,
             Ok(n) => json.extend_from_slice(&buf[..n]),
-            Err(_) => return None,
+            Err(_) => return Handed::default(),
         }
     }
-    serde_json::from_slice::<Claimed>(&json).ok()?.claim
+    serde_json::from_slice(&json).unwrap_or_default()
 }
 
 /// Takes `fd` as this process's claim on `state_dir`, once it's that file (an fd
@@ -1253,6 +1268,7 @@ fn snapshot(
         orphans,
         layouts: registry.layouts.locked().clone(),
         dev: registry.dev,
+        web: web::pinned(),
         claim: Some(CLAIM_FD.load(Ordering::SeqCst)).filter(|&fd| fd >= 0),
         tangles,
         steps: Default::default(),
@@ -1298,6 +1314,7 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
         orphans: Vec::new(),
         layouts: Vec::new(),
         dev: registry.dev,
+        web: web::pinned(),
         claim: None,
         tangles: Vec::new(),
         steps: Default::default(),
