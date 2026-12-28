@@ -162,22 +162,33 @@ pub fn clip(text: &str, max: usize) -> String {
 /// Where the daemon leaves a suggestion for session `session`'s hooks to claim:
 /// beside its socket, which only this user can reach.
 pub fn pending(socket: &Path, session: u32) -> PathBuf {
-    socket.with_file_name(format!("{}{session}", pending_prefix(socket)))
+    beside(socket, "ghost", session)
 }
 
-fn pending_prefix(socket: &Path) -> String {
+/// Drops every suggestion left beside `socket`, for a daemon that starts afresh
+/// (see [`clear_beside`]).
+pub fn clear(socket: &Path) -> std::io::Result<()> {
+    clear_beside(socket, "ghost")
+}
+
+/// `<socket>.<kind>-<session>`: where a note of `kind` waits for `session`.
+pub(crate) fn beside(socket: &Path, kind: &str, session: u32) -> PathBuf {
+    socket.with_file_name(format!("{}{session}", beside_prefix(socket, kind)))
+}
+
+fn beside_prefix(socket: &Path, kind: &str) -> String {
     let name = socket
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "valk".into());
-    format!("{name}.ghost-")
+    format!("{name}.{kind}-")
 }
 
-/// Drops every suggestion left beside `socket`. For a daemon that starts afresh:
-/// its session ids start over, so one a dead daemon left would go to another
+/// Drops every note of `kind` left beside `socket`. A daemon that starts afresh
+/// counts its sessions from 1 again, so one a dead daemon left would go to another
 /// session (backlog #441).
-pub fn clear(socket: &Path) -> std::io::Result<()> {
-    let prefix = pending_prefix(socket);
+pub(crate) fn clear_beside(socket: &Path, kind: &str) -> std::io::Result<()> {
+    let prefix = beside_prefix(socket, kind);
     let Some(dir) = socket.parent() else {
         return Ok(());
     };
