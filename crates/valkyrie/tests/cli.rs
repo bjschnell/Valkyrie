@@ -1355,95 +1355,95 @@ fn a_flag_raised_before_an_upgrade_is_lowered_after_it() {
     d.wait_for(&["dump", "2"], "carry on");
 }
 
-/// Backlog #692, #693: sessions blocked over a red pull request, one by the PR
-/// poll's flag and one by a stop `ci-fix` gave up on. An upgrade keeps the flag's
-/// link and step, and once CI is green both can be prompted again.
-#[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
-fn a_red_prs_flag_keeps_its_step_over_an_upgrade_and_goes_once_green() {
-    use std::os::unix::fs::PermissionsExt;
-    const URL: &str = "https://github.com/o/r/pull/7";
-    let dir = temp("pr-flag");
-    let bin = dir.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    // A stand-in `gh`: the user is `me`, and the pull request is what `pr` says.
-    let gh = format!(
-        "#!/bin/sh\ncase \"$1\" in\n  api) echo me ;;\n  pr) cat '{}' ;;\n  *) exit 1 ;;\nesac\n",
-        dir.join("pr").display()
-    );
-    std::fs::write(bin.join("gh"), gh).unwrap();
-    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // Swapped in whole, so a poll never reads half of it.
-    let at = dir.clone();
-    let ci = |conclusion: &str| {
-        let pr = serde_json::json!({
-            "state": "OPEN", "url": URL, "mergeable": "MERGEABLE", "baseRefName": "main",
-            "headRefOid": "h1", "author": {"login": "me"},
-            "statusCheckRollup": [{"name": "windows", "status": "COMPLETED",
-                "conclusion": conclusion, "detailsUrl": "https://ci.example/1"}],
-        });
-        std::fs::write(at.join("pr.new"), pr.to_string()).unwrap();
-        std::fs::rename(at.join("pr.new"), at.join("pr")).unwrap();
-    };
-    ci("FAILURE");
-    let repo = dir.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["commit", "-q", "--allow-empty", "-m", "one"],
-        &["switch", "-q", "-c", "feat/x"],
-    ] {
-        let out = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .current_dir(&repo)
-            .output()
+const PR_URL: &str = "https://github.com/o/r/pull/7";
+
+/// A daemon polling pull request #7 of a repository through a stand-in `gh`.
+struct PrWorld {
+    d: Daemon,
+    repo: PathBuf,
+}
+
+impl PrWorld {
+    fn start(name: &str) -> PrWorld {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp(name);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // The user is `me`, and the pull request is what `pr` says.
+        let gh = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  api) echo me ;;\n  pr) cat '{}' ;;\n  *) exit 1 ;;\nesac\n",
+            dir.join("pr").display()
+        );
+        std::fs::write(bin.join("gh"), gh).unwrap();
+        std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+            &["switch", "-q", "-c", "feat/x"],
+        ] {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        }
+        let socket = dir.join("run/o.sock");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let child = valk(&socket, &dir)
+            .arg("daemon")
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("VALK_PRS_EVERY_MS", "100")
+            .stderr(Stdio::null())
+            .spawn()
             .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
+        let d = Daemon { child, socket, dir };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !d.socket.exists() {
+            assert!(Instant::now() < deadline, "daemon did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        PrWorld { d, repo }
     }
 
-    let socket = dir.join("run/o.sock");
-    let path = std::env::var("PATH").unwrap_or_default();
-    let child = valk(&socket, &dir)
-        .arg("daemon")
-        .env("PATH", format!("{}:{path}", bin.display()))
-        .env("VALK_PRS_EVERY_MS", "100")
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let d = Daemon { child, socket, dir };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !d.socket.exists() {
-        assert!(Instant::now() < deadline, "daemon did not start");
-        std::thread::sleep(Duration::from_millis(20));
+    /// What `gh` says of the pull request, open on commit `h1`, from now on.
+    fn reads(&self, fields: serde_json::Value) {
+        let mut pr = serde_json::json!({"state": "OPEN", "url": PR_URL, "baseRefName": "main",
+            "headRefOid": "h1", "author": {"login": "me"}});
+        let fields = fields.as_object().unwrap().clone();
+        pr.as_object_mut().unwrap().extend(fields);
+        // Swapped in whole, so a poll never reads half of it.
+        let new = self.d.dir.join("pr.new");
+        std::fs::write(&new, pr.to_string()).unwrap();
+        std::fs::rename(new, self.d.dir.join("pr")).unwrap();
     }
-    let hook_as = |id: &str, event: serde_json::Value| {
-        let mut cmd = valk(&d.socket, &d.dir);
+
+    /// Starts a session on the pull request's branch.
+    fn session(&self) {
+        let repo = self.repo.to_str().unwrap();
+        self.d.ok(&["new", "--cwd", repo, "--", "cat"]);
+    }
+
+    fn hook(&self, id: &str, event: serde_json::Value) {
+        let mut cmd = valk(&self.d.socket, &self.d.dir);
         cmd.env("VALK_SESSION", id);
         let out = hook(cmd, event.to_string().as_bytes());
         assert!(out.status.success(), "{out:?}");
-    };
-    for id in ["1", "2"] {
-        d.ok(&["new", "--cwd", repo.to_str().unwrap(), "--", "cat"]);
-        let prompt = serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": "go",
-            "cwd": d.dir});
-        hook_as(id, prompt);
     }
-    let mut stop = serde_json::json!({"hook_event_name": "Stop", "cwd": d.dir});
-    hook_as("1", stop.clone());
-    stop["valk_ci_fix_spent"] = serde_json::json!({"pr": URL, "blocks": 2});
-    hook_as("2", stop);
-    let (flag, gave_up) = (
-        "CI red on PR #7: windows",
-        "CI still red on PR #7 after 2 fixes",
-    );
-    d.wait_for(&["ls"], flag);
-    d.wait_for(&["ls"], gave_up);
 
-    // The flag on session 1's queue row, once its step is worked out.
-    let offered = || {
+    fn prompt(&self, id: &str, text: &str) {
+        let event = serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": text,
+            "cwd": self.d.dir});
+        self.hook(id, event);
+    }
+
+    /// The flag on session 1's queue row, once its step is worked out.
+    fn offered(&self) -> (String, u64, Option<valkyrie_proto::Step>) {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let (client, mut events) = valkyrie_proto::client::Client::connect(&d.socket)
+            let (client, mut events) = valkyrie_proto::client::Client::connect(&self.d.socket)
                 .await
                 .unwrap();
             client.watch_queue().await.unwrap();
@@ -1465,12 +1465,43 @@ fn a_red_prs_flag_keeps_its_step_over_an_upgrade_and_goes_once_green() {
                 .await
                 .expect("no step offered")
         })
+    }
+}
+
+/// Backlog #692, #693: sessions blocked over a red pull request, one by the PR
+/// poll's flag and one by a stop `ci-fix` gave up on. An upgrade keeps the flag's
+/// link and step, and once CI is green both can be prompted again.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn a_red_prs_flag_keeps_its_step_over_an_upgrade_and_goes_once_green() {
+    let w = PrWorld::start("pr-flag");
+    let d = &w.d;
+    let ci = |conclusion: &str| {
+        w.reads(serde_json::json!({"mergeable": "MERGEABLE",
+            "statusCheckRollup": [{"name": "windows", "status": "COMPLETED",
+                "conclusion": conclusion, "detailsUrl": "https://ci.example/1"}]}));
     };
-    let before = offered();
-    assert_eq!(before.0, URL);
+    ci("FAILURE");
+    for id in ["1", "2"] {
+        w.session();
+        w.prompt(id, "go");
+    }
+    let mut stop = serde_json::json!({"hook_event_name": "Stop", "cwd": d.dir});
+    w.hook("1", stop.clone());
+    stop["valk_ci_fix_spent"] = serde_json::json!({"pr": PR_URL, "blocks": 2});
+    w.hook("2", stop);
+    let (flag, gave_up) = (
+        "CI red on PR #7: windows",
+        "CI still red on PR #7 after 2 fixes",
+    );
+    d.wait_for(&["ls"], flag);
+    d.wait_for(&["ls"], gave_up);
+
+    let before = w.offered();
+    assert_eq!(before.0, PR_URL);
     let text = d.ok(&["upgrade", "--exe", BIN]);
     assert!(text.contains("2/2 sessions kept"), "{text}");
-    assert_eq!(offered(), before);
+    assert_eq!(w.offered(), before);
     // A few polls on, CI is still red and both are still blocked on it.
     std::thread::sleep(Duration::from_secs(1));
     let listed = d.ok(&["ls"]);
@@ -1499,6 +1530,62 @@ fn a_red_prs_flag_keeps_its_step_over_an_upgrade_and_goes_once_green() {
         let _prompt = KillOnDrop(prompt);
         d.wait_for(&["dump", id], "carry on");
     }
+}
+
+/// Backlog #704: a policy merged the base in on a pull request, and the user typed
+/// something else before the poll could judge it. After an upgrade that still counts
+/// as overridden, and the policy leaves the same commit's conflict to the user.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn a_policys_step_is_remembered_over_an_upgrade() {
+    let w = PrWorld::start("policy-step");
+    let d = &w.d;
+    // Straight into the store: an agent running this could only propose it.
+    let policy = valkyrie_proto::NewDecision {
+        cwd: w.repo.clone(),
+        title: "Merge the base in".into(),
+        body: "template: merge-base\non: conflicting".into(),
+        kind: valkyrie_proto::DecisionKind::Policy,
+        propose: false,
+        supersedes: None,
+        review_every: None,
+        session: None,
+        scope: None,
+    };
+    let by_you = valkyrie_proto::Provenance {
+        by: "human".into(),
+        ..Default::default()
+    };
+    valkyrie_context::Store::new(d.dir.join("valkyrie/context"))
+        .decide(&policy, by_you, 1)
+        .unwrap();
+    let conflicting = serde_json::json!({"mergeable": "CONFLICTING", "statusCheckRollup": []});
+    w.reads(conflicting.clone());
+    w.session();
+    let stop = serde_json::json!({"hook_event_name": "Stop", "cwd": d.dir});
+    w.prompt("1", "go");
+    w.hook("1", stop.clone());
+    d.wait_for(&["dump", "1"], "PR #7 conflicts with");
+
+    // `gh` can't say while the agent takes the step's prompt, then the user's.
+    std::fs::remove_file(d.dir.join("pr")).unwrap();
+    w.prompt("1", "PR #7 conflicts with `main`");
+    w.prompt("1", "leave the conflict");
+    let text = d.ok(&["upgrade", "--exe", BIN]);
+    assert!(text.contains("1/1 sessions kept"), "{text}");
+    w.hook("1", stop);
+    w.reads(conflicting);
+
+    let (pr, _, step) = w.offered();
+    assert_eq!(pr, PR_URL);
+    assert_eq!(step.unwrap().action, valkyrie_proto::StepAction::MergeBase);
+    let mut outcomes = walk(&d.dir);
+    outcomes.retain(|p| p.ends_with("policy.jsonl"));
+    let outcomes: String = (outcomes.iter())
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    assert_eq!(outcomes.lines().count(), 1, "{outcomes}");
+    assert!(outcomes.contains("leave the conflict"), "{outcomes}");
 }
 
 /// Backlog #231/#246: a daemon whose socket is gone can't be reached again, so it

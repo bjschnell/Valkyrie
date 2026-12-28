@@ -134,9 +134,9 @@ struct Handoff {
     /// none and the next poll opens them anew.
     #[serde(default)]
     tangles: Vec<overlap::SavedTangle>,
-    /// The steps offered on flagged sessions (backlog #693); older images had none.
-    #[serde(default)]
-    offers: Vec<(SessionId, supervise::Offer)>,
+    /// The supervisor's steps, offered and taken.
+    #[serde(flatten)]
+    steps: supervise::SavedSteps,
 }
 
 /// Run by the new binary on `daemon --handoff-check` with a sample handoff on stdin:
@@ -837,7 +837,7 @@ pub async fn resume(fd: RawFd, state_dir: &Path, hook_exe: &Path) -> Result<()> 
     }
     *registry.layouts.locked() = handoff.layouts;
     registry.untangling.locked().restore(handoff.tangles);
-    registry.supervisor.locked().restore_offers(handoff.offers);
+    registry.supervisor.locked().restore_steps(handoff.steps);
     let kept = registry.sessions.locked().len();
     tracing::info!(
         generation,
@@ -1076,7 +1076,7 @@ fn hand_off(registry: &Registry, listener: &Listener, exe: &Path) -> anyhow::Err
     // Before `sessions`, the order `raise_tangles` takes them in.
     let untangling = registry.untangling.locked();
     // Before `sessions` too: `offer_step` looks sessions up under the supervisor.
-    let offers = registry.supervisor.locked().save_offers();
+    let steps = registry.supervisor.locked().save_steps();
     // Held until the exec, so no session is added or removed under the snapshot.
     let sessions_guard = registry.sessions.locked();
     let sessions: Vec<Arc<Session>> = sessions_guard.values().cloned().collect();
@@ -1093,7 +1093,7 @@ fn hand_off(registry: &Registry, listener: &Listener, exe: &Path) -> anyhow::Err
         &sessions,
         orphans,
         untangling.save(),
-        offers,
+        steps,
     ) {
         Err(e) => e,
         Ok(never) => match never {},
@@ -1190,10 +1190,10 @@ fn exec_successor(
     sessions: &[Arc<Session>],
     orphans: Vec<u32>,
     tangles: Vec<overlap::SavedTangle>,
-    offers: Vec<(SessionId, supervise::Offer)>,
+    steps: supervise::SavedSteps,
 ) -> Result<std::convert::Infallible> {
     let mut handoff = snapshot(registry, listener.as_raw_fd(), sessions, orphans, tangles);
-    handoff.offers = offers;
+    handoff.steps = steps;
     let mut memfd = handoff_file(&registry.host.transcript_dir)?;
     let fd = memfd.as_raw_fd();
     memfd.write_all(&serde_json::to_vec(&handoff)?)?;
@@ -1253,7 +1253,7 @@ fn snapshot(
         dev: registry.dev,
         claim: Some(CLAIM_FD.load(Ordering::SeqCst)).filter(|&fd| fd >= 0),
         tangles,
-        offers: Vec::new(),
+        steps: Default::default(),
     }
 }
 
@@ -1276,7 +1276,7 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
     let sample = {
         let tangles = registry.untangling.locked().save();
         let mut sample = snapshot(registry, -1, &registry.all(), Vec::new(), tangles);
-        sample.offers = registry.supervisor.locked().save_offers();
+        sample.steps = registry.supervisor.locked().save_steps();
         // Only the format matters; queued keystrokes (maybe a pasted secret) stay put.
         for saved in &mut sample.sessions {
             saved.input.clear();
@@ -1298,7 +1298,7 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
         dev: registry.dev,
         claim: None,
         tangles: Vec::new(),
-        offers: Vec::new(),
+        steps: Default::default(),
     };
     let sample = serde_json::to_vec(&sample)?;
     let mut child = tokio::process::Command::new(exe)

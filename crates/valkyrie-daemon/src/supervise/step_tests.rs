@@ -1016,9 +1016,9 @@ async fn offers_outlive_an_upgrade() {
     let red = [check("bamboo", None)];
     let upgrade = || {
         let mut sup = w.registry.supervisor.locked();
-        let saved = serde_json::to_vec(&sup.save_offers()).unwrap();
+        let saved = serde_json::to_vec(&sup.save_steps()).unwrap();
         sup.offers.clear();
-        sup.restore_offers(serde_json::from_slice(&saved).unwrap());
+        sup.restore_steps(serde_json::from_slice(&saved).unwrap());
     };
     let p = w.piece(1);
     let (seq, step) = w.offered(&p, "h1", &red).await;
@@ -1036,6 +1036,44 @@ async fn offers_outlive_an_upgrade() {
     upgrade();
     let left = w.red(&p, "h1", &red).await.unwrap();
     assert!(left.step.is_none() && !left.working, "{left:?}");
+}
+
+/// An upgrade keeps what policies did on a pull request, so none repeats itself on
+/// the same commit, and the steps still to be judged: one the user overrode before
+/// the upgrade counts as that after it (backlog #704).
+#[tokio::test]
+async fn a_policys_steps_outlive_an_upgrade() {
+    let Some(dir) = alone("a_policys_steps_outlive_an_upgrade") else {
+        return;
+    };
+    let w = World::new(dir);
+    w.policy("template: merge-base\non: conflicting");
+    let p = w.piece(1);
+    let flag = w.poll(&p, "h1", &[], Some("main")).await.unwrap();
+    assert!(flag.step.is_none() && !flag.working, "{flag:?}");
+    p.heard("PR #1 conflicts with `main`").await;
+    {
+        let mut sup = w.registry.supervisor.locked();
+        let saved = serde_json::to_vec(&sup.save_steps()).unwrap();
+        sup.automatic.clear();
+        sup.taken.clear();
+        sup.restore_steps(serde_json::from_slice(&saved).unwrap());
+    }
+    // The step's own prompt, then the user's.
+    p.turn();
+    p.turn();
+    let saved = serde_json::to_value(p.session.save()).unwrap();
+    assert_eq!(saved["said"].as_array().unwrap().len(), 2, "{saved}");
+
+    // Overridden, and conflicting still at the same commit: the user's to take now.
+    let flag = w.poll(&p, "h1", &[], Some("main")).await.unwrap();
+    assert_eq!(flag.step.unwrap().action, StepAction::MergeBase);
+    let outcomes = w.registry.context.locked().outcomes(&w.root, now());
+    assert!(
+        outcomes.len() == 1 && outcomes[0].overridden,
+        "{outcomes:?}"
+    );
+    assert_eq!(w.recorded().len(), 1);
 }
 
 /// What's read of a failure: its own job's lines, the end of a long log, each run

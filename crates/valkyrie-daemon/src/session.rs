@@ -255,6 +255,10 @@ pub struct SavedSession {
     /// The pull request it's blocked over (backlog #692).
     #[serde(default)]
     blocked_pr: Option<(String, u64)>,
+    /// What the user typed lately, by prompt number: without it a policy's step
+    /// they overrode just before an upgrade reads as handled (backlog #704).
+    #[serde(default)]
+    said: std::collections::VecDeque<(u64, String)>,
 }
 
 /// What brings a session back after the daemon restarts (DESIGN §8.3).
@@ -896,7 +900,7 @@ impl Session {
             clear_since: None,
             auto_close: None,
             prompts: saved.prompts,
-            said: Default::default(),
+            said: saved.said,
             chain_named: None,
             waiting: Default::default(),
             topic: saved.topic,
@@ -1152,6 +1156,7 @@ impl Session {
             flagged: state.flagged.clone(),
             unflagged: state.unflagged.clone(),
             blocked_pr: state.blocked_pr.clone(),
+            said: state.said.clone(),
             input: self
                 .input
                 .state

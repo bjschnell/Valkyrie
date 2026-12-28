@@ -116,7 +116,7 @@ impl Offer {
 }
 
 /// A step a policy took, until the PR poll can say how it turned out.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Taken {
     policy: u32,
     trigger: Trigger,
@@ -128,7 +128,8 @@ pub(crate) struct Taken {
     /// The session's prompts before the step, and whether the step typed one.
     prompts: u64,
     typed: bool,
-    at: Instant,
+    /// When, in ms since the epoch: it outlives an upgrade.
+    at: u64,
 }
 
 impl Taken {
@@ -141,6 +142,20 @@ impl Taken {
 
 /// How long a policy's step waits for the poll to judge it before it's let go.
 const JUDGE_WITHIN: Duration = Duration::from_secs(24 * 3600);
+
+/// What the next daemon image is told of the supervisor's steps. Older images sent
+/// fewer of these.
+#[cfg_attr(windows, allow(dead_code))]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct SavedSteps {
+    /// The steps offered on flagged sessions (backlog #693).
+    offers: Vec<(SessionId, Offer)>,
+    /// What policies did, so none does it again (backlog #704).
+    automatic: Vec<(String, StepAction, String)>,
+    /// Policies' steps the poll hasn't judged yet (backlog #704).
+    taken: Vec<(SessionId, Taken)>,
+}
 
 /// What the poll's read says about a step a policy took.
 #[derive(Debug, PartialEq, Eq)]
@@ -168,7 +183,8 @@ pub(crate) fn judge(
     pr: &Pr,
 ) -> Judged {
     let own = taken.own();
-    if exited || taken.at.elapsed() > JUDGE_WITHIN {
+    let since = Duration::from_millis(crate::session::now_ms().saturating_sub(taken.at));
+    if exited || since > JUDGE_WITHIN {
         return Judged::Drop;
     }
     if typed {
@@ -251,20 +267,27 @@ impl Supervisor {
         }
     }
 
-    /// The offers, for the next daemon image (backlog #693).
+    /// The steps offered and taken, for the next daemon image.
     #[cfg(unix)]
-    pub(crate) fn save_offers(&self) -> Vec<(SessionId, Offer)> {
-        self.offers.iter().map(|(id, o)| (*id, o.clone())).collect()
+    pub(crate) fn save_steps(&self) -> SavedSteps {
+        SavedSteps {
+            offers: self.offers.iter().map(|(id, o)| (*id, o.clone())).collect(),
+            automatic: self.automatic.iter().cloned().collect(),
+            taken: self.taken.iter().map(|(id, t)| (*id, t.clone())).collect(),
+        }
     }
 
     #[cfg(unix)]
-    pub(crate) fn restore_offers(&mut self, saved: Vec<(SessionId, Offer)>) {
+    pub(crate) fn restore_steps(&mut self, saved: SavedSteps) {
         self.unfinished = saved
+            .offers
             .iter()
             .filter(|(_, o)| o.step.is_none())
             .map(|(id, o)| (*id, o.seq))
             .collect();
-        self.offers = saved.into_iter().collect();
+        self.offers = saved.offers.into_iter().collect();
+        self.automatic = saved.automatic.into_iter().collect();
+        self.taken = saved.taken.into_iter().collect();
     }
 
     fn save(&self) {
@@ -1071,7 +1094,7 @@ impl Registry {
                     via: offer.via,
                     prompts,
                     typed: matches!(action, StepAction::MergeBase | StepAction::CiFix),
-                    at: Instant::now(),
+                    at: crate::session::now_ms(),
                 };
                 self.supervisor.locked().taken.insert(id, taken);
             }
@@ -1657,7 +1680,7 @@ mod tests {
             via: steps::Via::Item,
             prompts: 4,
             typed,
-            at: Instant::now(),
+            at: crate::session::now_ms(),
         };
         let open = |conflicts: bool, red: bool, settled: bool| Pr::Open {
             url: "u".into(),
