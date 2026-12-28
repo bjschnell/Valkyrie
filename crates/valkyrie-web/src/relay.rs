@@ -17,7 +17,8 @@
 
 use crate::App;
 use crate::hostproxy::{self, Far};
-use crate::notify::{self, Note, Watch};
+use crate::notify::{Note, Watch};
+use crate::resend;
 use anyhow::{Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
@@ -124,7 +125,7 @@ async fn follow(app: Arc<App>, name: String, token: String) {
     let sender = app.clone();
     let _sending = Follower(tokio::spawn(async move {
         while let Some(note) = notes.recv().await {
-            let d = notify::send(&sender, &note, None).await;
+            let d = resend::push(&sender, &note).await;
             tracing::info!(
                 tag = note.tag,
                 sent = d.sent,
@@ -211,6 +212,9 @@ async fn follow_once(
                         for note in watch.take(&msg, app.visible(), now_ms()) {
                             relay(note, watch);
                         }
+                        let closing: Vec<_> =
+                            watch.closing().iter().map(|t| format!("{t}@{name}")).collect();
+                        app.resend.lock().unwrap().dealt_with(&closing);
                         app.badge_total(Some(name), watch.badge());
                     }
                     None => bail!("{name} closed the link"),

@@ -40,7 +40,8 @@
 
 use crate::App;
 use crate::auth::Subscription;
-use crate::push::{MAX_PAYLOAD, Outcome, Refused, Urgency};
+use crate::push::{MAX_PAYLOAD, Outcome, Refused, Unreached, Urgency};
+use crate::resend;
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -241,6 +242,11 @@ impl Watch {
             _ => {}
         }
         Vec::new()
+    }
+
+    /// The tags of pushes dealt with since the last one, which the next closes.
+    pub(crate) fn closing(&self) -> &[String] {
+        &self.closing
     }
 
     /// The push for a `valk notify`. Always sent, even with the app open: nothing in
@@ -705,8 +711,14 @@ impl Watch {
         // that arrives closes it.
         if !notes.is_empty() {
             let clear = std::mem::take(&mut self.closing);
+            // Not another of these: it would go with the old one it replaces.
+            let tags: Vec<String> = notes.iter().map(|n| n.tag.clone()).collect();
             for n in &mut notes {
-                n.clear.clone_from(&clear);
+                n.clear = clear
+                    .iter()
+                    .filter(|t| **t == n.tag || !tags.contains(t))
+                    .cloned()
+                    .collect();
             }
         }
         notes
@@ -875,9 +887,10 @@ async fn watch_daemon(
                 Some(msg) => {
                     for mut note in watch.take(&msg, app.visible(), now_ms()) {
                         note.badge = app.badge_total(None, watch.badge());
-                        let d = send(app, &note, None).await;
+                        let d = resend::push(app, &note).await;
                         tracing::info!(tag = note.tag, sent = d.sent, of = d.subscribed, "pushed");
                     }
+                    app.resend.lock().unwrap().dealt_with(watch.closing());
                     app.badge_total(None, watch.badge());
                 }
                 None => anyhow::bail!("daemon connection closed"),
@@ -897,7 +910,7 @@ async fn watch_daemon(
                         note.body = line;
                     }
                     note.badge = app.badge_total(None, watch.badge());
-                    let d = send(app, &note, None).await;
+                    let d = resend::push(app, &note).await;
                     tracing::info!(session = note.session, sent = d.sent, of = d.subscribed, "pushed");
                 }
             }
@@ -911,11 +924,20 @@ pub struct Delivery {
     pub subscribed: usize,
     pub sent: usize,
     pub errors: Vec<String>,
+    /// Those whose push service couldn't be reached.
+    #[serde(skip)]
+    pub(crate) unreached: Vec<Subscription>,
 }
 
-/// Pushes to every subscribed device, or only to `device`'s; forgets subscriptions
-/// the push service says are gone.
+/// Pushes once to every subscribed device, or only to `device`'s.
 pub(crate) async fn send(app: &App, note: &Note, device: Option<&str>) -> Delivery {
+    let mut subs = app.store.subscriptions();
+    subs.retain(|s| device.is_none_or(|d| s.device == d));
+    send_to(app, note, subs).await
+}
+
+/// Pushes once to each of `subs`; forgets those the push service says are gone.
+pub(crate) async fn send_to(app: &App, note: &Note, subs: Vec<Subscription>) -> Delivery {
     let mut delivery = Delivery::default();
     let Some(sender) = &app.push else {
         delivery
@@ -923,12 +945,6 @@ pub(crate) async fn send(app: &App, note: &Note, device: Option<&str>) -> Delive
             .push("notifications are off on this server".into());
         return delivery;
     };
-    let subs: Vec<Subscription> = app
-        .store
-        .subscriptions()
-        .into_iter()
-        .filter(|s| device.is_none_or(|d| s.device == d))
-        .collect();
     let payload = note.payload();
     let ttl = if note.urgency == Urgency::High {
         TTL_ASK
@@ -954,6 +970,9 @@ pub(crate) async fn send(app: &App, note: &Note, device: Option<&str>) -> Delive
                     tracing::warn!("couldn't keep the refusal for Settings: {e:#}");
                 }
                 delivery.errors.push(format!("{e:#}"));
+                if e.is::<Unreached>() {
+                    delivery.unreached.push(sub);
+                }
             }
         }
     }
@@ -1653,6 +1672,24 @@ mod tests {
             vec!["s2".to_owned()]
         );
         assert!(w.notice("again", None, 10).clear.is_empty());
+    }
+
+    #[test]
+    fn pushes_that_go_together_never_close_each_other() {
+        let asks = |id, seq| item(id, AgentState::NeedsInput, seq, false);
+        let mut w = Watch::default();
+        w.queue(&[], false, 0);
+        w.queue(&[asks(7, 1), asks(8, 1)], false, AWAY);
+        assert_eq!(w.due(AWAY + GRACE_MS, 0, false).len(), 2);
+        // 8 was answered; 7 too, and asks again as 9 does.
+        w.queue(&[asks(7, 2), asks(9, 1)], false, 2 * AWAY);
+        let notes = w.due(2 * AWAY + GRACE_MS, 0, false);
+        let tags: Vec<_> = notes.iter().map(|n| n.tag.as_str()).collect();
+        assert_eq!(tags, ["s7", "s9"]);
+        let mut clear = notes[0].clear.clone();
+        clear.sort();
+        assert_eq!(clear, ["s7", "s8"], "its own old one, and what's answered");
+        assert_eq!(notes[1].clear, ["s8"]);
     }
 
     #[test]

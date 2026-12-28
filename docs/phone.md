@@ -51,6 +51,11 @@ the *Web server* page in `valk`, whose row reads "pushes refused". Each device h
 its count, the last one's time and the reason the service gave. It goes a week
 after the last refusal.
 
+If this machine can't reach the push service at all, as when a laptop has just
+woken without a network, it tries again three times over about two and a half
+minutes, unless you've dealt with it by then. After that the notification is
+dropped, which only the log says.
+
 Scan the QR code it prints. The code works once, for ten minutes; the device
 stays paired until you revoke it.
 

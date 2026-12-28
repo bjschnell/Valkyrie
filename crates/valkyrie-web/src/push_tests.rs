@@ -6,7 +6,7 @@ use crate::bridge_tests::{Daemon, hello, until};
 use crate::notify::{self, Note};
 use crate::push::{self, Outcome, Sender, Urgency};
 use crate::tests::test_app;
-use crate::{App, auth};
+use crate::{App, auth, resend};
 use axum::http::{HeaderMap, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -30,6 +30,12 @@ fn takes_topic(topic: &str) -> bool {
 /// A push service: `/<status>/...` is answered with that status, unless the
 /// topic is one Apple refuses.
 pub(crate) async fn service() -> (SocketAddr, Posts) {
+    service_after(0).await
+}
+
+/// One that hangs up on the first `lost` connections, as a network that isn't
+/// back yet.
+async fn service_after(lost: usize) -> (SocketAddr, Posts) {
     let posts = Posts::default();
     let kept = posts.clone();
     let take = move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| async move {
@@ -44,7 +50,12 @@ pub(crate) async fn service() -> (SocketAddr, Posts) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
     let routes = axum::Router::new().fallback(take);
-    tokio::spawn(async move { axum::serve(listener, routes).await });
+    tokio::spawn(async move {
+        for _ in 0..lost {
+            drop(listener.accept().await);
+        }
+        axum::serve(listener, routes).await
+    });
     (at, posts)
 }
 
@@ -259,6 +270,111 @@ async fn a_daemons_notice_reaches_the_phone() {
     assert_eq!(daemon.got("watch_notices")[0]["shows"], false);
     drop(daemon);
     until(|| app.check(auth::DEV_TOKEN).is_none()).await;
+}
+
+/// A laptop that wakes without a network lost what it pushed then (#709).
+#[tokio::test]
+async fn a_push_that_cant_reach_the_service_is_sent_again() {
+    let (at, posts) = service_after(2).await;
+    let mut app = test_app("pushagain");
+    subscribed(&mut app, &[format!("http://{at}/201/phone")]);
+    let app = Arc::new(app);
+    let notice = valkyrie_proto::ServerMsg::Notice {
+        text: "backup done".into(),
+        sound: None,
+        disk: false,
+    };
+    let _daemon = Daemon::start(&app, vec![notice], |_| None);
+    let _run = tokio::spawn(notify::run(app.clone()));
+    until(|| posts.lock().unwrap().len() == 1).await;
+}
+
+fn tagged(tag: &str, clear: &[&str]) -> Note {
+    Note {
+        tag: tag.into(),
+        clear: clear.iter().map(|t| (*t).to_owned()).collect(),
+        ..note()
+    }
+}
+
+/// `app` with a phone whose push service is there after `lost` connections.
+async fn phone_after(name: &str, lost: usize) -> (Arc<App>, Posts) {
+    let (at, posts) = service_after(lost).await;
+    let mut app = test_app(name);
+    subscribed(&mut app, &[format!("http://{at}/201/phone")]);
+    (Arc::new(app), posts)
+}
+
+/// The tags still waiting to be sent again, each with what it closes.
+fn waiting(app: &App) -> Vec<(String, Vec<String>)> {
+    let notes = app.resend.lock().unwrap().notes();
+    notes.into_iter().map(|n| (n.tag, n.clear)).collect()
+}
+
+/// Longer than every wait before a push is given up.
+async fn all_tries() {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+}
+
+#[tokio::test]
+async fn a_push_sent_again_never_lands_on_a_newer_one() {
+    let (app, posts) = phone_after("pushnewer", 1).await;
+    let d = resend::push(&app, &tagged("s7", &[])).await;
+    assert_eq!((d.sent, d.errors.len()), (0, 1));
+    assert_eq!(waiting(&app).len(), 1);
+    // The session asks something else, and that one arrives.
+    assert_eq!(resend::push(&app, &tagged("s7", &[])).await.sent, 1);
+    assert_eq!(waiting(&app), []);
+    all_tries().await;
+    assert_eq!(posts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_push_dealt_with_since_isnt_sent_again() {
+    let (app, posts) = phone_after("pushdealt", 3).await;
+    for tag in ["s1", "s2", "s3"] {
+        resend::push(&app, &tagged(tag, &["s4"])).await;
+    }
+    // Answered at the desk, with nothing else to push, or with.
+    app.resend.lock().unwrap().dealt_with(&["s1".into()]);
+    assert_eq!(resend::push(&app, &tagged("s4", &["s2"])).await.sent, 1);
+    // What's left no longer closes the one just shown.
+    assert_eq!(waiting(&app), [("s3".to_owned(), vec![])]);
+    until(|| posts.lock().unwrap().len() == 2).await;
+    all_tries().await;
+    assert_eq!(posts.lock().unwrap().len(), 2, "s4 and s3, once each");
+    assert_eq!(waiting(&app), []);
+}
+
+#[tokio::test]
+async fn a_push_isnt_sent_again_to_a_device_unpaired_since() {
+    let (app, posts) = phone_after("pushunpaired", 1).await;
+    resend::push(&app, &note()).await;
+    app.store.revoke("phone 0").unwrap();
+    until(|| waiting(&app).is_empty()).await;
+    assert!(posts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_push_is_given_up_after_its_last_try() {
+    // The first try and three more, all lost.
+    let (app, posts) = phone_after("pushgiveup", 4).await;
+    resend::push(&app, &note()).await;
+    until(|| waiting(&app).is_empty()).await;
+    all_tries().await;
+    assert!(posts.lock().unwrap().is_empty());
+}
+
+/// It answered, so another try would only be refused again.
+#[tokio::test]
+async fn a_refused_push_isnt_sent_again() {
+    let (at, posts) = service().await;
+    let mut app = test_app("pushnotagain");
+    subscribed(&mut app, &[format!("http://{at}/400/x")]);
+    let app = Arc::new(app);
+    resend::push(&app, &note()).await;
+    assert_eq!(waiting(&app), []);
+    assert_eq!(posts.lock().unwrap().len(), 1);
 }
 
 /// Apple refused 120 pushes over weeks while every test push arrived, and only
