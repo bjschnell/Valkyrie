@@ -155,6 +155,28 @@ pub(crate) struct SavedSteps {
     automatic: Vec<(String, StepAction, String)>,
     /// Policies' steps the poll hasn't judged yet (backlog #704).
     taken: Vec<(SessionId, Taken)>,
+    /// Items a launch policy started, so none starts one again (backlog #708).
+    launched: Vec<u32>,
+}
+
+#[cfg(unix)]
+impl crate::Registry {
+    /// What policies did and what's offered, for the next daemon image. Takes the
+    /// dispatch and supervisor locks, one after the other: call it before
+    /// `sessions` is locked.
+    pub(crate) fn save_steps(&self) -> SavedSteps {
+        let launched = self.dispatch.locked().launched();
+        SavedSteps {
+            launched,
+            ..self.supervisor.locked().save_steps()
+        }
+    }
+
+    pub(crate) fn restore_steps(&self, mut saved: SavedSteps) {
+        let launched = std::mem::take(&mut saved.launched);
+        self.dispatch.locked().restore_launched(launched);
+        self.supervisor.locked().restore_steps(saved);
+    }
 }
 
 /// What the poll's read says about a step a policy took.
@@ -269,16 +291,17 @@ impl Supervisor {
 
     /// The steps offered and taken, for the next daemon image.
     #[cfg(unix)]
-    pub(crate) fn save_steps(&self) -> SavedSteps {
+    fn save_steps(&self) -> SavedSteps {
         SavedSteps {
             offers: self.offers.iter().map(|(id, o)| (*id, o.clone())).collect(),
             automatic: self.automatic.iter().cloned().collect(),
             taken: self.taken.iter().map(|(id, t)| (*id, t.clone())).collect(),
+            launched: Vec::new(),
         }
     }
 
     #[cfg(unix)]
-    pub(crate) fn restore_steps(&mut self, saved: SavedSteps) {
+    fn restore_steps(&mut self, saved: SavedSteps) {
         self.unfinished = saved
             .offers
             .iter()
