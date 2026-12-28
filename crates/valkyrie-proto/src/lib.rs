@@ -23,6 +23,7 @@ pub mod memory;
 pub mod nest;
 pub mod pastes;
 pub mod place;
+pub mod push;
 pub mod quota;
 pub mod remote;
 pub mod report;
@@ -74,6 +75,7 @@ pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use memory::{HeldStart, LowMemory};
 pub use place::{PlaceAt, Placed, place};
+pub use push::PushRefusals;
 pub use quota::{PlanQuota, Quota, QuotaHeld, QuotaLimit};
 pub use report::{Place, PushPolicy, RunReport, Unattended};
 pub use repos::{
@@ -1733,6 +1735,9 @@ pub struct WebServerState {
     /// The host listener. Off from a daemon before it.
     #[serde(default)]
     pub host: HostListenState,
+    /// Devices whose push service keeps refusing their pushes (backlog #622).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub push_refused: Vec<PushRefusals>,
 }
 
 /// The host listener for the user's other machines: `host_listen`

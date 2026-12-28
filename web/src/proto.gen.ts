@@ -1889,6 +1889,23 @@ cwd?: string | null, };
  */
 export type PushPolicy = "always" | "on_failure" | "never" | "unknown";
 
+/**
+ * One device's pushes that its push service answered with a refusal.
+ */
+export type PushRefusals = { 
+/**
+ * The paired device's name.
+ */
+device: string, count: number, 
+/**
+ * When the first and the last were refused, in unix milliseconds.
+ */
+since_ms: number, last_ms: number, 
+/**
+ * The service's answer to the last: `400 Bad Request: BadWebPushTopic`.
+ */
+why: string, };
+
 export type QueueItem = { session: number, name: string, 
 /**
  * The name is the agent's topic, not one the user gave (`SessionInfo::auto_name`).
@@ -2789,7 +2806,11 @@ default_url: string, run: WebRun,
 /**
  * The host listener. Off from a daemon before it.
  */
-host: HostListenState, };
+host: HostListenState, 
+/**
+ * Devices whose push service keeps refusing their pushes (backlog #622).
+ */
+push_refused?: Array<PushRefusals>, };
 
 /**
  * A repository's pages, as `Wiki` replies.

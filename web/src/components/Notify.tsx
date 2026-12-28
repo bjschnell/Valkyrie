@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { PushState } from "../lib/push";
-import { install, sendTestPush, turnOffPush, turnOnPush, useApp } from "../store";
+import { when } from "../lib/jobs";
+import type { PushRefusals } from "../proto";
+import { install, sendTestPush, turnOffPush, turnOnPush, useApp, webServerConfig } from "../store";
 import { Bell } from "./icons";
 
 const HINT_KEY = "valk.pushHint";
@@ -35,6 +37,20 @@ function TurnOn() {
 export function NotifySettings() {
   const push = useApp((s) => s.push);
   const canInstall = useApp((s) => s.canInstall);
+  const open = useApp((s) => s.status === "open");
+  // Every device's, on any of them: the one that gets nothing can't tell (#622).
+  const [refused, setRefused] = useState<PushRefusals[]>([]);
+  const readRefused = useCallback(
+    () =>
+      webServerConfig().then(
+        (s) => setRefused(s.push_refused ?? []),
+        () => {}, // The web server's own section says why it can't be read.
+      ),
+    [],
+  );
+  useEffect(() => {
+    if (open) void readRefused();
+  }, [open, readRefused]);
   if (push === "unknown") return null;
   return (
     <section>
@@ -43,11 +59,19 @@ export function NotifySettings() {
       </h2>
       <div className="settings-card">
         <p className="panel-text">{TEXT[push]}</p>
+        {refused.map((r, i) => (
+          <p key={i} className="panel-text push-refused" role="status">
+            <strong>
+              {r.count} notifications to {r.device} were refused
+            </strong>{" "}
+            since {when(r.since_ms)}. The last, {when(r.last_ms)}: {r.why}
+          </p>
+        ))}
         <div className="panel-actions">
           {push === "off" && <TurnOn />}
           {push === "on" && (
             <>
-              <button className="primary" onClick={() => void sendTestPush()}>
+              <button className="primary" onClick={() => void sendTestPush().then(readRefused)}>
                 Send a test
               </button>
               <button className="ghost" onClick={() => void turnOffPush()}>

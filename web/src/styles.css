@@ -1937,6 +1937,14 @@ html.with-tabs .offline-banner {
   font-size: var(--text-md);
 }
 
+/* Pushes the push service keeps refusing (#622). */
+.push-refused {
+  overflow-wrap: anywhere;
+}
+.push-refused strong {
+  color: var(--blocked);
+}
+
 .panel-actions,
 .hint-actions {
   display: flex;

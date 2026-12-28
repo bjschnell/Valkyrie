@@ -170,6 +170,7 @@ fn state(reported: Option<Report>) -> WebServerState {
                 note: Some("a server started with --web has none".into()),
                 ..r.host.clone()
             },
+            push_refused: Vec::new(),
         };
     }
     decide(
@@ -208,6 +209,7 @@ fn decide(
         default_url,
         run,
         host,
+        push_refused: Vec::new(),
     }
 }
 
@@ -240,6 +242,12 @@ fn host_state(
             _ => off("starting"),
         },
     }
+}
+
+/// The pushes that keep being refused, as the web server wrote them down under
+/// this state folder.
+fn push_refused(state_dir: &std::path::Path) -> Vec<valkyrie_proto::PushRefusals> {
+    valkyrie_proto::push::refusals(&state_dir.join("web"), crate::session::now_ms())
 }
 
 /// What a `ClientMsg::WebServerConfig` sets: each field when `Some`.
@@ -309,7 +317,10 @@ impl Registry {
         }
         let reported = REPORTED.lock().unwrap().clone();
         Ok(Reply::WebServerState {
-            state: state(reported),
+            state: WebServerState {
+                push_refused: push_refused(&valkyrie_proto::state_dir()),
+                ..state(reported)
+            },
         })
     }
 }
@@ -317,6 +328,24 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_refused_pushes_the_web_server_wrote_down() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-refused-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("web")).unwrap();
+        let now = crate::session::now_ms();
+        // With the device's id, which is the web server's own.
+        let kept = format!(
+            r#"[{{"device_id":"ab","device":"iPhone","count":120,"since_ms":1,"last_ms":{now},"why":"400 Bad Request"}}]"#
+        );
+        std::fs::write(dir.join("web/refusals.json"), kept).unwrap();
+        let refused = push_refused(&dir);
+        assert_eq!(
+            (refused[0].device.as_str(), refused[0].count),
+            ("iPhone", 120)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_change_the_keeper_has_not_seen_reads_as_starting() {
