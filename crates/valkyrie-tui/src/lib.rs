@@ -410,6 +410,9 @@ struct App {
     /// What following main last did, as the daemon said when the settings panel
     /// opened (backlog #377); shown under the panel on its row.
     follow_status: Option<String>,
+    /// The daemon's web server has pushes that keep being refused (backlog #622):
+    /// its row in the settings panel says so, and its page has them.
+    pushes_refused: bool,
     /// The away digest is open (`w` on the home screen).
     digest: Option<digest::Page>,
     /// The supervisor page is open (`s` on the home screen).
@@ -662,6 +665,7 @@ impl App {
             far_read: None,
             probed_at: None,
             follow_status: None,
+            pushes_refused: false,
             digest: None,
             supervisor: None,
             reports_page: None,
@@ -3237,7 +3241,19 @@ impl App {
             self.settings.follow_main = state.on;
             self.follow_status = state.status.filter(|_| state.install.is_some());
         }
-        if remote().is_none() {
+        let far = remote().is_some();
+        if let Ok(Ok(state)) = tokio::time::timeout(
+            PREVIEW_WAIT,
+            self.client.web_server_config(None, None, None),
+        )
+        .await
+        {
+            self.pushes_refused = !state.push_refused.is_empty();
+            if far {
+                self.settings.web_server = state.on;
+            }
+        }
+        if !far {
             return;
         }
         if let Ok(Ok(on)) = tokio::time::timeout(PREVIEW_WAIT, self.client.context(None)).await {
@@ -3247,14 +3263,6 @@ impl App {
             tokio::time::timeout(PREVIEW_WAIT, self.client.piece_reviews(None)).await
         {
             self.settings.piece_reviews = on;
-        }
-        if let Ok(Ok(state)) = tokio::time::timeout(
-            PREVIEW_WAIT,
-            self.client.web_server_config(None, None, None),
-        )
-        .await
-        {
-            self.settings.web_server = state.on;
         }
     }
 
@@ -3288,6 +3296,7 @@ impl App {
         };
         if let Ok(state) = &state {
             self.settings.web_server = state.on;
+            self.pushes_refused = !state.push_refused.is_empty();
         }
         if let Some(page) = &mut self.web_page {
             page.loaded(state);
@@ -10881,6 +10890,9 @@ impl App {
                 },
                 arrow(" ›"),
             ]);
+            if field == Field::WebServer && self.pushes_refused {
+                line.push_span("  pushes refused".fg(t.blocked));
+            }
             // Across the panel, so the cursor's row is lit edge to edge.
             let pad = (width as usize).saturating_sub(2 + line.width());
             line.spans.push(" ".repeat(pad).into());
@@ -13790,6 +13802,13 @@ mod tests {
                             default_url: "http://127.0.0.1:8790".into(),
                             run: valkyrie_proto::WebRun::Running,
                             host: Default::default(),
+                            push_refused: vec![valkyrie_proto::PushRefusals {
+                                device: "iPhone".into(),
+                                count: 2,
+                                since_ms: 1,
+                                last_ms: 2,
+                                why: "400 Bad Request".into(),
+                            }],
                         },
                     },
                     ClientMsg::ChatSettings { set, .. } => Reply::ChatSettings {
@@ -18553,6 +18572,8 @@ mod tests {
             .map(|(x, y)| buffer[(x, y)].symbol().to_string())
             .collect();
         assert!(screen.contains("on main abc1234"), "{screen}");
+        // Backlog #622: nor do lost notifications wait for you to open the page.
+        assert!(screen.contains("pushes refused"), "{screen}");
         app.on_input(b"l".to_vec()).await;
         assert!(app.settings.follow_main);
         // Backlog #571: so are the reviews of pieces.
@@ -18644,6 +18665,7 @@ mod tests {
                 default_url: "https://thor.tail1.ts.net".into(),
                 run: valkyrie_proto::WebRun::Taken,
                 host: Default::default(),
+                push_refused: Vec::new(),
             }));
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal

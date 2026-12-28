@@ -114,6 +114,22 @@ describe("notifications", () => {
     expect(section("Notifications off")).toBeTruthy();
   });
 
+  it("say which device's are being refused, since when and why", async () => {
+    const refused = { device: "Sam's iPhone", count: 119, since_ms: NOON - 86_400_000, last_ms: NOON, why: "400 Bad Request: BadWebPushTopic" };
+    await open({ web: { push_refused: [refused] } });
+    const { when } = await import("../lib/jobs");
+    await set({ push: "on" });
+    const said = () => section("Notifications on").textContent;
+    expect(said()).toContain(
+      `119 notifications to Sam's iPhone were refused since ${when(refused.since_ms)}. The last, ${when(NOON)}: 400 Bad Request: BadWebPushTopic`,
+    );
+    // A test that arrives doesn't hide them; one refused counts at once.
+    page.http["/api/push/test"] = { body: { sent: 0, errors: ["push service said 400"] } };
+    says({ web: { push_refused: [{ ...refused, count: 120 }] } });
+    await page.click("Send a test");
+    expect(said()).toContain("120 notifications to Sam's iPhone");
+  });
+
   it("offer to install the app when the browser can", async () => {
     await open();
     await set({ push: "off", canInstall: true });

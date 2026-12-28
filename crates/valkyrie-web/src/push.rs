@@ -6,7 +6,7 @@
 use crate::auth::Subscription;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
@@ -50,6 +50,46 @@ pub enum Outcome {
     /// The browser unsubscribed or the subscription expired: forget it.
     Gone,
 }
+
+/// The push service answered, and it was a no. Unlike not reaching it, that's
+/// kept for Settings to show (`auth::Store::refused`).
+#[derive(Debug)]
+pub struct Refused {
+    /// Its answer in a line: `400 Bad Request: BadWebPushTopic`.
+    pub why: String,
+}
+
+impl Refused {
+    pub(crate) fn new(status: reqwest::StatusCode, body: &str) -> Refused {
+        #[derive(serde::Deserialize)]
+        struct Apple {
+            reason: String,
+        }
+        let said = serde_json::from_str(body).map_or_else(|_| body.to_owned(), |a: Apple| a.reason);
+        let line = said.trim().lines().next().unwrap_or_default();
+        // Drawn in a terminal too: no control characters.
+        let line: String = line
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(160)
+            .collect();
+        Refused {
+            // An HTML page's first line says nothing.
+            why: match line.is_empty() || line.starts_with('<') {
+                true => status.to_string(),
+                false => format!("{status}: {line}"),
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "push service said {}", self.why)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 pub struct Sender {
     http: reqwest::Client,
@@ -133,7 +173,7 @@ impl Sender {
             404 | 410 => Ok(Outcome::Gone),
             _ => {
                 let text = response.text().await.unwrap_or_default();
-                bail!("push service said {status}: {}", text.trim())
+                Err(Refused::new(status, &text).into())
             }
         }
     }

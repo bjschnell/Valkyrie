@@ -140,6 +140,7 @@ fn valk_web_says_why_the_server_isnt_there() {
                         default_url: String::new(),
                         run,
                         host: HostListenState::default(),
+                        push_refused: Vec::new(),
                     },
                 })
             });

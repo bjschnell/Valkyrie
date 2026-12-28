@@ -21,6 +21,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+use valkyrie_proto::PushRefusals;
+use valkyrie_proto::push::{REFUSALS_FILE, REFUSALS_KEPT_MS};
 
 /// The token a development daemon's (`valk daemon --dev`) web server takes from any
 /// browser, so throwaway daemons need no pairing. A daemon you use never says it is
@@ -96,6 +98,16 @@ pub struct Subscription {
     /// The browser's P-256 public key and auth secret, base64url.
     pub p256dh: String,
     pub auth: String,
+}
+
+/// A device's refused pushes as they're kept: by its id, as two devices can
+/// share a name. The daemon reads the rest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DeviceRefusals {
+    /// `Device::id`.
+    device_id: String,
+    #[serde(flatten)]
+    refusals: PushRefusals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -355,6 +367,7 @@ impl Store {
         let mut subs: Vec<Subscription> = self.read("subscriptions.json");
         subs.retain(|s| devices.iter().any(|d| d.id() == s.device));
         self.write("subscriptions.json", &subs)?;
+        self.forget_refusals(&subs)?;
         Ok(before - devices.len())
     }
 
@@ -373,7 +386,53 @@ impl Store {
         let _guard = self.lock()?;
         let mut subs: Vec<Subscription> = self.read("subscriptions.json");
         subs.retain(|s| s.endpoint != endpoint);
-        self.write("subscriptions.json", &subs)
+        self.write("subscriptions.json", &subs)?;
+        self.forget_refusals(&subs)
+    }
+
+    /// Writes down that `sub`'s push service refused a push, for Settings to show
+    /// (`valkyrie_proto::push`). One long after the last starts a new count.
+    pub fn refused(&self, sub: &Subscription, why: &str, now_ms: u64) -> Result<()> {
+        let _guard = self.lock()?;
+        let devices: Vec<Device> = self.read("devices.json");
+        let Some(device) = devices.into_iter().find(|d| d.id() == sub.device) else {
+            return Ok(());
+        };
+        let mut all: Vec<DeviceRefusals> = self.read(REFUSALS_FILE);
+        all.retain(|r| now_ms.saturating_sub(r.refusals.last_ms) < REFUSALS_KEPT_MS);
+        let i = match all.iter().position(|r| r.device_id == sub.device) {
+            Some(i) => i,
+            None => {
+                all.push(DeviceRefusals {
+                    device_id: sub.device.clone(),
+                    refusals: PushRefusals {
+                        device: device.name,
+                        count: 0,
+                        since_ms: now_ms,
+                        last_ms: now_ms,
+                        why: String::new(),
+                    },
+                });
+                all.len() - 1
+            }
+        };
+        let r = &mut all[i].refusals;
+        r.count += 1;
+        r.last_ms = now_ms;
+        r.why = why.to_owned();
+        self.write(REFUSALS_FILE, &all)
+    }
+
+    /// Forgets the refusals of devices with no subscription left in `subs`:
+    /// they've nothing to lose. Under the caller's lock.
+    fn forget_refusals(&self, subs: &[Subscription]) -> Result<()> {
+        let mut all: Vec<DeviceRefusals> = self.read(REFUSALS_FILE);
+        let before = all.len();
+        all.retain(|r| subs.iter().any(|s| s.device == r.device_id));
+        if all.len() == before {
+            return Ok(());
+        }
+        self.write(REFUSALS_FILE, &all)
     }
 
     /// Push subscriptions of devices still paired.

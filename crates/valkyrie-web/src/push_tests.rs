@@ -260,3 +260,80 @@ async fn a_daemons_notice_reaches_the_phone() {
     drop(daemon);
     until(|| app.check(auth::DEV_TOKEN).is_none()).await;
 }
+
+/// Apple refused 120 pushes over weeks while every test push arrived, and only
+/// the log said so (#613, #622).
+#[tokio::test]
+async fn pushes_a_service_keeps_refusing_are_written_down_for_settings() {
+    let (at, _) = service().await;
+    let mut app = test_app("pushrefused");
+    let endpoints = ["400/refused", "201/fine"].map(|e| format!("http://{at}/{e}"));
+    let devices = subscribed(&mut app, &endpoints);
+    let web_dir = app.pastes.parent().unwrap().to_owned();
+    let now = notify::now_ms();
+    let shown = || valkyrie_proto::push::refusals(&web_dir, now);
+    notify::send(&app, &note(), None).await;
+    assert_eq!(shown(), [], "one may be a blip");
+    notify::send(&app, &note(), None).await;
+    let refused = shown();
+    assert_eq!(refused.len(), 1, "only the refused device: {refused:?}");
+    let r = &refused[0];
+    assert_eq!((r.device.as_str(), r.count), ("phone 0", 2));
+    assert_eq!(r.why, "400 Bad Request: said why");
+    assert!(now <= r.since_ms && r.since_ms <= r.last_ms, "{r:?}");
+    // One that arrives doesn't hide them: Apple took the tests all along.
+    let works = subscription(format!("http://{at}/201/works"));
+    app.store.subscribe(&devices[0], works.clone()).unwrap();
+    let d = notify::send(&app, &note(), Some(devices[0].id())).await;
+    assert_eq!((d.sent, d.errors.len()), (1, 1));
+    assert_eq!(shown()[0].count, 3);
+    // Turned off on that device, there's nothing left to lose.
+    app.store.unsubscribe(&endpoints[0]).unwrap();
+    assert_eq!(shown().len(), 1, "still subscribed at its other endpoint");
+    app.store.unsubscribe(&works.endpoint).unwrap();
+    assert_eq!(shown(), []);
+}
+
+#[tokio::test]
+async fn an_unpaired_devices_refusals_go_with_it() {
+    let (at, _) = service().await;
+    let mut app = test_app("pushrevoked");
+    subscribed(&mut app, &[format!("http://{at}/400/x")]);
+    let web_dir = app.pastes.parent().unwrap().to_owned();
+    for _ in 0..2 {
+        notify::send(&app, &note(), None).await;
+    }
+    let shown = || valkyrie_proto::push::refusals(&web_dir, notify::now_ms());
+    assert_eq!(shown().len(), 1);
+    app.store.revoke("phone 0").unwrap();
+    assert_eq!(shown(), []);
+}
+
+/// Not reaching the service (this machine is offline) is no refusal of its.
+#[tokio::test]
+async fn an_unreachable_service_refused_nothing() {
+    let mut app = test_app("pushoffline");
+    subscribed(&mut app, &["https://127.0.0.1:1/x".into()]);
+    let web_dir = app.pastes.parent().unwrap().to_owned();
+    for _ in 0..2 {
+        let d = notify::send(&app, &note(), None).await;
+        assert_eq!(d.errors.len(), 1);
+    }
+    assert_eq!(
+        valkyrie_proto::push::refusals(&web_dir, notify::now_ms()),
+        []
+    );
+}
+
+#[test]
+fn a_refusal_reads_as_one_short_line() {
+    let why = |body: &str| push::Refused::new(StatusCode::BAD_REQUEST, body).why;
+    assert_eq!(
+        why(r#"{"reason":"BadWebPushTopic"}"#),
+        "400 Bad Request: BadWebPushTopic"
+    );
+    assert_eq!(why("\n said\twhy\nmore"), "400 Bad Request: said why");
+    assert_eq!(why("<html>\n<p>no"), "400 Bad Request");
+    assert_eq!(why(""), "400 Bad Request");
+    assert!(why(&"x".repeat(5000)).chars().count() < 200);
+}

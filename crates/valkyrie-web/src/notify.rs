@@ -40,7 +40,7 @@
 
 use crate::App;
 use crate::auth::Subscription;
-use crate::push::{MAX_PAYLOAD, Outcome, Urgency};
+use crate::push::{MAX_PAYLOAD, Outcome, Refused, Urgency};
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -948,6 +948,11 @@ pub(crate) async fn send(app: &App, note: &Note, device: Option<&str>) -> Delive
             }
             Err(e) => {
                 tracing::warn!("push failed: {e:#}");
+                if let Some(refused) = e.downcast_ref::<Refused>()
+                    && let Err(e) = app.store.refused(&sub, &refused.why, now_ms())
+                {
+                    tracing::warn!("couldn't keep the refusal for Settings: {e:#}");
+                }
                 delivery.errors.push(format!("{e:#}"));
             }
         }
@@ -955,7 +960,7 @@ pub(crate) async fn send(app: &App, note: &Note, device: Option<&str>) -> Delive
     delivery
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

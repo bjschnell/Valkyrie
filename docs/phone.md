@@ -45,6 +45,12 @@ open. Until there's one, `valk web` shows no QR code, since a phone can't open
 127.0.0.1: it says so, and gives a link and a short code for a browser on this
 machine. The app installs and sends notifications only over HTTPS.
 
+If a phone's push service (Apple's, Google's or Mozilla's) keeps refusing its
+notifications, Settings says so: under **Notifications** in the web app, and on
+the *Web server* page in `valk`, whose row reads "pushes refused". Each device has
+its count, the last one's time and the reason the service gave. It goes a week
+after the last refusal.
+
 Scan the QR code it prints. The code works once, for ten minutes; the device
 stays paired until you revoke it.
 

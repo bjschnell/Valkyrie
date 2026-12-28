@@ -310,6 +310,26 @@ impl Page {
         })
     }
 
+    /// Two lines for each device whose push service keeps refusing its pushes
+    /// (backlog #622): how many since when, then the last one's time and reason.
+    fn refused_lines(&self) -> Vec<(String, String)> {
+        let refused = self.state.iter().flat_map(|s| &s.push_refused);
+        refused
+            .take(3)
+            .map(|r| {
+                (
+                    format!(
+                        "{} pushes to {} refused since {}",
+                        r.count,
+                        r.device,
+                        crate::jobs::when(r.since_ms)
+                    ),
+                    format!("last {}: {}", crate::jobs::when(r.last_ms), r.why),
+                )
+            })
+            .collect()
+    }
+
     /// The line under the rows: why a change was refused, the pairing warning,
     /// or what a press does here.
     fn note(&self) -> Option<String> {
@@ -388,6 +408,15 @@ impl Page {
                 format!("  {}", crate::fit(&host, inner.saturating_sub(2))).fg(t.muted),
             ));
         }
+        for (what, last) in self.refused_lines() {
+            let room = inner.saturating_sub(2);
+            lines.push(Line::from(
+                format!("  {}", crate::fit(&what, room)).fg(t.blocked),
+            ));
+            lines.push(Line::from(
+                format!("  {}", crate::fit(&last, room)).fg(t.muted),
+            ));
+        }
         if let Some(note) = self.note() {
             let color = if self.error.is_some() {
                 t.blocked
@@ -452,6 +481,7 @@ mod tests {
                     port: 7879,
                     ..Default::default()
                 },
+                push_refused: Vec::new(),
             }),
             ..Page::default()
         }
@@ -599,6 +629,40 @@ mod tests {
         );
         p.cursor = 0;
         assert_eq!(p.host_line(), None);
+    }
+
+    #[test]
+    fn refused_pushes_say_how_many_when_and_why() {
+        let mut p = page("127.0.0.1:8790", true);
+        assert!(p.refused_lines().is_empty());
+        let last_ms = 1_798_160_711_000;
+        p.state.as_mut().unwrap().push_refused = vec![valkyrie_proto::PushRefusals {
+            device: "iPhone".into(),
+            count: 120,
+            since_ms: last_ms - 86_400_000,
+            last_ms,
+            why: "400 Bad Request: BadWebPushTopic".into(),
+        }];
+        let (since, last) = (
+            crate::jobs::when(last_ms - 86_400_000),
+            crate::jobs::when(last_ms),
+        );
+        assert_eq!(
+            p.refused_lines(),
+            [(
+                format!("120 pushes to iPhone refused since {since}"),
+                format!("last {last}: 400 Bad Request: BadWebPushTopic"),
+            )]
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| p.draw(frame, crate::theme::all()[0]))
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        for want in ["120 pushes to iPhone", "BadWebPushTopic"] {
+            assert!(screen.contains(want), "{want}: {screen}");
+        }
     }
 
     #[test]
