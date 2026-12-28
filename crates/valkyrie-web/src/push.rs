@@ -91,6 +91,19 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The push service couldn't be reached, or didn't answer in time: worth another
+/// try (`resend`).
+#[derive(Debug)]
+pub struct Unreached(reqwest::Error);
+
+impl std::fmt::Display for Unreached {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "push service: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unreached {}
+
 pub struct Sender {
     http: reqwest::Client,
     key: SigningKey,
@@ -166,7 +179,7 @@ impl Sender {
             .send()
             .await
             // The endpoint URL is the subscription's secret; keep it out of logs.
-            .map_err(|e| anyhow!("push service: {}", e.without_url()))?;
+            .map_err(|e| Unreached(e.without_url()))?;
         let status = response.status();
         match status.as_u16() {
             200..=299 => Ok(Outcome::Sent),

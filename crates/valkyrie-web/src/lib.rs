@@ -20,6 +20,7 @@ pub mod push;
 #[cfg(all(test, unix))]
 mod push_tests;
 mod relay;
+mod resend;
 #[cfg(test)]
 mod route_tests;
 pub mod tailscale;
@@ -179,6 +180,8 @@ pub(crate) struct App {
     /// What waits on you on each host, home's under `None`, for the badge every
     /// push carries (`badge_total`).
     badges: std::sync::Mutex<std::collections::HashMap<Option<String>, usize>>,
+    /// Pushes waiting to be sent again.
+    resend: std::sync::Mutex<resend::Waiting>,
     /// Told when a watch link was kept, so the relay follows it now.
     relay_wake: tokio::sync::Notify,
     /// Where uploads are saved (`pastes::dir()`; a scratch folder in tests).
@@ -219,6 +222,11 @@ impl App {
         let mut badges = self.badges.lock().unwrap();
         badges.insert(host.map(str::to_owned), own);
         badges.values().sum()
+    }
+
+    /// The count across every host, as last recorded.
+    pub(crate) fn badge_now(&self) -> usize {
+        self.badges.lock().unwrap().values().sum()
     }
 
     /// Leaves host `host` out of the badge: no longer followed.
@@ -311,6 +319,7 @@ pub async fn run(opts: Options) -> Result<()> {
         far: hostproxy::locate_live(),
         pastes: valkyrie_proto::pastes::dir(),
         badges: Default::default(),
+        resend: Default::default(),
         relay_wake: tokio::sync::Notify::new(),
         #[cfg(test)]
         _scratch: None,
@@ -1908,6 +1917,7 @@ mod tests {
             hosts: host::Allowed::new(None, None),
             far: Box::new(|_| unreachable!("no hosts in this test")),
             badges: Default::default(),
+            resend: Default::default(),
             relay_wake: tokio::sync::Notify::new(),
             pastes: dir.join("pastes"),
             _scratch: Some(Scratch(dir.clone())),
@@ -2676,6 +2686,7 @@ mod tests {
             hosts: host::Allowed::new(None, None),
             far: Box::new(|_| unreachable!("no hosts in this test")),
             badges: Default::default(),
+            resend: Default::default(),
             relay_wake: tokio::sync::Notify::new(),
             pastes: dir.join("pastes"),
             _scratch: Some(Scratch(dir)),
