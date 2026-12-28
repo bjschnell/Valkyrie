@@ -444,7 +444,7 @@ export function App() {
       {rail && <Rail at={navKey(at)} />}
       {tabs && <TabBar at={navKey(at)} />}
       {palette && <Palette onClose={closePalette} onShortcuts={openSheet} />}
-      {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page === "chat-past" ? "chat" : at.page === "decisions" && at.shelf === "review" ? "decision-review" : at.page} onClose={closeSheet} />}
+      {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page === "chat-past" ? "chat" : at.page === "decisions" && at.shelf === "check-up" ? "decision-review" : at.page} onClose={closeSheet} />}
       <OfflineBanner />
       <Toast />
     </>

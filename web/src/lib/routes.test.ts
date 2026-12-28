@@ -7,6 +7,7 @@ describe("moved", () => {
   it("sends the old pages to their section's tab", () => {
     expect(moved("#/decisions")).toBe(HASH.memory);
     expect(moved("#/memory/notes")).toBe(HASH.lessons);
+    expect(moved("#/memory/review")).toBe(HASH.checkUp);
     expect(moved("#/docs")).toBe(HASH.docs);
     expect(moved("#/wiki")).toBe(HASH.wiki);
     expect(moved("#/summary")).toBe(HASH.history);
@@ -46,6 +47,7 @@ describe("memoryShelf", () => {
   it("reads Memory's shelves, null for the section itself", () => {
     expect(memoryShelf(HASH.memory)).toBeNull();
     expect(memoryShelf("#/memory/decisions")).toBe("decisions");
+    expect(memoryShelf(HASH.checkUp)).toBe("check-up");
     expect(memoryShelf(HASH.habits)).toBe("habits");
     expect(memoryShelf("#/memory/notes")).toBeUndefined();
     expect(memoryShelf(HASH.lessons)).toBe("lessons");

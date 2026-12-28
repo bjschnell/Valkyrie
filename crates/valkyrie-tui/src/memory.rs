@@ -6,7 +6,7 @@
 //! moments (ADR-0025, #425), `x` twice forgetting one. A selected row's
 //! text shows beside the list on a wide screen; `↩` reads it in full. A policy
 //! you keep overriding says so on its row, and its text quotes what you said
-//! instead, beside `e` to reword it (backlog #309). Review is the queue of
+//! instead, beside `e` to reword it (backlog #309). Check-up is the queue of
 //! accepted decisions with their evidence, what needs a look first (backlog
 //! #550): `a` keeps one, `e` rewords it, `x` retires it, `p` pins it, and `A`
 //! keeps every one in its group when that's "Due for a check" (past its review
@@ -32,7 +32,7 @@ const USER_SCOPE: &str = "~user";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
     Decisions,
-    /// The accepted decisions with their evidence, to keep, reword or retire.
+    /// Check-up: the accepted decisions with their evidence, to keep, reword or retire.
     Review,
     Skills,
     Lessons,
@@ -55,7 +55,7 @@ pub(crate) enum Do {
     Reword(Box<Decision>),
     /// Take back the last answer given here (`Page::undo`).
     Undo,
-    /// Keep, retire, pin or unpin an accepted decision from Review.
+    /// Keep, retire, pin or unpin an accepted decision from Check-up.
     Act {
         project: PathBuf,
         id: u32,
@@ -1063,7 +1063,7 @@ impl Page {
         };
         let title = match self.tab {
             Tab::Decisions => " Decisions ",
-            Tab::Review => " Review ",
+            Tab::Review => " Check-up ",
             Tab::Skills => " Skills ",
             Tab::Lessons => " Lessons ",
         };
@@ -1104,7 +1104,7 @@ impl Page {
         };
         match (loaded, failed) {
             (_, Some(e)) if self.tab == Tab::Review => lines.push(
-                format!(" Couldn't load the review: {e} · trying again")
+                format!(" Couldn't load the check-up: {e} · trying again")
                     .fg(t.blocked)
                     .into(),
             ),
@@ -1127,7 +1127,7 @@ impl Page {
             _ if picks.is_empty() => lines.push(
                 match self.tab {
                     Tab::Decisions => " Nothing decided yet: agents propose, you review.",
-                    Tab::Review => " Nothing accepted yet: what you accept is reviewed here.",
+                    Tab::Review => " Nothing accepted yet: what you accept is checked here.",
                     Tab::Skills => " No skills yet: agents propose procedures worth repeating.",
                     Tab::Lessons => {
                         " No lessons yet: the retro writes one on a failure an agent got past."
@@ -2137,6 +2137,6 @@ mod review {
         let mut page = Page::new(Tab::Review);
         page.loaded(Ok(Vec::new()));
         page.cards_loaded(Err("unknown request".into()));
-        assert!(screen(&page, 100).contains("Couldn't load the review: unknown request"));
+        assert!(screen(&page, 100).contains("Couldn't load the check-up: unknown request"));
     }
 }

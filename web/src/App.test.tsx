@@ -56,7 +56,7 @@ describe("each address", () => {
     ["#/", "Home", "Home"], ["#/chat", "Chat", "Chat"], ["#/backlog", "Backlog", "Backlog"], ["#/backlog/new", "Write it down", "Backlog"],
     ["#/work", "Work", "Work"], ["#/work/features", "Work", "Work"], ["#/work/features/3", "Work", "Work"], ["#/work/watch", "Work", "Work"],
     ["#/jobs", "Jobs", "Jobs"], ["#/jobs/new", "New job", "Jobs"], ["#/job/news", "news", "Jobs"], ["#/job/%E0%A4%A", "Jobs", "Jobs"],
-    ["#/memory", "Memory", "Memory"], ["#/memory/review", "Memory", "Memory"], ["#/memory/docs", "Memory", "Memory"], ["#/memory/docs/3", "", "Memory"], ["#/memory/wiki", "Memory", "Memory"],
+    ["#/memory", "Memory", "Memory"], ["#/memory/check-up", "Memory", "Memory"], ["#/memory/review", "Memory", "Memory"], ["#/memory/docs", "Memory", "Memory"], ["#/memory/docs/3", "", "Memory"], ["#/memory/wiki", "Memory", "Memory"],
     ["#/history", "History", "History"], ["#/history/search", "History", "History"], ["#/history/supervisor", "History", "History"], ["#/history/reports", "History", "History"], ["#/report/7", "Report", "History"],
     ["#/settings", "Settings", "Settings"], ["#/settings/connections", "Settings", "Settings"], ["#/settings/connections@box", "Settings", "Settings"],
     ["#/nowhere", "Home", "Home"],

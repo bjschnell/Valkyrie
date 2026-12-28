@@ -56,6 +56,9 @@ export function Settings({ connections = false, pair }: { connections?: boolean;
         </main>
       ) : (
       <main className="inbox">
+        <NotifySettings />
+        <UpdateSettings />
+        <AddDeviceSettings />
         <section>
           <h2 className="section-title">Look</h2>
           <div className="list" role="radiogroup" aria-label="Look">
@@ -71,11 +74,9 @@ export function Settings({ connections = false, pair }: { connections?: boolean;
           </div>
         </section>
         <OpenOnSettings />
-        <NotifySettings />
         <ChatSettingsSection />
         <ProposalSettings />
         <DaemonSettings />
-        <AddDeviceSettings />
       </main>
       )}
     </div>
@@ -178,9 +179,10 @@ const POLL_MS = 2000;
  * valk's settings panel. Turning it off, or opening it to every interface,
  * takes a second tap. */
 /**
- * The daemon's own settings, on the picked host (#492): its web server and
- * updates. The rest of the page is this browser's, or home's (the chat host is its setting,
- * and Connections lists home's `hosts`), so the picker sits here alone.
+ * The daemon's own settings, on the picked host (#492): its web server and piece
+ * reviews here, its updates near the top (#690), each under the picker. The rest of
+ * the page is this browser's, or home's (the chat host is its setting, and
+ * Connections lists home's `hosts`).
  */
 function DaemonSettings() {
   const host = usePicked();
@@ -195,7 +197,6 @@ function DaemonSettings() {
       )}
       <HostGate host={host}>
         <WebServerSettings key={`web${host}`} host={host} />
-        <FollowMainSettings key={`follow${host}`} host={host} />
         <PieceReviewSettings key={`reviews${host}`} host={host} />
       </HostGate>
     </>
@@ -417,13 +418,22 @@ function hostText(s: WebServerState): string {
   return `On ${h.addrs.join(", ")}, your own machines only`;
 }
 
+/** Updates, on the picked host. */
+function UpdateSettings() {
+  const host = usePicked();
+  return <FollowMainSettings key={host} host={host} />;
+}
+
 /** Whether the daemon keeps this install up to date (backlog #377, #473): the
  * daemon's setting, so it holds for every device. Stable follows releases, edge
  * the edge release, a source build main. */
 function FollowMainSettings({ host }: { host: string }) {
   const [state, setState] = useState<FollowMainState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const hasHosts = useHasHosts();
   const open = useApp((s) => statusOn(s, host) === "open");
+  // A machine that dropped can't be asked: Daemon, below, says why.
+  const gone = host !== HOME && !open;
   const apply = (next: Promise<FollowMainState>) =>
     next
       .then((now) => {
@@ -440,8 +450,9 @@ function FollowMainSettings({ host }: { host: string }) {
 
   const on = state?.on ?? false;
   const can = state?.install != null;
-  const sub =
-    state?.install === "stable"
+  const sub = gone
+    ? `${host} isn't connected`
+    : state?.install === "stable"
       ? "Downloads each release, switches once agents rest"
       : state?.install === "edge"
         ? "Downloads edge, switches once agents rest"
@@ -452,13 +463,20 @@ function FollowMainSettings({ host }: { host: string }) {
             : "";
   return (
     <section>
-      <h2 className="section-title">Updates</h2>
+      {hasHosts ? (
+        <div className="settings-host">
+          <h2 className="section-title">Updates</h2>
+          <HostPicker />
+        </div>
+      ) : (
+        <h2 className="section-title">Updates</h2>
+      )}
       <div className="list">
         <button
           className="row"
           role="switch"
           aria-checked={on}
-          disabled={!state || (!can && !on)}
+          disabled={gone || !state || (!can && !on)}
           onClick={() => void apply(followMain(!on, host))}
         >
           <span className="row-main">
@@ -467,7 +485,7 @@ function FollowMainSettings({ host }: { host: string }) {
           </span>
           <span className="look-check">{on && <Check />}</span>
         </button>
-        {(error ?? (on && state?.status)) && (
+        {!gone && (error ?? (on && state?.status)) && (
           <div className="row" role="status">
             <span className="row-main">
               <span className="row-name">{error ? (state ? "Couldn't change it" : "Couldn't read it") : state?.status}</span>

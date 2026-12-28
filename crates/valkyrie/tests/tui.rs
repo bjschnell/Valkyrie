@@ -104,7 +104,7 @@ fn every_section_opens_by_its_key_and_steps_through_its_tabs() {
     t.press("]", &["Flow 0 open"]);
     t.press("[", &["Watch · 0 of 4"]);
     t.press("gm", &["To review 1"]);
-    t.press("]", &["what you accept is reviewed here"]);
+    t.press("]", &["what you accept is checked here"]);
     t.press("]", &["No skills yet"]);
     t.press("]", &["Rollout plan", "1 new since you last looked"]);
     t.press("]", &["No wiki yet."]);
