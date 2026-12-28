@@ -2939,6 +2939,38 @@ mod tests {
         registry.settle_runs(now_ms());
         assert_eq!(wait_runs(&registry, "both", |_| true).len(), 2);
 
+        // The fallback couldn't even start: that failure waits in place of the
+        // one that triggered it, not beside it (#539).
+        let once = dir.join("once");
+        std::fs::create_dir_all(&once).unwrap();
+        std::fs::write(
+            once.join("pi"),
+            "#!/bin/sh\n/bin/rm \"$0\"\necho 'Connection error.: connect ECONNREFUSED 100.64.0.7:8080'; exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(once.join("pi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let once_env = dir.join("once.env");
+        std::fs::write(&once_env, format!("PATH={}\n", once.display())).unwrap();
+        std::fs::set_permissions(&once_env, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut gone = pi_job("gone", "lan/qwen", Some("anthropic/haiku"));
+        if let JobRun::Agent { env, .. } = &mut gone.run {
+            *env = JobEnv::File(once_env);
+        }
+        put(gone);
+        run("gone");
+        let runs = wait_runs(&registry, "gone", |r| {
+            r.len() == 2 && r.iter().all(|r| r.ended_ms.is_some())
+        });
+        let why = runs[0].why.as_deref().unwrap();
+        assert!(why.starts_with("couldn't start"), "{why}");
+        let list = registry.host.reports.list();
+        let waiting: Vec<_> = list
+            .iter()
+            .filter(|r| r.waiting && r.job_name.as_deref() == Some("gone"))
+            .map(|r| Some(r.id))
+            .collect();
+        assert_eq!(waiting, [runs[0].report], "one per job");
+
         // No fallback: the unreachable report is the run's end.
         put(pi_job("solo", "lan/qwen", None));
         run("solo");
