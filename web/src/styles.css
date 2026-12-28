@@ -86,6 +86,8 @@
   --space-55: 22px;
   --space-6: 24px;
   --space-7: 28px;
+  /* The conversation, and the answers and message box under it. */
+  --chat-column: 760px;
   --shadow-1: 0 6px 20px rgb(0 0 0 / 25%);
   --shadow-2: 0 10px 30px rgb(0 0 0 / 40%);
   --shadow-3: 0 14px 40px rgb(0 0 0 / 45%);
@@ -1052,11 +1054,6 @@ html.with-rail .job-dock .save {
   color: var(--accent);
 }
 
-/* A name the agent's topic gave, not the user. */
-.auto-name {
-  font-style: italic;
-}
-
 .row[aria-checked="true"] .row-name {
   color: var(--accent);
 }
@@ -1468,6 +1465,21 @@ html.with-tabs .offline-banner {
   padding: var(--space-2) var(--space-25) var(--space-25);
   background: var(--surface);
   border-top: 1px solid var(--line);
+}
+
+/* One centered column with the chat over it (#721): its width, its side padding, and
+   the same gutters, so a scroll bar can't shift one from the other. */
+.chat-dock {
+  flex: none;
+  padding-inline: var(--space-35);
+  overflow: hidden;
+  scrollbar-gutter: stable both-edges;
+}
+
+.chat-dock > * {
+  width: 100%;
+  max-width: calc(var(--chat-column) - 2 * var(--space-35));
+  align-self: center;
 }
 
 /* An ended chat's line above its reply box (#498). */
@@ -2146,6 +2158,11 @@ html.with-tabs .offline-banner {
   -webkit-overflow-scrolling: touch;
 }
 
+/* As .chat-dock, under it. */
+.session .chat {
+  scrollbar-gutter: stable both-edges;
+}
+
 .chat.loading,
 .chat.empty {
   display: flex;
@@ -2171,7 +2188,7 @@ html.with-tabs .offline-banner {
   display: flex;
   flex-direction: column;
   gap: var(--space-25);
-  max-width: 760px;
+  max-width: var(--chat-column);
   margin: 0 auto;
   padding: var(--space-35) var(--space-35) var(--space-5);
 }
@@ -7715,6 +7732,11 @@ html.with-tabs .composer-phone {
     position: static;
     flex: 0 0 min(46%, 640px);
     border-left: 1px solid var(--line);
+  }
+
+  /* The dock keeps under the chat, not under the pane beside it (its width, above). */
+  .session-main.with-docs + .chat-dock {
+    padding-right: calc(min(46%, 640px) + var(--space-35));
   }
 }
 

@@ -59,7 +59,7 @@ export function PastChatView({ chatKey, host, row }: { chatKey: string; host: st
         )}
         </HostGate>
       </div>
-      <footer className="dock">
+      <footer className="dock chat-dock">
         <p className="dock-note muted" role="status">
           {cannot ? `Can't start it again: ${cannot}.` : "Its agent has stopped. A reply starts it again."}
         </p>

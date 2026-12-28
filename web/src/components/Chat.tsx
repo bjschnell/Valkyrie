@@ -33,6 +33,7 @@ export function ChatView({
   info,
   host = HOME,
   scroller,
+  asking = false,
   onTerminal,
   chat: given,
   moved,
@@ -41,6 +42,8 @@ export function ChatView({
   /** The machine it's on: what it links to is there too. */
   host?: string;
   scroller: RefObject<HTMLDivElement | null>;
+  /** Its answer panel is under this, so what it waits for isn't said here too. */
+  asking?: boolean;
   onTerminal: () => void;
   /** Another conversation than the open session's: a tile's on Watch. */
   chat?: Chat | null;
@@ -113,7 +116,7 @@ export function ChatView({
             </a>
           </div>
         )}
-        {waiting && (
+        {waiting && !asking && (
           <div className="chat-waiting">
             Waiting on you{info?.status.summary ? `: ${info.status.summary}` : ""}.{" "}
             <button className="link" onClick={onTerminal}>

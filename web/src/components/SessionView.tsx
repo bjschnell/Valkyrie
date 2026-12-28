@@ -16,7 +16,7 @@ import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
 import { MicButton } from "./Mic";
-import { ScreenView, useDesktop, useWide } from "./Terminal";
+import { ScreenView, useDesktop, useMedia, useWide } from "./Terminal";
 import { usePageKeys } from "../lib/pageKeys";
 import { sessionDock } from "../lib/sessionDock";
 import { takeReply } from "../lib/reply";
@@ -232,7 +232,10 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
     setChanges(true);
   };
   const keyboard = typing && mode === "terminal" && live && desktop;
-  const dock = sessionDock(mode, desktop);
+  const mouse = useMedia("(pointer: fine)");
+  const dock = sessionDock(mode, desktop, !mouse);
+  // The answer panel is under the chat, saying what it waits for.
+  const asking = !exited && dock.choices && choices.length > 0;
   // The chat, a window gone narrow or a program gone: it starts again with a
   // click, never by itself. It does follow you to another session's terminal
   // (Alt-J), where a click on the list has already given it back.
@@ -313,7 +316,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
         <div className="title">
           {naming === null ? (
             <h1>
-              <button className={`title-name${info?.auto_name ? " auto-name" : ""}`} title="Rename" onClick={startNaming}>
+              <button className="title-name" title="Rename" onClick={startNaming}>
                 {info?.name ?? `#${id}`}
               </button>
             </h1>
@@ -426,7 +429,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       <FileOpener.Provider value={fileLinks}>
         <div className={`session-main ${paneOpen || changes ? "with-docs" : ""}`}>
           {mode === "chat" ? (
-            <ChatView info={info} host={host} scroller={scroller} onTerminal={() => choose("terminal")} />
+            <ChatView info={info} host={host} scroller={scroller} asking={asking} onTerminal={() => choose("terminal")} />
           ) : (
             <ScreenView view={view} scroller={scroller} typing={typing} onTyping={setTyping} live={live} />
           )}
@@ -457,14 +460,14 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
         </div>
       )}
 
-      {!exited && (dock.composer || dock.keybar || (dock.choices && choices.length > 0)) && (
-        <footer className="dock">
-          {dock.choices && choices.length > 0 && question && (
+      {!exited && (dock.composer || dock.keybar || asking) && (
+        <footer className="dock chat-dock">
+          {asking && question && (
             <p className="dock-question" id="dock-question">
               {question}
             </p>
           )}
-          {dock.choices && choices.length > 0 && (
+          {asking && (
             <div
               className={`choices dock-choices ${sent !== null ? "answering" : ""}`}
               role="group"
