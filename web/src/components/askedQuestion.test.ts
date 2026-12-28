@@ -70,7 +70,7 @@ beforeAll(async () => {
 function dock(lines: string[]): string {
   Object.assign(store.useApp.getInitialState(), { sessions: [info(true)], openId: 1, screen: screen(lines) });
   const html = renderToStaticMarkup(createElement(view.SessionView, { id: 1 }));
-  return html.slice(html.indexOf('<footer class="dock"'));
+  return html.slice(html.indexOf('<footer class="dock '));
 }
 
 describe("the session dock's question", () => {

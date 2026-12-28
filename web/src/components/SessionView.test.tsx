@@ -251,6 +251,27 @@ describe("answering it", () => {
     expect(page.toast()).toBe("No, tell Claude what to do ✓");
   });
 
+  it("says what it waits for once: in the panel, or in the chat with no panel (#721)", async () => {
+    await open({ info: { status: { state: "needs_input", ask: "permission", summary: "Permission: Bash rm -rf build" } } });
+    await says({ k: "say", text: "Hm" });
+    expect(page.text()).toContain("Waiting on you: Permission: Bash rm -rf build.");
+    await shows(PROMPT);
+    expect(choices()).toBeTruthy();
+    expect(page.text()).not.toContain("Waiting on you");
+    await shows(grid(["Please sign in"]));
+    expect(page.text()).toContain("Waiting on you");
+  });
+
+  it("has the key row in the chat on a touch screen only, and in a phone's terminal (#721)", async () => {
+    await open();
+    expect(button("esc")).toBeNull();
+    closePage();
+    await open({ size: "phone" });
+    expect(button("esc")).toBeTruthy();
+    await page.click("Terminal", "tab");
+    expect(button("esc")).toBeTruthy();
+  });
+
   it("offers them again when the answer didn't go through", async () => {
     await open({ info: { status: { state: "needs_input" } } });
     await shows(PROMPT);

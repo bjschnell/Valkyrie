@@ -13,8 +13,10 @@ export interface DockParts {
  * whole pane: no message box, mic or keys under it, and no choice buttons, whose
  * coming and going would resize the session while you type (a digit answers).
  * On a phone the message box and keys are the terminal's only way in.
+ *
+ * Under the chat the keys are for a touch screen: a keyboard has them already.
  */
-export function sessionDock(mode: "chat" | "terminal", desktop: boolean): DockParts {
+export function sessionDock(mode: "chat" | "terminal", desktop: boolean, touch: boolean): DockParts {
   const whole = desktop && mode === "terminal";
-  return { choices: !whole, keybar: !whole, composer: !whole };
+  return { choices: !whole, keybar: !whole && (touch || mode === "terminal"), composer: !whole };
 }

@@ -209,7 +209,7 @@ function Tile({ w, picked, onPick }: { w: Watched; picked: boolean; onPick: () =
           {s.report ? <span className="report"> · {s.report}</span> : null}
         </p>
       )}
-      <ChatView info={s} host={host} chat={chat} scroller={scroller} onTerminal={() => open(s.id, host)} />
+      <ChatView info={s} host={host} chat={chat} scroller={scroller} asking={choices.length > 0} onTerminal={() => open(s.id, host)} />
       {question && (
         <p className="dock-question tile-question" id={`asked-${key}`}>
           {question}

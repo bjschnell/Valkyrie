@@ -805,7 +805,7 @@ function SessionRow({
         <StateIcon state={state} />
         <span className="row-main">
           <span
-            className={`row-name state-text-${queued ? state : "plain"}${s.auto_name ? " auto-name" : ""}`}
+            className={`row-name state-text-${queued ? state : "plain"}`}
           >
             {s.name}
           </span>
