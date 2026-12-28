@@ -276,7 +276,7 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
     }
   };
   if (!on) {
-    const [state, detail] = ofPr() ?? (item.pr_closed ? ["stopped", CLOSED] : ["review", "no agent on it"]);
+    const [state, detail] = ofPr() ?? (item.pr_closed ? ["stopped", CLOSED] : item.stopped ? ["stopped", item.stopped] : ["review", "no agent on it"]);
     return made(stage, state, detail);
   }
   const say = (state: FlowState, detail: string) => made(stage, state, detail, on.status.since_ms);

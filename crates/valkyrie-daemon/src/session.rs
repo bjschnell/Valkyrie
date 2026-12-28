@@ -37,7 +37,7 @@ use valkyrie_proto::AgentStatus;
 use valkyrie_proto::JobEnv;
 use valkyrie_proto::{
     AgentState, ContextProfile, Moved, Origin, PromptSent, Reply, ScrollAnchor, ServerMsg,
-    SessionId, SessionInfo, SessionKind, Size, SpawnSpec, Unattended,
+    SessionId, SessionInfo, SessionKind, Size, SpawnSpec, Unattended, WorkSide,
 };
 use valkyrie_term::{Signal, VtScreen, graphics};
 
@@ -346,6 +346,8 @@ pub struct Session {
     /// The supervisor session: it sees every agent session and may
     /// prompt the idle ones.
     supervisor: AtomicBool,
+    /// Its item has been told how it ended (`Registry::note_end`).
+    end_noted: AtomicBool,
     /// On the board since, in ms since the epoch; 0: not on it (backlog #378).
     board: AtomicU64,
     /// When a client last typed into it (ms since the epoch; 0: never).
@@ -969,6 +971,8 @@ impl Session {
             kind: meta.kind,
             reports: host.reports.clone(),
             supervisor: AtomicBool::new(false),
+            // One that ended under an earlier image was noted there.
+            end_noted: AtomicBool::new(state.exited.is_some()),
             board: AtomicU64::new(0),
             last_input_ms: AtomicU64::new(0),
             adapter,
@@ -1696,7 +1700,11 @@ impl Session {
         let mut fresh = AgentStatus::new(agent, now);
         fresh.seq = status.seq + 1;
         let adapter = valkyrie_agents::by_name(agent);
+        let left = (agent == "generic").then(|| state.tracker.left().clone());
         state.tracker = Tracker::resume(fresh, adapter.hook_gaps(), false, now);
+        if let Some(left) = left {
+            state.tracker.quit_from(left);
+        }
         state.scan_due = true;
         state.log(now, "foreground", json!({"agent": agent}));
         self.drop_topic(state, now);
@@ -2756,6 +2764,45 @@ impl Session {
             moved_to: state.moved_to.clone(),
             started_by: state.started_by,
         }
+    }
+
+    /// Why its work would be left partway if it ended here, or was as it ended
+    /// (backlog #698): what Flow calls stopped while it runs, or a turn cut short.
+    pub fn partway(&self) -> Option<String> {
+        let state = self.state.locked();
+        let left = state.tracker.left();
+        if left.agent == "generic" && !left.hooked {
+            return None;
+        }
+        match left.state {
+            AgentState::Interrupted => Some("interrupted".into()),
+            AgentState::Working | AgentState::Stale | AgentState::NeedsInput => {
+                Some("closed mid-turn".into())
+            }
+            AgentState::Paused => Some("closed at a rate limit".into()),
+            AgentState::Blocked => Some(left.summary.clone().unwrap_or_else(|| "blocked".into())),
+            AgentState::ReviewReady
+            | AgentState::Idle
+            | AgentState::Exited
+            | AgentState::Unknown => {
+                let work = state.work.as_ref()?;
+                match (work.side?, state.facts.work.as_deref()) {
+                    (WorkSide::Stalled, _) => {
+                        Some(work.line.trim_start_matches("stalled: ").to_owned())
+                    }
+                    // The question it ended on is what its row said; with the
+                    // session gone, what's left behind is.
+                    (WorkSide::AskedYou, Some("uncommitted")) => Some("uncommitted changes".into()),
+                    (WorkSide::AskedYou, Some("unpushed")) => Some("commits not pushed".into()),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Whether this is the first time its end is noted.
+    pub fn note_end(&self) -> bool {
+        !self.end_noted.swap(true, Ordering::Relaxed)
     }
 
     /// Marks it the supervisor session; it stays marked.

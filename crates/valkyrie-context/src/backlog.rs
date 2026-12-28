@@ -21,6 +21,8 @@ pub const MAX_NOTE: usize = 4000;
 const MAX_NOTES: usize = 20;
 /// Longest pull request URL kept.
 pub const MAX_PR: usize = 300;
+/// Longest reason kept for work that ended partway: it's a line on a card.
+const MAX_WHY: usize = 120;
 
 /// Where a note on an item comes from, as the daemon judged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +195,7 @@ impl Backlog {
             mine: false,
             reviews: None,
             pr_closed: false,
+            stopped: None,
             joined: Default::default(),
             notes: Vec::new(),
             launch: None,
@@ -225,6 +228,19 @@ impl Backlog {
             return Ok(None);
         }
         item.pr_closed = closed;
+        self.write(&item)?;
+        Ok(Some(item))
+    }
+
+    /// Records why the session that just ended on item `id` left it partway, or
+    /// `None` if it didn't. `None` when nothing changed.
+    pub fn stopped(&self, id: u32, why: Option<&str>) -> Result<Option<Item>> {
+        let mut item = self.get(id)?;
+        let why = why.map(|w| one_line(w).chars().take(MAX_WHY).collect::<String>());
+        if item.stopped == why {
+            return Ok(None);
+        }
+        item.stopped = why;
         self.write(&item)?;
         Ok(Some(item))
     }
@@ -458,6 +474,7 @@ impl Backlog {
                 item.sessions.clear();
                 item.taken.clear();
                 item.joined.clear();
+                item.stopped = None;
             }
             ItemChange::Mine { on } => {
                 if item.parent.is_none() {
@@ -551,6 +568,7 @@ impl Backlog {
         leave(&mut item, from);
         item.sessions.push(session);
         item.join(session, now);
+        item.stopped = None;
         if let Some((branch, path)) = checkout {
             item.branch = Some(branch);
             item.branch_taken = false;
@@ -626,6 +644,7 @@ impl Backlog {
             item.taken.push(session);
         }
         item.join(session, now);
+        item.stopped = None;
         if let Some(branch) = branch.filter(|b| item.branch.as_deref() != Some(*b)) {
             item.branch = Some(branch.to_owned());
             item.branch_taken = true;
@@ -2035,6 +2054,33 @@ mod tests {
     /// Session ids start over with each boot, so only one of the item's own boot is
     /// the session that was on it (#615).
     #[test]
+    fn why_it_stopped_stays_until_a_session_starts_on_it_or_it_goes_back() {
+        let dir = Temp::new();
+        let b = Backlog::new(dir.path().join("b"));
+        let id = b.add(&new("x", "", ItemKind::Bug), "human", 1).unwrap().id;
+        let why = || b.get(id).unwrap().stopped;
+        let stop = || b.stopped(id, Some("inter\nrupted")).unwrap();
+        b.launched(id, 5, 7, &[], None, 10).unwrap();
+        assert!(stop().is_some());
+        assert_eq!(why().as_deref(), Some("inter rupted"), "one line");
+        assert!(stop().is_none(), "written only when it changes");
+        b.launched(id, 6, 7, &[], None, 11).unwrap();
+        assert_eq!(why(), None);
+        stop();
+        b.taken(id, 6, 7, &[], None, None, None, 12).unwrap();
+        assert_eq!(why(), None);
+        stop();
+        assert!(
+            b.stopped(id, None).unwrap().is_some(),
+            "its last one finished"
+        );
+        assert_eq!(why(), None);
+        stop();
+        b.change(id, &ItemChange::Return, 13).unwrap();
+        assert_eq!(why(), None);
+    }
+
+    #[test]
     fn restored_sessions_go_back_to_their_own_items() {
         let dir = Temp::new();
         let b = Backlog::new(dir.path().join("b"));
@@ -2401,6 +2447,7 @@ mod tests {
             mine: false,
             reviews: None,
             pr_closed: false,
+            stopped: None,
             joined: Default::default(),
             notes: Vec::new(),
             launch: None,

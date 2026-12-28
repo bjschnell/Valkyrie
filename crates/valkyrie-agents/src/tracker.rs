@@ -50,6 +50,8 @@ pub struct Tracker {
     /// Whether the agent can miss transitions that only the screen shows.
     hook_gaps: bool,
     ended: bool,
+    /// How it stood before the agent quit, which itself reads as idle.
+    left: Option<AgentStatus>,
 }
 
 impl Tracker {
@@ -69,7 +71,19 @@ impl Tracker {
             questions: Vec::new(),
             hook_gaps,
             ended: false,
+            left: None,
         }
+    }
+
+    /// How the agent stood when it last did something other than quit: a turn cut
+    /// short by quitting still counts as one.
+    pub fn left(&self) -> &AgentStatus {
+        self.left.as_ref().unwrap_or(&self.status)
+    }
+
+    /// Keeps `left` across a fresh tracker, for a shell whose agent quit.
+    pub fn quit_from(&mut self, left: AgentStatus) {
+        self.left = Some(left);
     }
 
     /// Continues from a status carried across a daemon upgrade. Timers and
@@ -122,6 +136,13 @@ impl Tracker {
             return false;
         }
         self.last_activity_ms = now;
+        match event {
+            E::SessionEnded | E::Exited { .. } => {
+                self.left.get_or_insert_with(|| self.status.clone());
+            }
+            E::Bell => {}
+            _ => self.left = None,
+        }
         // A hand-over to the human comes after the tool's PreToolUse; anything else
         // settles the reviewed request.
         if !matches!(event, E::ToolStarted) {
@@ -1158,5 +1179,33 @@ mod tests {
         t.apply(&limited(None), 1_000, false);
         assert!(!t.tick(u64::MAX / 2, false));
         assert_eq!(t.status().state, S::Paused);
+    }
+
+    #[test]
+    fn quitting_keeps_how_the_agent_stood_before_it() {
+        use AgentEvent as E;
+        use AgentState as S;
+        let quit = |t: &mut Tracker| {
+            t.apply(&E::SessionEnded, 2, false);
+            assert_eq!(t.status().state, S::Idle);
+            t.apply(&E::Exited { code: Some(0) }, 3, false);
+            t.left().state
+        };
+        let mut t = Tracker::new("claude", true, 0);
+        t.apply(&E::PromptSubmitted, 1, false);
+        assert_eq!(t.left().state, S::Working, "alive: as it stands");
+        assert_eq!(quit(&mut t), S::Working);
+
+        let mut done = Tracker::new("claude", true, 0);
+        done.apply(&E::PromptSubmitted, 1, false);
+        done.apply(&E::TurnEnded { summary: None }, 1, false);
+        assert_eq!(quit(&mut done), S::ReviewReady);
+
+        // `/clear` ends a conversation and starts another: nothing is left partway.
+        let mut cleared = Tracker::new("claude", true, 0);
+        cleared.apply(&E::PromptSubmitted, 1, false);
+        cleared.apply(&E::SessionEnded, 2, false);
+        cleared.apply(&E::SessionStarted, 2, false);
+        assert_eq!(quit(&mut cleared), S::Idle);
     }
 }
