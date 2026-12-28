@@ -162,11 +162,32 @@ pub fn clip(text: &str, max: usize) -> String {
 /// Where the daemon leaves a suggestion for session `session`'s hooks to claim:
 /// beside its socket, which only this user can reach.
 pub fn pending(socket: &Path, session: u32) -> PathBuf {
+    socket.with_file_name(format!("{}{session}", pending_prefix(socket)))
+}
+
+fn pending_prefix(socket: &Path) -> String {
     let name = socket
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "valk".into());
-    socket.with_file_name(format!("{name}.ghost-{session}"))
+    format!("{name}.ghost-")
+}
+
+/// Drops every suggestion left beside `socket`. For a daemon that starts afresh:
+/// its session ids start over, so one a dead daemon left would go to another
+/// session (backlog #441).
+pub fn clear(socket: &Path) -> std::io::Result<()> {
+    let prefix = pending_prefix(socket);
+    let Some(dir) = socket.parent() else {
+        return Ok(());
+    };
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Takes the suggestion left at `path`, once: whoever renames it first (the
