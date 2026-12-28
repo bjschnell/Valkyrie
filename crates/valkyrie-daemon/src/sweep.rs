@@ -69,7 +69,7 @@ const SHELL_QUIET_MS: u64 = 10 * 60 * 1000;
 
 /// Whether the sweep is on: by default, unless `settings.toml` says
 /// `worktree_sweep = off` (or `$VALK_WORKTREE_SWEEP` does).
-fn on() -> bool {
+pub(crate) fn on() -> bool {
     valkyrie_proto::setting_on("VALK_WORKTREE_SWEEP", "worktree_sweep")
 }
 
@@ -416,7 +416,7 @@ impl Registry {
     }
 
     /// The live sessions, each with whether it's a shell idle at its prompt.
-    fn seen(&self, now: u64) -> Vec<Seen> {
+    pub(crate) fn seen(&self, now: u64) -> Vec<Seen> {
         let now_ms = now * 1000;
         self.all()
             .into_iter()

@@ -232,6 +232,34 @@ can't get past by itself, such as a failed build, is toasted once. A failed buil
 `follow-main-build.log` in the state directory and isn't tried again until main moves.
 It's off by default, and Linux and macOS only.
 
+## Checking the install
+
+`valk doctor` says what's wrong with this machine's install, with the command for each,
+and exits 1 when something needs a look (`--json` prints it for a script). It never
+starts a daemon; with none running it checks what it can. It looks for:
+
+- a TUI, web server or daemon on an older build than the `valk` on disk. An update that
+  waits for agents to finish is only mentioned, until it has waited a day.
+- more than one `valk` on your PATH, or Claude Code, Codex or Copilot hooks that run
+  another one.
+- other `valk daemon` processes over an hour old, and sockets nothing answers.
+- worktrees with no session or open item that nothing moved in for 14 days, and why the
+  sweep keeps each.
+- recordings over 5 GB, or `target/` folders over 50 GB together.
+- a socket path too long for the system, and a web server that doesn't answer.
+
+`valk doctor --fix` does what loses nothing: it sweeps finished worktrees now (by
+[the sweep's rules](usage.md#one-worktree-per-agent), even with `worktree_sweep = off`),
+points Claude Code's hooks at this `valk`, and deletes dead sockets, but not on a network
+home, where one may be another machine's. It never stops a daemon or a session. Only you
+can run it; an agent can run the plain check.
+
+The daemon looks every hour too. What it finds is one quiet row, last in **Needs you** on
+Home in the TUI and the web app, which never counts on the badge. `d` in the TUI, or
+**Hide until there's more** in the web app, takes it away until something new turns up.
+Each machine shows only its own. Stray daemons and dead sockets aren't looked for on
+Windows.
+
 ## After installing
 
 - `valk` opens the TUI. `valk new -a -- claude` starts an agent and attaches.
