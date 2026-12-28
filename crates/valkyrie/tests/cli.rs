@@ -1657,88 +1657,107 @@ fn a_policys_step_is_remembered_over_an_upgrade() {
     assert!(outcomes.contains("leave the conflict"), "{outcomes}");
 }
 
-/// Backlog #708: a launch policy starts an item once, then it's the user's. An
-/// upgrade while its session runs doesn't make it the policy's again: once that
-/// session ends, the item is only offered.
-#[test]
-#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
-fn an_item_a_policy_started_is_not_started_again_after_an_upgrade() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = temp("policy-launch");
-    let (bin, repo) = (dir.join("bin"), dir.join("repo"));
-    let (starts, done) = (dir.join("starts"), dir.join("done"));
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
-    // The agent: says which item it was started on, and works until `done` is there.
-    let claude = bin.join("claude");
-    std::fs::write(
-        &claude,
-        format!(
-            "#!/bin/sh\necho \"$VALK_ITEM\" >> '{}'\nwhile [ ! -e '{}' ]; do sleep 0.1; done\n",
-            starts.display(),
-            done.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["commit", "-q", "--allow-empty", "-m", "one"],
-    ] {
-        let out = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .current_dir(&repo)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-    }
-    // Straight into the stores: an agent running this could only propose them.
-    let policy = valkyrie_proto::NewDecision {
-        cwd: repo.clone(),
-        title: "Start what's ready".into(),
-        body: "template: launch\non: ready".into(),
-        kind: valkyrie_proto::DecisionKind::Policy,
-        propose: false,
-        supersedes: None,
-        review_every: None,
-        session: None,
-        scope: None,
-    };
-    let by_you = valkyrie_proto::Provenance {
-        by: "human".into(),
-        ..Default::default()
-    };
-    valkyrie_context::Store::new(dir.join("valkyrie/context"))
-        .decide(&policy, by_you, 1)
-        .unwrap();
-    let backlog = valkyrie_context::backlog::Backlog::new(dir.join("valkyrie/backlog"));
-    let new = valkyrie_proto::NewItem {
-        title: "the only item".into(),
-        cwd: Some(repo.clone()),
-        ..Default::default()
-    };
-    let item = backlog.add(&new, "human", 1).unwrap().id;
-    let open = valkyrie_proto::ItemChange::Status {
-        status: valkyrie_proto::ItemStatus::Open,
-    };
-    backlog.change(item, &open, 1).unwrap();
+/// A daemon with one open item, a policy that starts what's ready, and a stand-in
+/// `claude` that says which item it was started on and works until `done` is there.
+struct LaunchWorld {
+    d: Daemon,
+    item: u32,
+    starts: PathBuf,
+    done: PathBuf,
+}
 
-    let socket = dir.join("run/o.sock");
-    let path = std::env::var("PATH").unwrap_or_default();
-    let child = valk(&socket, &dir)
-        .arg("daemon")
-        .env("PATH", format!("{}:{path}", bin.display()))
-        .env("VALK_DISPATCH_EVERY_MS", "100")
-        .env("VALK_MEMORY_HOLD", "off")
-        .stderr(Stdio::null())
-        .spawn()
+impl LaunchWorld {
+    /// With `free_gb` of memory free; under 4, nothing starts on its own.
+    fn start(name: &str, free_gb: u64) -> LaunchWorld {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp(name);
+        let (bin, repo) = (dir.join("bin"), dir.join("repo"));
+        let (starts, done) = (dir.join("starts"), dir.join("done"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        // The agent: says which item it was started on, and works until `done` is there.
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\necho \"$VALK_ITEM\" >> '{}'\nwhile [ ! -e '{}' ]; do sleep 0.1; done\n",
+                starts.display(),
+                done.display()
+            ),
+        )
         .unwrap();
-    let d = Daemon { child, socket, dir };
-    let started = || std::fs::read_to_string(&starts).unwrap_or_default();
-    // What the daemon keeps of its offers, in `dispatch*.json`.
-    let offered = || {
-        walk(&d.dir.join("valkyrie"))
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+        ] {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        }
+        // Straight into the stores: an agent running this could only propose them.
+        let policy = valkyrie_proto::NewDecision {
+            cwd: repo.clone(),
+            title: "Start what's ready".into(),
+            body: "template: launch\non: ready".into(),
+            kind: valkyrie_proto::DecisionKind::Policy,
+            propose: false,
+            supersedes: None,
+            review_every: None,
+            session: None,
+            scope: None,
+        };
+        let by_you = valkyrie_proto::Provenance {
+            by: "human".into(),
+            ..Default::default()
+        };
+        valkyrie_context::Store::new(dir.join("valkyrie/context"))
+            .decide(&policy, by_you, 1)
+            .unwrap();
+        let backlog = valkyrie_context::backlog::Backlog::new(dir.join("valkyrie/backlog"));
+        let new = valkyrie_proto::NewItem {
+            title: "the only item".into(),
+            cwd: Some(repo.clone()),
+            ..Default::default()
+        };
+        let item = backlog.add(&new, "human", 1).unwrap().id;
+        let open = valkyrie_proto::ItemChange::Status {
+            status: valkyrie_proto::ItemStatus::Open,
+        };
+        backlog.change(item, &open, 1).unwrap();
+
+        memory(&dir, free_gb);
+        let socket = dir.join("run/o.sock");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let child = valk(&socket, &dir)
+            .arg("daemon")
+            .env("PATH", format!("{}:{path}", bin.display()))
+            .env("VALK_DISPATCH_EVERY_MS", "100")
+            .env("VALK_MEMINFO", dir.join("meminfo"))
+            .env("VALK_MEMORY_HOLD", "4")
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let d = Daemon { child, socket, dir };
+        LaunchWorld {
+            d,
+            item,
+            starts,
+            done,
+        }
+    }
+
+    fn started(&self) -> String {
+        std::fs::read_to_string(&self.starts).unwrap_or_default()
+    }
+
+    /// Whether the item is among the offers the daemon keeps in `dispatch*.json`.
+    fn offered(&self) -> bool {
+        walk(&self.d.dir.join("valkyrie"))
             .iter()
             .filter(|p| {
                 let name = p.file_name().unwrap_or_default().to_string_lossy();
@@ -1746,26 +1765,69 @@ fn an_item_a_policy_started_is_not_started_again_after_an_upgrade() {
             })
             .filter_map(|p| std::fs::read_to_string(p).ok())
             .any(|t| t.contains("the only item"))
-    };
-    let until = |what: &str, is: &dyn Fn() -> bool| {
+    }
+
+    #[track_caller]
+    fn until(&self, what: &str, is: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(15);
-        while !is() {
-            assert!(Instant::now() < deadline, "never {what}: {:?}", started());
+        while !is(self) {
+            assert!(
+                Instant::now() < deadline,
+                "never {what}: {:?}",
+                self.started()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
-    };
-    let once = format!("{item}\n");
-    until("started by the policy", &|| started() == once);
-    until("off the offers", &|| !offered());
+    }
+}
 
-    let text = d.ok(&["upgrade", "--exe", BIN]);
+/// What a daemon started with `VALK_MEMINFO` reads as this machine's memory.
+fn memory(dir: &Path, free_gb: u64) {
+    let new = dir.join("meminfo.new");
+    let text = format!(
+        "MemTotal: 32000000 kB\nMemAvailable: {} kB\n",
+        free_gb * 1_000_000
+    );
+    std::fs::write(&new, text).unwrap();
+    std::fs::rename(new, dir.join("meminfo")).unwrap();
+}
+
+/// Backlog #708: a launch policy starts an item once, then it's the user's. An
+/// upgrade while its session runs doesn't make it the policy's again: once that
+/// session ends, the item is only offered.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn an_item_a_policy_started_is_not_started_again_after_an_upgrade() {
+    let w = LaunchWorld::start("policy-launch", 30);
+    let once = format!("{}\n", w.item);
+    w.until("started by the policy", |w| w.started() == once);
+    w.until("off the offers", |w| !w.offered());
+
+    let text = w.d.ok(&["upgrade", "--exe", BIN]);
     assert!(text.contains("1/1 sessions kept"), "{text}");
-    std::fs::write(&done, "").unwrap();
-    until("offered again", &offered);
+    std::fs::write(&w.done, "").unwrap();
+    w.until("offered again", LaunchWorld::offered);
     // A few looks of the watcher later, it's still the user's to start.
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(started(), once, "the policy started it again");
-    assert!(offered());
+    assert_eq!(w.started(), once, "the policy started it again");
+    assert!(w.offered());
+}
+
+/// Backlog #716: an item its policy held for want of memory is still the policy's
+/// to start after an upgrade, once there's room.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn a_launch_held_for_memory_starts_after_an_upgrade_once_there_is_room() {
+    let w = LaunchWorld::start("held-launch", 1);
+    w.until("offered", LaunchWorld::offered);
+    // A few looks of the watcher: the policy has tried it, and it's held.
+    std::thread::sleep(Duration::from_secs(1));
+    w.d.ok(&["upgrade", "--exe", BIN]);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(w.started(), "", "started while low on memory");
+    memory(&w.d.dir, 30);
+    let once = format!("{}\n", w.item);
+    w.until("started by the policy", |w| w.started() == once);
 }
 
 /// Backlog #231/#246: a daemon whose socket is gone can't be reached again, so it

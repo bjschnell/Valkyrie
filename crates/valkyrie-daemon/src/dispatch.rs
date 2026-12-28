@@ -80,8 +80,9 @@ pub(crate) struct Book {
     #[serde(skip)]
     automatic: HashSet<u32>,
     /// Items a policy would have started but for the machine's memory (backlog
-    /// #593): tried again each look.
-    #[serde(skip)]
+    /// #593): tried again each look. Kept with the offers: an offer already made
+    /// is otherwise the user's to answer (backlog #716).
+    #[serde(default)]
     short: HashSet<u32>,
     /// Tests set `max_running` here instead of in settings.
     #[serde(skip)]
@@ -377,8 +378,8 @@ impl Registry {
                     let held = self.quota_held(&book.pending[at].agent, now);
                     let was = std::mem::replace(&mut book.pending[at].held, held.clone());
                     changed |= was != held;
-                    let freed = was.is_some() && !book.automatic.contains(&id);
-                    if held.is_none() && (book.short.remove(&id) || freed) {
+                    let started = book.automatic.contains(&id);
+                    if held.is_none() && (book.short.remove(&id) || was.is_some()) && !started {
                         starts.push(book.pending[at].clone());
                     }
                     continue;
@@ -454,7 +455,9 @@ impl Registry {
         };
         let what = format!("#{} {}", offer.number, offer.title);
         if (self.memory_held(&format!("item {}", offer.item), &what, None)).is_some() {
-            self.dispatch.locked().short.insert(offer.item);
+            let mut book = self.dispatch.locked();
+            book.short.insert(offer.item);
+            book.save();
             return;
         }
         self.dispatch.locked().automatic.insert(offer.item);
