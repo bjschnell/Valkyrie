@@ -883,9 +883,9 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     Err(e) => return Err(e),
                 },
             };
-            // An upgrade's new image isn't given `--web` again: the handoff has it.
+            // An upgrade's new image isn't given its flags again: the handoff has them.
             #[cfg(unix)]
-            let web = web.or_else(|| resume_fd.and_then(valkyrie_daemon::resume_web));
+            let (dev, web) = resume_fd.map_or((dev, web), valkyrie_daemon::resume_flags);
             if let Some(mode) = autoweb::mode(&socket, dev, web) {
                 autoweb::starting(&mode);
                 tokio::spawn(autoweb::keep(exe.clone(), socket.clone(), mode));

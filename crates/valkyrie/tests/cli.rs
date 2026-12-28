@@ -1123,6 +1123,48 @@ fn a_web_address_given_to_the_daemon_outlives_an_upgrade() {
     }
 }
 
+/// Backlog #715: a `--dev` daemon keeps no web server of the settings', and an
+/// upgrade doesn't make it start one, on this machine's socket either.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn a_dev_daemon_starts_no_web_server_after_an_upgrade() {
+    let dir = temp("dev-no-web");
+    // Never the default, which the user's own server may be on.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let settings = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    std::fs::create_dir_all(dir.join("config/valkyrie")).unwrap();
+    std::fs::write(
+        dir.join("config/valkyrie/settings.toml"),
+        format!("web_listen = \"{settings}\"\n"),
+    )
+    .unwrap();
+    let cmd = || {
+        let mut cmd = valk(Path::new(""), &dir);
+        cmd.env_remove("VALK_SOCKET");
+        cmd
+    };
+    let log = std::fs::File::create(dir.join("daemon.log")).unwrap();
+    let daemon = cmd().args(["daemon", "--dev"]).stderr(log).spawn().unwrap();
+    let daemon = KillOnDrop(daemon);
+    let said = || std::fs::read_to_string(dir.join("daemon.log")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !said().contains("listening on") {
+        assert!(Instant::now() < deadline, "no daemon: {}", said());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = cmd().args(["upgrade", "--exe", BIN]).output().unwrap();
+    assert!(out.status.success(), "{out:?}\n{}", said());
+    // Past the look at which it would start one.
+    std::thread::sleep(Duration::from_secs(5));
+    let out = cmd().args(["web", "up"]).output().unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("keeps no web server"), "{out:?}\n{}", said());
+    assert!(std::net::TcpStream::connect(&settings).is_err());
+    drop(daemon);
+    remove_test_dir(&dir);
+}
+
 /// ADR-0006: `valk upgrade` re-execs the daemon and every session carries on:
 /// same process, same screen, input and exit still work. A binary that doesn't speak
 /// the handoff format is refused before anything is frozen.
