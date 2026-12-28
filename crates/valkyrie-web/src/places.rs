@@ -172,7 +172,11 @@ mod tests {
         assert_eq!((&listing.main, &listing.worktree), (&None, &None));
         // A folder in a worktree says where that starts, and its main checkout.
         let real = valkyrie_proto::canonical(&home).unwrap();
-        let at = |p: &str| Some(real.join(p).to_string_lossy().into_owned());
+        // Joined a part at a time, for Windows' separators.
+        let at = |p: &str| {
+            let path = p.split('/').fold(real.clone(), |at, part| at.join(part));
+            Some(path.to_string_lossy().into_owned())
+        };
         let tree = list("~/trees/x", &home).unwrap();
         for (main, worktree) in [
             (&tree.main, &tree.worktree),
