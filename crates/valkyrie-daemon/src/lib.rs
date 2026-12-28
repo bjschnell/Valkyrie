@@ -271,11 +271,13 @@ pub fn resume_claim(handoff_fd: RawFd, state_dir: &Path, socket: &Path) -> Optio
     }
 }
 
-/// The `--web ADDR` the image that wrote the handoff on `handoff_fd` was started
-/// with, for the new one to keep its web server there (backlog #653).
+/// The `--dev` and `--web ADDR` the image that wrote the handoff on `handoff_fd`
+/// was started with, for the new one to keep the same web server, or none
+/// (backlog #653, #715).
 #[cfg(unix)]
-pub fn resume_web(handoff_fd: RawFd) -> Option<std::net::SocketAddr> {
-    handed(handoff_fd).web
+pub fn resume_flags(handoff_fd: RawFd) -> (bool, Option<std::net::SocketAddr>) {
+    let handed = handed(handoff_fd);
+    (handed.dev, handed.web)
 }
 
 /// What the new image needs of the handoff before `resume`.
@@ -284,6 +286,7 @@ pub fn resume_web(handoff_fd: RawFd) -> Option<std::net::SocketAddr> {
 #[serde(default)]
 struct Handed {
     claim: Option<RawFd>,
+    dev: bool,
     web: Option<std::net::SocketAddr>,
 }
 
@@ -1355,6 +1358,20 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `valk daemon`'s flags for a daemon that carries on as this one was started: a
+/// restart has no handoff to say them in (backlog #715).
+#[cfg(any(windows, test))]
+fn flags(dev: bool, web: Option<std::net::SocketAddr>) -> Vec<String> {
+    let mut flags = Vec::new();
+    if dev {
+        flags.push("--dev".into());
+    }
+    if let Some(addr) = web {
+        flags.extend(["--web".into(), addr.to_string()]);
+    }
+    flags
+}
+
 /// Windows' upgrade (it has no exec to hand the sessions across): saves the restore
 /// list, starts `exe` as the next daemon and exits, which ends every session's job.
 /// The new daemon brings them back from the list, agents in their conversations
@@ -1385,6 +1402,7 @@ fn restart(registry: &Registry, exe: &Path) -> anyhow::Error {
             .arg("--socket")
             .arg(&registry.host.socket)
             .arg("daemon")
+            .args(flags(registry.dev, web::pinned()))
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -3060,5 +3078,20 @@ mod claim_tests {
         assert_ne!(unsafe { libc::fcntl(other.as_raw_fd(), libc::F_GETFD) }, -1);
         drop(claim);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    /// Backlog #715: a Windows upgrade starts the next daemon as this one was.
+    #[test]
+    fn a_restarted_daemon_keeps_its_flags() {
+        let addr = "127.0.0.1:8841".parse().unwrap();
+        assert!(super::flags(false, None).is_empty());
+        assert_eq!(super::flags(true, None), ["--dev"]);
+        assert_eq!(
+            super::flags(true, Some(addr)),
+            ["--dev", "--web", "127.0.0.1:8841"]
+        );
     }
 }

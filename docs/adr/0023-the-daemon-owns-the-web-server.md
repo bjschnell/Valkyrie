@@ -43,10 +43,11 @@ paired devices. A detached process can write that command line itself (#322).
 4. **Handoff.** An upgrade re-execs the daemon in place, so the child is still
    its child. The new image adopts it from `<state>/web/managed`, as since
    #318. The child itself follows the upgrade by re-execing as the daemon's new
-   binary, which keeps its pid and start time. A `--web ADDR` goes along in
-   the handoff, so the server stays there (#653). Windows has no handoff: an
-   upgrade restarts the daemon, the old server exits once its daemon goes
-   away, and the new daemon starts its own.
+   binary, which keeps its pid and start time. `--web ADDR` and `--dev` go
+   along in the handoff, so the server stays there, or none is started (#653,
+   #715). Windows has no handoff: an upgrade restarts the daemon with the same
+   flags, the old server exits once its daemon goes away, and the new daemon
+   starts its own.
 5. **Migration.** The first time the daemon on this machine's socket finds a
    `valk-web` service whose `--socket` is its own, it stops the service (only
    its `valk web`: the unit has `KillMode=process` and the launchd agent
