@@ -1122,6 +1122,25 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
     wait_reports(&mut next_pushes, |r| r.len() == 1).await;
 }
 
+/// A second look a dead daemon left pending isn't handed to the session that gets
+/// its number next (backlog #441); another daemon's, beside it, stays.
+#[tokio::test]
+async fn a_fresh_daemon_drops_the_second_looks_left_pending() {
+    use valkyrie_context::ghost;
+    let (_client, _pushes, dir) = start().await;
+    let left = ghost::pending(&dir.join("run/next.sock"), 1);
+    let others = ghost::pending(&dir.join("run/o.sock"), 1);
+    ghost::leave(&left, "for a dead session").unwrap();
+    ghost::leave(&others, "for a live session").unwrap();
+
+    let (next, _next_pushes) = start_in(&dir, "run/next.sock").await;
+    let id = next.spawn(sh("sleep 100", SIZE)).await.unwrap().id;
+    assert_eq!(ghost::pending(&dir.join("run/next.sock"), id), left);
+    assert_eq!(ghost::claim(&left), None);
+    assert_eq!(ghost::claim(&others).as_deref(), Some("for a live session"));
+    next.kill(id).await.unwrap();
+}
+
 #[tokio::test]
 async fn exited_shells_and_successes_leave_the_list_failures_stay() {
     let (client, _pushes, _dir) = start().await;
