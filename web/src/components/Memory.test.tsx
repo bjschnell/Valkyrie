@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Memory: its shelves of decisions, skills, policies, habits and lessons, one
-// read in full and what you do to it, the proposals on top, and the Review tab.
+// read in full and what you do to it, the proposals on Decisions, and Check-up.
 import { afterEach, describe, expect, it } from "vitest";
 import { closePage, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
 import type { MemoryShelf } from "../lib/routes";
@@ -48,6 +48,7 @@ const rows = () => [...document.querySelectorAll(".mem-row .row-name")].map((e) 
 const row = (name: string | RegExp) => screen.getByRole("button", { name });
 const button = (name: string | RegExp) => screen.queryByRole<HTMLButtonElement>("button", { name });
 const field = (name: string | RegExp) => screen.getByLabelText<HTMLInputElement>(name);
+const toReview = () => screen.queryByRole("region", { name: "Decisions to review" });
 const detail = () => document.querySelector<HTMLElement>(".mem-detail");
 /** What was asked of a decision, as `id action`. */
 const reviewed = (d = page.home) => d.got("review").map((m) => [m.id, m.action]);
@@ -151,7 +152,7 @@ describe("a shelf", () => {
     await page.click(/#1/);
     expect(detail()).toBeNull();
     await page.click("Back");
-    expect(page.hash()).toBe("#/memory");
+    expect(page.hash()).toBe("#/");
   });
 
   it("is another machine's when that's picked, and its changes go there", async () => {
@@ -313,29 +314,24 @@ describe("a lesson", () => {
   });
 });
 
-describe("a phone's Memory", () => {
-  it("lands on the shelves, with how many each holds", async () => {
-    await open(null, { size: "phone", decisions: [decision(1, "A"), decision(2, "B", { kind: "skill" }), decision(3, "C", { status: "retired" })], lessons: [lesson("t", "x")] });
-    page.store.useApp.setState({ unreadDocs: 2 });
-    await page.pass();
-    const link = (name: RegExp) => screen.getByRole("link", { name });
-    expect(link(/^Decisions/).textContent).toBe("Decisions1");
-    expect(link(/^Skills/).textContent).toBe("Skills1");
-    expect(link(/^Policies/).textContent).toBe("Policies0");
-    expect(link(/^Lessons/).textContent).toContain("1");
-    expect(link(/^Docs/).textContent).toContain("2 unread");
-    expect(link(/^Decisions/).getAttribute("href")).toBe("#/memory/decisions");
+describe("Memory itself", () => {
+  it.each<Size>(["phone", "wide"])("is Decisions, under the tabs, on a %s", async (size) => {
+    await open(null, { size, decisions: [decision(1, "A")], proposals: [decision(8, "Use tokio", { status: "proposed" })] });
+    expect(rows()).toEqual(["A"]);
+    expect(toReview()).toBeTruthy();
+    const tabs = within(screen.getByRole("navigation", { name: "Memory" })).getAllByRole("link");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Decisions", "Check-up", "Skills", "Policies", "Your habits", "Wiki", "Docs", "Lessons"]);
     await page.click("Back");
     expect(page.hash()).toBe("#/");
-  });
-
-  it("is Decisions itself on a desktop", async () => {
-    await open(null, { decisions: [decision(1, "A")] });
-    expect(rows()).toEqual(["A"]);
   });
 });
 
 describe("proposals to review", () => {
+  it.each<MemoryShelf>(["check-up", "skills", "policies", "habits", "lessons"])("aren't on %s", async (shelf) => {
+    await open(shelf, { proposals: [decision(8, "Ship to a PR", { status: "proposed", kind: "policy" })] });
+    expect(toReview()).toBeNull();
+  });
+
   it("are accepted or rejected, with time to undo", async () => {
     await open("decisions", { proposals: [decision(8, "Use tokio", { status: "proposed", body: "Fits.", scope: ["a/**"], supersedes: 2, provenance: { by: "valkyrie", session: "s2" } }), decision(9, "No", { status: "proposed" })] });
     const review = screen.getByRole("region", { name: "Decisions to review" });
@@ -368,7 +364,7 @@ describe("proposals to review", () => {
 
   it("ask whether an old one still holds", async () => {
     const stale = decision(3, "Old", { body: "b", fresh: { review: "its files changed" } });
-    await open("skills", { proposals: [stale] });
+    await open("decisions", { proposals: [stale] });
     expect(page.text()).toContain("its files changed");
     await page.click("Still holds");
     await page.click("Retire");
@@ -376,7 +372,7 @@ describe("proposals to review", () => {
   });
 
   it("offer a scope, as proposed or as you change it", async () => {
-    await open("skills", { proposals: [decision(3, "Scoped", { body: "b", proposed_scope: ["a/**", "b/**"] })] });
+    await open("decisions", { proposals: [decision(3, "Scoped", { body: "b", proposed_scope: ["a/**", "b/**"] })] });
     expect(field("Applies to").value).toBe("a/** b/**");
     await page.fill(field("Applies to"), "");
     expect(button("Scope it")!.disabled).toBe(true);
@@ -395,7 +391,7 @@ describe("proposals to review", () => {
   });
 });
 
-describe("the Review tab", () => {
+describe("Check-up", () => {
   const cards = [
     card(1, "look", {
       quote: "never do that", restated: [{ at: SECS - 50 * HOUR, session: 5, said: "again!" }],
@@ -411,7 +407,7 @@ describe("the Review tab", () => {
   const picked = () => document.querySelector(".review-slot.picked .review-title")?.textContent;
 
   it("groups them with the evidence on each", async () => {
-    await open("review", { cards });
+    await open("check-up", { cards });
     expect(names()).toEqual(["Needs a look", "Due for a check", "Working", "No evidence either way"]);
     const said = document.querySelector(".review-slot")!.textContent!;
     expect(said).toContain("overridden in 2 of the 3 sessions");
@@ -423,7 +419,7 @@ describe("the Review tab", () => {
   });
 
   it("goes by keys: read, keep, pin, retire twice, reword", async () => {
-    await open("review", { cards });
+    await open("check-up", { cards });
     expect(picked()).toBe("rule 1");
     await page.press("{Enter}");
     expect(page.text()).toContain("Because.");
@@ -455,7 +451,7 @@ describe("the Review tab", () => {
   });
 
   it("goes by clicks: each card its own, and a group kept whole", async () => {
-    await open("review", { cards });
+    await open("check-up", { cards });
     await page.user.click(slot(4).getByRole("button", { name: "Unpin" }));
     await page.pass();
     expect(picked()).toBe("rule 4");
@@ -482,14 +478,14 @@ describe("the Review tab", () => {
   });
 
   it("says when nothing's in use, or why it can't tell", async () => {
-    await open("review", { size: "phone" });
+    await open("check-up", { size: "phone" });
     expect(page.text()).toContain("Nothing in use yet");
     await page.press("jax");
     expect(reviewed()).toEqual([]);
     await page.click("Back");
-    expect(page.hash()).toBe("#/memory");
+    expect(page.hash()).toBe("#/");
     closePage();
-    await open("review", { cards: new Error("no log") });
+    await open("check-up", { cards: new Error("no log") });
     expect(page.text()).toContain("Couldn't load the reviewno log");
     page.home.answers.decision_cards = { t: "decision_cards", cards };
     await page.click("Retry");

@@ -93,9 +93,30 @@ export function useRepoFilter(all: Item[]) {
   };
 }
 
-/** Picks the repository, when there's more than one to pick from. */
+/** More repositories than this are a menu, since their chips would wrap (#690). */
+const CHIPS_MOST = 4;
+
+/** Picks the repository, when there's more than one to pick from: chips for a few,
+ * a menu for more. */
 export function RepoPicker({ choices, repo, pick }: { choices: ReturnType<typeof repoChoices>; repo: RepoFilter; pick: (r: RepoFilter) => void }) {
   if (choices.length < 2 && repo === null) return null;
+  // "No folder" (an empty path) is a choice, not a repository.
+  if (choices.filter((c) => c.repo).length > CHIPS_MOST)
+    return (
+      <select
+        className="repo-menu"
+        aria-label="Repository"
+        value={repo ?? ALL}
+        onChange={(e) => pick(e.target.value === ALL ? null : e.target.value)}
+      >
+        <option value={ALL}>All repos</option>
+        {choices.map((c) => (
+          <option key={c.repo} value={c.repo}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    );
   return (
     <div className="seg" role="radiogroup" aria-label="Repository">
       <button role="radio" aria-checked={repo === null} className={`seg-item ${repo === null ? "on" : ""}`} onClick={() => pick(null)}>

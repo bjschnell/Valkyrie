@@ -58,7 +58,7 @@ export const WORK_TABS: Tab[] = [
 
 export const MEMORY_TABS: Tab[] = [
   { label: "Decisions", hash: HASH.memory, warm: DESTS.memory.warm },
-  { label: "Review", hash: HASH.decisionReview, warm: () => prefetch("decision-cards", () => decisionCards()) },
+  { label: "Check-up", hash: HASH.checkUp, warm: () => prefetch("decision-cards", () => decisionCards()) },
   { label: "Skills", hash: HASH.skills, warm: DESTS.memory.warm },
   { label: "Policies", hash: HASH.policies, warm: DESTS.memory.warm },
   { label: "Your habits", hash: HASH.habits, warm: DESTS.memory.warm },

@@ -145,6 +145,24 @@ describe("narrowing it", () => {
     expect(page.local.getItem("valk.backlog.repo")).toBeNull();
   });
 
+  it("picks the repository from a menu with more than four, as chips can't fit", async () => {
+    const at = (n: number) => it_(20 + n, `In r${n}`, { project: `/r/r${n}` });
+    const chips = () => screen.queryByRole("radiogroup", { name: "Repository" });
+    const menu = () => screen.queryByRole<HTMLSelectElement>("combobox", { name: "Repository" });
+    // Four and "No folder" are still chips.
+    await open({ items: [at(1), at(2), at(3), at(4), it_(30, "Nowhere", { project: null })] });
+    expect([!!chips(), !!menu()]).toEqual([true, false]);
+    await page.push(page.home, { t: "items", items: [at(1), at(2), at(3), at(4), at(5)] });
+    expect([!!chips(), !!menu()]).toEqual([false, true]);
+    expect([...menu()!.options].map((o) => o.textContent)).toEqual(["All repos", "r1", "r2", "r3", "r4", "r5"]);
+    await page.user.selectOptions(menu()!, "r5");
+    expect(titles()).toEqual(["In r5"]);
+    expect(page.local.getItem("valk.backlog.repo")).toBe("/r/r5");
+    await page.user.selectOptions(menu()!, "All repos");
+    expect(titles().length).toBe(5);
+    expect(page.local.getItem("valk.backlog.repo")).toBeNull();
+  });
+
   it("keeps the kind, and has no repository to pick with only one", async () => {
     await open({ items: BOARD.slice(0, 7) });
     expect(screen.queryByRole("radiogroup", { name: "Repository" })).toBeNull();

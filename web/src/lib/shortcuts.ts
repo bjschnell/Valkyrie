@@ -264,7 +264,7 @@ const TITLE: Record<PageKey, string> = {
   backlog: "Backlog",
   work: "Work",
   decisions: "Memory",
-  "decision-review": "Memory: Review",
+  "decision-review": "Memory: Check-up",
   docs: "Docs",
   past: "History",
   wiki: "Wiki",

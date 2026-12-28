@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { MemoryTabs } from "./Nav";
 import type { Decision, Lesson } from "../proto";
 import { byProject, inFull, layerWords, matches, pinnable, served, shelf as shelfOf } from "../lib/decisions";
-import { atHost, HASH, SHELF_HASH, type MemoryShelf } from "../lib/routes";
+import { atHost, type MemoryShelf } from "../lib/routes";
 import { HOME, sessionHash } from "../lib/fleet";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { USER_SCOPE, scopeName } from "../lib/scope";
@@ -12,10 +12,10 @@ import { DecisionEditor, DecisionReview, ToReview } from "./Decisions";
 import { useCached } from "../cache";
 import { Loading } from "./bits";
 import { EmptyState, ErrorState } from "./states";
-import { Back, Chevron } from "./icons";
+import { Back } from "./icons";
 import { Markdown } from "./Markdown";
 import { usePageKeys } from "../lib/pageKeys";
-import { useDesktop, useWide } from "./Terminal";
+import { useWide } from "./Terminal";
 
 /** Every project's decisions and the retro's lessons, either missing when it
  * can't be asked; null when neither can. */
@@ -28,30 +28,30 @@ const home = () => {
   location.hash = "#/";
 };
 
-/** What each shelf is called on a phone's overview and in an empty state. */
+/** What each shelf is called in an empty state. */
 const NAME: Record<MemoryShelf, string> = {
   decisions: "Decisions",
-  review: "Review",
+  "check-up": "Check-up",
   skills: "Skills",
   policies: "Policies",
   habits: "Your habits",
   lessons: "Lessons",
 };
 
-/** What an empty shelf says to do next. Agents' proposals show under To review. */
+/** What an empty shelf says to do next. Every proposal waits on Decisions, whatever its kind. */
 const EMPTY_HINT: Record<MemoryShelf, string> = {
   decisions: "Agents propose decisions as they work; the ones you accept land here.",
-  review: "What you accept is reviewed here, with the evidence on whether it works.",
-  skills: "Agents propose procedures worth repeating; the ones you accept land here.",
-  policies: "Agents propose policies; the ones you accept land here.",
-  habits: "Valkyrie learns these from how you work, and they land here once you accept them.",
+  "check-up": "What you accept is checked here, with the evidence on whether it works.",
+  skills: "Agents propose procedures worth repeating. They wait on Decisions, and the ones you accept land here.",
+  policies: "Agents propose policies. They wait on Decisions, and the ones you accept land here.",
+  habits: "Valkyrie learns these from how you work. They wait on Decisions, and land here once you accept them.",
   lessons: "When an agent gets past a failure, the retro writes what to do instead on that moment, and it lands here.",
 };
 
 const ABOUT: Record<MemoryShelf, string> = {
   decisions:
     "Every agent gets constraints and the decisions you pin in full when it starts. The rest it gets as a title and reads when it needs to. Each pin takes up room in every session, so pin what holds everywhere.",
-  review:
+  "check-up":
     "Each decision in use with the evidence on whether it works: what needs a look first, then those only past their review date, the ones with no evidence either way last. Keep what holds, reword what isn't landing, retire the rest.",
   skills: "Procedures you approved. Agents get each one's title, and read the steps when they do what it covers.",
   policies: "What Valkyrie does for you in this repository on its own, such as how far to ship and the checks to run first.",
@@ -80,71 +80,12 @@ function useMemory() {
 /**
  * Everything Valkyrie remembers for agents, to review, reword, retire or bring
  * back: decisions, skills, policies and your habits, each a
- * tab (#253). Proposals wait on top, under To
- * review. A phone lands on an overview of the shelves instead of on Decisions.
+ * tab (#253), the same on every size (#690). Proposals of every kind wait on top
+ * of Decisions, under To review, and on no other tab.
  */
 export function DecisionList({ shelf }: { shelf: MemoryShelf | null }) {
-  const desktop = useDesktop();
-  if (shelf === null && !desktop) return <MemoryHome />;
-  if (shelf === "review") return <DecisionReview />;
+  if (shelf === "check-up") return <DecisionReview />;
   return <ShelfPage key={shelf ?? "decisions"} tab={shelf ?? "decisions"} />;
-}
-
-/** A phone's Memory: what waits on you, then the shelves in two lists, what
- * every agent is told and what's written down. */
-function MemoryHome() {
-  const { data: memory } = useMemory();
-  const host = usePicked();
-  // The unread count is home's docs.
-  const unread = useApp((s) => (host === HOME ? s.unreadDocs : 0));
-  const decisions = memory?.decisions ?? null;
-  // Only a phone lands here, so the list keys have nothing to pick.
-  const none = () => {};
-  usePageKeys("decisions", { q: home, Escape: home, "/": none, j: none, k: none, Enter: none });
-  const inUse = (t: MemoryShelf) => decisions?.filter((d) => d.status === "active" && shelfOf(d) === t).length;
-  const told: MemoryShelf[] = ["decisions", "skills", "policies", "habits"];
-  const lessons = memory?.lessons?.length;
-  const link = (label: string, hash: string, n?: number, sub?: string) => (
-    <a key={hash} className="row mem-link" href={hash}>
-      <span className="row-main">
-        <span className="row-name">{label}</span>
-        {sub && <span className="row-sub">{sub}</span>}
-      </span>
-      {n !== undefined && <span className="count">{n}</span>}
-      <Chevron />
-    </a>
-  );
-  return (
-    <div className="page">
-      <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={home}>
-          <Back />
-        </button>
-        <div className="title">
-          <h1 className="title-name">Memory</h1>
-        </div>
-        <HostPicker />
-      </header>
-      <main className="inbox">
-        <HostGate host={host}>
-        <ToReview />
-        <nav className="list" aria-label="Review what's in use">
-          {link(NAME.review, SHELF_HASH.review, undefined, "is each decision working? keep, reword or retire")}
-        </nav>
-        <h2 className="section-title">Told to every agent</h2>
-        <nav className="list" aria-label="Told to every agent">
-          {told.map((t) => link(NAME[t], SHELF_HASH[t], inUse(t)))}
-        </nav>
-        <h2 className="section-title">Written down</h2>
-        <nav className="list" aria-label="Written down">
-          {link("Docs", HASH.docs, undefined, unread ? `${unread} unread` : undefined)}
-          {link("Wiki", HASH.wiki)}
-          {link(NAME.lessons, SHELF_HASH.lessons, lessons, "never told; past-session search shows them")}
-        </nav>
-        </HostGate>
-      </main>
-    </div>
-  );
 }
 
 /** A row on a shelf: a decision or a lesson, keyed as the list picks it. */
@@ -163,7 +104,6 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
   const decisions = memory?.decisions ?? null;
   const lessons = memory?.lessons ?? null;
   const isLessons = tab === "lessons";
-  const desktop = useDesktop();
   const wide = useWide();
   const [only, setOnly] = useState<string | null>(null);
   const [showEnded, setShowEnded] = useState(false);
@@ -218,7 +158,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
   const page = (
     <div className="page">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={desktop ? home : () => (location.hash = HASH.memory)}>
+        <button className="icon-btn" aria-label="Back" onClick={home}>
           <Back />
         </button>
         <div className="title">
@@ -230,7 +170,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
 
       <main className="inbox">
         <HostGate host={host}>
-        {!isLessons && <ToReview />}
+        {tab === "decisions" && <ToReview />}
         <p className="decisions-about">{ABOUT[tab]}</p>
         <div className="memory-filters">
           <input

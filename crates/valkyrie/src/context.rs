@@ -28,7 +28,7 @@ pub enum DecisionsCmd {
     /// out of date.
     Health,
     /// Each decision in use with its evidence, what needs a look first; keep,
-    /// reword or retire them here or in Memory → Review (TUI, web).
+    /// reword or retire them here or in Memory → Check-up (TUI, web).
     Review,
     /// Show one decision in full, with where it came from.
     Show { id: u32 },
@@ -878,7 +878,7 @@ fn print_health(root: &Path, list: &[Decision], habits: &[Decision]) {
         }
     );
     // Backlog #550: each decision with its evidence, to keep or retire.
-    println!("  every decision with its evidence: valk decisions review, or Memory → Review");
+    println!("  every decision with its evidence: valk decisions review, or Memory → Check-up");
 }
 
 /// `valk decisions review`: the queue, a decision a line with its evidence
@@ -949,7 +949,7 @@ fn print_review(root: &Path, cards: &[valkyrie_proto::DecisionCard]) {
     }
     println!(
         "\n  keep: valk decisions confirm <id> · retire: valk decisions retire <id> · \
-         pin: valk decisions pin <id> · reword: Memory → Review (TUI, web)"
+         pin: valk decisions pin <id> · reword: Memory → Check-up (TUI, web)"
     );
 }
 

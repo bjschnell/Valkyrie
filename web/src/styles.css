@@ -4649,6 +4649,12 @@ html.with-tabs .offline-banner {
   .backlog-search input {
     font-size: var(--text-lg);
   }
+
+  /* The repository and kind menus share a row (#690). */
+  .backlog-filter :is(.repo-menu, .repo-menu + select) {
+    flex: 1 1 0;
+    min-width: 0;
+  }
 }
 
 /* The backlog's swim lanes (#266): Up next, In progress, In review and Done, side
@@ -5739,15 +5745,6 @@ a.mem-reached-what {
 .mem-reached-list .row-age {
   grid-column: 2;
   grid-row: 1;
-}
-
-/* A phone's Memory: the shelves as two lists of links. */
-.mem-link {
-  text-decoration: none;
-}
-
-.mem-link + .mem-link {
-  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
 
 /* Search over session history (backlog #106). */

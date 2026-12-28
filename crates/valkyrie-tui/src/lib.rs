@@ -4960,7 +4960,7 @@ impl App {
                             counted(memory::Tab::Decisions, "Decisions")
                         }
                         MemoryTab::Page(memory::Tab::Review) => {
-                            counted(memory::Tab::Review, "Review")
+                            counted(memory::Tab::Review, "Check-up")
                         }
                         MemoryTab::Page(memory::Tab::Skills) => {
                             counted(memory::Tab::Skills, "Skills")
@@ -15980,7 +15980,7 @@ mod tests {
         assert_eq!(app.section(), Section::Memory);
         let wide = strip(&app, 130);
         assert!(
-            wide.contains("Decisions · Review · Skills · Docs · Wiki · Lessons"),
+            wide.contains("Decisions · Check-up · Skills · Docs · Wiki · Lessons"),
             "{wide}"
         );
         // Nor does its row of tabs move the sections along (#686).
@@ -15996,7 +15996,7 @@ mod tests {
         app.docs = None;
         app.memory = Some(page);
         let counted = strip(&app, 140);
-        assert!(counted.contains("Decisions 103 · Review"), "{counted}");
+        assert!(counted.contains("Decisions 103 · Check-up"), "{counted}");
         assert!(counted.contains("Lessons"), "{counted}");
         app.memory = None;
         let home = strip(&app, 140);
@@ -16009,7 +16009,7 @@ mod tests {
             "{tight}"
         );
         assert!(
-            tight.contains("Decisions · Review · Skills · Docs · Wiki · Lessons"),
+            tight.contains("Decisions · Check-up · Skills · Docs · Wiki · Lessons"),
             "{tight}"
         );
         std::fs::remove_dir_all(&dir).unwrap();

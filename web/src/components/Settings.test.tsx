@@ -41,6 +41,17 @@ const changed = (t = "web_server_config", d = page.home) => d.got(t).map(({ t: _
 
 afterEach(closePage);
 
+describe("the page", () => {
+  it("opens with notifications, updates and adding a device, then the looks", async () => {
+    await open();
+    page.store.useApp.setState({ push: "off" });
+    await page.pass();
+    const heads = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(heads.slice(0, 5)).toEqual(["Notifications off", "Updates", "Add a device", "Look", "Open on"]);
+    expect(within(section("Updates")).queryByRole("combobox")).toBeNull();
+  });
+});
+
 describe("this browser's own", () => {
   it("picks a look, and what the app opens on", async () => {
     await open();
@@ -385,8 +396,12 @@ describe("another machine's", () => {
 
   it("aren't when it's gone, and home's come back with a click", async () => {
     await open({ box: true }, "box");
+    // Updates is far from Daemon's picker, so it has its own.
+    expect(within(section("Updates")).getByRole<HTMLSelectElement>("combobox", { name: "Host" }).value).toBe("box");
     await page.drop(page.box);
     expect(screen.queryByRole("heading", { name: "Web server" })).toBeNull();
+    expect(row(/Automatically update/).disabled).toBe(true);
+    expect(section("Updates").textContent).toContain("box isn't connected");
     await page.click("Show home");
     expect(page.text()).toContain("Keeps this app running on this machine");
   });

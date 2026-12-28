@@ -6,10 +6,9 @@ import { decide, decisionCards, proposalsOn, review, useApp } from "../store";
 import { HOME } from "../lib/fleet";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { evidence, parseScope, pinnable, scoping } from "../lib/decisions";
-import { atHost, HASH } from "../lib/routes";
+import { atHost } from "../lib/routes";
 import { useCached } from "../cache";
 import { usePageKeys } from "../lib/pageKeys";
-import { useDesktop } from "./Terminal";
 import { MemoryTabs } from "./Nav";
 import { Loading } from "./bits";
 import { EmptyState, ErrorState } from "./states";
@@ -20,8 +19,8 @@ import { Markdown } from "./Markdown";
 const onHost = (host: string) => (host === HOME ? null : `on ${host}`);
 
 /**
- * The same proposals at the top of the Memory page (#247), open: it's where you'd
- * go to review them, and its shelves only hold what you've accepted.
+ * The same proposals at the top of Memory's Decisions tab (#247), open, whatever
+ * their kind; the other tabs only hold what you've accepted (#690).
  */
 export function ToReview() {
   // The picked host's proposals (#492); the Inbox lists every connected host's (#524).
@@ -237,7 +236,7 @@ const day = (secs: number) => {
 const cardKey = (c: DecisionCard) => `${c.decision.project}#${c.decision.id}`;
 
 /**
- * Memory's Review tab (backlog #550): every decision in use with the evidence
+ * Memory's Check-up tab (backlog #550): every decision in use with the evidence
  * on whether it works, what needs a look first. Keep says it still holds (its
  * review date starts over), Reword edits it, Retire stops it reaching agents,
  * Pin puts it in every session's block. Those due only by date, and those
@@ -245,7 +244,6 @@ const cardKey = (c: DecisionCard) => `${c.decision.project}#${c.decision.id}`;
  */
 export function DecisionReview() {
   const host = usePicked();
-  const desktop = useDesktop();
   const { data: cards, failed, reload } = useCached(`decision-cards${atHost(host)}`, () => decisionCards(host), undefined, host);
   const [sel, setSel] = useState(0);
   const [opened, setOpened] = useState<string | null>(null);
@@ -282,7 +280,7 @@ export function DecisionReview() {
     setArmed(null);
     document.querySelectorAll<HTMLElement>(".review-slot")[next]?.scrollIntoView({ block: "nearest" });
   };
-  const back = () => (location.hash = desktop ? "#/" : HASH.memory);
+  const back = () => (location.hash = "#/");
   const live = (f: (c: DecisionCard) => void) => () => {
     if (picked && !busy && editing === null) f(picked);
   };
@@ -320,7 +318,7 @@ export function DecisionReview() {
             what isn&apos;t landing, retire the rest.
           </p>
           {cards === null && (failed !== null ? <ErrorState what="the review" why={failed} onRetry={reload} /> : <Loading rows={4} />)}
-          {cards !== null && list.length === 0 && <EmptyState title="Nothing in use yet" hint="What you accept is reviewed here, with the evidence on whether it works." />}
+          {cards !== null && list.length === 0 && <EmptyState title="Nothing in use yet" hint="What you accept is checked here, with the evidence on whether it works." />}
           {GROUPS.map(([group, label]) => {
             const these = list.filter((c) => c.group === group);
             if (these.length === 0) return null;
