@@ -8,7 +8,9 @@
 //! daemon, so they outlive restarts and upgrades. A fire missed while the
 //! daemon was down runs once when it's back, however many were missed. A run
 //! still going when its job fires again makes that fire a skip. A run that
-//! outlasts its job's timeout is killed and reported as a failure.
+//! outlasts its job's timeout is killed and reported as a failure. An agent run
+//! due once the week's quota is spent waits for the reset, then runs once
+//! (backlog #706).
 //!
 //! An agent job names the account it runs as (`JobEnv`): there is no default.
 //! An env file is read when the job fires, refused if anyone but its owner can
@@ -33,8 +35,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use valkyrie_proto::{
-    Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place, PushPolicy, Reply,
-    RunUsage, Size, SpawnSpec, Trigger, Unattended,
+    Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place, PushPolicy,
+    QuotaHeld, Reply, RunUsage, Size, SpawnSpec, Trigger, Unattended,
 };
 
 /// Between looks at the jobs and their runs.
@@ -83,6 +85,30 @@ struct Entry {
     /// The scheduler had looked at this job's line up to here (ms): the next
     /// fire is the first after it.
     since_ms: u64,
+    /// Why its due run waits for the week's quota (backlog #706).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<QuotaHeld>,
+    /// The run owed has waited for the quota, whatever it waits for now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    waited: bool,
+}
+
+impl Entry {
+    fn new(job: Job, now: u64) -> Self {
+        Self {
+            job,
+            since_ms: now,
+            held: None,
+            waited: false,
+        }
+    }
+
+    /// Looked at up to `now`: no run is owed for before it.
+    fn passed(&mut self, now: u64) {
+        self.since_ms = now;
+        self.held = None;
+        self.waited = false;
+    }
 }
 
 /// The jobs as clients see them, and the proposals waiting on the user,
@@ -175,6 +201,7 @@ impl Jobs {
                             .next_after(e.since_ms.max(now), tz)
                     })
                     .flatten(),
+                held: e.held.clone(),
                 last: book
                     .runs
                     .iter()
@@ -585,6 +612,23 @@ fn run_env(job: &Job) -> Result<Vec<(String, Option<String>)>> {
     }
 }
 
+/// The agent whose plan a run of `job` spends, for `quota_held`; `None` when it
+/// isn't on the plan the quota is read from: a command, an env file (the account
+/// the job names instead of the daemon's login), or pi on another provider's
+/// model or a local one.
+fn on_plan(job: &Job) -> Option<&str> {
+    match &job.run {
+        JobRun::Agent {
+            agent,
+            model,
+            env: JobEnv::Inherit,
+            ..
+        } => (agent != "pi" || model.starts_with("anthropic/") || model.starts_with("claude"))
+            .then_some(agent),
+        _ => None,
+    }
+}
+
 fn agent_of(job: &Job) -> &str {
     match &job.run {
         JobRun::Agent { agent, .. } => agent,
@@ -645,12 +689,28 @@ impl Registry {
             let jobs = &self.host_jobs();
             let mut book = jobs.book.locked();
             let mut owed = Vec::new();
+            let mut moved = false;
             for e in &mut book.jobs {
                 let Ok(cron) = Cron::parse(&e.job.cron) else {
                     continue;
                 };
                 if let Some(trigger) = due(&cron, e.since_ms, now, &tz) {
-                    // Still due on the next look, until there's memory for it.
+                    // Still due on the next look, until the week's quota resets.
+                    let held = on_plan(&e.job)
+                        .filter(|_| !e.job.paused)
+                        .and_then(|agent| self.quota_held(agent, now / 1000));
+                    if held != e.held {
+                        if let Some(held) = &held {
+                            tracing::info!(job = %e.job.name, why = held.why, "run held");
+                        }
+                        e.held = held;
+                        moved = true;
+                    }
+                    if e.held.is_some() {
+                        e.waited = true;
+                        continue;
+                    }
+                    // Or until there's memory for it.
                     let name = &e.job.name;
                     if !e.job.paused
                         && matches!(e.job.run, JobRun::Agent { .. })
@@ -660,13 +720,14 @@ impl Registry {
                         continue;
                     }
                     // However many were missed, one run.
-                    e.since_ms = now;
+                    let trigger = if e.waited { Trigger::Held } else { trigger };
+                    e.passed(now);
                     if !e.job.paused {
                         owed.push((e.job.clone(), trigger));
                     }
                 }
             }
-            if !owed.is_empty() {
+            if moved || !owed.is_empty() {
                 jobs.save(&book);
             }
             owed
@@ -929,14 +990,23 @@ impl Registry {
                 .find(|e| e.job.name == run.job)
                 .filter(|_| unreachable && run.trigger != Trigger::Fallback)
                 .and_then(|e| on_fallback(&e.job));
+            // Not onto a spent week, unless the user started the run (#706).
+            let held = fallback
+                .as_ref()
+                .filter(|_| !matches!(run.trigger, Trigger::Now | Trigger::Retry))
+                .and_then(|(job, _)| self.quota_why(on_plan(job)?, now / 1000));
             run.ok = Some(ok);
-            run.why = match &fallback {
-                Some((_, model)) => {
+            run.why = match (&fallback, &held) {
+                (Some((_, model)), Some(held)) => Some(format!(
+                    "{}; didn't fall back to {model}: {held}",
+                    why.unwrap_or_default()
+                )),
+                (Some((_, model)), None) => {
                     Some(format!("{}; fell back to {model}", why.unwrap_or_default()))
                 }
-                None => why,
+                (None, _) => why,
             };
-            fallbacks.extend(fallback.map(|(job, _)| job));
+            fallbacks.extend(fallback.filter(|_| held.is_none()).map(|(job, _)| job));
             ended.push((run.id, run.job.clone()));
         }
         // A run that ended settles its job's earlier failures (#527): only
@@ -1139,7 +1209,7 @@ impl Registry {
                 };
                 e.job.paused = paused;
                 // A resumed job owes nothing for its pause.
-                e.since_ms = now;
+                e.passed(now);
                 jobs.save(&book);
                 Ok(list(&book))
             }
@@ -1165,6 +1235,10 @@ impl Registry {
                 check(&job)?;
                 let trigger = if retry { Trigger::Retry } else { Trigger::Now };
                 let run = self.fire(&job, trigger, now)?;
+                // It stands in for a run that was waiting for the quota.
+                if run.session.is_some() {
+                    ran_by_hand(&jobs, &name, now);
+                }
                 Ok(Reply::JobRuns { runs: vec![run] })
             }
             JobAction::History { name } => {
@@ -1182,6 +1256,17 @@ impl Registry {
     }
 }
 
+/// The user ran job `name` at `now`: a run it owed for the quota is done with.
+fn ran_by_hand(jobs: &Jobs, name: &str, now: u64) {
+    let mut book = jobs.book.locked();
+    if let Some(e) = book.jobs.iter_mut().find(|e| e.job.name == name)
+        && e.waited
+    {
+        e.passed(now);
+        jobs.save(&book);
+    }
+}
+
 /// Adds `job`, or with `replace` changes the one of its name.
 fn put(book: &mut Book, job: Job, replace: bool, now: u64) -> Result<()> {
     match book.jobs.iter_mut().find(|e| e.job.name == job.name) {
@@ -1189,12 +1274,12 @@ fn put(book: &mut Book, job: Job, replace: bool, now: u64) -> Result<()> {
         Some(e) => {
             // A new line starts from now: no fire is owed for the old one.
             if e.job.cron != job.cron {
-                e.since_ms = now;
+                e.passed(now);
             }
             e.job = job;
         }
         None if replace => bail!("no job named {:?}", job.name),
-        None => book.jobs.push(Entry { job, since_ms: now }),
+        None => book.jobs.push(Entry::new(job, now)),
     }
     Ok(())
 }
@@ -1922,6 +2007,111 @@ mod tests {
         registry.host.reports.wait_filed(1);
         AS_CALLER.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Past the week's quota (backlog #706) a due agent run waits and says why,
+    /// then runs once when the week resets, unless the user ran it meanwhile. A
+    /// command never waits, and a paused job owes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_due_agent_run_waits_out_a_spent_week() {
+        let (registry, dir) = registry("quota");
+        // Its prompt file is missing, so a run is recorded and no agent starts.
+        let on = |name: &str| {
+            let mut run = agent("claude", &[]);
+            if let JobRun::Agent { prompt, .. } = &mut run {
+                *prompt = "@gone.md".into();
+            }
+            Job {
+                name: name.into(),
+                folder: dir.clone(),
+                run,
+                ..command_job(name, "")
+            }
+        };
+        let off = Job {
+            paused: true,
+            ..on("off")
+        };
+        let next_hour = (now_ms() / 3_600_000 + 1) * 3_600_000;
+        registry.jobs.book.locked().jobs =
+            [on("mail"), on("news"), off, command_job("disk", "true")]
+                .map(|job| Entry::new(job, next_hour - 1_000))
+                .into();
+        let resets = next_hour / 1000 + 3 * 3600 + 1800;
+        registry.set_quota(week(100, resets));
+        let ran = || -> Vec<(String, Trigger)> {
+            let book = registry.jobs.book.locked();
+            let runs = book.runs.iter();
+            runs.map(|r| (r.job.clone(), r.trigger)).collect()
+        };
+        let held = || -> Vec<(String, QuotaHeld)> {
+            let views = registry.jobs.subscribe().borrow().clone();
+            let views = views.0.iter();
+            views
+                .filter_map(|v| Some((v.job.name.clone(), v.held.clone()?)))
+                .collect()
+        };
+        registry.tick_jobs(next_hour);
+        assert_eq!(ran(), [("disk".into(), Trigger::Schedule)]);
+        let why = QuotaHeld {
+            why: "the week's quota is at 100%".into(),
+            resets_at: Some(resets),
+        };
+        assert_eq!(held(), [("mail".into(), why.clone()), ("news".into(), why)]);
+        // The user ran one by hand: nothing is owed for the fire it stood in for.
+        ran_by_hand(&registry.jobs, "news", resets * 1000 - 1_000);
+        assert_eq!(held().len(), 1);
+        // It's kept across a restart.
+        let back = Jobs::load(registry.jobs.path.clone());
+        assert!(back.subscribe().borrow().0[0].held.is_some());
+        // The week resets: three fires passed, one run.
+        registry.tick_jobs(resets * 1000);
+        registry.tick_jobs(resets * 1000 + 10_000);
+        assert!(held().is_empty());
+        let mut ran = ran();
+        ran.retain(|(name, _)| name != "disk");
+        assert_eq!(ran, [("mail".into(), Trigger::Held)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn week(used: u8, resets_at: u64) -> valkyrie_proto::Quota {
+        valkyrie_proto::Quota {
+            at: now_ms() / 1000,
+            limits: vec![valkyrie_proto::QuotaLimit {
+                name: "seven_day".into(),
+                used,
+                resets_at: Some(resets_at),
+            }],
+        }
+    }
+
+    /// Only a run on the plan the quota is read from waits for it.
+    #[test]
+    fn a_run_on_another_account_or_a_local_model_spends_no_week() {
+        let on = |name: &str, model: &str, env: JobEnv| {
+            let mut run = agent(name, &[]);
+            if let JobRun::Agent {
+                model: m, env: e, ..
+            } = &mut run
+            {
+                *m = model.into();
+                *e = env;
+            }
+            on_plan(&job(run)).map(str::to_owned)
+        };
+        let file = || JobEnv::File("/h/api.env".into());
+        assert_eq!(
+            on("claude", "haiku", JobEnv::Inherit).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(on("claude", "haiku", file()), None);
+        assert_eq!(
+            on("pi", "anthropic/claude-haiku-5-5", JobEnv::Inherit).as_deref(),
+            Some("pi")
+        );
+        assert_eq!(on("pi", "lan/qwen", JobEnv::Inherit), None);
     }
 
     /// A run whose session ends while the tick settles it (backlog #512)
@@ -2758,7 +2948,32 @@ mod tests {
             runs[0].why.as_deref(),
             Some(valkyrie_proto::report::UNREACHABLE)
         );
-        for r in runs.iter().chain(&wait_runs(&registry, "mail", |_| true)) {
+
+        // A scheduled run's fallback on Claude's plan isn't started once the
+        // week is spent (#706).
+        put(pi_job("spent", "lan/qwen", Some("anthropic/haiku")));
+        run("spent");
+        {
+            let mut book = registry.jobs.book.locked();
+            let e = book.jobs.iter_mut().find(|e| e.job.name == "spent");
+            if let JobRun::Agent { env, .. } = &mut e.unwrap().job.run {
+                *env = JobEnv::Inherit;
+            }
+            book.runs.last_mut().unwrap().trigger = Trigger::Schedule;
+        }
+        registry.set_quota(week(100, now_ms() / 1000 + 90_000));
+        let spent = wait_runs(&registry, "spent", |r| r[0].ended_ms.is_some());
+        assert_eq!(spent.len(), 1, "{spent:?}");
+        let why = spent[0].why.as_deref().unwrap();
+        let want = "model server unreachable; didn't fall back to anthropic/haiku: \
+                    the week's quota is at 100%, resets ";
+        assert!(why.starts_with(want), "{why}");
+
+        for r in runs
+            .iter()
+            .chain(&spent)
+            .chain(&wait_runs(&registry, "mail", |_| true))
+        {
             if let Some((sid, _)) = r.session {
                 let _ = registry.kill_session(sid);
             }

@@ -1259,6 +1259,10 @@ export type JobView = { job: Job,
  */
 next_ms?: number | null, 
 /**
+ * A run is due but waits: the week's quota is spent (backlog #706).
+ */
+held?: QuotaHeld | null, 
+/**
  * Its latest run.
  */
 last?: JobRunRecord | null, };
@@ -2682,7 +2686,7 @@ export type TermColors = { fg: [number, number, number], bg: [number, number, nu
 /**
  * What set a run off.
  */
-export type Trigger = "schedule" | "missed" | "now" | "retry" | "fallback" | "unknown";
+export type Trigger = "schedule" | "missed" | "now" | "retry" | "fallback" | "held" | "unknown";
 
 /**
  * A session started with nobody watching it (`SpawnSpec::unattended`): a

@@ -7,6 +7,7 @@ import type { Job, JobEnv, JobRunRecord, JobView, PushPolicy, RunUsage, SessionI
 import { HOME, reach, UNPAIRED, type Reach } from "./fleet";
 import type { Status } from "../net/conn";
 import { atHost } from "./routes";
+import { heldRun } from "./quota";
 import { cronWords, nextWords } from "./schedule";
 
 /** An agent job's agent and model, and its fallback as `valk jobs list` says
@@ -58,6 +59,7 @@ export function usageLine(u: RunUsage | null | undefined): string {
 export const triggerLabel: Record<JobRunRecord["trigger"], string> = {
   schedule: "scheduled",
   missed: "missed while down",
+  held: "waited for quota",
   now: "by hand",
   retry: "retry",
   fallback: "on the fallback model",
@@ -68,6 +70,7 @@ export const triggerLabel: Record<JobRunRecord["trigger"], string> = {
 export const startedBy: Record<JobRunRecord["trigger"], string> = {
   schedule: "schedule",
   missed: "schedule, missed while down",
+  held: "schedule, waited for quota",
   now: "you",
   retry: "retry",
   fallback: "fallback model",
@@ -82,8 +85,10 @@ export function when(ms: number): string {
   return `${day} ${time}`;
 }
 
-/** When it fires next: "next Thu 18 Dec 07:00", "paused" or "never". */
-export const nextLine = (v: JobView) => (v.job.paused ? "paused" : v.next_ms != null ? `next ${when(v.next_ms)}` : "never");
+/** When it fires next: "next Thu 18 Dec 07:00", "paused", "never", or that its
+ * due run is held. */
+export const nextLine = (v: JobView, now?: number) =>
+  v.job.paused ? "paused" : v.held ? heldRun(v.held, now) : v.next_ms != null ? `next ${when(v.next_ms)}` : "never";
 
 /** When a job runs, in words, or its cron line where words won't do. */
 export const schedule = (j: Job) => cronWords(j.cron) ?? j.cron;
@@ -91,7 +96,7 @@ export const schedule = (j: Job) => cronWords(j.cron) ?? j.cron;
 /** What a job's row says after its schedule: when it's next (or that it's
  * paused), then how its last run went. */
 export function rowLine(v: JobView, now: number): string {
-  const next = v.job.paused ? "paused" : v.next_ms != null ? nextWords(v.next_ms - now) : "no next run";
+  const next = v.job.paused ? "paused" : v.held ? heldRun(v.held, now) : v.next_ms != null ? nextWords(v.next_ms - now) : "no next run";
   if (v.job.paused && !v.last) return next;
   return `${next} · ${lastLine(v.last)}`;
 }

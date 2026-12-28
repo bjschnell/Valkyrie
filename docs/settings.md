@@ -125,7 +125,8 @@ to paired devices.
   [reviewing a pull request](supervisor.md#a-review-before-you-merge-a-piece) runs on.
 - `quota_hold` (default 100): the percent of the week's quota past which work
   Valkyrie starts on its own waits for the week to reset: the second look, the
-  reviews of pieces, and what policies start, fix or carry on
+  reviews of pieces, [scheduled agent jobs](jobs.md#scheduled-jobs), and what
+  policies start, fix or carry on
   ([what you see](supervisor.md#when-the-weeks-quota-is-spent)). In a Copilot session it's Copilot's plan that counts: any of
   its monthly allowances at this percent holds it until the month resets.
 - `memory_hold` (default: an eighth of the machine's memory; `off` turns it off;

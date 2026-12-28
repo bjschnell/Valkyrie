@@ -19,6 +19,11 @@ export const heldLine = (h: QuotaHeld, nowMs: number = Date.now()): string =>
 /** The same on a line of its own, in a card. */
 export const heldNote = (h: QuotaHeld, nowMs?: number): string => heldLine(h, nowMs).replace("h", "H");
 
+/** A job's due run that waits (#706), when it goes first: `held until Thu 08:00:
+ * the week's quota is at 100%`, as the TUI's `held_run` says it. */
+export const heldRun = (h: QuotaHeld, nowMs: number = Date.now()): string =>
+  h.resets_at == null ? heldLine(h, nowMs) : `held until ${resetTime(h.resets_at, nowMs)}: ${h.why}`;
+
 export type Level = "ok" | "low" | "full" | "reset";
 
 export interface Window {

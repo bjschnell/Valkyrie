@@ -128,6 +128,14 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
 - **Durable.** Jobs and their history are kept across restarts and upgrades.
   A fire missed while the machine was down runs once when the daemon is back,
   however many were missed. A paused job owes nothing when it resumes.
+- **Waits for the week's quota.** Once the week reaches
+  [`quota_hold`](settings.md) (100% unless you set it), an agent run that comes due
+  waits for the reset, then runs once, however many fires passed. The job says
+  `held until Thu 08:00: the week's quota is at 100%`. **Run now** starts it anyway,
+  and then nothing is owed. Only runs that spend that quota wait: Claude, or pi on an
+  `anthropic/` model, with `--env inherit`. An env file counts as another account,
+  even if it signs in to the same plan. A fallback to a held model is skipped, and
+  the job's history says so.
 - **Never merges or ships.** Every program a job starts counts as an agent to
   the daemon, so merging, shipping and accepting are refused, whatever it
   runs. (A script that calls `gh pr merge` itself goes around Valkyrie, so

@@ -4,7 +4,7 @@
 //! waits on the user. The daemon keeps the jobs and their run history across
 //! restarts and upgrades. A fire missed while it was down runs once on start.
 
-use crate::{ContextProfile, Place, PushPolicy, SessionId};
+use crate::{ContextProfile, Place, PushPolicy, QuotaHeld, SessionId};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -144,6 +144,9 @@ pub enum Trigger {
     /// Run on the job's fallback model, after its model server couldn't be
     /// reached (backlog #454).
     Fallback,
+    /// Its cron line, run once after waiting for the week's quota to reset
+    /// (backlog #706).
+    Held,
     /// A trigger from a newer build.
     #[serde(other)]
     Unknown,
@@ -210,6 +213,9 @@ pub struct JobView {
     /// fires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_ms: Option<u64>,
+    /// A run is due but waits: the week's quota is spent (backlog #706).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<QuotaHeld>,
     /// Its latest run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<JobRunRecord>,
