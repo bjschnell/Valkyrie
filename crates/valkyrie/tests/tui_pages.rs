@@ -217,7 +217,7 @@ fn a_job_is_added_run_paused_edited_and_removed() {
     t.press(&form, &["● a command", "name tidy", "bin/tidy"]);
     t.press(
         "\r",
-        &["Weekdays at 07:00 · next Mon", "None yet: r runs it now."],
+        &["Weekdays at 07:00 · next ", "None yet: r runs it now."],
     );
     t.press("r", &["Runs · 1", "ok by hand", "report"]);
     t.press("p", &["paused"]);

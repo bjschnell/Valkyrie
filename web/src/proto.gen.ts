@@ -259,6 +259,8 @@ agent: string, worktree: boolean, size: Size, env: Array<[string, string | null]
  */
 model?: string | null, }
   | { "t": "free_disk", req: number, }
+  | { "t": "doctor", req: number, fix: boolean, }
+  | { "t": "hide_findings", req: number, }
   | { "t": "prune_worktrees", req: number, cwd: string, 
 /**
  * Count `origin`'s default branch as merged into; false when the client
@@ -722,6 +724,38 @@ export type FileMention = { given: string, path: string,
  * it opens as that doc, and `path` is only what was written.
  */
 doc?: string | null, };
+
+/**
+ * One thing a check found.
+ */
+export type Finding = { 
+/**
+ * In a few words, for the row: `2 dead sockets`.
+ */
+title: string, 
+/**
+ * Each thing it's about, a line each: a path, a pid.
+ */
+lines?: Array<string>, 
+/**
+ * What to do about it, when `valk doctor --fix` doesn't: a command, or a
+ * sentence.
+ */
+todo?: string | null, 
+/**
+ * `valk doctor --fix` puts it right.
+ */
+fixable: boolean, 
+/**
+ * Worth the user's time. Else only said by the command (an update that
+ * waits for the agents to finish), never on Home nor in its exit code.
+ */
+problem: boolean, 
+/**
+ * What it's about, stable while its numbers move: hiding the row holds
+ * until one turns up that wasn't there.
+ */
+ids?: Array<string>, };
 
 /**
  * A watcher's flag on an idle session: the reason the queue shows,
@@ -2029,6 +2063,7 @@ layouts: Array<Pane>, }
  */
 chat_host?: string | null, }
   | { "t": "text", text: string, }
+  | { "t": "doctor", findings: Array<Finding>, fixed?: Array<string>, }
   | { "t": "pr_review", review: PrReview, }
   | { "t": "notified", watchers: number, }
   | { "t": "decision", decision: Decision, }
@@ -2440,6 +2475,7 @@ launches?: Array<LaunchOffer>, }
  */
 plans?: Array<PlanQuota>, }
   | { "t": "disk", low: Array<LowDisk>, }
+  | { "t": "doctor", findings: Array<Finding>, }
   | { "t": "memory", low: LowMemory | null, }
   | { "t": "reports", items: Array<RunReport>, }
   | { "t": "jobs", jobs: Array<JobView>, 

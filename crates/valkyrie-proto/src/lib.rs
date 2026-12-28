@@ -14,6 +14,7 @@ pub mod diff;
 pub mod digest;
 pub mod disk;
 pub mod docs;
+pub mod doctor;
 pub mod flow;
 pub mod ipc;
 pub mod job;
@@ -67,6 +68,7 @@ pub use docs::{
     CommentState, DeletedDoc, Doc, DocComment, DocKind, DocVersion, DocsListing, FileMention,
     NewDoc, SessionFile,
 };
+pub use doctor::Finding;
 pub use job::{
     Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, RunUsage, SpecField,
     Trigger,
@@ -1040,6 +1042,17 @@ pub enum ClientMsg {
     FreeDisk {
         req: ReqId,
     },
+    /// Checks the install's health now (backlog #373), and with `fix` first puts
+    /// right what's safe to, which is the user's only. Replies `Doctor`.
+    Doctor {
+        req: ReqId,
+        #[serde(default)]
+        fix: bool,
+    },
+    /// Takes the findings shown off Home until there's another: the user's only.
+    HideFindings {
+        req: ReqId,
+    },
     /// Judges each linked worktree of `cwd`'s repository for removal (DESIGN §4.3),
     /// and with `remove` takes away those that pass: the user only. Replies
     /// `Worktrees`.
@@ -1397,6 +1410,12 @@ pub enum ServerMsg {
     Disk {
         low: Vec<LowDisk>,
     },
+    /// What's wrong with the install that the user hasn't hidden (backlog #373),
+    /// none when all is well; pushed to queue watchers after the first `Queue`
+    /// and whenever it changes. Older clients ignore it.
+    Doctor {
+        findings: Vec<Finding>,
+    },
     /// The agents held back while the machine is low on memory (backlog #593),
     /// `None` when none are; pushed to queue watchers after the first `Queue` and
     /// whenever it changes. Older clients ignore it.
@@ -1505,6 +1524,13 @@ pub enum Reply {
     },
     Text {
         text: String,
+    },
+    /// What `ClientMsg::Doctor` found, hidden findings too, and what its `fix`
+    /// did, a line each.
+    Doctor {
+        findings: Vec<Finding>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fixed: Vec<String>,
     },
     /// `ReviewPr`'s answer (backlog #365).
     PrReview {
