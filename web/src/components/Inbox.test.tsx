@@ -458,6 +458,26 @@ describe("a record", () => {
     expect(page.home.got("free_disk")).toEqual([]);
   });
 
+  it("says what's wrong with the install, and hides it", async () => {
+    await open({ box: true });
+    const findings = [
+      { title: "1 dead socket", lines: ["/s/Old.sock"], fixable: true, problem: true },
+      { title: "web runs an older build", todo: "`valk web server off`, then on", problem: true },
+    ];
+    // Another host's install is its own.
+    await page.push(page.box, { t: "doctor", findings });
+    expect(page.text()).not.toContain("Install needs a look");
+    await page.push(page.home, { t: "doctor", findings });
+    await press(row("Install needs a look"));
+    alert("/s/Old.sock");
+    alert("valk doctor --fix puts it right");
+    alert("valk web server off, then on");
+    await page.click("Hide until there's more");
+    expect(page.home.got("hide_findings")).toHaveLength(1);
+    await page.push(page.home, { t: "doctor", findings: [] });
+    expect(page.text()).not.toContain("Install needs a look");
+  });
+
   it("says which agents wait for memory", async () => {
     await open();
     await page.push(page.home, { t: "memory", low: { available: 3e9, total: 32e9, hold: 8e9, reserved: 0, held: [{ what: "#12 Login", since_ms: NOON }] } });

@@ -347,6 +347,8 @@ struct App {
     disk: Vec<valkyrie_proto::LowDisk>,
     /// The agents held back for want of memory (backlog #593): one Needs-you row.
     low_memory: Option<valkyrie_proto::LowMemory>,
+    /// What's wrong with the install (backlog #373): one row, last in Needs you.
+    doctor: Vec<valkyrie_proto::Finding>,
     /// Where a background task (`P`'s model call) reports a line to say.
     said: Option<mpsc::UnboundedSender<String>>,
     /// The backlog page is open (`b`).
@@ -635,6 +637,7 @@ impl App {
             plans: Vec::new(),
             disk: Vec::new(),
             low_memory: None,
+            doctor: Vec::new(),
             backlog: None,
             retire_armed: None,
             proposal_scroll: Default::default(),
@@ -3905,6 +3908,10 @@ impl App {
             rows.push(InboxRow::Ready);
         }
         far(&mut rows, Kind::Ready);
+        // This machine's own upkeep, under everything someone waits for (#373).
+        if !self.doctor.is_empty() {
+            rows.push(InboxRow::Doctor);
+        }
         rows.push(InboxRow::Compose);
         // Offered while none runs (#584); running, it's a row under Sessions.
         if !self.orchestrator_runs() {
@@ -5813,6 +5820,7 @@ impl App {
                     self.answer_job(id, key == HomeKey::Accept, None).await;
                 }
             }
+            HomeKey::Reject if self.row() == Some(InboxRow::Doctor) => self.hide_findings(),
             HomeKey::Accept if matches!(self.row(), Some(InboxRow::Move(_))) => {
                 if let Some(InboxRow::Move(i)) = self.row() {
                     self.do_move(i).await;
@@ -8098,6 +8106,12 @@ impl App {
             self.restore(anchor);
             return Ok(true);
         }
+        if let ServerMsg::Doctor { findings } = msg {
+            let anchor = self.anchor();
+            self.doctor = findings;
+            self.restore(anchor);
+            return Ok(true);
+        }
         if let ServerMsg::Memory { low } = msg {
             let anchor = self.anchor();
             self.low_memory = low;
@@ -8882,6 +8896,7 @@ impl App {
                 Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
                 Some(InboxRow::Failed(_)) => hint("↩", "open report", HomeKey::Enter),
                 Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
+                Some(InboxRow::Doctor) => hint("d", "hide", HomeKey::Reject),
                 // Nothing to press: they go once there's room.
                 Some(InboxRow::Memory) => {}
                 Some(InboxRow::Far(i, _)) => {
@@ -9221,6 +9236,7 @@ impl App {
                 InboxRow::Ready => ready_row(None, &self.launches, now, width, t),
                 InboxRow::Filed => filed_row(None, &self.filed(), now, width, t),
                 InboxRow::Disk => disk_row(None, &self.disk, width, t),
+                InboxRow::Doctor => doctor_row(&self.doctor, width, t),
                 InboxRow::Memory => memory_row(None, self.low_memory.as_ref(), now, width, t),
                 InboxRow::Far(h, row) => {
                     let h = &self.far.hosts[h];
@@ -9283,6 +9299,23 @@ impl App {
             })
             .collect();
         frame.render_widget(Paragraph::new(shown), inner);
+    }
+
+    /// Takes the install's findings off home until there's another.
+    fn hide_findings(&mut self) {
+        let Some(said) = self.said.clone() else {
+            return;
+        };
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let line = match client.hide_findings().await {
+                Ok(()) => {
+                    "hidden until something else turns up; `valk doctor` still says it".into()
+                }
+                Err(e) => format!("couldn't hide it: {e:#}"),
+            };
+            let _ = said.send(line);
+        });
     }
 
     /// Deletes the idle build output of every worktree, off the draw loop: it
@@ -9389,12 +9422,19 @@ impl App {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
             return;
         }
-        if let Some(row @ (InboxRow::Ready | InboxRow::Filed | InboxRow::Disk)) = self.row() {
+        if let Some(row @ (InboxRow::Ready | InboxRow::Filed | InboxRow::Disk | InboxRow::Doctor)) =
+            self.row()
+        {
             let (title, mut lines, key) = match row {
                 InboxRow::Disk => (
                     "disk low",
                     disk_lines(&self.disk, t),
                     "↩ delete every worktree's target/ nothing built in for an hour",
+                ),
+                InboxRow::Doctor => (
+                    "install needs a look",
+                    doctor_lines(&self.doctor, t),
+                    "`valk doctor` in a shell looks again · d hides this until there's more",
                 ),
                 InboxRow::Filed => (
                     "filed by agents, not accepted yet",
@@ -11633,6 +11673,35 @@ fn disk_row(
     )
 }
 
+/// The install's row (backlog #373): muted, since nothing is blocked on it.
+fn doctor_row(findings: &[valkyrie_proto::Finding], width: usize, t: &Theme) -> Line<'static> {
+    record_row(
+        "■".fg(t.muted),
+        "install",
+        hosted(None, valkyrie_proto::doctor::summary(findings), t),
+        String::new(),
+        width,
+        t,
+    )
+}
+
+/// What's wrong with the install in full, for the preview.
+fn doctor_lines(findings: &[valkyrie_proto::Finding], t: &Theme) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = Vec::new();
+    for f in findings {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.push(f.title.clone().fg(t.fg).bold().into());
+        lines.extend(f.lines.iter().map(|l| l.clone().fg(t.secondary()).into()));
+        lines.extend(f.todo.iter().map(|l| l.clone().fg(t.muted).into()));
+        if f.fixable {
+            lines.push("`valk doctor --fix` puts it right".fg(t.muted).into());
+        }
+    }
+    lines
+}
+
 /// The low-memory row: `■ memory low`, how many wait, then what's free.
 fn memory_row(
     host: Option<&str>,
@@ -12673,6 +12742,9 @@ enum InboxRow {
     Disk,
     /// Agents held back for want of memory (backlog #593), as one row.
     Memory,
+    /// What's wrong with the install (backlog #373), as one row: listed last and
+    /// never counted.
+    Doctor,
     /// A session waiting on you, by its place in the queue.
     Queue(usize),
     /// Something only you can do that a session's work leaves (backlog #359), by
@@ -12715,9 +12787,13 @@ fn waits(row: &InboxRow) -> bool {
     )
 }
 
-/// Offers to start: in Needs you, but nothing is blocked on them (#687).
+/// Offers to start and the install's upkeep: in Needs you, but nothing is
+/// blocked on them (#687, #373).
 fn offers(row: &InboxRow) -> bool {
-    matches!(row, InboxRow::Ready | InboxRow::Far(_, far::Row::Ready))
+    matches!(
+        row,
+        InboxRow::Ready | InboxRow::Doctor | InboxRow::Far(_, far::Row::Ready)
+    )
 }
 
 /// The supervisor at a glance (`App::glance`).
@@ -21040,6 +21116,59 @@ mod tests {
         // Blank space on the bar is no key.
         app.on_input(press(0, 60, y)).await;
         assert!(app.renaming.is_none() && app.kill_armed.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What's wrong with the install is the last Needs-you row, never counted nor
+    /// rested on, and `d` hides it.
+    #[tokio::test]
+    async fn an_install_that_needs_a_look_is_the_last_inbox_row() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-doctor-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        let dead = valkyrie_proto::Finding {
+            title: "1 dead socket".into(),
+            lines: vec!["/s/Old.sock".into()],
+            fixable: true,
+            problem: true,
+            ids: vec!["socket:/s/Old.sock".into()],
+            ..Default::default()
+        };
+        let web = valkyrie_proto::Finding {
+            title: "web runs an older build".into(),
+            todo: Some("restart it".into()),
+            ..dead.clone()
+        };
+        app.on_push(ServerMsg::Doctor {
+            findings: vec![dead, web],
+        })
+        .unwrap();
+        let rows = app.inbox_rows();
+        assert_eq!(rows[..2], [InboxRow::Doctor, InboxRow::Compose]);
+        assert_eq!(app.need_you(), 0);
+        assert_eq!(
+            app.row(),
+            Some(InboxRow::Compose),
+            "the cursor doesn't rest on it"
+        );
+        app.on_input(b"k".to_vec()).await;
+        assert_eq!(app.row(), Some(InboxRow::Doctor));
+        let home = home_screen(&app, 140).join("\n");
+        for want in [
+            "■ install",
+            "1 dead socket · web runs an older build",
+            "install needs a look",
+            "/s/Old.sock",
+            "`valk doctor --fix` puts it right",
+            "restart it",
+            "d hide",
+        ] {
+            assert!(home.contains(want), "lacks {want:?}: {home}");
+        }
+        app.on_push(ServerMsg::Doctor {
+            findings: Vec::new(),
+        })
+        .unwrap();
+        assert!(!app.inbox_rows().contains(&InboxRow::Doctor));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
