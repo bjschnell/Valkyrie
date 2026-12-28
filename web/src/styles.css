@@ -210,6 +210,19 @@ h1[tabindex="-1"]:focus {
   border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
 }
 
+/* One height on every section, whatever its bar holds, so the heading stays put from
+   one to the next (#722). A session's own bar holds more. */
+.page:not(.session) > .topbar {
+  min-height: calc(env(safe-area-inset-top) + 57px);
+  padding-block: calc(env(safe-area-inset-top) + var(--space-05)) var(--space-05);
+}
+
+@media (pointer: coarse) {
+  .page:not(.session) > .topbar {
+    min-height: calc(env(safe-area-inset-top) + 65px);
+  }
+}
+
 /* Opaque on a phone: cards scrolled under it could still be read (#674, as #566). */
 html:not(.with-rail) .topbar {
   background: var(--page);
@@ -424,11 +437,92 @@ html:not(.with-rail) .topbar {
   padding: var(--space-2) var(--space-35) 32px;
 }
 
-/* A section's pages (Memory: Decisions … Wiki, Docs; History: Sessions, Summary,
-   Search, Supervisor), in the page's column under its top bar (#249). */
+/* A section's pages, as underlined words under its top bar (#249, #722): a filter is
+   a pill (.seg), a way to another page isn't. One line that scrolls sideways (Memory
+   has eight), over a rule across the page. */
 .section-tabs {
-  /* Left-aligned to the page's 720px column, wherever it sits. */
-  margin: var(--space-25) 0 0 max(var(--space-35), calc((100% - 720px) / 2 + var(--space-35)));
+  --tab-pad: var(--space-15);
+  --tabs-left: calc(var(--space-35) - var(--tab-pad));
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  /* The words line up with the page's 720px column, wherever it sits. */
+  padding: 0 var(--tabs-left) 0 max(var(--tabs-left), calc((100% - 720px) / 2 + var(--tabs-left)));
+  overflow-x: auto;
+  scrollbar-width: none;
+  box-shadow: inset 0 -1px var(--line);
+}
+
+.section-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.section-tabs + .inbox {
+  padding-top: var(--space-3);
+}
+
+.section-tab {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-15);
+  min-height: 38px;
+  padding: 0 var(--tab-pad);
+  font: var(--type-label);
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .section-tabs {
+    gap: var(--space-3);
+  }
+
+  .section-tab {
+    min-height: 44px;
+  }
+}
+
+@media (hover: hover) {
+  .section-tab:hover {
+    color: var(--fg);
+  }
+}
+
+.section-tab.on {
+  color: var(--fg);
+}
+
+.section-tab.on::after {
+  content: "";
+  position: absolute;
+  inset: auto var(--tab-pad) 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+/* Inside the tab: the strip scrolls, so it would cut off a ring outside it (#702). */
+.section-tab:focus-visible {
+  outline-offset: var(--focus-ring-inset);
+}
+
+/* An end with more tabs past it fades out (#673); the rule under them doesn't. */
+.section-tabs[data-cut] {
+  --cut-left: 0px;
+  --cut-right: 0px;
+  mask:
+    linear-gradient(#000 0 0) bottom / 100% 1px no-repeat,
+    linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent);
+}
+
+.section-tabs:is([data-cut="left"], [data-cut="both"]) {
+  --cut-left: 28px;
+}
+
+.section-tabs:is([data-cut="right"], [data-cut="both"]) {
+  --cut-right: 28px;
 }
 
 /* On a desktop every page starts at the same left edge, under its heading, however
@@ -438,7 +532,7 @@ html.with-rail :is(.inbox, .launcher) {
 }
 
 html.with-rail .section-tabs {
-  margin-left: var(--space-35);
+  padding-left: var(--tabs-left);
 }
 
 /* No section title above the jobs: their count is in the heading. */
@@ -1528,39 +1622,6 @@ html.with-tabs .offline-banner {
   gap: var(--space-15);
   overflow-x: auto;
   scrollbar-width: none;
-}
-
-/* One line that scrolls sideways (Memory has seven) rather than two; `.seg`
-   wraps and caps its width at 100%, so this outranks it. */
-.seg.section-tabs {
-  max-width: calc(100% - 2 * var(--space-35));
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.section-tabs .seg-item {
-  flex: none;
-}
-
-/* Inside the tab: the strip scrolls, so it would cut off a ring outside it (#702). */
-.section-tabs .seg-item:focus-visible {
-  outline-offset: var(--focus-ring-inset);
-}
-
-/* An end with more tabs past it fades out (#673). */
-.section-tabs[data-cut] {
-  --cut-left: 0px;
-  --cut-right: 0px;
-  mask-image: linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent);
-}
-
-.section-tabs:is([data-cut="left"], [data-cut="both"]) {
-  --cut-left: 28px;
-}
-
-.section-tabs:is([data-cut="right"], [data-cut="both"]) {
-  --cut-right: 28px;
 }
 
 .keybar::-webkit-scrollbar {
@@ -3201,9 +3262,11 @@ html.with-tabs .offline-banner {
   background: var(--raised);
 }
 
-/* History's window and kind rows (#529). */
-.history .seg + .seg {
-  margin-top: var(--space-2);
+/* History's time range and kind (#529): one row where they fit. */
+.hist-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .seg-item {
@@ -4077,7 +4140,16 @@ html.with-tabs .offline-banner {
   }
 }
 
-/* Tab bars and filters: square, the chosen one lit from below. */
+/* A section's current tab glows, as the section titles do. */
+:root[data-theme="netrunner"] .section-tab.on {
+  color: var(--accent);
+}
+
+:root[data-theme="netrunner"] .section-tab.on::after {
+  box-shadow: 0 0 8px var(--accent);
+}
+
+/* Filters and a doc's tabs: square, the chosen one lit from below. */
 :root[data-theme="netrunner"] :is(.seg, .seg-item, .doc-editor-tabs button) {
   border-radius: 0;
 }
@@ -7779,7 +7851,7 @@ html.with-tabs .composer-phone {
    Work's other tabs with them where they run as wide: the row never moves (#575). */
 .watch-page .section-tabs,
 .page:has(> .backlog-lanes) > .section-tabs {
-  margin-left: var(--space-35);
+  padding-left: var(--tabs-left);
 }
 
 .watch-grid {

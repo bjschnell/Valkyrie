@@ -222,7 +222,7 @@ export function SectionTabs({
     .sort((a, b) => b.hash.length - a.hash.length)[0];
   const row = useTabInSight(current?.hash);
   return (
-    <nav ref={row} className="seg section-tabs" aria-label={label}>
+    <nav ref={row} className="section-tabs" aria-label={label}>
       {tabs.map((t) => {
         const on = t === current;
         const n = counts?.[t.label];
@@ -230,7 +230,7 @@ export function SectionTabs({
           <a
             key={t.hash}
             href={t.hash}
-            className={`seg-item ${on ? "on" : ""}`}
+            className={`section-tab ${on ? "on" : ""}`}
             aria-current={on ? "page" : undefined}
             onPointerEnter={t.warm}
             onPointerDown={t.warm}
