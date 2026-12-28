@@ -240,24 +240,21 @@ export function HistoryView({ find = false }: { find?: boolean }) {
             autoCapitalize="off"
           />
         </div>
-        <div className="seg" role="radiogroup" aria-label="How far back">
-          {HISTORY_WINDOWS.map(([w, label]) => (
-            <button
-              key={w}
-              role="radio"
-              aria-checked={win === w}
-              className={`seg-item ${win === w ? "on" : ""}`}
-              onClick={() => setWin(w)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {searching ? (
-          <SearchResultsList search={search} words={terms(query)} next={next} sel={sel} wider={wider} />
-        ) : (
-          <>
+        <div className="hist-filters">
+          <div className="seg" role="radiogroup" aria-label="How far back">
+            {HISTORY_WINDOWS.map(([w, label]) => (
+              <button
+                key={w}
+                role="radio"
+                aria-checked={win === w}
+                className={`seg-item ${win === w ? "on" : ""}`}
+                onClick={() => setWin(w)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {!searching && (
             <div className="seg" role="radiogroup" aria-label="Which sessions">
               {KINDS.map(([k, label]) => (
                 <button
@@ -271,6 +268,13 @@ export function HistoryView({ find = false }: { find?: boolean }) {
                 </button>
               ))}
             </div>
+          )}
+        </div>
+
+        {searching ? (
+          <SearchResultsList search={search} words={terms(query)} next={next} sel={sel} wider={wider} />
+        ) : (
+          <>
             {tiles && (
               <div className="hist-tiles" role="group" aria-label="Outcomes">
                 {TILES.map(([t, label]) => (
