@@ -1122,22 +1122,32 @@ async fn a_fresh_daemon_restores_agents_and_shells() {
     wait_reports(&mut next_pushes, |r| r.len() == 1).await;
 }
 
-/// A second look a dead daemon left pending isn't handed to the session that gets
-/// its number next (backlog #441); another daemon's, beside it, stays.
+/// A second look (backlog #441) or a peer's fix (backlog #718) a dead daemon left
+/// pending isn't handed to the session that gets its number next; another daemon's,
+/// beside it, stays.
 #[tokio::test]
-async fn a_fresh_daemon_drops_the_second_looks_left_pending() {
-    use valkyrie_context::ghost;
+async fn a_fresh_daemon_drops_what_was_left_pending() {
+    use valkyrie_context::{ghost, peerfix};
     let (_client, _pushes, dir) = start().await;
-    let left = ghost::pending(&dir.join("run/next.sock"), 1);
-    let others = ghost::pending(&dir.join("run/o.sock"), 1);
-    ghost::leave(&left, "for a dead session").unwrap();
-    ghost::leave(&others, "for a live session").unwrap();
+    let (next_socket, other) = (dir.join("run/next.sock"), dir.join("run/o.sock"));
+    let left = |id| {
+        [
+            ghost::pending(&next_socket, id),
+            peerfix::pending(&next_socket, id),
+        ]
+    };
+    let others = [ghost::pending(&other, 1), peerfix::pending(&other, 1)];
+    for path in left(1).iter().chain(&others) {
+        ghost::leave(path, "for another session").unwrap();
+    }
 
     let (next, _next_pushes) = start_in(&dir, "run/next.sock").await;
     let id = next.spawn(sh("sleep 100", SIZE)).await.unwrap().id;
-    assert_eq!(ghost::pending(&dir.join("run/next.sock"), id), left);
-    assert_eq!(ghost::claim(&left), None);
-    assert_eq!(ghost::claim(&others).as_deref(), Some("for a live session"));
+    assert_eq!(id, 1);
+    let [look, fix] = left(id);
+    assert_eq!(ghost::claim(&look), None);
+    assert_eq!(peerfix::claim(&fix), None);
+    assert!(others.iter().all(|path| path.exists()));
     next.kill(id).await.unwrap();
 }
 

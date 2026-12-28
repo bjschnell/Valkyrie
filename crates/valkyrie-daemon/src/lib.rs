@@ -768,9 +768,12 @@ pub async fn run(socket: &Path, state_dir: &Path, hook_exe: &Path, dev: bool) ->
         .as_nanos() as u64;
     let (registry, upgrades) = new_registry(socket.clone(), state_dir, hook_exe, 1, 0, boot, dev)?;
     // Before any session has an id. An upgrade (`resume`) keeps the ids, and so
-    // the suggestions.
+    // what waits for them.
     if let Err(e) = valkyrie_context::ghost::clear(socket) {
         tracing::warn!("second looks left by the last daemon not dropped: {e:#}");
+    }
+    if let Err(e) = valkyrie_context::peerfix::clear(socket) {
+        tracing::warn!("peers' fixes left by the last daemon not dropped: {e:#}");
     }
     // A fresh start; an upgrade (`resume`) has the sessions themselves.
     let restored = restore::restore(&registry, &registry.restore_file);

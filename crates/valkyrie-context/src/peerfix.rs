@@ -61,11 +61,13 @@ pub fn framed(r: &Recovery) -> String {
 
 /// Where a fix for `session` waits for its hooks, beside the daemon's socket.
 pub fn pending(socket: &Path, session: u32) -> PathBuf {
-    let name = socket
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "valk".into());
-    socket.with_file_name(format!("{name}.fix-{session}"))
+    crate::ghost::beside(socket, "fix", session)
+}
+
+/// Drops every fix left beside `socket`, for a daemon that starts afresh, as
+/// [`crate::ghost::clear`] does (backlog #718).
+pub fn clear(socket: &Path) -> std::io::Result<()> {
+    crate::ghost::clear_beside(socket, "fix")
 }
 
 /// Takes the fix left at `path`, once, as [`crate::ghost::claim`] does; one
