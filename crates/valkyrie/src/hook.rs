@@ -884,7 +884,7 @@ pub fn claude_settings_path() -> PathBuf {
 /// A debug build (the test suite's daemons) leaves the real settings alone unless
 /// `$CLAUDE_CONFIG_DIR` names where to put the hook.
 pub fn sync_claude(on: bool) {
-    if cfg!(debug_assertions) && std::env::var_os("CLAUDE_CONFIG_DIR").is_none() {
+    if !syncs_claude() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
@@ -898,6 +898,20 @@ pub fn sync_claude(on: bool) {
     if let Err(e) = setup_claude(&exe, &path, !on, false, true) {
         tracing::warn!("claude settings not updated: {e:#}");
     }
+}
+
+/// Whether this build touches Claude Code's settings: a debug one only those of a
+/// `CLAUDE_CONFIG_DIR` it was given.
+fn syncs_claude() -> bool {
+    !cfg!(debug_assertions) || std::env::var_os("CLAUDE_CONFIG_DIR").is_some()
+}
+
+/// Claude Code's settings, when `sync_claude` keeps Valkyrie's hooks in them: the
+/// Context setting is on and Claude Code was set up here.
+pub fn claude_synced_settings() -> Option<PathBuf> {
+    let path = claude_settings_path();
+    let there = path.parent().is_some_and(Path::is_dir);
+    (syncs_claude() && valkyrie_tui::context_enabled() && there).then_some(path)
 }
 
 /// Adds (or with `remove`, takes out) the ambient hooks in Claude Code's settings. Keeps everything else, writes atomically, and keeps one backup of the

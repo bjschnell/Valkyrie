@@ -25,7 +25,7 @@ import { chord, chordTarget } from "./lib/chords";
 import { useSectionKeys } from "./lib/sectionKeys";
 import { showNeeds } from "./lib/badge";
 import { isRecord, RecordCard, useAttention, type RecordItem } from "./components/Attention";
-import { needsCount, waitingSessions } from "./lib/attention";
+import { needsCount, unblocking, waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
 import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parsePairHash, parseThing, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
@@ -412,8 +412,8 @@ export function App() {
       .filter((id) => s.sessions.some((x) => x.id === id && x.kind !== "chat"))
       .join(","),
   );
-  // Offers to start wait on nobody, so with only those it's the composer (#687).
-  const topRecord = attn.find((a): a is RecordItem => isRecord(a) && a.kind !== "ready");
+  // Offers to start and the install's upkeep wait on nobody, so with only those it's the composer (#687).
+  const topRecord = attn.find((a): a is RecordItem => isRecord(a) && !unblocking(a));
   useEffect(() => {
     if (!wide || !paired || (at.page !== "inbox" && at.page !== "session")) return;
     if (shownHost !== HOME) return;

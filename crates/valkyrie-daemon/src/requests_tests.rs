@@ -975,6 +975,14 @@ async fn launches(w: &World, repo: &Path) {
     w.as_user();
     let (_, left) = prune(true).await.unwrap();
     assert!(!old.exists(), "{left:?}");
+    // An agent may look at the install; fixing it and hiding what's wrong are yours.
+    w.as_agent();
+    users_only(c.doctor(true).await);
+    users_only(c.hide_findings().await);
+    c.doctor(false).await.unwrap();
+    w.as_user();
+    c.doctor(true).await.unwrap();
+    c.hide_findings().await.unwrap();
     c.free_disk().await.unwrap();
     c.low_memory().await.unwrap();
 }

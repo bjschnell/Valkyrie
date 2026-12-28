@@ -9,18 +9,18 @@
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
 import { atHost } from "./routes";
-import type { Decision, Door, Item, JobProposal, LaunchOffer, LowDisk, LowMemory, Move, Pane, QueueItem, RunReport, SessionInfo } from "../proto";
+import type { Decision, Door, Item, Finding, JobProposal, LaunchOffer, LowDisk, LowMemory, Move, Pane, QueueItem, RunReport, SessionInfo } from "../proto";
 import { heldLine } from "./quota";
 import { proposer } from "./jobProposals";
 import { headline, outcome, type HostReport } from "./reports";
 import { nested } from "./sessionOrder";
 
-export type AttnKind = "disk" | "memory" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "job" | "filed" | "ready";
+export type AttnKind = "disk" | "memory" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "job" | "filed" | "ready" | "doctor";
 
 /** The order kinds are drawn in; oldest first within each. A disk running low
- * goes first: with it full, nothing else gets done (#300). Offers to start go
- * last: nothing is blocked on them (#687). */
-export const ATTN_ORDER: AttnKind[] = ["disk", "memory", "ask", "stuck", "done", "move", "failed", "decide", "job", "filed", "ready"];
+ * goes first: with it full, nothing else gets done (#300). Offers to start and
+ * the install's upkeep go last: nothing is blocked on them (#687, #373). */
+export const ATTN_ORDER: AttnKind[] = ["disk", "memory", "ask", "stuck", "done", "move", "failed", "decide", "job", "filed", "ready", "doctor"];
 
 /** One of a batched row's list: a decision proposal, or a ready item the
  * supervisor offers to start. */
@@ -47,6 +47,8 @@ export type Attn =
   | { kind: "disk"; key: string; since: number; low: LowDisk[]; host: string }
   /** Agents on `host` held back for want of memory, as one row (#593). */
   | { kind: "memory"; key: string; since: number; low: LowMemory; host: string }
+  /** What's wrong with home's install (#373), as one row. Never another host's. */
+  | { kind: "doctor"; key: string; since: number; findings: Finding[]; host: string }
   /** A job's latest failed run (#527), on `host`: its report opens it. */
   | { kind: "failed"; key: string; since: number; report: RunReport; host: string };
 
@@ -76,6 +78,18 @@ export const diskPushed = (was: DiskLow, low: LowDisk[]): DiskLow => ({
   since: low.length === 0 ? 0 : was.low.length > 0 ? was.since : Date.now(),
 });
 
+/** What's wrong with home's install, and since when (ms), as this app first saw it. */
+export interface Findings {
+  list: Finding[];
+  since: number;
+}
+
+/** `was` after the daemon pushed `list`: the time stays while there's anything. */
+export const findingsPushed = (was: Findings, list: Finding[]): Findings => ({
+  list,
+  since: list.length === 0 ? 0 : was.list.length > 0 ? was.since : Date.now(),
+});
+
 /** What one daemon has waiting on you. */
 export interface HostWaiting {
   queue: QueueItem[];
@@ -96,6 +110,8 @@ export interface HostWaiting {
 export interface Waiting extends HostWaiting {
   /** Other hosts' (#524), connected ones only. */
   far?: ({ host: string } & HostWaiting)[];
+  /** What's wrong with home's install (#373). */
+  doctor?: Findings;
   /** Failed job runs waiting (#527), every connected host's (`waitingReports`). */
   failed?: HostReport[];
 }
@@ -153,6 +169,8 @@ export function attention(w: Waiting): Attn[] {
   const out: Attn[] = [{ host: HOME, ...w }, ...(w.far ?? [])].flatMap((h) => waitingOn(h.host, h));
   for (const { r, host } of w.failed ?? [])
     out.push({ kind: "failed", key: `x${sessionKey(r.id, host)}`, since: r.at_ms, report: r, host });
+  if (w.doctor && w.doctor.list.length > 0)
+    out.push({ kind: "doctor", key: "doctor", since: w.doctor.since, findings: w.doctor.list, host: HOME });
   const rank = (a: Attn) => ATTN_ORDER.indexOf(a.kind);
   // Stable: equal times keep the order the daemon sent them in, and moves keep
   // the daemon's urgency order.
@@ -162,11 +180,14 @@ export function attention(w: Waiting): Attn[] {
 /** A flagged session whose step waits for the quota's reset, not for you (#306). */
 const stepHeld = (a: Attn) => "item" in a && !!a.item.flag?.step?.held;
 
+/** Listed in Needs you, though nothing is blocked on it. */
+export const unblocking = (a: Attn) => a.kind === "ready" || a.kind === "doctor";
+
 /** How many wait on you: the heading's, the badge's and the notifications' one
  * number, as the TUI and `notify.rs` count it. A batched row counts what's in it,
- * offers to start none (#687). */
+ * offers to start and the install's upkeep none (#687, #373). */
 export const needsCount = (list: Attn[]): number =>
-  list.reduce((n, a) => n + (a.kind === "ready" || stepHeld(a) ? 0 : a.kind === "decide" ? a.list.length : a.kind === "filed" ? a.items.length : 1), 0);
+  list.reduce((n, a) => n + (unblocking(a) || stepHeld(a) ? 0 : a.kind === "decide" ? a.list.length : a.kind === "filed" ? a.items.length : 1), 0);
 
 /** The waiting home sessions' ids, in the queue's order: the chords and
  * following the queue go by these. */
@@ -245,6 +266,7 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
   }
   if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: from(), ask: diskLine(a.low) };
   if (a.kind === "memory") return { word: "Memory low", name: "Memory low", where: from(), ask: memoryLine(a.low) };
+  if (a.kind === "doctor") return says("Install needs a look", a.findings.map((f) => f.title));
   if (a.kind === "failed")
     return {
       word: "Failed",
