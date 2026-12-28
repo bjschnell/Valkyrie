@@ -1521,6 +1521,11 @@ html.with-tabs .offline-banner {
   flex: none;
 }
 
+/* Inside the tab: the strip scrolls, so it would cut off a ring outside it (#702). */
+.section-tabs .seg-item:focus-visible {
+  outline-offset: var(--focus-ring-inset);
+}
+
 /* An end with more tabs past it fades out (#673). */
 .section-tabs[data-cut] {
   --cut-left: 0px;
