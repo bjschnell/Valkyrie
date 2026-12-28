@@ -94,9 +94,13 @@ impl Reports {
     ) -> RunReport {
         let mut book = self.book.locked();
         book.next += 1;
-        // A job's newest failure is the one that waits (#527).
-        for r in book.reports.iter_mut().filter(|r| r.job == run.job) {
-            r.waiting = false;
+        // A job's newest failure is the one that waits (#527). By its name: a
+        // fallback run's label says more (#539).
+        let name = run.job_name.as_ref().unwrap_or(&run.job);
+        for r in &mut book.reports {
+            if r.job_name.as_ref().unwrap_or(&r.job) == name {
+                r.waiting = false;
+            }
         }
         let report = RunReport {
             id: book.next,
@@ -557,6 +561,44 @@ mod tests {
                 .id,
             3
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fallback run's report is labelled apart from its job's, but it's the
+    /// same job: only the newest failure waits, and its success clears it
+    /// (backlog #539).
+    #[test]
+    fn a_fallbacks_report_settles_its_jobs_failure() {
+        let dir = std::env::temp_dir().join(format!("valk-reports-fb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let reports = Reports::load(dir.join("reports.json"));
+        let file = |label: &str, name: Option<&str>, ok| {
+            let run = Unattended {
+                job: label.into(),
+                job_name: name.map(str::to_owned),
+                ..run()
+            };
+            let end = ended(ok, "x");
+            reports.file((1, 1), "/r".into(), "pi", &run, end, 1_000).id
+        };
+        let waiting = || -> Vec<u64> {
+            let list = reports.list();
+            list.iter().filter(|r| r.waiting).map(|r| r.id).collect()
+        };
+        let fallback = "mail (fallback haiku)";
+        file("mail", Some("mail"), false);
+        let other = file("news", Some("news"), false);
+        let second = file(fallback, Some("mail"), false);
+        assert_eq!(waiting(), [second, other], "one per job");
+        // The job's own next failure replaces its fallback's.
+        let third = file("mail", Some("mail"), false);
+        assert_eq!(waiting(), [third, other]);
+        file(fallback, Some("mail"), true);
+        assert_eq!(waiting(), [other], "a fallback's success clears it");
+        // One filed without its job's name goes by its label.
+        file("news", None, true);
+        assert!(waiting().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
