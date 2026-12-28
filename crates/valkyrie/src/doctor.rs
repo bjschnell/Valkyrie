@@ -12,7 +12,9 @@ use clap::Args;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::Write as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use valkyrie_proto::client::{Client, DaemonInfo};
 use valkyrie_proto::{Finding, WebRun};
 
@@ -60,9 +62,10 @@ pub async fn run(socket: &Path, cmd: DoctorCmd) -> Result<()> {
 async fn ask(socket: &Path, fix: bool) -> Result<(Vec<Finding>, Vec<String>, Option<DaemonInfo>)> {
     let mut daemon = None;
     let note = match Client::connect(socket).await {
-        Err(_) => Finding {
+        Err(e) => Finding {
             title: "no daemon is running".into(),
             lines: vec![
+                format!("{}: {e:#}", socket.display()),
                 "its clients, worktrees, build folders and web server weren't checked".into(),
             ],
             todo: Some("`valk` starts one".into()),
@@ -168,7 +171,7 @@ pub fn outside(fix: bool, exe: &Path) -> (Vec<Finding>, Vec<String>) {
         hook::claude_synced_settings().and_then(|path| claude_hooks(&path, exe)),
         other_hooks(&hook::codex_hooks_path(), "codex", "Codex", exe),
         other_hooks(&hook::copilot_hooks_path(), "copilot", "Copilot", exe),
-        web(),
+        valkyrie_daemon::web::reported().and_then(|r| web(r.run, r.listen, Duration::from_secs(2))),
     ];
     (found.into_iter().flatten().collect(), fixed)
 }
@@ -268,19 +271,17 @@ fn strangers(runs: &BTreeSet<PathBuf>, exe: &Path) -> Option<Vec<String>> {
     (!lines.is_empty()).then_some(lines)
 }
 
-/// Whether the daemon's web server answers where it should. `None` in a process
-/// that keeps none.
-fn web() -> Option<Finding> {
+/// Whether the daemon's web server, last reported as `run`, answers on `listen`;
+/// asked again after `wait`, as it may be restarting on a new address or build.
+fn web(run: WebRun, listen: SocketAddr, wait: Duration) -> Option<Finding> {
     use valkyrie_web::proof::{Local, check};
-    let report = valkyrie_daemon::web::reported()?;
-    let listen = report.listen;
     let taken = || {
         (
             format!("another program has the web app's address, {listen}"),
             "stop it, or move the web server on its page in Settings",
         )
     };
-    let (title, todo) = match report.run {
+    let (title, todo) = match run {
         WebRun::Off | WebRun::Starting | WebRun::Unmanaged => return None,
         WebRun::Taken => taken(),
         WebRun::Service => (
@@ -290,12 +291,11 @@ fn web() -> Option<Finding> {
         WebRun::Running => {
             let ask = || tokio::runtime::Handle::current().block_on(check(listen));
             let mut answer = ask();
-            // It may be restarting on a new address or build.
             for _ in 0..2 {
                 if matches!(answer, Ok(Local::Ours)) {
                     return None;
                 }
-                std::thread::sleep(std::time::Duration::from_secs(2));
+                std::thread::sleep(wait);
                 answer = ask();
             }
             match answer {
@@ -499,5 +499,77 @@ mod tests {
         );
         let fine = report(&[note], &["deleted x".into()], true);
         assert!(fine.starts_with("✓ deleted x\n") && fine.ends_with("looks fine.\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_web_server_that_isnt_ours_or_doesnt_answer_is_said() {
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listen = port.local_addr().unwrap();
+        let ask = async |run| {
+            let said = move || web(run, listen, Duration::ZERO).map(|f| f.title);
+            tokio::task::spawn_blocking(said).await.unwrap()
+        };
+        for fine in [WebRun::Off, WebRun::Starting, WebRun::Unmanaged] {
+            assert_eq!(ask(fine).await, None);
+        }
+        let taken = ask(WebRun::Taken).await.unwrap();
+        assert!(taken.contains("another program"), "{taken}");
+        let old = ask(WebRun::Service).await.unwrap();
+        assert!(old.contains("old service"), "{old}");
+        // Nothing is there any more, though the daemon last said it runs.
+        drop(port);
+        let silent = ask(WebRun::Running).await.unwrap();
+        assert!(silent.contains("doesn't answer on 127.0.0.1"), "{silent}");
+    }
+
+    /// A daemon of another build that doesn't know the request: said, and the rest
+    /// is still checked, against that daemon's own `valk`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_older_daemon_is_said_and_the_rest_still_checked() {
+        use valkyrie_proto::{ClientMsg, Reply, ServerMsg, codec};
+        let dir = scratch("older");
+        // The client takes a socket only from a private folder.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = dir.join("v.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let exe = valk(&dir.join("daemon"));
+        let theirs = exe.clone();
+        let (seen, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (mut rd, mut wr) = stream.into_split();
+                while let Ok(Some(msg)) = codec::read_frame::<_, ClientMsg>(&mut rd).await {
+                    let answer = match msg {
+                        ClientMsg::Hello { req, .. } => ServerMsg::Ok {
+                            req,
+                            reply: Reply::Hello {
+                                protocol: valkyrie_proto::PROTOCOL,
+                                generation: 0,
+                                boot: 1,
+                                dev: false,
+                                exe: Some(theirs.clone()),
+                                binary: Some((0, 0)),
+                                version: None,
+                            },
+                        },
+                        ClientMsg::Doctor { req, fix } => {
+                            let _ = seen.send(fix);
+                            ServerMsg::Err {
+                                req,
+                                message: "couldn't read `doctor`".into(),
+                            }
+                        }
+                        _ => continue,
+                    };
+                    codec::write_frame(&mut wr, &answer).await.unwrap();
+                }
+            }
+        });
+        let (found, fixed, daemon) = ask(&socket, false).await.unwrap();
+        assert_eq!(asked.try_recv(), Ok(false), "{found:?}");
+        assert!(found[0].problem && found[0].title.contains("another build"));
+        assert!(fixed.is_empty());
+        assert_eq!(daemon.unwrap().exe, Some(exe));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
