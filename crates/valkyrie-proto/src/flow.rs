@@ -454,7 +454,7 @@ fn panel<'a>(head: Head<'a>, items: &[&'a Item], seen: &Seen<'a>) -> Panel<'a> {
 
 /// Under way: started or with a pull request, and not finished. One an agent only
 /// proposed waits for the user, so it isn't.
-fn in_flight(i: &Item) -> bool {
+pub fn in_flight(i: &Item) -> bool {
     let accepted = i.status == ItemStatus::Open || i.agent_filed();
     accepted && (i.pr.is_some() || !i.sessions.is_empty())
 }
@@ -500,6 +500,34 @@ const CLOSED: &str = "PR closed without merging";
 /// Features say the state Flow does (backlog #688). `None` when it isn't under way.
 pub fn stands<'a>(item: &'a Item, seen: &Seen<'a>) -> Option<Branch<'a>> {
     in_flight(item).then(|| branch(item, session_of(item, seen), seen))
+}
+
+/// The supervisor's flag on it, in its first words, when that's what blocks it.
+pub fn flag_word<'a>(at: &Branch, seen: &Seen<'a>) -> Option<&'a str> {
+    let s = at.session.filter(|_| at.state == FlowState::Blocked)?;
+    seen.flags.get(&s.id)?.split(':').next()
+}
+
+/// The word for work under way, in every list that shows an item on its own (Backlog,
+/// Features, `valk todo list`). They don't read a pull request's checks, so one that's
+/// open says so, and Flow says whose move it is.
+pub fn word(item: &Item, state: FlowState, flag: Option<&str>) -> String {
+    match state {
+        FlowState::Waiting if pr_waits(item, state) => {
+            match item.pr.as_deref().and_then(pr_number) {
+                Some(n) => format!("PR #{n} open"),
+                None => "PR open".into(),
+            }
+        }
+        FlowState::Blocked => flag.unwrap_or("blocked").into(),
+        FlowState::Done => "merged".into(),
+        state => state.tally_word(1).into(),
+    }
+}
+
+/// Its pull request is open and it's nobody's move, as far as those lists know.
+pub fn pr_waits(item: &Item, state: FlowState) -> bool {
+    state == FlowState::Waiting && item.pr.is_some() && !item.pr_closed
 }
 
 fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) -> Branch<'a> {

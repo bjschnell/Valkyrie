@@ -1412,8 +1412,8 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             if matches!(action, Some(todo::TodoCmd::Launch { attach: true, .. })) {
                 require_tty()?;
             }
-            let (client, pushes) = connect(&socket).await?;
-            match todo::run(&client, action).await? {
+            let (client, mut pushes) = connect(&socket).await?;
+            match todo::run(&client, &mut pushes, action).await? {
                 Some(info) => valkyrie_tui::run(client, pushes, Some(info.id), socket).await,
                 None => Ok(()),
             }

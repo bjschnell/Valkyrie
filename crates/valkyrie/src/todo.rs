@@ -2,10 +2,14 @@
 
 use anyhow::{Result, bail};
 use clap::Subcommand;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use valkyrie_proto::client::Client;
+use std::time::Duration;
+use valkyrie_proto::client::{Client, Pushes};
+use valkyrie_proto::flow::{self, Seen};
 use valkyrie_proto::{
-    AgentState, Item, ItemChange, ItemKind, ItemStatus, NewItem, Priority, SessionInfo, Size,
+    Item, ItemChange, ItemKind, ItemStatus, NewItem, Priority, ServerMsg, SessionId, SessionInfo,
+    Size,
 };
 
 #[derive(Subcommand)]
@@ -390,7 +394,11 @@ pub fn parse_kind(s: &str) -> Result<ItemKind, String> {
 }
 
 /// Runs `cmd`; `Launch --attach` hands back the session to attach to.
-pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<SessionInfo>> {
+pub async fn run(
+    client: &Client,
+    pushes: &mut Pushes,
+    cmd: Option<TodoCmd>,
+) -> Result<Option<SessionInfo>> {
     match cmd.unwrap_or(TodoCmd::List {
         all: false,
         dir: None,
@@ -524,13 +532,22 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
                     }
                 }
             }
+            let flags = flags(client, pushes).await;
+            let seen = Seen {
+                items: &every,
+                sessions: &sessions,
+                boot,
+                flags: &flags,
+                prs: &[],
+                now_ms: 0,
+            };
             for i in &items {
                 println!(
-                    "{:<6} {:<3} {:<8} {:<12} {:<14} {}{}{}{}{}",
+                    "{:<6} {:<3} {:<8} {:<13} {:<14} {}{}{}{}{}",
                     names.tag(i),
                     i.priority.as_str(),
                     i.kind.as_str(),
-                    lane(i, &sessions, boot),
+                    lane(i, &seen),
                     short(&folder(i), 14),
                     i.title,
                     group(i, &names),
@@ -552,11 +569,9 @@ pub async fn run(client: &Client, cmd: Option<TodoCmd>) -> Result<Option<Session
             let repo = repo_of(dir, false)?;
             let names = Items::load(client).await?;
             let every = names.all.clone();
-            let sessions = client.list().await?;
-            let boot = client.hello_info().await?.boot;
             let mut free: Vec<&Item> = every
                 .iter()
-                .filter(|i| i.status == ItemStatus::Open && lane(i, &sessions, boot) == "backlog")
+                .filter(|i| i.status == ItemStatus::Open && !flow::in_flight(i))
                 .filter(|i| repo.as_ref().is_none_or(|r| i.project == *r))
                 .collect();
             free.sort_by(|a, b| valkyrie_proto::order(&every)(a, b));
@@ -947,32 +962,33 @@ fn facts(f: &valkyrie_proto::ItemFacts) -> String {
     format!("{}: {}", f.branch, parts.join(", "))
 }
 
-/// Where an open item is: not started, or what its newest live session is doing;
-/// with a pull request open, waiting on review unless that session needs you (a
-/// session holding several items would otherwise show them all at work).
-fn lane(item: &Item, sessions: &[SessionInfo], boot: u64) -> String {
-    // An agent's own filed work follows its session, though not accepted yet.
-    if item.status != ItemStatus::Open && !item.agent_filed() {
-        return item.status.as_str().into();
+/// Where an item is: the word Backlog, Flow and Features have for work under way
+/// (backlog #699), else that it's in the backlog, proposed or closed.
+fn lane(item: &Item, seen: &Seen) -> String {
+    match flow::stands(item, seen) {
+        Some(at) => flow::word(item, at.state, flow::flag_word(&at, seen)),
+        None if item.status == ItemStatus::Open => "backlog".into(),
+        None => item.status.as_str().into(),
     }
-    let live = (item.boot == boot)
-        .then(|| {
-            item.sessions
-                .iter()
-                .rev()
-                .find_map(|id| sessions.iter().find(|s| s.id == *id && s.exited.is_none()))
-        })
-        .flatten();
-    let needs =
-        |s: &SessionInfo| matches!(s.status.state, AgentState::NeedsInput | AgentState::Blocked);
-    match live {
-        Some(s) if needs(s) => s.status.state.label().into(),
-        _ if item.pr_closed => "PR closed".into(),
-        _ if item.pr.is_some() => "PR open".into(),
-        Some(s) => s.status.state.label().into(),
-        None if !item.sessions.is_empty() => "to review".into(),
-        None => "backlog".into(),
-    }
+}
+
+/// The reasons of the supervisor's flags, by session. The daemon sends them with the
+/// queue; without an answer soon, the list does without.
+async fn flags(client: &Client, pushes: &mut Pushes) -> HashMap<SessionId, String> {
+    let queue = async {
+        client.watch_queue().await.ok()?;
+        loop {
+            if let ServerMsg::Queue { items, .. } = pushes.recv().await? {
+                return Some(items);
+            }
+        }
+    };
+    let queue = tokio::time::timeout(Duration::from_secs(1), queue).await;
+    let items = queue.ok().flatten().unwrap_or_default();
+    items
+        .into_iter()
+        .filter_map(|q| Some((q.session, q.flag?.reason)))
+        .collect()
 }
 
 fn folder(item: &Item) -> String {
@@ -1072,51 +1088,87 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_request_open_waits_on_review_unless_its_session_needs_you() {
-        let item: Item = serde_json::from_value(serde_json::json!({
+    fn the_list_says_the_words_the_apps_do() {
+        use valkyrie_proto::AgentState::{self, *};
+        let taken: Item = serde_json::from_value(serde_json::json!({
             "id": 1, "title": "x", "kind": "bug", "status": "open", "by": "human",
-            "sessions": [4], "boot": 7, "pr": "https://github.com/o/r/pull/7",
-            "created": 0, "updated": 0,
+            "sessions": [4], "boot": 7, "created": 0, "updated": 0,
         }))
         .unwrap();
-        let session = |state| {
-            let mut s: SessionInfo = serde_json::from_value(serde_json::json!({
-                "id": 4, "name": "", "command": [], "cwd": "/", "pid": null,
-                "created_unix": 0, "title": null, "clients": 0, "exited": null,
-            }))
-            .unwrap();
-            s.status.state = state;
-            s
+        let word = |item: &Item, state: Option<AgentState>, flag: Option<&str>| {
+            let sessions: Vec<SessionInfo> = state
+                .map(|state| {
+                    let mut s: SessionInfo = serde_json::from_value(serde_json::json!({
+                        "id": 4, "name": "", "command": [], "cwd": "/", "pid": null,
+                        "created_unix": 0, "title": null, "clients": 0, "exited": null,
+                    }))
+                    .unwrap();
+                    s.status.state = state;
+                    s
+                })
+                .into_iter()
+                .collect();
+            let flags = flag.map(|f| (4, f.to_owned())).into_iter().collect();
+            lane(
+                item,
+                &Seen {
+                    items: std::slice::from_ref(item),
+                    sessions: &sessions,
+                    boot: 7,
+                    flags: &flags,
+                    prs: &[],
+                    now_ms: 0,
+                },
+            )
         };
-        let lane_with = |state| lane(&item, &[session(state)], 7);
-        assert_eq!(lane_with(AgentState::Working), "PR open");
-        assert_eq!(lane_with(AgentState::NeedsInput), "needs input");
-        assert_eq!(lane(&item, &[], 7), "PR open");
-        let plain = Item {
-            pr: None,
-            ..item.clone()
+        assert_eq!(word(&taken, Some(Working), None), "running");
+        assert_eq!(word(&taken, Some(NeedsInput), None), "needs you");
+        assert_eq!(word(&taken, Some(Interrupted), None), "stopped");
+        assert_eq!(word(&taken, Some(Idle), None), "to review");
+        assert_eq!(word(&taken, None, None), "to review");
+        let red = Some("CI red: 2 checks");
+        assert_eq!(word(&taken, Some(Idle), red), "CI red");
+        let pr = Item {
+            pr: Some("https://github.com/o/r/pull/7".into()),
+            ..taken.clone()
         };
+        assert_eq!(word(&pr, None, None), "PR #7 open");
+        assert_eq!(word(&pr, Some(Idle), None), "PR #7 open");
+        assert_eq!(word(&pr, Some(NeedsInput), None), "needs you");
+        let merged = Item {
+            pr_merged: true,
+            ..pr.clone()
+        };
+        assert_eq!(word(&merged, None, None), "merged");
+        let closed = Item {
+            pr_closed: true,
+            ..pr.clone()
+        };
+        assert_eq!(word(&closed, None, None), "stopped");
+
+        // An agent's own filed work follows its session, though not accepted yet.
         let filed = Item {
             status: ItemStatus::Proposed,
             filed_by: Some((7, 4)),
             taken: vec![4],
-            ..plain.clone()
+            ..taken.clone()
         };
-        assert_eq!(lane(&filed, &[session(AgentState::Working)], 7), "working");
+        assert_eq!(word(&filed, Some(Working), None), "running");
         // Filed by the agent but not taken yet: a proposal like any other.
         let untaken = Item {
             taken: Vec::new(),
             ..filed.clone()
         };
-        assert_eq!(lane(&untaken, &[], 7), "proposed");
-        let proposed = Item {
-            filed_by: None,
-            ..filed.clone()
+        assert_eq!(word(&untaken, None, None), "proposed");
+        let new = Item {
+            sessions: Vec::new(),
+            ..taken.clone()
         };
-        assert_eq!(
-            lane(&proposed, &[session(AgentState::Working)], 7),
-            "proposed"
-        );
-        assert_eq!(lane(&plain, &[session(AgentState::Working)], 7), "working");
+        assert_eq!(word(&new, None, None), "backlog");
+        let shipped = Item {
+            status: ItemStatus::Shipped,
+            ..pr
+        };
+        assert_eq!(word(&shipped, None, None), "shipped");
     }
 }
