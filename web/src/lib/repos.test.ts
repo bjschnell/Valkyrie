@@ -97,4 +97,17 @@ describe("steeringFor", () => {
     expect(steeringFor(both, "/h/trees/x-other", "/h/repos/x")).toEqual({ profile: "lean", from: "~/repos/x" });
     expect(steeringFor(both, "/h/trees/y")).toEqual({ profile: "none", from: null });
   });
+
+  // Backlog #515: the worktree's own setting is what the daemon goes by.
+  it.each(["/h/repos/x-feat", "/h/repos/a", "/h/trees/deep/x", "/h/x-feat"])("takes %s's own over its main checkout's", (tree) => {
+    const own: RepoList = {
+      ...list(),
+      profiles: [
+        { path: "/h/repos/x", label: "~/repos/x", profile: "lean" },
+        { path: tree, label: tree, profile: "full" },
+      ],
+    };
+    expect(steeringFor(own, tree, "/h/repos/x", tree)).toEqual({ profile: "full", from: null });
+    expect(steeringFor(own, `${tree}/src`, "/h/repos/x", tree)).toEqual({ profile: "full", from: null });
+  });
 });

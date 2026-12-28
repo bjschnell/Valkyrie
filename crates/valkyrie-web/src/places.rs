@@ -18,6 +18,10 @@ pub struct Place {
     /// steering profile the daemon gives it (backlog #474).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main: Option<String>,
+    /// With `main`, that worktree's own root: a profile set there or below beats
+    /// the main checkout's (backlog #515).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,16 +42,22 @@ pub fn shell() -> String {
 }
 
 pub fn place(path: &Path, home: &Path) -> Place {
+    let (main, worktree) = linked(path);
     Place {
         path: path.to_string_lossy().into_owned(),
         label: label(path, home),
         git: valkyrie_context::project::is_checkout(path),
-        main: main_of(path),
+        main,
+        worktree,
     }
 }
 
-fn main_of(path: &Path) -> Option<String> {
-    valkyrie_context::repos::main_of(path).map(|m| m.to_string_lossy().into_owned())
+/// `Place::main` and `Place::worktree`.
+fn linked(path: &Path) -> (Option<String>, Option<String>) {
+    let text = |p: PathBuf| p.to_string_lossy().into_owned();
+    valkyrie_context::repos::linked(path)
+        .map(|l| (text(l.main), text(l.worktree)))
+        .unzip()
 }
 
 fn label(path: &Path, home: &Path) -> String {
@@ -69,6 +79,9 @@ pub struct Listing {
     /// As `Place::main`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main: Option<String>,
+    /// As `Place::worktree`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub dirs: Vec<Place>,
 }
 
@@ -89,11 +102,13 @@ pub fn list(path: &str, home: &Path) -> std::io::Result<Listing> {
         (hidden(p), name)
     });
     dirs.truncate(MAX_LIST);
+    let (main, worktree) = linked(&path);
     Ok(Listing {
         label: label(&path, home),
         parent: path.parent().map(|p| p.to_string_lossy().into_owned()),
         git: valkyrie_context::project::is_checkout(&path),
-        main: main_of(&path),
+        main,
+        worktree,
         dirs: dirs.iter().map(|d| place(d, home)).collect(),
         path: path.to_string_lossy().into_owned(),
     })
@@ -132,6 +147,13 @@ mod tests {
             std::fs::write(home.join(repo).join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         }
         std::fs::create_dir_all(home.join("repos/stray/.git")).unwrap();
+        // A linked worktree of `a`.
+        let private = home.join("repos/a/.git/worktrees/x");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join("commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(home.join("trees/x/src")).unwrap();
+        let pointer = format!("gitdir: {}\n", private.display());
+        std::fs::write(home.join("trees/x/.git"), pointer).unwrap();
 
         let listing = list("~/repos", &home).unwrap();
         assert_eq!(listing.label, "~/repos");
@@ -147,6 +169,17 @@ mod tests {
             ]
         );
         assert!(listing.dirs[0].git && !listing.dirs[2].git && !listing.dirs[3].git);
+        assert_eq!((&listing.main, &listing.worktree), (&None, &None));
+        // A folder in a worktree says where that starts, and its main checkout.
+        let real = valkyrie_proto::canonical(&home).unwrap();
+        let at = |p: &str| Some(real.join(p).to_string_lossy().into_owned());
+        let tree = list("~/trees/x", &home).unwrap();
+        for (main, worktree) in [
+            (&tree.main, &tree.worktree),
+            (&tree.dirs[0].main, &tree.dirs[0].worktree),
+        ] {
+            assert_eq!((main, worktree), (&at("repos/a"), &at("trees/x")));
+        }
         assert!(list("~/nope", &home).is_err());
         std::fs::remove_dir_all(&home).unwrap();
     }

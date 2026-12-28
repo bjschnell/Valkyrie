@@ -58,6 +58,8 @@ export interface Place {
   git: boolean;
   /** For a folder in a linked worktree, its main checkout (backlog #474). */
   main?: string;
+  /** With `main`, that worktree's own root (backlog #515). */
+  worktree?: string;
 }
 
 export interface Places {
@@ -72,6 +74,8 @@ export interface Listing {
   parent: string | null;
   git: boolean;
   main?: string;
+  /** With `main`, that worktree's own root (backlog #515). */
+  worktree?: string;
   dirs: Place[];
 }
 

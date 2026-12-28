@@ -64,9 +64,9 @@ export function Launcher() {
   const [busy, setBusy] = useState(false);
   const { list: repos, edit } = useRepos();
   const area = useRef<HTMLTextAreaElement>(null);
-  // The main checkouts of worktrees seen, by path, so one picked stays known
-  // after its listing closes.
-  const mains = useRef(new Map<string, string>());
+  // The folders in worktrees seen, by path, so one picked stays known after its
+  // listing closes.
+  const linked = useRef(new Map<string, Pick<Place, "main" | "worktree">>());
 
   useEffect(() => {
     if (!token) return;
@@ -120,12 +120,13 @@ export function Launcher() {
   };
   const label = places ? shortLabel(folder, places.home) : folder;
   const path = places ? expand(folder, places.home) : folder;
-  // A worktree's main checkout, from a folder offered here: its steering is
-  // what the daemon gives the worktree when it has none of its own (#474).
+  // A worktree and its main checkout, from a folder offered here: the main's
+  // steering is what the daemon gives the worktree when it has none of its own
+  // (#474).
   const offered = [...(places?.recent ?? []), ...(browsing ? [browsing, ...browsing.dirs] : [])];
-  const main = offered.find((p) => p.path === path)?.main ?? mains.current.get(path) ?? null;
-  if (main) mains.current.set(path, main);
-  const steering = steeringFor(repos, path, main);
+  const seen = offered.find((p) => p.path === path && p.main) ?? linked.current.get(path);
+  if (seen) linked.current.set(path, seen);
+  const steering = steeringFor(repos, path, seen?.main, seen?.worktree);
   const agentLabel = AGENTS.find((a) => a.id === agent)!.label;
 
   return (
