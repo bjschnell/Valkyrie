@@ -231,6 +231,21 @@ describe("what a folder's sessions are told", () => {
     expect(screen.getByLabelText<HTMLSelectElement>("Steering for this folder").value).toBe("lean");
     expect(page.text()).toContain("From ~/repos/api, this worktree's repo");
   });
+
+  it("keeps a worktree back on full steering (#515)", async () => {
+    const path = "/home/u/api-login";
+    await launcher((p) => {
+      p.http["/api/places"] = { body: { ...PLACES, recent: [place(path, { main: "/home/u/repos/api", worktree: path })] } };
+    });
+    const steering = screen.getByLabelText<HTMLSelectElement>("Steering for this folder");
+    expect(steering.value).toBe("lean");
+    const profiles = [...LIST.profiles, { path, label: "~/api-login", profile: "full" }];
+    page.home.answers.repos = { t: "repos", list: { ...LIST, profiles } };
+    await page.user.selectOptions(steering, "full");
+    expect(edits()).toEqual([{ do: "profile", path, profile: "full" }]);
+    expect(steering.value).toBe("full");
+    expect(page.text()).not.toContain("this worktree's repo");
+  });
 });
 
 describe("what it opens on", () => {

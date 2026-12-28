@@ -72,17 +72,23 @@ impl Config {
 
     /// The profile a session started in `cwd` gets when its spawn names none:
     /// that of the deepest folder with one that holds `cwd`, or, for a linked
-    /// worktree, its main checkout; else `Full`.
+    /// worktree, its main checkout; else `Full`. One set on the worktree, or in
+    /// it, beats any its main checkout gives, however deep that sits (#515).
     pub fn profile_for(&self, cwd: &Path) -> ContextProfile {
         if self.profiles.is_empty() {
             return ContextProfile::Full;
         }
-        let mut places = vec![key(cwd)];
-        places.extend(main_of(cwd));
+        let at = key(cwd);
+        let linked = linked(cwd);
         self.profiles
             .iter()
-            .filter(|(folder, _)| places.iter().any(|p| p.starts_with(folder)))
-            .max_by_key(|(folder, _)| folder.components().count())
+            .filter(|(folder, _)| holds(folder, &at, linked.as_ref()))
+            .max_by_key(|(folder, _)| {
+                let own = linked
+                    .as_ref()
+                    .is_some_and(|l| at.starts_with(folder) && folder.starts_with(&l.worktree));
+                (own, folder.components().count())
+            })
             .map_or(ContextProfile::Full, |(_, profile)| *profile)
     }
 
@@ -100,16 +106,34 @@ impl Config {
     }
 }
 
-/// The main checkout `dir` inherits a folder profile from beyond its own path:
-/// for a folder in a linked worktree, that repository's main checkout; `None`
-/// for a main checkout, a folder in one, or a folder outside git. Clients that
-/// can't resolve worktrees get it with the folders they offer (backlog #474).
-pub fn main_of(dir: &Path) -> Option<PathBuf> {
+/// A linked worktree outside its repository's main checkout, both by `key`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linked {
+    /// The worktree's own root.
+    pub worktree: PathBuf,
+    /// The main checkout it inherits a folder profile from.
+    pub main: PathBuf,
+}
+
+/// The linked worktree `dir` is in, when it inherits a folder profile from
+/// beyond its own path; `None` for a main checkout, a folder in one, or a folder
+/// outside git. Clients that can't resolve worktrees get it with the folders
+/// they offer (backlog #474).
+pub fn linked(dir: &Path) -> Option<Linked> {
     if !project::in_git(dir) {
         return None;
     }
     let main = key(&project::root(dir));
-    (!key(dir).starts_with(&main)).then_some(main)
+    (!key(dir).starts_with(&main)).then(|| Linked {
+        worktree: key(&project::checkout(dir)),
+        main,
+    })
+}
+
+/// Whether a profile on `folder` reaches `at`: by its own path, or by the main
+/// checkout of the worktree it's in.
+fn holds(folder: &Path, at: &Path, linked: Option<&Linked>) -> bool {
+    at.starts_with(folder) || linked.is_some_and(|l| l.main.starts_with(folder))
 }
 
 /// How two paths are compared (decision #69): git keeps worktree paths resolved,
@@ -351,11 +375,15 @@ pub fn edit(config: &mut Config, home: &Path, edit: &RepoEdit) -> Result<()> {
                 bail!("{} isn't a folder", path.display());
             }
             config.profiles.retain(|(f, _)| !same(f, &path));
-            // `Full` on a folder under one with another profile says so; on its
-            // own it's what no setting means.
+            // `Full` on a folder that would get another's profile, from above it or
+            // from its main checkout, says so; on its own it's what no setting means.
+            let linked = linked(&path);
             match profile {
                 Some(ContextProfile::Full)
-                    if !config.profiles.iter().any(|(f, _)| path.starts_with(f)) => {}
+                    if !config
+                        .profiles
+                        .iter()
+                        .any(|(f, _)| holds(f, &path, linked.as_ref())) => {}
                 Some(profile) => config.profiles.push((path, *profile)),
                 None => {}
             }
@@ -446,7 +474,8 @@ mod tests {
     }
 
     /// What a client needs to show the steering the daemon will give a
-    /// worktree (backlog #474): the main checkout it inherits from.
+    /// worktree (backlog #474): the main checkout it inherits from, and where the
+    /// worktree itself starts.
     #[test]
     fn a_worktree_names_its_main_checkout() {
         let home = tmp("main-of");
@@ -457,19 +486,17 @@ mod tests {
         std::fs::create_dir_all(home.join("trees/app-x/src")).unwrap();
         std::fs::create_dir_all(home.join("plain")).unwrap();
 
-        assert_eq!(
-            main_of(&home.join("trees/app-x")),
-            Some(home.join("repos/app"))
-        );
-        assert_eq!(
-            main_of(&home.join("trees/app-x/src")),
-            Some(home.join("repos/app"))
-        );
+        let app_x = Some(Linked {
+            worktree: home.join("trees/app-x"),
+            main: home.join("repos/app"),
+        });
+        assert_eq!(linked(&home.join("trees/app-x")), app_x);
+        assert_eq!(linked(&home.join("trees/app-x/src")), app_x);
         // A main checkout, a folder in one, or no repository: nothing to inherit
         // that the folder's own path doesn't already reach.
-        assert_eq!(main_of(&home.join("repos/app")), None);
-        assert_eq!(main_of(&home.join("repos/app/src")), None);
-        assert_eq!(main_of(&home.join("plain")), None);
+        assert_eq!(linked(&home.join("repos/app")), None);
+        assert_eq!(linked(&home.join("repos/app/src")), None);
+        assert_eq!(linked(&home.join("plain")), None);
     }
 
     #[test]
@@ -532,6 +559,52 @@ mod tests {
         let list = known(&back, home, &[], &[]);
         assert_eq!(list.profiles[0].label, "~/assistant");
         assert_eq!(list.profiles[0].profile, ContextProfile::None);
+    }
+
+    /// A worktree's own setting beats its main checkout's (backlog #515),
+    /// wherever the two sit, and `Full` there is kept as the opt-out it is.
+    #[test]
+    fn a_worktrees_own_profile_beats_its_main_checkouts() {
+        use ContextProfile::{Full, Lean, None as Raw};
+        let home = tmp("own");
+        let home = &home.0;
+        let main = home.join("repos/app");
+        repo(&main);
+        let set = |config: &mut Config, path: &Path, profile| {
+            let path = path.to_path_buf();
+            edit(config, home, &RepoEdit::Profile { path, profile }).unwrap();
+        };
+        let mut wrong = Vec::new();
+        // As deep as the main checkout, sorted either side of it; deeper; shallower.
+        for at in ["repos/app-x", "repos/aaa", "trees/deep/app", "app-y"] {
+            let tree = home.join(at);
+            worktree(&main, &tree, &at.replace('/', "-"));
+            std::fs::create_dir_all(tree.join("src")).unwrap();
+            for (mains, own) in [(Lean, Full), (Raw, Full), (Lean, Raw), (Raw, Lean)] {
+                let mut config = Config::default();
+                set(&mut config, &main, Some(mains));
+                set(&mut config, &tree, Some(own));
+                for dir in [tree.clone(), tree.join("src")] {
+                    let got = config.profile_for(&dir);
+                    if got != own {
+                        wrong.push(format!("{own:?} on {at} under {mains:?}: {got:?}"));
+                    }
+                }
+                assert_eq!(config.profile_for(&main), mains);
+                // Taken off again, it inherits as before.
+                set(&mut config, &tree, None);
+                assert_eq!(config.profile_for(&tree), mains);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // With nothing to override, `Full` is still no setting at all.
+        let mut config = Config::default();
+        set(&mut config, &home.join("app-y"), Some(Full));
+        assert!(config.profiles.is_empty());
+        // A folder merely holding the worktree still loses to a deeper main checkout.
+        set(&mut config, &home.join("trees"), Some(Raw));
+        set(&mut config, &main, Some(Lean));
+        assert_eq!(config.profile_for(&home.join("trees/deep/app")), Lean);
     }
 
     fn labels(list: &RepoList) -> Vec<&str> {
