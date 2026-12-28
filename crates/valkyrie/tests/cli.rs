@@ -1054,6 +1054,75 @@ fn the_daemon_keeps_its_web_app_across_an_upgrade() {
     remove_test_dir(&dir);
 }
 
+/// Backlog #653: `--web ADDR` stays the daemon's web address over an upgrade,
+/// whatever `web_listen` says: on this machine's socket, where a daemon without it
+/// follows the settings, and on one of its own, where it would keep no server.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "upgrade hands off on unix")]
+fn a_web_address_given_to_the_daemon_outlives_an_upgrade() {
+    let free = || {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().to_string()
+    };
+    let mut worlds = Vec::new();
+    for name in ["web-machine", "web-own"] {
+        let dir = temp(name);
+        let (addr, settings) = (free(), free());
+        // Never the default, which the user's own server may be on.
+        std::fs::create_dir_all(dir.join("config/valkyrie")).unwrap();
+        std::fs::write(
+            dir.join("config/valkyrie/settings.toml"),
+            format!("web_listen = \"{settings}\"\n"),
+        )
+        .unwrap();
+        let own = dir.join("run/o.sock");
+        let cmd = {
+            let (dir, own) = (dir.clone(), (name == "web-own").then_some(own));
+            move || {
+                let mut cmd = valk(own.as_deref().unwrap_or(Path::new("")), &dir);
+                if own.is_none() {
+                    cmd.env_remove("VALK_SOCKET");
+                }
+                cmd
+            }
+        };
+        let log = std::fs::File::create(dir.join("daemon.log")).unwrap();
+        let daemon = cmd()
+            .args(["daemon", "--web", &addr])
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        worlds.push((name, dir, addr, settings, cmd, KillOnDrop(daemon)));
+    }
+    let up = |a: &str| std::net::TcpStream::connect(a).is_ok();
+    for (name, dir, addr, _, cmd, _) in &worlds {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !up(addr) {
+            assert!(Instant::now() < deadline, "{name}: no web server");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let out = cmd().args(["upgrade", "--exe", BIN]).output().unwrap();
+        let log = std::fs::read_to_string(dir.join("daemon.log")).unwrap();
+        assert!(out.status.success(), "{name}: {out:?}\n{log}");
+    }
+    // A few of the daemon's looks: still the one server, where it was told.
+    std::thread::sleep(Duration::from_secs(7));
+    let mut moved = Vec::new();
+    for (name, dir, addr, settings, cmd, _) in &worlds {
+        let out = cmd().args(["web", "up"]).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        if said.trim() != addr || !up(addr) || up(settings) {
+            let log = std::fs::read_to_string(dir.join("daemon.log")).unwrap();
+            moved.push(format!("{name}, on {addr}: {out:?}\n{log}"));
+        }
+    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
+    for (_, dir, _, _, _, daemon) in worlds {
+        drop(daemon);
+        remove_test_dir(&dir);
+    }
+}
+
 /// ADR-0006: `valk upgrade` re-execs the daemon and every session carries on:
 /// same process, same screen, input and exit still work. A binary that doesn't speak
 /// the handoff format is refused before anything is frozen.

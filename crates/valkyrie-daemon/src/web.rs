@@ -106,6 +106,12 @@ pub fn report(report: Report) {
     *REPORTED.lock().unwrap() = Some(report);
 }
 
+/// The address `valk daemon --web ADDR` pinned the server to, if it did.
+pub(crate) fn pinned() -> Option<SocketAddr> {
+    let reported = REPORTED.lock().unwrap();
+    reported.as_ref().filter(|r| r.pinned).map(|r| r.listen)
+}
+
 /// `web_listen` as the keeper reads it: the default when unset or not an
 /// address with a port.
 pub fn listen_now() -> SocketAddr {

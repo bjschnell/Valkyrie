@@ -43,7 +43,8 @@ paired devices. A detached process can write that command line itself (#322).
 4. **Handoff.** An upgrade re-execs the daemon in place, so the child is still
    its child. The new image adopts it from `<state>/web/managed`, as since
    #318. The child itself follows the upgrade by re-execing as the daemon's new
-   binary, which keeps its pid and start time. Windows has no handoff: an
+   binary, which keeps its pid and start time. A `--web ADDR` goes along in
+   the handoff, so the server stays there (#653). Windows has no handoff: an
    upgrade restarts the daemon, the old server exits once its daemon goes
    away, and the new daemon starts its own.
 5. **Migration.** The first time the daemon on this machine's socket finds a
