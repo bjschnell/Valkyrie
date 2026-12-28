@@ -342,15 +342,15 @@ fn look_at_env_file(path: &Path, how: EnvFile) -> Result<()> {
     }
 }
 
-/// Refuses a command job whose program a fire couldn't start (backlog #517).
-/// It looks where the spawn will: a bare name on the run's PATH, which is the
+/// Refuses a job whose program a fire couldn't start: a command's (backlog
+/// #517), or its agent, which runs by its bare name (#520). It looks where the spawn will: a bare name on the run's PATH, which is the
 /// daemon's unless the job's env file sets one, and a path from the folder. Only
 /// for a job being added or edited: one that breaks later still fails at its fire.
 fn check_program(job: &Job, env_file: EnvFile) -> Result<()> {
-    let JobRun::Command { argv, env } = &job.run else {
-        return Ok(());
+    let (name, env) = match &job.run {
+        JobRun::Agent { agent, env, .. } => (agent.as_str(), env),
+        JobRun::Command { argv, env } => (argv[0].as_str(), env),
     };
-    let name = argv[0].as_str();
     let program = Path::new(name);
     if let Some(rest) = name.strip_prefix("~/") {
         bail!(
@@ -391,6 +391,7 @@ fn check_program(job: &Job, env_file: EnvFile) -> Result<()> {
         _ => "the daemon's PATH, which can differ from your shell's".to_owned(),
     };
     let path = of_file
+        .as_ref()
         .map(Into::into)
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
@@ -410,7 +411,14 @@ fn check_program(job: &Job, env_file: EnvFile) -> Result<()> {
     if program.components().count() > 1 && as_program(&job.folder.join(program)).is_some() {
         bail!("{name} is looked for on PATH, not in the job's folder: write ./{name}");
     }
-    bail!("{name} isn't on {whose}: give its full path");
+    let fix = match (&job.run, &of_file) {
+        (JobRun::Command { .. }, _) => "give its full path",
+        (JobRun::Agent { .. }, Some(_)) => "add the folder it's in there",
+        (JobRun::Agent { .. }, None) => {
+            "install it there, or give the job an env file that sets PATH"
+        }
+    };
+    bail!("{name} isn't on {whose}: {fix}");
 }
 
 /// `path` if it's a file, or on Windows with one of the extensions a program has.
@@ -1871,7 +1879,7 @@ mod tests {
         };
         let err = put().unwrap_err();
         assert!(err.contains("reading the env file"), "{err}");
-        std::fs::write(&path, "KEY=x\n").unwrap();
+        std::fs::copy(env_with_stub(&dir, "claude"), &path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let err = put().unwrap_err();
         assert!(err.contains("chmod 600 it"), "{err}");
@@ -1879,6 +1887,78 @@ mod tests {
         put().unwrap();
         AS_CALLER.with(|c| *c.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent job whose agent isn't on the run's PATH is refused as it's added,
+    /// edited or approved, not hours later by its first fire (backlog #520).
+    #[cfg(unix)]
+    #[test]
+    fn adding_or_editing_an_agent_job_checks_its_agent_resolves() {
+        let (registry, dir) = registry("agentpath");
+        as_caller(None, false);
+        let env = env_with_stub(&dir, "claude");
+        let on = |name: &str| {
+            let mut run = agent(name, &[]);
+            if let JobRun::Agent { env: e, .. } = &mut run {
+                *e = JobEnv::File(env.clone());
+            }
+            Box::new(job(run))
+        };
+        let send = |action| {
+            registry
+                .jobs_request(action, None)
+                .map_err(|e| format!("{e:#}"))
+        };
+        let put = |name: &str, replace| {
+            send(JobAction::Put {
+                job: on(name),
+                replace,
+            })
+        };
+        let refused = format!(
+            "pi isn't on the PATH in {}: add the folder it's in there",
+            env.display()
+        );
+        assert_eq!(put("pi", false).unwrap_err(), refused);
+        assert!(registry.jobs.book.locked().jobs.is_empty());
+        put("claude", false).unwrap();
+        assert_eq!(put("pi", true).unwrap_err(), refused);
+        assert_eq!(registry.jobs.book.locked().jobs[0].job, *on("claude"));
+
+        // A proposal never reads the env file; the approval does.
+        let Reply::JobProposed { proposal } = send(JobAction::Propose {
+            job: on("pi"),
+            replace: true,
+        })
+        .unwrap() else {
+            panic!("expected a proposal");
+        };
+        let approved = send(JobAction::Answer {
+            id: proposal.id,
+            approve: true,
+            job: None,
+        });
+        assert_eq!(approved.unwrap_err(), refused);
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An env file in `dir` whose PATH is a folder holding only a stand-in for
+    /// `agent`, so a test needs no agent installed.
+    #[cfg(unix)]
+    fn env_with_stub(dir: &Path, agent: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(agent), "#!/bin/sh\n").unwrap();
+        mode(&bin.join(agent), 0o755);
+        let env = dir.join("stub.env");
+        std::fs::write(&env, format!("PATH={}\n", bin.display())).unwrap();
+        mode(&env, 0o600);
+        env
     }
 
     /// Queue watchers hear of each change to the jobs (backlog #477), and of
