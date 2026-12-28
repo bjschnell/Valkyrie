@@ -75,7 +75,8 @@ pub(crate) struct Book {
     /// Items a blocker call is under way for.
     #[serde(skip)]
     asking: HashSet<u32>,
-    /// Items a policy started this boot: once each, then they're the user's.
+    /// Items a policy started this boot: once each, then they're the user's. An
+    /// upgrade keeps the boot, so it hands them on (backlog #708); a restart doesn't.
     #[serde(skip)]
     automatic: HashSet<u32>,
     /// Items a policy would have started but for the machine's memory (backlog
@@ -116,6 +117,17 @@ impl Book {
 
     pub(crate) fn pending(&self) -> Vec<LaunchOffer> {
         self.pending.clone()
+    }
+
+    /// The items a policy started, for the next daemon image.
+    #[cfg(unix)]
+    pub(crate) fn launched(&self) -> Vec<u32> {
+        self.automatic.iter().copied().collect()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn restore_launched(&mut self, items: Vec<u32>) {
+        self.automatic = items.into_iter().collect();
     }
 
     /// Milliseconds since the epoch, past any before. Not nanoseconds: the web

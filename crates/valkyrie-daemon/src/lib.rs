@@ -134,7 +134,7 @@ struct Handoff {
     /// none and the next poll opens them anew.
     #[serde(default)]
     tangles: Vec<overlap::SavedTangle>,
-    /// The supervisor's steps, offered and taken.
+    /// The supervisor's steps, offered and taken, and the items policies started.
     #[serde(flatten)]
     steps: supervise::SavedSteps,
 }
@@ -839,7 +839,7 @@ pub async fn resume(fd: RawFd, state_dir: &Path, hook_exe: &Path) -> Result<()> 
     }
     *registry.layouts.locked() = handoff.layouts;
     registry.untangling.locked().restore(handoff.tangles);
-    registry.supervisor.locked().restore_steps(handoff.steps);
+    registry.restore_steps(handoff.steps);
     let kept = registry.sessions.locked().len();
     tracing::info!(
         generation,
@@ -1078,7 +1078,7 @@ fn hand_off(registry: &Registry, listener: &Listener, exe: &Path) -> anyhow::Err
     // Before `sessions`, the order `raise_tangles` takes them in.
     let untangling = registry.untangling.locked();
     // Before `sessions` too: `offer_step` looks sessions up under the supervisor.
-    let steps = registry.supervisor.locked().save_steps();
+    let steps = registry.save_steps();
     // Held until the exec, so no session is added or removed under the snapshot.
     let sessions_guard = registry.sessions.locked();
     let sessions: Vec<Arc<Session>> = sessions_guard.values().cloned().collect();
@@ -1278,7 +1278,7 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
     let sample = {
         let tangles = registry.untangling.locked().save();
         let mut sample = snapshot(registry, -1, &registry.all(), Vec::new(), tangles);
-        sample.steps = registry.supervisor.locked().save_steps();
+        sample.steps = registry.save_steps();
         // Only the format matters; queued keystrokes (maybe a pasted secret) stay put.
         for saved in &mut sample.sessions {
             saved.input.clear();
