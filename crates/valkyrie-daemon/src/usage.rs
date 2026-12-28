@@ -42,6 +42,7 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
         ClientMsg::AdoptSession { .. } => "adopt_session",
         ClientMsg::ShipMerged { .. } => "ship_merged",
         ClientMsg::LaunchItem { .. } => "launch_item",
+        ClientMsg::HideFindings { .. } => "hide_findings",
         ClientMsg::PruneWorktrees { .. } => "prune_worktrees",
         ClientMsg::WriteDoc { .. } => "write_doc",
         ClientMsg::EditDoc { .. } => "edit_doc",

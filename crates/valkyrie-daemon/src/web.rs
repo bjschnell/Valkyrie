@@ -106,6 +106,11 @@ pub fn report(report: Report) {
     *REPORTED.lock().unwrap() = Some(report);
 }
 
+/// What the keeper last reported; None for a daemon that keeps no server.
+pub fn reported() -> Option<Report> {
+    REPORTED.lock().unwrap().clone()
+}
+
 /// The address `valk daemon --web ADDR` pinned the server to, if it did.
 pub(crate) fn pinned() -> Option<SocketAddr> {
     let reported = REPORTED.lock().unwrap();

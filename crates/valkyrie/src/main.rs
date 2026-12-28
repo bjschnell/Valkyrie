@@ -6,6 +6,7 @@ mod bench;
 mod context;
 mod daemon_service;
 mod doc;
+mod doctor;
 mod follow;
 mod guard;
 mod hook;
@@ -370,6 +371,10 @@ enum Cmd {
         #[arg(short, long, conflicts_with = "print")]
         detach: bool,
     },
+    /// Check this machine's install: old builds still running, leftover daemons and
+    /// sockets, hooks at another valk, worktrees nobody owns, disk used. Exits 1
+    /// when something needs a look.
+    Doctor(doctor::DoctorCmd),
     /// The worktrees sessions and backlog launches made beside the repository.
     #[command(subcommand)]
     Worktree(worktree::WorktreeCmd),
@@ -827,6 +832,7 @@ fn is_remote() -> bool {
 async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
     // Context changes reach the daemon, which keeps its own machine's hook.
     valkyrie_daemon::on_context_change(hook::sync_claude);
+    valkyrie_daemon::doctor::outside(doctor::outside);
     valkyrie_tui::on_update_check(update::newer_release);
     valkyrie_tui::on_probe_hosts(valkyrie_web::probe::probe_hosts);
     valkyrie_tui::on_follow_hosts(valkyrie_web::farwatch::follow_hosts);
@@ -1539,6 +1545,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 }
             }
         }
+        Some(Cmd::Doctor(cmd)) => doctor::run(&socket, cmd).await,
         Some(Cmd::Worktree(cmd)) => worktree::run(&socket, cmd).await,
         Some(Cmd::Decisions { all, user, action }) => {
             context::decisions(&connect(&socket).await?.0, all, user, action).await

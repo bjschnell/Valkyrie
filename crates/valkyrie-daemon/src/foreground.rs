@@ -63,8 +63,21 @@ pub(crate) fn agent_of(argv: &[String]) -> Option<&'static str> {
     }
 }
 
-use sys::{children, cmdline_n, environ, group_of, name, parent, uid};
+pub(crate) use sys::{age, cmdline_n, environ, pids};
+use sys::{children, group_of, name, parent, uid};
 pub use sys::{cwd, started, tty};
+
+/// Whether `pid` runs as this process's user.
+#[cfg(unix)]
+pub(crate) fn ours(pid: i32) -> bool {
+    // SAFETY: getuid cannot fail.
+    uid(pid) == Some(unsafe { libc::getuid() })
+}
+
+#[cfg(not(unix))]
+pub(crate) fn ours(_: i32) -> bool {
+    false
+}
 
 /// What `pid` was started with for `key`, from the environment it was exec'd
 /// with (what it set since is its own). `None` where the OS doesn't show it
@@ -269,6 +282,26 @@ mod sys {
         stat_field(pid, 22)
     }
 
+    /// Every process.
+    pub fn pids() -> Vec<i32> {
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|p| p.file_name().to_str()?.parse().ok())
+            .collect()
+    }
+
+    /// How long ago the process started.
+    pub fn age(pid: i32) -> Option<std::time::Duration> {
+        // SAFETY: sysconf only reads.
+        let tick = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        let up = std::fs::read_to_string("/proc/uptime").ok()?;
+        let up: f64 = up.split_whitespace().next()?.parse().ok()?;
+        let started = started(pid)? as f64 / (tick > 0).then_some(tick as f64)?;
+        std::time::Duration::try_from_secs_f64((up - started).max(0.0)).ok()
+    }
+
     /// Field `n` (from 1) of `/proc/<pid>/stat`, counted past the command name.
     fn stat_field<T: std::str::FromStr>(pid: i32, n: usize) -> Option<T> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -457,6 +490,25 @@ mod sys {
     pub fn started(pid: i32) -> Option<u64> {
         let info = bsdinfo(pid)?;
         Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+    }
+
+    /// Every process.
+    pub fn pids() -> Vec<i32> {
+        // SAFETY: with no buffer it only says how many there are.
+        let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        // Room for those that start meanwhile.
+        let mut pids = vec![0 as libc::pid_t; n.max(0) as usize + 64];
+        let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        // SAFETY: the buffer holds `bytes` bytes.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        pids.truncate(n.max(0) as usize);
+        pids
+    }
+
+    /// How long ago the process started.
+    pub fn age(pid: i32) -> Option<std::time::Duration> {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_micros(started(pid)?);
+        at.elapsed().ok()
     }
 }
 
@@ -711,6 +763,15 @@ mod sys {
             .collect()
     }
 
+    /// Not listed here: `valk doctor` looks for stray daemons on unix only.
+    pub fn pids() -> Vec<i32> {
+        Vec::new()
+    }
+
+    pub fn age(_: i32) -> Option<std::time::Duration> {
+        None
+    }
+
     /// No process groups on Windows (`agent` takes every descendant).
     pub fn group_of(_: i32) -> Option<i32> {
         None
@@ -799,6 +860,12 @@ mod sys {
 /// Elsewhere: no agent detection; sessions keep their spawn directory.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod sys {
+    pub fn pids() -> Vec<i32> {
+        Vec::new()
+    }
+    pub fn age(_: i32) -> Option<std::time::Duration> {
+        None
+    }
     pub fn cwd(_: i32) -> Option<std::path::PathBuf> {
         None
     }

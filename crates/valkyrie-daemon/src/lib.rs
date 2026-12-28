@@ -16,6 +16,7 @@ mod digest;
 mod disk;
 mod dispatch;
 mod docs;
+pub mod doctor;
 mod extract;
 mod facts;
 mod files;
@@ -456,6 +457,9 @@ struct Registry {
     /// The connected clients that said who they are in their `Hello`, by
     /// connection, for `valk upgrade` to name the ones left on an old build.
     clients: Mutex<HashMap<u64, ClientBuild>>,
+    /// Those of `clients` that run on this machine, by connection: one that came
+    /// over `valk bridge` names a pid and a binary of its own machine's.
+    local_clients: Mutex<HashSet<u64>>,
     next_conn: AtomicU64,
     /// The plan's quota as Claude Code's status line last said it (protocol 30),
     /// pushed with the queue, and where it's kept.
@@ -468,6 +472,8 @@ struct Registry {
     /// The disks running low on space (backlog #300), pushed with the queue, and
     /// the state folder, whose disk is one of those read.
     disk: watch::Sender<disk::Held>,
+    /// What's wrong with the install (backlog #373), pushed with the queue.
+    doctor: doctor::Doctor,
     /// The agents held back for want of memory (backlog #593), pushed with the
     /// queue, and what's kept to hold them.
     low_memory: watch::Sender<memory::Held>,
@@ -971,6 +977,7 @@ fn new_registry(
         plans: watch::Sender::new(quota::load_plans(&quota::plans_file(state_dir))),
         plans_file: quota::plans_file(state_dir),
         disk: watch::Sender::new(disk::Held::default()),
+        doctor: doctor::Doctor::load(restore::per_daemon(state_dir, &own_socket, "doctor")),
         low_memory: watch::Sender::new(None),
         memory: Mutex::default(),
         state_dir: state_dir.to_path_buf(),
@@ -987,6 +994,7 @@ fn new_registry(
         chain_fresh: Mutex::default(),
         in_review: Mutex::default(),
         clients: Mutex::default(),
+        local_clients: Mutex::default(),
         next_conn: AtomicU64::new(0),
     });
     // Now, before an upgrade can rename a new binary over this one's path.
@@ -1042,6 +1050,7 @@ async fn serve_forever(
     tokio::spawn(chat_life::watch_idle_chats(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
+    tokio::spawn(doctor::run(registry.clone()));
     tokio::spawn(recordings::run(registry.clone()));
     tokio::spawn(memory::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
@@ -1719,6 +1728,9 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 if let Some(client) = client
                     && matches!(client.kind.as_str(), "tui" | "web")
                 {
+                    if peer.is_some_and(|p| u32::try_from(p.pid()) == Ok(client.pid)) {
+                        registry.local_clients.locked().insert(conn);
+                    }
                     registry.clients.locked().insert(conn, client);
                 }
                 (
@@ -2242,6 +2254,8 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 (req, registry.ship_merged(dry_run, only, peer).await)
             }
             ClientMsg::FreeDisk { req } => (req, Ok(registry.free_disk().await)),
+            ClientMsg::Doctor { req, fix } => (req, registry.examine(fix, peer).await),
+            ClientMsg::HideFindings { req } => (req, registry.hide_findings(peer)),
             ClientMsg::PruneWorktrees {
                 req,
                 cwd,
@@ -2523,6 +2537,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
         registry.notice_viewers.fetch_sub(1, Ordering::Relaxed);
     }
     registry.clients.locked().remove(&conn);
+    registry.local_clients.locked().remove(&conn);
     writer.abort();
     ended
 }
@@ -2696,6 +2711,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     let mut quota = registry.quota.subscribe();
     let mut plans = registry.plans.subscribe();
     let mut disk = registry.disk.subscribe();
+    let mut doctor = registry.doctor.shown.subscribe();
     let mut memory = registry.low_memory.subscribe();
     let mut reports = registry.host.reports.subscribe();
     let mut jobs = registry.jobs.subscribe();
@@ -2744,6 +2760,12 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
         low: (**disk.borrow_and_update()).clone(),
     };
     if !send(disks(&mut disk)).await {
+        return;
+    }
+    let found = |doctor: &mut watch::Receiver<doctor::Held>| ServerMsg::Doctor {
+        findings: (**doctor.borrow_and_update()).clone(),
+    };
+    if !send(found(&mut doctor)).await {
         return;
     }
     let short = |memory: &mut watch::Receiver<memory::Held>| ServerMsg::Memory {
@@ -2797,6 +2819,10 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
             },
             changed = disk.changed() => match changed {
                 Ok(()) => disks(&mut disk),
+                Err(_) => return,
+            },
+            changed = doctor.changed() => match changed {
+                Ok(()) => found(&mut doctor),
                 Err(_) => return,
             },
             changed = reports.changed() => match changed {
