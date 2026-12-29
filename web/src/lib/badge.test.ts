@@ -6,6 +6,8 @@ describe("titleFor", () => {
     expect(titleFor(0)).toBe("Valkyrie");
     expect(titleFor(1)).toBe("(1) Valkyrie");
     expect(titleFor(12)).toBe("(12) Valkyrie");
+    expect(titleFor(7, "Backlog")).toBe("(7) Backlog · Valkyrie");
+    expect(titleFor(0, "Backlog")).toBe("Backlog · Valkyrie");
   });
 });
 

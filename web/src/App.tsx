@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Backlog, ItemEditor } from "./components/Backlog";
 import { DecisionList } from "./components/DecisionList";
@@ -23,7 +23,9 @@ import { SessionView } from "./components/SessionView";
 import { MAC, useDesktop, useWide } from "./components/Terminal";
 import { chord, chordTarget } from "./lib/chords";
 import { useSectionKeys } from "./lib/sectionKeys";
-import { showNeeds } from "./lib/badge";
+import { showNeeds, showPage } from "./lib/badge";
+import { findItem, itemAddress } from "./lib/itemLink";
+import { pageName } from "./lib/pageName";
 import { isRecord, RecordCard, useAttention, type RecordItem } from "./components/Attention";
 import { needsCount, unblocking, waitingSessions } from "./lib/attention";
 import { follow, typingIn } from "./lib/follow";
@@ -38,13 +40,13 @@ import { Settings } from "./components/Settings";
 import { OfflineBanner } from "./components/states";
 import { Toast } from "./components/Toast";
 import { Rail, TabBar, type NavKey } from "./components/Nav";
-import { close, connect, findSession, open, pickHost, pickJobsHost, useApp } from "./store";
+import { close, connect, findSession, itemsOn, open, pickHost, pickJobsHost, useApp } from "./store";
 import { getJson } from "./lib/api";
 import { keyed } from "./lib/input";
 import { setPacks, type Pack } from "./lib/theme";
 import { pageTransition } from "./lib/glide";
 
-type Route =
+export type Route =
   | { page: "inbox" }
   | { page: "chat" }
   | { page: "chat-session"; id: number; host: string }
@@ -177,7 +179,14 @@ const depth = (r: Route) => (TOP.has(r.page) ? 0 : r.page === "review" ? 2 : 1);
 export function App() {
   const token = useApp((s) => s.token);
   const status = useApp((s) => s.status);
-  const [at, setAt] = useState(route);
+  const [raw, setAt] = useState(route);
+  // An item's address has its number (#725): which item that is, its host's items say.
+  // Once known it stays, if the item then moves to another repository and number.
+  const named = useApp((s) => (raw.page === "item" && raw.ref ? (findItem(raw.ref, itemsOn(s, raw.host))?.id ?? 0) : 0));
+  const found = useRef({ raw, id: named });
+  if (found.current.raw !== raw || !found.current.id) found.current = { raw, id: named };
+  const itemId = found.current.id;
+  const at = useMemo<Route>(() => (raw.page === "item" && raw.ref ? { ...raw, id: itemId } : raw), [raw, itemId]);
   const atRef = useRef(at);
   atRef.current = at;
   // With the room for it, the session list stays beside the open session.
@@ -197,6 +206,23 @@ export function App() {
     if (!jobThing) pickHost(thingHost);
     else if (useApp.getState().jobsPicked !== ALL) pickJobsHost(thingHost);
   }, [thingHost, hostKnown, jobThing]);
+
+  // An item's address shows its number, however it was opened: an id's turns into
+  // it in place, so Back and old links are none the wiser.
+  const address = useApp((s) => {
+    if (at.page !== "item" || !at.id) return null;
+    const items = itemsOn(s, at.host);
+    const item = items.find((i) => i.id === at.id);
+    return item ? itemAddress(item, items, at.host, at.edit) : null;
+  });
+  useEffect(() => {
+    if (address === null || at.page !== "item" || location.hash === address) return;
+    // Already on the way to another page: that address isn't this item's to change.
+    const now = parseThing(location.hash);
+    if (now?.page !== "item" || now.host !== at.host || now.edit !== at.edit) return;
+    const id = now.ref && raw.page === "item" && now.ref.folder === raw.ref?.folder && now.ref.number === raw.ref.number ? at.id : now.id;
+    if (id === at.id) history.replaceState(history.state, "", address);
+  }, [address, at, raw]);
 
   // The session the right pane opened by itself (#248), while it's followed.
   const followed = useRef<{ pending: number | null; id: number | null }>({ pending: null, id: null });
@@ -246,7 +272,7 @@ export function App() {
     if (!heading) return;
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
-  }, [at]);
+  }, [raw]);
 
   useEffect(() => {
     if (token) connect();
@@ -305,6 +331,8 @@ export function App() {
   const waitingNow = useRef<number[]>([]);
   waitingNow.current = waitingSessions(attn);
   useEffect(() => showNeeds(paired ? needs : 0), [paired, needs]);
+  const name = useApp((s) => pageName(at, s, location.hash));
+  useEffect(() => showPage(paired ? name : null), [paired, name]);
   useEffect(() => {
     if (!desktop || !paired) return;
     const onKey = (e: KeyboardEvent) => {

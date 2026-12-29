@@ -285,6 +285,53 @@ describe("what waits on you", () => {
   });
 });
 
+describe("the browser tab's name (#725)", () => {
+  it("is the page's, or the thing open on it, with the count in front", async () => {
+    await open({ size: "desktop", sessions: [agent(1, { name: "login" })], queue: [waits(1)], at: "#/backlog" });
+    expect(document.title).toBe("(1) Backlog · Valkyrie");
+    await go("#/memory/skills");
+    expect(document.title).toBe("(1) Skills · Valkyrie");
+    await go("#/s/1");
+    expect(document.title).toBe("(1) login · Valkyrie");
+    await go("#/s/1/review");
+    expect(document.title).toBe("(1) Changes in login · Valkyrie");
+    await go("#/job/news");
+    expect(document.title).toBe("(1) news · Valkyrie");
+    await page.push(page.home, { t: "items", items: [item(483, { number: 461, project: "/r/valkyrie", title: "Login loops" })] });
+    await go("#/backlog/483");
+    expect(document.title).toBe("(1) #461 Login loops · Valkyrie");
+  });
+});
+
+describe("an item's address (#725)", () => {
+  const ITEMS = [item(483, { number: 461, project: "/r/valkyrie", title: "Login loops" }), item(461, { number: 3, project: "/r/other", title: "Not this one" })];
+
+  it("by its old id opens the same item, and shows its number, without a step in the history", async () => {
+    await open({ size: "desktop", at: "#/backlog/483" });
+    expect(page.hash()).toBe("#/backlog/483");
+    const steps = history.length;
+    await page.push(page.home, { t: "items", items: ITEMS });
+    await settle();
+    expect([heading(), page.hash(), history.length]).toEqual(["Edit #461", "#/backlog/valkyrie/461", steps]);
+  });
+
+  it("by its number opens it once its host's items are here", async () => {
+    await open({ size: "desktop", at: "#/backlog/valkyrie/461" });
+    await page.push(page.home, { t: "items", items: ITEMS });
+    await settle();
+    expect([heading(), screen.getByDisplayValue("Login loops").tagName, page.hash()]).toEqual(["Edit #461", expect.any(String), "#/backlog/valkyrie/461"]);
+  });
+
+  it("follows the item to another repository while it's open", async () => {
+    await open({ size: "desktop", at: "#/backlog/valkyrie/461" });
+    await page.push(page.home, { t: "items", items: ITEMS });
+    await settle();
+    await page.push(page.home, { t: "items", items: [{ ...ITEMS[0], number: 4, project: "/r/other" }, ITEMS[1]] });
+    await settle();
+    expect([heading(), page.hash()]).toEqual(["Edit #4", "#/backlog/other/4"]);
+  });
+});
+
 describe("a session that ended", () => {
   it("takes its page with it once it leaves the list", async () => {
     await open({ size: "desktop", sessions: [agent(1)], at: "#/s/1" });
@@ -403,6 +450,6 @@ it("keeps the composer in the pane, and the badge off, with only offers to start
   await page.push(page.home, { t: "items", items: [], launches: [{ id: 3, project: "/r/api", item: 30, number: 12, title: "Login", agent: "codex", why: "next", made: NOON / 1000 }] });
   await settle();
   expect(pane()!.textContent).toContain("What's next?");
-  expect(document.title).toBe("Valkyrie");
+  expect(document.title).toBe("Home · Valkyrie");
   expect(document.querySelector(".nav-badge")).toBeNull();
 });
