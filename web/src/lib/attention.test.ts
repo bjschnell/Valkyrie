@@ -144,6 +144,10 @@ describe("moves (#359)", () => {
     const draft = mv("approve", "accept intent for #12", { to: "item", id: 12 });
     expect(moveDo(draft)).toBeNull();
     expect(moveOpens(draft)).toBe("Read intent");
+    // A bug nobody could reproduce opens the item, where what was tried is (#735).
+    const lost = mv("answer", "couldn't reproduce #12", { to: "item", id: 12 });
+    expect(moveDo(lost)).toBeNull();
+    expect(moveOpens(lost)).toBe("Show item");
     expect(moveOpens(mv("ship", "ship #12", { to: "item", id: 12 }))).toBe("Show item");
     expect(moveDo(mv("answer", "answer: pnpm?", { to: "session", id: 3 }))).toBeNull();
   });

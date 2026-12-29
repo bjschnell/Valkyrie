@@ -1172,7 +1172,12 @@ count: number,
 /**
  * Each kind recorded, in `StepKind::ALL`'s order.
  */
-stands?: Array<StepStands>, };
+stands?: Array<StepStands>, 
+/**
+ * An agent couldn't reproduce it, and nothing was recorded since (backlog #735):
+ * read it through `Item::unreproduced`.
+ */
+unreproduced?: Unreproduced | null, };
 
 /**
  * One scheduled job, as the user defined it.
@@ -2936,6 +2941,28 @@ reports?: Place | null,
  * `reports` or the folder; a client's value is ignored.
  */
 place: Place, };
+
+/**
+ * A bug an agent couldn't reproduce, back with the user until something follows it.
+ */
+export type Unreproduced = { 
+/**
+ * The `WorkStep.id` that says so.
+ */
+step: number, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, 
+/**
+ * What was tried, cut short.
+ */
+tried: string, 
+/**
+ * How many sessions were on the item then, and the daemon `boot` they're of: a
+ * launch since is somebody trying again.
+ */
+sessions: number, boot: number, };
 
 /**
  * What the PR poll last read of a pull request it watches (backlog #181,

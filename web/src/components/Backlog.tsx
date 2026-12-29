@@ -1230,9 +1230,10 @@ function ItemReader({ id, host, order, onClose }: { id: number; host: string; or
 }
 
 /** An item's own page, where there's no board beside it: its form, or the item to read
- * when it carries an intent (#731), which the form doesn't show. */
+ * when it carries an intent (#731) or nobody could reproduce it (#735), which the form
+ * doesn't show. */
 export function ItemPage({ id, host, edit }: { id: number | null; host: string; edit: boolean }) {
-  const has = useApp((s) => itemsOn(s, host).some((i) => i.id === id && (i.intent || i.intent_draft)));
+  const has = useApp((s) => itemsOn(s, host).some((i) => i.id === id && (i.intent || i.intent_draft || i.steps?.unreproduced)));
   // It stays to be read once its draft is discarded.
   const read = useRef(false);
   read.current = !edit && (read.current || has);

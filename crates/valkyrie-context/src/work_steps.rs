@@ -12,7 +12,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use valkyrie_proto::work_step::standing;
 use valkyrie_proto::{
-    Item, ItemSteps, NewStep, StepApproval, StepKind, StepOutcome, StepProof, StepSession, WorkStep,
+    Item, ItemSteps, NewStep, StepApproval, StepKind, StepOutcome, StepProof, StepSession,
+    Unreproduced, WorkStep,
 };
 
 /// The most of a command's output kept: its end, where a test run says how it went.
@@ -21,6 +22,8 @@ const MAX_LINES: usize = 60;
 /// Longest pasted proof, and longest word on a step.
 const MAX_TEXT: usize = 4000;
 const MAX_NOTE: usize = 1000;
+/// Of what was tried, on the item itself.
+const MAX_TRIED: usize = 200;
 const MAX_COMMAND: usize = 500;
 const MAX_LABEL: usize = 40;
 const MAX_CHECK: usize = 500;
@@ -47,7 +50,7 @@ pub struct Recorded {
 }
 
 impl Backlog {
-    fn steps_dir(&self, id: u32) -> PathBuf {
+    pub(crate) fn steps_dir(&self, id: u32) -> PathBuf {
         let files = self.base.join("files");
         files.join(format!("{id:04}")).join("steps")
     }
@@ -169,11 +172,27 @@ impl Backlog {
         item.steps = Some(ItemSteps {
             count: recorded.count,
             stands: standing(&recorded.steps),
+            unreproduced: unreproduced(&recorded, &item),
         });
         item.updated = now;
         self.write(&item)?;
         Ok(item)
     }
+}
+
+/// What the last record leaves with the user, if it's that the bug couldn't be
+/// reproduced. Any step after it, or the user's answer to it, takes it off them.
+fn unreproduced(recorded: &Recorded, item: &Item) -> Option<Unreproduced> {
+    let last = recorded.steps.last()?;
+    let ended = last.kind == StepKind::Reproduce && last.outcome == StepOutcome::Couldnt;
+    let answered = recorded.answers.iter().any(|a| a.step == last.id);
+    (ended && !answered).then(|| Unreproduced {
+        step: last.id,
+        at: last.at,
+        tried: clip(&one_line(&last.note), MAX_TRIED),
+        sessions: item.sessions.len() as u32,
+        boot: item.boot,
+    })
 }
 
 /// The step's folder, for this user only, as the attachments' are.

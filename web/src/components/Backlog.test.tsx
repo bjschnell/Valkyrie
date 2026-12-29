@@ -675,6 +675,17 @@ describe("an intent", () => {
   };
   const press = async (name: string) => (await page.user.click(button(name)!), await page.pass());
 
+  it("or not, a bug nobody could reproduce opens to its steps, not its form (#735)", async () => {
+    const unreproduced = { step: 1, at: S, tried: "Firefox", sessions: 1, boot: 1 };
+    const stands = [{ kind: "reproduce", state: "couldnt", step: 1, at: S, by: "claude" }];
+    await alone({ kind: "bug", steps: { count: 1, stands, unreproduced } });
+    expect(document.querySelector(".work-steps")!.textContent).toContain("Reproduce");
+    expect(button("Edit")).toBeTruthy();
+    closePage();
+    await alone({ kind: "bug", steps: { count: 1, stands } });
+    expect(document.querySelector(".work-steps")).toBeNull();
+  });
+
   it("isn't mentioned on an item without one", async () => {
     await show({});
     expect(card()!.textContent).not.toMatch(/intent/i);

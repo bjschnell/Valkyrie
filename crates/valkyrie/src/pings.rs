@@ -302,9 +302,14 @@ fn read_log(
                 if p["hook_event_name"] == "Stop" && p["agent_id"].is_null() {
                     turn_wrap(out, &mut nudged, stem, t, since_ms, &p["valk_turn"]);
                 }
-                if p["hook_event_name"] == "Stop" && p["valk_continued"]["template"] == "wrap" {
-                    // The wrap-up nudge (backlog #357): not a turn end, and no
-                    // policy's doing.
+                if p["hook_event_name"] == "Stop"
+                    && matches!(
+                        p["valk_continued"]["template"].as_str(),
+                        Some("wrap" | "steps")
+                    )
+                {
+                    // The wrap-up nudge (backlog #357) or the ask for missing steps
+                    // (#735): not a turn end, and no policy's doing.
                     last_end = None;
                 } else if p["hook_event_name"] == "Stop" && !p["valk_continued"].is_null() {
                     // A stop a policy answered for you: not a turn end,
@@ -1202,6 +1207,7 @@ mod tests {
         };
         let turn = |worked, wrapped, nudged, after| json!({"worked": worked, "wrapped": wrapped, "nudged": nudged, "after_block": after});
         let wrap = json!({"template": "wrap"});
+        let steps = json!({"template": "steps", "item": 1, "missing": ["tests"]});
         write_log(
             &dir,
             "5-1",
@@ -1211,7 +1217,7 @@ mod tests {
                 stop(2000, turn(true, false, true, false), wrap.clone()),
                 stop(2100, turn(true, true, false, true), Value::Null),
                 // Nudged, and didn't.
-                stop(3000, turn(true, false, true, false), wrap),
+                stop(3000, turn(true, false, true, false), steps),
                 stop(3100, turn(true, false, false, true), Value::Null),
                 // No work: not counted.
                 stop(4000, turn(false, false, false, false), Value::Null),

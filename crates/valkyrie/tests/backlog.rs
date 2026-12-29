@@ -1283,7 +1283,8 @@ fn a_step_keeps_its_proof_across_a_daemon_restart() {
     for said in [
         "reproduce: not reported",
         "failing-test: failed, as it should (by ",
-        "    $ sh -c echo boom; exit 4",
+        "    $ sh -c 'echo boom; exit 4'",
+        "    not seen passing yet",
         "tests: passed (by ",
     ] {
         assert!(out.contains(said), "{said}\n{out}{err}");
