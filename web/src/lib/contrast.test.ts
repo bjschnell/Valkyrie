@@ -73,4 +73,17 @@ describe("theme contrast", () => {
       expect(fails).toEqual([]);
     });
   }
+
+  // The Chat/Terminal switch sat on --raised, which Solarized Light draws as its track (#711).
+  it("the selected half of a switch stands out from its track in every look", () => {
+    expect(css.match(/\.modes button\.on \{([^}]*)\}/)?.[1]).toContain("background: var(--seg-on)");
+    const mix = Number(css.match(/--seg-on: color-mix\(in srgb, var\(--fg\) (\d+)%, var\(--raised\)\)/)?.[1]) / 100;
+    const at = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
+    const selected = (t: Record<string, string>) =>
+      `#${[1, 3, 5].map((i) => Math.round(at(t.fg, i) * mix + at(t.raised, i) * (1 - mix)).toString(16).padStart(2, "0")).join("")}`;
+    const faint = Object.entries(all)
+      .map(([look, t]) => [look, ratio(look === "default" ? t["seg-on"] : selected(t), t.surface)] as const)
+      .filter(([, r]) => !(r >= 1.15));
+    expect(faint).toEqual([]);
+  });
 });
