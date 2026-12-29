@@ -27,6 +27,10 @@ pub fn no_home() -> PathBuf {
 /// Nor does it get the user's home: the shells tests type into saved it all to the
 /// real `~/.bash_history` (backlog #561). `HISTFILE` and the rest would lead a shell
 /// back there past `HOME`.
+///
+/// Nor does it read this machine's memory: a daemon that did would hold the test's
+/// agents back whenever the machine is low (backlog #740). A test about that sets a
+/// `VALK_MEMINFO` of its own.
 pub fn outside_session(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
     for (key, _) in std::env::vars_os() {
@@ -35,7 +39,9 @@ pub fn outside_session(program: impl AsRef<OsStr>) -> Command {
         }
     }
     let state = std::env::temp_dir().join(format!("valk-no-state-{}", std::process::id()));
-    cmd.env("XDG_STATE_HOME", state).env("HOME", no_home());
+    cmd.env("XDG_STATE_HOME", state)
+        .env("HOME", no_home())
+        .env("VALK_MEMINFO", no_home().join("meminfo"));
     for key in [
         "HISTFILE",
         "ZDOTDIR",
