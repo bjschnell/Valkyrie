@@ -24,6 +24,7 @@ valk todo note -i 9 "seen: Y"   # an agent on other work: shown on #9, kept out 
 valk todo step tests -- cargo test  # run it, and keep how it ended as proof on the item
 valk todo step mockup --skip "only a label changed"  # a step left out, and why
 valk todo return 5         # back to the backlog: stops its sessions, keeps the branch and worktree
+valk todo intent 5         # what it's for and when it's done; --set writes it, --accept takes an agent's draft
 valk todo accept 5         # also: show, drop, reopen, rm
 ```
 
@@ -134,6 +135,21 @@ it), a check when it's done. The words by it say more: `Running 12m, tests 41/50
 Flow reads an open pull request's checks, so there they say `PR #523 open`. Design and In progress are what the agent last said in a wrap-up; PR open and Done are
 checked.
 
+With many agents at once, switch Flow to **tiles** (Rows / Tiles on the web, `t` in both;
+each remembers your last choice). Every running agent has a tile, in the same groups as
+the rows:
+
+- One that needs you, is blocked or stopped is large and in color, with its words, and
+  comes first in its group; groups with one come before the rest.
+- The others are small: the state's icon, the item's number and how far through the four
+  stages it is. Hovering on the web, or selecting it in the TUI, says the rest.
+- A finished item is green: an outline on the web, the whole tile in the TUI. An item on
+  its own stays until you prompt its agent again or close the session; a feature keeps its
+  three newest.
+- An agent on no backlog item is under **No backlog item**, with its state and no stage.
+
+An agent's tile follows it to the item it takes next. Chats and plain shells have none.
+
 A feature's branches fan out from its **feature orchestrator**: an agent on the feature's own
 item, which drives the agents on its pieces. It's off until you start one (Start on
 the web, `↩` or `L` on its row in the TUI, or `valk todo launch N` on the feature),
@@ -184,3 +200,26 @@ filed along the way), with where each stands and a tally of the required ones,
 close it ([close-out](usage.md#where-each-agent-got-to)). In the TUI it sits above the
 screen in the detail beside the list (or on its own screen when narrow); in the
 web app it's the line under a session's name, which opens to the list.
+
+### What an item is for
+
+An item can carry an **intent**, so the agent that builds it and you agree on what you'll
+get. It has five parts, each optional: **Why**, **What you'll see**, **Done when** (a
+list, each line a separate check), **Not doing** and **Assumed**. The words you wrote the
+item down in stay as they are, above it, and an item without an intent works as before.
+
+- **Write one** with **Write an intent** on the item's Edit page in the web app, `I` in the
+  TUI's backlog (it opens your editor), or `valk todo intent N --set "$(cat intent.txt)"`.
+  **Edit intent** on the card changes it in place.
+- **It goes in the brief** of the agent you start on the item, on a piece of it, and of the
+  one that reviews its pull request.
+- **An agent's intent is a draft** until you accept it. No brief has it, and other agents
+  see that one waits, not what it says. It's a row in Needs you, which opens the item to
+  read. Then **Accept intent**, **Edit intent** (saving accepts it as you wrote it) or
+  **Discard intent**; in the TUI `a`, `I`, and `D` twice. If the agent changed it after
+  you read it, Valkyrie refuses and shows you the new one.
+- **Accepting an item doesn't accept its draft.** On a proposed item, `a` and **Accept
+  item** take the item; the draft is asked about after that.
+
+A "Done when:" list already in an item's own words counts as its checks until it has an
+intent with some.

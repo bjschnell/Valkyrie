@@ -672,7 +672,8 @@ impl Registry {
     fn compute_moves(&self) -> Vec<valkyrie_proto::Move> {
         use valkyrie_context::moves::{Live, Running};
         use valkyrie_proto::{AgentState as S, StepAction};
-        let led = self.led(&self.backlog.locked().load());
+        let items = self.backlog.locked().load();
+        let led = self.led(&items);
         let running: Vec<Running> = self
             .listed()
             .iter()
@@ -702,7 +703,11 @@ impl Registry {
                 }
             })
             .collect();
-        valkyrie_context::moves::live(&running)
+        let mut moves = valkyrie_context::moves::live(&running);
+        moves.extend(valkyrie_context::moves::drafts(&items));
+        // Stable: most urgent first, each kind in the order it came.
+        moves.sort_by_key(|m| m.kind);
+        moves
     }
 
     /// Session `id`. One just starting is waited for: its own program, a hook of
@@ -1899,7 +1904,11 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 reply(&out, req, Ok(Reply::Done)).await;
                 if queue_watch.is_none() {
                     // Proposals as `Decisions` gives them: an agent sees their titles.
-                    let agent = registry.caller(peer).agent.is_some();
+                    let caller = registry.caller(peer);
+                    let agent = caller
+                        .agent
+                        .is_some()
+                        .then(|| caller.session.as_ref().map(|s| s.id));
                     queue_watch = Some(tokio::spawn(forward_queue(
                         registry.clone(),
                         agent,
@@ -2534,6 +2543,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 continue;
             }
         };
+        let result = result.map(|r| registry.hide_drafts(r, peer));
         reply(&out, req, result).await;
     };
     for a in attachments {
@@ -2720,7 +2730,11 @@ fn spawn_with(
 /// Pushes the queue to one connection: the current one, then every change, and the
 /// decisions waiting on review likewise. Only the latest of each matters, so a slow
 /// client simply skips intermediate ones.
-async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
+///
+/// `agent` is set when an agent is watching, to its session: it reads no proposal's
+/// text, and no draft intent but its own (ADR-0007).
+async fn forward_queue(registry: Arc<Registry>, agent: Option<Option<SessionId>>, out: Out) {
+    let boot = registry.boot;
     let mut rx = registry.queue.subscribe();
     let mut proposals = registry.proposals.subscribe();
     let mut backlog = registry.items.subscribe();
@@ -2735,7 +2749,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     drop(registry);
     let send = async |msg| out.send(Arc::new(msg)).await.is_ok();
     let held = |mut items: Vec<valkyrie_proto::Decision>| {
-        if agent {
+        if agent.is_some() {
             items.iter_mut().for_each(context::withhold);
         }
         items
@@ -2756,12 +2770,19 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
         return;
     }
     // Items and launch offers go together: an offer names its item.
-    let both =
-        |backlog: &mut watch::Receiver<backlog::Items>,
-         launches: &mut watch::Receiver<dispatch::Launches>| ServerMsg::Items {
-            items: (**backlog.borrow_and_update()).clone(),
+    let both = |backlog: &mut watch::Receiver<backlog::Items>,
+                launches: &mut watch::Receiver<dispatch::Launches>| {
+        let mut items = (**backlog.borrow_and_update()).clone();
+        if let Some(reader) = agent {
+            for i in &mut items {
+                valkyrie_context::intent::withhold(i, reader, boot);
+            }
+        }
+        ServerMsg::Items {
+            items,
             launches: (**launches.borrow_and_update()).clone(),
-        };
+        }
+    };
     if !send(both(&mut backlog, &mut launches)).await {
         return;
     }

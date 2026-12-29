@@ -16,6 +16,7 @@ pub mod disk;
 pub mod docs;
 pub mod doctor;
 pub mod flow;
+pub mod intent;
 pub mod ipc;
 pub mod job;
 pub mod labels;
@@ -34,6 +35,7 @@ pub mod screen;
 pub mod search;
 pub mod supervisor;
 pub mod themes;
+pub mod tiles;
 #[cfg(test)]
 mod ts;
 pub mod wiki;
@@ -70,6 +72,7 @@ pub use docs::{
     NewDoc, SessionFile,
 };
 pub use doctor::Finding;
+pub use intent::Intent;
 pub use job::{
     Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, RunUsage, SpecField,
     Trigger,

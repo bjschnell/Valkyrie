@@ -5196,6 +5196,76 @@ html.with-tabs .offline-banner {
   margin-top: 0;
 }
 
+/* What an item is for (#731), under your words: an agent's draft wears the accent. */
+.intent {
+  margin: var(--space-3) 0;
+}
+
+.item-read .intent {
+  margin: 0;
+}
+
+.intent-draft {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--accent);
+}
+
+.intent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.intent-by {
+  font-weight: 400;
+}
+
+.intent-say {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.intent dl,
+.intent ul {
+  margin: 0;
+}
+
+.intent dt {
+  margin-top: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.intent dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.intent ul {
+  padding-left: 1.1em;
+}
+
+.intent .field {
+  margin-top: var(--space-3);
+}
+
+.intent-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.intent-write {
+  align-self: flex-start;
+}
+
 .item-dock {
   flex-direction: row;
 }
@@ -9252,6 +9322,106 @@ html.with-tabs .composer-phone {
 }
 .flow-alone .flow-branch {
   height: 86px;
+}
+
+/* Flow as tiles (#483). A large tile is yours to act on, or has stopped; the rest stay
+ * small and grey but for their icon, and a finished one has a green edge. */
+.flow-view {
+  margin-left: auto;
+}
+.flow-tiles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.flow-tiles .flow-panel {
+  padding: var(--space-3) var(--space-4) var(--space-4);
+}
+.flow-tiles .flow-head {
+  margin-bottom: var(--space-3);
+}
+.flow-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  grid-auto-flow: row dense;
+  gap: var(--space-2);
+}
+.flow-tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  gap: var(--space-15) var(--space-2);
+  min-width: 0;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-25);
+  border: 1.5px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--page);
+  text-align: left;
+}
+.flow-tile.flow-done {
+  border-color: var(--state);
+}
+.flow-tile.wide {
+  grid-column: span 2;
+}
+.flow-tile.loud {
+  grid-column: span 3;
+  min-height: 60px;
+  border-color: var(--state);
+  background: color-mix(in srgb, var(--state) 12%, var(--page));
+}
+.flow-tile.picked {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+@media (hover: hover) {
+  .flow-tile:hover .flow-tile-name,
+  .flow-tile:hover strong {
+    color: var(--accent);
+  }
+}
+.flow-tile-name,
+.flow-tile-says > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flow-tile-name {
+  font: var(--type-mono);
+  color: var(--soft);
+}
+.flow-tile-says {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.flow-tile-says strong {
+  font: var(--type-row);
+}
+.flow-tile-says .flow-line {
+  position: static;
+}
+.flow-tile-bar {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 2px;
+}
+.flow-tile-bar span {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--seg-on);
+}
+.flow-tile-bar .on {
+  background: var(--muted);
+}
+/* Too narrow for three of the small ones side by side. */
+@media (max-width: 359px) {
+  .flow-tile.loud {
+    grid-column: 1 / -1;
+  }
 }
 
 /* One narrow column: the orchestrator on top, a trunk down the side, and each

@@ -161,6 +161,7 @@ export const PAGE_KEYS = {
     l: "In Features, go to the list, the tree",
     Enter: "Open it (in Flow, on a feature with no feature orchestrator: start one)",
     Escape: "Close it, or unpick",
+    t: "In Flow, tiles or rows",
     n: "Write an item down",
     a: "Write an item down",
     q: "Back to Home",

@@ -74,7 +74,7 @@ export interface Seen {
 
 const closed = (i: Item) => i.status === "shipped" || i.status === "dropped";
 /** Under way: started or with a pull request, accepted, and not finished. */
-const inFlight = (i: Item) => (i.status === "open" || agentFiled(i)) && (!!i.pr || !!i.sessions?.length);
+export const inFlight = (i: Item) => (i.status === "open" || agentFiled(i)) && (!!i.pr || !!i.sessions?.length);
 
 /** Every panel: the features first, then the items on their own, each in the order
  * to work them. */
@@ -172,7 +172,7 @@ export function aheadWord(i: Item, items: Item[]): string {
 const joinedAt = (i: Item, session: number) => i.joined?.find(([s]) => s === session)?.[1] ?? 0;
 
 /** Whether `session` is on `item` now, rather than gone on to one it joined later. */
-const stillOn = (item: Item, session: number, seen: Seen) =>
+export const stillOn = (item: Item, session: number, seen: Seen) =>
   !seen.items.some(
     (i) =>
       i.id !== item.id &&
@@ -236,7 +236,7 @@ export function workState(item: Item, items: Item[], sessions: SessionInfo[], bo
 /** The supervisor's flags in a queue, by session. */
 export const flagsIn = (queue: QueueItem[]) => new Map(queue.flatMap((q) => (q.flag ? [[q.session, q.flag.reason] as const] : [])));
 
-function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
+export function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
   const made = (stage: number, state: FlowState, detail: string, since: number | null = null): Branch => ({
     item,
     session: live,
@@ -280,40 +280,45 @@ function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch {
     return made(stage, state, detail);
   }
   const say = (state: FlowState, detail: string) => made(stage, state, detail, on.status.since_ms);
-  const summary = on.status.summary ?? "";
-  const flag = seen.flags.get(on.id);
+  const now = midTurn(on, wrap?.stage === "verifying", seen);
+  if (now) return say(...now);
+  const asks = work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined;
+  const you = asks?.find((y) => !mergeWaits(y, item, seen));
+  if (you && work?.side === "asked_you") return say("needs", you);
+  const pr = ofPr();
+  if (pr?.[0] === "blocked") return say(...pr);
+  if (you) return say("needs", you);
+  if (pr) return say(...pr);
+  if (work?.side === "stalled") return say("stopped", work.line.replace(/^(stalled: )+/, ""));
+  return item.pr_closed ? say("stopped", CLOSED) : say("review", "its turn ended");
+}
+
+/** What a session's own state says, whatever it works on; null once its turn ended. */
+export function midTurn({ id, status, report }: SessionInfo, checking: boolean, seen: Seen): [FlowState, string] | null {
+  const summary = status.summary ?? "";
+  if (status.state === "needs_input") return ["needs", summary || "answer its question"];
   // What's stuck comes first, a turn running or not: only a dialog is before it.
-  if (flag && on.status.state !== "needs_input") return say("blocked", flag);
-  switch (on.status.state) {
+  const flag = seen.flags.get(id);
+  if (flag) return ["blocked", flag];
+  switch (status.state) {
     case "working":
-      return say("working", on.report ?? (wrap?.stage === "verifying" ? "verifying" : ""));
-    case "needs_input":
-      return say("needs", summary || "answer its question");
+      return ["working", report ?? (checking ? "verifying" : "")];
     case "blocked":
-      return say("blocked", summary);
+      return ["blocked", summary];
     case "paused":
-      return say("waiting", "rate limit to reset");
+      return ["waiting", "rate limit to reset"];
     case "stale":
-      return say("stopped", "no output");
+      return ["stopped", "no output"];
     case "interrupted":
-      return say("stopped", "interrupted");
-    default: {
-      const asks = work?.you?.length ? work.you : wrap && !wrap.was ? wrap.you : undefined;
-      const you = asks?.find((y) => !mergeWaits(y, item, seen));
-      if (you && work?.side === "asked_you") return say("needs", you);
-      const pr = ofPr();
-      if (pr?.[0] === "blocked") return say(...pr);
-      if (you) return say("needs", you);
-      if (pr) return say(...pr);
-      if (work?.side === "stalled") return say("stopped", work.line.replace(/^(stalled: )+/, ""));
-      return item.pr_closed ? say("stopped", CLOSED) : say("review", "its turn ended");
-    }
+      return ["stopped", "interrupted"];
+    default:
+      return null;
   }
 }
 
 /** The words under a branch's circle: "Running 12m, tests 41/50", "You: merge PR
  * #523". `age` writes the time since a moment. */
-export function flowLine(b: Branch, age: (since: number) => string): string {
+export function flowLine(b: Pick<Branch, "state" | "detail" | "since">, age: (since: number) => string): string {
   const at = b.since === null ? "" : ` ${age(b.since)}`;
   const ago = at && `${at} ago`;
   const timed = (head: string) => (b.detail ? `${head}, ${b.detail}` : head);

@@ -41,6 +41,11 @@ fn closed(status: ItemStatus) -> bool {
 /// Every item, pushed to queue watchers with the queue.
 pub(crate) type Items = Arc<Vec<Item>>;
 
+/// What `moves::drafts` goes by, to tell when it would say something else.
+fn drafts(items: &[Item]) -> Vec<valkyrie_proto::Move> {
+    valkyrie_context::moves::drafts(items)
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -64,10 +69,35 @@ impl Registry {
         self.items.send_if_modified(|current| {
             let changed = **current != items;
             if changed {
+                // A draft intent written or settled is a move, or no longer one.
+                if drafts(current) != drafts(&items) {
+                    self.host.changed.notify_one();
+                }
                 *current = Arc::new(items);
             }
             changed
         });
+    }
+
+    /// `reply` without the draft intents its reader mustn't see: an agent's reads
+    /// none but its own (ADR-0007). Every answered request goes through here, so one
+    /// that returns an item can't forget to.
+    pub(crate) fn hide_drafts(&self, mut reply: Reply, peer: Option<Peer>) -> Reply {
+        let items: &mut [Item] = match &mut reply {
+            Reply::Item { item, .. } => std::slice::from_mut(&mut **item),
+            Reply::Items { items, .. } => items,
+            _ => return reply,
+        };
+        if items.iter().any(|i| i.intent_draft.is_some()) {
+            let caller = self.caller(peer);
+            if caller.agent.is_some() {
+                let reader = caller.session.as_ref().map(|s| s.id);
+                for i in items {
+                    valkyrie_context::intent::withhold(i, reader, self.boot);
+                }
+            }
+        }
+        reply
     }
 
     /// Keeps on `session`'s item whether it ended partway, once, as it ends: with
@@ -218,6 +248,10 @@ impl Registry {
                 ItemChange::Return => caller.vouch("returning a backlog item")?,
                 // Even one it filed: the order is the user's, as priority is.
                 ItemChange::Place { .. } => caller.vouch("moving a backlog item in its lane")?,
+                // An agent's is only ever a draft, kept as one below.
+                ItemChange::Intent { .. } => {}
+                ItemChange::AcceptIntent { .. } => caller.vouch("accepting an intent")?,
+                ItemChange::DiscardIntent { .. } => caller.vouch("discarding a draft intent")?,
                 ItemChange::Status { status } => caller.vouch(match (current.status, status) {
                     (ItemStatus::Proposed, ItemStatus::Open) => "accepting a backlog item",
                     (_, ItemStatus::Shipped) => "shipping a backlog item",
@@ -229,7 +263,13 @@ impl Registry {
                 ItemChange::Return => self.holders(&current, None),
                 _ => Vec::new(),
             };
-            let item = backlog.change(id, &change, now_secs())?;
+            let item = match (&change, &caller.agent) {
+                (ItemChange::Intent { intent, .. }, Some(by)) => {
+                    let session = caller.session.as_ref().map(|s| s.id);
+                    backlog.draft_intent(id, intent, by, session, self.boot, now_secs())?
+                }
+                _ => backlog.change(id, &change, now_secs())?,
+            };
             drop(backlog);
             for s in running {
                 // Gone already is as good as stopped.
@@ -1585,6 +1625,67 @@ mod tests {
         // Its guard dropped, whatever became of the launch: free again.
         assert!(take(false).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #731: the live push and every reply hide a draft from an agent that
+    /// didn't write it, and show the user it; the user's queue names it.
+    #[tokio::test]
+    async fn a_draft_intents_text_is_pushed_to_the_user_and_no_other_agent() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-draft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let id = {
+            let b = registry.backlog.locked();
+            let new = NewItem {
+                title: "x".into(),
+                ..Default::default()
+            };
+            let id = b.add(&new, "human", 1).unwrap().id;
+            let draft = valkyrie_proto::Intent {
+                why: "SECRET".into(),
+                ..Default::default()
+            };
+            b.draft_intent(id, &draft, "claude", Some(4), registry.boot, 2)
+                .unwrap();
+            id
+        };
+        registry.refresh_items();
+        for (reader, reads) in [
+            (None, true),
+            (Some(Some(4)), true),
+            (Some(Some(5)), false),
+            (Some(None), false),
+        ] {
+            let (out, mut got) = tokio::sync::mpsc::channel(32);
+            let task = tokio::spawn(crate::forward_queue(Arc::clone(&registry), reader, out));
+            let said = loop {
+                let msg = got.recv().await.expect("the items are pushed");
+                if matches!(*msg, valkyrie_proto::ServerMsg::Items { .. }) {
+                    break serde_json::to_string(&*msg).unwrap();
+                }
+            };
+            task.abort();
+            assert_eq!(said.contains("SECRET"), reads, "{reader:?}: {said}");
+            assert!(said.contains("intent_draft"), "that one waits is no secret");
+        }
+        // With no peer to tell who asks, it's an agent's (fail closed).
+        for reply in [registry.items(), registry.note_item(id, "n", None).unwrap()] {
+            let said = serde_json::to_string(&registry.hide_drafts(reply, None)).unwrap();
+            assert!(!said.contains("SECRET"), "{said}");
+        }
+        let moves = registry.compute_moves();
+        assert_eq!(moves[0].text, "accept intent for #1", "{moves:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

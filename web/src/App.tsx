@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Backlog, ItemEditor } from "./components/Backlog";
+import { Backlog, ItemPage } from "./components/Backlog";
 import { DecisionList } from "./components/DecisionList";
 import { HistoryView } from "./components/History";
 import { ReportsView, ReportView } from "./components/Reports";
@@ -546,7 +546,7 @@ export function App() {
       )}
       {at.page === "report" && <ReportView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "doc" && <DocView key={`${at.key}@${at.host}`} docKey={at.key} host={at.host} />}
-      {at.page === "item" && <ItemEditor key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} />}
+      {at.page === "item" && <ItemPage key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} edit={at.edit ?? false} />}
       {at.page === "session" && <SessionView id={at.id} host={at.host} />}
       {at.page === "review" && <ReviewView id={at.id} host={at.host} />}
       {at.page === "run" && <ReviewRun />}

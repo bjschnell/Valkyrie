@@ -22,6 +22,7 @@ mod far;
 mod features;
 mod flow;
 mod history;
+mod intent;
 mod job_proposals;
 mod jobs;
 mod keys;
@@ -47,6 +48,7 @@ mod supervisor;
 mod switcher;
 mod term;
 mod theme;
+mod tiles;
 mod watch;
 mod webserver;
 mod wiki;
@@ -228,6 +230,7 @@ pub async fn run(
                 "A proposal was still open in your editor and wasn't accepted"
             }
             Edited::Reword { .. } => "A policy was still open in your editor and wasn't saved",
+            Edited::Intent { .. } => "An intent was still open in your editor and wasn't saved",
             Edited::MoveSummary { .. } => "A chat's move summary was still open in your editor",
         };
         eprintln!("{what}; what you wrote goes to {}", e.path.display());
@@ -4141,7 +4144,7 @@ impl App {
             ("1-9", "answer the selected ask with that choice"),
             ("a · d", "accept or allow · reject or deny"),
             ("x", "close, after a second x"),
-            ("r", "rename"),
+            ("r · I", "rename · a backlog item's intent, in your editor"),
             (
                 "f · F",
                 "watch a session or stop · Watch: them side by side",
@@ -4212,7 +4215,7 @@ impl App {
             ("z", "zoom"),
             ("/", "find a session"),
             ("p", "pane menu"),
-            ("r", "rename"),
+            ("r · I", "rename · a backlog item's intent, in your editor"),
             ("b", "backlog"),
             ("d", "decisions"),
             ("D", "its docs and files, beside it"),
@@ -7436,6 +7439,8 @@ impl App {
                 let still = match e.what {
                     Edited::Doc { .. } | Edited::MoveSummary { .. } => "",
                     Edited::Proposal { .. } => ", so it's still up for review",
+                    Edited::Intent { draft: Some(_), .. } => ", so the draft still waits",
+                    Edited::Intent { draft: None, .. } => "",
                     Edited::Reword { .. } => ", so it reads as it did",
                 };
                 // An editor that forks into the background ends at once, unchanged.
@@ -7445,6 +7450,9 @@ impl App {
                 Edited::Doc { key, base } => self.save_doc(key, base, text, Some(e.path)).await,
                 what @ Edited::Proposal { .. } => self.accept_edited(what, text, e.path).await,
                 what @ Edited::Reword { .. } => self.reword(what, text, e.path).await,
+                Edited::Intent { id, number, draft } => {
+                    self.save_intent(id, number, draft, text, e.path).await
+                }
                 Edited::MoveSummary { chat } => {
                     let _ = std::fs::remove_file(&e.path);
                     match self.move_dialog().filter(|d| d.chat == chat) {
@@ -7569,6 +7577,7 @@ impl App {
                 self.open_backlog().await;
                 if let Some(page) = &mut self.backlog {
                     page.filter = filter;
+                    page.tiles = self.settings.flow_tiles;
                 }
                 self.load_flow().await;
             }
@@ -7733,7 +7742,19 @@ impl App {
         }
     }
 
+    /// Keeps the cursor on its tile, before what's drawn or typed next.
+    fn follow_tile(&mut self) {
+        if self.backlog.as_ref().is_none_or(|p| !p.tiles) {
+            return;
+        }
+        let rows = self.backlog_rows();
+        if let Some(page) = &mut self.backlog {
+            page.follow_tile(&rows);
+        }
+    }
+
     async fn backlog_keys(&mut self, bytes: &[u8]) {
+        self.follow_tile();
         let rows = self.backlog_rows();
         let boot = self.boot();
         let roots = self.edit_roots();
@@ -7813,6 +7834,10 @@ impl App {
         use backlog::Do;
         match act {
             Do::Close => self.backlog = None,
+            Do::Tiles(on) => {
+                self.settings.flow_tiles = on;
+                self.settings.save_flow(&self.settings_file);
+            }
             Do::Fold(root) => {
                 if let Some(page) = &mut self.backlog {
                     page.fold(root, &self.items);
@@ -7902,6 +7927,8 @@ impl App {
                     false => format!("no second agent reviews #{}'s pull requests", item.number),
                 });
             }
+            Do::EditIntent(id) => self.edit_intent(id).await,
+            Do::SettleIntent { id, draft, accept } => self.settle_intent(id, draft, accept).await?,
             Do::Place(id, to) => {
                 let change = ItemChange::Place { to };
                 let (item, _) = self.client.change_item(id, change).await?;
@@ -8242,6 +8269,7 @@ impl App {
     }
 
     fn draw(&mut self, terminal: &mut Term) -> Result<()> {
+        self.follow_tile();
         if self.view.is_none() {
             self.capture_home();
         }
@@ -11375,6 +11403,22 @@ impl RowHits {
         }
     }
 
+    /// Adds rows several of which share a line: each one's line, first column, width
+    /// and place against the cursor.
+    pub(crate) fn record_places(
+        &self,
+        area: Rect,
+        skip: usize,
+        places: &[(usize, u16, u16, isize)],
+    ) {
+        let seen = places.iter().filter_map(|&(line, x, w, from)| {
+            let y = line.checked_sub(skip)?;
+            let on = Rect::new(area.x + x, area.y + y as u16, w, 1);
+            (y < area.height as usize).then_some((on, from))
+        });
+        self.0.borrow_mut().extend(seen);
+    }
+
     /// The keys a press at `x`,`y` stands for: ↩ on the cursor's row, else the
     /// j or k that bring the cursor to it.
     pub(crate) fn click(&self, x: u16, y: u16) -> Option<Vec<u8>> {
@@ -11948,6 +11992,7 @@ fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
         Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
         Door::Pr { .. } => "open PR",
         Door::Doc { .. } => "read plan",
+        Door::Item { .. } if m.kind == MoveKind::Approve => "read intent",
         Door::Item { .. } => "show item",
         Door::Session { .. } | Door::Resume { .. } => "open",
     }
@@ -13181,6 +13226,13 @@ enum Edited {
     /// The summary a chat's move starts on (backlog #497), back into its
     /// dialog.
     MoveSummary { chat: SessionId },
+    /// An item's intent (backlog #731), saved as you leave it. `draft`: the agent's
+    /// that it opened with, which that settles.
+    Intent {
+        id: u32,
+        number: u32,
+        draft: Option<Box<valkyrie_proto::Intent>>,
+    },
 }
 
 /// Your editor as a command, the file to come after it: `$VISUAL`, else
@@ -17657,6 +17709,8 @@ mod tests {
                             filed_by: None,
                             unaccepted: false,
                             via_plan: None,
+                            intent: None,
+                            intent_draft: None,
                             mine: false,
                             reviews: None,
                             pr_closed: false,
@@ -17715,6 +17769,8 @@ mod tests {
                 filed_by: None,
                 unaccepted: false,
                 via_plan: None,
+                intent: None,
+                intent_draft: None,
                 mine: false,
                 reviews: None,
                 pr_closed: false,
@@ -17894,6 +17950,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -21357,6 +21415,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,

@@ -129,6 +129,23 @@ pub enum TodoCmd {
     Step(crate::work_step::StepArgs),
     /// One item in full (default: the one this session is on).
     Show { id: Option<Ref> },
+    /// What an item is for, agreed before it's built: why, what you'll see, done
+    /// when, not doing, assumed. Prints it (default: the item this session is on);
+    /// an accepted one goes into the briefs of the agents who build and review it.
+    Intent {
+        id: Option<Ref>,
+        /// Write it, each part under its name as this command prints them (`-`
+        /// reads it from stdin, `""` clears it). From an agent it's a draft, in no
+        /// brief until the user accepts it.
+        #[arg(long, value_name = "TEXT", conflicts_with_all = ["accept", "discard"])]
+        set: Option<String>,
+        /// Read the draft an agent wrote, then accept it. Yours to do, not an agent's.
+        #[arg(long, conflicts_with = "discard")]
+        accept: bool,
+        /// Read the draft an agent wrote, then throw it away. Yours to do, not an agent's.
+        #[arg(long)]
+        discard: bool,
+    },
     /// Start an agent on an item, in a worktree of its own on a branch named after
     /// it. Prints the session's id.
     Launch {
@@ -664,6 +681,12 @@ pub async fn run(
             if !i.body.is_empty() {
                 println!("\n{}", i.body);
             }
+            if let Some(intent) = &i.intent {
+                println!("\n{}", crate::intent::said(intent).trim_end());
+            }
+            if let Some(draft) = &i.intent_draft {
+                println!("\n{}", crate::intent::said_draft(draft).trim_end());
+            }
             for a in &i.attachments {
                 println!("attached: {}", a.display());
             }
@@ -681,6 +704,25 @@ pub async fn run(
                 let by = if n.by == "human" { "you" } else { &n.by };
                 let origin = n.origin().map(|o| format!(" ({o})")).unwrap_or_default();
                 println!("\nnote from {by}{origin}:\n{}", n.text);
+            }
+            Ok(None)
+        }
+        TodoCmd::Intent {
+            id,
+            set,
+            accept,
+            discard,
+        } => {
+            let id = or_mine(client, id).await?;
+            let every = Items::load(client).await?;
+            let Some(item) = every.all.iter().find(|i| i.id == id) else {
+                bail!("no item with id {id}");
+            };
+            let tag = every.tag(item);
+            match (set, accept || discard) {
+                (Some(text), _) => crate::intent::set(client, item, &tag, text).await?,
+                (None, true) => crate::intent::settle(client, item, &tag, accept).await?,
+                (None, false) => crate::intent::print(item, &tag),
             }
             Ok(None)
         }
@@ -786,7 +828,18 @@ pub async fn run(
             no_worktree,
             attach,
         } => {
-            let id = Items::load(client).await?.resolve(&id)?;
+            let names = Items::load(client).await?;
+            let id = names.resolve(&id)?;
+            if let Some(i) = names
+                .all
+                .iter()
+                .find(|i| i.id == id && i.intent_draft.is_some())
+            {
+                eprintln!(
+                    "its draft intent isn't accepted, so the agent isn't told of it: `valk todo intent {}` shows it",
+                    names.tag(i)
+                );
+            }
             let size = Size {
                 cols: 120,
                 rows: 40,

@@ -197,6 +197,8 @@ impl Backlog {
             filed_by,
             unaccepted: false,
             via_plan,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -515,6 +517,11 @@ impl Backlog {
                 item.reviews = Some(*on);
             }
             ItemChange::Place { to } => return self.place(item, *to),
+            ItemChange::Intent { intent, draft } => {
+                crate::intent::set(&mut item, intent, draft.as_deref(), now)?
+            }
+            ItemChange::AcceptIntent { draft } => crate::intent::accept(&mut item, draft)?,
+            ItemChange::DiscardIntent { draft } => crate::intent::discard(&mut item, draft)?,
             ItemChange::Status { status } => {
                 // Shipped or dropped before the user accepted it (an agent's own
                 // work, shipped by the user's confirm): reopened, it's proposed
@@ -994,6 +1001,7 @@ pub fn review_brief(item: &Item, url: &str, found: Option<&str>) -> String {
     if !item.body.is_empty() {
         text.push_str(&format!("\n{}\n", item.body));
     }
+    text.push_str(&crate::intent::brief(item));
     if !item.attachments.is_empty() {
         text.push_str("\nAttached (screenshots and files; read them):\n");
         for a in &item.attachments {
@@ -1159,6 +1167,7 @@ pub fn brief_with(
         text.push_str(&item.body);
         text.push('\n');
     }
+    text.push_str(&crate::intent::brief(item));
     if !item.attachments.is_empty() {
         text.push_str("\nAttached (screenshots and files; read them):\n");
         for a in &item.attachments {
@@ -1176,6 +1185,7 @@ pub fn brief_with(
             text.push_str(&excerpt(&parent.body));
             text.push('\n');
         }
+        text.push_str(&crate::intent::parent_brief(parent, excerpt));
         let siblings: Vec<_> = parent
             .children(items)
             .into_iter()
@@ -2450,6 +2460,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,

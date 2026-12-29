@@ -240,7 +240,7 @@ export function moveOpens(m: Move, host: string = HOME): string {
     case "doc":
       return "Read plan";
     case "item":
-      return "Show item";
+      return m.kind === "approve" ? "Read intent" : "Show item";
     default:
       return "Open";
   }

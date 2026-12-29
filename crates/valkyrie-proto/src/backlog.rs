@@ -1,7 +1,7 @@
 //! The backlog (DESIGN §8.12): bugs, features, chores, spikes and tech debt written down for later,
 //! each of which can start an agent session on itself.
 
-use crate::{PlaceAt, Placed, SessionId};
+use crate::{Intent, PlaceAt, Placed, SessionId};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -126,6 +126,14 @@ pub struct Item {
     pub title: String,
     #[serde(default)]
     pub body: String,
+    /// What it's for (backlog #731), the user's or accepted by them: it goes into
+    /// briefs beside the body, which it never rewrites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Intent>,
+    /// One an agent wrote that the user hasn't accepted: in no brief, and withheld
+    /// from every agent but its author (ADR-0007).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent_draft: Option<Intent>,
     #[serde(default)]
     pub kind: ItemKind,
     #[serde(default)]
@@ -873,6 +881,21 @@ pub enum ItemChange {
     /// Puts an unfinished item somewhere else in its lane, or back where its priority
     /// has it (backlog #579): the user only.
     Place { to: PlaceAt },
+    /// Writes its intent (backlog #731). The user's is accepted as it's saved, and
+    /// an empty one clears it. From an agent it's always a draft, replacing any
+    /// that waits. `draft` is the draft the user edited to get here, which it
+    /// settles: refused if that changed since, and saved empty it discards the
+    /// draft and leaves the accepted one.
+    Intent {
+        intent: Box<Intent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft: Option<Box<Intent>>,
+    },
+    /// Accepts `draft`, the one that was on screen: refused if it changed since.
+    /// The user only.
+    AcceptIntent { draft: Box<Intent> },
+    /// Throws `draft` away, likewise.
+    DiscardIntent { draft: Box<Intent> },
 }
 
 /// A ready item the supervisor offers to start: open,

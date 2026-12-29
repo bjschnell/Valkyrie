@@ -10,6 +10,7 @@ mod doctor;
 mod follow;
 mod guard;
 mod hook;
+mod intent;
 mod jobs;
 mod mcp;
 mod pane;
