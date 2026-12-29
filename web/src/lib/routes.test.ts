@@ -71,6 +71,7 @@ describe("things on a host (#492)", () => {
     for (const host of [HOME, "box", "my-laptop"]) {
       expect(parseThing(itemHash(12, host))).toEqual({ page: "item", id: 12, host });
       expect(parseThing(itemHash("new", host))).toEqual({ page: "item", id: null, host });
+      expect(parseThing(itemHash(12, host, true))).toEqual({ page: "item", id: 12, host, edit: true });
       expect(parseThing(docHash("p9f", host))).toEqual({ page: "doc", key: "p9f", host });
       expect(parseThing(jobHash("a@b c", host))).toEqual({ page: "job", name: "a@b c", host });
       expect(parseThing(jobEditHash("daily", host))).toEqual({ page: "job-form", name: "daily", host });

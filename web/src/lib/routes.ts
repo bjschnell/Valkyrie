@@ -82,8 +82,9 @@ export function parseChatHash(hash: string): { id: number; host: string } | { ke
 
 /** One doc in Memory's Docs tab, by its key (never a path), on `host`. */
 export const docHash = (key: string, host: string = HOME) => `${HASH.docs}/${encodeURIComponent(key)}${atHost(host)}`;
-/** A backlog item, or `new` for writing one down, on `host`. */
-export const itemHash = (id: number | "new", host: string = HOME) => `${HASH.backlog}/${id}${atHost(host)}`;
+/** A backlog item, or `new` for writing one down, on `host`. With `edit`, its form;
+ * without, the item to read where it opens beside the board (#723), else the form too. */
+export const itemHash = (id: number | "new", host: string = HOME, edit = false) => `${HASH.backlog}/${id}${atHost(host)}${edit ? "/edit" : ""}`;
 
 /** The Features tab (#484) on the feature item `id` is in, on the picked host. */
 export const featureHash = (id: number) => `${HASH.features}/${id}`;
@@ -96,16 +97,16 @@ export function parseFeatureHash(hash: string): number | null | undefined {
 }
 
 /** A thing on one host, as its address names it (#492): a backlog item (`null`
- * for a new one), a doc by its key, a job (`null` name for a new one; `edit` for
+ * for a new one; `edit` for its form), a doc by its key, a job (`null` name for a new one; `edit` for
  * its form). The host is `HOME` when the address has no `@box`. */
 export type Thing =
-  | { page: "item"; id: number | null; host: string }
+  | { page: "item"; id: number | null; host: string; edit?: true }
   | { page: "doc"; key: string; host: string }
   | { page: "job"; name: string; host: string }
   /** `proposal`: the dialog approves that proposed job (#522), filled in with it. */
   | { page: "job-form"; name: string | null; host: string; proposal?: number };
 
-const ITEM = new RegExp(`^#/backlog/(new|\\d+)${AT}$`);
+const ITEM = new RegExp(`^#/backlog/(new|\\d+)${AT}(/edit)?$`);
 // A key is digits or `p` and hex, so a hand-typed `%` is just not a doc.
 const DOC = new RegExp(`^#/memory/docs/([^/@]+)${AT}$`);
 const NEW_JOB = new RegExp(`^#/jobs/new${AT}$`);
@@ -117,7 +118,7 @@ const JOB = new RegExp(`^#/job/([^/@]+)${AT}(/edit)?$`);
  * doesn't decode. */
 export function parseThing(hash: string): Thing | null {
   const b = ITEM.exec(hash);
-  if (b) return { page: "item", id: b[1] === "new" ? null : Number(b[1]), host: b[2] ?? HOME };
+  if (b) return { page: "item", id: b[1] === "new" ? null : Number(b[1]), host: b[2] ?? HOME, ...(b[3] ? { edit: true as const } : {}) };
   const d = DOC.exec(hash);
   if (d) return { page: "doc", key: d[1], host: d[2] ?? HOME };
   const n = NEW_JOB.exec(hash);
