@@ -55,15 +55,32 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use valkyrie_proto::{Reply, Size};
 
     /// One tutor at a time: a second press opens the running one.
     #[tokio::test]
     async fn the_tutor_starts_once() {
-        let dir = std::env::temp_dir().join(format!("vd-tutor-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        const CHILD: &str = "VALK_TEST_TUTOR_CHILD";
+        let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            // The tutor starts in the home directory, which may not exist where the
+            // tests run (backlog #741). It's the process's: run alone, with its own.
+            let dir = std::env::temp_dir().join(format!("vd-tutor-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["tutor::tests::the_tutor_starts_once", "--exact"])
+                .env(CHILD, &dir)
+                .env("HOME", &dir)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            let said = String::from_utf8_lossy(&out.stdout);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{said}{err}");
+            assert!(said.contains("1 passed"), "it didn't run: {said}");
+            return;
+        };
         let (registry, _) = crate::new_registry(
             dir.join("v.sock"),
             &dir.join("state"),
@@ -83,7 +100,7 @@ mod tests {
         };
         assert!(started);
         assert_eq!(info.name, "tutor");
-        assert_eq!(info.cwd, valkyrie_proto::home_dir());
+        assert_eq!(info.cwd, dir);
 
         let (again, started) = registry.tutor("claude", size, vec![]).await.unwrap();
         let Reply::Session { info: same } = again else {
@@ -93,6 +110,5 @@ mod tests {
         assert_eq!(same.id, info.id);
 
         registry.get(info.id).unwrap().kill();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
