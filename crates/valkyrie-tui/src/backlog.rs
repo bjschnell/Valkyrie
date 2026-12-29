@@ -727,6 +727,8 @@ pub(crate) struct Page {
     pub(crate) ship_armed: Option<Vec<u32>>,
     /// The selected item's facts, for `(id, updated)`, read when the cursor lands.
     pub(crate) facts: Option<(u32, u64, Option<ItemFacts>)>,
+    /// The selected item's steps (#733), read likewise.
+    pub(crate) steps: Option<crate::work_steps::Loaded>,
     /// Opened by the capture key straight into a new item: the page closes once
     /// it's added or cancelled.
     pub(crate) capture: bool,
@@ -1869,6 +1871,10 @@ impl Page {
             if !trees {
                 text.splice(at..at, chain_lines(item, *lane, all, sessions, boot, t));
             }
+            let pieces = all.iter().any(|i| i.parent == Some(item.id));
+            let steps = crate::work_steps::lines(item, pieces, self.steps.as_ref(), now, t);
+            let at = text.len() - note_lines(item, now, t).len();
+            text.splice(at..at, steps);
             // A column's width from the rule `list_and_detail` drew.
             let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
             frame.render_widget(
@@ -2415,6 +2421,13 @@ fn detail_lines(
             .unwrap_or_default();
         out.push(Line::from(format!(" ⎘ {name}").fg(t.muted)));
     }
+    out.extend(note_lines(item, now, t));
+    out
+}
+
+/// What the detail ends with: the last notes.
+fn note_lines(item: &Item, now: u64, t: &Theme) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
     for n in item.notes.iter().rev().take(3) {
         let by = if n.by == "human" { "you" } else { &n.by };
         let ago = crate::age(n.at * 1000, now);
@@ -2431,7 +2444,7 @@ fn detail_lines(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use valkyrie_proto::AgentStatus;
 
@@ -2457,7 +2470,7 @@ mod tests {
         );
     }
 
-    fn item(id: u32, updated: u64) -> Item {
+    pub(crate) fn item(id: u32, updated: u64) -> Item {
         Item {
             steps: None,
             place: None,

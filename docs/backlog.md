@@ -51,7 +51,9 @@ that item's next brief, so the rest are labelled with where they came from.
 
 An item keeps the steps it went through: who did each, when, on which commit, and what
 shows it. Any agent records one with `valk todo step <kind>` (or the MCP tool
-`record_step`), and `valk todo show` lists them. The kinds are `mockup`, `reproduce`,
+`record_step`). They show on the item's card on the web, where a tap on one opens its
+output, its images and every other record of it, in the TUI's detail and in
+`valk todo show`. The kinds are `mockup`, `reproduce`,
 `failing-test`, `build`, `tests`, `screenshots` and `other`.
 
 - `-- <command>` has valk run the command and keep its exit code and last lines. This is
