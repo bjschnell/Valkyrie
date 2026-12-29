@@ -409,10 +409,65 @@ pub fn live(running: &[Running]) -> Vec<Move> {
     out
 }
 
+/// The draft intents waiting on you (backlog #731), a move each: they come from an
+/// item, not a session. Not on a proposed item, which waits on you already and shows
+/// its draft there: this row comes once that's accepted. Nothing here accepts one
+/// unread, so its row opens the item.
+pub fn drafts(items: &[Item]) -> Vec<Move> {
+    items
+        .iter()
+        .filter(|i| i.status == ItemStatus::Open)
+        .filter_map(|i| {
+            let draft = i.intent_draft.as_ref()?;
+            Some(Move {
+                kind: MoveKind::Approve,
+                text: format!("accept intent for #{}", i.number),
+                what: i.title.clone(),
+                door: Door::Item { id: i.id },
+                from: Vec::new(),
+                marks: Vec::new(),
+                last_ms: draft.at * 1000,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use valkyrie_proto::Wrap;
+
+    #[test]
+    fn a_draft_intent_waits_on_you_once_its_item_is_accepted() {
+        let item = |status: &str, draft: bool| -> Item {
+            let mut i: Item = serde_json::from_value(serde_json::json!({
+                "id": 40, "number": 4, "title": "Tabs", "status": status,
+                "created": 1, "updated": 1,
+            }))
+            .unwrap();
+            i.intent_draft = draft.then(|| valkyrie_proto::Intent {
+                why: "w".into(),
+                at: 3,
+                ..Default::default()
+            });
+            i
+        };
+        let got = drafts(&[
+            item("open", true),
+            item("open", false),
+            item("proposed", true),
+            item("shipped", true),
+        ]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].kind, got[0].text.as_str(), &got[0].door),
+            (
+                MoveKind::Approve,
+                "accept intent for #4",
+                &Door::Item { id: 40 }
+            )
+        );
+    }
 
     const PR: &str = "https://github.com/o/r/pull/12";
 

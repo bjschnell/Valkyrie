@@ -3,6 +3,7 @@
 //! fit a terminal; the selected item's detail beside or below it.
 
 use crate::edit::LineEdit;
+use crate::intent::{self, Accepts};
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use crate::{fit, next_key};
@@ -15,8 +16,8 @@ use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 use valkyrie_proto::flow::{FlowState, Panel, Seen, flow};
 use valkyrie_proto::{
-    AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
-    PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
+    AgentState, Feature, Intent, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem,
+    LaunchOffer, PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -717,6 +718,8 @@ pub(crate) struct Page {
     pub(crate) typing: Option<Typing>,
     /// `x` was pressed once on this item: deleting has no undo, so it takes two.
     pub(crate) armed: Option<u32>,
+    /// `D` was pressed once on this item's draft intent, likewise.
+    pub(crate) discarding: Option<u32>,
     /// `B` was pressed once on this item with an agent running on it: sending it
     /// back stops that agent, so it takes two.
     pub(crate) returning: Option<u32>,
@@ -828,6 +831,12 @@ impl Page {
         self.reading && self.narrow()
     }
 
+    /// The selected item's text is on screen: beside the list, or opened over it.
+    /// Flow has no detail.
+    fn shows_detail(&self) -> bool {
+        self.filter != Filter::Flow && (self.reading || !self.narrow())
+    }
+
     /// One pane with a detail to open: under 100 columns, as last drawn. Flow has
     /// no detail.
     fn narrow(&self) -> bool {
@@ -870,6 +879,14 @@ pub(crate) enum Do {
     Reviews(u32, bool),
     /// Somewhere else in its lane, or back in priority order: `ItemChange::Place`.
     Place(u32, PlaceAt),
+    /// The item's intent, its draft if one waits, in your editor.
+    EditIntent(u32),
+    /// Accepts (`true`) or throws away the draft that was on screen.
+    SettleIntent {
+        id: u32,
+        draft: Box<Intent>,
+        accept: bool,
+    },
     Delete(u32),
     Add {
         kind: ItemKind,
@@ -1187,6 +1204,9 @@ impl Page {
             if key != b"x" {
                 self.armed = None;
             }
+            if key != b"D" {
+                self.discarding = None;
+            }
             if key != b"B" {
                 self.returning = None;
             }
@@ -1379,7 +1399,22 @@ impl Page {
                 Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
             }
             b"L" => Do::Say(format!("#{num} has no folder yet: pick one in the web app")),
-            b"a" if item.status == ItemStatus::Proposed => Do::Status(id, ItemStatus::Open),
+            b"a" if Accepts::of(item) == Some(Accepts::Item) => Do::Status(id, ItemStatus::Open),
+            b"a" if Accepts::of(item) == Some(Accepts::Intent) => {
+                intent::settle(item, true, self.shows_detail(), false)
+            }
+            b"D" => {
+                let armed = self.discarding.take() == Some(id);
+                let shown = self.shows_detail();
+                if item.intent_draft.is_some() && shown && !armed {
+                    self.discarding = Some(id);
+                }
+                intent::settle(item, false, shown, armed)
+            }
+            b"I" if item.closed() => {
+                Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
+            }
+            b"I" => Do::EditIntent(id),
             b"s" if item.status == ItemStatus::Open || item.agent_filed() => {
                 Do::Status(id, ItemStatus::Shipped)
             }
@@ -2483,6 +2518,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -2952,6 +2989,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,

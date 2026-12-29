@@ -878,6 +878,41 @@ addrs: Array<string>,
  */
 note?: string | null, };
 
+export type Intent = { 
+/**
+ * The problem, and who has it.
+ */
+why?: string, 
+/**
+ * The result, in plain words.
+ */
+see?: string, 
+/**
+ * Separate checks. A check is its text: proof names it, as `same_check` compares.
+ */
+done_when?: Array<string>, 
+/**
+ * Where it stops.
+ */
+not_doing?: Array<string>, 
+/**
+ * What whoever wrote it decided for the user.
+ */
+assumed?: Array<string>, 
+/**
+ * `human`, or the agent that wrote it. The daemon fills in this and the rest,
+ * whatever a client sends.
+ */
+by: string, 
+/**
+ * The agent's session on the daemon `boot`, since two can both be `claude`.
+ */
+session?: number | null, boot: number, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, };
+
 export type Item = { 
 /**
  * Numbered from 1 across every project, so `valk todo launch 12` needs no folder.
@@ -889,7 +924,17 @@ id: number,
  * no repository share one count. 0 only on an item written before there were
  * numbers; the backlog fills those in when it loads them.
  */
-number: number, title: string, body: string, kind: ItemKind, status: ItemStatus, priority: Priority, 
+number: number, title: string, body: string, 
+/**
+ * What it's for (backlog #731), the user's or accepted by them: it goes into
+ * briefs beside the body, which it never rewrites.
+ */
+intent?: Intent | null, 
+/**
+ * One an agent wrote that the user hasn't accepted: in no brief, and withheld
+ * from every agent but its author (ADR-0007).
+ */
+intent_draft?: Intent | null, kind: ItemKind, status: ItemStatus, priority: Priority, 
 /**
  * Where the user put it by hand (backlog #579), which it sorts by instead of
  * its priority; the priority stays as it is, and changing it clears this.
@@ -1028,7 +1073,10 @@ parent?: number | null, }
   | { "do": "return" }
   | { "do": "mine", on: boolean, }
   | { "do": "reviews", on: boolean, }
-  | { "do": "place", to: PlaceAt, };
+  | { "do": "place", to: PlaceAt, }
+  | { "do": "intent", intent: Intent, draft?: Intent | null, }
+  | { "do": "accept_intent", draft: Intent, }
+  | { "do": "discard_intent", draft: Intent, };
 
 /**
  * What an item's checkout holds, read from git rather than taken from the agent.
