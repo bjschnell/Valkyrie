@@ -96,17 +96,25 @@ export function parseFeatureHash(hash: string): number | null | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
+/** An item as an address by its number names it (#725): see `lib/itemLink.ts`. */
+export interface ItemRef {
+  folder: string;
+  number: number;
+  id?: number;
+}
+
 /** A thing on one host, as its address names it (#492): a backlog item (`null`
  * for a new one; `edit` for its form), a doc by its key, a job (`null` name for a new one; `edit` for
  * its form). The host is `HOME` when the address has no `@box`. */
 export type Thing =
-  | { page: "item"; id: number | null; host: string; edit?: true }
+  | { page: "item"; id: number | null; host: string; edit?: true; ref?: ItemRef }
   | { page: "doc"; key: string; host: string }
   | { page: "job"; name: string; host: string }
   /** `proposal`: the dialog approves that proposed job (#522), filled in with it. */
   | { page: "job-form"; name: string | null; host: string; proposal?: number };
 
 const ITEM = new RegExp(`^#/backlog/(new|\\d+)${AT}(/edit)?$`);
+const ITEM_NO = new RegExp(`^#/backlog/([^/@]+)/(\\d+)(?:~(\\d+))?${AT}(/edit)?$`);
 // A key is digits or `p` and hex, so a hand-typed `%` is just not a doc.
 const DOC = new RegExp(`^#/memory/docs/([^/@]+)${AT}$`);
 const NEW_JOB = new RegExp(`^#/jobs/new${AT}$`);
@@ -114,11 +122,28 @@ const NEW_JOB = new RegExp(`^#/jobs/new${AT}$`);
 const PROPOSED_JOB = new RegExp(`^#/jobs/proposal/(\\d+)${AT}$`);
 const JOB = new RegExp(`^#/job/([^/@]+)${AT}(/edit)?$`);
 
+/** A part of an address as text, or null when it doesn't decode. */
+function decoded(part: string): string | null {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return null;
+  }
+}
+
 /** The thing `hash` names, or null for any other address, or a job name that
  * doesn't decode. */
 export function parseThing(hash: string): Thing | null {
   const b = ITEM.exec(hash);
   if (b) return { page: "item", id: b[1] === "new" ? null : Number(b[1]), host: b[2] ?? HOME, ...(b[3] ? { edit: true as const } : {}) };
+  const no = ITEM_NO.exec(hash);
+  if (no) {
+    const folder = decoded(no[1]);
+    if (folder === null) return null;
+    // Which item that is takes the host's items: 0, no item's id, until they're here (App).
+    const ref = { folder, number: Number(no[2]), ...(no[3] ? { id: Number(no[3]) } : {}) };
+    return { page: "item", id: ref.id ?? 0, host: no[4] ?? HOME, ...(no[5] ? { edit: true as const } : {}), ref };
+  }
   const d = DOC.exec(hash);
   if (d) return { page: "doc", key: d[1], host: d[2] ?? HOME };
   const n = NEW_JOB.exec(hash);
@@ -127,12 +152,8 @@ export function parseThing(hash: string): Thing | null {
   if (p) return { page: "job-form", name: null, host: p[2] ?? HOME, proposal: Number(p[1]) };
   const j = JOB.exec(hash);
   if (!j) return null;
-  let name: string;
-  try {
-    name = decodeURIComponent(j[1]);
-  } catch {
-    return null;
-  }
+  const name = decoded(j[1]);
+  if (name === null) return null;
   const host = j[2] ?? HOME;
   return j[3] ? { page: "job-form", name, host } : { page: "job", name, host };
 }

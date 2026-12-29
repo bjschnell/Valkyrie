@@ -161,7 +161,7 @@ export interface Prompt {
   question: string | null;
 }
 
-interface State {
+export interface State {
   token: string | null;
   status: Status;
   /** Set while `outdated`: the daemon's protocol and this app's. */

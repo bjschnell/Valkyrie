@@ -4194,6 +4194,20 @@ html.with-tabs .offline-banner {
   z-index: 1;
 }
 
+/* The rain fades out behind the conversation, so it's read on plain ground, and falls
+   as it was on both sides of it (#725). The scroller's own background, so it stays put. */
+[data-fx] .session .chat {
+  --veil: color-mix(in srgb, var(--page) 90%, transparent);
+  --half: calc(var(--chat-column) / 2);
+  background: linear-gradient(
+    to right,
+    transparent calc(50% - var(--half) - 80px),
+    var(--veil) calc(50% - var(--half)),
+    var(--veil) calc(50% + var(--half)),
+    transparent calc(50% + var(--half) + 80px)
+  );
+}
+
 /* CRT scanlines over everything. */
 [data-fx] body::after {
   content: "";

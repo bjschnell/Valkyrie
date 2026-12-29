@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatRow } from "../lib/chats";
 import { fitText } from "../lib/fitText";
+import { usePageName } from "../lib/badge";
 import { composing } from "../lib/keys";
 import { chatHash, HASH } from "../lib/routes";
 import { age } from "../lib/time";
@@ -30,6 +31,7 @@ export function PastChatView({ chatKey, host, row }: { chatKey: string; host: st
   }, [chatKey, host]);
   const chat = past?.key === chatKey && past.host === host ? past.chat : null;
   const cannot = row?.cannot ?? null;
+  usePageName(row?.title);
 
   return (
     <div className="page session">

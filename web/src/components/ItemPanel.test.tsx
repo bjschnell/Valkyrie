@@ -58,7 +58,7 @@ describe("an item beside the board", () => {
     await openApp("#/backlog", { items: [it_(1, "Login loops", { body: "Do **this**:\n\n- one", notes: [{ by: "human", at: S, text: "Try it" }] }), ...BOARD.slice(1)] });
     expect(pane()).toBeNull();
     await tap("Login loops");
-    expect([reads(), page.hash()]).toEqual(["Login loops", "#/backlog/1"]);
+    expect([reads(), page.hash()]).toEqual(["Login loops", "#/backlog/api/1"]);
     expect(row("Login loops").getAttribute("aria-current")).toBe("true");
     expect(card()).toBeNull();
     expect(pane()!.querySelector("strong")!.textContent).toBe("this");
@@ -78,7 +78,7 @@ describe("an item beside the board", () => {
     await openApp("#/backlog/2");
     expect([reads(), cursor()]).toEqual(["Search is slow", "Search is slow"]);
     await press("j");
-    expect([reads(), cursor(), page.hash()]).toEqual(["On the web", "On the web", "#/backlog/10"]);
+    expect([reads(), cursor(), page.hash()]).toEqual(["On the web", "On the web", "#/backlog/web/10"]);
     await press("k");
     await press("k");
     expect([reads(), cursor()]).toEqual(["Login loops", "Login loops"]);
@@ -101,7 +101,7 @@ describe("an item beside the board", () => {
     await openApp("#/backlog/1");
     const title = () => screen.queryByRole<HTMLInputElement>("textbox", { name: "Title" });
     await click("Edit");
-    expect([title()!.value, page.hash()]).toEqual(["Login loops", "#/backlog/1/edit"]);
+    expect([title()!.value, page.hash()]).toEqual(["Login loops", "#/backlog/api/1/edit"]);
     await press("j");
     expect(title()).toBeTruthy();
     await press("{Escape}");
@@ -115,7 +115,7 @@ describe("an item beside the board", () => {
     await tap("Search is slow");
     expect(title()!.value).toBe("Mine");
     await click("Save");
-    expect([reads(), page.hash()]).toEqual(["Mine", "#/backlog/1"]);
+    expect([reads(), page.hash()]).toEqual(["Mine", "#/backlog/api/1"]);
   });
 
   it("closes when it's deleted, and says when there's none", async () => {

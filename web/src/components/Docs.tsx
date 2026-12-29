@@ -26,6 +26,7 @@ import {
   useApp,
 } from "../store";
 import { useCached } from "../cache";
+import { usePageName } from "../lib/badge";
 import { Loading } from "./bits";
 import { EmptyState, ErrorState } from "./states";
 import { Back } from "./icons";
@@ -286,6 +287,7 @@ export function DocView({ docKey, host }: { docKey: string; host: string }) {
     }
   };
 
+  usePageName(doc?.title);
   const back = () => (mode === "read" ? go(HASH.docs) : setMode("read"));
   return (
     <div className="page">
