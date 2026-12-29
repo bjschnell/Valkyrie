@@ -6,7 +6,7 @@ import { adoptable } from "../lib/backlog";
 import { HASH, chatHash } from "../lib/routes";
 import { movedFrom } from "../lib/moves";
 import { MoveChatDialog } from "./MoveChat";
-import { isNegative } from "../lib/choices";
+import { choiceTone } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { composing, type Key } from "../lib/keys";
 import { age } from "../lib/time";
@@ -478,7 +478,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
               {choices.map((c, i) => (
                 <button
                   key={i}
-                  className={`choice ${isNegative(c.label) ? "no" : i === 0 ? "yes" : ""} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
+                  className={`choice ${choiceTone(c.label, i, info?.status.ask)} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
                   disabled={sent !== null}
                   onClick={() => void answer(id, choices, c, host)}
                 >
