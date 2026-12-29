@@ -1666,7 +1666,8 @@ html.with-tabs .offline-banner {
   min-height: 42px;
   max-height: 160px;
   resize: none;
-  padding: var(--space-25) var(--space-35);
+  /* Less its border, so one line is as tall as the buttons beside it. */
+  padding: calc(var(--space-25) - 1px) var(--space-35);
   border-radius: var(--radius-xl);
   border: 1px solid var(--line);
   background: var(--card);

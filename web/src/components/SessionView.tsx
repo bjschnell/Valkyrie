@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { closeOut as offered } from "../lib/wrap";
+import { fitText } from "../lib/fitText";
 import { adoptable } from "../lib/backlog";
 import { HASH, chatHash } from "../lib/routes";
 import { movedFrom } from "../lib/moves";
@@ -554,8 +555,7 @@ function Composer({ session, area }: { session: string; area: RefObject<HTMLText
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    fitText(el, 160);
   }, [text, area]);
 
   // Each file goes up as soon as it's picked, so Send only waits on the last one.
