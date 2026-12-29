@@ -119,8 +119,11 @@ describe("a doc", () => {
     expect(screen.getByRole("link", { name: "Notes" }).getAttribute("href")).toBe("#/memory/docs/8");
     expect(screen.queryByRole("link", { name: "Nope" })).toBeNull();
     expect(page.text()).toContain("backlog #3");
-    expect(page.text()).toContain("abcdef01Plan.md");
-    expect(page.text()).toContain("edited by codex, yesterday; human, today");
+    // Tucked away, its times said for people (#724).
+    const from = document.querySelector<HTMLDetailsElement>(".doc-meta details")!;
+    expect(from.open).toBe(false);
+    expect(from.textContent).toContain("Plan.mdWritten at commit abcdef01");
+    expect(from.textContent).toContain("Edited by codex, yesterdayEdited by human, today");
     await page.press("{Escape}");
     expect(page.hash()).toBe("#/memory/docs");
   });

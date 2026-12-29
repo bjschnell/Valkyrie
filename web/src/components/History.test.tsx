@@ -114,7 +114,7 @@ describe("since you left", () => {
     expect(page.text()).toContain("Nothing happened in that time");
     page.home.answers.digest = digest({ away: false });
     await page.click("Look back a month");
-    expect(screen.getByRole("radio", { name: "a month" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "A month" }).getAttribute("aria-checked")).toBe("true");
     expect(page.home.got("digest").at(-1)!.since_ms).toBe(page.home.got("digest").at(-1)!.since_ms);
     await page.click("Start a session");
     expect(page.hash()).toBe("#/new");
@@ -152,13 +152,13 @@ describe("the timeline", () => {
   const week = async () => {
     await open(setup);
     await page.push(page.home, { t: "queue", items: [{ session: 7, name: "s7", status: agent(7, { status: { state: "needs_input" } }).status }] });
-    await back("a week");
+    await back("A week");
   };
 
   it("calls one stuck that waits on something else than your answer", async () => {
     await open(setup);
     await page.push(page.home, { t: "queue", items: [{ session: 7, name: "s7", status: agent(7, { status: { state: "review_ready" } }).status }] });
-    await back("a week");
+    await back("A week");
     expect(row("did c").textContent).toMatch(/^stuck/);
   });
 
@@ -182,12 +182,12 @@ describe("the timeline", () => {
   it("asks for the window picked", async () => {
     await open(setup);
     expect(page.home.got("digest").at(-1)!.since_ms).toBeNull();
-    for (const [label, ago] of [["3 days", 3], ["a week", 7], ["a month", 31]] as const) {
+    for (const [label, ago] of [["3 days", 3], ["A week", 7], ["A month", 31]] as const) {
       await back(label);
       const since = page.home.got("digest").at(-1)!.since_ms as number;
       expect(Math.round((Date.now() - since) / DAY)).toBe(ago);
     }
-    await back("today");
+    await back("Today");
     expect(new Date(page.home.got("digest").at(-1)!.since_ms as number).getHours()).toBe(0);
   });
 
@@ -200,7 +200,7 @@ describe("the timeline", () => {
     await page.click(/^1 ?shipped/);
     expect(names()).toHaveLength(8);
     await page.click(/^1 ?stuck/);
-    await page.click("jobs", "radio");
+    await page.click("Jobs", "radio");
     expect(page.text()).toContain("Nothing stuck in that time");
     // A tile with none can still be let go.
     expect([tile(/^0 ?stuck/).disabled, tile(/^0 ?shipped/).disabled]).toEqual([false, true]);
@@ -212,13 +212,13 @@ describe("the timeline", () => {
     await week();
     await page.press("j");
     expect(document.querySelector(".picked")).toBeTruthy();
-    await page.click("work", "radio");
+    await page.click("Work", "radio");
     expect(document.querySelector(".picked")).toBeNull();
     expect(names()).toEqual(["nudged s7", "merged it", "did a", "did c", "did b"]);
-    await page.click("chats", "radio");
+    await page.click("Chats", "radio");
     expect(names()).toEqual(["did e", "did f"]);
     page.home.answers.digest = digest({ away: false });
-    await back("today");
+    await back("Today");
     expect(page.text()).toContain("No chats in that time");
   });
 

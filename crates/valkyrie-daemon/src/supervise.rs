@@ -960,7 +960,7 @@ impl Registry {
             && matches!(action, StepAction::MergeBase | StepAction::CiFix)
             && let Some(why) = self.memory_short(Some(id))
         {
-            bail!("the machine is low on memory: {why}");
+            bail!("{why}");
         }
         // Both type a prompt, which a shell an agent opened would run.
         if matches!(action, StepAction::MergeBase | StepAction::CiFix) && !session.runs_agent() {

@@ -27,7 +27,7 @@ use ratatui::style::{self, Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use std::path::PathBuf;
-use valkyrie_proto::schedule::{cron_words, next_words};
+use valkyrie_proto::schedule::{COMMON, cron_words, next_words};
 use valkyrie_proto::{
     Job, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, Place, PushPolicy, RunReport,
     SessionId, Trigger,
@@ -89,6 +89,8 @@ pub(crate) struct Page {
     form: Option<Form>,
     /// The other hosts as they stand, listed after home's jobs (#521).
     hosts: Vec<far::Host>,
+    /// The repositories the dialog offers as a job's folder (#724).
+    repos: Vec<PathBuf>,
 }
 
 /// A row, by what it is: a job by host (`None`: home) and name, as two hosts
@@ -398,6 +400,14 @@ impl Page {
         self.hosts = hosts.to_vec();
     }
 
+    /// The repositories the dialog offers, now or once it opens.
+    pub(crate) fn repos_now(&mut self, repos: Vec<PathBuf>) {
+        if let Some(f) = &mut self.form {
+            f.repos = repos.clone();
+        }
+        self.repos = repos;
+    }
+
     /// The job open, if any.
     #[cfg(test)]
     pub(crate) fn open_job(&self) -> Option<&str> {
@@ -519,7 +529,7 @@ impl Page {
                             "{} is {host}'s: ↩ opens {host}, where J has it",
                             o.name
                         ))),
-                        b"n" => self.form = Some(Form::new()),
+                        b"n" => self.form = Some(Form::new().offering(&self.repos)),
                         _ if back => self.open = None,
                         _ => {}
                     }
@@ -555,8 +565,8 @@ impl Page {
                         name,
                         paused: !v.job.paused,
                     }),
-                    b"e" => self.form = Some(Form::edit(&v.job)),
-                    b"n" => self.form = Some(Form::new()),
+                    b"e" => self.form = Some(Form::edit(&v.job).offering(&self.repos)),
+                    b"n" => self.form = Some(Form::new().offering(&self.repos)),
                     b"x" if o.armed => {
                         o.armed = false;
                         out.push(Do::Remove(name));
@@ -599,7 +609,7 @@ impl Page {
                     Some(Row::Host(h)) => out.push(Do::OpenHost(h.name().to_owned())),
                     None => {}
                 },
-                b"n" => self.form = Some(Form::new()),
+                b"n" => self.form = Some(Form::new().offering(&self.repos)),
                 _ if back => out.push(Do::Close),
                 _ => {}
             }
@@ -1082,6 +1092,12 @@ struct Form {
     error: Option<String>,
     /// Inside a bracketed paste.
     paste: bool,
+    /// The repositories offered as its folder.
+    repos: Vec<PathBuf>,
+    /// The field has been typed in since the cursor came to it: ←/→ move in it.
+    typed: bool,
+    /// ←/→ just picked what the field says: typing starts over.
+    picked: bool,
 }
 
 impl Form {
@@ -1111,7 +1127,55 @@ impl Form {
             reports: 0,
             error: None,
             paste: false,
+            repos: Vec::new(),
+            typed: false,
+            picked: false,
         }
+    }
+
+    fn offering(mut self, repos: &[PathBuf]) -> Self {
+        self.repos = repos.to_vec();
+        self
+    }
+
+    /// What ←/→ step through in a field you can also type in (#724).
+    fn offers(&self, field: Field) -> Vec<String> {
+        match field {
+            Field::Cron => COMMON.map(str::to_owned).to_vec(),
+            Field::Folder => self.repos.iter().map(|r| r.display().to_string()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the field being typed says one of its offers, or nothing yet, and
+    /// hasn't been typed in: ←/→ pick another.
+    fn picking(&self) -> bool {
+        let text = match self.field {
+            Field::Cron => self.cron.text(),
+            Field::Folder => self.folder.text(),
+            _ => return false,
+        };
+        let offers = self.offers(self.field);
+        !offers.is_empty() && !self.typed && (text.is_empty() || offers.iter().any(|o| o == text))
+    }
+
+    /// The next offer, or the one before.
+    fn pick(&mut self, forward: bool) {
+        let offers = self.offers(self.field);
+        let n = offers.len();
+        let field = self.field;
+        let Some(text) = self.text(field) else {
+            return;
+        };
+        let at = offers.iter().position(|o| o == text.text());
+        let next = match (at, forward) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        *text = LineEdit::new(offers[next].clone());
+        self.picked = true;
     }
 
     fn edit(job: &Job) -> Self {
@@ -1237,6 +1301,7 @@ impl Form {
         } else {
             (at + n - 1) % n
         }];
+        (self.typed, self.picked) = (false, false);
     }
 
     fn change(&mut self, forward: bool) {
@@ -1269,9 +1334,15 @@ impl Form {
             let s = String::from_utf8_lossy(typed).into_owned();
             typed.clear();
             let field = f.field;
+            if std::mem::take(&mut f.picked)
+                && let Some(text) = f.text(field)
+            {
+                *text = LineEdit::default();
+            }
             if let Some(text) = f.text(field) {
                 text.insert(&s);
             }
+            f.typed = true;
         };
         while used < bytes.len() {
             let rest = &bytes[used..];
@@ -1301,8 +1372,11 @@ impl Form {
                 b"\x1b[Z" | b"\x1b[A" | b"\x1bOA" => self.step(false),
                 b" " | b"l" | b"\x1b[C" | b"\x1bOC" if !texty => self.change(true),
                 b"h" | b"\x1b[D" | b"\x1bOD" if !texty => self.change(false),
+                b"\x1b[C" | b"\x1bOC" if self.picking() => self.pick(true),
+                b"\x1b[D" | b"\x1bOD" if self.picking() => self.pick(false),
                 _ => {
                     let field = self.field;
+                    (self.typed, self.picked) = (true, false);
                     if let Some(text) = self.text(field) {
                         text.key(key);
                     }
@@ -1473,19 +1547,19 @@ impl Form {
                 };
                 match field {
                     Field::Kind => spans.extend(pick(
-                        &["an agent", "a command"],
+                        &["An agent", "A command"],
                         usize::from(!self.agent_job),
                     )),
-                    Field::Agent => spans.extend(pick(&AGENTS, self.agent)),
+                    Field::Agent => spans.extend(pick(&["Claude", "Codex", "Pi"], self.agent)),
                     Field::Push => {
-                        spans.extend(pick(&["on failure", "always", "never"], self.push))
+                        spans.extend(pick(&["On failure", "Always", "Never"], self.push))
                     }
                     Field::Quiet => spans.extend(pick(
-                        &["always report", "quiet if it says nothing"],
+                        &["Always report", "Quiet if it says nothing"],
                         usize::from(self.quiet),
                     )),
                     Field::Reports => {
-                        spans.extend(pick(&["by folder", "in chat", "on Home"], self.reports))
+                        spans.extend(pick(&["By folder", "In Chat", "On Home"], self.reports))
                     }
                     _ => {
                         let edit = match field {
@@ -1502,7 +1576,21 @@ impl Form {
                             Field::Command => &self.command,
                             _ => &self.timeout,
                         };
-                        if here {
+                        let said = in_words(field, edit.text());
+                        if let Some(said) = said.filter(|_| !here || self.picking()) {
+                            let said = fit(&said, room);
+                            let left = room.saturating_sub(
+                                unicode_width::UnicodeWidthStr::width(said.as_str()) + 2,
+                            );
+                            spans.push(if here {
+                                said.fg(t.fg).bold()
+                            } else {
+                                said.fg(t.fg)
+                            });
+                            if left > 8 {
+                                spans.push(format!("  {}", fit(edit.text(), left)).fg(t.muted));
+                            }
+                        } else if here {
                             spans.extend(edit.spans(room, t));
                         } else if edit.text().is_empty() {
                             spans.push(placeholder(field, self.agent_job).fg(t.muted));
@@ -1526,7 +1614,11 @@ impl Form {
         .intersection(inner);
         let said = match &self.error {
             Some(e) => e.clone().fg(t.blocked),
-            None => note(self.field, self.agent_job).fg(t.muted),
+            None => match in_words(self.field, self.cron.text()) {
+                // A cron line as you type it, in words once it says a time.
+                Some(words) if self.field == Field::Cron && !self.picking() => words.fg(t.muted),
+                _ => note(self.field, self.agent_job).fg(t.muted),
+            },
         };
         frame.render_widget(
             Paragraph::new(Line::from(said)).wrap(ratatui::widgets::Wrap { trim: true }),
@@ -1535,10 +1627,21 @@ impl Form {
     }
 }
 
+/// What a time or a folder says to a person: "Weekdays at 07:00", a folder's name.
+fn in_words(field: Field, text: &str) -> Option<String> {
+    match field {
+        Field::Cron => cron_words(text),
+        Field::Folder => std::path::Path::new(text)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
 fn placeholder(field: Field, agent_job: bool) -> &'static str {
     match field {
-        Field::Cron => "0 7 * * 1-5",
-        Field::Folder => "/home/you/project",
+        Field::Cron => "a time",
+        Field::Folder => "a repository, or any folder",
         Field::Model => "haiku",
         Field::Fallback => "none",
         Field::Prompt => "what to ask, or @file.md",
@@ -1561,8 +1664,8 @@ fn reports_word(p: Place) -> &'static str {
 fn note(field: Field, agent_job: bool) -> &'static str {
     match field {
         Field::Name => "unique among the jobs; its reports carry it",
-        Field::Cron => "five fields (min hour day month weekday, local) or @hourly, @daily…",
-        Field::Folder => "where it runs: an absolute path",
+        Field::Cron => "←/→ common times, or type a cron line (min hour day month weekday, local)",
+        Field::Folder => "←/→ your repositories, or type an absolute path",
         Field::Kind | Field::Agent | Field::Push => "space or ←/→ to change",
         Field::Quiet => "quiet: a run that exits 0 with no output files no report",
         Field::Reports => "by folder: a project repo reports to Home, else to Chat",
@@ -1719,6 +1822,40 @@ pub(crate) mod tests {
         assert_eq!(page.saved("mail", &none), Some(Do::Runs("mail".into())));
         assert!(!page.typing());
         assert_eq!(page.open_job(), Some("mail"));
+    }
+
+    /// Common times in words and the known repositories, or what you type (#724).
+    #[test]
+    fn the_dialog_offers_common_times_and_known_repositories() {
+        let none: [JobView; 0] = [];
+        let mut page = Page::list();
+        page.repos_now(vec!["/r/api".into(), "/r/web".into()]);
+        page.keys(b"n\t\x1b[C\x1b[C\x1b[C\x1b[C", &none, |_| None);
+        let shown = |page: &Page| {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30)).unwrap();
+            let f = page.form.as_ref().unwrap();
+            term.draw(|frame| f.draw(frame, frame.area(), &crate::theme::VALKYRIE))
+                .unwrap();
+            term.backend().to_string()
+        };
+        let text = |page: &Page| {
+            let f = page.form.as_ref().unwrap();
+            (f.cron.text().to_owned(), f.folder.text().to_owned())
+        };
+        let all = shown(&page);
+        assert!(all.contains("Weekdays at 07:00  0 7 * * 1-5"), "{all}");
+        // Typing over a pick starts over; what it says so far, in words below.
+        page.keys(b"0 9 * * 1", &none, |_| None);
+        assert!(shown(&page).contains("Mondays at 09:00"));
+        // A line that reads as an offer on the way is still what you're typing.
+        page.keys(b"-5\x1b[D", &none, |_| None);
+        assert_eq!(text(&page).0, "0 9 * * 1-5");
+        page.keys(b"\t\x1b[D", &none, |_| None);
+        assert_eq!(text(&page).1, "/r/web");
+        assert!(shown(&page).contains("web  /r/web"));
+        page.keys(b"/tmp/x", &none, |_| None);
+        assert_eq!(text(&page).1, "/tmp/x");
     }
 
     #[test]
@@ -2044,7 +2181,7 @@ pub(crate) mod tests {
             .map(|y| (0..90).map(|x| buffer[(x, y)].symbol()).collect::<String>() + "\n")
             .collect();
         assert!(
-            all.contains("when ok") && all.contains("● quiet if it says nothing"),
+            all.contains("when ok") && all.contains("● Quiet if it says nothing"),
             "{all}"
         );
     }
@@ -2075,7 +2212,7 @@ pub(crate) mod tests {
             .map(|y| (0..90).map(|x| buffer[(x, y)].symbol()).collect::<String>() + "\n")
             .collect();
         assert!(
-            all.contains("reports") && all.contains("● on Home"),
+            all.contains("reports") && all.contains("● On Home"),
             "{all}"
         );
     }

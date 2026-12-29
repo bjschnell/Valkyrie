@@ -7,7 +7,7 @@
 // (#338) that opens into the card that answers it; sessions keep their round dot
 // and their own card.
 import { useMemo, useState, type ReactNode } from "react";
-import { attention, bytes, entryLine, filedLine, memoryWhy, moveDo, moveOpens, needsCount, recordLine, type Attn, type BatchAttn, type Entry, type MoveAttn, type RecordAttn } from "../lib/attention";
+import { attention, bytes, entryLine, filedLine, memoryTitle, memoryWhy, moveDo, moveOpens, needsCount, onlySetAside, recordLine, type Attn, type BatchAttn, type Entry, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
 import { HOME } from "../lib/fleet";
 import { heldNote } from "../lib/quota";
@@ -186,7 +186,7 @@ export function RecordRow({
         aria-expanded={!goes(a) ? shown || !!list : undefined}
         onClick={a.kind === "filed" ? () => triage(a) : a.kind === "failed" ? () => openFailed(a) : onToggle}
       >
-        <span className={`attn-mark attn-${a.kind}`} aria-hidden />
+        <span className={`attn-mark attn-${a.kind} ${a.kind === "memory" && onlySetAside(a.low) ? "attn-soon" : ""}`} aria-hidden />
         <span className="row-main">
           <span className="row-name">
             {word !== name && <span className="attn-kind">{word} </span>}
@@ -381,7 +381,7 @@ function MemoryCard({ a }: { a: Extract<RecordItem, { kind: "memory" }> }) {
     <section className="supervisor-card">
       <div className="supervisor-card-head">
         <span className="tag">memory</span>
-        <span className="supervisor-card-title">Memory low{a.host !== HOME && ` on ${a.host}`}</span>
+        <span className="supervisor-card-title">{memoryTitle(a.low)}{a.host !== HOME && ` on ${a.host}`}</span>
       </div>
       <div className="supervisor-card-sub">{memoryWhy(a.low)}</div>
       <ul className="attn-filed-list">
@@ -389,7 +389,7 @@ function MemoryCard({ a }: { a: Extract<RecordItem, { kind: "memory" }> }) {
           <li key={`${h.what}${h.since_ms}`}>{h.what}</li>
         ))}
       </ul>
-      <div className="supervisor-card-sub">Close something to make room. What you start yourself isn't held.</div>
+      <div className="supervisor-card-sub">{onlySetAside(a.low) ? "These start shortly, once those have settled." : "Close something to make room."} What you start yourself isn't held.</div>
     </section>
   );
 }

@@ -212,9 +212,9 @@ fn a_job_is_added_run_paused_edited_and_removed() {
     });
     let tidy = t.on.dir.join("bin/tidy").display().to_string();
     t.press("gj", &["None yet: n adds one"]);
-    t.press("n", &["New job", "0 7 * * 1-5"]);
+    t.press("n", &["New job", "when a time"]);
     let form = format!("tidy\t0 7 * * 1-5\t{}\t \t{tidy}", t.on.repo.display());
-    t.press(&form, &["● a command", "name tidy", "bin/tidy"]);
+    t.press(&form, &["● A command", "name tidy", "bin/tidy"]);
     t.press(
         "\r",
         &["Weekdays at 07:00 · next ", "None yet: r runs it now."],
@@ -223,7 +223,7 @@ fn a_job_is_added_run_paused_edited_and_removed() {
     t.press("p", &["paused"]);
     comes(|| t.on.valk(&["jobs", "list"]), |s| s.contains("paused"));
     t.press("p", &["· next "]);
-    t.press("e", &["Edit tidy", "when 0 7 * * 1-5"]);
+    t.press("e", &["Edit tidy", "when Weekdays at 07:00 0 7 * * 1-5"]);
     t.press(
         "\x150 9 * * *\r",
         &["Every day at 09:00 · next", "cron line 0 9 * * *"],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GROUPS, leads, adoptable, acceptTag, sessionWork, workLeft, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
+import { headingSays, GROUPS, leads, adoptable, acceptTag, sessionWork, workLeft, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
 import { workState } from "./flow";
 import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
 
@@ -797,4 +797,11 @@ describe("leads", () => {
     expect(leads(root, [root, { ...piece, status: "shipped" }])).toBe(false);
     expect(leads({ ...root, status: "dropped" }, [root, piece])).toBe(false);
   });
+});
+
+it("leaves a card's state to its lane's heading when both say the same (#724)", () => {
+  expect(headingSays("backlog", "ready")).toBe(true);
+  expect(headingSays("review", "to review")).toBe(true);
+  expect(headingSays("backlog", "after #3")).toBe(false);
+  expect(headingSays("review", "merged")).toBe(false);
 });

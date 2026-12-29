@@ -189,7 +189,7 @@ export function DecisionEditor({ d, busy, onDone, host = HOME }: { d: Decision; 
             className={`seg-item ${kind === k ? "on" : ""}`}
             onClick={() => setKind(k)}
           >
-            {k}
+            {k[0].toUpperCase() + k.slice(1)}
           </button>
         ))}
       </div>

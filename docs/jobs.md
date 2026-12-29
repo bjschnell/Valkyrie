@@ -92,7 +92,9 @@ valk jobs pause mail; valk jobs resume mail; valk jobs rm mail
 - **When.** Five fields (minute hour day month weekday) in the daemon's local
   time, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. The jobs
   screens say it in words ("Weekdays at 07:00"), with the cron line on the job's
-  own page. A line with no short, exact wording shows as it is. Another host's
+  own page, and their form offers common times and your repositories, with
+  **Another time…** and **Another folder…** for ones you type (`←`/`→` steps
+  through them in the TUI, where typing starts your own). A line with no short, exact wording shows as it is. Another host's
   times are on that host's clock.
 - **Agent runs** use `claude -p`, `codex exec` or `pi -p`, with the model
   pinned per job (pi can run on a local model, below). `--prompt @FILE` reads the prompt from a file in the folder

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DigestEntry } from "../proto";
-import { byLane, counts, doorWord, entryLine, groupDigest, moveRepo, moveWord, outcomeLabel, spanOf, windowStart } from "./digest";
+import { byLane, counts, doorWord, entryLine, groupDigest, moveRepo, moveText, moveWord, outcomeLabel, spanOf, windowStart } from "./digest";
 
 const at = (y: number, m: number, d: number, h: number, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 
@@ -83,4 +83,10 @@ describe("since you left (#358)", () => {
     const m = { kind: "merge" as const, text: "merge PR #12", what: "x", door: { to: "session" as const, id: 1 }, from: ["b"], last_ms: 0 };
     expect(moveRepo(m, [entry("a", "one", 1), entry("b", "two", 1)])).toBe("two");
   });
+});
+
+it("says a question once, after its tag (#724)", () => {
+  const move = (kind: "answer" | "merge", text: string) => ({ kind, text, what: "", door: { to: "session" as const, id: 1 }, from: [], last_ms: 0 });
+  expect(moveText(move("answer", "answer: pnpm or npm?"))).toBe("pnpm or npm?");
+  expect(moveText(move("merge", "merge PR #12"))).toBe("merge PR #12");
 });

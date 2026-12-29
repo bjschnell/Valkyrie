@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
 import { editPatch } from "../lib/optimistic";
-import { GROUPS, chainLine, firstToStart, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { GROUPS, chainLine, firstToStart, headingSays, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { finds, landing, named, namedFirst } from "../lib/backlogSearch";
 import { dropAt, movable } from "../lib/place";
 import { useReorder } from "../lib/useReorder";
@@ -456,7 +456,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
               <option value={ALL}>Every kind</option>
               {ITEM_KINDS.map((k) => (
                 <option key={k} value={k}>
-                  {k} ({counts[k]})
+                  {k[0].toUpperCase() + k.slice(1)} ({counts[k]})
                 </option>
               ))}
             </select>
@@ -1146,7 +1146,7 @@ export function ItemCard({
         <span className="row-main">
           <span className="row-name">{item.title}</span>
           <span className="row-sub">
-            <span className={`state-tag state-text-${where.state}`}>{where.word}</span>
+            {!headingSays(lane, where.word) && <span className={`state-tag state-text-${where.state}`}>{where.word}</span>}
             {acceptTag(item, where.word) && <span className="accept-tag">to accept</span>}
             <span className="tag item-meta">
               <span className="item-num">{itemRef(item)}</span>{kept(item) && " · yours"} · {item.kind}

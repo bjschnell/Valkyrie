@@ -118,6 +118,10 @@ export function moveWord(k: MoveKind): string {
   }
 }
 
+/** What a move says after its kind's tag: a question without the "answer:" the
+ * tag says already (#724). */
+export const moveText = (m: Move): string => (m.kind === "answer" ? m.text.replace(/^answer:\s*/i, "") : m.text);
+
 /** What opening a line does, said short: "opens PR #12". */
 export function doorWord(d: Door): string {
   switch (d.to) {

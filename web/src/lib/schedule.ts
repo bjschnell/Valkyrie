@@ -18,6 +18,10 @@ const SHORT: Record<string, string> = {
 /** The most times, weekdays or dates a line names before it's easier read as cron. */
 const MOST = 3;
 
+/** The times a job's form offers, each of which `cronWords` can say (#724); any
+ * other is typed as a cron line. */
+export const COMMON = ["0 * * * *", "0 3 * * *", "0 7 * * *", "0 7 * * 1-5", "0 18 * * 1-5", "0 9 * * 1", "0 9 1 * *"];
+
 /** When cron line `cron` fires, in words. Null when it can't be put simply and
  * exactly, or isn't a cron line: show the line itself. */
 export function cronWords(cron: string): string | null {

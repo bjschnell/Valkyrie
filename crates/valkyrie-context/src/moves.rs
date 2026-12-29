@@ -116,6 +116,14 @@ fn doc_in(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// What a prompt asks, in words: a permission's summary is `Permission: Bash ls`.
+fn asked(what: &str) -> String {
+    match what.strip_prefix("Permission: ") {
+        Some(tool) => format!("allow {tool}?"),
+        None => what.to_owned(),
+    }
+}
+
 /// The PR number at the end of a pull request URL.
 fn pr_number(url: &str) -> Option<u32> {
     url.trim_end_matches('/').rsplit('/').next()?.parse().ok()
@@ -197,7 +205,7 @@ fn of_entry(e: &DigestEntry, item: Option<&Item>, live: Option<&Live>, busy: boo
         {
             out.push(Said {
                 kind: MoveKind::Answer,
-                text: format!("answer: {what}"),
+                text: format!("answer: {}", asked(what)),
                 door: e.door(),
                 same: format!("{}\u{0}prompt", e.key),
             });
@@ -595,6 +603,14 @@ mod tests {
         let got = moves(&[s]);
         assert_eq!(got[0].kind, MoveKind::Answer);
         assert_eq!(got[0].text, "answer: allow Bash(rm -rf target)?");
+        e.detail = "needs you: Permission: Bash npm run build".into();
+        let s = Source {
+            entry: &e,
+            item: None,
+            live: None,
+            busy: true,
+        };
+        assert_eq!(moves(&[s])[0].text, "answer: allow Bash npm run build?");
     }
 
     #[test]

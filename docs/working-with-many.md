@@ -117,8 +117,8 @@ focused. A session that has ended resumes with `R`. The other windows (today,
 `y` or Copy copies the markdown.
 
 A chat's row says `chat`, and an unattended agent run's says `job` and which.
-A second row of choices (`h` / `l` in the TUI) keeps **all**, **work**,
-**chats** or **jobs**, in every window. In the web app a chat's row opens it in
+A second row of choices (`h` / `l` in the TUI) keeps **All**, **Work**,
+**Chats** or **Jobs**, in every window. In the web app a chat's row opens it in
 Chat. Runs from before this was recorded count as work, and a job that is a
 plain command isn't in History's timeline: its reports are under History → Reports.
 

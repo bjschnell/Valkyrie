@@ -295,6 +295,7 @@ describe("a job's page", () => {
 
 describe("adding or editing one", () => {
   const field = (label: string) => screen.getByLabelText<HTMLInputElement>(new RegExp(`^${label}`));
+  const choose = (label: string, option: string) => page.user.selectOptions(field(label), option);
   const pick = (name: string) => page.click(name, "radio");
   const form = async (props: Partial<Parameters<typeof Jobs.JobForm>[0]> = {}, setup: Setup = {}) => {
     await load(setup);
@@ -305,11 +306,13 @@ describe("adding or editing one", () => {
   it("adds an agent's job with everything it's given", async () => {
     await form();
     await page.fill(field("Name"), "news");
-    await page.fill(field("When"), " 0 7 * * * ");
-    await page.fill(field("Folder"), "/home/u/notes");
-    await pick("codex");
+    await choose("When", "Another time…");
+    await page.fill(field("Cron line"), " 0 7 * * * ");
+    await choose("Folder", "Another folder…");
+    await page.fill(field("Folder path"), "/home/u/notes");
+    await pick("Codex");
     expect(screen.queryByLabelText(/^MCP config/)).toBeNull();
-    await pick("claude");
+    await pick("Claude");
     await page.fill(field("Model"), "haiku");
     await page.fill(field("Fallback model"), "sonnet");
     await page.fill(field("Prompt"), "Read the news");
@@ -318,9 +321,9 @@ describe("adding or editing one", () => {
     await page.fill(field("Tools"), "Read, Bash(gh:*)");
     await page.fill(field("MCP config"), "/m.json");
     await page.fill(field("Timeout"), "1.5");
-    await pick("push always");
-    await pick("quiet if it says nothing");
-    await pick("in Chat");
+    await pick("Push always");
+    await pick("Quiet if it says nothing");
+    await pick("In Chat");
     await page.click("Save");
     expect(put()).toEqual({
       do: "put",
@@ -333,10 +336,32 @@ describe("adding or editing one", () => {
     expect(page.hash()).toBe("#/job/news");
   });
 
+  it("offers common times in words and the known repositories (#724)", async () => {
+    const repo = (path: string) => ({ path, label: path, last_ms: 0, added: false });
+    await form({}, { ready: (p) => (p.home.answers.repos = { t: "repos", list: { repos: [repo("/r/api"), repo("/r/web")], folders: [], hidden: [] } }) });
+    await page.fill(field("Name"), "tidy");
+    await choose("When", "Weekdays at 07:00");
+    expect(screen.queryByLabelText("Cron line")).toBeNull();
+    await choose("Folder", "web");
+    await pick("A command");
+    await page.fill(field("Command"), "true");
+    await page.click("Save");
+    expect(put()).toMatchObject({ job: { cron: "0 7 * * 1-5", folder: "/r/web" } });
+  });
+
+  it("starts another time from the one picked, and says it in words", async () => {
+    await form();
+    await choose("When", "Mondays at 09:00");
+    await choose("When", "Another time…");
+    expect(field("Cron line").value).toBe("0 9 * * 1");
+    await page.fill(field("Cron line"), "30 9 * * 1");
+    expect(page.text()).toContain("Mondays at 09:30.");
+  });
+
   it("adds a command's with Ctrl+Enter", async () => {
     await form();
     await page.fill(field("Name"), "tidy");
-    await pick("a command");
+    await pick("A command");
     await page.fill(field("Command"), "tidy '--all files'");
     await page.press("{Control>}{Enter}{/Control}");
     expect(put()).toMatchObject({ job: { run: tidy } });
@@ -361,7 +386,7 @@ describe("adding or editing one", () => {
     await form({}, { box: true });
     await page.user.selectOptions(screen.getByRole("combobox", { name: "Host" }), "box");
     await page.fill(field("Name"), "tidy");
-    await pick("a command");
+    await pick("A command");
     await page.click("Save");
     expect(put(page.box)).toMatchObject({ do: "put", job: { name: "tidy" } });
     expect(acts()).toEqual([]);

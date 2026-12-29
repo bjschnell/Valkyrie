@@ -193,7 +193,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
                 className={`seg-item ${showEnded === e ? "on" : ""}`}
                 onClick={() => setShowEnded(e)}
               >
-                {e ? "ended" : "in use"}
+                {e ? "Ended" : "In use"}
               </button>
             ))}
           </div>}
@@ -208,7 +208,7 @@ function ShelfPage({ tab }: { tab: MemoryShelf }) {
                 className={`seg-item ${only === p ? "on" : ""}`}
                 onClick={() => setOnly(p)}
               >
-                {p === null ? "all" : scopeName(p)}
+                {p === null ? "All" : scopeName(p)}
               </button>
             ))}
           </div>

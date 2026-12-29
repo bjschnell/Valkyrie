@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Doc } from "../proto";
-import { body, countByQuote, docRefs, grouped, groupOf, onlyIn, quoteOf, resolver, validKey } from "./docs";
+import { body, countByQuote, docRefs, grouped, groupOf, onlyIn, quoteOf, resolver, validKey, editLine } from "./docs";
 
 const doc = (path: string, key: string, title = ""): Doc => ({
   id: /^\d+$/.test(key) ? Number(key) : 0,
@@ -132,4 +132,9 @@ describe("docRefs", () => {
   it("names a doc by its id without leading zeros", () => {
     expect(docs("doc #007")).toEqual([["doc #007", "7"]]);
   });
+});
+
+it("says when an edit was as a person would (#724)", () => {
+  expect(editLine("claude, #4 docs, 2020-12-27T12:13:23Z")).toBe("claude, #4 docs, Dec 27");
+  expect(editLine("claude")).toBe("claude");
 });

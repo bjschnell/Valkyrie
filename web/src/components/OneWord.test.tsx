@@ -43,8 +43,11 @@ it.each([
 
   const { Backlog } = await import("./Backlog");
   await page.show(<Backlog />);
-  const tag = [...document.querySelectorAll(".item-row")].find((r) => r.textContent!.includes("Spike"))!.querySelector(".state-tag")!;
-  expect([tag.textContent, color(cls(tag, "state-text-"))]).toEqual([word, token]);
+  const row = [...document.querySelectorAll(".item-row")].find((r) => r.textContent!.includes("Spike"))!;
+  const tag = row.querySelector(".state-tag")!;
+  // The lane's heading says it for the card (#724).
+  if (word === "to review") expect([tag, row.closest(".lane")!.getAttribute("aria-label")]).toEqual([null, "In review"]);
+  else expect([tag.textContent, color(cls(tag, "state-text-"))]).toEqual([word, token]);
 
   const { Work } = await import("./Work");
   await page.show(<Work tab="features" />);

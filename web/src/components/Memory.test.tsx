@@ -87,12 +87,12 @@ describe("a shelf", () => {
     await page.click("Clear the filter");
     await page.click("web", "radio");
     expect(rows()).toEqual(["No panics"]);
-    await page.click("ended", "radio");
+    await page.click("Ended", "radio");
     expect(page.text()).toContain("No ended decisions yet");
     await page.click("Show what's in use");
     expect(rows()).toEqual(["No panics"]);
-    await page.click("all", "radio");
-    await page.click("ended", "radio");
+    await page.click("All", "radio");
+    await page.click("Ended", "radio");
     expect(rows()).toEqual(["Old way"]);
   });
 
@@ -242,7 +242,7 @@ describe("a decision in full", () => {
     page.home.answers.decisions = { t: "decisions", decisions: [decision(3, "A", { status: "retired" }), decision(4, "B", { status: "superseded", superseded_by: 9 })] };
     await page.click("Retire for good?");
     expect(rows()).toEqual([]);
-    await page.click("ended", "radio");
+    await page.click("Ended", "radio");
     if (!detail()) await page.click(/#3/);
     expect(button("Retire")).toBeNull();
     await page.click("Restore");
@@ -263,7 +263,7 @@ describe("a decision in full", () => {
     await page.fill(field("Title"), "B");
     await page.fill(field("Why"), "Because");
     await page.fill(field(/Applies to/), "x/**, y/**");
-    await page.click("gotcha", "radio");
+    await page.click("Gotcha", "radio");
     page.home.answers.review = new Error("changed since");
     await page.click("Save");
     expect(field("Title").value).toBe("B");
@@ -283,7 +283,7 @@ describe("a lesson", () => {
   it("says what to do, when it may be out of date, and where it's from", async () => {
     await open("lessons", { lessons });
     expect(rows()).toEqual(["Quote the path", "Use rg"]);
-    expect(screen.queryByRole("radio", { name: "ended" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Ended" })).toBeNull();
     await page.click(/Quote the path/);
     expect(detail()!.textContent).toContain("It has spaces.");
     expect(detail()!.textContent).toContain("main.rs changed");
@@ -355,7 +355,7 @@ describe("proposals to review", () => {
   it("are accepted as you reword them", async () => {
     await open("decisions", { proposals: [decision(8, "Use tokio", { status: "proposed" })] });
     await page.click("Edit");
-    await page.click("skill", "radio");
+    await page.click("Skill", "radio");
     await page.fill(field("Title"), "Use smol");
     await page.click("Save & accept");
     expect(reviewed()).toEqual([[8, { a: "revise", title: "Use smol", body: "", kind: "skill", scope: [] }]]);

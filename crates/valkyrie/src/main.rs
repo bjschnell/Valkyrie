@@ -2064,9 +2064,9 @@ async fn say_if_held(client: &Client, session: SessionId) {
         && low.held.iter().any(|h| h.session == Some(session))
     {
         eprintln!(
-            "valk: held, the machine is low on memory: {}. Session {session} gets it once \
+            "valk: held, {}. Session {session} gets it once \
              there's room; don't send it again",
-            low.why()
+            low.reason()
         );
     }
 }
