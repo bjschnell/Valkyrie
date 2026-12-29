@@ -107,6 +107,21 @@ it), a check when it's done. The words by it say more: `Running 12m, tests 41/50
 Flow reads an open pull request's checks, so there they say `PR #523 open`. Design and In progress are what the agent last said in a wrap-up; PR open and Done are
 checked.
 
+With many agents at once, switch Flow to **tiles** (Rows / Tiles on the web, `t` in both;
+each remembers your last choice). Every running agent has a tile, in the same groups as
+the rows:
+
+- One that needs you, is blocked or stopped is large and in color, with its words, and
+  comes first in its group; groups with one come before the rest.
+- The others are small: the state's icon, the item's number and how far through the four
+  stages it is. Hovering on the web, or selecting it in the TUI, says the rest.
+- A finished item is green: an outline on the web, the whole tile in the TUI. An item on
+  its own stays until you prompt its agent again or close the session; a feature keeps its
+  three newest.
+- An agent on no backlog item is under **No backlog item**, with its state and no stage.
+
+An agent's tile follows it to the item it takes next. Chats and plain shells have none.
+
 A feature's branches fan out from its **feature orchestrator**: an agent on the feature's own
 item, which drives the agents on its pieces. It's off until you start one (Start on
 the web, `↩` or `L` on its row in the TUI, or `valk todo launch N` on the feature),

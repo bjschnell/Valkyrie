@@ -7,6 +7,7 @@ use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use crate::{fit, next_key};
 use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{self, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
@@ -14,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 use valkyrie_proto::flow::{FlowState, Panel, Seen, flow};
+use valkyrie_proto::tiles::{Tile, TileGroup, Under, tiles};
 use valkyrie_proto::{
     AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
     PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
@@ -30,6 +32,8 @@ pub(crate) enum Lane {
     /// A row of the Features stop standing for finished ones it hides (backlog #484),
     /// with the feature's root. No item's own lane.
     Fold,
+    /// A tile of Flow's for an agent on no item (backlog #483): `tiles::stand_in`.
+    Agent,
 }
 
 impl Lane {
@@ -53,6 +57,7 @@ impl Lane {
             Lane::Backlog => "backlog",
             Lane::Done => "done",
             Lane::Fold => "finished",
+            Lane::Agent => "no backlog item",
         }
     }
 
@@ -63,7 +68,7 @@ impl Lane {
             Lane::Running => t.working,
             Lane::Review => t.done,
             Lane::Backlog => t.muted,
-            Lane::Done | Lane::Fold => t.muted,
+            Lane::Done | Lane::Fold | Lane::Agent => t.muted,
         }
     }
 }
@@ -228,7 +233,9 @@ fn first_says(item: &Item, (lane, first): (Lane, &Item), all: &[Item]) -> String
         Lane::Proposed => format!("accept {tag} first"),
         Lane::Needs => format!("{tag} needs you"),
         Lane::Review => format!("{tag} is in review"),
-        Lane::Running | Lane::Done | Lane::Fold => format!("{tag} is {}", lane.title()),
+        Lane::Running | Lane::Done | Lane::Fold | Lane::Agent => {
+            format!("{tag} is {}", lane.title())
+        }
     }
 }
 
@@ -271,7 +278,7 @@ fn chain_lines(
     boot: u64,
     t: &Theme,
 ) -> Vec<Line<'static>> {
-    if matches!(at, Lane::Done | Lane::Proposed | Lane::Fold) {
+    if matches!(at, Lane::Done | Lane::Proposed | Lane::Fold | Lane::Agent) {
         return Vec::new();
     }
     let waits = item.waiting_on(all);
@@ -480,6 +487,13 @@ fn names(word: &str, item: &Item) -> bool {
     as_number(word).is_some_and(|(repo, n)| {
         n == item.number.to_string() && (repo.is_empty() || repo == repo_of(item))
     })
+}
+
+/// The agent on a tile's row, which names no other (`tiles::rows`).
+fn on_it(item: &Item, sessions: &[SessionInfo]) -> Option<SessionId> {
+    let id = *item.sessions.last()?;
+    let live = |s: &&SessionInfo| s.id == id && s.exited.is_none();
+    sessions.iter().find(live).map(|s| s.id)
 }
 
 /// Whether `/` with `query` finds `item`: every word is in its title, description,
@@ -745,6 +759,10 @@ pub(crate) struct Page {
     /// The Features stop's folds that are open (backlog #484): a feature's root, or
     /// `features::FINISHED`.
     unfolded: HashSet<u32>,
+    /// For the Flow stop: tiles, not rows (backlog #483; `t`, kept in the settings).
+    pub(crate) tiles: bool,
+    /// The tile the cursor is on: they move as agents change state, and it with them.
+    on_tile: Option<(u32, Option<SessionId>)>,
     /// For the Flow stop: the PR poll's last read, asked for while it's shown.
     pub(crate) prs: Vec<WatchedPr>,
     /// The reasons of the supervisor's flags, by session.
@@ -783,16 +801,63 @@ impl Page {
         sessions: &'a [SessionInfo],
         boot: u64,
     ) -> Vec<Panel<'a>> {
-        let mut panels = flow(Seen {
+        let mut panels = flow(self.flow_seen(items, sessions, boot));
+        panels.retain(|p| self.holds(p.root()) || p.branches.iter().any(|b| self.holds(b.item)));
+        panels
+    }
+
+    fn flow_seen<'a>(
+        &'a self,
+        items: &'a [Item],
+        sessions: &'a [SessionInfo],
+        boot: u64,
+    ) -> Seen<'a> {
+        Seen {
             items,
             sessions,
             boot,
             flags: &self.flags,
             prs: &self.prs,
             now_ms: crate::now_ms(),
-        });
-        panels.retain(|p| self.holds(p.root()) || p.branches.iter().any(|b| self.holds(b.item)));
-        panels
+        }
+    }
+
+    /// The Flow stop's tiles (backlog #483): a feature's all, when `/` matches it or one
+    /// of them, and else the ones it matches.
+    pub(crate) fn tile_groups<'a>(
+        &'a self,
+        items: &'a [Item],
+        sessions: &'a [SessionInfo],
+        boot: u64,
+    ) -> Vec<TileGroup<'a>> {
+        let seen = self.flow_seen(items, sessions, boot);
+        let mut groups = tiles(seen, &flow(seen));
+        let held = |t: &Tile| match t.item {
+            Some(i) => self.holds(i),
+            None => crate::tiles::stand_in(t).is_some_and(|i| self.holds(&i)),
+        };
+        for g in &mut groups {
+            match g.under {
+                Under::Item(root) if self.holds(root) || g.tiles.iter().any(held) => {}
+                _ => g.tiles.retain(held),
+            }
+        }
+        groups.retain(|g| !g.tiles.is_empty());
+        groups
+    }
+
+    /// Keeps the cursor on its tile as `rows` move under it.
+    pub(crate) fn follow_tile(&mut self, rows: &[(Lane, Item)]) {
+        if self.filter != Filter::Flow || !self.tiles {
+            return;
+        }
+        let at = |on| rows.iter().position(|r| crate::tiles::name_of(r) == on);
+        self.cursor = self
+            .on_tile
+            .and_then(at)
+            .unwrap_or(self.cursor)
+            .min(rows.len().saturating_sub(1));
+        self.on_tile = rows.get(self.cursor).map(crate::tiles::name_of);
     }
 
     /// The Flow stop's rows.
@@ -802,6 +867,10 @@ impl Page {
         sessions: &[SessionInfo],
         boot: u64,
     ) -> Vec<(Lane, Item)> {
+        if self.tiles {
+            let groups = self.tile_groups(items, sessions, boot);
+            return crate::tiles::rows(&groups, items, |i| lane(i, sessions, boot));
+        }
         let panels = self.panels(items, sessions, boot);
         crate::flow::rows(&panels, items, |i| lane(i, sessions, boot))
     }
@@ -888,6 +957,8 @@ pub(crate) enum Do {
         /// Moves it to this repository.
         cwd: Option<PathBuf>,
     },
+    /// Show Flow as tiles or as rows from now on.
+    Tiles(bool),
     /// Open or close the fold in the feature with this root (`Lane::Fold`).
     Fold(u32),
     /// Fetch, then ask what's merged, to show before shipping it.
@@ -953,6 +1024,7 @@ impl Page {
     ) -> Vec<Do> {
         let mut out = Vec::new();
         let mut typed = Vec::new();
+        let was = (self.tiles, self.search.query.clone());
         let joined = [std::mem::take(&mut self.held).as_slice(), keys].concat();
         let mut keys: &[u8] = &joined;
         while !keys.is_empty() {
@@ -1172,6 +1244,22 @@ impl Page {
                 out.push(Do::Fold(root.id));
                 break;
             }
+            if key == b"t" && self.filter == Filter::Flow {
+                self.tiles = !self.tiles;
+                (self.cursor, self.on_tile) = (0, None);
+                // Its rows change, as a fold's do.
+                out.push(Do::Tiles(self.tiles));
+                break;
+            }
+            // A tile opens the agent on it, however it came to its item.
+            if self.filter == Filter::Flow
+                && self.tiles
+                && matches!(key, b"\r" | b"\n" | b"o")
+                && let Some(s) = here.and_then(|(_, i)| on_it(i, sessions))
+            {
+                out.push(Do::Attach(s));
+                continue;
+            }
             // Narrow: the first ↩ reads the item, Esc goes back to the list.
             match key {
                 b"\x1b" if whole && self.reads() => {
@@ -1233,7 +1321,8 @@ impl Page {
                     break;
                 }
                 _ => {
-                    let Some((lane, item)) = here.filter(|(l, _)| *l != Lane::Fold) else {
+                    let item = here.filter(|(l, _)| !matches!(l, Lane::Fold | Lane::Agent));
+                    let Some((lane, item)) = item else {
                         continue;
                     };
                     out.extend(self.on_item(key, lane, item, sessions, boot));
@@ -1250,6 +1339,12 @@ impl Page {
             Some(Typing::Launch(form)) => form.model.insert(&decode(&mut self.partial, &typed)),
             None => {}
         }
+        // A search or `t` changes the rows: the cursor starts over on the new ones.
+        let same = was == (self.tiles, self.search.query.clone());
+        self.on_tile = rows
+            .get(self.cursor)
+            .filter(|_| same)
+            .map(crate::tiles::name_of);
         out
     }
 
@@ -1487,6 +1582,7 @@ impl Page {
         let here = rows.get(self.cursor);
         // Flow is one pane at any width: its rows have no detail to read first.
         let in_flow = self.filter == Filter::Flow;
+        let as_tiles = in_flow && self.tiles;
         let narrow = rect.width.saturating_sub(2) < 100 && !in_flow;
         let hints: Vec<_> = match (&self.typing, here) {
             (None, _) if self.search.typing => {
@@ -1494,6 +1590,12 @@ impl Page {
             }
             (None, Some((Lane::Fold, _))) => [
                 hint(" ↩ ", "show or hide "),
+                hint(" n ", "new "),
+                hint(" / ", "search "),
+            ]
+            .concat(),
+            (None, Some((Lane::Agent, _))) => [
+                hint(" ↩ ", "open "),
                 hint(" n ", "new "),
                 hint(" / ", "search "),
             ]
@@ -1570,7 +1672,9 @@ impl Page {
             }
             (None, Some((lane, item))) => {
                 let with = hint(" L ", "with… ");
-                let open = if taken_only(item, sessions, boot) {
+                let open = if as_tiles && on_it(item, sessions).is_some() {
+                    hint(" ↩ ", "open ").to_vec()
+                } else if taken_only(item, sessions, boot) {
                     [
                         hint(" ↩ ", "launch "),
                         with,
@@ -1615,6 +1719,10 @@ impl Page {
             ""
         } else if self.reading && narrow {
             "esc back · j/k move"
+        } else if as_tiles {
+            "[ ] tabs · t rows · j/k move"
+        } else if in_flow {
+            "[ ] tabs · t tiles · j/k move"
         } else if self.filter.is_work() {
             "[ ] tabs · j/k move"
         } else {
@@ -1623,7 +1731,7 @@ impl Page {
         let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
         let open = rows
             .iter()
-            .filter(|(l, _)| !matches!(l, Lane::Done | Lane::Fold))
+            .filter(|(l, _)| !matches!(l, Lane::Done | Lane::Fold | Lane::Agent))
             .count();
         // The folder most rows are for: the title names it, so they don't. The Work
         // tabs draw their own rows.
@@ -1705,6 +1813,20 @@ impl Page {
             (list, None) => (list, None),
         };
 
+        // Under the tiles, the selected one in words.
+        let (list, words) = match as_tiles && here.is_some() && list.height > 3 {
+            true => {
+                let [list, _, words] = Layout::vertical([
+                    Constraint::Fill(1),
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                ])
+                .areas(list);
+                (list, Some(words))
+            }
+            false => (list, None),
+        };
+
         // The list, with a heading over each lane; rows slide to keep the cursor in view.
         let mut lines: Vec<Line> = Vec::new();
         if self.search.shown() {
@@ -1717,7 +1839,21 @@ impl Page {
         // Worked out once a draw: every row asks.
         let feats = valkyrie_proto::features(all);
         let seen = seen(all, sessions, boot, &self.flags);
-        if in_flow {
+        let mut places = Vec::new();
+        if as_tiles {
+            let groups = self.tile_groups(all, sessions, boot);
+            let drawn = crate::tiles::draw(&groups, self.cursor, list.width, now, t);
+            let above = lines.len();
+            cursor_line = above + drawn.cursor_line;
+            places.extend(drawn.places.iter().map(|&(line, x, w, row)| {
+                (above + line, x, w, row as isize - self.cursor as isize)
+            }));
+            lines.extend(drawn.lines);
+            let here = groups.iter().flat_map(|g| &g.tiles).nth(self.cursor);
+            if let (Some(tile), Some(words)) = (here, words) {
+                frame.render_widget(crate::tiles::said(tile, now, words.width, t), words);
+            }
+        } else if in_flow {
             let panels = self.panels(all, sessions, boot);
             let drawn = crate::flow::draw(&panels, self.cursor, list.width, now, t);
             let above = lines.len();
@@ -1801,7 +1937,11 @@ impl Page {
         if rows.is_empty() {
             lines.push(Line::default());
             let none = if self.search.query.is_empty() {
-                format!("  {}", self.filter.none())
+                let none = match as_tiles {
+                    true => "no agents at work: each one you start shows here as a tile",
+                    false => self.filter.none(),
+                };
+                format!("  {none}")
             } else {
                 format!("  nothing matches “{}”: esc clears it", self.search.query)
             };
@@ -1821,6 +1961,7 @@ impl Page {
         // While a prompt or the search takes text, a click is no move.
         if self.typing.is_none() && !self.search.typing {
             self.hits.record(list, top, &clickable);
+            self.hits.record_places(list, top, &places);
         }
         frame.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), list);
 

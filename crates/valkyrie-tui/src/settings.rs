@@ -85,6 +85,8 @@ pub struct Settings {
     /// The TUI starts on the Chat section instead of the Inbox (#499). The
     /// Inbox's count still carries what waits on you.
     pub open_on_chat: bool,
+    /// Work's Flow shows tiles, not rows (backlog #483): `t` there, as last picked.
+    pub flow_tiles: bool,
     /// Pings make a sound, `noise`; off is `none` in the panel. `noise` stays as
     /// it was, so `sound = on` brings it back.
     pub sound: bool,
@@ -125,6 +127,7 @@ impl PartialEq for Settings {
                 s.minimal_tabs,
                 s.hints,
                 s.open_on_chat,
+                s.flow_tiles,
             )
         };
         let rest = |s: &Self| {
@@ -162,6 +165,7 @@ impl Default for Settings {
             minimal_tabs: false,
             hints: false,
             open_on_chat: false,
+            flow_tiles: false,
             sound: true,
             desktop: true,
             proposals: true,
@@ -315,6 +319,11 @@ impl Settings {
         Settings::save_with(path, |kept| kept.keys = self.keys);
     }
 
+    /// Keeps whether Flow shows tiles, and only it (as `save_field`).
+    pub fn save_flow(&self, path: &Path) {
+        Settings::save_with(path, |kept| kept.flow_tiles = self.flow_tiles);
+    }
+
     fn save_with(path: &Path, change: impl FnOnce(&mut Settings)) {
         let mut kept = Settings::kept(path);
         change(&mut kept);
@@ -343,6 +352,7 @@ impl Settings {
              tab_detail = \"{}\"  # full | minimal: a row per tab, its state and name\n\
              hints = {}        # the bar under a session shows its keys\n\
              open_on = \"{}\"   # inbox (Home) | chat: the section valk starts on\n\
+             flow = \"{}\"      # rows | tiles: how Work shows Flow\n\
              sound = \"{}\"     # none | {}\n\
              desktop = {}      # toasts also go out as desktop notifications (not over SSH)\n\
              proposals = {}    # an agent's new backlog proposal pops up as a toast\n\
@@ -363,6 +373,7 @@ impl Settings {
             self.hints,
             // The stored word, not the "home" the panel shows (#581).
             if self.open_on_chat { "chat" } else { "inbox" },
+            if self.flow_tiles { "tiles" } else { "rows" },
             self.value(Field::Sound),
             names(Noise::ALL.iter().map(|n| n.name())),
             self.desktop,
@@ -444,6 +455,11 @@ impl Settings {
             "open_on" => match value {
                 "inbox" => self.open_on_chat = false,
                 "chat" => self.open_on_chat = true,
+                _ => {}
+            },
+            "flow" => match value {
+                "rows" => self.flow_tiles = false,
+                "tiles" => self.flow_tiles = true,
                 _ => {}
             },
             "context" => match value {
@@ -862,5 +878,21 @@ mod tests {
             }
             assert_eq!(s.value(field), start.value(field), "{field:?}");
         }
+    }
+
+    #[test]
+    fn flows_tiles_are_kept_and_nothing_else_with_them() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-flow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.toml");
+        std::fs::write(&file, "hints = true\n").unwrap();
+        let picked = Settings {
+            flow_tiles: true,
+            ..Settings::default()
+        };
+        picked.save_flow(&file);
+        let kept = Settings::kept(&file);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(kept.flow_tiles && kept.hints);
     }
 }
