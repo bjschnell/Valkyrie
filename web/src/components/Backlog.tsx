@@ -30,6 +30,7 @@ import {
 } from "../store";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { HOME, sessionHash } from "../lib/fleet";
+import { fitText } from "../lib/fitText";
 import { itemHash } from "../lib/routes";
 import { RepoSelect } from "./Repos";
 import { Back, Chevron, Clip, Grip, Search } from "./icons";
@@ -1319,8 +1320,7 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 120), 320)}px`;
+    fitText(el, 320, 120);
   }, [text]);
 
   const attach = (picked: Iterable<File>) => {
