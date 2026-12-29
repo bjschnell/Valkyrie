@@ -16,4 +16,13 @@ describe("fitText (#729)", () => {
     fitText(el, 160);
     expect(el.style).toMatchObject({ height: "160px", overflowY: "auto" });
   });
+
+  it("keeps its least height, and fits past it (#739)", () => {
+    const short = box(40);
+    fitText(short, 320, 120);
+    expect(short.style).toMatchObject({ height: "120px", overflowY: "hidden" });
+    const long = box(200);
+    fitText(long, 320, 120);
+    expect(long.style).toMatchObject({ height: "202px", overflowY: "hidden" });
+  });
 });
