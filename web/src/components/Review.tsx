@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getJson, type Change, type FileDiff, type Review } from "../lib/api";
+import { fitText } from "../lib/fitText";
 import { composing } from "../lib/keys";
 import { diffRows, splitPath } from "../lib/diff";
 import { HOME, sessionHash } from "../lib/fleet";
@@ -90,8 +91,7 @@ export function ReviewView({ id, host = HOME }: { id: number; host?: string }) {
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+    fitText(el, 140);
   }, [reply]);
 
   const toggle = (path: string) =>

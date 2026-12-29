@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { HASH } from "../lib/routes";
+import { fitText } from "../lib/fitText";
 import { base, itemRef } from "../lib/backlog";
 import { draft, itemRow, lines, pickable, rowsFrom, spoken, summary, taskRow, type Context, type Row } from "../lib/batch";
 import { command, lastRan, slug, type Found, type Ran } from "../lib/compose";
@@ -84,8 +85,7 @@ export function StartAgents() {
   useLayoutEffect(() => {
     const el = add.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    fitText(el, 160);
   }, [adding]);
 
   const picks = pickable(items, sessions, boot, offered, wide ? 6 : 8);
