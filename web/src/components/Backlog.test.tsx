@@ -493,6 +493,14 @@ describe("a card asked for from elsewhere", () => {
 });
 
 describe("shipping what's merged", () => {
+  it("is by the filters on a phone, whose title bar has no room for it (#728)", async () => {
+    await open({ size: "phone" });
+    expect(button("Ship merged")!.closest(".topbar")).toBeNull();
+    expect(button("New item")!.closest(".topbar")).toBeTruthy();
+    await page.resize("wide");
+    expect(button("Ship merged")!.closest(".topbar")).toBeTruthy();
+  });
+
   it("lists it first, then ships exactly that", async () => {
     await open();
     page.home.answers.ship_merged = { t: "shipped", shipped: [], kept: [] };
