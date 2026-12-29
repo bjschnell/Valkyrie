@@ -8,7 +8,7 @@ import {
   type QueueItem,
   type SessionInfo,
 } from "../proto";
-import { allowRows, isNegative, weakSummary } from "../lib/choices";
+import { allowRows, choiceTone, weakSummary } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { age } from "../lib/time";
 import { resetsAt } from "../lib/paused";
@@ -591,7 +591,7 @@ function QueueCard({
             {choices.map((c, i) => (
               <button
                 key={i}
-                className={`choice ${isNegative(c.label) ? "no" : i === 0 ? "yes" : ""} ${sent === c.label ? "sent" : ""}`}
+                className={`choice ${choiceTone(c.label, i, s.ask)} ${sent === c.label ? "sent" : ""}`}
                 disabled={sent !== null}
                 onClick={() => void answer(item.session, choices, c, host)}
               >

@@ -1617,6 +1617,11 @@ html.with-tabs .offline-banner {
   flex: none;
 }
 
+/* Inside the box: this list scrolls, so it would cut off a ring outside it (#712). */
+.dock-choices .choice:is(.selected, :focus-visible) {
+  outline-offset: var(--focus-ring-inset);
+}
+
 .keybar {
   display: flex;
   gap: var(--space-15);

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { stateLabel, program, type SessionInfo } from "../proto";
-import { isNegative } from "../lib/choices";
+import { choiceTone } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { usePageKeys } from "../lib/pageKeys";
 import { wrapShown } from "../lib/wrap";
@@ -225,7 +225,7 @@ function Tile({ w, picked, onPick }: { w: Watched; picked: boolean; onPick: () =
           {choices.map((c, i) => (
             <button
               key={i}
-              className={`choice ${isNegative(c.label) ? "no" : i === 0 ? "yes" : ""} ${sent === c.label ? "sent" : ""}`}
+              className={`choice ${choiceTone(c.label, i, s.status.ask)} ${sent === c.label ? "sent" : ""}`}
               disabled={sent !== null}
               onClick={() => void answer(s.id, choices, c, host)}
             >
