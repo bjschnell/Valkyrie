@@ -143,6 +143,10 @@ fn finds_planted_faults_and_fixes_the_safe_ones_for_the_user_only() {
         let mut cmd = Command::new(agent);
         cmd.env_clear().args(["-c", &line]);
         cmd.envs(like.get_envs().filter_map(|(k, v)| Some((k, v?))));
+        // So a coverage run counts it, and doesn't leave its profile here.
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            cmd.env("LLVM_PROFILE_FILE", profile);
+        }
         cmd.output().unwrap()
     };
     assert!(!asked.status.success());
