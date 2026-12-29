@@ -370,6 +370,11 @@ html:not(.with-rail) .topbar {
   grid-template-columns: minmax(0, 1fr) minmax(420px, 40%);
 }
 
+/* Nothing open: the board alone, in the same scroller, so opening one moves nothing (#723). */
+.split.split-side:not(:has(> .split-pane)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .split-side > .split-pane {
   border-left: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
@@ -5143,6 +5148,34 @@ html.with-tabs .offline-banner {
   gap: var(--space-15);
 }
 
+/* An item to read beside the board (#723): it scrolls, its actions stay at the foot. */
+.page.item-reader {
+  height: 100%;
+}
+
+.item-read {
+  gap: var(--space-4);
+  margin-left: 0;
+}
+
+.item-read-title {
+  margin: 0 0 var(--space-15);
+  font: var(--type-heading);
+  overflow-wrap: anywhere;
+}
+
+.item-read .row-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+
+.item-read-dock .card-actions,
+.item-read-dock .launch {
+  flex-wrap: wrap;
+  margin-top: 0;
+}
+
 .item-dock {
   flex-direction: row;
 }
@@ -6171,6 +6204,7 @@ a.mem-reached-what {
 html.with-rail:is([data-page="backlog"], [data-page="work"], [data-page="docs"], [data-page="decisions"], [data-page="digest"], [data-page="past"], [data-page="search"], [data-page="supervisor"], [data-page="reports"], [data-page="wiki"], [data-page="settings"], [data-page="connections"])
   .topbar
   > .icon-btn[aria-label="Back"]:first-child,
+html.with-rail .split-side > .page > .topbar > .icon-btn[aria-label="Back"]:first-child,
 html.with-tabs .topbar > .icon-btn[aria-label="Back"]:first-child {
   display: none;
 }

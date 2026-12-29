@@ -312,7 +312,7 @@ const ALSO: Partial<Record<PageKey, (mac: boolean) => Shortcut[]>> = {
     { keys: [["Ctrl", "Shift", "Enter"]], does: "Give the keyboard back from the terminal" },
     { keys: [["Ctrl", "Shift", "C"], ["Ctrl", "Shift", "V"]], does: "Copy, paste in the terminal" },
   ],
-  item: (mac) => [ctrlEnter(mac, "Save")],
+  item: (mac) => [ctrlEnter(mac, "Save"), { keys: [["Esc"]], does: "Beside the backlog: from the form back to the item" }],
   inbox: (mac) => [
     { keys: [["Shift", "Enter"]], does: "In the composer: another line (several lines open Start agents)" },
     ctrlEnter(mac, "In the composer: file it to the backlog instead"),

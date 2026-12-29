@@ -168,6 +168,9 @@ function navKey(r: Route): NavKey | null {
  * (a session, a doc, an item) keep their back arrow and the whole screen. */
 const TOP = new Set<Route["page"]>(["inbox", "chat", "watch", "backlog", "work", "docs", "decisions", "past", "wiki", "supervisor", "reports", "jobs", "settings", "connections"]);
 
+/** The backlog's board, with an item beside it or not. */
+const onBoard = (r: Route) => r.page === "backlog" || r.page === "item";
+
 /** How deep a page is, so a transition knows forward from back. */
 const depth = (r: Route) => (TOP.has(r.page) ? 0 : r.page === "review" ? 2 : 1);
 
@@ -177,6 +180,10 @@ export function App() {
   const [at, setAt] = useState(route);
   const atRef = useRef(at);
   atRef.current = at;
+  // With the room for it, the session list stays beside the open session.
+  const wide = useWide();
+  const wideRef = useRef(wide);
+  wideRef.current = wide;
 
   // A thing on a host is that host's screen too: Back to its list shows the
   // same host (#492). Waits for the host list on a fresh load.
@@ -210,7 +217,9 @@ export function App() {
         !document.startViewTransition ||
         keyed() ||
         matchMedia("(prefers-reduced-motion: reduce)").matches ||
-        (from.page === "session" && next.page === "session")
+        (from.page === "session" && next.page === "session") ||
+        // The board stays put while an item opens beside it (#723).
+        (wideRef.current && onBoard(from) && onBoard(next))
       ) {
         setAt(next);
         return;
@@ -362,8 +371,6 @@ export function App() {
     if (!desktop || !paired) setPalette(false);
   }, [desktop, paired]);
 
-  // With the room for it, the session list stays beside the open session.
-  const wide = useWide();
   // g then a letter goes to a section, but not on a review or a session with the
   // window to itself: g is the page's own there (top of the screen). A session beside
   // the list may be one Home opened by itself, so there g waits for the letter (#633).
@@ -444,7 +451,7 @@ export function App() {
       {rail && <Rail at={navKey(at)} />}
       {tabs && <TabBar at={navKey(at)} />}
       {palette && <Palette onClose={closePalette} onShortcuts={openSheet} />}
-      {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page === "chat-past" ? "chat" : at.page === "decisions" && at.shelf === "check-up" ? "decision-review" : at.page} onClose={closeSheet} />}
+      {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page === "chat-past" ? "chat" : at.page === "decisions" && at.shelf === "check-up" ? "decision-review" : at.page === "item" && wide && at.id !== null && !at.edit ? "backlog" : at.page} onClose={closeSheet} />}
       <OfflineBanner />
       <Toast />
     </>
@@ -477,16 +484,11 @@ export function App() {
       </>
     );
   }
-  // The item editor is a panel beside the backlog's list when there's room (#252).
-  if (wide && at.page === "item") {
+  // An item opens in a panel beside the backlog's board when there's room (#252, #723).
+  if (wide && (at.page === "backlog" || at.page === "item")) {
     return (
       <>
-        <div className="split split-side">
-          <Backlog beside />
-          <div className="split-pane">
-            <ItemEditor key={`${at.id ?? "new"}@${at.host}`} id={at.id} host={at.host} />
-          </div>
-        </div>
+        <Backlog panel={at.page === "item" ? { id: at.id, host: at.host, edit: at.edit ?? false } : null} />
         {chrome}
       </>
     );

@@ -33,6 +33,9 @@ import { HOME, sessionHash } from "../lib/fleet";
 import { itemHash } from "../lib/routes";
 import { RepoSelect } from "./Repos";
 import { Back, Chevron, Clip, Grip, Search } from "./icons";
+import { Markdown } from "./Markdown";
+import { Loading } from "./bits";
+import { EmptyState } from "./states";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { FeatureReviews } from "./Reviews";
@@ -146,14 +149,38 @@ const back = () => (history.length > 1 ? history.back() : (location.hash = HASH.
 
 const itemSlot = (id: number) => document.querySelector<HTMLElement>(`.item-slot[data-item="${id}"]`);
 
+/** What's open beside the board: an item to read or, with `edit`, its form; no `id`
+ * for writing a new one down. */
+export interface Panel {
+  id: number | null;
+  host: string;
+  edit: boolean;
+}
+
+/** Whether the item form open now has changes that aren't saved. */
+let unsaved: (() => boolean) | null = null;
+let warned = 0;
+
+/** Whether the form may be left: at once with nothing to lose, else when asked again. */
+function mayLeave(): boolean {
+  if (!unsaved?.() || Date.now() - warned < 5000) return true;
+  warned = Date.now();
+  toast("Not saved yet. Do that again to drop your changes.");
+  return false;
+}
+
 /**
  * The backlog (DESIGN §8.12): bugs, features and chores written down for later.
  * Each one starts an agent on itself in a worktree of its own, and its lane
  * follows that session; only the order within a lane is moved by hand (#579).
  */
-export function Backlog({ beside = false }: { beside?: boolean } = {}) {
+export function Backlog({ panel }: { panel?: Panel | null } = {}) {
   // The picked host's backlog (#492); every card below acts on it.
   const host = usePicked();
+  // With room beside the board an item opens there (#723), else under its row.
+  const aside = panel !== undefined;
+  const editing = !!panel && (panel.id === null || panel.edit);
+  const reading = panel && !panel.edit && panel.host === host ? panel.id : null;
   const all = useApp((s) => itemsOn(s, host));
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
@@ -266,7 +293,9 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
   const move = (key: "j" | "k" | "h" | "l") => {
     // On a phone the cursor stays in the lane on show.
     const sizes = laneRows.map((rows, i) => (side || i === laneAt ? rows.length : 0));
-    pickAt(boardStep(sizes, cur, key));
+    const at = boardStep(sizes, cur, key);
+    pickAt(at);
+    if (at && reading !== null) show(laneRows[at[0]][at[1]].item.id);
   };
   const pickAt = (at: [number, number] | null) => {
     setCur(at);
@@ -306,7 +335,29 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     const li = laneRows.findIndex((rows) => rows.some((r) => r.item.id === id));
     if (li >= 0) drop(id, amongOf(li, id).findIndex((r) => r.id === id) + by);
   };
-  const toggle = (id: number) => setOpened((was) => (was === id ? null : id));
+  // Stepping through items is one place in the browser's history, not a trail.
+  const show = (id: number) => {
+    if (!mayLeave()) return;
+    if (panel) location.replace(itemHash(id, host));
+    else location.hash = itemHash(id, host);
+  };
+  const shut = () => location.replace(HASH.backlog);
+  const toggle = (id: number) => {
+    if (!aside) setOpened((was) => (was === id ? null : id));
+    else if (reading === id) shut();
+    else show(id);
+  };
+  // The cursor goes to the item that opened, however it did, once its row is there.
+  const onBoard = reading !== null && laneRows.some((rows) => rows.some((r) => r.item.id === reading));
+  useLayoutEffect(() => {
+    if (onBoard && reading !== selected) setFollow(reading);
+  }, [reading, onBoard]);
+  // Another machine picked: the item open was this one's.
+  const wasOn = useRef(host);
+  useEffect(() => {
+    if (wasOn.current !== host && reading === null && panel && !editing && panel.host === wasOn.current) shut();
+    wasOn.current = host;
+  }, [host]);
   const newItem = () => (location.hash = itemHash("new", host));
   // Another host's board isn't this one: a ship check found here doesn't carry over.
   useEffect(() => setReady(null), [host]);
@@ -318,16 +369,18 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     k: () => move("k"),
     h: () => move("h"),
     l: () => move("l"),
-    "<": () => step(selected ?? opened, -1),
-    ">": () => step(selected ?? opened, 1),
+    "<": () => step(selected ?? opened ?? reading, -1),
+    ">": () => step(selected ?? opened ?? reading, 1),
     Enter: () => selected !== null && toggle(selected),
     "/": () => box.current?.focus(),
     Escape: () => {
+      // The panel first; the cursor stays where it was.
+      if (reading !== null) return shut();
       if (opened === null && searching) return search("");
       setOpened(null);
       setCur(null);
     },
-  }, { off: beside });
+  }, { off: editing, blurOnEscape: aside });
 
   // On a phone it's in the filter row: the title bar has no room for it (#728).
   const shipButton = mergeable && (
@@ -341,7 +394,17 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
     </button>
   );
 
-  return (
+  const orderOf = (li: number, id: number) => {
+    const among = amongOf(li, id);
+    const nth = among.findIndex((r) => r.id === id);
+    return {
+      grip: nth < 0 ? undefined : grip(id, among),
+      up: nth > 0 ? () => step(id, -1) : undefined,
+      down: nth >= 0 && nth < among.length - 1 ? () => step(id, 1) : undefined,
+    };
+  };
+
+  const board = (
     <div className="page">
       <header className="topbar">
         <button className="icon-btn" aria-label="Back" onClick={() => (location.hash = "#/")}>
@@ -352,8 +415,8 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
         </div>
         <HostPicker />
         {side && shipButton}
-        {/* Beside the editor, its Save is the one primary. */}
-        <button className={beside ? "ghost" : "primary"} title="Write something down (n)" onClick={newItem}>
+        {/* Beside an open item, that has the one primary. */}
+        <button className={panel ? "ghost" : "primary"} title="Write something down (n)" onClick={newItem}>
           New item
         </button>
       </header>
@@ -385,7 +448,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                 }}
                 spellCheck={false}
               />
-              {!query && side && !beside && <kbd>/</kbd>}
+              {!query && side && !editing && <kbd>/</kbd>}
             </div>
             <RepoPicker choices={choices} repo={repo} pick={pick} />
             <select aria-label="Kind" value={kind ?? ALL} onChange={(e) => pickKind(e.target.value === ALL ? null : (e.target.value as ItemKind))}>
@@ -399,7 +462,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
             {!side && shipButton}
           </div>
         )}
-        {filed.length > 0 && <FiledTray items={filed} />}
+        {filed.length > 0 && <FiledTray items={filed} aside={aside} />}
         {searching && items.length === 0 && (
           <div className="calm backlog-calm" role="status">
             <div className="calm-title">
@@ -493,10 +556,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                     </h2>
                   )}
                   <div className="list lane-list">
-                    {laneRows[li].map(({ item, lane, depth }, ri) => {
-                      const among = amongOf(li, item.id);
-                      const nth = among.findIndex((r) => r.id === item.id);
-                      return (
+                    {laneRows[li].map(({ item, lane, depth }, ri) => (
                       <Fragment key={item.id}>
                         {group === "next" && next.waiting.length > 0 && ri === 0 && next.ready.length > 0 && (
                           <h3 className="lane-part">Ready, {next.ready.length}</h3>
@@ -509,18 +569,13 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
                           lane={lane}
                           depth={depth}
                           picked={cur !== null && cur[0] === li && cur[1] === ri}
-                          open={opened === item.id}
+                          open={!aside && opened === item.id}
+                          current={aside ? reading === item.id : undefined}
                           onToggle={() => toggle(item.id)}
-                          order={{
-                            mark: mark(item.id),
-                            grip: nth < 0 ? undefined : grip(item.id, among),
-                            up: nth > 0 ? () => step(item.id, -1) : undefined,
-                            down: nth >= 0 && nth < among.length - 1 ? () => step(item.id, 1) : undefined,
-                          }}
+                          order={{ mark: mark(item.id), ...orderOf(li, item.id) }}
                         />
                       </Fragment>
-                      );
-                    })}
+                    ))}
                     {list.length === 0 && <div className="lane-empty">Nothing here</div>}
                   </div>
                   {group === "done" && more > 0 && (
@@ -562,6 +617,24 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
       </main>
     </div>
   );
+  if (!aside) return board;
+  // One tree with the panel open or not, so the board keeps its place.
+  const key = panel && `${panel.id ?? "new"}@${panel.host}`;
+  const readLane = laneRows.findIndex((rows) => rows.some((r) => r.item.id === reading));
+  return (
+    <div className="split split-side">
+      {board}
+      {panel && (
+        <div className="split-pane">
+          {editing || panel.id === null ? (
+            <ItemEditor key={key} id={panel.id} host={panel.host} beside />
+          ) : (
+            <ItemReader key={key} id={panel.id} host={panel.host} order={readLane < 0 ? undefined : orderOf(readLane, panel.id)} onClose={shut} />
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -569,7 +642,7 @@ export function Backlog({ beside = false }: { beside?: boolean } = {}) {
  * list, every one ticked; Accept or Drop the ticked ones. On a phone it's one line
  * until opened. A proposal's toast, or Needs you's Filed row, opens it (#435).
  */
-function FiledTray({ items }: { items: Item[] }) {
+function FiledTray({ items, aside }: { items: Item[]; aside: boolean }) {
   const host = usePicked();
   const desktop = useDesktop();
   const focus = useApp((s) => s.focusItem);
@@ -623,8 +696,8 @@ function FiledTray({ items }: { items: Item[] }) {
                     {i.kind} · {i.by}
                   </span>
                 </label>
-                <button className="ghost filed-edit" aria-label={`Read or edit ${itemRef(i)}`} onClick={() => (location.hash = itemHash(i.id, host))}>
-                  Edit
+                <button className="ghost filed-edit" aria-label={`Read or edit ${itemRef(i)}`} onClick={() => mayLeave() && (location.hash = itemHash(i.id, host, !aside))}>
+                  {aside ? "Open" : "Edit"}
                 </button>
               </li>
             ))}
@@ -667,36 +740,26 @@ function useEarly(waits: number[], item: Item, items: Item[], sessions: SessionI
   };
 }
 
+/** Notes begun and not left yet, by item: closing it, or stepping past, keeps them. */
+const noteDrafts = new Map<string, string>();
+
+type Order = { grip?: HTMLAttributes<HTMLElement>; up?: () => void; down?: () => void };
+
 /**
- * An item in the list (#252): a row with its `api#2`, title, where it stands as a
- * dot and a word, and its tags; a piece sits one step in under its item. Opened,
- * the row's card has the rest and the answers. The Features tab (#484) draws the row
- * its own way (`face`) over the same card.
+ * What an open item says and does, the same under its row and in the panel beside the
+ * board (#723), which draws its text itself, above this, and has Edit in the header.
  */
-export function ItemCard({
-  item,
-  lane,
-  depth,
-  picked,
-  open,
-  onToggle,
-  face,
-  order,
-}: {
-  face?: ReactNode;
-  /** On the board, where it can be moved in its lane (#579): `up` and `down` one row,
-   * absent at either end. */
-  order?: { mark: string; grip?: HTMLAttributes<HTMLElement>; up?: () => void; down?: () => void };
+function useItem({ item, lane, host, open, order, depth = 0, inTree = false, panel = false }: {
   item: Item;
   lane: Lane;
-  depth: number;
-  picked: boolean;
+  host: string;
   open: boolean;
-  onToggle: () => void;
+  order?: Order;
+  depth?: number;
+  inTree?: boolean;
+  panel?: boolean;
 }) {
-  const inTree = face !== undefined;
   const now = useApp((s) => s.now);
-  const host = usePicked();
   const items = useApp((s) => itemsOn(s, host));
   // Its feature (#408): how far it is, on its root; the root, on the rest.
   const feature = featureOf(items, item.id);
@@ -707,17 +770,6 @@ export function ItemCard({
   const group = !feature || !isSplit(feature) || (depth > 0 && up) ? null : feature.root.id === item.id ? `${done}/${of} pieces done` : `${feature.root.title} · ${done}/${of}`;
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
-  const expanded = open;
-  const setExpanded = (to: boolean) => to !== open && onToggle();
-  // Opened from a proposal's toast: this card, open and in view, once.
-  const focused = useApp((s) => s.focusItem === item.id);
-  const cardRef = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    if (!focused) return;
-    setExpanded(true);
-    cardRef.current?.scrollIntoView({ block: "center" });
-    useApp.setState({ focusItem: null });
-  }, [focused]);
   const [busy, setBusy] = useState(false);
   const [agent, setAgent] = useState<Agent>(() => startAgent(item, read(AGENT_KEY)));
   // Edited text, or null while the field follows the agent: its last model on the item.
@@ -771,7 +823,7 @@ export function ItemCard({
   // What its checkout holds, read from git when the card opens and as it changes.
   const [facts, setFacts] = useState<ItemFacts | null>(null);
   useEffect(() => {
-    if (!expanded || !item.checkout) return setFacts(null);
+    if (!open || !item.checkout) return setFacts(null);
     let stale = false;
     itemFacts(item.id, host).then(
       (f) => stale || setFacts(f),
@@ -780,17 +832,316 @@ export function ItemCard({
     return () => {
       stale = true;
     };
-  }, [expanded, item.id, item.checkout, item.updated]);
-  const [draft, setDraft] = useState("");
+  }, [open, item.id, item.checkout, item.updated]);
+  const [draft, setDraftNow] = useState(() => noteDrafts.get(`${item.id}@${host}`) ?? "");
+  const setDraft = (text: string) => {
+    noteDrafts.set(`${item.id}@${host}`, text);
+    setDraftNow(text);
+  };
   const leave = () =>
     act(async () => {
       if (await noteItem(item.id, draft, host)) setDraft("");
     });
   const who = (by: string) => (by === "human" ? "you" : by);
 
+  const details = (
+    <>
+      {feature && !inTree && (
+        <div className="item-feature">
+          <div className="item-feature-head">
+            Feature {done}/{of} done
+            {(() => {
+              const n = featureNext(feature, items);
+              return n ? ` · next #${n.number}` : "";
+            })()}{" "}
+            · <a href={featureHash(item.id)}>see it in Features</a>
+          </div>
+          <ul className="item-pieces">
+            {feature.nodes.map(({ item: p, depth: d }) => (
+              <li
+                key={p.id}
+                style={{ paddingLeft: `${d}em` }}
+                className={`${p.status === "shipped" || p.status === "dropped" ? "item-piece-done" : ""} ${p.id === item.id ? "item-piece-here" : ""}`}
+              >
+                #{p.number} {p.title} <span className="card-age">{p.id === item.id ? "this one" : p.status}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {agentFiled(item) && <div className="item-live">Filed and taken by {item.by}, not accepted yet</div>}
+      {item.via_plan != null && (
+        <div className="item-live">
+          Accepted via plan (<a href={`${HASH.docs}/${item.via_plan}`}>doc {item.via_plan}</a>)
+        </div>
+      )}
+      {live && (
+        <div className="item-live">
+          {lane === "needs" && <strong className="item-needs">Needs you</strong>}
+          {live.name} · {live.status.state.replace("_", " ")}
+        </div>
+      )}
+      {lane === "review" && !live && !pr && item.stopped && <div className="item-live">Stopped: {item.stopped}</div>}
+      {lane === "review" && pr && (
+        <div className="item-live">{item.pr_closed ? "PR closed without merging" : "PR open"}</div>
+      )}
+      <FeatureReviews item={item} />
+      {item.parent != null && lane !== "done" && (
+        <div className="item-whose">
+          <Whose item={item} />
+          <span className="muted">
+            {kept(item) ? "Agents leave it to you. Its PR gets no separate review." : "Me: agents leave it to you, and its PR gets no separate review."}
+          </span>
+        </div>
+      )}
+      {order && (order.up || order.down || (item.place && lane !== "done")) && (
+        <div className="item-order">
+          {item.place && <span className="muted">Placed by you</span>}
+          {item.place && (
+            <button className="ghost" onClick={() => placeItem(item.id, { at: "priority" }, host)}>
+              Back to priority order
+            </button>
+          )}
+          {(order.up || order.down) && (
+            <>
+              <button className="ghost" disabled={!order.up} onClick={order.up}>
+                Move up
+              </button>
+              <button className="ghost" disabled={!order.down} onClick={order.down}>
+                Move down
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {(
+        <>
+          {!panel && item.body && item.body !== item.title && <p className="decision-body">{item.body}</p>}
+          {(item.attachments ?? []).map((a) => (
+            <div key={a} className="item-file">
+              <Clip /> {base(a)}
+            </div>
+          ))}
+          <div className="decision-by">
+            {item.by === "human" ? "written by you" : `written by ${item.by}`}
+            {item.branch && <> · {item.branch}</>}
+            {pr && (
+              <>
+                {" · "}
+                <a href={pr} target="_blank" rel="noopener noreferrer">
+                  pull request
+                </a>
+              </>
+            )}
+          </div>
+          {facts && (
+            <div className="item-facts">
+              <div className="item-facts-line">{factsLine(facts)}</div>
+              {facts.commits.map((c) => (
+                <div key={c} className="item-commit">
+                  {c}
+                </div>
+              ))}
+            </div>
+          )}
+          {(item.notes ?? []).map((n, i) => (
+            <div key={i} className="item-note">
+              <div className="item-note-by">
+                {who(n.by)} · {age(n.at * 1000, now)}
+                {noteOrigin(n)}
+              </div>
+              <p>{n.text}</p>
+            </div>
+          ))}
+          {lane !== "proposed" && (
+            <form
+              className="item-note-add"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (draft.trim()) void leave();
+              }}
+            >
+              <input
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="Add a note for the next launch"
+                aria-label="Add a note"
+                maxLength={4000}
+              />
+              <button className="ghost" disabled={busy || !draft.trim()}>
+                Note
+              </button>
+            </form>
+          )}
+        </>
+      )}
+    </>
+  );
+  const buttons = (
+    <div className="card-actions">
+      {!live && (
+        <button className="ghost no" disabled={busy} onClick={remove}>
+          Delete
+        </button>
+      )}
+      {lane === "proposed" ? (
+        <>
+          {!panel && (
+            <button className="ghost" disabled={busy} onClick={() => (location.hash = itemHash(item.id, host, true))}>
+              Edit
+            </button>
+          )}
+          <button className="primary" disabled={busy} onClick={() => void status("open")}>
+            Accept
+          </button>
+        </>
+      ) : lane === "done" ? (
+        <button className="ghost" disabled={busy} onClick={() => void status("open")}>
+          Reopen
+        </button>
+      ) : (
+        <>
+          <button className="ghost no" disabled={busy} onClick={() => void status("dropped")}>
+            Drop
+          </button>
+          {startedBefore && (
+            <button className={`ghost ${back ? "item-sure" : ""}`} disabled={busy} onClick={() => void sendBack()}>
+              {back ? "Stop it and return" : "Back to backlog"}
+            </button>
+          )}
+          {!panel && (
+            <button className="ghost" disabled={busy} onClick={() => (location.hash = itemHash(item.id, host, true))}>
+              Edit
+            </button>
+          )}
+          {lane === "review" && (
+            <>
+              {live && (
+                <button className="ghost" onClick={() => (location.hash = sessionHash(live.id, host, true))}>
+                  Review
+                </button>
+              )}
+              <button className="ghost" disabled={busy} onClick={() => void status("shipped")}>
+                Ship
+              </button>
+            </>
+          )}
+          {actions.map((a, i) => {
+            const kind = i === actions.length - 1 ? "primary" : "ghost";
+            if (a === "accept")
+              return (
+                <button key={a} className={kind} disabled={busy} onClick={() => void status("open")}>
+                  Accept
+                </button>
+              );
+            if (a === "open")
+              return (
+                <button key={a} className={kind} onClick={() => live && (location.hash = sessionHash(live.id, host))}>
+                  Open
+                </button>
+              );
+            if (a === "folder")
+              return (
+                <button key={a} className={kind} onClick={() => (location.hash = itemHash(item.id, host, true))}>
+                  Pick a folder
+                </button>
+              );
+            return (
+              <span key={a} className="launch">
+                <select
+                  aria-label="Agent"
+                  value={agent}
+                  onChange={(e) => {
+                    setAgent(e.target.value as Agent);
+                    setTyped(null);
+                  }}
+                  disabled={busy}
+                >
+                  <option value="claude">Claude</option>
+                  <option value="codex">Codex</option>
+                  <option value="pi">Pi</option>
+                  <option value="copilot">Copilot</option>
+                </select>
+                <input
+                  aria-label="Model"
+                  list={`models-${item.id}`}
+                  value={model}
+                  onChange={(e) => setTyped(e.target.value)}
+                  placeholder="default"
+                  disabled={busy}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+                <datalist id={`models-${item.id}`}>
+                  {MODEL_CHOICES[agent].map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+                <button className={kind} disabled={busy} onClick={() => void launch()}>
+                  {busy ? "Starting…" : early.label ?? (lane === "review" ? "Relaunch" : "Launch")}
+                </button>
+              </span>
+            );
+          })}
+        </>
+      )}
+    </div>
+  );
+  return { details, buttons, where, at, chain, group, now };
+}
+
+/**
+ * An item in the list (#252): a row with its `api#2`, title, where it stands as a
+ * dot and a word, and its tags; a piece sits one step in under its item. Opened,
+ * the row's card has the rest and the answers. The Features tab (#484) draws the row
+ * its own way (`face`) over the same card.
+ */
+export function ItemCard({
+  item,
+  lane,
+  depth,
+  picked,
+  open,
+  current,
+  onToggle,
+  face,
+  order,
+}: {
+  face?: ReactNode;
+  /** On the board, where it can be moved in its lane (#579): `up` and `down` one row,
+   * absent at either end. */
+  order?: Order & { mark: string };
+  item: Item;
+  lane: Lane;
+  depth: number;
+  picked: boolean;
+  open: boolean;
+  /** Where items open beside the board: whether this one is. */
+  current?: boolean;
+  onToggle: () => void;
+}) {
+  const inTree = face !== undefined;
+  const host = usePicked();
+  // Opened from a proposal's toast: this card, open and in view, once.
+  const focused = useApp((s) => s.focusItem === item.id);
+  const cardRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!focused) return;
+    if (!open && !current) onToggle();
+    cardRef.current?.scrollIntoView({ block: "center" });
+    useApp.setState({ focusItem: null });
+  }, [focused]);
+  const { details, buttons, where, at, chain, group, now } = useItem({ item, lane, host, open, order, depth, inTree });
+
   return (
     <div className={`item-slot ${picked ? "picked" : ""} ${order?.mark ?? ""} ${order?.grip ? "grippable" : ""}`} data-item={item.id} style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
-      {face ?? <button className={`row item-row ${picked ? "picked" : ""}`} aria-expanded={expanded} onClick={onToggle}>
+      {face ?? <button
+        className={`row item-row ${picked ? "picked" : ""} ${current ? "current" : ""}`}
+        aria-expanded={current === undefined ? open : undefined}
+        aria-current={current || undefined}
+        onClick={onToggle}
+      >
         <span className="row-main">
           <span className="row-name">{item.title}</span>
           <span className="row-sub">
@@ -817,251 +1168,79 @@ export function ItemCard({
           <Grip />
         </span>
       )}
-      {expanded && (
+      {open && (
       <article ref={cardRef} className={`card item-card ${at ? `state-${where.state}` : ""} ${lane === "done" ? "item-done" : ""}`}>
-        {feature && !inTree && (
-          <div className="item-feature">
-            <div className="item-feature-head">
-              Feature {done}/{of} done
-              {(() => {
-                const n = featureNext(feature, items);
-                return n ? ` · next #${n.number}` : "";
-              })()}{" "}
-              · <a href={featureHash(item.id)}>see it in Features</a>
-            </div>
-            <ul className="item-pieces">
-              {feature.nodes.map(({ item: p, depth: d }) => (
-                <li
-                  key={p.id}
-                  style={{ paddingLeft: `${d}em` }}
-                  className={`${p.status === "shipped" || p.status === "dropped" ? "item-piece-done" : ""} ${p.id === item.id ? "item-piece-here" : ""}`}
-                >
-                  #{p.number} {p.title} <span className="card-age">{p.id === item.id ? "this one" : p.status}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {agentFiled(item) && <div className="item-live">Filed and taken by {item.by}, not accepted yet</div>}
-        {item.via_plan != null && (
-          <div className="item-live">
-            Accepted via plan (<a href={`${HASH.docs}/${item.via_plan}`}>doc {item.via_plan}</a>)
-          </div>
-        )}
-        {live && (
-          <div className="item-live">
-            {lane === "needs" && <strong className="item-needs">Needs you</strong>}
-            {live.name} · {live.status.state.replace("_", " ")}
-          </div>
-        )}
-        {lane === "review" && !live && !pr && item.stopped && <div className="item-live">Stopped: {item.stopped}</div>}
-        {lane === "review" && pr && (
-          <div className="item-live">{item.pr_closed ? "PR closed without merging" : "PR open"}</div>
-        )}
-        <FeatureReviews item={item} />
-        {item.parent != null && lane !== "done" && (
-          <div className="item-whose">
-            <Whose item={item} />
-            <span className="muted">
-              {kept(item) ? "Agents leave it to you. Its PR gets no separate review." : "Me: agents leave it to you, and its PR gets no separate review."}
-            </span>
-          </div>
-        )}
-        {order && (order.up || order.down || (item.place && lane !== "done")) && (
-          <div className="item-order">
-            {item.place && <span className="muted">Placed by you</span>}
-            {item.place && (
-              <button className="ghost" onClick={() => placeItem(item.id, { at: "priority" }, host)}>
-                Back to priority order
-              </button>
-            )}
-            {(order.up || order.down) && (
-              <>
-                <button className="ghost" disabled={!order.up} onClick={order.up}>
-                  Move up
-                </button>
-                <button className="ghost" disabled={!order.down} onClick={order.down}>
-                  Move down
-                </button>
-              </>
-            )}
-          </div>
-        )}
-        {(
-          <>
-            {item.body && item.body !== item.title && <p className="decision-body">{item.body}</p>}
-            {(item.attachments ?? []).map((a) => (
-              <div key={a} className="item-file">
-                <Clip /> {base(a)}
-              </div>
-            ))}
-            <div className="decision-by">
-              {item.by === "human" ? "written by you" : `written by ${item.by}`}
-              {item.branch && <> · {item.branch}</>}
-              {pr && (
-                <>
-                  {" · "}
-                  <a href={pr} target="_blank" rel="noopener noreferrer">
-                    pull request
-                  </a>
-                </>
-              )}
-            </div>
-            {facts && (
-              <div className="item-facts">
-                <div className="item-facts-line">{factsLine(facts)}</div>
-                {facts.commits.map((c) => (
-                  <div key={c} className="item-commit">
-                    {c}
-                  </div>
-                ))}
-              </div>
-            )}
-            {(item.notes ?? []).map((n, i) => (
-              <div key={i} className="item-note">
-                <div className="item-note-by">
-                  {who(n.by)} · {age(n.at * 1000, now)}
-                  {noteOrigin(n)}
-                </div>
-                <p>{n.text}</p>
-              </div>
-            ))}
-            {lane !== "proposed" && (
-              <form
-                className="item-note-add"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (draft.trim()) void leave();
-                }}
-              >
-                <input
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Add a note for the next launch"
-                  aria-label="Add a note"
-                  maxLength={4000}
-                />
-                <button className="ghost" disabled={busy || !draft.trim()}>
-                  Note
-                </button>
-              </form>
-            )}
-          </>
-        )}
-        <div className="card-actions">
-          {!live && (
-            <button className="ghost no" disabled={busy} onClick={remove}>
-              Delete
-            </button>
-          )}
-          {lane === "proposed" ? (
-            <>
-              {expanded && (
-                <button className="ghost" disabled={busy} onClick={() => (location.hash = itemHash(item.id, host))}>
-                  Edit
-                </button>
-              )}
-              <button className="primary" disabled={busy} onClick={() => void status("open")}>
-                Accept
-              </button>
-            </>
-          ) : lane === "done" ? (
-            <button className="ghost" disabled={busy} onClick={() => void status("open")}>
-              Reopen
-            </button>
-          ) : (
-            <>
-              {expanded && (
-                <button className="ghost no" disabled={busy} onClick={() => void status("dropped")}>
-                  Drop
-                </button>
-              )}
-              {expanded && startedBefore && (
-                <button className={`ghost ${back ? "item-sure" : ""}`} disabled={busy} onClick={() => void sendBack()}>
-                  {back ? "Stop it and return" : "Back to backlog"}
-                </button>
-              )}
-              {expanded && (
-                <button className="ghost" disabled={busy} onClick={() => (location.hash = itemHash(item.id, host))}>
-                  Edit
-                </button>
-              )}
-              {lane === "review" && (
-                <>
-                  {live && (
-                    <button className="ghost" onClick={() => (location.hash = sessionHash(live.id, host, true))}>
-                      Review
-                    </button>
-                  )}
-                  <button className="ghost" disabled={busy} onClick={() => void status("shipped")}>
-                    Ship
-                  </button>
-                </>
-              )}
-              {actions.map((a, i) => {
-                const kind = i === actions.length - 1 ? "primary" : "ghost";
-                if (a === "accept")
-                  return (
-                    <button key={a} className={kind} disabled={busy} onClick={() => void status("open")}>
-                      Accept
-                    </button>
-                  );
-                if (a === "open")
-                  return (
-                    <button key={a} className={kind} onClick={() => live && (location.hash = sessionHash(live.id, host))}>
-                      Open
-                    </button>
-                  );
-                if (a === "folder")
-                  return (
-                    <button key={a} className={kind} onClick={() => (location.hash = itemHash(item.id, host))}>
-                      Pick a folder
-                    </button>
-                  );
-                return (
-                  <span key={a} className="launch">
-                    <select
-                      aria-label="Agent"
-                      value={agent}
-                      onChange={(e) => {
-                        setAgent(e.target.value as Agent);
-                        setTyped(null);
-                      }}
-                      disabled={busy}
-                    >
-                      <option value="claude">Claude</option>
-                      <option value="codex">Codex</option>
-                      <option value="pi">Pi</option>
-                      <option value="copilot">Copilot</option>
-                    </select>
-                    <input
-                      aria-label="Model"
-                      list={`models-${item.id}`}
-                      value={model}
-                      onChange={(e) => setTyped(e.target.value)}
-                      placeholder="default"
-                      disabled={busy}
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                    />
-                    <datalist id={`models-${item.id}`}>
-                      {MODEL_CHOICES[agent].map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
-                    <button className={kind} disabled={busy} onClick={() => void launch()}>
-                      {busy ? "Starting…" : early.label ?? (lane === "review" ? "Relaunch" : "Launch")}
-                    </button>
-                  </span>
-                );
-              })}
-            </>
-          )}
-        </div>
+        {details}
+        {buttons}
       </article>
       )}
     </div>
+  );
+}
+
+/**
+ * An item beside the board (#723), to read first: what it says, its notes, and what
+ * can be done with it at the foot. Edit turns the panel into its form.
+ */
+function ItemReader({ id, host, order, onClose }: { id: number; host: string; order?: Order; onClose: () => void }) {
+  const items = useApp((s) => itemsOn(s, host));
+  const item = items.find((i) => i.id === id);
+  // Deleted, here or elsewhere: nothing to read any more.
+  const had = useRef(false);
+  useEffect(() => {
+    if (item) had.current = true;
+    else if (had.current) onClose();
+  }, [item]);
+  return (
+    <div className="page item-reader">
+      <header className="topbar">
+        <div className="title">
+          <h1 className="title-name">{item ? itemRef(item) : "Item"}</h1>
+        </div>
+        {item && (
+          <button className="ghost" onClick={() => location.replace(itemHash(id, host, true))}>
+            Edit
+          </button>
+        )}
+        <button className="ghost" title="Close (Esc)" onClick={onClose}>
+          Close
+        </button>
+      </header>
+      <HostGate host={host}>
+        {item ? (
+          <ItemRead item={item} host={host} order={order} />
+        ) : (
+          <main className="launcher">{items.length === 0 || had.current ? <Loading /> : <EmptyState title="No such item" hint="It may have been deleted." />}</main>
+        )}
+      </HostGate>
+    </div>
+  );
+}
+
+function ItemRead({ item, host, order }: { item: Item; host: string; order?: Order }) {
+  const sessions = useApp((s) => sessionsOn(s, host));
+  const boot = useApp((s) => bootOn(s, host));
+  const lane = laneOf(item, sessions, boot);
+  const { details, buttons, where, chain, now } = useItem({ item, lane, host, open: true, order, panel: true });
+  return (
+    <>
+      <main className={`launcher item-read state-${where.state}`}>
+        <div>
+          <h2 className="item-read-title">{item.title}</h2>
+          <div className="row-sub">
+            <span className={`state-tag state-text-${where.state}`}>{where.word}</span>
+            <span className="tag">
+              {item.kind} · {priority(item)} · {age(item.updated * 1000, now)}
+              {kept(item) && " · yours"}
+            </span>
+          </div>
+          {lane !== "done" && chain && <div className="row-chain">{chain}</div>}
+        </div>
+        {item.body && item.body !== item.title && <Markdown text={item.body} />}
+        <div>{details}</div>
+      </main>
+      <footer className="dock item-read-dock">{buttons}</footer>
+    </>
   );
 }
 
@@ -1088,7 +1267,8 @@ function parseIds(text: string, items: Item[], folder: string): number[] | null 
   return ids.some((n) => n === undefined) ? null : (ids as number[]);
 }
 
-export function ItemEditor({ id, host }: { id: number | null; host: string }) {
+/** `beside`: in the panel by the board, where an item goes back to being read (#723). */
+export function ItemEditor({ id, host, beside = false }: { id: number | null; host: string; beside?: boolean }) {
   // The host its address names (#492), whatever the picker shows.
   const items = useApp((s) => itemsOn(s, host));
   const sessions = useApp((s) => sessionsOn(s, host));
@@ -1166,6 +1346,31 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
   const typedAfter = { id: id ?? 0, number: 0, project: folder || null, blocked_by: parseIds(after, items, folder) ?? [] } as unknown as Item;
   const early = useEarly(fresh ? waitingOn(typedAfter, items) : [], typedAfter, items, sessions, boot);
 
+  const typed = { title, body: text, kind, project: folder || null, priority: prio };
+  // Beside the board a click or Esc can leave the form: with changes in it, that's asked.
+  const dirty = useRef((): boolean => false);
+  dirty.current = () => {
+    if (id === null || !loaded.current || busy) return false;
+    const [blocked_by, up] = [parseIds(after, items, folder), parseIds(partOf, items, folder)];
+    return !blocked_by || !up || editChange(loaded.current, loaded.current, { ...typed, blocked_by, parent: up[0] ?? 0 }) !== null;
+  };
+  const toReading = () => mayLeave() && location.replace(itemHash(id!, host));
+  useEffect(() => {
+    if (!beside || id === null) return;
+    warned = 0;
+    unsaved = () => dirty.current();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      toReading();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      unsaved = null;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
   const save = async (andLaunch: boolean) => {
     if (busy || sending || empty) return;
     const blocked_by = parseIds(after, items, folder);
@@ -1182,15 +1387,7 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
         write(DRAFT_KEY, null);
         write(FOLDER_KEY, folder || null);
       } else {
-        const change = editChange(loaded.current, item, {
-          title,
-          body: text,
-          kind,
-          project: folder || null,
-          priority: prio,
-          blocked_by,
-          parent,
-        });
+        const change = editChange(loaded.current, item, { ...typed, blocked_by, parent });
         if (change && "clash" in change) {
           // Seen now: saving again replaces the other change with this one.
           loaded.current = change.was;
@@ -1206,7 +1403,7 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
         const session = await launchItem(saved, startAgent(item, read(AGENT_KEY)), true, undefined, host);
         location.replace(sessionHash(session, host));
       } else {
-        location.replace(HASH.backlog);
+        location.replace(beside && id !== null ? itemHash(id, host) : HASH.backlog);
       }
     } catch (e) {
       toast((e as Error).message);
@@ -1226,7 +1423,7 @@ export function ItemEditor({ id, host }: { id: number | null; host: string }) {
       }}
     >
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={back}>
+        <button className="icon-btn" aria-label="Back" onClick={beside && id !== null ? toReading : back}>
           <Back />
         </button>
         <div className="title">

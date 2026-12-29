@@ -2245,7 +2245,7 @@ export function editItem(id: number, change: Extract<ItemChange, { do: "edit" }>
     label: "Edit again",
     run: () => {
       failedEdits.set(failedKey(id, host), change);
-      location.hash = itemHash(id, host);
+      location.hash = itemHash(id, host, true);
     },
   };
   hold(`Saved #${itemNo(itemsOn(get(), host), id)}`, { t: "item", id, patch: editPatch(change) }, () => sendChange(id, change, host), retry, host);

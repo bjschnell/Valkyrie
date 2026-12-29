@@ -235,8 +235,8 @@ describe("an edit", () => {
   const edit = { do: "edit", title: " new title " } as never;
 
   it.each([
-    ["", "home", "#/backlog/1"],
-    ["box", "box", "#/backlog/1@box"],
+    ["", "home", "#/backlog/1/edit"],
+    ["box", "box", "#/backlog/1@box/edit"],
   ] as const)("refused (%s%s) opens the editor again with it, once", async (host, at, hash) => {
     w[at].answers.change_item = new Error("someone changed it");
     w.store.editItem(1, edit, host);
