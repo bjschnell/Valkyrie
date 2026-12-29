@@ -279,7 +279,7 @@ fn a_failed_job_is_read_and_replied_to_from_home() {
     t.press("gj", &["None yet: n adds one"]);
     t.press("n", &["New job"]);
     let form = format!("sweep\t0 7 * * *\t{}\t \t{sweep}", t.on.repo.display());
-    t.press(&form, &["● a command", "bin/sweep"]);
+    t.press(&form, &["● A command", "bin/sweep"]);
     t.press("\r", &["None yet: r runs it now."]);
     t.press("r", &["Runs · 1", "failed"]);
     t.press(ESC, &["Jobs · 1", "last run failed: exited 2"]);
