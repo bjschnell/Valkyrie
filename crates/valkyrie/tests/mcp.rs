@@ -68,6 +68,7 @@ fn every_tool_answers_and_refuses() {
     docs(&mcp);
     wiki(&mcp);
     jobs(&mcp);
+    steps(&mcp);
     sessions(&mcp);
 
     // A tool added without a call here fails this.
@@ -304,6 +305,25 @@ fn jobs(mcp: &Mcp) {
     ] {
         assert_eq!(mcp.refused("propose_job", args), why);
     }
+}
+
+/// What an agent says of its item's steps (#733): reported, never a tick.
+fn steps(mcp: &Mcp) {
+    mcp.w.human("valk todo add 'a step to record'").ok();
+    let said = mcp.ok(
+        "record_step",
+        json!({"kind": "tests", "item": 1, "text": "212 passed"}),
+    );
+    assert_eq!(said, "recorded on #1: tests");
+    let why = mcp.refused("record_step", json!({"kind": "dance", "item": 1}));
+    assert!(why.starts_with("one of mockup, "), "{why}");
+    let why = mcp.refused(
+        "record_step",
+        json!({"kind": "tests", "item": 1, "skip": "a", "couldnt": "b"}),
+    );
+    assert_eq!(why, "skipped or couldn't, not both");
+    let shown = mcp.w.agent("valk todo show 1").ok();
+    assert!(shown.contains("tests: reported"), "{shown}");
 }
 
 fn sessions(mcp: &Mcp) {

@@ -38,7 +38,7 @@ pub enum NoteOrigin {
 }
 
 pub struct Backlog {
-    base: PathBuf,
+    pub(crate) base: PathBuf,
 }
 
 impl Backlog {
@@ -68,6 +68,9 @@ impl Backlog {
             .filter_map(|text| serde_json::from_str(&text).ok())
             .collect();
         items.sort_by_key(|i: &Item| i.id);
+        for i in &mut items {
+            i.steps.get_or_insert_default();
+        }
         number_legacy(&mut items);
         items
     }
@@ -75,8 +78,10 @@ impl Backlog {
     pub fn get(&self, id: u32) -> Result<Item> {
         let text =
             std::fs::read_to_string(self.path(id)).with_context(|| format!("no item #{id}"))?;
-        let item: Item =
+        let mut item: Item =
             serde_json::from_str(&text).with_context(|| format!("item #{id} doesn't parse"))?;
+        // `None` says a daemon keeps no steps; this one does.
+        item.steps.get_or_insert_default();
         if item.number != 0 {
             return Ok(item);
         }
@@ -200,6 +205,7 @@ impl Backlog {
             stopped: None,
             joined: Default::default(),
             notes: Vec::new(),
+            steps: Some(Default::default()),
             launch: None,
             created: now,
             updated: now,
@@ -1253,7 +1259,7 @@ fn excerpt(body: &str) -> String {
 /// What an agent on item `id` is asked to keep track of: the end of its brief.
 fn footer(id: u32) -> String {
     format!(
-        "(This is item #{} in my Valkyrie backlog. Fix what you have to in order to deliver it, as part of this change. Anything else you find broken, keep out of this change and file it with `valk todo add -k <bug|feature|chore|spike|debt> \"<title>\" --body \"<what, how to reproduce it, how much it matters>\"`. When this is done, tell me in a line what you filed. Offer to fix a find here only when it's worth acting on now (it blocks my next step, or it's a real bug I'd want dealt with before moving on); otherwise leave it on the backlog and don't ask. If I say go ahead, take it with `valk todo take N --branch <branch>` and fix it on its own branch and pull request. If you open a pull request, record it with `valk todo take --pr <url>`. When you finish or stop, leave a short handoff with `valk todo note \"<what changed, what's left, anything I should check>\"`.)\n",
+        "(This is item #{} in my Valkyrie backlog. Fix what you have to in order to deliver it, as part of this change. Anything else you find broken, keep out of this change and file it with `valk todo add -k <bug|feature|chore|spike|debt> \"<title>\" --body \"<what, how to reproduce it, how much it matters>\"`. When this is done, tell me in a line what you filed. Offer to fix a find here only when it's worth acting on now (it blocks my next step, or it's a real bug I'd want dealt with before moving on); otherwise leave it on the backlog and don't ask. If I say go ahead, take it with `valk todo take N --branch <branch>` and fix it on its own branch and pull request. If you open a pull request, record it with `valk todo take --pr <url>`. Record the steps you go through as you do them: `valk todo step tests -- <command>` runs your tests and keeps the result as proof, `valk todo step <kind> --skip \"<why>\"` says why one doesn't apply, and `valk todo step --help` lists the kinds. When you finish or stop, leave a short handoff with `valk todo note \"<what changed, what's left, anything I should check>\"`.)\n",
         id
     )
 }
@@ -2461,6 +2467,7 @@ mod tests {
             pr_closed: false,
             stopped: None,
             joined: Default::default(),
+            steps: None,
             notes: Vec::new(),
             launch: None,
             created: 0,

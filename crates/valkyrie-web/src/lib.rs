@@ -363,6 +363,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/places", get(places_route))
         .route("/api/dirs", get(dirs_route))
         .route("/api/review/{session}", get(review_route))
+        .route("/api/step-image/{item}/{name}", get(step_image))
         .route("/api/upload", post(upload))
         .route("/api/themes", get(themes_route))
         .route("/themes/{key}/{name}/{*rest}", get(theme_file))
@@ -371,6 +372,10 @@ fn router(app: Arc<App>) -> Router {
         .route("/hosts/{name}/api/pair", post(host_proxy_pair))
         .route("/hosts/{name}/api/watch", post(host_proxy_watch))
         .route("/hosts/{name}/api/review/{session}", get(host_proxy_review))
+        .route(
+            "/hosts/{host}/api/step-image/{item}/{name}",
+            get(host_proxy_step_image),
+        )
         .route("/hosts/{name}/api/upload", post(host_proxy_upload))
         .route("/api/watching", get(watching_route))
         .fallback(get(asset))
@@ -390,6 +395,7 @@ pub(crate) fn host_router(app: Arc<App>) -> Router {
         .route("/api/watch", post(host_watch))
         .route("/api/hello", get(host_hello))
         .route("/api/review/{session}", get(host_review))
+        .route("/api/step-image/{item}/{name}", get(host_step_image))
         .route("/api/upload", post(host_upload))
         .route("/ws", get(host_ws))
         .with_state(app)
@@ -481,6 +487,18 @@ async fn host_review(
         return unpaired();
     }
     review_of(&app, session).await
+}
+
+/// `/api/step-image/{item}/{name}` over the host listener (backlog #733).
+async fn host_step_image(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path((item, name)): Path<(u32, String)>,
+) -> Response {
+    if host_device(&app, &headers).is_none() {
+        return unpaired();
+    }
+    step_image_of(&app, item, name).await
 }
 
 /// `/api/upload` over the host listener (backlog #494): the file lands on this
@@ -896,6 +914,46 @@ async fn review_of(app: &App, session: valkyrie_proto::SessionId) -> Response {
     }
 }
 
+/// An image a step on a backlog item kept (backlog #733), by its stored name.
+async fn step_image(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path((item, name)): Path<(u32, String)>,
+) -> Response {
+    if device(&app, &headers).is_none() {
+        return unpaired();
+    }
+    step_image_of(&app, item, name).await
+}
+
+/// The daemon says where `name` is, if it's an image of a step on `item`. What it
+/// is comes from its content, never its name.
+async fn step_image_of(app: &App, item: u32, name: String) -> Response {
+    use valkyrie_context::work_steps::{MAX_IMAGE, image_type};
+    let client = match valkyrie_proto::client::Client::connect(&app.socket).await {
+        Ok((client, _pushes)) => client,
+        Err(e) => return failed(StatusCode::BAD_GATEWAY, format!("daemon: {e:#}")),
+    };
+    let path = match client.step_image(item, name).await {
+        Ok(path) => path,
+        Err(e) => return failed(StatusCode::NOT_FOUND, format!("{e:#}")),
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_IMAGE), &mut bytes).ok()?;
+        Some(bytes)
+    });
+    let Ok(Some(bytes)) = read.await else {
+        return failed(StatusCode::NOT_FOUND, "the image is gone");
+    };
+    match image_type(&bytes) {
+        // The headers of a theme's image: opened on its own, it may do nothing.
+        Some(kind) => theme_response(&format!("image.{kind}"), bytes),
+        None => failed(StatusCode::NOT_FOUND, "not an image"),
+    }
+}
+
 #[derive(Deserialize)]
 struct UploadQuery {
     name: String,
@@ -1269,6 +1327,28 @@ async fn host_proxy_review(
     let token = far_token_header(&headers);
     let path = format!("/api/review/{session}");
     far_answer(&name, at, hostproxy::get(at, &path, &token).await)
+}
+
+/// `/hosts/{host}/api/step-image/{item}/{name}` (backlog #733): a far item's image.
+async fn host_proxy_step_image(
+    State(app): State<Arc<App>>,
+    Path((host, item, name)): Path<(String, u32, String)>,
+    headers: HeaderMap,
+) -> Response {
+    // Stored names are `4-1.png`: anything else has no place in the far path.
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
+    {
+        return failed(StatusCode::NOT_FOUND, "no such image");
+    }
+    let at = match far_for_browser(&app, &host, &headers).await {
+        Ok(at) => at,
+        Err(res) => return *res,
+    };
+    let token = far_token_header(&headers);
+    let path = format!("/api/step-image/{item}/{name}");
+    far_answer(&host, at, hostproxy::get(at, &path, &token).await)
 }
 
 /// `/hosts/{name}/api/upload` (backlog #494): a file for a far session's

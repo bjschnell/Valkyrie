@@ -52,6 +52,7 @@ mod tiles;
 mod watch;
 mod webserver;
 mod wiki;
+mod work_steps;
 
 use anyhow::Result;
 use keys::{Action, Key, Keymap};
@@ -7699,7 +7700,8 @@ impl App {
         }
     }
 
-    /// Reads the selected item's facts from git, unless they're for it already.
+    /// Reads the selected item's steps and its facts from git, unless they're for it
+    /// already.
     async fn backlog_facts(&mut self) {
         let rows = self.backlog_rows();
         let Some(page) = &mut self.backlog else {
@@ -7709,6 +7711,20 @@ impl App {
         let Some((_, item)) = rows.get(page.cursor) else {
             return;
         };
+        // Asked only of a daemon that keeps some; what can't be read stays unsaid.
+        let want = work_steps::key(item);
+        if page.steps.as_ref().map(|l| l.key) != want {
+            let read = match want {
+                Some(key) => self.client.item_steps(key.0).await.ok().map(|r| (key, r)),
+                None => None,
+            };
+            page.steps = read.map(|(key, (steps, answers, moved))| work_steps::Loaded {
+                key,
+                steps,
+                answers,
+                moved,
+            });
+        }
         let fresh = page
             .facts
             .as_ref()
@@ -13981,6 +13997,16 @@ mod tests {
                             info: Box::new(chat),
                         }
                     }
+                    ClientMsg::ItemSteps { .. } => Reply::ItemSteps {
+                        steps: vec![valkyrie_proto::WorkStep {
+                            id: 1,
+                            kind: valkyrie_proto::StepKind::Tests,
+                            note: "by hand".into(),
+                            ..Default::default()
+                        }],
+                        answers: Vec::new(),
+                        moved: Vec::new(),
+                    },
                     // Its number is on its screen.
                     ClientMsg::Dump { session, .. } => Reply::Text {
                         text: format!("top line\n\n$ session {session} runs\n\n"),
@@ -14625,6 +14651,35 @@ mod tests {
         app.on_keys(vec![TABS_KEY, b'C']).await;
         assert!(app.beside.is_none());
         assert_eq!(app.split_body(full).0, whole);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Steps are asked for once per change, and never of an item without any (#733).
+    #[tokio::test]
+    async fn the_backlog_reads_the_selected_items_steps() {
+        let dir = std::env::temp_dir().join(format!("valk-tui-steps-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![]).await;
+        app.items = vec![backlog::tests::item(1, 1)];
+        app.backlog = Some(backlog::Page::default());
+        let asked = || {
+            let sent = sent.lock().unwrap();
+            let steps = |m: &&_| matches!(m, valkyrie_proto::ClientMsg::ItemSteps { .. });
+            sent.iter().filter(steps).count()
+        };
+        app.backlog_facts().await;
+        assert_eq!(asked(), 0);
+        app.items[0].steps = Some(valkyrie_proto::ItemSteps {
+            count: 1,
+            stands: Vec::new(),
+        });
+        app.backlog_facts().await;
+        app.backlog_facts().await;
+        assert_eq!(asked(), 1);
+        let steps = |app: &App| app.backlog.as_ref().unwrap().steps.clone();
+        assert_eq!(steps(&app).unwrap().steps[0].note, "by hand");
+        app.items[0].steps.as_mut().unwrap().count = 2;
+        app.backlog_facts().await;
+        assert_eq!(asked(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -17629,6 +17684,7 @@ mod tests {
                             .filter(|m| matches!(m, ClientMsg::AddItem { item, .. } if item.body != "fail"))
                             .count() as u32;
                         let item = Item {
+                            steps: None,
                             place: None,
                             parent: None,
                             pr_merged: false,
@@ -17688,6 +17744,7 @@ mod tests {
         app.on_push(ServerMsg::Items {
             launches: Vec::new(),
             items: vec![Item {
+                steps: None,
                 place: None,
                 parent: None,
                 pr_merged: false,
@@ -17868,6 +17925,7 @@ mod tests {
         let mut app = App::new(client, PathBuf::new());
         app.settings = Settings::default();
         let item = |id: u32, title: &str, status: valkyrie_proto::ItemStatus| Item {
+            steps: None,
             place: None,
             parent: None,
             pr_merged: false,
@@ -21332,6 +21390,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-bpanel-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
         let waiting = Item {
+            steps: None,
             place: None,
             parent: None,
             pr_merged: false,

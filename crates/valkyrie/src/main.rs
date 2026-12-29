@@ -24,6 +24,7 @@ mod todo;
 mod tools;
 mod update;
 mod wiki;
+mod work_step;
 mod worktree;
 
 use anyhow::{Context, Result, bail};
@@ -1423,7 +1424,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 require_tty()?;
             }
             let (client, mut pushes) = connect(&socket).await?;
-            match todo::run(&client, &mut pushes, action).await? {
+            match todo::run(&client, &mut pushes, &socket, action).await? {
                 Some(info) => valkyrie_tui::run(client, pushes, Some(info.id), socket).await,
                 None => Ok(()),
             }

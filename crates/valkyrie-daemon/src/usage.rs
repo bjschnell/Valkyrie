@@ -32,6 +32,8 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
         ClientMsg::ChangeItem { .. } => "change_item",
         ClientMsg::DeleteItem { .. } => "delete_item",
         ClientMsg::NoteItem { .. } => "note_item",
+        ClientMsg::RecordStep { .. } => "record_step",
+        ClientMsg::AnswerStep { .. } => "answer_step",
         ClientMsg::AnswerLaunch { .. } => "answer_launch",
         ClientMsg::Supervise { .. } => "supervise",
         ClientMsg::FollowMain { on: Some(_), .. } => "follow_main",

@@ -39,6 +39,7 @@ pub mod tiles;
 #[cfg(test)]
 mod ts;
 pub mod wiki;
+pub mod work_step;
 pub mod wrap;
 
 use serde::{Deserialize, Serialize};
@@ -90,6 +91,10 @@ pub use screen::{Color, Cursor, CursorShape, Modes, Row, ScreenUpdate, Span, Sty
 pub use search::{SearchField, SearchHit, SearchResults};
 pub use supervisor::{PieceReview, PrReview, PrState, SupervisorEntry, WatchedPr};
 pub use wiki::{WikiListing, WikiPage};
+pub use work_step::{
+    ItemSteps, NewImage, NewStep, StepApproval, StepKind, StepOutcome, StepProof, StepSession,
+    StepStands, StepState, StepsShown, WorkStep,
+};
 pub use wrap::{CloseAct, CloseOut, Reentry, Stage, Work, WorkSide, Wrap};
 
 /// Bumped only on a breaking change; clients check it with `Hello`, and the two
@@ -754,6 +759,35 @@ pub enum ClientMsg {
     ItemFacts {
         req: ReqId,
         id: u32,
+    },
+    /// Records a step on an item, with its proof (backlog #733). Anyone may; who
+    /// did is kept with it. Replies `Item`.
+    RecordStep {
+        req: ReqId,
+        id: u32,
+        step: Box<NewStep>,
+    },
+    /// Every step recorded on an item. Replies `ItemSteps`.
+    ItemSteps {
+        req: ReqId,
+        id: u32,
+    },
+    /// The user's answer to a step: approved, or changes wanted. Theirs only.
+    /// Replies `Item`.
+    AnswerStep {
+        req: ReqId,
+        id: u32,
+        step: u32,
+        approved: bool,
+        #[serde(default)]
+        comment: String,
+    },
+    /// Where an image a step on an item kept is, by its stored name, on the
+    /// daemon's machine. Replies `Text`, the path.
+    StepImage {
+        req: ReqId,
+        id: u32,
+        name: String,
     },
     /// Starts or leaves the repository's ready item the supervisor offers
     /// (protocol 27): the user only, and only the offer
@@ -1655,6 +1689,15 @@ pub enum Reply {
     /// started in the repository itself).
     ItemFacts {
         facts: Option<ItemFacts>,
+    },
+    /// An item's steps and the user's answers to them, oldest first.
+    ItemSteps {
+        steps: Vec<WorkStep>,
+        #[serde(default)]
+        answers: Vec<StepApproval>,
+        /// Those done on a commit the item's branch isn't at any more.
+        #[serde(default)]
+        moved: Vec<u32>,
     },
     /// What `ShipMerged` shipped (or, as a dry run, would ship), and each open item
     /// with a branch it kept, with why.

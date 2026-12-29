@@ -43,6 +43,7 @@ import { MicButton } from "./Mic";
 import { FeatureReviews } from "./Reviews";
 import { IntentFields, useIntent } from "./Intent";
 import { Whose } from "./Whose";
+import { WorkSteps } from "./WorkSteps";
 import { usePageKeys } from "../lib/pageKeys";
 import { stands } from "../lib/flow";
 import { featureHash, HASH } from "../lib/routes";
@@ -951,6 +952,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
               ))}
             </div>
           )}
+          {open && <WorkSteps item={item} host={host} />}
           {(item.notes ?? []).map((n, i) => (
             <div key={i} className="item-note">
               <div className="item-note-by">

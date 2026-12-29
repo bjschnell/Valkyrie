@@ -46,6 +46,7 @@ pub mod steps;
 pub mod tutor;
 pub mod usage;
 pub mod wiki;
+pub mod work_steps;
 
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashMap, HashSet};

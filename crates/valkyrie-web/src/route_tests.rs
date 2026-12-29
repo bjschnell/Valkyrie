@@ -50,6 +50,10 @@ const WEB: &[(&str, Wants)] = &[
     ("/api/dirs", Device("GET", "/api/dirs?path=/", "")),
     ("/api/review/{session}", Device("GET", "/api/review/1", "")),
     (
+        "/api/step-image/{item}/{name}",
+        Device("GET", "/api/step-image/1/1-1.png", ""),
+    ),
+    (
         "/api/upload",
         Device("POST", "/api/upload?name=a.txt", "hi"),
     ),
@@ -73,6 +77,10 @@ const WEB: &[(&str, Wants)] = &[
         Device("GET", "/hosts/box/api/review/1", ""),
     ),
     (
+        "/hosts/{host}/api/step-image/{item}/{name}",
+        Device("GET", "/hosts/box/api/step-image/1/1-1.png", ""),
+    ),
+    (
         "/hosts/{name}/api/upload",
         Device("POST", "/hosts/box/api/upload?name=a", "hi"),
     ),
@@ -87,6 +95,10 @@ const HOST: &[(&str, Wants)] = &[
         Anyone("a version, to a machine the gate let in"),
     ),
     ("/api/review/{session}", Device("GET", "/api/review/1", "")),
+    (
+        "/api/step-image/{item}/{name}",
+        Device("GET", "/api/step-image/1/1-1.png", ""),
+    ),
     (
         "/api/upload",
         Device("POST", "/api/upload?name=a.txt", "hi"),
@@ -490,6 +502,31 @@ async fn a_phone_reads_a_sessions_changes_and_starts_beside_it() {
     assert_eq!(get_req(at, "/api/review/9", &auth).await.0, 404);
     let places: Value = serde_json::from_str(&get_req(at, "/api/places", &auth).await.1).unwrap();
     assert_eq!(places["recent"].as_array().unwrap().len(), 2, "{places}");
+}
+
+/// A step's image (#733): where the daemon says it is, by what it holds.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_phone_sees_a_steps_image_and_nothing_else() {
+    use crate::bridge_tests::Daemon;
+    let (at, app, auth) = phone("routesstep").await;
+    let dir = app.pastes.with_file_name("steps");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("1-1.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(dir.join("2-1.png"), b"<script>").unwrap();
+    let _daemon = Daemon::start(&app, Vec::new(), move |m| {
+        // One it has no answer for is refused.
+        let name = m["name"].as_str().filter(|n| *n != "steps.jsonl")?;
+        (m["t"] == "step_image" && m["id"] == 4).then(|| valkyrie_proto::Reply::Text {
+            text: dir.join(name).display().to_string(),
+        })
+    });
+    let of = async |path: &str| get_req(at, path, &auth).await.0;
+    assert_eq!(of("/api/step-image/4/1-1.png").await, 200);
+    assert_eq!(of("/api/step-image/4/2-1.png").await, 404, "not an image");
+    assert_eq!(of("/api/step-image/4/3-1.png").await, 404, "gone");
+    assert_eq!(of("/api/step-image/4/steps.jsonl").await, 404);
+    assert_eq!(of("/api/step-image/x/1-1.png").await, 400);
 }
 
 /// What `valk web pair` prints opens a code a phone can use.

@@ -193,6 +193,10 @@ take?: boolean, branch?: string | null, pr?: string | null, }
   | { "t": "delete_item", req: number, id: number, }
   | { "t": "note_item", req: number, id: number, text: string, }
   | { "t": "item_facts", req: number, id: number, }
+  | { "t": "record_step", req: number, id: number, step: NewStep, }
+  | { "t": "item_steps", req: number, id: number, }
+  | { "t": "answer_step", req: number, id: number, step: number, approved: boolean, comment: string, }
+  | { "t": "step_image", req: number, id: number, name: string, }
   | { "t": "answer_launch", req: number, project: string, id: number, launch: boolean, }
   | { "t": "supervisor_log", req: number, }
   | { "t": "supervisor_watch", req: number, }
@@ -1051,6 +1055,11 @@ reviews?: boolean | null,
  */
 notes?: Array<ItemNote>, 
 /**
+ * The steps recorded on it (backlog #733), without their proof. `None` from a
+ * daemon that keeps none.
+ */
+steps?: ItemSteps | null, 
+/**
  * The agent and model its last launch ran: the next launch of that agent
  * keeps the model unless it's given another.
  */
@@ -1150,6 +1159,20 @@ from?: number | null,
 from_number?: number, };
 
 export type ItemStatus = "open" | "shipped" | "dropped" | "proposed";
+
+/**
+ * What an item carries of its steps.
+ */
+export type ItemSteps = { 
+/**
+ * How many records its file holds, approvals included: another means read it
+ * again.
+ */
+count: number, 
+/**
+ * Each kind recorded, in `StepKind::ALL`'s order.
+ */
+stands?: Array<StepStands>, };
 
 /**
  * One scheduled job, as the user defined it.
@@ -1635,6 +1658,19 @@ cwd: string, title: string, kind: DocKind,
  */
 global: boolean, body: string, };
 
+/**
+ * An image to copy into the item's folder.
+ */
+export type NewImage = { 
+/**
+ * On the daemon's machine.
+ */
+path: string, 
+/**
+ * `before`, `after`, `mockup`, or nothing.
+ */
+label: string, };
+
 export type NewItem = { 
 /**
  * May be empty: then the body's first line is the title.
@@ -1652,6 +1688,15 @@ cwd?: string | null,
  * Files to keep with it (an upload's path, or any file the daemon can read).
  */
 attachments?: Array<string>, };
+
+/**
+ * A step as a client asks to record it; the daemon adds who, where from and when.
+ */
+export type NewStep = { kind: StepKind, outcome: StepOutcome, note: string, 
+/**
+ * Everything but images, which `images` names.
+ */
+proof: Array<StepProof>, images: Array<NewImage>, proves: Array<string>, commit: string | null, dirty: boolean, };
 
 /**
  * Which ping sound a `Notify` makes, as the queue's own pings do: `request` for
@@ -2173,6 +2218,11 @@ polled_at?: number | null,
 next_at?: number | null, on: boolean, }
   | { "t": "step_taken", said: string, }
   | { "t": "item_facts", facts: ItemFacts | null, }
+  | { "t": "item_steps", steps: Array<WorkStep>, answers: Array<StepApproval>, 
+/**
+ * Those done on a commit the item's branch isn't at any more.
+ */
+moved: Array<number>, }
   | { "t": "shipped", shipped: Array<ShippedItem>, kept: Array<KeptItem>, }
   | { "t": "worktrees", 
 /**
@@ -2757,6 +2807,70 @@ held?: QuotaHeld | null, };
  */
 export type StepAction = "merge-base" | "ci-fix" | "rerun" | "leave" | "launch" | "reassign" | "combine" | "continue" | "close";
 
+/**
+ * The user's answer to a step (a mockup, say): only they write one.
+ */
+export type StepApproval = { 
+/**
+ * The `WorkStep.id` it answers.
+ */
+step: number, 
+/**
+ * Else they want changes.
+ */
+approved: boolean, comment?: string, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, };
+
+/**
+ * What was done. One a newer build added reads as `Other`.
+ */
+export type StepKind = "mockup" | "reproduce" | "failing-test" | "build" | "tests" | "screenshots" | "other";
+
+/**
+ * How a step ended, as whoever recorded it says.
+ */
+export type StepOutcome = "done" | "skipped" | "couldnt" | "unknown";
+
+/**
+ * What shows a step was done.
+ */
+export type StepProof = { "is": "run", command: string, 
+/**
+ * `None`: a signal ended it.
+ */
+exit: number | null, 
+/**
+ * Its last lines, both streams as they came.
+ */
+output: string, ms: number, }
+  | { "is": "image", name: string, label: string, }
+  | { "is": "text", text: string, }
+  | { "is": "link", url: string, }
+  | { "is": "unknown" };
+
+/**
+ * The session a step was recorded from. Its name and conversation: a restarted
+ * daemon gives the numbers out again.
+ */
+export type StepSession = { name: string, conversation?: string | null, };
+
+/**
+ * Where one kind of step stands, without its proof.
+ */
+export type StepStands = { kind: StepKind, state: StepState, 
+/**
+ * The record that says so.
+ */
+step: number, at: number, by: string, };
+
+/**
+ * Where a record or a kind of step stands. Only `Passed` is ever a tick.
+ */
+export type StepState = "passed" | "failed" | "not_run" | "skipped" | "couldnt" | "reported";
+
 export type Style = { fg?: Color, bg?: Color, flags?: number, };
 
 /**
@@ -2956,6 +3070,39 @@ close?: CloseOut | null, };
  * A state on top of any stage (doc 14).
  */
 export type WorkSide = "asked_you" | "stalled" | "parked";
+
+/**
+ * One step, as recorded.
+ */
+export type WorkStep = { 
+/**
+ * Counted from 1 within the item.
+ */
+id: number, kind: StepKind, 
+/**
+ * `human`, or the agent that recorded it.
+ */
+by: string, session?: StepSession | null, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, 
+/**
+ * The commit checked out as it was done.
+ */
+commit?: string | null, 
+/**
+ * There were changes on top of `commit` that weren't committed.
+ */
+dirty?: boolean, outcome: StepOutcome, 
+/**
+ * Why it was skipped, what was tried, or a word on it.
+ */
+note?: string, proof?: Array<StepProof>, 
+/**
+ * The checks ("Done when" lines) it shows, by their text.
+ */
+proves?: Array<string>, };
 
 /**
  * A linked worktree as `PruneWorktrees` judged it.

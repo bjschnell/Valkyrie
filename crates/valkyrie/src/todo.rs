@@ -123,6 +123,10 @@ pub enum TodoCmd {
         #[arg(short, long = "item", value_name = "N")]
         id: Option<Ref>,
     },
+    /// Record a step the item went through, with its proof: `valk todo step tests --
+    /// cargo test` runs the command and keeps how it ended; `--skip "<why>"` says why
+    /// a step doesn't apply.
+    Step(crate::work_step::StepArgs),
     /// One item in full (default: the one this session is on).
     Show { id: Option<Ref> },
     /// What an item is for, agreed before it's built: why, what you'll see, done
@@ -222,7 +226,7 @@ pub enum TodoCmd {
 
 /// `id`, else the item the session this runs in is on: an adopted session has no
 /// `VALK_ITEM`.
-async fn or_mine(client: &Client, id: Option<Ref>) -> Result<u32> {
+pub async fn or_mine(client: &Client, id: Option<Ref>) -> Result<u32> {
     match id {
         Some(r) => Items::load(client).await?.resolve(&r),
         // `VALK_ITEM` holds the global id a launch was started on.
@@ -414,6 +418,7 @@ pub fn parse_kind(s: &str) -> Result<ItemKind, String> {
 pub async fn run(
     client: &Client,
     pushes: &mut Pushes,
+    socket: &std::path::Path,
     cmd: Option<TodoCmd>,
 ) -> Result<Option<SessionInfo>> {
     match cmd.unwrap_or(TodoCmd::List {
@@ -691,6 +696,10 @@ pub async fn run(
                     println!("  {c}");
                 }
             }
+            print!(
+                "{}",
+                crate::work_step::show(client, &i, !i.children(&every.all).is_empty()).await?
+            );
             for n in &i.notes {
                 let by = if n.by == "human" { "you" } else { &n.by };
                 let origin = n.origin().map(|o| format!(" ({o})")).unwrap_or_default();
@@ -795,6 +804,21 @@ pub async fn run(
                 Items::load(client).await?.tag(&item),
                 item.title
             );
+            Ok(None)
+        }
+        TodoCmd::Step(args) => {
+            let id = or_mine(client, args.id.clone()).await?;
+            let kind = args.kind;
+            let (item, says, code) = crate::work_step::record(client, socket, id, args).await?;
+            // To stderr: a command's own output is what stdout is for.
+            eprintln!(
+                "{}: {} step recorded: {says}",
+                Items::load(client).await?.tag(&item),
+                kind.as_str()
+            );
+            if code != 0 {
+                std::process::exit(code);
+            }
             Ok(None)
         }
         TodoCmd::Launch {

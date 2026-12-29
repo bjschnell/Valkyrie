@@ -1564,6 +1564,68 @@ impl Client {
         }
     }
 
+    /// Records a step on an item, with its proof.
+    pub async fn record_step(&self, id: u32, step: crate::NewStep) -> Result<crate::Item> {
+        let step = Box::new(step);
+        match self
+            .request(|req| ClientMsg::RecordStep { req, id, step })
+            .await?
+        {
+            Reply::Item { item, .. } => Ok(*item),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// An item's steps, the user's answers to them, and the ids of those done on a
+    /// commit its branch has moved on from.
+    pub async fn item_steps(
+        &self,
+        id: u32,
+    ) -> Result<(Vec<crate::WorkStep>, Vec<crate::StepApproval>, Vec<u32>)> {
+        match self.request(|req| ClientMsg::ItemSteps { req, id }).await? {
+            Reply::ItemSteps {
+                steps,
+                answers,
+                moved,
+            } => Ok((steps, answers, moved)),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// The user's answer to a step on an item.
+    pub async fn answer_step(
+        &self,
+        id: u32,
+        step: u32,
+        approved: bool,
+        comment: String,
+    ) -> Result<crate::Item> {
+        match self
+            .request(|req| ClientMsg::AnswerStep {
+                req,
+                id,
+                step,
+                approved,
+                comment,
+            })
+            .await?
+        {
+            Reply::Item { item, .. } => Ok(*item),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// The path of an image a step on an item kept, on the daemon's machine.
+    pub async fn step_image(&self, id: u32, name: String) -> Result<std::path::PathBuf> {
+        match self
+            .request(|req| ClientMsg::StepImage { req, id, name })
+            .await?
+        {
+            Reply::Text { text } => Ok(text.into()),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// Claims an item for the session this process runs in, with its branch, pull
     /// request and checkout if given; `steal` takes it from another session (the
     /// user's).

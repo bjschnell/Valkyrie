@@ -157,6 +157,7 @@ fn tools() -> Value {
                 "next": {"type": "string", "description": "What you'll do next when told to go"}
             }}
         },
+        crate::work_step::tool(),
         {
             "name": "write_doc",
             "description": "Write markdown meant for the user to read (a plan, research, a report, a note) into their docs folder, which they read in Obsidian and Valkyrie. From inside a repository it goes in that repository's folder. Use this instead of writing such files into the repository or /tmp.",
@@ -324,6 +325,7 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
             client.wrap(session, Some(wrap)).await?;
             Ok("wrapped: it shows on this session's row until the next one".into())
         }
+        "record_step" => crate::work_step::from_json(client, cwd, args).await,
         "write_doc" => {
             let kind = match args["kind"].as_str() {
                 Some(k) => DocKind::parse(k).ok_or_else(|| anyhow::anyhow!("no doc kind {k}"))?,
