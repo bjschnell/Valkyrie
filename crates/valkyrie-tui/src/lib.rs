@@ -4142,7 +4142,7 @@ impl App {
             ("1-9", "answer the selected ask with that choice"),
             ("a · d", "accept or allow · reject or deny"),
             ("x", "close, after a second x"),
-            ("r", "rename"),
+            ("r · I", "rename · a backlog item's intent, in your editor"),
             (
                 "f · F",
                 "watch a session or stop · Watch: them side by side",
@@ -4213,7 +4213,7 @@ impl App {
             ("z", "zoom"),
             ("/", "find a session"),
             ("p", "pane menu"),
-            ("r", "rename"),
+            ("r · I", "rename · a backlog item's intent, in your editor"),
             ("b", "backlog"),
             ("d", "decisions"),
             ("D", "its docs and files, beside it"),
@@ -11941,6 +11941,7 @@ fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
         Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
         Door::Pr { .. } => "open PR",
         Door::Doc { .. } => "read plan",
+        Door::Item { .. } if m.kind == MoveKind::Approve => "read intent",
         Door::Item { .. } => "show item",
         Door::Session { .. } | Door::Resume { .. } => "open",
     }

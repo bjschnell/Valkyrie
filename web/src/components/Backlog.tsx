@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
 import { editPatch } from "../lib/optimistic";
 import { GROUPS, chainLine, firstToStart, headingSays, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { formOf, intentChange, type IntentForm } from "../lib/intent";
 import { finds, landing, named, namedFirst } from "../lib/backlogSearch";
 import { dropAt, movable } from "../lib/place";
 import { useReorder } from "../lib/useReorder";
@@ -40,6 +41,7 @@ import { EmptyState } from "./states";
 import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { FeatureReviews } from "./Reviews";
+import { IntentFields, useIntent } from "./Intent";
 import { Whose } from "./Whose";
 import { usePageKeys } from "../lib/pageKeys";
 import { stands } from "../lib/flow";
@@ -697,8 +699,8 @@ function FiledTray({ items, aside }: { items: Item[]; aside: boolean }) {
                     {i.kind} · {i.by}
                   </span>
                 </label>
-                <button className="ghost filed-edit" aria-label={`Read or edit ${itemRef(i)}`} onClick={() => mayLeave() && (location.hash = itemHash(i.id, host, !aside))}>
-                  {aside ? "Open" : "Edit"}
+                <button className="ghost filed-edit" aria-label={`Read or edit ${itemRef(i)}`} onClick={() => mayLeave() && (location.hash = itemHash(i.id, host, !aside && !i.intent_draft))}>
+                  {aside || i.intent_draft ? "Open" : "Edit"}
                 </button>
               </li>
             ))}
@@ -844,6 +846,9 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       if (await noteItem(item.id, draft, host)) setDraft("");
     });
   const who = (by: string) => (by === "human" ? "you" : by);
+  const intent = useIntent(item, host);
+  // With a draft intent on it too, which of the two this accepts (#731).
+  const acceptWord = item.intent_draft ? "Accept item" : "Accept";
 
   const details = (
     <>
@@ -918,6 +923,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       {(
         <>
           {!panel && item.body && item.body !== item.title && <p className="decision-body">{item.body}</p>}
+          {!panel && intent.section}
           {(item.attachments ?? []).map((a) => (
             <div key={a} className="item-file">
               <Clip /> {base(a)}
@@ -978,7 +984,9 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       )}
     </>
   );
-  const buttons = (
+  const buttons = intent.dock ?? (
+    <>
+    {item.intent_draft && actions.includes("launch") && <p className="intent-say">The draft intent isn't accepted, so the agent won't see it.</p>}
     <div className="card-actions">
       {!live && (
         <button className="ghost no" disabled={busy} onClick={remove}>
@@ -993,7 +1001,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
             </button>
           )}
           <button className="primary" disabled={busy} onClick={() => void status("open")}>
-            Accept
+            {acceptWord}
           </button>
         </>
       ) : lane === "done" ? (
@@ -1032,7 +1040,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
             if (a === "accept")
               return (
                 <button key={a} className={kind} disabled={busy} onClick={() => void status("open")}>
-                  Accept
+                  {acceptWord}
                 </button>
               );
             if (a === "open")
@@ -1088,8 +1096,9 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
         </>
       )}
     </div>
+    </>
   );
-  return { details, buttons, where, at, chain, group, now };
+  return { details, buttons, intent: intent.section, where, at, chain, group, now };
 }
 
 /**
@@ -1218,11 +1227,21 @@ function ItemReader({ id, host, order, onClose }: { id: number; host: string; or
   );
 }
 
+/** An item's own page, where there's no board beside it: its form, or the item to read
+ * when it carries an intent (#731), which the form doesn't show. */
+export function ItemPage({ id, host, edit }: { id: number | null; host: string; edit: boolean }) {
+  const has = useApp((s) => itemsOn(s, host).some((i) => i.id === id && (i.intent || i.intent_draft)));
+  // It stays to be read once its draft is discarded.
+  const read = useRef(false);
+  read.current = !edit && (read.current || has);
+  return id !== null && read.current ? <ItemReader id={id} host={host} onClose={back} /> : <ItemEditor id={id} host={host} />;
+}
+
 function ItemRead({ item, host, order }: { item: Item; host: string; order?: Order }) {
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
   const lane = laneOf(item, sessions, boot);
-  const { details, buttons, where, chain, now } = useItem({ item, lane, host, open: true, order, panel: true });
+  const { details, buttons, intent, where, chain, now } = useItem({ item, lane, host, open: true, order, panel: true });
   return (
     <>
       <main className={`launcher item-read state-${where.state}`}>
@@ -1238,6 +1257,7 @@ function ItemRead({ item, host, order }: { item: Item; host: string; order?: Ord
           {lane !== "done" && chain && <div className="row-chain">{chain}</div>}
         </div>
         {item.body && item.body !== item.title && <Markdown text={item.body} />}
+        {intent}
         <div>{details}</div>
       </main>
       <footer className="dock item-read-dock">{buttons}</footer>
@@ -1294,6 +1314,9 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
     () => start?.project ?? (id === null ? read(REPO_KEY) || (read(FOLDER_KEY) ?? "") : ""),
   );
   const [files, setFiles] = useState<Attachment[]>([]);
+  // An intent for an item without one (#731); its card edits one it has.
+  const [intent, setIntent] = useState<IntentForm | null>(null);
+  const intends = intent && intentChange(intent, null, null);
   const [busy, setBusy] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -1352,7 +1375,7 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
   dirty.current = () => {
     if (id === null || !loaded.current || busy) return false;
     const [blocked_by, up] = [parseIds(after, items, folder), parseIds(partOf, items, folder)];
-    return !blocked_by || !up || editChange(loaded.current, loaded.current, { ...typed, blocked_by, parent: up[0] ?? 0 }) !== null;
+    return !!intends || !blocked_by || !up || editChange(loaded.current, loaded.current, { ...typed, blocked_by, parent: up[0] ?? 0 }) !== null;
   };
   const toReading = () => mayLeave() && location.replace(itemHash(id!, host));
   useEffect(() => {
@@ -1394,6 +1417,8 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
           toast(change.clash);
           return;
         }
+        if (intends && !(await changeItem(id, intends, host))) return;
+        setIntent(null);
         if (change && andLaunch && !(await changeItem(id, change, host))) return;
         // Saved alone, it shows at once with Undo, and the daemon hears when that's gone.
         if (change && !andLaunch && change.do === "edit") editItem(id, change, host);
@@ -1502,6 +1527,16 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
             <MicButton value={text} onChange={setText} />
           </div>
         </label>
+
+        {intent ? (
+          <IntentFields form={intent} onChange={setIntent} focus />
+        ) : (
+          item && !item.intent && !item.intent_draft && (item.status === "open" || item.status === "proposed") && (
+            <button type="button" className="ghost intent-write" onClick={() => setIntent(formOf(null))}>
+              Write an intent
+            </button>
+          )
+        )}
 
         {id === null && (
           <div className="item-attach">

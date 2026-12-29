@@ -1646,6 +1646,22 @@ impl Page {
             }
             (None, None) => [hint(" n ", "new "), hint(" / ", "search ")].concat(),
         };
+        // A draft intent on screen: its answers, and which of the two `a` accepts.
+        let hints = match here {
+            Some((lane, item)) if self.typing.is_none() && !self.search.typing => {
+                let shown = !in_flow && (self.reading || !narrow);
+                let first = match live(item, sessions, boot) {
+                    Some(_) if !taken_only(item, sessions, boot) => "open ",
+                    _ if *lane == Lane::Review => "relaunch ",
+                    _ => "launch ",
+                };
+                match intent::keys(item, first).filter(|_| shown) {
+                    Some(keys) => keys.map(|(k, w)| hint(k, w)).concat(),
+                    None => hints,
+                }
+            }
+            _ => hints,
+        };
         let around = if self.typing.is_some() || self.search.typing {
             ""
         } else if self.reading && narrow {
@@ -1904,12 +1920,17 @@ impl Page {
             if !trees {
                 text.splice(at..at, chain_lines(item, *lane, all, sessions, boot, t));
             }
+            let said = text.len() - tail_lines(item, now, t).len();
+            let more = intent::cut_off(item, &text[..said], detail);
             // A column's width from the rule `list_and_detail` drew.
             let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
             frame.render_widget(
                 Paragraph::new(text).block(pane).wrap(Wrap { trim: false }),
                 detail,
             );
+            if more {
+                intent::draw_more(frame, detail, t);
+            }
         }
         if let Some(Typing::Launch(form)) = &self.typing {
             let waits = all
@@ -2443,6 +2464,14 @@ fn detail_lines(
             out.push(Line::from(format!(" {l}").fg(t.fg)));
         }
     }
+    out.extend(intent::lines(item, now, t));
+    out.extend(tail_lines(item, now, t));
+    out
+}
+
+/// What the detail ends with: the files and the last notes.
+fn tail_lines(item: &Item, now: u64, t: &Theme) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
     for a in &item.attachments {
         let name = a
             .file_name()
@@ -2594,6 +2623,90 @@ mod tests {
         assert!(page.keys(b"\x1b", &rows, &[], 7).is_empty());
         assert!(!page.reading && page.at_list());
         assert_eq!(page.keys(b"\x1b", &rows, &[], 7), [Do::Close]);
+    }
+
+    /// An intent (backlog #731) reads under the item's words, and the footer names
+    /// which of the two `a` accepts. Without one the page is as it was.
+    #[test]
+    fn a_draft_intent_shows_with_its_answers_and_an_item_without_one_is_as_it_was() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let t = crate::theme::DRACULA;
+        let screen = |one: &Item, reading: bool, w: u16, h: u16| -> String {
+            let rows = rows(std::slice::from_ref(one), &[], 7);
+            let page = Page {
+                reading,
+                ..Page::default()
+            };
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|f| page.draw(f, &rows, std::slice::from_ref(one), &[], 7, 60_000, &t))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let lines: Vec<String> = buffer
+                .content()
+                .chunks(w as usize)
+                .map(|r| r.iter().map(|c| c.symbol()).collect())
+                .collect();
+            lines.join("\n")
+        };
+        let mut one = item(1, 1);
+        one.body = "keep tabs still".into();
+        let plain = screen(&one, true, 80, 40);
+        assert!(plain.contains("↩ launch  L with…  e edit  s ship  N note"));
+        assert!(!plain.contains("ntent"), "{plain}");
+
+        let draft = valkyrie_proto::Intent {
+            why: "you lose your place".into(),
+            done_when: vec!["the tab stays".into(), "it holds after a restart".into()],
+            by: "claude".into(),
+            ..Default::default()
+        };
+        one.intent_draft = Some(draft.clone());
+        let text = screen(&one, true, 80, 40);
+        for said in [
+            "Draft intent by claude",
+            "a accepts it · I edits it · D discards it",
+            "Why",
+            "- it holds after a restart",
+            "↩ launch  a accept intent  I edit intent  D discard intent  e edit",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        assert!(!text.contains("Not doing"), "an empty part: {text}");
+        assert!(!text.contains("there's more"), "{text}");
+        // The narrow list hasn't shown it, so its footer offers no answer to it.
+        assert!(!screen(&one, false, 80, 40).contains("accept intent"));
+        assert!(screen(&one, false, 160, 40).contains("a accept intent"));
+
+        // Proposed too: `a` is the item's, and says so.
+        one.status = ItemStatus::Proposed;
+        let text = screen(&one, true, 80, 40);
+        assert!(
+            text.contains("a accept item  I edit intent  D discard intent  e edit  d drop item"),
+            "{text}"
+        );
+        assert!(text.contains("accept the item first (a), then this"));
+
+        // Too long for the screen: it says so, and what opens the rest.
+        one.status = ItemStatus::Open;
+        one.intent_draft.as_mut().unwrap().done_when =
+            (1..=20).map(|n| format!("check {n}")).collect();
+        let text = screen(&one, true, 80, 24);
+        assert!(
+            text.contains("there's more: I opens all of it") && !text.contains("check 20"),
+            "{text}"
+        );
+
+        // Accepted: no answers left, the item's own footer back.
+        one.intent = Some(draft);
+        one.intent_draft = None;
+        let text = screen(&one, true, 80, 40);
+        assert!(text.contains("Intent by claude, accepted by you · I edits it"));
+        assert!(
+            text.contains("L with…") && !text.contains("Draft"),
+            "{text}"
+        );
     }
 
     #[test]

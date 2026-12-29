@@ -140,6 +140,11 @@ describe("moves (#359)", () => {
     // The review run is home's PRs (#524).
     expect(moveOpens(merge, "box")).toBe("Open PR");
     expect(moveOpens(mv("other", "look at PR #12", { to: "pr", url: "u" }))).toBe("Open PR");
+    // A draft intent is read before it's accepted (#731), so its row has no one tap.
+    const draft = mv("approve", "accept intent for #12", { to: "item", id: 12 });
+    expect(moveDo(draft)).toBeNull();
+    expect(moveOpens(draft)).toBe("Read intent");
+    expect(moveOpens(mv("ship", "ship #12", { to: "item", id: 12 }))).toBe("Show item");
     expect(moveDo(mv("answer", "answer: pnpm?", { to: "session", id: 3 }))).toBeNull();
   });
 });
