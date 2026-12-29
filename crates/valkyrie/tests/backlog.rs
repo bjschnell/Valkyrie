@@ -1057,3 +1057,79 @@ fn shipping_takes_away_the_worktree_a_take_recorded() {
     assert!(elsewhere.is_dir(), "another worktree stays");
     drop(daemon);
 }
+
+/// Steps (#733) with the real binary: `valk todo step` runs a command and keeps how
+/// it ended, passes its exit code on, and a daemon started later still has them.
+#[test]
+fn a_step_keeps_its_proof_across_a_daemon_restart() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-steps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Daemon { dir: dir.clone() };
+    let (repo, socket) = (dir.join("repo"), dir.join("d.sock"));
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-qm", "x", "--allow-empty"],
+    ] {
+        let git = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let valk = |args: &[&str]| {
+        let mut cmd = common::outside_session(BIN);
+        cmd.env("XDG_STATE_HOME", dir.join("state"));
+        cmd.arg("--socket").arg(&socket).args(args);
+        let out = cmd.current_dir(&repo).output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    let start = || {
+        let mut cmd = common::outside_session(BIN);
+        cmd.env("XDG_STATE_HOME", dir.join("state"));
+        cmd.arg("--socket").arg(&socket).arg("daemon");
+        let child = cmd.stderr(std::process::Stdio::null()).spawn().unwrap();
+        let began = Instant::now();
+        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+            assert!(began.elapsed() < Duration::from_secs(10), "no daemon");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child
+    };
+    let mut first = start();
+    let (code, _, err) = valk(&["todo", "add", "-k", "bug", "it breaks"]);
+    assert_eq!(code, Some(0), "{err}");
+    let step = |args: &[&str]| valk(&[&["todo", "step", "-i", "1"], args].concat());
+
+    let (code, out, err) = step(&["failing-test", "--", "sh", "-c", "echo boom; exit 4"]);
+    assert_eq!((code, out.trim()), (Some(4), "boom"), "{err}");
+    let (code, _, err) = step(&["failing-test", "--", "no-such-command"]);
+    assert_eq!(code, Some(127));
+    assert!(err.contains("the command never ran"), "{err}");
+    let (code, _, err) = step(&["tests", "--", "true"]);
+    assert_eq!(code, Some(0), "{err}");
+    let (code, _, err) = step(&["mockup", "--skip", ""]);
+    assert_ne!(code, Some(0));
+    assert!(err.contains("why"), "{err}");
+
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let mut second = start();
+    let (_, out, err) = valk(&["todo", "show", "1"]);
+    second.kill().unwrap();
+    second.wait().unwrap();
+    for said in [
+        "reproduce: not reported",
+        "failing-test: failed, as it should (by ",
+        "    $ sh -c echo boom; exit 4",
+        "tests: passed (by ",
+    ] {
+        assert!(out.contains(said), "{said}\n{out}{err}");
+    }
+}

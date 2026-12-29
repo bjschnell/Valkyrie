@@ -227,6 +227,10 @@ pub struct Item {
     /// the user's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<ItemNote>,
+    /// The steps recorded on it (backlog #733), without their proof. `None` from a
+    /// daemon that keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<crate::ItemSteps>,
     /// The agent and model its last launch ran: the next launch of that agent
     /// keeps the model unless it's given another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -782,7 +786,7 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-fn is_false(b: &bool) -> bool {
+pub(crate) fn is_false(b: &bool) -> bool {
     !b
 }
 

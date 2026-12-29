@@ -66,6 +66,7 @@ import { ALL, HOME, hostName, reach, SEEN_KEY, sessionKey, tokenKey } from "./li
 import { watchedAll, watchFull, type Watched } from "./lib/watch";
 import { mergeSearch, skipReason, type HostAnswer, type MergedSearch } from "./lib/search";
 import { choiceKeys, findChoices, promptContext, promptQuestion, type Choice } from "./lib/choices";
+import type { StepsOf } from "./lib/workSteps";
 import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
@@ -2471,6 +2472,14 @@ export async function itemFacts(id: number, host: string = HOME): Promise<ItemFa
   if (!c) return null;
   const reply = await c.request({ t: "item_facts", id });
   return reply.t === "item_facts" ? reply.facts : null;
+}
+
+/** The steps recorded on a backlog item (#733), the user's answers to them, and the ids
+ * of those done on a commit its branch has moved on from. */
+export async function itemSteps(id: number, host: string = HOME): Promise<StepsOf> {
+  const reply = await need(host).request({ t: "item_steps", id });
+  if (reply.t !== "item_steps") throw new Error("unexpected reply");
+  return { steps: reply.steps, answers: reply.answers, moved: reply.moved };
 }
 
 /** Starts an agent on a backlog item, in a worktree of its own; the session's id.

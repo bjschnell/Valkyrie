@@ -2459,6 +2459,7 @@ mod tests {
 
     fn item(id: u32, updated: u64) -> Item {
         Item {
+            steps: None,
             place: None,
             parent: None,
             pr_merged: false,

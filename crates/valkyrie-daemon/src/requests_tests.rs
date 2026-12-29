@@ -871,6 +871,7 @@ async fn backlog(w: &World, repo: &Path) {
     refused(c.note_item(77, "x".into()).await, "77");
     assert!(c.item_facts(filed.id).await.unwrap().is_none());
     refused(c.item_facts(77).await, "77");
+    steps(w, &c, filed.id).await;
     let (shipped, kept) = c.ship_merged(true, None).await.unwrap();
     assert!(shipped.is_empty() && kept.is_empty(), "no branches yet");
 
@@ -909,6 +910,40 @@ async fn backlog(w: &World, repo: &Path) {
     s.kill();
     let (gone, _) = c.delete_item(adopted.id).await.unwrap();
     assert_eq!(gone.id, adopted.id);
+}
+
+/// The steps on an item (#733): any agent records one, and only the user answers it.
+async fn steps(w: &World, c: &Client, id: u32) {
+    use valkyrie_proto::{NewImage, NewStep, StepKind, StepState};
+    let png = w.dir.join("shot.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+    let step = NewStep {
+        kind: StepKind::Mockup,
+        images: vec![NewImage {
+            path: png,
+            label: "mockup".into(),
+        }],
+        ..Default::default()
+    };
+    w.as_agent();
+    refused(c.record_step(77, step.clone()).await, "77");
+    let item = c.record_step(id, step).await.unwrap();
+    let stands = item.steps.unwrap().stands;
+    assert_eq!(stands[0].state, StepState::Reported);
+    assert_ne!(stands[0].by, "human");
+    users_only(c.answer_step(id, 1, true, String::new()).await);
+    w.as_user();
+    let item = c.answer_step(id, 1, true, "good".into()).await.unwrap();
+    assert_eq!(item.steps.unwrap().count, 2);
+    let (steps, answers, moved) = c.item_steps(id).await.unwrap();
+    assert_eq!((steps.len(), answers.len(), moved.len()), (1, 1, 0));
+    refused(c.item_steps(77).await, "77");
+    let image = c.step_image(id, "1-1.png".into()).await.unwrap();
+    assert!(image.exists());
+    refused(
+        c.step_image(id, "steps.jsonl".into()).await,
+        "no image steps.jsonl",
+    );
 }
 
 async fn launches(w: &World, repo: &Path) {

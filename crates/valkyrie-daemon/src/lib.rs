@@ -60,6 +60,7 @@ mod watching;
 pub mod web;
 mod wiki;
 pub mod work;
+mod work_steps;
 mod worktree;
 
 pub use jobs::service_warnings;
@@ -2185,6 +2186,19 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             }
             ClientMsg::DeleteItem { req, id } => (req, registry.delete_item(id, peer).await),
             ClientMsg::NoteItem { req, id, text } => (req, registry.note_item(id, &text, peer)),
+            ClientMsg::RecordStep { req, id, step } => (req, registry.record_step(id, &step, peer)),
+            ClientMsg::ItemSteps { req, id } => (req, registry.item_steps(id).await),
+            ClientMsg::AnswerStep {
+                req,
+                id,
+                step,
+                approved,
+                comment,
+            } => (
+                req,
+                registry.answer_step(id, step, approved, &comment, peer),
+            ),
+            ClientMsg::StepImage { req, id, name } => (req, registry.step_image(id, &name)),
             ClientMsg::ItemFacts { req, id } => (req, registry.item_facts(id).await),
             ClientMsg::TakeStep {
                 req,

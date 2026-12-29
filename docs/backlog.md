@@ -21,6 +21,8 @@ valk todo add --take -k bug "Off-by-one in resize" --branch fix/resize  # an age
 valk todo ship --merged    # fetch, then list the items whose branch is merged; --yes ships them
 valk todo note -i 4 "left: X"   # a handoff, kept for the item's next launch
 valk todo note -i 9 "seen: Y"   # an agent on other work: shown on #9, kept out of its brief
+valk todo step tests -- cargo test  # run it, and keep how it ended as proof on the item
+valk todo step mockup --skip "only a label changed"  # a step left out, and why
 valk todo return 5         # back to the backlog: stops its sessions, keeps the branch and worktree
 valk todo accept 5         # also: show, drop, reopen, rm
 ```
@@ -44,6 +46,29 @@ and takes it in one go (`--take`), so its card follows the work; `ship --merged`
 lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
+
+### Steps, with proof
+
+An item keeps the steps it went through: who did each, when, on which commit, and what
+shows it. Any agent records one with `valk todo step <kind>` (or the MCP tool
+`record_step`), and `valk todo show` lists them. The kinds are `mockup`, `reproduce`,
+`failing-test`, `build`, `tests`, `screenshots` and `other`.
+
+- `-- <command>` has valk run the command and keep its exit code and last lines. This is
+  the only way to a tick: `tests` and `build` have to exit 0, and `failing-test` has to
+  fail. A command that was never found (exit 126 or 127) counts for nothing.
+- `--image before=a.png`, `--text` and `--link` are proof too, but show as reported: valk
+  didn't see them happen. So does output pasted by hand.
+- `--skip "<why>"` says why a step doesn't apply, and `--couldnt "<what you tried>"` that
+  it wasn't possible.
+- `--proves "<line>"` names the "Done when" line it shows.
+
+What's expected and wasn't recorded reads `not reported`: tests for a feature, chore or
+debt; for a bug, reproducing it and a failing test as well. The newest record of a kind is
+the one that shows, except that a failing test stays shown once it passes. Every record
+is kept until the item is deleted. A tick means valk ran that command and saw it end that
+way, so read the command too: an agent picks what to run. Text that looks like a secret is
+taken out, but a picture is kept as it is.
 
 ### The order of a lane
 

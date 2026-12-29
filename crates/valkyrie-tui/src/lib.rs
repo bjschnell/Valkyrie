@@ -17577,6 +17577,7 @@ mod tests {
                             .filter(|m| matches!(m, ClientMsg::AddItem { item, .. } if item.body != "fail"))
                             .count() as u32;
                         let item = Item {
+                            steps: None,
                             place: None,
                             parent: None,
                             pr_merged: false,
@@ -17634,6 +17635,7 @@ mod tests {
         app.on_push(ServerMsg::Items {
             launches: Vec::new(),
             items: vec![Item {
+                steps: None,
                 place: None,
                 parent: None,
                 pr_merged: false,
@@ -17812,6 +17814,7 @@ mod tests {
         let mut app = App::new(client, PathBuf::new());
         app.settings = Settings::default();
         let item = |id: u32, title: &str, status: valkyrie_proto::ItemStatus| Item {
+            steps: None,
             place: None,
             parent: None,
             pr_merged: false,
@@ -21274,6 +21277,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-bpanel-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
         let waiting = Item {
+            steps: None,
             place: None,
             parent: None,
             pr_merged: false,
