@@ -82,28 +82,38 @@ impl Branch<'_> {
     /// The words under its circle: "Running 12m, tests 41/50", "You: merge PR
     /// #523". `age` writes the time since a moment, as the client does elsewhere.
     pub fn line(&self, age: impl Fn(u64) -> String) -> String {
-        let age = self.since_ms.map(age);
-        let ago = age.as_ref().map_or(String::new(), |a| format!(" {a} ago"));
-        let timed = |head: String| match self.detail.is_empty() {
-            true => head,
-            false => format!("{head}, {}", self.detail),
-        };
-        let said = |word: &str| match self.detail.is_empty() {
-            true => word.to_owned(),
-            false => format!("{word}: {}", self.detail),
-        };
-        match self.state {
-            FlowState::Working => timed(match age {
-                Some(a) => format!("Running {a}"),
-                None => "Running".into(),
-            }),
-            FlowState::Stopped => timed(format!("Stopped{ago}")),
-            FlowState::Review => "To review".into(),
-            FlowState::Waiting => said("Waiting"),
-            FlowState::NeedsYou => said("You"),
-            FlowState::Blocked => said("Blocked"),
-            FlowState::Done => format!("{}{ago}", self.detail),
-        }
+        line(self.state, &self.detail, self.since_ms, age)
+    }
+}
+
+/// `Branch::line`, for a tile too (`crate::tiles`).
+pub(crate) fn line(
+    state: FlowState,
+    detail: &str,
+    since_ms: Option<u64>,
+    age: impl Fn(u64) -> String,
+) -> String {
+    let age = since_ms.map(age);
+    let ago = age.as_ref().map_or(String::new(), |a| format!(" {a} ago"));
+    let timed = |head: String| match detail.is_empty() {
+        true => head,
+        false => format!("{head}, {detail}"),
+    };
+    let said = |word: &str| match detail.is_empty() {
+        true => word.to_owned(),
+        false => format!("{word}: {detail}"),
+    };
+    match state {
+        FlowState::Working => timed(match age {
+            Some(a) => format!("Running {a}"),
+            None => "Running".into(),
+        }),
+        FlowState::Stopped => timed(format!("Stopped{ago}")),
+        FlowState::Review => "To review".into(),
+        FlowState::Waiting => said("Waiting"),
+        FlowState::NeedsYou => said("You"),
+        FlowState::Blocked => said("Blocked"),
+        FlowState::Done => format!("{detail}{ago}"),
     }
 }
 
@@ -473,7 +483,7 @@ fn session_of<'a>(item: &Item, seen: &Seen<'a>) -> Option<&'a SessionInfo> {
 
 /// Whether `session` is on `item` now, rather than gone on to one it joined later:
 /// its state and stage are then the later one's.
-fn still_on(item: &Item, session: SessionId, seen: &Seen) -> bool {
+pub(crate) fn still_on(item: &Item, session: SessionId, seen: &Seen) -> bool {
     let at = item.joined_at(session).unwrap_or(0);
     !seen.items.iter().any(|i| {
         i.id != item.id
@@ -530,7 +540,11 @@ pub fn pr_waits(item: &Item, state: FlowState) -> bool {
     state == FlowState::Waiting && item.pr.is_some() && !item.pr_closed
 }
 
-fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) -> Branch<'a> {
+pub(crate) fn branch<'a>(
+    item: &'a Item,
+    live: Option<&'a SessionInfo>,
+    seen: &Seen<'a>,
+) -> Branch<'a> {
     let made = |stage, state, detail: String, since_ms| Branch {
         item,
         session: live,
@@ -607,15 +621,55 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
         return made(stage, state, detail, None);
     };
     let since = Some(s.status.since_ms);
-    let summary = || s.status.summary.clone().unwrap_or_default();
-    let flag = seen.flags.get(&s.id);
-    let (state, detail) = match s.status.state {
-        // What's stuck comes first, a turn running or not: only a dialog is before it.
-        _ if flag.is_some() && s.status.state != AgentState::NeedsInput => {
-            (FlowState::Blocked, flag.cloned().unwrap_or_default())
+    let checking = wrap.is_some_and(|w| w.stage == Some(Stage::Verifying));
+    let (state, detail) = mid_turn(s, checking, seen).unwrap_or_else(|| {
+        let you = work
+            .map(|w| &w.you)
+            .filter(|y| !y.is_empty())
+            .or(wrap.filter(|w| !w.was).map(|w| &w.you))
+            .into_iter()
+            .flatten()
+            .find(|y| !merge_waits(y, item.pr.as_deref().and_then(pr_number), &held))
+            .cloned();
+        let asked = work.is_some_and(|w| w.side == Some(WorkSide::AskedYou));
+        if let Some(you) = you.clone().filter(|_| asked) {
+            (FlowState::NeedsYou, you)
+        } else if let Some((FlowState::Blocked, why)) = of_pr() {
+            (FlowState::Blocked, why)
+        } else if let Some(you) = you {
+            (FlowState::NeedsYou, you)
+        } else if let Some(pr) = of_pr() {
+            pr
+        } else {
+            let why = work
+                .filter(|w| w.side == Some(WorkSide::Stalled))
+                .map(|w| w.line.trim_start_matches("stalled: ").to_owned())
+                .or(item.pr_closed.then(|| CLOSED.into()));
+            match why {
+                Some(why) => (FlowState::Stopped, why),
+                None => (FlowState::Review, "its turn ended".into()),
+            }
         }
+    });
+    made(stage, state, detail, since)
+}
+
+/// What a session's own state says, whatever it works on; `None` once its turn ended.
+pub(crate) fn mid_turn(
+    s: &SessionInfo,
+    checking: bool,
+    seen: &Seen,
+) -> Option<(FlowState, String)> {
+    let summary = s.status.summary.clone().unwrap_or_default();
+    let flag = seen.flags.get(&s.id);
+    Some(match s.status.state {
+        AgentState::NeedsInput if summary.is_empty() => {
+            (FlowState::NeedsYou, "answer its question".into())
+        }
+        AgentState::NeedsInput => (FlowState::NeedsYou, summary),
+        // What's stuck comes first, a turn running or not: only a dialog is before it.
+        _ if flag.is_some() => (FlowState::Blocked, flag.cloned().unwrap_or_default()),
         AgentState::Working => {
-            let checking = wrap.is_some_and(|w| w.stage == Some(Stage::Verifying));
             let what = match &s.report {
                 Some(r) => r.clone(),
                 None if checking => "verifying".into(),
@@ -623,48 +677,14 @@ fn branch<'a>(item: &'a Item, live: Option<&'a SessionInfo>, seen: &Seen<'a>) ->
             };
             (FlowState::Working, what)
         }
-        AgentState::NeedsInput => {
-            let what = Some(summary()).filter(|s| !s.is_empty());
-            (
-                FlowState::NeedsYou,
-                what.unwrap_or_else(|| "answer its question".into()),
-            )
-        }
-        AgentState::Blocked => (FlowState::Blocked, summary()),
+        AgentState::Blocked => (FlowState::Blocked, summary),
         AgentState::Paused => (FlowState::Waiting, "rate limit to reset".into()),
         AgentState::Stale => (FlowState::Stopped, "no output".into()),
         AgentState::Interrupted => (FlowState::Stopped, "interrupted".into()),
         AgentState::ReviewReady | AgentState::Idle | AgentState::Exited | AgentState::Unknown => {
-            let you = work
-                .map(|w| &w.you)
-                .filter(|y| !y.is_empty())
-                .or(wrap.filter(|w| !w.was).map(|w| &w.you))
-                .into_iter()
-                .flatten()
-                .find(|y| !merge_waits(y, item.pr.as_deref().and_then(pr_number), &held))
-                .cloned();
-            let asked = work.is_some_and(|w| w.side == Some(WorkSide::AskedYou));
-            if let Some(you) = you.clone().filter(|_| asked) {
-                (FlowState::NeedsYou, you)
-            } else if let Some((FlowState::Blocked, why)) = of_pr() {
-                (FlowState::Blocked, why)
-            } else if let Some(you) = you {
-                (FlowState::NeedsYou, you)
-            } else if let Some(pr) = of_pr() {
-                pr
-            } else {
-                let why = work
-                    .filter(|w| w.side == Some(WorkSide::Stalled))
-                    .map(|w| w.line.trim_start_matches("stalled: ").to_owned())
-                    .or(item.pr_closed.then(|| CLOSED.into()));
-                match why {
-                    Some(why) => (FlowState::Stopped, why),
-                    None => (FlowState::Review, "its turn ended".into()),
-                }
-            }
+            return None;
         }
-    };
-    made(stage, state, detail, since)
+    })
 }
 
 #[cfg(test)]

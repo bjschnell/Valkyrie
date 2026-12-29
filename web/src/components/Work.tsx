@@ -1,15 +1,27 @@
 import { useEffect, useMemo, useState } from "react";
 import { allFeatures, boardStep, featureFinished, inRepo } from "../lib/backlog";
 import { itemHash } from "../lib/routes";
+import { tileKey } from "../lib/tiles";
 import { usePageKeys } from "../lib/pageKeys";
 import { itemsOn, useApp } from "../store";
 import { ItemCard, LANES_SIDE, RepoPicker, useRepoFilter } from "./Backlog";
 import { Features, useFeatures } from "./Features";
+import { FlowTiles, openTile } from "./FlowTiles";
 import { Flow, StartOrchestrator, flowRows, openFlow, useFlow } from "./Flow";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { Back } from "./icons";
 import { WorkTabs } from "./Nav";
 import { useMedia } from "./Terminal";
+
+/** Whether Flow shows tiles or rows (#483), as last picked. */
+const TILES_KEY = "valk.flow.tiles";
+const tilesPicked = () => {
+  try {
+    return localStorage.getItem(TILES_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
 
 /** How many features are unfinished, for the tab's count, in the repository shown. */
 export function useFeatureCount(): number {
@@ -46,8 +58,22 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
   }, [addressed?.id]);
 
   // What's under way, by stage, every kind of it.
-  const panels = useFlow(repo, flowView);
+  const { panels, groups } = useFlow(repo, flowView);
   const inFlow = useMemo(() => flowRows(panels), [panels]);
+  const [asTiles, setAsTiles] = useState(tilesPicked);
+  const flat = useMemo(() => groups.flatMap((g) => g.tiles), [groups]);
+  // By name, not place: tiles move as agents start to need you.
+  const [tile, setTile] = useState<string | null>(null);
+  const pickView = (on: boolean) => {
+    setAsTiles(on);
+    setTile(null);
+    setCur(null);
+    try {
+      localStorage.setItem(TILES_KEY, on ? "1" : "0");
+    } catch {
+      /* kept for this visit only */
+    }
+  };
   const [starting, setStarting] = useState<number | null>(null);
   const toStart = panels.find((p) => p.root.id === starting && !p.orchestrator);
   const [cur, setCur] = useState<number | null>(null);
@@ -55,6 +81,14 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
 
   const move = (key: "j" | "k" | "h" | "l") => {
     if (featView) return features.step(key);
+    if (asTiles) {
+      const was = flat.findIndex((t) => tileKey(t) === tile);
+      const to = boardStep([flat.length], was < 0 ? null : [0, was], key);
+      const name = to && tileKey(flat[to[1]]);
+      setTile(name);
+      if (name) document.querySelector<HTMLElement>(`.flow-tiles [data-tile="${name}"]`)?.scrollIntoView({ block: "nearest" });
+      return;
+    }
     const next = boardStep([inFlow.length], cur === null ? null : [0, cur], key);
     setCur(next ? next[1] : null);
     if (!next) return;
@@ -63,6 +97,11 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
   };
   const open = () => {
     if (featView) return features.enter();
+    if (asTiles) {
+      const t = flat.find((t) => tileKey(t) === tile);
+      if (t) openTile(t, host);
+      return;
+    }
     const at = cur === null ? undefined : inFlow[cur];
     if (!at) return;
     const branch = at.head ? at.panel.orchestrator : at.panel.branches.find((b) => b.item.id === at.item.id);
@@ -82,7 +121,9 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
     Escape: () => {
       features.escape();
       setCur(null);
+      setTile(null);
     },
+    t: () => flowView && pickView(!asTiles),
   });
 
   return (
@@ -99,15 +140,25 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
       <WorkTabs features={features.unfinished} />
       <main className={`inbox backlog ${side ? "backlog-lanes" : ""}`}>
         <HostGate host={host}>
-          {(choices.length > 1 || repo !== null) && (
+          {(choices.length > 1 || repo !== null || flowView) && (
             <div className="backlog-filter">
               <RepoPicker choices={choices} repo={repo} pick={pick} />
+              {flowView && (
+                <div className="seg flow-view" role="radiogroup" aria-label="Show Flow as">
+                  {[false, true].map((on) => (
+                    <button key={String(on)} role="radio" aria-checked={asTiles === on} className={`seg-item ${asTiles === on ? "on" : ""}`} onClick={() => pickView(on)}>
+                      {on ? "Tiles" : "Rows"}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {featView && <Features at={features} side={side} card={(p) => <ItemCard key={p.item.id} depth={0} {...p} />} />}
-          {flowView && <Flow panels={panels} cur={cur} onStart={(p) => setStarting(p.root.id)} />}
+          {flowView && asTiles && <FlowTiles groups={groups} at={tile} />}
+          {flowView && !asTiles && <Flow panels={panels} cur={cur} onStart={(p) => setStarting(p.root.id)} />}
           {toStart && <StartOrchestrator panel={toStart} onClose={() => setStarting(null)} />}
-          {(featView ? features.open !== null : inFlow.length > 0) && side && (
+          {(featView ? features.open !== null : (asTiles ? flat : inFlow).length > 0) && side && (
             <p className="lane-keys">
               <span>
                 <kbd>j</kbd> <kbd>k</kbd> move
@@ -120,13 +171,20 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
               <span>
                 <kbd>Enter</kbd> open
               </span>
+              {flowView && (
+                <span>
+                  <kbd>t</kbd> {asTiles ? "rows" : "tiles"}
+                </span>
+              )}
               <span>
                 <kbd>Esc</kbd> close
               </span>
               <span className="lane-keys-why">
                 {featView
                   ? "A feature is an item and what waits on it (--after) or is a piece of it (--parent)."
-                  : "Dots turn only while an agent's turn is running."}
+                  : asTiles
+                    ? "A large tile needs you, or its work has stopped."
+                    : "Dots turn only while an agent's turn is running."}
               </span>
             </p>
           )}

@@ -48,6 +48,7 @@ mod supervisor;
 mod switcher;
 mod term;
 mod theme;
+mod tiles;
 mod watch;
 mod webserver;
 mod wiki;
@@ -7575,6 +7576,7 @@ impl App {
                 self.open_backlog().await;
                 if let Some(page) = &mut self.backlog {
                     page.filter = filter;
+                    page.tiles = self.settings.flow_tiles;
                 }
                 self.load_flow().await;
             }
@@ -7724,7 +7726,19 @@ impl App {
         }
     }
 
+    /// Keeps the cursor on its tile, before what's drawn or typed next.
+    fn follow_tile(&mut self) {
+        if self.backlog.as_ref().is_none_or(|p| !p.tiles) {
+            return;
+        }
+        let rows = self.backlog_rows();
+        if let Some(page) = &mut self.backlog {
+            page.follow_tile(&rows);
+        }
+    }
+
     async fn backlog_keys(&mut self, bytes: &[u8]) {
+        self.follow_tile();
         let rows = self.backlog_rows();
         let boot = self.boot();
         let roots = self.edit_roots();
@@ -7804,6 +7818,10 @@ impl App {
         use backlog::Do;
         match act {
             Do::Close => self.backlog = None,
+            Do::Tiles(on) => {
+                self.settings.flow_tiles = on;
+                self.settings.save_flow(&self.settings_file);
+            }
             Do::Fold(root) => {
                 if let Some(page) = &mut self.backlog {
                     page.fold(root, &self.items);
@@ -8235,6 +8253,7 @@ impl App {
     }
 
     fn draw(&mut self, terminal: &mut Term) -> Result<()> {
+        self.follow_tile();
         if self.view.is_none() {
             self.capture_home();
         }
@@ -11366,6 +11385,22 @@ impl RowHits {
                 hits.push((Rect::new(area.x, area.y + y as u16, area.width, 1), from));
             }
         }
+    }
+
+    /// Adds rows several of which share a line: each one's line, first column, width
+    /// and place against the cursor.
+    pub(crate) fn record_places(
+        &self,
+        area: Rect,
+        skip: usize,
+        places: &[(usize, u16, u16, isize)],
+    ) {
+        let seen = places.iter().filter_map(|&(line, x, w, from)| {
+            let y = line.checked_sub(skip)?;
+            let on = Rect::new(area.x + x, area.y + y as u16, w, 1);
+            (y < area.height as usize).then_some((on, from))
+        });
+        self.0.borrow_mut().extend(seen);
     }
 
     /// The keys a press at `x`,`y` stands for: ↩ on the cursor's row, else the

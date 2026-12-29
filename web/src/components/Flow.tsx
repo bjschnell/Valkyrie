@@ -3,6 +3,7 @@ import { BRIEF_AGENTS, base, inRepo, kept, startAgent, type BriefAgent, type Rep
 import { AHEAD_DRAWN, STAGES, aheadWord, flagsIn, flow, flowLine, handover, handoverUnstarted, tally, type Branch, type FlowState, type Panel } from "../lib/flow";
 import { HOME, sessionHash } from "../lib/fleet";
 import { featureHash, HASH } from "../lib/routes";
+import { tiles, tilesIn, type TileGroup } from "../lib/tiles";
 import { age } from "../lib/time";
 import type { Item, QueueItem, WatchedPr } from "../proto";
 import { bootOn, changeItem, itemsOn, launchItem, sessionsOn, supervisorWatch, toast, useApp } from "../store";
@@ -15,8 +16,9 @@ import { Whose } from "./Whose";
 const PRS_EVERY = 60_000;
 const NO_QUEUE: QueueItem[] = [];
 
-/** The picked host's work in flight (#538), in one repository or all. */
-export function useFlow(repo: RepoFilter, shown: boolean): Panel[] {
+/** The picked host's work in flight (#538), in one repository or all: as rows, and as
+ * tiles (#483). */
+export function useFlow(repo: RepoFilter, shown: boolean): { panels: Panel[]; groups: TileGroup[] } {
   const host = usePicked();
   const items = useApp((s) => itemsOn(s, host));
   const sessions = useApp((s) => sessionsOn(s, host));
@@ -39,7 +41,9 @@ export function useFlow(repo: RepoFilter, shown: boolean): Panel[] {
   return useMemo(() => {
     const flags = flagsIn(queue);
     // Read again at least every `PRS_EVERY`, with the PRs.
-    return flow({ items, sessions, boot, flags, prs, now: Date.now() }).filter((p) => inRepo(p.root, repo));
+    const seen = { items, sessions, boot, flags, prs, now: Date.now() };
+    const panels = flow(seen);
+    return { panels: panels.filter((p) => inRepo(p.root, repo)), groups: tilesIn(tiles(seen, panels), repo) };
   }, [items, sessions, boot, queue, prs, repo]);
 }
 

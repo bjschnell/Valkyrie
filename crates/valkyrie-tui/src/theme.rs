@@ -848,6 +848,11 @@ impl Theme {
         mix(self.accent, self.bg, 0.3)
     }
 
+    /// `state`'s color, faint, behind what's in that state.
+    pub fn tint(&self, state: Color) -> Color {
+        mix(self.bg, state, 0.14)
+    }
+
     /// What a session's programs are told their terminal looks like.
     pub fn term_colors(&self) -> TermColors {
         let rgb = |c: Color| match c {
