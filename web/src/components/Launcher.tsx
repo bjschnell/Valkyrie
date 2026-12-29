@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getJson, type Listing, type Place, type Places } from "../lib/api";
+import { fitText } from "../lib/fitText";
 import { spawn, toast, useApp } from "../store";
 import { Back, Chevron } from "./icons";
 import { TutorButton } from "./Tutor";
@@ -82,8 +83,7 @@ export function Launcher() {
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    fitText(el, 200);
   }, [message, agent]);
 
   const browse = async (path: string) => {

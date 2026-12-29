@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { closeOut as offered } from "../lib/wrap";
+import { fitText } from "../lib/fitText";
 import { adoptable } from "../lib/backlog";
 import { HASH, chatHash } from "../lib/routes";
 import { movedFrom } from "../lib/moves";
 import { MoveChatDialog } from "./MoveChat";
-import { isNegative } from "../lib/choices";
+import { choiceTone } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { composing, type Key } from "../lib/keys";
 import { age } from "../lib/time";
@@ -477,7 +478,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
               {choices.map((c, i) => (
                 <button
                   key={i}
-                  className={`choice ${isNegative(c.label) ? "no" : i === 0 ? "yes" : ""} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
+                  className={`choice ${choiceTone(c.label, i, info?.status.ask)} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
                   disabled={sent !== null}
                   onClick={() => void answer(id, choices, c, host)}
                 >
@@ -554,8 +555,7 @@ function Composer({ session, area }: { session: string; area: RefObject<HTMLText
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    fitText(el, 160);
   }, [text, area]);
 
   // Each file goes up as soon as it's picked, so Send only waits on the last one.

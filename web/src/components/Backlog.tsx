@@ -382,6 +382,18 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
     },
   }, { off: editing, blurOnEscape: aside });
 
+  // On a phone it's in the filter row: the title bar has no room for it (#728).
+  const shipButton = mergeable && (
+    <button
+      className={`ghost ${ready ? "item-sure" : ""}`}
+      disabled={shipping}
+      title="As of the last fetch; valk todo ship --merged fetches first"
+      onClick={() => void ship()}
+    >
+      {shipLabel}
+    </button>
+  );
+
   const orderOf = (li: number, id: number) => {
     const among = amongOf(li, id);
     const nth = among.findIndex((r) => r.id === id);
@@ -402,16 +414,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
           <h1 className="title-name">Backlog</h1>
         </div>
         <HostPicker />
-        {mergeable && (
-          <button
-            className={`ghost ${ready ? "item-sure" : ""}`}
-            disabled={shipping}
-            title="As of the last fetch; valk todo ship --merged fetches first"
-            onClick={() => void ship()}
-          >
-            {shipLabel}
-          </button>
-        )}
+        {side && shipButton}
         {/* Beside an open item, that has the one primary. */}
         <button className={panel ? "ghost" : "primary"} title="Write something down (n)" onClick={newItem}>
           New item
@@ -456,6 +459,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
                 </option>
               ))}
             </select>
+            {!side && shipButton}
           </div>
         )}
         {filed.length > 0 && <FiledTray items={filed} aside={aside} />}

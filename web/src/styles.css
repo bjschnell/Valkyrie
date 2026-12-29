@@ -1622,6 +1622,11 @@ html.with-tabs .offline-banner {
   flex: none;
 }
 
+/* Inside the box: this list scrolls, so it would cut off a ring outside it (#712). */
+.dock-choices .choice:is(.selected, :focus-visible) {
+  outline-offset: var(--focus-ring-inset);
+}
+
 .keybar {
   display: flex;
   gap: var(--space-15);
@@ -1671,7 +1676,8 @@ html.with-tabs .offline-banner {
   min-height: 42px;
   max-height: 160px;
   resize: none;
-  padding: var(--space-25) var(--space-35);
+  /* Less its border, so one line is as tall as the buttons beside it. */
+  padding: calc(var(--space-25) - 1px) var(--space-35);
   border-radius: var(--radius-xl);
   border: 1px solid var(--line);
   background: var(--card);
@@ -4754,10 +4760,15 @@ html.with-tabs .offline-banner {
     font-size: var(--text-lg);
   }
 
-  /* The repository and kind menus share a row (#690). */
+  /* The repository and kind menus share a row (#690), and Ship merged with them
+     until it names what it would ship (#728). */
   .backlog-filter :is(.repo-menu, .repo-menu + select) {
-    flex: 1 1 0;
+    flex: 1 1 96px;
     min-width: 0;
+  }
+
+  .backlog-filter > .ghost {
+    margin-left: auto;
   }
 }
 
@@ -8639,6 +8650,16 @@ html.with-tabs .composer-phone {
   color: var(--soft);
   font: 500 var(--text-sm) var(--mono);
   white-space: nowrap;
+}
+.host-pick-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A long machine name leaves a phone's heading its room (#728). */
+@media (max-width: 559px) {
+  .topbar > .host-pick {
+    max-width: 34vw;
+  }
 }
 .host-pick:focus-within {
   box-shadow: 0 0 0 2px var(--focus-ring-color);

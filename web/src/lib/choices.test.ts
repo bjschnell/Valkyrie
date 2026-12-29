@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { allowRows, choiceKeys, findChoices, plainYes, promptContext, promptQuestion } from "./choices";
+import { allowRows, choiceKeys, choiceTone, findChoices, plainYes, promptContext, promptQuestion } from "./choices";
 import type { QueueItem } from "../proto";
 
 // Real screens recorded from Claude Code and Codex (crates/valkyrie-agents).
@@ -100,6 +100,30 @@ describe("Claude's multi-select question", () => {
   it("adds no Submit to a single-select question", () => {
     const choices = findChoices(fixture("claude_question.txt"));
     expect(choices.map((c) => c.label)).not.toContain("Submit");
+  });
+});
+
+describe("choiceTone (#712)", () => {
+  it("is green for a permission's first option, whatever it's called", () => {
+    expect(choiceTone("Yes", 0, "permission")).toBe("yes");
+    expect(choiceTone("Run it once", 0, "permission")).toBe("yes");
+    expect(choiceTone("Yes, and don't ask again", 1, "permission")).toBe("");
+  });
+
+  it("leaves a question's answers plain", () => {
+    expect(choiceTone("10 minutes (Recommended)", 0, "question")).toBe("");
+    expect(choiceTone("Yes, push it", 0, "question")).toBe("");
+  });
+
+  it("goes by the words on a prompt read off the screen", () => {
+    expect(choiceTone("Yes, I trust this folder", 0, "screen")).toBe("yes");
+    expect(choiceTone("Always allow", 0, null)).toBe("yes");
+    expect(choiceTone("gpt-5.5", 0, "screen")).toBe("");
+  });
+
+  it("is red for a refusal", () => {
+    expect(choiceTone("No, and tell Claude what to do differently", 2, "permission")).toBe("no");
+    expect(choiceTone("Deny", 0, null)).toBe("no");
   });
 });
 
