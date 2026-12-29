@@ -2218,7 +2218,7 @@ html.with-tabs .offline-banner {
 }
 
 .modes button.on {
-  background: var(--raised);
+  background: var(--seg-on);
   color: var(--fg);
 }
 
