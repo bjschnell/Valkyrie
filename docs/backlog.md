@@ -46,29 +46,6 @@ lists it as agent-filed, and shipping it accepts it. An agent can note any item,
 say a find that bears on it; only notes from its own launch, and yours, go into
 that item's next brief, so the rest are labelled with where they came from.
 
-### What an item is for
-
-An item can carry an **intent**, so the agent that builds it and you agree on what you'll
-get. It has five parts, each optional: **Why**, **What you'll see**, **Done when** (a
-list, each line a separate check), **Not doing** and **Assumed**. The words you wrote the
-item down in stay as they are, above it, and an item without an intent works as before.
-
-- **Write one** with **Write an intent** on the item's Edit page in the web app, `I` in the
-  TUI's backlog (it opens your editor), or `valk todo intent N --set "$(cat intent.txt)"`.
-  **Edit intent** on the card changes it in place.
-- **It goes in the brief** of the agent you start on the item, on a piece of it, and of the
-  one that reviews its pull request.
-- **An agent's intent is a draft** until you accept it. No brief has it, and other agents
-  see that one waits, not what it says. It's a row in Needs you, which opens the item to
-  read. Then **Accept intent**, **Edit intent** (saving accepts it as you wrote it) or
-  **Discard intent**; in the TUI `a`, `I`, and `D` twice. If the agent changed it after
-  you read it, Valkyrie refuses and shows you the new one.
-- **Accepting an item doesn't accept its draft.** On a proposed item, `a` and **Accept
-  item** take the item; the draft is asked about after that.
-
-A "Done when:" list already in an item's own words counts as its checks until it has an
-intent with some.
-
 ### The order of a lane
 
 A lane is sorted by priority, then the oldest first, and you can put an item where you
@@ -181,3 +158,26 @@ filed along the way), with where each stands and a tally of the required ones,
 close it ([close-out](usage.md#where-each-agent-got-to)). In the TUI it sits above the
 screen in the detail beside the list (or on its own screen when narrow); in the
 web app it's the line under a session's name, which opens to the list.
+
+### What an item is for
+
+An item can carry an **intent**, so the agent that builds it and you agree on what you'll
+get. It has five parts, each optional: **Why**, **What you'll see**, **Done when** (a
+list, each line a separate check), **Not doing** and **Assumed**. The words you wrote the
+item down in stay as they are, above it, and an item without an intent works as before.
+
+- **Write one** with **Write an intent** on the item's Edit page in the web app, `I` in the
+  TUI's backlog (it opens your editor), or `valk todo intent N --set "$(cat intent.txt)"`.
+  **Edit intent** on the card changes it in place.
+- **It goes in the brief** of the agent you start on the item, on a piece of it, and of the
+  one that reviews its pull request.
+- **An agent's intent is a draft** until you accept it. No brief has it, and other agents
+  see that one waits, not what it says. It's a row in Needs you, which opens the item to
+  read. Then **Accept intent**, **Edit intent** (saving accepts it as you wrote it) or
+  **Discard intent**; in the TUI `a`, `I`, and `D` twice. If the agent changed it after
+  you read it, Valkyrie refuses and shows you the new one.
+- **Accepting an item doesn't accept its draft.** On a proposed item, `a` and **Accept
+  item** take the item; the draft is asked about after that.
+
+A "Done when:" list already in an item's own words counts as its checks until it has an
+intent with some.
