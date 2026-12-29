@@ -1858,6 +1858,10 @@ impl Page {
                 now,
                 t,
             );
+            let pieces = all.iter().any(|i| i.parent == Some(item.id));
+            let steps = crate::work_steps::lines(item, pieces, self.steps.as_ref(), now, t);
+            let at = text.len() - note_lines(item, now, t).len();
+            text.splice(at..at, steps);
             // Its feature, under the title and state lines: drawn whole unless
             // the Features list already shows it (an item is drawn once).
             let shown = trees && feats.iter().any(|f| f.contains(item.id) && !f.finished());
@@ -1871,10 +1875,6 @@ impl Page {
             if !trees {
                 text.splice(at..at, chain_lines(item, *lane, all, sessions, boot, t));
             }
-            let pieces = all.iter().any(|i| i.parent == Some(item.id));
-            let steps = crate::work_steps::lines(item, pieces, self.steps.as_ref(), now, t);
-            let at = text.len() - note_lines(item, now, t).len();
-            text.splice(at..at, steps);
             // A column's width from the rule `list_and_detail` drew.
             let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
             frame.render_widget(
