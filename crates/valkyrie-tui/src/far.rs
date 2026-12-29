@@ -194,7 +194,7 @@ impl Needs {
         match row {
             Row::Disk => ("disk low".into(), crate::disk_lines(&self.disk, t)),
             Row::Memory => match &self.memory {
-                Some(low) => ("memory low".into(), crate::memory_lines(low, t)),
+                Some(low) => (low.title().into(), crate::memory_lines(low, t)),
                 None => Default::default(),
             },
             Row::Session(id) => match self.queue.iter().find(|q| q.session == id) {

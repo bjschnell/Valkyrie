@@ -416,6 +416,34 @@ fn when(created: &str, tz: &TimeZone) -> String {
         .unwrap_or_else(|_| created.to_string())
 }
 
+/// Where a doc is and who edited it, after its text: the first screen is the doc
+/// itself (backlog #724).
+fn from_lines(d: &Doc, width: u16, t: &Theme) -> Vec<Line<'static>> {
+    let tz = TimeZone::system();
+    let line = |text: String| Line::from(fit(&text, width as usize).fg(t.muted));
+    let mut out = vec![Line::default(), line("─".repeat(width as usize))];
+    out.push(line(d.path.clone()));
+    out.extend((d.commit.as_ref()).map(|c| {
+        let short: String = c.chars().take(8).collect();
+        line(format!("commit {short}"))
+    }));
+    out.extend(
+        d.edited
+            .iter()
+            .map(|e| line(format!("edited by {}", edit_line(e, &tz)))),
+    );
+    out
+}
+
+/// An `edited` line, `claude, #4 docs, 2026-12-27T00:13:23Z`, its time as `when`
+/// says it.
+fn edit_line(e: &str, tz: &TimeZone) -> String {
+    match e.rsplit_once(", ") {
+        Some((who, at)) => format!("{who}, {}", when(at, tz)),
+        None => e.to_owned(),
+    }
+}
+
 impl Page {
     /// The daemon's list.
     pub(crate) fn loaded(&mut self, got: Result<DocsListing, String>) {
@@ -1278,6 +1306,10 @@ impl Page {
             Some(_) => markdown::render_linked(text, width, t, None, Some(&rel)),
             None => markdown::render_with(text, width, t, Some(&wiki)),
         };
+        let mut rendered = rendered;
+        if let Some(d) = r.doc.as_ref().filter(|_| from.is_none()) {
+            rendered.lines.extend(from_lines(d, width, t));
+        }
         *drawn = Some((width, rendered));
         // The links moved: tab starts over.
         r.focus.set(None);
@@ -1377,7 +1409,6 @@ impl Page {
             if let Some(n) = d.item {
                 about.push(format!("#{}", self.numbers.get(&n).copied().unwrap_or(n)));
             }
-            about.push(d.path.clone());
             if open > 0 {
                 about.push(plural(open, "open comment"));
             }
@@ -1386,13 +1417,6 @@ impl Page {
                     .fg(t.muted)
                     .into(),
             );
-            for e in &d.edited {
-                head.push(
-                    fit(&format!("edited {e}"), inner.width as usize)
-                        .fg(t.muted)
-                        .into(),
-                );
-            }
             head.push(Line::default());
         }
         let text_area = Rect::new(

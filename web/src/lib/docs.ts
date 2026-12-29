@@ -3,6 +3,7 @@
 // relative to the docs folder.
 
 import type { Doc } from "../proto";
+import { clock } from "./chat";
 
 /** The group a doc is listed under: "" for agent-level (top of the folder), the
  * repository's folder name for `repos/<name>/…`, else its first folder. */
@@ -34,6 +35,14 @@ export function body(text: string): string {
   if (end < 0) return t;
   const after = t.indexOf("\n", end + 4);
   return after < 0 ? "" : t.slice(after + 1).replace(/^\n/, "");
+}
+
+/** An `edited` line, `claude, #4 docs, 2026-12-27T00:13:23Z`, its time as a person
+ * says it. */
+export function editLine(line: string): string {
+  const at = line.lastIndexOf(", ");
+  const time = at < 0 ? "" : clock(line.slice(at + 2));
+  return time ? `${line.slice(0, at)}, ${time}` : line;
 }
 
 /** A file's name without its folder and `.md`. */

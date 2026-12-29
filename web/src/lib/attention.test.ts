@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, memoryLine, memoryWhy, moveDo, moveOpens, needsBlocks, needsCount, entryLine, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import { attention, bytes, diskLine, filedLine, memoryLine, memoryTitle, memoryWhy, moveDo, moveOpens, needsBlocks, needsCount, entryLine, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
 import { HOME } from "./fleet";
 import type { AgentState, Decision, Door, Item, JobProposal, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
 
@@ -202,6 +202,13 @@ describe("agents waiting for memory (#593)", () => {
   it("say why and which", () => {
     expect(memoryLine(memory)).toBe("3.1 GB free · waiting: #12 Fix login · a prompt to api");
     expect(memoryWhy(memory)).toBe("3.1 GB of memory free, 2.0 GB set aside for agents just started; agents wait under 4.0 GB.");
+    expect(memoryTitle(memory)).toBe("Memory low");
+  });
+  it("aren't low on memory when it's only set aside for ones that just started (#724)", () => {
+    const aside = { ...memory, available: 15e9, reserved: 12e9 };
+    expect(memoryTitle(aside)).toBe("Starting shortly");
+    expect(memoryLine(aside)).toBe("after agents that just started: #12 Fix login · a prompt to api");
+    expect(memoryWhy(aside)).toBe("15.0 GB of memory is free, 12.0 GB of it set aside for agents that just started.");
   });
 });
 

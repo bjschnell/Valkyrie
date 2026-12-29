@@ -191,7 +191,7 @@ impl Registry {
 
     /// Why an agent shouldn't start or wake now. For what isn't tried again.
     pub(crate) fn memory_short(&self, but: Option<SessionId>) -> Option<String> {
-        self.memory_low(but).map(|low| low.why())
+        self.memory_low(but).map(|low| low.reason())
     }
 
     /// `session` started or was woken: memory is set aside for it a while.
@@ -237,7 +237,7 @@ impl Registry {
                 }
             }
         }
-        let why = low.as_ref().map(LowMemory::why);
+        let why = low.as_ref().map(LowMemory::reason);
         self.show_memory(low);
         why
     }
@@ -245,7 +245,7 @@ impl Registry {
     /// `memory_held` for an agent's request, which is refused: it asks again.
     pub(crate) fn memory_room(&self, key: &str, what: &str) -> Result<()> {
         match self.memory_held(key, what, None) {
-            Some(why) => bail!("held, the machine is low on memory: {why}. Ask again later"),
+            Some(why) => bail!("held, {why}. Ask again later"),
             None => Ok(()),
         }
     }
@@ -254,7 +254,7 @@ impl Registry {
     pub(crate) fn memory_wake(&self, session: SessionId, name: &str) -> Result<()> {
         let what = format!("a prompt to {name}");
         match self.memory_held(&format!("wake {session}"), &what, Some(session)) {
-            Some(why) => bail!("held, the machine is low on memory: {why}. Ask again later"),
+            Some(why) => bail!("held, {why}. Ask again later"),
             None => Ok(()),
         }
     }

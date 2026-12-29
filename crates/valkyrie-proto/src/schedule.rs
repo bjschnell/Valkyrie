@@ -29,6 +29,18 @@ const MONTHS: [&str; 12] = [
 /// The most times, weekdays or dates a line names before it's easier read as cron.
 const MOST: usize = 3;
 
+/// The times a job's dialog offers, each of which [`cron_words`] can say
+/// (backlog #724); any other is typed as a cron line.
+pub const COMMON: [&str; 7] = [
+    "0 * * * *",
+    "0 3 * * *",
+    "0 7 * * *",
+    "0 7 * * 1-5",
+    "0 18 * * 1-5",
+    "0 9 * * 1",
+    "0 9 1 * *",
+];
+
 /// When cron line `cron` fires, in words. `None` when it can't be put simply and
 /// exactly, or isn't a cron line: show the line itself.
 pub fn cron_words(cron: &str) -> Option<String> {
@@ -223,6 +235,7 @@ mod tests {
     struct Cases {
         words: Vec<(String, Option<String>)>,
         next: Vec<(i64, String)>,
+        common: Vec<(String, String)>,
     }
 
     /// The web app says the same (`schedule.test.ts`).
@@ -236,5 +249,7 @@ mod tests {
         for (ms, words) in cases.next {
             assert_eq!(next_words(ms), words, "{ms}");
         }
+        let common = COMMON.map(|c| (c.to_owned(), cron_words(c).unwrap()));
+        assert_eq!(cases.common, common);
     }
 }

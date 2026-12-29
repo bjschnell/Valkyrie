@@ -335,6 +335,10 @@ export function rowState(
   return { state: "idle", word: waits.length ? `after ${waits.map(name).join(", ")}` : "ready" };
 }
 
+/** Whether the heading over `lane`'s cards says `word` already (#724), as the TUI's
+ * `heading_says` has it. */
+export const headingSays = (lane: Lane, word: string) => (lane === "backlog" && word === "ready") || (lane === "review" && word === "to review");
+
 /** The last part of a path: a repository's name. */
 export const base = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 

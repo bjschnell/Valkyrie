@@ -1335,8 +1335,8 @@ fn a_proposed_jobs_dialog_explains_each_field_and_approves() {
         &seen,
         &[
             "unique among the jobs",
-            "five fields (min hour day month weekday, local)",
-            "where it runs: an absolute path",
+            "←/→ common times, or type a cron line",
+            "your repositories, or type an absolute path",
             "space or ←/→ to change",
             "pinned for every run",
             "@file reads it from the folder at each run",

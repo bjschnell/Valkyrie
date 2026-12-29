@@ -36,6 +36,9 @@ import {
 } from "../lib/jobs";
 import { headline, reportHash } from "../lib/reports";
 import { age } from "../lib/time";
+import { COMMON, cronWords } from "../lib/schedule";
+import { repoChoices } from "../lib/repos";
+import { useRepos } from "./Repos";
 import { usePageKeys } from "../lib/pageKeys";
 import { HASH } from "../lib/routes";
 import { answerJob, jobAct, jobProposalsOn, jobRuns, jobsOn, pickJobsHost, putJob, sessionsOn, statusOn, useApp } from "../store";
@@ -387,6 +390,68 @@ export function JobPage({ name, host }: { name: string; host: string }) {
   );
 }
 
+/** A few answers in words, and "Another …" for one you type (#724). A value that isn't
+ * among them shows typed. */
+function PickOr({
+  label,
+  value,
+  onChange,
+  options,
+  pick,
+  other,
+  typed,
+  placeholder,
+  about,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  /** Each value and its words. */
+  options: [string, string][];
+  /** Said while nothing is picked. */
+  pick: string;
+  other: string;
+  /** The typed field's name. */
+  typed: string;
+  placeholder: string;
+  about: string;
+}) {
+  const [typing, setTyping] = useState(false);
+  const open = typing || (value !== "" && !options.some(([v]) => v === value));
+  return (
+    <div className="field">
+      <label className="field">
+        <span className="field-label">{label}</span>
+        <select
+          value={open ? OTHER : value}
+          onChange={(e) => {
+            const to = e.target.value;
+            setTyping(to === OTHER);
+            if (to !== OTHER) onChange(to);
+          }}
+        >
+          <option value="" disabled>
+            {pick}
+          </option>
+          {options.map(([v, words]) => (
+            <option key={v} value={v} title={v}>
+              {words}
+            </option>
+          ))}
+          <option value={OTHER}>{other}</option>
+        </select>
+      </label>
+      {open && (
+        <>
+          <input aria-label={typed} autoFocus={typing} value={value} placeholder={placeholder} onChange={(e) => (setTyping(true), onChange(e.target.value))} />
+          <span className="field-about">{about}</span>
+        </>
+      )}
+    </div>
+  );
+}
+const OTHER = "\u0000other";
+
 /** Adds a job (`name` null) or edits one. What it says is the daemon's to check. */
 export function JobForm({ name, host: at, proposal }: { name: string | null; host: string; proposal?: number }) {
   // A new job chooses its host here (#521), starting where the address says;
@@ -417,6 +482,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
     if (refused) return setErr(refused);
     location.replace(jobHash(job.name, host));
   };
+  const { list: repos } = useRepos(host);
   const field = (label: string, k: keyof Draft, placeholder = "", about = "") => (
     <label className="field">
       <span className="field-label">{label}</span>
@@ -456,12 +522,33 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
             <input autoFocus value={d.name} onChange={(e) => set("name", e.target.value)} />
           </label>
         )}
-        {field("When", "cron", "0 7 * * 1-5", "Five fields (minute hour day month weekday, local time) or @hourly, @daily, @weekly.")}
-        {field("Folder", "folder", "/home/you/project", "Where it runs: an absolute path.")}
+        <PickOr
+          label="When"
+          value={d.cron}
+          onChange={(v) => set("cron", v)}
+          options={COMMON.map((c) => [c, cronWords(c) ?? c])}
+          pick="Pick a time"
+          other="Another time…"
+          typed="Cron line"
+          placeholder="0 7 * * 1-5"
+          about={[cronWords(d.cron), "Five fields (minute hour day month weekday, local time) or @hourly, @daily, @weekly."].filter(Boolean).join(". ")}
+        />
+        <PickOr
+          label="Folder"
+          value={d.folder}
+          onChange={(v) => set("folder", v)}
+          // Until the list is here, the folder it has is one of them.
+          options={repoChoices(repos, repos ? null : d.folder || null).map((c) => [c.repo, c.label])}
+          pick="Pick a repository"
+          other="Another folder…"
+          typed="Folder path"
+          placeholder="/home/you/project"
+          about="Where it runs: an absolute path."
+        />
         <div className="seg" role="radiogroup" aria-label="Runs">
           {(["agent", "command"] as const).map((k) => (
             <button key={k} role="radio" aria-checked={d.kind === k} className={`seg-item ${d.kind === k ? "on" : ""}`} onClick={() => set("kind", k)}>
-              {k === "agent" ? "an agent" : "a command"}
+              {k === "agent" ? "An agent" : "A command"}
             </button>
           ))}
         </div>
@@ -470,7 +557,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
             <div className="seg" role="radiogroup" aria-label="Agent">
               {["claude", "codex", "pi"].map((a) => (
                 <button key={a} role="radio" aria-checked={d.agent === a} className={`seg-item ${d.agent === a ? "on" : ""}`} onClick={() => set("agent", a)}>
-                  {a}
+                  {a[0].toUpperCase() + a.slice(1)}
                 </button>
               ))}
             </div>
@@ -500,7 +587,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
         <div className="seg" role="radiogroup" aria-label="Push its report">
           {(["on_failure", "always", "never"] as const).map((p) => (
             <button key={p} role="radio" aria-checked={d.push === p} className={`seg-item ${d.push === p ? "on" : ""}`} onClick={() => set("push", p)}>
-              {p === "on_failure" ? "push on failure" : p === "always" ? "push always" : "never push"}
+              {p === "on_failure" ? "Push on failure" : p === "always" ? "Push always" : "Never push"}
             </button>
           ))}
         </div>
@@ -509,7 +596,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
           <div className="seg" role="radiogroup" aria-label="A run with nothing to say">
             {([false, true] as const).map((q) => (
               <button key={String(q)} role="radio" aria-checked={d.quiet === q} className={`seg-item ${d.quiet === q ? "on" : ""}`} onClick={() => set("quiet", q)}>
-                {q ? "quiet if it says nothing" : "report every run"}
+                {q ? "Quiet if it says nothing" : "Report every run"}
               </button>
             ))}
           </div>
@@ -520,7 +607,7 @@ export function JobForm({ name, host: at, proposal }: { name: string | null; hos
           <div className="seg" role="radiogroup" aria-label="Where its reports go">
             {(["auto", "chat", "inbox"] as const).map((r) => (
               <button key={r} role="radio" aria-checked={d.reports === r} className={`seg-item ${d.reports === r ? "on" : ""}`} onClick={() => set("reports", r)}>
-                {r === "auto" ? "by folder" : r === "chat" ? "in Chat" : "on Home"}
+                {r === "auto" ? "By folder" : r === "chat" ? "In Chat" : "On Home"}
               </button>
             ))}
           </div>

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HistoryTabs } from "./Nav";
 import type { DigestEntry, Door, Move, PastSession, SearchHit } from "../proto";
 import { base } from "../lib/backlog";
-import { byLane, clockOf, dayLabel, doorWord, entryLine, moveRepo, moveWord, spanOf } from "../lib/digest";
+import { byLane, clockOf, dayLabel, doorWord, entryLine, moveRepo, moveText, moveWord, spanOf } from "../lib/digest";
 import { openToReply } from "../lib/reply";
 import { chatHash, docHash, HASH, pastChatHash } from "../lib/routes";
 import { sessionHash } from "../lib/fleet";
@@ -422,7 +422,7 @@ function MoveRow({ m, repo, past, picked }: { m: Move; repo: string; past: Map<s
     <button className={`row digest-row hist-row hist-slot ${picked ? "picked" : ""}`} onClick={() => void openDoor(m.door, past)}>
       <span className="state-tag outcome-asks">{moveWord(m.kind)}</span>
       <span className="row-main">
-        <span className="row-name">{m.text}</span>
+        <span className="row-name">{moveText(m)}</span>
         {m.marks?.map((k) => (
           <span key={k} className="digest-mark">
             {k}

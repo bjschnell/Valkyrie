@@ -3432,6 +3432,8 @@ impl App {
         self.read_hosts().await;
         let mut page = jobs::Page::list();
         page.hosts_now(&self.far.hosts);
+        self.load_repos().await;
+        page.repos_now(self.compose_defaults().0);
         self.jobs_page = Some(page);
     }
 
@@ -5783,7 +5785,9 @@ impl App {
                     // In the Jobs dialog, filled in: saving approves it.
                     Some(InboxRow::Job(id)) => {
                         if let Some(p) = self.job_proposals.iter().find(|p| p.id == id) {
-                            self.jobs_page = Some(jobs::Page::answer(p));
+                            let mut page = jobs::Page::answer(p);
+                            page.repos_now(self.compose_defaults().0);
+                            self.jobs_page = Some(page);
                         }
                     }
                     Some(InboxRow::Ready) => self.open_supervisor().await,
@@ -9415,7 +9419,7 @@ impl App {
             return;
         }
         if let (Some(InboxRow::Memory), Some(low)) = (self.row(), &self.low_memory) {
-            let block = frame_block(Line::from(" memory low ".fg(t.fg).bold()), t);
+            let block = frame_block(Line::from(format!(" {} ", low.title()).fg(t.fg).bold()), t);
             let inner = block.inner(area);
             frame.render_widget(block, area);
             let lines = memory_lines(low, t);
@@ -11702,7 +11706,8 @@ fn doctor_lines(findings: &[valkyrie_proto::Finding], t: &Theme) -> Vec<Line<'st
     lines
 }
 
-/// The low-memory row: `■ memory low`, how many wait, then what's free.
+/// The row of agents waiting for memory: `■ memory low`, how many, then what's
+/// free; not a warning when it's only set aside for others that just started.
 fn memory_row(
     host: Option<&str>,
     low: Option<&valkyrie_proto::LowMemory>,
@@ -11713,12 +11718,21 @@ fn memory_row(
     let Some(low) = low else {
         return Line::default();
     };
-    let free = valkyrie_proto::disk::bytes(low.available);
-    let text = format!("{} waiting · {free} free", low.held.len());
+    let waiting = low.held.len();
+    let (mark, text) = if low.only_set_aside() {
+        let text = format!("{waiting} waiting for agents that just started");
+        ("■".fg(t.muted), text)
+    } else {
+        let free = valkyrie_proto::disk::bytes(low.available);
+        (
+            "■".fg(t.blocked),
+            format!("{waiting} waiting · {free} free"),
+        )
+    };
     let since = low.held.iter().map(|h| h.since_ms).min();
     record_row(
-        "■".fg(t.blocked),
-        "memory low",
+        mark,
+        low.title(),
         hosted(host, text, t),
         age(since.unwrap_or_default(), now),
         width,
@@ -11728,14 +11742,26 @@ fn memory_row(
 
 /// Why agents wait for memory and which, for the preview.
 fn memory_lines(low: &valkyrie_proto::LowMemory, t: &Theme) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line> = vec![format!("{}.", low.why()).fg(t.fg).into(), Line::default()];
+    let shown = valkyrie_proto::disk::bytes;
+    let (why, then) = if low.only_set_aside() {
+        (
+            format!(
+                "{} of memory is free, {} of it set aside for agents that just started.",
+                shown(low.available),
+                shown(low.reserved)
+            ),
+            "These start shortly, once those have settled. What you start yourself isn't held.",
+        )
+    } else {
+        (
+            format!("{}.", low.why()),
+            "Close something to make room. What you start yourself isn't held.",
+        )
+    };
+    let mut lines: Vec<Line> = vec![why.fg(t.fg).into(), Line::default()];
     lines.extend(low.held.iter().map(|h| h.what.clone().fg(t.fg).into()));
     lines.push(Line::default());
-    lines.push(
-        "Close something to make room. What you start yourself isn't held."
-            .fg(t.secondary())
-            .into(),
-    );
+    lines.push(then.fg(t.secondary()).into());
     lines
 }
 

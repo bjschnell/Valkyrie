@@ -1314,7 +1314,9 @@ html.with-tabs .offline-banner {
   background: var(--blocked);
 }
 
-/* The install's upkeep (#373): nobody waits for it. */
+/* The install's upkeep (#373), and agents that go by themselves (#724): nobody
+   waits for you. */
+.attn-mark.attn-soon,
 .attn-mark.attn-doctor {
   background: var(--idle);
 }
@@ -5316,15 +5318,21 @@ button.as-text {
   color: var(--muted);
 }
 
-.doc-path {
-  font-family: var(--mono);
-  overflow-wrap: anywhere;
+.doc-meta details {
+  min-width: 0;
 }
 
-.doc-edited {
-  margin-bottom: var(--space-25);
-  font-size: var(--text-xs);
-  color: var(--muted);
+.doc-meta summary {
+  cursor: pointer;
+}
+
+.doc-from {
+  margin-top: var(--space-15);
+}
+
+.doc-from .doc-path {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
 }
 
 .doc-body {
@@ -5508,7 +5516,7 @@ button.as-text {
 }
 
 .doc-hint {
-  margin-bottom: var(--space-2);
+  margin-top: var(--space-25);
   font-size: var(--text-sm);
   color: var(--muted);
 }

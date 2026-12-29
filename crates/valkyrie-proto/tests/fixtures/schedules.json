@@ -67,5 +67,14 @@
     [84600000, "next in 1 day"],
     [144000000, "next in 2 days"],
     [2592000000, "next in 30 days"]
+  ],
+  "common": [
+    ["0 * * * *", "Every hour"],
+    ["0 3 * * *", "Every day at 03:00"],
+    ["0 7 * * *", "Every day at 07:00"],
+    ["0 7 * * 1-5", "Weekdays at 07:00"],
+    ["0 18 * * 1-5", "Weekdays at 18:00"],
+    ["0 9 * * 1", "Mondays at 09:00"],
+    ["0 9 1 * *", "The 1st of every month at 09:00"]
   ]
 }

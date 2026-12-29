@@ -9,11 +9,11 @@ import { dayLabel } from "./digest";
 export type HistoryWindow = "away" | "today" | "3d" | "1w" | "month";
 
 export const HISTORY_WINDOWS: [HistoryWindow, string][] = [
-  ["away", "since you left"],
-  ["today", "today"],
+  ["away", "Since you left"],
+  ["today", "Today"],
   ["3d", "3 days"],
-  ["1w", "a week"],
-  ["month", "a month"],
+  ["1w", "A week"],
+  ["month", "A month"],
 ];
 
 const DAY = 86_400_000;
@@ -58,10 +58,10 @@ export type TimelineEntry =
 /** Which sessions the timeline shows (#529). */
 export type Kind = "all" | "work" | "chats" | "jobs";
 export const KINDS: [Kind, string][] = [
-  ["all", "all"],
-  ["work", "work"],
-  ["chats", "chats"],
-  ["jobs", "jobs"],
+  ["all", "All"],
+  ["work", "Work"],
+  ["chats", "Chats"],
+  ["jobs", "Jobs"],
 ];
 
 export const kindOf = (e: DigestEntry): Kind => (e.chat ? "chats" : e.job != null ? "jobs" : "work");

@@ -265,7 +265,7 @@ export function recordLine(a: RecordAttn): { word: string; name: string; where: 
     return says(`${a.list.length} ${all ? "held" : "ready to start"}`, all ? [...held.slice(0, 1), ...titles] : titles);
   }
   if (a.kind === "disk") return { word: "Disk low", name: "Disk low", where: from(), ask: diskLine(a.low) };
-  if (a.kind === "memory") return { word: "Memory low", name: "Memory low", where: from(), ask: memoryLine(a.low) };
+  if (a.kind === "memory") return { word: memoryTitle(a.low), name: memoryTitle(a.low), where: from(), ask: memoryLine(a.low) };
   if (a.kind === "doctor") return says("Install needs a look", a.findings.map((f) => f.title));
   if (a.kind === "failed")
     return {
@@ -316,12 +316,22 @@ export function diskLine(low: LowDisk[]): string {
   return low.map((d) => `${bytes(d.free)} free · ${d.path}`).join(" · ");
 }
 
+/** There's memory free, but it's set aside for agents that just started: what waits
+ * goes once they've settled, with nothing to close (#724). */
+export const onlySetAside = (low: LowMemory): boolean => low.available >= low.hold;
+
+/** What the row and the card of agents waiting for memory are called. */
+export const memoryTitle = (low: LowMemory): string => (onlySetAside(low) ? "Starting shortly" : "Memory low");
+
 /** A Memory row's line: `3.1 GB free · waiting: #12 Fix login`. */
-export const memoryLine = (low: LowMemory): string =>
-  `${bytes(low.available)} free · waiting: ${low.held.map((h) => h.what).join(" · ")}`;
+export const memoryLine = (low: LowMemory): string => {
+  const held = low.held.map((h) => h.what).join(" · ");
+  return onlySetAside(low) ? `after agents that just started: ${held}` : `${bytes(low.available)} free · waiting: ${held}`;
+};
 
 /** Why agents wait for memory, as the daemon says it. */
 export function memoryWhy(low: LowMemory): string {
+  if (onlySetAside(low)) return `${bytes(low.available)} of memory is free, ${bytes(low.reserved)} of it set aside for agents that just started.`;
   const aside = low.reserved ? `, ${bytes(low.reserved)} set aside for agents just started` : "";
   return `${bytes(low.available)} of memory free${aside}; agents wait under ${bytes(low.hold)}.`;
 }

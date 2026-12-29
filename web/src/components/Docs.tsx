@@ -4,7 +4,7 @@ import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MemoryTabs } from "./Nav";
 import type { CommentState, DeletedDoc, Doc, DocComment, DocVersion } from "../proto";
-import { body, countByQuote, grouped, onlyIn, resolver, validKey } from "../lib/docs";
+import { body, countByQuote, editLine, grouped, onlyIn, resolver, validKey } from "../lib/docs";
 import { clock } from "../lib/chat";
 import { itemNo } from "../lib/backlog";
 import {
@@ -305,11 +305,7 @@ export function DocView({ docKey, host }: { docKey: string; host: string }) {
         {doc && (
           <>
             <div className="doc-meta">
-              <span className="tag">{doc.kind}</span>
-              {doc.item ? <span>backlog #{itemNo(items, doc.item)}</span> : null}
-              {doc.commit ? <code>{doc.commit.slice(0, 8)}</code> : null}
-              <span className="doc-path">{doc.path}</span>
-              {doc.id === 0 && <span>yours</span>}
+              <From doc={doc} item={doc.item ? itemNo(items, doc.item) : null} />
               {mode === "read" && (
                 <span className="doc-actions">
                   {canComment && (
@@ -357,11 +353,10 @@ export function DocView({ docKey, host }: { docKey: string; host: string }) {
             )}
             {mode === "read" && (
               <>
-            {doc.edited?.length ? <div className="doc-edited">edited by {doc.edited.join("; ")}</div> : null}
+            <Markdown text={text} className="doc-body" wiki={wiki} wikiHost={host} comments={blocks} />
             {canComment && comments.length === 0 && !draft && (
               <div className="doc-hint">Tap a heading, paragraph, list item or code block to comment on it.</div>
             )}
-            <Markdown text={text} className="doc-body" wiki={wiki} wikiHost={host} comments={blocks} />
             {comments.length > 0 && (
               <CommentList
                 comments={comments}
@@ -400,6 +395,28 @@ export function DocView({ docKey, host }: { docKey: string; host: string }) {
         </HostGate>
       </main>
     </div>
+  );
+}
+
+/** What a doc is and what it's for, in a line that opens on where it is and who
+ * edited it (#724): the page starts with the doc itself. */
+function From({ doc, item }: { doc: Doc; item: number | null }) {
+  return (
+    <details>
+      <summary>
+        {doc.kind}
+        {item !== null && ` · backlog #${item}`}
+      </summary>
+      <div className="doc-from">
+        <div className="doc-path">{doc.path}</div>
+        {doc.commit && (
+          <div>
+            Written at commit <code>{doc.commit.slice(0, 8)}</code>
+          </div>
+        )}
+        {doc.edited?.map((e, i) => <div key={i}>Edited by {editLine(e)}</div>)}
+      </div>
+    </details>
   );
 }
 

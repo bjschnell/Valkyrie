@@ -486,6 +486,11 @@ describe("a record", () => {
     alert("Close something to make room.");
     await press(row("Memory low"));
     expect(page.text()).not.toContain("Close something to make room.");
+    // Only set aside for agents that just started: nothing to close (#724).
+    await page.push(page.home, { t: "memory", low: { available: 15e9, total: 32e9, hold: 4e9, reserved: 12e9, held: [{ what: "#12 Login", since_ms: NOON }] } });
+    await press(row("Starting shortly"));
+    alert("These start shortly, once those have settled.");
+    expect(page.text()).not.toContain("Memory low");
   });
 
   it("leads to the backlog for what agents filed, and to a failed run's report", async () => {
