@@ -34,6 +34,7 @@ pub mod screen;
 pub mod search;
 pub mod supervisor;
 pub mod themes;
+pub mod tiles;
 #[cfg(test)]
 mod ts;
 pub mod wiki;
