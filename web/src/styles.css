@@ -12,6 +12,8 @@
   --divider: #22242f;
   /* The selected segment of a segmented control. */
   --seg-on: #3a3d52;
+  /* The text on it: the look's own, unless that's too faint there (#738). */
+  --seg-fg: var(--fg);
   --fg: #f2f2ee;
   --muted: #9aa3c4;
   --soft: #c3c8de;
@@ -2230,7 +2232,7 @@ html.with-tabs .offline-banner {
 
 .modes button.on {
   background: var(--seg-on);
-  color: var(--fg);
+  color: var(--seg-fg);
 }
 
 .chat {
@@ -3299,7 +3301,7 @@ html.with-tabs .offline-banner {
 }
 
 .seg-item.on {
-  color: var(--fg);
+  color: var(--seg-fg);
   background: var(--seg-on);
 }
 
@@ -3310,7 +3312,7 @@ html.with-tabs .offline-banner {
 }
 
 .seg-item.on .count {
-  color: var(--soft);
+  color: var(--seg-fg);
 }
 
 .decision-edit {
@@ -3581,6 +3583,7 @@ html.with-tabs .offline-banner {
   --surface: #00252f;
   --card: #002b36;
   --raised: #073642;
+  --seg-fg: #a3b0b0;
   --line: #18505e;
   --fg: #93a1a1;
   --muted: #879ca3;
@@ -3737,6 +3740,7 @@ html.with-tabs .offline-banner {
   --surface: #f7f0dc;
   --card: #fdf6e3;
   --raised: #f5eedb;
+  --seg-fg: #465b62;
   --line: #d3cbb7;
   --fg: #566c73;
   --muted: #5d6b6b;
@@ -5419,8 +5423,8 @@ button.as-text {
 }
 
 .doc-editor-tabs button.on {
-  background: var(--raised);
-  color: var(--fg);
+  background: var(--seg-on);
+  color: var(--seg-fg);
 }
 
 .doc-textarea {

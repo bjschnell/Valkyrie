@@ -74,16 +74,31 @@ describe("theme contrast", () => {
     });
   }
 
-  // The Chat/Terminal switch sat on --raised, which Solarized Light draws as its track (#711).
+  const mix = Number(css.match(/--seg-on: color-mix\(in srgb, var\(--fg\) (\d+)%, var\(--raised\)\)/)?.[1]) / 100;
+  const at = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
+  /** `--seg-on` as a look draws it: its own, or the mix every look but the default gets. */
+  const segOn = (look: string, t: Record<string, string>) =>
+    own[look].includes("seg-on")
+      ? t["seg-on"]
+      : `#${[1, 3, 5].map((i) => Math.round(at(t.fg, i) * mix + at(t.raised, i) * (1 - mix)).toString(16).padStart(2, "0")).join("")}`;
+  const rule = (sel: string) => css.match(new RegExp(`\\n${sel.replace(/\./g, "\\.")} \\{([^}]*)\\}`))?.[1] ?? "";
+
+  // The Chat/Terminal switch sat on --raised, which Solarized Light draws as its track (#711);
+  // the doc editor's tabs did too (#738).
   it("the selected half of a switch stands out from its track in every look", () => {
-    expect(css.match(/\.modes button\.on \{([^}]*)\}/)?.[1]).toContain("background: var(--seg-on)");
-    const mix = Number(css.match(/--seg-on: color-mix\(in srgb, var\(--fg\) (\d+)%, var\(--raised\)\)/)?.[1]) / 100;
-    const at = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
-    const selected = (t: Record<string, string>) =>
-      `#${[1, 3, 5].map((i) => Math.round(at(t.fg, i) * mix + at(t.raised, i) * (1 - mix)).toString(16).padStart(2, "0")).join("")}`;
-    const faint = Object.entries(all)
-      .map(([look, t]) => [look, ratio(look === "default" ? t["seg-on"] : selected(t), t.surface)] as const)
-      .filter(([, r]) => !(r >= 1.15));
-    expect(faint).toEqual([]);
+    for (const sel of [".modes button.on", ".seg-item.on", ".doc-editor-tabs button.on"]) {
+      expect(rule(sel)).toContain("background: var(--seg-on)");
+      expect(rule(sel)).toContain("color: var(--seg-fg)");
+    }
+    const faint = Object.entries(all).filter(([look, t]) => !(ratio(segOn(look, t), t.surface) >= 1.15));
+    expect(faint.map(([look]) => look)).toEqual([]);
+  });
+
+  it("the selected half's text clears AA in every look (#738)", () => {
+    expect(rule(".seg-item.on .count")).toContain("color: var(--seg-fg)");
+    const fails = Object.entries(all)
+      .map(([look, t]) => [look, ratio(own[look].includes("seg-fg") ? t["seg-fg"] : t.fg, segOn(look, t))] as const)
+      .filter(([, r]) => !(r >= AA));
+    expect(fails).toEqual([]);
   });
 });
