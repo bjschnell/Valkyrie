@@ -173,6 +173,17 @@ describe("a low disk", () => {
   });
 });
 
+describe("an install that needs a look (#373)", () => {
+  const doctor = { list: [{ title: "2 dead sockets", problem: true, fixable: true }, { title: "web runs an older build", problem: true, fixable: false }], since: 7 };
+  it("is home's last row, which never counts", () => {
+    const got = list({ launches: [offer(1, 1)], queue: [q(1, "needs_input", 0)], doctor });
+    expect(got.map((a) => a.kind)).toEqual(["ask", "ready", "doctor"]);
+    expect(needsCount(got)).toBe(1);
+    expect(recordLine(got[2] as never)).toMatchObject({ name: "Install needs a look", ask: "2 dead sockets · web runs an older build" });
+    expect(list({ doctor: { list: [], since: 0 } })).toEqual([]);
+  });
+});
+
 describe("agents waiting for memory (#593)", () => {
   const memory = {
     available: 3_100_000_000,

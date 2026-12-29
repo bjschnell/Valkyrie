@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { closeOut as offered } from "../lib/wrap";
+import { fitText } from "../lib/fitText";
 import { adoptable } from "../lib/backlog";
 import { HASH, chatHash } from "../lib/routes";
 import { movedFrom } from "../lib/moves";
 import { MoveChatDialog } from "./MoveChat";
-import { isNegative } from "../lib/choices";
+import { choiceTone } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { composing, type Key } from "../lib/keys";
 import { age } from "../lib/time";
@@ -16,7 +17,7 @@ import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
 import { MicButton } from "./Mic";
-import { ScreenView, useDesktop, useWide } from "./Terminal";
+import { ScreenView, useDesktop, useMedia, useWide } from "./Terminal";
 import { usePageKeys } from "../lib/pageKeys";
 import { sessionDock } from "../lib/sessionDock";
 import { takeReply } from "../lib/reply";
@@ -232,7 +233,10 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
     setChanges(true);
   };
   const keyboard = typing && mode === "terminal" && live && desktop;
-  const dock = sessionDock(mode, desktop);
+  const mouse = useMedia("(pointer: fine)");
+  const dock = sessionDock(mode, desktop, !mouse);
+  // The answer panel is under the chat, saying what it waits for.
+  const asking = !exited && dock.choices && choices.length > 0;
   // The chat, a window gone narrow or a program gone: it starts again with a
   // click, never by itself. It does follow you to another session's terminal
   // (Alt-J), where a click on the list has already given it back.
@@ -313,7 +317,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
         <div className="title">
           {naming === null ? (
             <h1>
-              <button className={`title-name${info?.auto_name ? " auto-name" : ""}`} title="Rename" onClick={startNaming}>
+              <button className="title-name" title="Rename" onClick={startNaming}>
                 {info?.name ?? `#${id}`}
               </button>
             </h1>
@@ -426,7 +430,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       <FileOpener.Provider value={fileLinks}>
         <div className={`session-main ${paneOpen || changes ? "with-docs" : ""}`}>
           {mode === "chat" ? (
-            <ChatView info={info} host={host} scroller={scroller} onTerminal={() => choose("terminal")} />
+            <ChatView info={info} host={host} scroller={scroller} asking={asking} onTerminal={() => choose("terminal")} />
           ) : (
             <ScreenView view={view} scroller={scroller} typing={typing} onTyping={setTyping} live={live} />
           )}
@@ -457,14 +461,14 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
         </div>
       )}
 
-      {!exited && (dock.composer || dock.keybar || (dock.choices && choices.length > 0)) && (
-        <footer className="dock">
-          {dock.choices && choices.length > 0 && question && (
+      {!exited && (dock.composer || dock.keybar || asking) && (
+        <footer className="dock chat-dock">
+          {asking && question && (
             <p className="dock-question" id="dock-question">
               {question}
             </p>
           )}
-          {dock.choices && choices.length > 0 && (
+          {asking && (
             <div
               className={`choices dock-choices ${sent !== null ? "answering" : ""}`}
               role="group"
@@ -474,7 +478,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
               {choices.map((c, i) => (
                 <button
                   key={i}
-                  className={`choice ${isNegative(c.label) ? "no" : i === 0 ? "yes" : ""} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
+                  className={`choice ${choiceTone(c.label, i, info?.status.ask)} ${c.selected ? "selected" : ""} ${sent === c.label ? "sent" : ""}`}
                   disabled={sent !== null}
                   onClick={() => void answer(id, choices, c, host)}
                 >
@@ -551,8 +555,7 @@ function Composer({ session, area }: { session: string; area: RefObject<HTMLText
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    fitText(el, 160);
   }, [text, area]);
 
   // Each file goes up as soon as it's picked, so Send only waits on the last one.

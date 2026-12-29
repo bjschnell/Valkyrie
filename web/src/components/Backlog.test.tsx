@@ -23,8 +23,8 @@ const BOARD = [
 const SESSIONS = [agent(7, { name: "builder" }), agent(8, { name: "asker", status: { state: "needs_input" } })];
 
 let page: Page;
-interface Setup { items?: object[]; sessions?: object[]; size?: Size; box?: boolean; beside?: boolean; keep?: Record<string, string> }
-async function open({ items = BOARD, sessions = SESSIONS, size = "wide", box, beside, keep = {} }: Setup = {}) {
+interface Setup { items?: object[]; sessions?: object[]; size?: Size; box?: boolean; keep?: Record<string, string> }
+async function open({ items = BOARD, sessions = SESSIONS, size = "wide", box, keep = {} }: Setup = {}) {
   page = await openPage({ size, box, ready: (p: Page) => void (p.home.answers.list = { t: "sessions", sessions }) } as never);
   page.home.answers.list = { t: "sessions", sessions };
   await page.pass(5_000);
@@ -32,7 +32,7 @@ async function open({ items = BOARD, sessions = SESSIONS, size = "wide", box, be
   page.store.useApp.setState({ boot: 1 });
   for (const [k, v] of Object.entries(keep)) page.local.setItem(k, v);
   const { Backlog } = await import("./Backlog");
-  await page.show(<Backlog beside={beside} />);
+  await page.show(<Backlog />);
 }
 const lane = (name: string) => screen.getByRole("region", { name });
 const titles = (of: Element = document.body) => [...of.querySelectorAll(".row-name")].map((e) => e.textContent);
@@ -275,12 +275,6 @@ describe("the keys", () => {
     await page.click("New item");
     expect(page.hash()).toBe("#/backlog/new");
   });
-
-  it("are the editor's beside it", async () => {
-    await open({ beside: true });
-    await page.press("j");
-    expect(cursor()).toBeNull();
-  });
 });
 
 describe("its order", () => {
@@ -462,7 +456,7 @@ describe("what agents filed", () => {
     await page.click(/to accept/);
     expect(within(tray()!).getAllByRole("checkbox")).toHaveLength(2);
     await page.click("Read or edit api#8");
-    expect(page.hash()).toBe("#/backlog/8");
+    expect(page.hash()).toBe("#/backlog/8/edit");
     await page.click(/to accept/);
     expect(within(tray()!).queryByRole("checkbox")).toBeNull();
   });
@@ -493,6 +487,14 @@ describe("a card asked for from elsewhere", () => {
 });
 
 describe("shipping what's merged", () => {
+  it("is by the filters on a phone, whose title bar has no room for it (#728)", async () => {
+    await open({ size: "phone" });
+    expect(button("Ship merged")!.closest(".topbar")).toBeNull();
+    expect(button("New item")!.closest(".topbar")).toBeTruthy();
+    await page.resize("wide");
+    expect(button("Ship merged")!.closest(".topbar")).toBeTruthy();
+  });
+
   it("lists it first, then ships exactly that", async () => {
     await open();
     page.home.answers.ship_merged = { t: "shipped", shipped: [], kept: [] };
@@ -609,7 +611,7 @@ describe("an open card", () => {
     await tap("Loose");
     expect(button("Launch")).toBeNull();
     await page.click("Pick a folder");
-    expect(page.hash()).toBe("#/backlog/1");
+    expect(page.hash()).toBe("#/backlog/1/edit");
   });
 
   it("opens the agent on it, and asks before stopping it", async () => {
@@ -640,7 +642,7 @@ describe("an open card", () => {
     expect(titles(lane("Up next"))).toContain("Was done");
     await tap("Search is slow");
     await page.click("Edit");
-    expect(page.hash()).toBe("#/backlog/2");
+    expect(page.hash()).toBe("#/backlog/2/edit");
     await page.click("Delete");
     expect(row("Search is slow")).toBeUndefined();
     await settle();

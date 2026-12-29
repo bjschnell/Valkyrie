@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { HOME } from "../lib/fleet";
+import { fitText } from "../lib/fitText";
 import { HASH, chatHash } from "../lib/routes";
 import { chatRanLabel } from "../lib/chats";
 import { base, itemRef, priority, startAgent, MODEL_CHOICES } from "../lib/backlog";
@@ -141,8 +142,7 @@ export function Composer({ phone = false, chat = false }: { phone?: boolean; cha
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, phone ? 140 : 240)}px`;
+    fitText(el, phone ? 140 : 240);
   }, [text, phone]);
 
   // A chat takes the whole draft as its first message: no `#` find, no batch.

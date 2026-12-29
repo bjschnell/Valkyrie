@@ -30,7 +30,7 @@ describe("the section tabs' strip (#702)", () => {
   // It scrolls sideways, so it also clips what's drawn outside a tab: a focus ring
   // there lost its top and bottom.
   it("draws a tab's focus ring inside the tab", () => {
-    expect(rule(".seg.section-tabs")).toMatch(/overflow-x:\s*auto/);
-    expect(rule(".section-tabs .seg-item:focus-visible")).toMatch(/outline-offset:\s*var\(--focus-ring-inset\)/);
+    expect(rule(".section-tabs")).toMatch(/overflow-x:\s*auto/);
+    expect(rule(".section-tab:focus-visible")).toMatch(/outline-offset:\s*var\(--focus-ring-inset\)/);
   });
 });

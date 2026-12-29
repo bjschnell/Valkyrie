@@ -15,7 +15,7 @@ import { headline, outcome, reportHash, waitingReports } from "../lib/reports";
 import { docHash, HASH, itemHash } from "../lib/routes";
 import { openToReply } from "../lib/reply";
 import { age } from "../lib/time";
-import { answerLaunch, approvePlan, freeDisk, openBacklogAt, setStatus, useApp } from "../store";
+import { answerLaunch, approvePlan, freeDisk, hideFindings, openBacklogAt, setStatus, useApp } from "../store";
 import type { Item, LaunchOffer, Move } from "../proto";
 import { ProposalCard } from "./Decisions";
 import { JobProposalCard } from "./JobProposalCard";
@@ -30,6 +30,7 @@ export function useAttention(): Attn[] {
   const items = useApp((s) => s.items);
   const disk = useApp((s) => s.disk);
   const memory = useApp((s) => s.memory);
+  const doctor = useApp((s) => s.doctor);
   const hosts = useApp((s) => s.hosts);
   const jobProposals = useApp((s) => s.jobProposals);
   const reports = useApp((s) => s.reports);
@@ -51,8 +52,8 @@ export function useAttention(): Attn[] {
       reports,
       open.map(([host, h]) => ({ host, reports: h.reports })),
     );
-    return attention({ queue, moves, proposals, launches, items, disk, memory, far, jobProposals, failed });
-  }, [queue, moves, proposals, launches, items, disk, memory, hosts, jobProposals, reports]);
+    return attention({ queue, moves, proposals, launches, items, disk, memory, doctor, far, jobProposals, failed });
+  }, [queue, moves, proposals, launches, items, disk, memory, doctor, hosts, jobProposals, reports]);
 }
 
 /** How many wait on you: the one number the heading, badge and title show. */
@@ -250,6 +251,7 @@ export function RecordCard({ a }: { a: RecordItem }) {
   if (a.kind === "filed") return <FiledCard a={a} />;
   if (a.kind === "disk") return <DiskCard a={a} />;
   if (a.kind === "memory") return <MemoryCard a={a} />;
+  if (a.kind === "doctor") return <DoctorCard a={a} />;
   if (a.kind === "failed") return <FailedCard a={a} />;
   if (a.kind === "job") return <JobProposalCard p={a.proposal} host={a.host} />;
   return <EntryCard key={a.list[0].key} e={a.list[0]} />;
@@ -322,6 +324,50 @@ function DiskCard({ a }: { a: Extract<RecordItem, { kind: "disk" }> }) {
       <div className="order-actions">
         <button className="primary" disabled={busy} onClick={() => void free()}>
           {busy ? "Freeing…" : "Free space"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** `text` with its `commands` set as code. */
+const withCode = (text: string): ReactNode[] =>
+  text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+
+/** What's wrong with this install (#373): each finding and the command for it,
+ * which the user runs in a terminal. Hide holds until there's another. */
+function DoctorCard({ a }: { a: Extract<RecordItem, { kind: "doctor" }> }) {
+  const [busy, setBusy] = useState(false);
+  const hide = async () => {
+    setBusy(true);
+    try {
+      await hideFindings();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="supervisor-card">
+      <div className="supervisor-card-head">
+        <span className="tag">install</span>
+        <span className="supervisor-card-title">Install needs a look</span>
+      </div>
+      {a.findings.map((f) => (
+        <div key={f.title} className="doctor-finding">
+          <div>{f.title}</div>
+          {(f.lines ?? []).map((l) => (
+            <div key={l} className="attn-where">
+              {l}
+            </div>
+          ))}
+          {f.todo && <div className="supervisor-card-sub">{withCode(f.todo)}</div>}
+          {f.fixable && <div className="supervisor-card-sub">{withCode("`valk doctor --fix` puts it right")}</div>}
+        </div>
+      ))}
+      <div className="supervisor-card-sub">{withCode("Run `valk doctor` in a terminal to look again.")}</div>
+      <div className="order-actions">
+        <button className="ghost" disabled={busy} onClick={() => void hide()}>
+          Hide until there's more
         </button>
       </div>
     </section>

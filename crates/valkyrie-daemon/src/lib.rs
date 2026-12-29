@@ -16,6 +16,7 @@ mod digest;
 mod disk;
 mod dispatch;
 mod docs;
+pub mod doctor;
 mod extract;
 mod facts;
 mod files;
@@ -271,11 +272,13 @@ pub fn resume_claim(handoff_fd: RawFd, state_dir: &Path, socket: &Path) -> Optio
     }
 }
 
-/// The `--web ADDR` the image that wrote the handoff on `handoff_fd` was started
-/// with, for the new one to keep its web server there (backlog #653).
+/// The `--dev` and `--web ADDR` the image that wrote the handoff on `handoff_fd`
+/// was started with, for the new one to keep the same web server, or none
+/// (backlog #653, #715).
 #[cfg(unix)]
-pub fn resume_web(handoff_fd: RawFd) -> Option<std::net::SocketAddr> {
-    handed(handoff_fd).web
+pub fn resume_flags(handoff_fd: RawFd) -> (bool, Option<std::net::SocketAddr>) {
+    let handed = handed(handoff_fd);
+    (handed.dev, handed.web)
 }
 
 /// What the new image needs of the handoff before `resume`.
@@ -284,6 +287,7 @@ pub fn resume_web(handoff_fd: RawFd) -> Option<std::net::SocketAddr> {
 #[serde(default)]
 struct Handed {
     claim: Option<RawFd>,
+    dev: bool,
     web: Option<std::net::SocketAddr>,
 }
 
@@ -453,6 +457,9 @@ struct Registry {
     /// The connected clients that said who they are in their `Hello`, by
     /// connection, for `valk upgrade` to name the ones left on an old build.
     clients: Mutex<HashMap<u64, ClientBuild>>,
+    /// Those of `clients` that run on this machine, by connection: one that came
+    /// over `valk bridge` names a pid and a binary of its own machine's.
+    local_clients: Mutex<HashSet<u64>>,
     next_conn: AtomicU64,
     /// The plan's quota as Claude Code's status line last said it (protocol 30),
     /// pushed with the queue, and where it's kept.
@@ -465,6 +472,8 @@ struct Registry {
     /// The disks running low on space (backlog #300), pushed with the queue, and
     /// the state folder, whose disk is one of those read.
     disk: watch::Sender<disk::Held>,
+    /// What's wrong with the install (backlog #373), pushed with the queue.
+    doctor: doctor::Doctor,
     /// The agents held back for want of memory (backlog #593), pushed with the
     /// queue, and what's kept to hold them.
     low_memory: watch::Sender<memory::Held>,
@@ -762,9 +771,12 @@ pub async fn run(socket: &Path, state_dir: &Path, hook_exe: &Path, dev: bool) ->
         .as_nanos() as u64;
     let (registry, upgrades) = new_registry(socket.clone(), state_dir, hook_exe, 1, 0, boot, dev)?;
     // Before any session has an id. An upgrade (`resume`) keeps the ids, and so
-    // the suggestions.
+    // what waits for them.
     if let Err(e) = valkyrie_context::ghost::clear(socket) {
         tracing::warn!("second looks left by the last daemon not dropped: {e:#}");
+    }
+    if let Err(e) = valkyrie_context::peerfix::clear(socket) {
+        tracing::warn!("peers' fixes left by the last daemon not dropped: {e:#}");
     }
     // A fresh start; an upgrade (`resume`) has the sessions themselves.
     let restored = restore::restore(&registry, &registry.restore_file);
@@ -968,6 +980,7 @@ fn new_registry(
         plans: watch::Sender::new(quota::load_plans(&quota::plans_file(state_dir))),
         plans_file: quota::plans_file(state_dir),
         disk: watch::Sender::new(disk::Held::default()),
+        doctor: doctor::Doctor::load(restore::per_daemon(state_dir, &own_socket, "doctor")),
         low_memory: watch::Sender::new(None),
         memory: Mutex::default(),
         state_dir: state_dir.to_path_buf(),
@@ -984,6 +997,7 @@ fn new_registry(
         chain_fresh: Mutex::default(),
         in_review: Mutex::default(),
         clients: Mutex::default(),
+        local_clients: Mutex::default(),
         next_conn: AtomicU64::new(0),
     });
     // Now, before an upgrade can rename a new binary over this one's path.
@@ -1039,6 +1053,7 @@ async fn serve_forever(
     tokio::spawn(chat_life::watch_idle_chats(registry.clone()));
     tokio::spawn(sweep::run(registry.clone()));
     tokio::spawn(disk::run(registry.clone()));
+    tokio::spawn(doctor::run(registry.clone()));
     tokio::spawn(recordings::run(registry.clone()));
     tokio::spawn(memory::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
@@ -1355,6 +1370,20 @@ async fn preflight(registry: &Registry, exe: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `valk daemon`'s flags for a daemon that carries on as this one was started: a
+/// restart has no handoff to say them in (backlog #715).
+#[cfg(any(windows, test))]
+fn flags(dev: bool, web: Option<std::net::SocketAddr>) -> Vec<String> {
+    let mut flags = Vec::new();
+    if dev {
+        flags.push("--dev".into());
+    }
+    if let Some(addr) = web {
+        flags.extend(["--web".into(), addr.to_string()]);
+    }
+    flags
+}
+
 /// Windows' upgrade (it has no exec to hand the sessions across): saves the restore
 /// list, starts `exe` as the next daemon and exits, which ends every session's job.
 /// The new daemon brings them back from the list, agents in their conversations
@@ -1385,6 +1414,7 @@ fn restart(registry: &Registry, exe: &Path) -> anyhow::Error {
             .arg("--socket")
             .arg(&registry.host.socket)
             .arg("daemon")
+            .args(flags(registry.dev, web::pinned()))
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -1701,6 +1731,9 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 if let Some(client) = client
                     && matches!(client.kind.as_str(), "tui" | "web")
                 {
+                    if peer.is_some_and(|p| u32::try_from(p.pid()) == Ok(client.pid)) {
+                        registry.local_clients.locked().insert(conn);
+                    }
                     registry.clients.locked().insert(conn, client);
                 }
                 (
@@ -2224,6 +2257,8 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 (req, registry.ship_merged(dry_run, only, peer).await)
             }
             ClientMsg::FreeDisk { req } => (req, Ok(registry.free_disk().await)),
+            ClientMsg::Doctor { req, fix } => (req, registry.examine(fix, peer).await),
+            ClientMsg::HideFindings { req } => (req, registry.hide_findings(peer)),
             ClientMsg::PruneWorktrees {
                 req,
                 cwd,
@@ -2505,6 +2540,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
         registry.notice_viewers.fetch_sub(1, Ordering::Relaxed);
     }
     registry.clients.locked().remove(&conn);
+    registry.local_clients.locked().remove(&conn);
     writer.abort();
     ended
 }
@@ -2678,6 +2714,7 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
     let mut quota = registry.quota.subscribe();
     let mut plans = registry.plans.subscribe();
     let mut disk = registry.disk.subscribe();
+    let mut doctor = registry.doctor.shown.subscribe();
     let mut memory = registry.low_memory.subscribe();
     let mut reports = registry.host.reports.subscribe();
     let mut jobs = registry.jobs.subscribe();
@@ -2726,6 +2763,12 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
         low: (**disk.borrow_and_update()).clone(),
     };
     if !send(disks(&mut disk)).await {
+        return;
+    }
+    let found = |doctor: &mut watch::Receiver<doctor::Held>| ServerMsg::Doctor {
+        findings: (**doctor.borrow_and_update()).clone(),
+    };
+    if !send(found(&mut doctor)).await {
         return;
     }
     let short = |memory: &mut watch::Receiver<memory::Held>| ServerMsg::Memory {
@@ -2779,6 +2822,10 @@ async fn forward_queue(registry: Arc<Registry>, agent: bool, out: Out) {
             },
             changed = disk.changed() => match changed {
                 Ok(()) => disks(&mut disk),
+                Err(_) => return,
+            },
+            changed = doctor.changed() => match changed {
+                Ok(()) => found(&mut doctor),
                 Err(_) => return,
             },
             changed = reports.changed() => match changed {
@@ -3060,5 +3107,20 @@ mod claim_tests {
         assert_ne!(unsafe { libc::fcntl(other.as_raw_fd(), libc::F_GETFD) }, -1);
         drop(claim);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    /// Backlog #715: a Windows upgrade starts the next daemon as this one was.
+    #[test]
+    fn a_restarted_daemon_keeps_its_flags() {
+        let addr = "127.0.0.1:8841".parse().unwrap();
+        assert!(super::flags(false, None).is_empty());
+        assert_eq!(super::flags(true, None), ["--dev"]);
+        assert_eq!(
+            super::flags(true, Some(addr)),
+            ["--dev", "--web", "127.0.0.1:8841"]
+        );
     }
 }

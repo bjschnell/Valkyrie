@@ -86,6 +86,8 @@
   --space-55: 22px;
   --space-6: 24px;
   --space-7: 28px;
+  /* The conversation, and the answers and message box under it. */
+  --chat-column: 760px;
   --shadow-1: 0 6px 20px rgb(0 0 0 / 25%);
   --shadow-2: 0 10px 30px rgb(0 0 0 / 40%);
   --shadow-3: 0 14px 40px rgb(0 0 0 / 45%);
@@ -206,6 +208,19 @@ h1[tabindex="-1"]:focus {
   backdrop-filter: blur(14px) saturate(140%);
   -webkit-backdrop-filter: blur(14px) saturate(140%);
   border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+
+/* One height on every section, whatever its bar holds, so the heading stays put from
+   one to the next (#722). A session's own bar holds more. */
+.page:not(.session) > .topbar {
+  min-height: calc(env(safe-area-inset-top) + 57px);
+  padding-block: calc(env(safe-area-inset-top) + var(--space-05)) var(--space-05);
+}
+
+@media (pointer: coarse) {
+  .page:not(.session) > .topbar {
+    min-height: calc(env(safe-area-inset-top) + 65px);
+  }
 }
 
 /* Opaque on a phone: cards scrolled under it could still be read (#674, as #566). */
@@ -355,6 +370,11 @@ html:not(.with-rail) .topbar {
   grid-template-columns: minmax(0, 1fr) minmax(420px, 40%);
 }
 
+/* Nothing open: the board alone, in the same scroller, so opening one moves nothing (#723). */
+.split.split-side:not(:has(> .split-pane)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .split-side > .split-pane {
   border-left: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
@@ -422,11 +442,92 @@ html:not(.with-rail) .topbar {
   padding: var(--space-2) var(--space-35) 32px;
 }
 
-/* A section's pages (Memory: Decisions … Wiki, Docs; History: Sessions, Summary,
-   Search, Supervisor), in the page's column under its top bar (#249). */
+/* A section's pages, as underlined words under its top bar (#249, #722): a filter is
+   a pill (.seg), a way to another page isn't. One line that scrolls sideways (Memory
+   has eight), over a rule across the page. */
 .section-tabs {
-  /* Left-aligned to the page's 720px column, wherever it sits. */
-  margin: var(--space-25) 0 0 max(var(--space-35), calc((100% - 720px) / 2 + var(--space-35)));
+  --tab-pad: var(--space-15);
+  --tabs-left: calc(var(--space-35) - var(--tab-pad));
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  /* The words line up with the page's 720px column, wherever it sits. */
+  padding: 0 var(--tabs-left) 0 max(var(--tabs-left), calc((100% - 720px) / 2 + var(--tabs-left)));
+  overflow-x: auto;
+  scrollbar-width: none;
+  box-shadow: inset 0 -1px var(--line);
+}
+
+.section-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.section-tabs + .inbox {
+  padding-top: var(--space-3);
+}
+
+.section-tab {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-15);
+  min-height: 38px;
+  padding: 0 var(--tab-pad);
+  font: var(--type-label);
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .section-tabs {
+    gap: var(--space-3);
+  }
+
+  .section-tab {
+    min-height: 44px;
+  }
+}
+
+@media (hover: hover) {
+  .section-tab:hover {
+    color: var(--fg);
+  }
+}
+
+.section-tab.on {
+  color: var(--fg);
+}
+
+.section-tab.on::after {
+  content: "";
+  position: absolute;
+  inset: auto var(--tab-pad) 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+/* Inside the tab: the strip scrolls, so it would cut off a ring outside it (#702). */
+.section-tab:focus-visible {
+  outline-offset: var(--focus-ring-inset);
+}
+
+/* An end with more tabs past it fades out (#673); the rule under them doesn't. */
+.section-tabs[data-cut] {
+  --cut-left: 0px;
+  --cut-right: 0px;
+  mask:
+    linear-gradient(#000 0 0) bottom / 100% 1px no-repeat,
+    linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent);
+}
+
+.section-tabs:is([data-cut="left"], [data-cut="both"]) {
+  --cut-left: 28px;
+}
+
+.section-tabs:is([data-cut="right"], [data-cut="both"]) {
+  --cut-right: 28px;
 }
 
 /* On a desktop every page starts at the same left edge, under its heading, however
@@ -436,7 +537,7 @@ html.with-rail :is(.inbox, .launcher) {
 }
 
 html.with-rail .section-tabs {
-  margin-left: var(--space-35);
+  padding-left: var(--tabs-left);
 }
 
 /* No section title above the jobs: their count is in the heading. */
@@ -1052,11 +1153,6 @@ html.with-rail .job-dock .save {
   color: var(--accent);
 }
 
-/* A name the agent's topic gave, not the user. */
-.auto-name {
-  font-style: italic;
-}
-
 .row[aria-checked="true"] .row-name {
   color: var(--accent);
 }
@@ -1216,6 +1312,16 @@ html.with-tabs .offline-banner {
 .attn-mark.attn-memory,
 .attn-mark.attn-failed {
   background: var(--blocked);
+}
+
+/* The install's upkeep (#373): nobody waits for it. */
+.attn-mark.attn-doctor {
+  background: var(--idle);
+}
+
+.doctor-finding {
+  margin-top: var(--space-3);
+  overflow-wrap: anywhere;
 }
 
 /* A record's kind, in a word, where its name doesn't say it: Failed, Job. One
@@ -1470,6 +1576,21 @@ html.with-tabs .offline-banner {
   border-top: 1px solid var(--line);
 }
 
+/* One centered column with the chat over it (#721): its width, its side padding, and
+   the same gutters, so a scroll bar can't shift one from the other. */
+.chat-dock {
+  flex: none;
+  padding-inline: var(--space-35);
+  overflow: hidden;
+  scrollbar-gutter: stable both-edges;
+}
+
+.chat-dock > * {
+  width: 100%;
+  max-width: calc(var(--chat-column) - 2 * var(--space-35));
+  align-self: center;
+}
+
 /* An ended chat's line above its reply box (#498). */
 .dock-note {
   margin: 0;
@@ -1501,44 +1622,16 @@ html.with-tabs .offline-banner {
   flex: none;
 }
 
+/* Inside the box: this list scrolls, so it would cut off a ring outside it (#712). */
+.dock-choices .choice:is(.selected, :focus-visible) {
+  outline-offset: var(--focus-ring-inset);
+}
+
 .keybar {
   display: flex;
   gap: var(--space-15);
   overflow-x: auto;
   scrollbar-width: none;
-}
-
-/* One line that scrolls sideways (Memory has seven) rather than two; `.seg`
-   wraps and caps its width at 100%, so this outranks it. */
-.seg.section-tabs {
-  max-width: calc(100% - 2 * var(--space-35));
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.section-tabs .seg-item {
-  flex: none;
-}
-
-/* Inside the tab: the strip scrolls, so it would cut off a ring outside it (#702). */
-.section-tabs .seg-item:focus-visible {
-  outline-offset: var(--focus-ring-inset);
-}
-
-/* An end with more tabs past it fades out (#673). */
-.section-tabs[data-cut] {
-  --cut-left: 0px;
-  --cut-right: 0px;
-  mask-image: linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent);
-}
-
-.section-tabs:is([data-cut="left"], [data-cut="both"]) {
-  --cut-left: 28px;
-}
-
-.section-tabs:is([data-cut="right"], [data-cut="both"]) {
-  --cut-right: 28px;
 }
 
 .keybar::-webkit-scrollbar {
@@ -1583,7 +1676,8 @@ html.with-tabs .offline-banner {
   min-height: 42px;
   max-height: 160px;
   resize: none;
-  padding: var(--space-25) var(--space-35);
+  /* Less its border, so one line is as tall as the buttons beside it. */
+  padding: calc(var(--space-25) - 1px) var(--space-35);
   border-radius: var(--radius-xl);
   border: 1px solid var(--line);
   background: var(--card);
@@ -2135,7 +2229,7 @@ html.with-tabs .offline-banner {
 }
 
 .modes button.on {
-  background: var(--raised);
+  background: var(--seg-on);
   color: var(--fg);
 }
 
@@ -2144,6 +2238,11 @@ html.with-tabs .offline-banner {
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+}
+
+/* As .chat-dock, under it. */
+.session .chat {
+  scrollbar-gutter: stable both-edges;
 }
 
 .chat.loading,
@@ -2171,7 +2270,7 @@ html.with-tabs .offline-banner {
   display: flex;
   flex-direction: column;
   gap: var(--space-25);
-  max-width: 760px;
+  max-width: var(--chat-column);
   margin: 0 auto;
   padding: var(--space-35) var(--space-35) var(--space-5);
 }
@@ -3174,9 +3273,11 @@ html.with-tabs .offline-banner {
   background: var(--raised);
 }
 
-/* History's window and kind rows (#529). */
-.history .seg + .seg {
-  margin-top: var(--space-2);
+/* History's time range and kind (#529): one row where they fit. */
+.hist-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .seg-item {
@@ -4050,7 +4151,16 @@ html.with-tabs .offline-banner {
   }
 }
 
-/* Tab bars and filters: square, the chosen one lit from below. */
+/* A section's current tab glows, as the section titles do. */
+:root[data-theme="netrunner"] .section-tab.on {
+  color: var(--accent);
+}
+
+:root[data-theme="netrunner"] .section-tab.on::after {
+  box-shadow: 0 0 8px var(--accent);
+}
+
+/* Filters and a doc's tabs: square, the chosen one lit from below. */
 :root[data-theme="netrunner"] :is(.seg, .seg-item, .doc-editor-tabs button) {
   border-radius: 0;
 }
@@ -4650,10 +4760,15 @@ html.with-tabs .offline-banner {
     font-size: var(--text-lg);
   }
 
-  /* The repository and kind menus share a row (#690). */
+  /* The repository and kind menus share a row (#690), and Ship merged with them
+     until it names what it would ship (#728). */
   .backlog-filter :is(.repo-menu, .repo-menu + select) {
-    flex: 1 1 0;
+    flex: 1 1 96px;
     min-width: 0;
+  }
+
+  .backlog-filter > .ghost {
+    margin-left: auto;
   }
 }
 
@@ -5031,6 +5146,34 @@ html.with-tabs .offline-banner {
   display: inline-flex;
   align-items: center;
   gap: var(--space-15);
+}
+
+/* An item to read beside the board (#723): it scrolls, its actions stay at the foot. */
+.page.item-reader {
+  height: 100%;
+}
+
+.item-read {
+  gap: var(--space-4);
+  margin-left: 0;
+}
+
+.item-read-title {
+  margin: 0 0 var(--space-15);
+  font: var(--type-heading);
+  overflow-wrap: anywhere;
+}
+
+.item-read .row-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+
+.item-read-dock .card-actions,
+.item-read-dock .launch {
+  flex-wrap: wrap;
+  margin-top: 0;
 }
 
 .item-dock {
@@ -6061,6 +6204,7 @@ a.mem-reached-what {
 html.with-rail:is([data-page="backlog"], [data-page="work"], [data-page="docs"], [data-page="decisions"], [data-page="digest"], [data-page="past"], [data-page="search"], [data-page="supervisor"], [data-page="reports"], [data-page="wiki"], [data-page="settings"], [data-page="connections"])
   .topbar
   > .icon-btn[aria-label="Back"]:first-child,
+html.with-rail .split-side > .page > .topbar > .icon-btn[aria-label="Back"]:first-child,
 html.with-tabs .topbar > .icon-btn[aria-label="Back"]:first-child {
   display: none;
 }
@@ -7716,6 +7860,11 @@ html.with-tabs .composer-phone {
     flex: 0 0 min(46%, 640px);
     border-left: 1px solid var(--line);
   }
+
+  /* The dock keeps under the chat, not under the pane beside it (its width, above). */
+  .session-main.with-docs + .chat-dock {
+    padding-right: calc(min(46%, 640px) + var(--space-35));
+  }
 }
 
 /* A session's files beside it. */
@@ -7747,7 +7896,7 @@ html.with-tabs .composer-phone {
    Work's other tabs with them where they run as wide: the row never moves (#575). */
 .watch-page .section-tabs,
 .page:has(> .backlog-lanes) > .section-tabs {
-  margin-left: var(--space-35);
+  padding-left: var(--tabs-left);
 }
 
 .watch-grid {
@@ -8501,6 +8650,16 @@ html.with-tabs .composer-phone {
   color: var(--soft);
   font: 500 var(--text-sm) var(--mono);
   white-space: nowrap;
+}
+.host-pick-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A long machine name leaves a phone's heading its room (#728). */
+@media (max-width: 559px) {
+  .topbar > .host-pick {
+    max-width: 34vw;
+  }
 }
 .host-pick:focus-within {
   box-shadow: 0 0 0 2px var(--focus-ring-color);

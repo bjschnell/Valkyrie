@@ -6,6 +6,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatRow } from "../lib/chats";
+import { fitText } from "../lib/fitText";
 import { composing } from "../lib/keys";
 import { chatHash, HASH } from "../lib/routes";
 import { age } from "../lib/time";
@@ -59,7 +60,7 @@ export function PastChatView({ chatKey, host, row }: { chatKey: string; host: st
         )}
         </HostGate>
       </div>
-      <footer className="dock">
+      <footer className="dock chat-dock">
         <p className="dock-note muted" role="status">
           {cannot ? `Can't start it again: ${cannot}.` : "Its agent has stopped. A reply starts it again."}
         </p>
@@ -76,8 +77,7 @@ function Reply({ chatKey, host }: { chatKey: string; host: string }) {
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    fitText(el, 160);
   }, [text]);
   const send = async () => {
     const said = text.trim();

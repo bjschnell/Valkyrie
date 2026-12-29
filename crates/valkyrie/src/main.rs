@@ -6,6 +6,7 @@ mod bench;
 mod context;
 mod daemon_service;
 mod doc;
+mod doctor;
 mod follow;
 mod guard;
 mod hook;
@@ -370,6 +371,10 @@ enum Cmd {
         #[arg(short, long, conflicts_with = "print")]
         detach: bool,
     },
+    /// Check this machine's install: old builds still running, leftover daemons and
+    /// sockets, hooks at another valk, worktrees nobody owns, disk used. Exits 1
+    /// when something needs a look.
+    Doctor(doctor::DoctorCmd),
     /// The worktrees sessions and backlog launches made beside the repository.
     #[command(subcommand)]
     Worktree(worktree::WorktreeCmd),
@@ -827,6 +832,7 @@ fn is_remote() -> bool {
 async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
     // Context changes reach the daemon, which keeps its own machine's hook.
     valkyrie_daemon::on_context_change(hook::sync_claude);
+    valkyrie_daemon::doctor::outside(doctor::outside);
     valkyrie_tui::on_update_check(update::newer_release);
     valkyrie_tui::on_probe_hosts(valkyrie_web::probe::probe_hosts);
     valkyrie_tui::on_follow_hosts(valkyrie_web::farwatch::follow_hosts);
@@ -877,9 +883,9 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                     Err(e) => return Err(e),
                 },
             };
-            // An upgrade's new image isn't given `--web` again: the handoff has it.
+            // An upgrade's new image isn't given its flags again: the handoff has them.
             #[cfg(unix)]
-            let web = web.or_else(|| resume_fd.and_then(valkyrie_daemon::resume_web));
+            let (dev, web) = resume_fd.map_or((dev, web), valkyrie_daemon::resume_flags);
             if let Some(mode) = autoweb::mode(&socket, dev, web) {
                 autoweb::starting(&mode);
                 tokio::spawn(autoweb::keep(exe.clone(), socket.clone(), mode));
@@ -1539,6 +1545,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
                 }
             }
         }
+        Some(Cmd::Doctor(cmd)) => doctor::run(&socket, cmd).await,
         Some(Cmd::Worktree(cmd)) => worktree::run(&socket, cmd).await,
         Some(Cmd::Decisions { all, user, action }) => {
             context::decisions(&connect(&socket).await?.0, all, user, action).await

@@ -33,6 +33,7 @@ export function ChatView({
   info,
   host = HOME,
   scroller,
+  asking = false,
   onTerminal,
   chat: given,
   moved,
@@ -41,6 +42,8 @@ export function ChatView({
   /** The machine it's on: what it links to is there too. */
   host?: string;
   scroller: RefObject<HTMLDivElement | null>;
+  /** Its answer panel is under this, so what it waits for isn't said here too. */
+  asking?: boolean;
   onTerminal: () => void;
   /** Another conversation than the open session's: a tile's on Watch. */
   chat?: Chat | null;
@@ -63,14 +66,33 @@ export function ChatView({
   const working = info?.status.state === "working";
   const waiting = info?.status.state === "needs_input" || info?.status.state === "blocked";
 
+  // Its height when it was last measured. A scroll event after that changed is
+  // the answer panel coming or going under it, not you scrolling away (#710).
+  const height = useRef(0);
+
   const onScroll = () => {
     const el = scroller.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    if (el && el.clientHeight === height.current) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   };
   useLayoutEffect(() => {
+    // Another conversation is opening, and it opens at its end wherever you left this one.
+    if (!chat) stick.current = true;
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [chat, working, waiting, scroller, moves.length]);
+  const loaded = chat !== null;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const resized = () => {
+      height.current = el.clientHeight;
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    };
+    resized();
+    const watch = new ResizeObserver(resized);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [scroller, loaded]);
 
   if (!chat) return <div ref={scroller} className="chat loading">Opening…</div>;
   if (chat.missing && chat.items.length === 0) {
@@ -113,7 +135,7 @@ export function ChatView({
             </a>
           </div>
         )}
-        {waiting && (
+        {waiting && !asking && (
           <div className="chat-waiting">
             Waiting on you{info?.status.summary ? `: ${info.status.summary}` : ""}.{" "}
             <button className="link" onClick={onTerminal}>

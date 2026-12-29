@@ -116,8 +116,25 @@ def test_lines(path):
     return found
 
 
+def merge(profdata, raw, merged):
+    """Merges the profiles in `raw` into `merged`; the names of those it couldn't read.
+
+    The tests kill their daemons, and one killed while it writes its profile's header
+    leaves a corrupt file. Without it the counts are lower at most, never higher, so
+    the rest are merged; none readable is an error.
+    """
+    files = sorted(raw.glob("*.profraw"))
+    cmd = [profdata, "merge", "-sparse", "-failure-mode=all", "-o", merged, *files]
+    done = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
+    sys.stderr.write(done.stderr)
+    if done.returncode:
+        sys.exit("error: the coverage profiles couldn't be merged")
+    return [f.name for f in files if f.name in done.stderr]
+
+
 def rust(jobs):
-    """Each file's covered and uncovered lines, and whether every test passed."""
+    """Each file's covered and uncovered lines, whether every test passed, and the
+    profiles that couldn't be read."""
     cov, profdata = llvm_tool("llvm-cov"), llvm_tool("llvm-profdata")
     tests = build(jobs)
     raw = OUT / "raw"
@@ -130,7 +147,7 @@ def rust(jobs):
         with concurrent.futures.ThreadPoolExecutor(SHARDS) as pool:
             passed = all(list(pool.map(lambda t: run_test(t, env), tests)))
     merged = OUT / "merged.profdata"
-    subprocess.check_call([profdata, "merge", "-sparse", "-o", merged, *raw.glob("*.profraw")])
+    skipped = merge(profdata, raw, merged)
     bins = [exe for _, _, exe in tests] + [str(OUT / "debug" / "valk")]
     objects = [arg for exe in bins[1:] for arg in ("-object", exe)]
     lcov = subprocess.check_output(
@@ -152,7 +169,7 @@ def rust(jobs):
             lines.pop(number, None)
         if lines:
             result[str(path.relative_to(ROOT))] = lines
-    return result, passed
+    return result, passed, skipped
 
 
 def web():
@@ -240,13 +257,15 @@ def main():
     parser.add_argument("--check", action="store_true", help="fail below the floors")
     parser.add_argument("-j", "--jobs", help="how many crates to build at once, as for cargo")
     args = parser.parse_args()
-    files, passed = {}, True
+    files, passed, skipped = {}, True, []
     if args.what != "web":
-        files, passed = rust([f"-j{args.jobs}"] if args.jobs else [])
+        files, passed, skipped = rust([f"-j{args.jobs}"] if args.jobs else [])
     if args.what != "rust":
         more, ok = web()
         files, passed = files | more, passed and ok
     report(files, args.missing)
+    if skipped:
+        print(f"\nskipped {len(skipped)} corrupt profile(s), so the numbers may be low: {', '.join(skipped)}")
     if not passed:
         sys.exit(f"\nerror: some tests failed, so the numbers are low; logs in {OUT}")
     if args.check:
@@ -255,6 +274,8 @@ def main():
             floors = {k: v for k, v in floors.items() if k.startswith("web/") == (args.what == "web")}
         wrong = below_floor(files, floors)
         if wrong:
+            if skipped:
+                wrong.append("corrupt profiles were skipped (above): run it again before adding tests")
             sys.exit("\n" + "\n".join(f"error: {w}" for w in wrong) + f"\n(floors: {FLOORS.relative_to(ROOT)})")
         print("\nevery floor holds")
 

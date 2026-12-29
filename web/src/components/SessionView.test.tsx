@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // A session's page: its conversation and terminal, answering it, writing to it,
 // its name, menu, keys, and the docs and changes beside it.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { agent, closePage, fireEvent, grid, openPage, pickWord, screen, within, type Page, type Size } from "../screen.testkit";
 import { item } from "../store.testkit";
 
@@ -182,6 +182,42 @@ describe("the conversation", () => {
     expect(tab("Terminal").getAttribute("aria-selected")).toBe("true");
   });
 
+  it("stays at its end when the answer panel takes room under it, unless you scrolled away (#710)", async () => {
+    const watching = new Set<() => void>();
+    const Real = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      f: () => void;
+      constructor(f: () => void) { this.f = f; }
+      observe(el: Element) { if (el.classList.contains("chat")) watching.add(this.f); }
+      unobserve() {}
+      disconnect() { watching.delete(this.f); }
+    } as unknown as typeof ResizeObserver;
+    let room = 500;
+    const sizes = [vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1000), vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => room)];
+    try {
+      await open();
+      await says({ k: "say", text: "Hm" });
+      const chat = document.querySelector(".chat")!;
+      const resize = (to: number) => {
+        room = to;
+        // The browser reports the scroll to the old end first, then the new size.
+        chat.scrollTop = 500;
+        fireEvent.scroll(chat);
+        watching.forEach((f) => f());
+      };
+      resize(300);
+      expect(chat.scrollTop).toBe(1000);
+      chat.scrollTop = 100;
+      fireEvent.scroll(chat);
+      room = 200;
+      watching.forEach((f) => f());
+      expect(chat.scrollTop).toBe(100);
+    } finally {
+      sizes.forEach((m) => m.mockRestore());
+      globalThis.ResizeObserver = Real;
+    }
+  });
+
   it("says when there's none to read, and leads to the terminal", async () => {
     await open();
     await page.push(page.home, { t: "chat", session: 1, reset: true, items: [], missing: true });
@@ -249,6 +285,27 @@ describe("answering it", () => {
     page.home.release();
     await page.pass();
     expect(page.toast()).toBe("No, tell Claude what to do ✓");
+  });
+
+  it("says what it waits for once: in the panel, or in the chat with no panel (#721)", async () => {
+    await open({ info: { status: { state: "needs_input", ask: "permission", summary: "Permission: Bash rm -rf build" } } });
+    await says({ k: "say", text: "Hm" });
+    expect(page.text()).toContain("Waiting on you: Permission: Bash rm -rf build.");
+    await shows(PROMPT);
+    expect(choices()).toBeTruthy();
+    expect(page.text()).not.toContain("Waiting on you");
+    await shows(grid(["Please sign in"]));
+    expect(page.text()).toContain("Waiting on you");
+  });
+
+  it("has the key row in the chat on a touch screen only, and in a phone's terminal (#721)", async () => {
+    await open();
+    expect(button("esc")).toBeNull();
+    closePage();
+    await open({ size: "phone" });
+    expect(button("esc")).toBeTruthy();
+    await page.click("Terminal", "tab");
+    expect(button("esc")).toBeTruthy();
   });
 
   it("offers them again when the answer didn't go through", async () => {

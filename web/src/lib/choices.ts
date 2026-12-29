@@ -6,7 +6,7 @@
 // Submit tab, so that prompt gets a Submit choice that presses Right to reach it.
 
 import type { Key } from "./keys";
-import type { QueueItem } from "../proto";
+import type { AskKind, QueueItem } from "../proto";
 import { sessionKey } from "./fleet";
 
 export interface Choice {
@@ -153,6 +153,17 @@ function clean(label: string): string {
 /** A refusal is styled as one. */
 export function isNegative(label: string): boolean {
   return /^(no\b|deny|reject|cancel|abort|don'?t)/i.test(label);
+}
+
+/**
+ * What a choice's color says (#712): a refusal is red, and the first option of a
+ * request for permission is green. A question's first option is only an answer, so
+ * it stays plain; so does one on a prompt read off the screen, unless it says yes.
+ */
+export function choiceTone(label: string, at: number, ask: AskKind | null | undefined): "yes" | "no" | "" {
+  if (isNegative(label)) return "no";
+  if (at !== 0 || ask === "question") return "";
+  return ask === "permission" || /^(yes|(always )?allow|approve|proceed)\b/i.test(label) ? "yes" : "";
 }
 
 /**

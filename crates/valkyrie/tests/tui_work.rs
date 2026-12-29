@@ -6,7 +6,8 @@ mod common;
 #[path = "common/tui.rs"]
 mod tui;
 
-use tui::{BIN, DONE, PROMPT, Tui, agent, busy, comes, listed};
+use std::process::Command;
+use tui::{BIN, DONE, PROMPT, Setup, Tui, agent, busy, comes, listed};
 
 const ESC: &str = "\x1b";
 const HOME: &str = "\x1bh";
@@ -113,6 +114,50 @@ fn tabs_are_dragged_clicked_closed_and_listed() {
         &format!("\x1b[<0;{0};1M\x1b[<0;{0};1m", col("home")),
         &["Home · "],
     );
+}
+
+/// What `valk doctor` finds is a row at home that counts for nothing, until it's
+/// hidden (backlog #373).
+#[test]
+fn an_install_that_needs_a_look_is_said_at_home_and_hidden_there() {
+    let dead = |s: &Setup, name: &str| {
+        let run = s.dir.join("state/valkyrie/run");
+        std::fs::create_dir_all(&run).unwrap();
+        for dir in [
+            s.dir.join("state"),
+            s.dir.join("state/valkyrie"),
+            run.clone(),
+        ] {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(dir, mode).unwrap();
+        }
+        let path = run.join(name);
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        let touched = Command::new("touch")
+            .args(["-d", "2 hours ago"])
+            .arg(path)
+            .status();
+        assert!(touched.unwrap().success());
+    };
+    let t = Tui::open("doctor", (120, 36), |s| dead(s, "Old.sock"));
+    t.on.run(&["doctor"]);
+    t.sees(&["nothing needs you", "■ install", "1 dead socket"]);
+    t.press(
+        "k",
+        &[
+            "install needs a look",
+            "Old.sock",
+            "`valk doctor --fix`",
+            "d hide",
+        ],
+    );
+    t.leaves("d", &["■ install"]);
+    // Looked at again, it stays hidden; another one brings it back.
+    t.on.run(&["doctor"]);
+    t.leaves("", &["■ install"]);
+    dead(&t.on, "Older.sock");
+    t.on.run(&["doctor"]);
+    t.sees(&["■ install", "2 dead sockets"]);
 }
 
 #[test]

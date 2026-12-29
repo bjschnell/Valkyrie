@@ -70,7 +70,7 @@ import { getJson, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
 import { HASH, itemHash } from "./lib/routes";
-import { diskPushed, type DiskLow } from "./lib/attention";
+import { diskPushed, findingsPushed, type DiskLow, type Findings } from "./lib/attention";
 import { newProposals, proposalPopups, proposalToast } from "./lib/proposals";
 import { placed } from "./lib/place";
 import { moveTab } from "./lib/sessionOrder";
@@ -189,6 +189,9 @@ interface State {
   /** The disks running low on space (#300), pushed with the queue, and when this
    * app first saw one low (ms). */
   disk: DiskLow;
+  /** What's wrong with this install (#373), pushed with the queue: a row in Needs
+   * you that never counts. Home's only. */
+  doctor: Findings;
   /** Agents held back for want of memory (#593), pushed with the queue. */
   memory: LowMemory | null;
   /** Unattended runs' reports (#450), newest first, pushed with the queue. Apart
@@ -281,6 +284,7 @@ export const useApp = create<State>(() => ({
   quota: null,
   plans: [],
   disk: { low: [], since: 0 },
+  doctor: { list: [], since: 0 },
   memory: null,
   reports: [],
   jobs: null,
@@ -659,6 +663,9 @@ function onPush(msg: ServerMsg): void {
       set({ disk: diskPushed(get().disk, msg.low) });
       break;
     }
+    case "doctor":
+      set({ doctor: findingsPushed(get().doctor, msg.findings) });
+      break;
     case "memory":
       set({ memory: msg.low });
       break;
@@ -2238,7 +2245,7 @@ export function editItem(id: number, change: Extract<ItemChange, { do: "edit" }>
     label: "Edit again",
     run: () => {
       failedEdits.set(failedKey(id, host), change);
-      location.hash = itemHash(id, host);
+      location.hash = itemHash(id, host, true);
     },
   };
   hold(`Saved #${itemNo(itemsOn(get(), host), id)}`, { t: "item", id, patch: editPatch(change) }, () => sendChange(id, change, host), retry, host);
@@ -2409,6 +2416,15 @@ export async function freeDisk(host: string = HOME): Promise<void> {
   try {
     const reply = await need(host).request({ t: "free_disk" });
     if (reply.t === "text") toast(reply.text);
+  } catch (e) {
+    toast((e as Error).message);
+  }
+}
+
+/** Takes what's wrong with home's install off Needs you until there's more (#373). */
+export async function hideFindings(): Promise<void> {
+  try {
+    await need(HOME).request({ t: "hide_findings" });
   } catch (e) {
     toast((e as Error).message);
   }
