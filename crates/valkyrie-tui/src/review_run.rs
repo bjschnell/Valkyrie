@@ -333,6 +333,7 @@ mod tests {
             files: Vec::new(),
             omitted: 0,
             diff_error: None,
+            proof: None,
         }
     }
 

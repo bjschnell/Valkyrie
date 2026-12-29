@@ -823,7 +823,8 @@ impl Registry {
         let (agent, model) = reviewer_for(item, review_model());
         let (repo, at, head) = (t.project.clone(), url.to_owned(), t.head.clone());
         let dir = tokio::task::spawn_blocking(move || check_out(&repo, &at, &head)).await??;
-        let brief = backlog::review_brief(item, url, t.found.as_deref());
+        let proof = self.pr_proof(url, Some(item.id), Some(&t.head));
+        let brief = backlog::review_brief(item, url, t.found.as_deref(), proof.as_ref());
         let spec = SpawnSpec {
             command: crate::backlog::agent_command(&agent, &model, brief),
             cwd: Some(dir.clone()),

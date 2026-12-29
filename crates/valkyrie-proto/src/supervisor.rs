@@ -136,4 +136,8 @@ pub struct PrReview {
     /// Why there's no diff (`gh` failed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_error: Option<String>,
+    /// The proof for each of its item's checks (backlog #736); `None` when it has
+    /// no item or that has none (optional, so no protocol bump).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::PrProof>,
 }

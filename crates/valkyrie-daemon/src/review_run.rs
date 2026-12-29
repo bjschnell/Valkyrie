@@ -45,6 +45,17 @@ pub(crate) fn comment_prompt(url: &str, text: &str) -> String {
     )
 }
 
+/// A pull request's title, empty when `gh` didn't say, and the commit it's at now,
+/// which the poll may not have read yet.
+fn title_and_head(view: &str) -> (String, Option<String>) {
+    let v: serde_json::Value = serde_json::from_str(view).unwrap_or_default();
+    let text = |k: &str| v[k].as_str().unwrap_or_default().trim().to_owned();
+    (
+        text("title"),
+        Some(text("headRefOid")).filter(|h| !h.is_empty()),
+    )
+}
+
 impl Registry {
     /// `url`, while the PR poll watches it.
     fn watched_pr(&self, url: &str) -> Result<WatchedPr> {
@@ -69,16 +80,13 @@ impl Registry {
         let handoff = session.as_ref().and_then(|s| s.info().wrap);
         let dir = watched.project.clone();
         let u = url.clone();
-        let (title, diff) = tokio::task::spawn_blocking(move || {
-            let title = gh(
-                &dir,
-                &["pr", "view", &u, "--json", "title", "--jq", ".title"],
-                READ_TIMEOUT,
-            )
-            .map(|t| t.trim().to_owned())
-            .unwrap_or_default();
+        let read = self.watching.locked().at(&url).map(|(_, h)| h.to_owned());
+        let (title, head, diff) = tokio::task::spawn_blocking(move || {
+            let view = ["pr", "view", &u, "--json", "title,headRefOid"];
+            let view = gh(&dir, &view, READ_TIMEOUT).unwrap_or_default();
+            let (title, head) = title_and_head(&view);
             let diff = gh(&dir, &["pr", "diff", &u, "--color", "never"], READ_TIMEOUT);
-            (title, diff)
+            (title, head.or(read), diff)
         })
         .await?;
         let (files, omitted, diff_error) = match diff {
@@ -93,6 +101,7 @@ impl Registry {
                 Some(format!("couldn't read its diff: {e:#}")),
             ),
         };
+        let proof = self.pr_proof(&url, watched.item, head.as_deref());
         Ok(Reply::PrReview {
             review: Box::new(PrReview {
                 url,
@@ -103,6 +112,7 @@ impl Registry {
                 files,
                 omitted,
                 diff_error,
+                proof,
             }),
         })
     }
@@ -264,6 +274,13 @@ mod tests {
             got,
             "The user reviewed PR #12 (https://github.com/o/r/pull/12) and commented: split the test"
         );
+    }
+
+    #[test]
+    fn a_title_and_head_are_read_or_missing() {
+        let got = title_and_head(r#"{"headRefOid":"9d03fa1","title":" Fix it "}"#);
+        assert_eq!(got, ("Fix it".into(), Some("9d03fa1".into())));
+        assert_eq!(title_and_head(""), (String::new(), None));
     }
 
     /// An agent can't merge or comment through the daemon: merging stays the

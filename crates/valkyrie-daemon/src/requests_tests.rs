@@ -139,7 +139,7 @@ fn every_request_is_answered_and_refused() {
     script(
         &dir.join("bin/gh"),
         "case \"$1 $2\" in\n\
-         'pr view') echo 'Add a thing' ;;\n\
+         'pr view') echo '{\"title\":\"Add a thing\",\"headRefOid\":\"h1\"}' ;;\n\
          'pr diff') printf 'diff --git a/a.txt b/a.txt\\n--- a/a.txt\\n+++ b/a.txt\\n@@ -1 +1 @@\\n-one\\n+two\\n' ;;\n\
          'pr merge') echo \"$*\" >> \"$HOME/merged\" ;;\n\
          *) exit 1 ;;\n\
@@ -1068,6 +1068,10 @@ async fn pull_requests(w: &World, repo: &Path) {
     let review = c.review_pr(PR.into()).await.unwrap();
     assert_eq!((&*review.title, review.files.len()), ("Add a thing", 1));
     assert_eq!(review.session, Some(s.id));
+    assert_eq!(
+        review.proof, None,
+        "nothing to show without a Done when list"
+    );
     w.as_agent();
     users_only(c.comment_pr(PR.into(), "split it".into()).await);
     users_only(c.merge_pr(PR.into()).await);

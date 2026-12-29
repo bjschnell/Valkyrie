@@ -64,7 +64,12 @@ output, its images and every other record of it, in the TUI's detail and in
   didn't see them happen. So does output pasted by hand.
 - `--skip "<why>"` says why a step doesn't apply, and `--couldnt "<what you tried>"` that
   it wasn't possible.
-- `--proves "<line>"` names the "Done when" line it shows.
+- `--proves "<line>"` names the "Done when" line it shows, as written; repeat it when one
+  run shows several. Case and spacing don't matter, but a reworded line loses its proof.
+  An accepted item with a "Done when" list tells its agent this in the brief. For a pull
+  request, only a run on its last commit with nothing uncommitted counts as shown, so
+  commit first, and run it again after pushing more. A second agent that reviews the pull
+  request is told where each line stands.
 
 What's expected and wasn't recorded reads `not reported`: tests for a feature, chore or
 debt; for a bug, reproducing it and a failing test as well. The newest record of a kind is

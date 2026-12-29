@@ -60,14 +60,7 @@ impl Registry {
             let backlog = self.backlog.locked();
             (backlog.get(id)?, backlog.steps(id)?)
         };
-        let old = recorded.steps.len().saturating_sub(WITH_OUTPUT);
-        for step in &mut recorded.steps[..old] {
-            for p in &mut step.proof {
-                if let StepProof::Run { output, .. } = p {
-                    output.clear();
-                }
-            }
-        }
+        trim_output(&mut recorded.steps);
         let moved = match (item.project, item.branch) {
             (Some(repo), Some(branch)) if recorded.steps.iter().any(|s| s.commit.is_some()) => {
                 let tip = tokio::task::spawn_blocking(move || tip(&repo, &branch)).await?;
@@ -87,6 +80,18 @@ impl Registry {
         Ok(Reply::Text {
             text: path.display().to_string(),
         })
+    }
+}
+
+/// Drops the output of all but the newest `WITH_OUTPUT` of `steps`.
+pub(crate) fn trim_output(steps: &mut [WorkStep]) {
+    let old = steps.len().saturating_sub(WITH_OUTPUT);
+    for step in &mut steps[..old] {
+        for p in &mut step.proof {
+            if let StepProof::Run { output, .. } = p {
+                output.clear();
+            }
+        }
     }
 }
 

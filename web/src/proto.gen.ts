@@ -100,6 +100,24 @@ env: JobEnv,
 idle_minutes: number, };
 
 /**
+ * One check and what there is to show for it.
+ */
+export type CheckProof = { check: string, state: CheckState, 
+/**
+ * The same in a few words, all of them Valkyrie's own.
+ */
+says: string, 
+/**
+ * The `WorkStep.id`s that name it: the one `says` is about, then the newest first.
+ */
+steps?: Array<number>, };
+
+/**
+ * Where a check stands against the pull request's head. Only `Holds` is a tick.
+ */
+export type CheckState = "holds" | "failed" | "stale" | "reported" | "none";
+
+/**
  * A client that stays connected, as its `Hello` names it.
  */
 export type ClientBuild = { 
@@ -1935,6 +1953,31 @@ older: number,
 unsaid: number, };
 
 /**
+ * The checks of the item a pull request is for, with their proof.
+ */
+export type PrProof = { 
+/**
+ * The item's id, which its images are asked for by.
+ */
+item: number, 
+/**
+ * The user hasn't accepted the item, so the checks are an agent's words.
+ */
+unaccepted?: boolean, checks?: Array<CheckProof>, 
+/**
+ * The steps with something to show that name none of the checks, newest first.
+ */
+loose?: Array<number>, 
+/**
+ * Every step named above.
+ */
+steps?: Array<WorkStep>, 
+/**
+ * Why the steps couldn't be read; `checks` then say nothing of proof.
+ */
+error?: string | null, };
+
+/**
  * One merge-ready pull request in a review run (backlog #365, doc 15 G4): what
  * the user reads before pressing merge, comment or skip.
  */
@@ -1968,7 +2011,12 @@ omitted: number,
 /**
  * Why there's no diff (`gh` failed).
  */
-diff_error?: string | null, };
+diff_error?: string | null, 
+/**
+ * The proof for each of its item's checks (backlog #736); `None` when it has
+ * no item or that has none (optional, so no protocol bump).
+ */
+proof?: PrProof | null, };
 
 /**
  * An open pull request, as the poll read it.
