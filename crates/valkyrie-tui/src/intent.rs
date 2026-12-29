@@ -150,10 +150,29 @@ fn parts(intent: &Intent, t: &Theme, out: &mut Vec<Line<'static>>) {
     }
 }
 
-/// Whether `text`, the detail down to the end of `item`'s intent, runs past the foot
-/// of `pane`, which is padded a column a side.
-pub(crate) fn cut_off(item: &Item, text: &[Line<'static>], pane: Rect) -> bool {
-    if (item.intent.is_none() && item.intent_draft.is_none()) || pane.width <= 2 {
+/// What to say at the foot of `pane` when `text`, the detail before its notes, runs
+/// past it: `steps`, its last lines, are `item`'s steps, and its intent ends before
+/// `intent_end`. `I` opens the intent alone, so steps out of sight name what has both.
+pub(crate) fn cut_off(
+    item: &Item,
+    text: &[Line<'static>],
+    intent_end: usize,
+    steps: usize,
+    pane: Rect,
+) -> Option<String> {
+    let intent = item.intent.is_some() || item.intent_draft.is_some();
+    if steps > 0 && runs_past(text, pane) {
+        Some(format!("valk todo show {} has all of it", item.number))
+    } else if intent && runs_past(&text[..intent_end], pane) {
+        Some("I opens all of it".into())
+    } else {
+        None
+    }
+}
+
+/// Whether `text` runs past the foot of `pane`, which is padded a column a side.
+fn runs_past(text: &[Line<'static>], pane: Rect) -> bool {
+    if pane.width <= 2 {
         return false;
     }
     // Two rows under the pane: one could be the gap between two blocks.
@@ -166,8 +185,8 @@ pub(crate) fn cut_off(item: &Item, text: &[Line<'static>], pane: Rect) -> bool {
     drawn.content().iter().any(|c| c.symbol() != " ")
 }
 
-/// Says on the last row of `pane` that the intent goes on.
-pub(crate) fn draw_more(frame: &mut Frame, pane: Rect, t: &Theme) {
+/// Says on the last row of `pane` that the item goes on, and `what` shows the rest.
+pub(crate) fn draw_more(frame: &mut Frame, pane: Rect, what: &str, t: &Theme) {
     let row = Rect {
         y: pane.bottom().saturating_sub(1),
         height: pane.height.min(1),
@@ -175,7 +194,7 @@ pub(crate) fn draw_more(frame: &mut Frame, pane: Rect, t: &Theme) {
     };
     frame.render_widget(Clear, row);
     frame.render_widget(
-        Line::from("  … there's more: I opens all of it".fg(t.accent)),
+        Line::from(format!("  … there's more: {what}").fg(t.accent)),
         row,
     );
 }

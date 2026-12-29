@@ -2052,6 +2052,7 @@ impl Page {
             );
             let pieces = all.iter().any(|i| i.parent == Some(item.id));
             let steps = crate::work_steps::lines(item, pieces, self.steps.as_ref(), now, t);
+            let step_lines = steps.len();
             let at = text.len() - note_lines(item, now, t).len();
             text.splice(at..at, steps);
             // Its feature, under the title and state lines: drawn whole unless
@@ -2067,16 +2068,17 @@ impl Page {
             if !trees {
                 text.splice(at..at, chain_lines(item, *lane, all, sessions, boot, t));
             }
-            let said = text.len() - tail_lines(item, now, t).len();
-            let more = intent::cut_off(item, &text[..said], detail);
+            let intent_end = text.len() - tail_lines(item, now, t).len() - step_lines;
+            let steps_end = text.len() - note_lines(item, now, t).len();
+            let more = intent::cut_off(item, &text[..steps_end], intent_end, step_lines, detail);
             // A column's width from the rule `list_and_detail` drew.
             let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
             frame.render_widget(
                 Paragraph::new(text).block(pane).wrap(Wrap { trim: false }),
                 detail,
             );
-            if more {
-                intent::draw_more(frame, detail, t);
+            if let Some(what) = more {
+                intent::draw_more(frame, detail, &what, t);
             }
         }
         if let Some(Typing::Launch(form)) = &self.typing {
@@ -2852,6 +2854,42 @@ pub(crate) mod tests {
             text.contains("there's more: I opens all of it") && !text.contains("check 20"),
             "{text}"
         );
+
+        // Its steps (backlog #733) are under the intent, over the notes. Out of sight
+        // they count too, and `I` doesn't open them, so it names what shows both.
+        let mut stepped = one.clone();
+        stepped.intent_draft.as_mut().unwrap().done_when.truncate(1);
+        stepped.sessions = vec![3];
+        stepped.steps = Some(Default::default());
+        stepped.notes = vec![valkyrie_proto::ItemNote {
+            text: "left: nothing".into(),
+            ..Default::default()
+        }];
+        let text = screen(&stepped, true, 80, 40);
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("no {s}: {text}"));
+        assert!(at("keep tabs still") < at("Draft intent"), "{text}");
+        assert!(at("Draft intent") < at("Steps: none reported"), "{text}");
+        assert!(at("Steps: none reported") < at("left: nothing"), "{text}");
+        assert!(!text.contains("there's more"), "only notes follow: {text}");
+        let foot = |i: &Item| {
+            (10..40)
+                .map(|h| screen(i, true, 80, h))
+                .filter(|s| !s.contains("Steps: none reported"))
+                .collect::<Vec<_>>()
+        };
+        let cut = foot(&stepped);
+        assert!(cut.len() > 1);
+        for text in cut {
+            assert!(
+                text.contains("there's more: valk todo show 1 has all of it"),
+                "{text}"
+            );
+        }
+        // Without an intent, too.
+        stepped.intent_draft = None;
+        for text in foot(&stepped) {
+            assert!(text.contains("there's more: valk todo show 1"), "{text}");
+        }
 
         // Accepted: no answers left, the item's own footer back.
         one.intent = Some(draft);
