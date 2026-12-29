@@ -5196,6 +5196,76 @@ html.with-tabs .offline-banner {
   margin-top: 0;
 }
 
+/* What an item is for (#731), under your words: an agent's draft wears the accent. */
+.intent {
+  margin: var(--space-3) 0;
+}
+
+.item-read .intent {
+  margin: 0;
+}
+
+.intent-draft {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--accent);
+}
+
+.intent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.intent-by {
+  font-weight: 400;
+}
+
+.intent-say {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.intent dl,
+.intent ul {
+  margin: 0;
+}
+
+.intent dt {
+  margin-top: var(--space-2);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.intent dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.intent ul {
+  padding-left: 1.1em;
+}
+
+.intent .field {
+  margin-top: var(--space-3);
+}
+
+.intent-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.intent-write {
+  align-self: flex-start;
+}
+
 .item-dock {
   flex-direction: row;
 }

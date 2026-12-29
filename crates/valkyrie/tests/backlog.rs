@@ -938,6 +938,162 @@ fn agents_drop_and_reword_only_their_own_items() {
     drop(daemon);
 }
 
+/// Backlog #731: an agent's intent is a draft whatever it asks for, another agent is
+/// told it waits and not what it says, and it's in no brief until the user accepts it.
+#[test]
+fn an_agents_intent_reaches_no_brief_until_the_user_accepts_it() {
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: needs util-linux script for a human's terminal");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("valkyrie-intent-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("repo"), dir.join("out"));
+    for d in [&bin, &repo, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+    let git = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let run = |cmd: &str, name: &str| {
+        let o = out.join(name).display().to_string();
+        format!("{cmd} > {o}.tmp 2>&1; mv {o}.tmp {o}\n")
+    };
+    let agent = |who: &str, script: String| {
+        let at = bin.join(who);
+        std::fs::create_dir_all(&at).unwrap();
+        let file = at.join("claude");
+        std::fs::write(&file, format!("#!/bin/sh\n{script}exec sleep 60\n")).unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        file.display().to_string()
+    };
+    let author = agent(
+        "author",
+        [
+            run(
+                "valk todo intent 1 --set 'Why: SECRET\nDone when:\n- it opens'",
+                "a-set",
+            ),
+            run("valk todo intent 1", "a-read"),
+            run("yes | valk todo intent 1 --accept", "a-accept"),
+        ]
+        .concat(),
+    );
+    let other = agent(
+        "other",
+        [
+            run("valk todo show 1", "b-show"),
+            run("valk todo list --json", "b-list"),
+            run("valk todo note -i 1 found", "b-note"),
+            run("yes | valk todo intent 1 --discard", "b-discard"),
+        ]
+        .concat(),
+    );
+    // Started by a launch: it keeps the brief it was given.
+    std::fs::write(
+        bin.join("claude"),
+        format!(
+            "#!/bin/sh\nfor a; do :; done\nprintf '%s\\n' \"$a\" > {o}/brief.tmp; mv {o}/brief.tmp {o}/brief\nexec sleep 60\n",
+            o = out.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let human = |cmd: &str, name: &str| {
+        let line = run(cmd, name);
+        let (line, go) = common::after_setsid(line.trim_end());
+        let status = common::outside_session("setsid")
+            .args(["-f", "script", "-qec", &line, "/dev/null"])
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("VALK_SOCKET", dir.join("run/v.sock"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{cmd}");
+        drop(go);
+        wait_for(&out.join(name))
+    };
+    let read = |name: &str| wait_for(&out.join(name));
+
+    assert!(human("valk todo add 'Tabs'", "add").starts_with("#1 "));
+    human(
+        &format!("valk new --cwd {} -- {author}", repo.display()),
+        "new-a",
+    );
+    assert!(
+        read("a-set").contains("draft intent saved"),
+        "{}",
+        read("a-set")
+    );
+    assert!(read("a-read").contains("SECRET"), "its own words");
+    assert!(read("a-accept").contains("is for the user, not claude"));
+
+    human(
+        &format!("valk new --cwd {} -- {other}", repo.display()),
+        "new-b",
+    );
+    assert!(read("b-discard").contains("is for the user, not claude"));
+    for name in ["b-show", "b-list", "b-note"] {
+        assert!(!read(name).contains("SECRET"), "{name}: {}", read(name));
+    }
+    assert!(read("b-show").contains("draft intent by claude, not accepted yet"));
+
+    let launched = human("valk todo launch 1 --no-worktree", "launch1");
+    assert!(
+        launched.contains("its draft intent isn't accepted"),
+        "{launched}"
+    );
+    let brief = read("brief");
+    assert!(
+        !brief.contains("SECRET") && !brief.contains("intent"),
+        "{brief}"
+    );
+
+    let took = human("echo y | valk todo intent 1 --accept", "accept");
+    assert!(
+        took.contains("SECRET") && took.contains("intent accepted"),
+        "{took}"
+    );
+    human("valk todo return 1", "return");
+    std::fs::remove_file(out.join("brief")).unwrap();
+    human("valk todo launch 1 --no-worktree", "launch2");
+    let brief = read("brief");
+    assert!(
+        brief.contains("Why:\nSECRET\n\nDone when:\n- it opens\n"),
+        "{brief}"
+    );
+
+    // The user's own is accepted as it's saved, and reads back as it was written.
+    let mine = human(
+        "{ valk todo intent 1 --set 'Why: mine'; valk todo intent 1; }",
+        "mine",
+    );
+    assert!(
+        mine.contains("intent saved") && mine.contains("Why:\nmine\n"),
+        "{mine}"
+    );
+    drop(daemon);
+}
+
 /// Backlog #411: a session that makes its own worktree for the item it takes
 /// (a piece started while its PR waits on review) records it with `--checkout`,
 /// and shipping the item takes that worktree away as it does a launch's. Only a

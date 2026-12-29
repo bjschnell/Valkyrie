@@ -1,0 +1,18 @@
+[
+  { "name": "no list", "body": "Fix the crash.\n\nIt happens on start.", "checks": [] },
+  { "name": "a heading over bullets", "body": "Why it matters.\n\nDone when:\n- it opens\n- it closes", "checks": ["it opens", "it closes"] },
+  { "name": "text after the list isn't in it", "body": "Done when:\n- it opens\n\nThis is one piece of #7.\n- not a check", "checks": ["it opens"] },
+  { "name": "blank lines between bullets", "body": "Done when:\n\n- one\n\n- two", "checks": ["one", "two"] },
+  { "name": "a markdown heading, no colon", "body": "## Done when\n* one\n+ two", "checks": ["one", "two"] },
+  { "name": "bold", "body": "**Done when:**\n1. one\n2) two", "checks": ["one", "two"] },
+  { "name": "tick boxes", "body": "done when:\n- [ ] one\n- [x] two", "checks": ["one", "two"] },
+  { "name": "a bullet over two lines", "body": "Done when:\n- one goes\n  on here\n- two", "checks": ["one goes on here", "two"] },
+  { "name": "one line is one check, semicolons and all", "body": "The rest.\nDone when: A gets one note; B gets none.\nMore.", "checks": ["A gets one note; B gets none."] },
+  { "name": "bold on one line", "body": "**Done when:** it's merged", "checks": ["it's merged"] },
+  { "name": "mid-paragraph is left alone", "body": "No tests here. Done when: it has some.", "checks": [] },
+  { "name": "a bullet about it isn't one", "body": "- Done when is a list of checks\n- Done when: it reads", "checks": [] },
+  { "name": "a sentence that starts so isn't one", "body": "Done when you say it is.", "checks": [] },
+  { "name": "a heading over nothing, then a real one", "body": "Done when:\nsee below\n\nDone when:\n- one", "checks": ["one"] },
+  { "name": "said twice is one check", "body": "Done when:\n- It  opens\n- it opens", "checks": ["It opens"] },
+  { "name": "windows line ends", "body": "Done when:\r\n- one\r\n- two\r\n", "checks": ["one", "two"] }
+]

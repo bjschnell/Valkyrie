@@ -3,6 +3,7 @@
 //! fit a terminal; the selected item's detail beside or below it.
 
 use crate::edit::LineEdit;
+use crate::intent::{self, Accepts};
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use crate::{fit, next_key};
@@ -15,8 +16,8 @@ use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 use valkyrie_proto::flow::{FlowState, Panel, Seen, flow};
 use valkyrie_proto::{
-    AgentState, Feature, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem, LaunchOffer,
-    PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
+    AgentState, Feature, Intent, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem,
+    LaunchOffer, PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -717,6 +718,8 @@ pub(crate) struct Page {
     pub(crate) typing: Option<Typing>,
     /// `x` was pressed once on this item: deleting has no undo, so it takes two.
     pub(crate) armed: Option<u32>,
+    /// `D` was pressed once on this item's draft intent, likewise.
+    pub(crate) discarding: Option<u32>,
     /// `B` was pressed once on this item with an agent running on it: sending it
     /// back stops that agent, so it takes two.
     pub(crate) returning: Option<u32>,
@@ -828,6 +831,12 @@ impl Page {
         self.reading && self.narrow()
     }
 
+    /// The selected item's text is on screen: beside the list, or opened over it.
+    /// Flow has no detail.
+    fn shows_detail(&self) -> bool {
+        self.filter != Filter::Flow && (self.reading || !self.narrow())
+    }
+
     /// One pane with a detail to open: under 100 columns, as last drawn. Flow has
     /// no detail.
     fn narrow(&self) -> bool {
@@ -870,6 +879,14 @@ pub(crate) enum Do {
     Reviews(u32, bool),
     /// Somewhere else in its lane, or back in priority order: `ItemChange::Place`.
     Place(u32, PlaceAt),
+    /// The item's intent, its draft if one waits, in your editor.
+    EditIntent(u32),
+    /// Accepts (`true`) or throws away the draft that was on screen.
+    SettleIntent {
+        id: u32,
+        draft: Box<Intent>,
+        accept: bool,
+    },
     Delete(u32),
     Add {
         kind: ItemKind,
@@ -1187,6 +1204,9 @@ impl Page {
             if key != b"x" {
                 self.armed = None;
             }
+            if key != b"D" {
+                self.discarding = None;
+            }
             if key != b"B" {
                 self.returning = None;
             }
@@ -1379,7 +1399,22 @@ impl Page {
                 Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
             }
             b"L" => Do::Say(format!("#{num} has no folder yet: pick one in the web app")),
-            b"a" if item.status == ItemStatus::Proposed => Do::Status(id, ItemStatus::Open),
+            b"a" if Accepts::of(item) == Some(Accepts::Item) => Do::Status(id, ItemStatus::Open),
+            b"a" if Accepts::of(item) == Some(Accepts::Intent) => {
+                intent::settle(item, true, self.shows_detail(), false)
+            }
+            b"D" => {
+                let armed = self.discarding.take() == Some(id);
+                let shown = self.shows_detail();
+                if item.intent_draft.is_some() && shown && !armed {
+                    self.discarding = Some(id);
+                }
+                intent::settle(item, false, shown, armed)
+            }
+            b"I" if item.closed() => {
+                Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
+            }
+            b"I" => Do::EditIntent(id),
             b"s" if item.status == ItemStatus::Open || item.agent_filed() => {
                 Do::Status(id, ItemStatus::Shipped)
             }
@@ -1610,6 +1645,22 @@ impl Page {
                     .collect()
             }
             (None, None) => [hint(" n ", "new "), hint(" / ", "search ")].concat(),
+        };
+        // A draft intent on screen: its answers, and which of the two `a` accepts.
+        let hints = match here {
+            Some((lane, item)) if self.typing.is_none() && !self.search.typing => {
+                let shown = !in_flow && (self.reading || !narrow);
+                let first = match live(item, sessions, boot) {
+                    Some(_) if !taken_only(item, sessions, boot) => "open ",
+                    _ if *lane == Lane::Review => "relaunch ",
+                    _ => "launch ",
+                };
+                match intent::keys(item, first).filter(|_| shown) {
+                    Some(keys) => keys.map(|(k, w)| hint(k, w)).concat(),
+                    None => hints,
+                }
+            }
+            _ => hints,
         };
         let around = if self.typing.is_some() || self.search.typing {
             ""
@@ -1869,12 +1920,17 @@ impl Page {
             if !trees {
                 text.splice(at..at, chain_lines(item, *lane, all, sessions, boot, t));
             }
+            let said = text.len() - tail_lines(item, now, t).len();
+            let more = intent::cut_off(item, &text[..said], detail);
             // A column's width from the rule `list_and_detail` drew.
             let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
             frame.render_widget(
                 Paragraph::new(text).block(pane).wrap(Wrap { trim: false }),
                 detail,
             );
+            if more {
+                intent::draw_more(frame, detail, t);
+            }
         }
         if let Some(Typing::Launch(form)) = &self.typing {
             let waits = all
@@ -2408,6 +2464,14 @@ fn detail_lines(
             out.push(Line::from(format!(" {l}").fg(t.fg)));
         }
     }
+    out.extend(intent::lines(item, now, t));
+    out.extend(tail_lines(item, now, t));
+    out
+}
+
+/// What the detail ends with: the files and the last notes.
+fn tail_lines(item: &Item, now: u64, t: &Theme) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
     for a in &item.attachments {
         let name = a
             .file_name()
@@ -2483,6 +2547,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -2557,6 +2623,90 @@ mod tests {
         assert!(page.keys(b"\x1b", &rows, &[], 7).is_empty());
         assert!(!page.reading && page.at_list());
         assert_eq!(page.keys(b"\x1b", &rows, &[], 7), [Do::Close]);
+    }
+
+    /// An intent (backlog #731) reads under the item's words, and the footer names
+    /// which of the two `a` accepts. Without one the page is as it was.
+    #[test]
+    fn a_draft_intent_shows_with_its_answers_and_an_item_without_one_is_as_it_was() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let t = crate::theme::DRACULA;
+        let screen = |one: &Item, reading: bool, w: u16, h: u16| -> String {
+            let rows = rows(std::slice::from_ref(one), &[], 7);
+            let page = Page {
+                reading,
+                ..Page::default()
+            };
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|f| page.draw(f, &rows, std::slice::from_ref(one), &[], 7, 60_000, &t))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let lines: Vec<String> = buffer
+                .content()
+                .chunks(w as usize)
+                .map(|r| r.iter().map(|c| c.symbol()).collect())
+                .collect();
+            lines.join("\n")
+        };
+        let mut one = item(1, 1);
+        one.body = "keep tabs still".into();
+        let plain = screen(&one, true, 80, 40);
+        assert!(plain.contains("↩ launch  L with…  e edit  s ship  N note"));
+        assert!(!plain.contains("ntent"), "{plain}");
+
+        let draft = valkyrie_proto::Intent {
+            why: "you lose your place".into(),
+            done_when: vec!["the tab stays".into(), "it holds after a restart".into()],
+            by: "claude".into(),
+            ..Default::default()
+        };
+        one.intent_draft = Some(draft.clone());
+        let text = screen(&one, true, 80, 40);
+        for said in [
+            "Draft intent by claude",
+            "a accepts it · I edits it · D discards it",
+            "Why",
+            "- it holds after a restart",
+            "↩ launch  a accept intent  I edit intent  D discard intent  e edit",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        assert!(!text.contains("Not doing"), "an empty part: {text}");
+        assert!(!text.contains("there's more"), "{text}");
+        // The narrow list hasn't shown it, so its footer offers no answer to it.
+        assert!(!screen(&one, false, 80, 40).contains("accept intent"));
+        assert!(screen(&one, false, 160, 40).contains("a accept intent"));
+
+        // Proposed too: `a` is the item's, and says so.
+        one.status = ItemStatus::Proposed;
+        let text = screen(&one, true, 80, 40);
+        assert!(
+            text.contains("a accept item  I edit intent  D discard intent  e edit  d drop item"),
+            "{text}"
+        );
+        assert!(text.contains("accept the item first (a), then this"));
+
+        // Too long for the screen: it says so, and what opens the rest.
+        one.status = ItemStatus::Open;
+        one.intent_draft.as_mut().unwrap().done_when =
+            (1..=20).map(|n| format!("check {n}")).collect();
+        let text = screen(&one, true, 80, 24);
+        assert!(
+            text.contains("there's more: I opens all of it") && !text.contains("check 20"),
+            "{text}"
+        );
+
+        // Accepted: no answers left, the item's own footer back.
+        one.intent = Some(draft);
+        one.intent_draft = None;
+        let text = screen(&one, true, 80, 40);
+        assert!(text.contains("Intent by claude, accepted by you · I edits it"));
+        assert!(
+            text.contains("L with…") && !text.contains("Draft"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2952,6 +3102,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,

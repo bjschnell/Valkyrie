@@ -659,3 +659,105 @@ describe("an open card", () => {
     expect(changes()).toEqual([[1, { do: "status", status: "open" }]]);
   });
 });
+
+describe("an intent", () => {
+  const DRAFT = { why: "You lose your place", done_when: ["the tab stays", "it holds after a restart"], by: "claude", session: 7, boot: 1, at: S - 240 };
+  const show = async (more: object) => {
+    await open({ items: [it_(1, "Tabs jump", { body: "keep tabs still", ...more })] });
+    await tap("Tabs jump");
+  };
+  /** Its own page, as a phone opens it from Needs you. */
+  const alone = async (more: object, edit = false) => {
+    page = await openPage({ size: "phone" } as never);
+    await page.push(page.home, { t: "items", items: [it_(1, "Tabs jump", { body: "keep tabs still", ...more })] });
+    const { ItemPage } = await import("./Backlog");
+    await page.show(<ItemPage id={1} host="" edit={edit} />);
+  };
+  const press = async (name: string) => (await page.user.click(button(name)!), await page.pass());
+
+  it("isn't mentioned on an item without one", async () => {
+    await show({});
+    expect(card()!.textContent).not.toMatch(/intent/i);
+    expect(button("Launch")).toBeTruthy();
+  });
+
+  it("waits as a draft, and is accepted as it was read", async () => {
+    await show({ intent_draft: DRAFT });
+    const text = card()!.textContent!;
+    for (const said of ["Draft intent", "by claude · 4m ago", "Agents don't see it until you accept it.", "Why", "You lose your place", "the tab stays", "the agent won't see it"]) expect(text).toContain(said);
+    expect(text).not.toContain("Not doing");
+    await press("Accept intent");
+    expect(changes()).toEqual([[1, { do: "accept_intent", draft: DRAFT }]]);
+    await page.push(page.home, { t: "items", items: [it_(1, "Tabs jump", { intent: DRAFT })] });
+    expect(card()!.textContent).toContain("written by claude, accepted by you");
+    expect(button("Accept intent")).toBeNull();
+    expect(card()!.textContent).not.toContain("won't see it");
+  });
+
+  it("isn't accepted with its item, and the button says which", async () => {
+    await alone({ status: "proposed", by: "claude", intent_draft: DRAFT });
+    expect(button("Accept intent")).toBeNull();
+    expect(button("Accept")).toBeNull();
+    expect(page.text()).toContain("Accept the item first, then this.");
+    await press("Accept item");
+    await settle();
+    expect(changes()).toEqual([[1, { do: "status", status: "open" }]]);
+  });
+
+  it("is discarded on the second press", async () => {
+    await show({ intent_draft: DRAFT });
+    await press("Discard intent");
+    expect(changes()).toEqual([]);
+    await press("Discard for good");
+    expect(changes()).toEqual([[1, { do: "discard_intent", draft: DRAFT }]]);
+  });
+
+  it("is edited in place, a check a line, and saving settles the draft", async () => {
+    await show({ intent_draft: DRAFT });
+    await press("Edit intent");
+    expect(button("Launch")).toBeNull();
+    const checks = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Done when, one check a line" });
+    expect(checks.value).toBe("the tab stays\nit holds after a restart");
+    fireEvent.change(checks, { target: { value: "the tab stays\n- a new one lands last" } });
+    // Closing the card keeps what's typed.
+    await tap("Tabs jump");
+    await tap("Tabs jump");
+    await press("Save intent");
+    expect(changes()).toEqual([[1, { do: "intent", draft: DRAFT, intent: { why: "You lose your place", see: "", done_when: ["the tab stays", "a new one lands last"], not_doing: [], assumed: [], by: "", boot: 0, at: 0 } }]]);
+    expect(button("Launch")).toBeTruthy();
+  });
+
+  it("asks again when the draft changed under the form", async () => {
+    await show({ intent_draft: DRAFT });
+    await press("Edit intent");
+    fireEvent.change(screen.getByRole("textbox", { name: "Why" }), { target: { value: "Mine" } });
+    const newer = { ...DRAFT, why: "Theirs, later" };
+    await page.push(page.home, { t: "items", items: [it_(1, "Tabs jump", { intent_draft: newer })] });
+    await press("Save intent");
+    expect(changes()).toEqual([]);
+    expect(page.toast()).toContain("claude changed the draft meanwhile");
+    await press("Save intent");
+    expect(changes()).toMatchObject([[1, { do: "intent", draft: newer, intent: { why: "Mine" } }]]);
+  });
+
+  it("is read on a phone, where an item without one opens its form", async () => {
+    await alone({ intent_draft: DRAFT });
+    expect(page.text()).toContain("You lose your place");
+    expect(button("Accept intent")).toBeTruthy();
+    // Discarded: it's still the page being read.
+    await page.push(page.home, { t: "items", items: [it_(1, "Tabs jump")] });
+    expect(button("Launch")).toBeTruthy();
+    closePage();
+    await alone({ intent_draft: DRAFT }, true);
+    expect(button("Save")).toBeTruthy();
+    expect(button("Write an intent")).toBeNull();
+  });
+
+  it("is started from the item's Edit page", async () => {
+    await alone({});
+    await press("Write an intent");
+    fireEvent.change(screen.getByRole("textbox", { name: "Why" }), { target: { value: "Mine" } });
+    await press("Save");
+    expect(changes()).toMatchObject([[1, { do: "intent", intent: { why: "Mine" } }]]);
+  });
+});

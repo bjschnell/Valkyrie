@@ -22,6 +22,7 @@ mod far;
 mod features;
 mod flow;
 mod history;
+mod intent;
 mod job_proposals;
 mod jobs;
 mod keys;
@@ -227,6 +228,7 @@ pub async fn run(
                 "A proposal was still open in your editor and wasn't accepted"
             }
             Edited::Reword { .. } => "A policy was still open in your editor and wasn't saved",
+            Edited::Intent { .. } => "An intent was still open in your editor and wasn't saved",
             Edited::MoveSummary { .. } => "A chat's move summary was still open in your editor",
         };
         eprintln!("{what}; what you wrote goes to {}", e.path.display());
@@ -4140,7 +4142,7 @@ impl App {
             ("1-9", "answer the selected ask with that choice"),
             ("a · d", "accept or allow · reject or deny"),
             ("x", "close, after a second x"),
-            ("r", "rename"),
+            ("r · I", "rename · a backlog item's intent, in your editor"),
             (
                 "f · F",
                 "watch a session or stop · Watch: them side by side",
@@ -4211,7 +4213,7 @@ impl App {
             ("z", "zoom"),
             ("/", "find a session"),
             ("p", "pane menu"),
-            ("r", "rename"),
+            ("r · I", "rename · a backlog item's intent, in your editor"),
             ("b", "backlog"),
             ("d", "decisions"),
             ("D", "its docs and files, beside it"),
@@ -7435,6 +7437,8 @@ impl App {
                 let still = match e.what {
                     Edited::Doc { .. } | Edited::MoveSummary { .. } => "",
                     Edited::Proposal { .. } => ", so it's still up for review",
+                    Edited::Intent { draft: Some(_), .. } => ", so the draft still waits",
+                    Edited::Intent { draft: None, .. } => "",
                     Edited::Reword { .. } => ", so it reads as it did",
                 };
                 // An editor that forks into the background ends at once, unchanged.
@@ -7444,6 +7448,9 @@ impl App {
                 Edited::Doc { key, base } => self.save_doc(key, base, text, Some(e.path)).await,
                 what @ Edited::Proposal { .. } => self.accept_edited(what, text, e.path).await,
                 what @ Edited::Reword { .. } => self.reword(what, text, e.path).await,
+                Edited::Intent { id, number, draft } => {
+                    self.save_intent(id, number, draft, text, e.path).await
+                }
                 Edited::MoveSummary { chat } => {
                     let _ = std::fs::remove_file(&e.path);
                     match self.move_dialog().filter(|d| d.chat == chat) {
@@ -7886,6 +7893,8 @@ impl App {
                     false => format!("no second agent reviews #{}'s pull requests", item.number),
                 });
             }
+            Do::EditIntent(id) => self.edit_intent(id).await,
+            Do::SettleIntent { id, draft, accept } => self.settle_intent(id, draft, accept).await?,
             Do::Place(id, to) => {
                 let change = ItemChange::Place { to };
                 let (item, _) = self.client.change_item(id, change).await?;
@@ -11932,6 +11941,7 @@ fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
         Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
         Door::Pr { .. } => "open PR",
         Door::Doc { .. } => "read plan",
+        Door::Item { .. } if m.kind == MoveKind::Approve => "read intent",
         Door::Item { .. } => "show item",
         Door::Session { .. } | Door::Resume { .. } => "open",
     }
@@ -13165,6 +13175,13 @@ enum Edited {
     /// The summary a chat's move starts on (backlog #497), back into its
     /// dialog.
     MoveSummary { chat: SessionId },
+    /// An item's intent (backlog #731), saved as you leave it. `draft`: the agent's
+    /// that it opened with, which that settles.
+    Intent {
+        id: u32,
+        number: u32,
+        draft: Option<Box<valkyrie_proto::Intent>>,
+    },
 }
 
 /// Your editor as a command, the file to come after it: `$VISUAL`, else
@@ -17601,6 +17618,8 @@ mod tests {
                             filed_by: None,
                             unaccepted: false,
                             via_plan: None,
+                            intent: None,
+                            intent_draft: None,
                             mine: false,
                             reviews: None,
                             pr_closed: false,
@@ -17658,6 +17677,8 @@ mod tests {
                 filed_by: None,
                 unaccepted: false,
                 via_plan: None,
+                intent: None,
+                intent_draft: None,
                 mine: false,
                 reviews: None,
                 pr_closed: false,
@@ -17836,6 +17857,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -21298,6 +21321,8 @@ mod tests {
             filed_by: None,
             unaccepted: false,
             via_plan: None,
+            intent: None,
+            intent_draft: None,
             mine: false,
             reviews: None,
             pr_closed: false,
