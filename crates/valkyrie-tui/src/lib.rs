@@ -14654,9 +14654,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An agent's new backlog proposal pops up as a toast that names how to answer
-    /// it; `b` in tab mode opens the backlog on it. The setting turns it off.
-    /// Asked for once per change, and never of an item without any (#733).
+    /// Steps are asked for once per change, and never of an item without any (#733).
     #[tokio::test]
     async fn the_backlog_reads_the_selected_items_steps() {
         let dir = std::env::temp_dir().join(format!("valk-tui-steps-{}", std::process::id()));
@@ -14685,6 +14683,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An agent's new backlog proposal pops up as a toast that names how to answer
+    /// it; `b` in tab mode opens the backlog on it. The setting turns it off.
     #[tokio::test]
     async fn a_new_backlog_proposal_pops_up() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-pop-{}", std::process::id()));
