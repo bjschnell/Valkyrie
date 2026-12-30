@@ -58,10 +58,19 @@ fn clean(new: &Intent) -> Result<Intent> {
     })
 }
 
-/// Refuses unless `seen` is the draft that waits on `item`.
+/// Refuses unless `seen` is the draft that waits on `item`. Its `boot` isn't
+/// compared: it's over 2^53, so a browser sends back a rounded one (#755).
 fn same_draft(item: &Item, seen: &Intent) -> Result<()> {
+    let same = |draft: &Intent| {
+        let boot = draft.boot;
+        *draft
+            == Intent {
+                boot,
+                ..seen.clone()
+            }
+    };
     match &item.intent_draft {
-        Some(draft) if draft == seen => Ok(()),
+        Some(draft) if same(draft) => Ok(()),
         Some(_) => bail!(
             "#{}'s draft intent changed since you read it: read it again",
             item.number
@@ -280,6 +289,81 @@ mod tests {
         );
         assert_eq!(taken.intent.unwrap().by, "claude");
         assert!(accept(&b, id, read).is_err(), "nothing waits");
+    }
+
+    /// A browser holds whole numbers exactly up to 2^53, and a daemon's boot is in
+    /// nanoseconds, so the draft comes back with another one (#755).
+    #[test]
+    fn a_draft_read_in_a_browser_is_accepted_edited_and_discarded() {
+        const BOOT: u64 = 1_798_613_516_703_613_457;
+        let dir = Temp::new();
+        let b = Backlog::new(&dir.0);
+        let id = add(&b, "one", None).id;
+        let read = |text: &str| {
+            let item = b.draft_intent(id, &intent(text), "claude", Some(4), BOOT, 5);
+            let mut draft = item.unwrap().intent_draft.unwrap();
+            draft.boot = draft.boot as f64 as u64;
+            assert_ne!(draft.boot, BOOT, "rounded, as a browser does");
+            draft
+        };
+        let discard = |draft: Intent| {
+            let draft = Box::new(draft);
+            b.change(id, &ItemChange::DiscardIntent { draft }, 9)
+        };
+        let results = [
+            ("accept", accept(&b, id, read("a"))),
+            ("edit", save(&b, id, intent("better"), Some(read("b")))),
+            ("discard", discard(read("c"))),
+        ];
+        let refused: Vec<_> = results
+            .iter()
+            .filter_map(|(what, r)| Some(format!("{what}: {}", r.as_ref().err()?)))
+            .collect();
+        assert!(refused.is_empty(), "{refused:#?}");
+
+        // One that really changed is still refused: its words, its author, or when.
+        let draft = read("d");
+        let changed = [
+            Intent {
+                why: "x".into(),
+                ..draft.clone()
+            },
+            Intent {
+                see: "x".into(),
+                ..draft.clone()
+            },
+            Intent {
+                done_when: vec!["x".into()],
+                ..draft.clone()
+            },
+            Intent {
+                not_doing: vec!["x".into()],
+                ..draft.clone()
+            },
+            Intent {
+                assumed: vec!["x".into()],
+                ..draft.clone()
+            },
+            Intent {
+                by: "codex".into(),
+                ..draft.clone()
+            },
+            Intent {
+                at: 6,
+                ..draft.clone()
+            },
+        ];
+        for other in changed {
+            for refused in [
+                accept(&b, id, other.clone()),
+                save(&b, id, intent("edited"), Some(other.clone())),
+                discard(other.clone()),
+            ] {
+                let err = refused.unwrap_err().to_string();
+                assert!(err.contains("changed since"), "{other:?}: {err}");
+            }
+        }
+        assert!(discard(draft).is_ok(), "it still waited");
     }
 
     #[test]
