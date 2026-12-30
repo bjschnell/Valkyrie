@@ -1,0 +1,32 @@
+# Reruns the failed jobs of a run that failed only because a macOS runner froze: about
+# one Intel macOS job in ten in late December 2026, at any step, even before our code
+# is built. On main that leaves edge unpublished until the next push.
+#
+# A timeout on a step doesn't help: the runner enforces it, and a frozen one doesn't.
+# It doesn't answer the job's own timeout either, so GitHub drops it 5 minutes later.
+# scripts/rerun_stalled.py tells a stall from a failure, and stops after two reruns.
+name: rerun-stalled
+
+on:
+  workflow_run:
+    workflows: [test, edge, release, release-please]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    # A run whose only unfinished job stalled ends as cancelled, not failed.
+    if: contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The default branch's script, whatever branch the run was for.
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: scripts/rerun_stalled.py "$RUN"
