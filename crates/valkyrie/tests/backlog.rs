@@ -1281,7 +1281,6 @@ fn a_step_keeps_its_proof_across_a_daemon_restart() {
     second.kill().unwrap();
     second.wait().unwrap();
     for said in [
-        "reproduce: not reported",
         "failing-test: failed, as it should (by ",
         "    $ sh -c 'echo boom; exit 4'",
         "    not seen passing yet",

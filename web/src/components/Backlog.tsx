@@ -42,6 +42,8 @@ import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { FeatureReviews } from "./Reviews";
 import { IntentFields, useIntent } from "./Intent";
+import { mockupWaits } from "../lib/mockup";
+import { useMockup } from "./Mockup";
 import { Whose } from "./Whose";
 import { WorkSteps } from "./WorkSteps";
 import { usePageKeys } from "../lib/pageKeys";
@@ -848,6 +850,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
     });
   const who = (by: string) => (by === "human" ? "you" : by);
   const intent = useIntent(item, host);
+  const mockup = useMockup(item, host);
   // With a draft intent on it too, which of the two this accepts (#731).
   const acceptWord = item.intent_draft ? "Accept item" : "Accept";
 
@@ -925,6 +928,8 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
         <>
           {!panel && item.body && item.body !== item.title && <p className="decision-body">{item.body}</p>}
           {!panel && intent.section}
+          {!panel && mockup.section}
+          {!panel && mockup.dock}
           {(item.attachments ?? []).map((a) => (
             <div key={a} className="item-file">
               <Clip /> {base(a)}
@@ -986,7 +991,9 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       )}
     </>
   );
-  const buttons = intent.dock ?? (
+  // Where the item is read, a waiting mockup's answers are its buttons (#734); on the
+  // board's card they're beside the pictures, and the card keeps its own.
+  const buttons = intent.dock ?? (panel ? mockup.dock : null) ?? (
     <>
     {item.intent_draft && actions.includes("launch") && <p className="intent-say">The draft intent isn't accepted, so the agent won't see it.</p>}
     <div className="card-actions">
@@ -1100,7 +1107,12 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
     </div>
     </>
   );
-  return { details, buttons, intent: intent.section, where, at, chain, group, now };
+  return { details, buttons, asks: (
+      <>
+        {intent.section}
+        {mockup.section}
+      </>
+    ), where, at, chain, group, now };
 }
 
 /**
@@ -1230,10 +1242,10 @@ function ItemReader({ id, host, order, onClose }: { id: number; host: string; or
 }
 
 /** An item's own page, where there's no board beside it: its form, or the item to read
- * when it carries an intent (#731) or nobody could reproduce it (#735), which the form
- * doesn't show. */
+ * when it carries an intent (#731), a mockup waits on it (#734) or nobody could reproduce
+ * it (#735), which the form doesn't show. */
 export function ItemPage({ id, host, edit }: { id: number | null; host: string; edit: boolean }) {
-  const has = useApp((s) => itemsOn(s, host).some((i) => i.id === id && (i.intent || i.intent_draft || i.steps?.unreproduced)));
+  const has = useApp((s) => itemsOn(s, host).some((i) => i.id === id && (i.intent || i.intent_draft || mockupWaits(i) || i.steps?.unreproduced)));
   // It stays to be read once its draft is discarded.
   const read = useRef(false);
   read.current = !edit && (read.current || has);
@@ -1244,7 +1256,7 @@ function ItemRead({ item, host, order }: { item: Item; host: string; order?: Ord
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
   const lane = laneOf(item, sessions, boot);
-  const { details, buttons, intent, where, chain, now } = useItem({ item, lane, host, open: true, order, panel: true });
+  const { details, buttons, asks, where, chain, now } = useItem({ item, lane, host, open: true, order, panel: true });
   return (
     <>
       <main className={`launcher item-read state-${where.state}`}>
@@ -1260,7 +1272,7 @@ function ItemRead({ item, host, order }: { item: Item; host: string; order?: Ord
           {lane !== "done" && chain && <div className="row-chain">{chain}</div>}
         </div>
         {item.body && item.body !== item.title && <Markdown text={item.body} />}
-        {intent}
+        {asks}
         <div>{details}</div>
       </main>
       <footer className="dock item-read-dock">{buttons}</footer>

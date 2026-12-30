@@ -3,11 +3,12 @@
 //! stop. What counts as missing is `valkyrie_proto::bug_steps::missing`'s to say.
 
 use serde_json::Value;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use valkyrie_context::backlog::Backlog;
 use valkyrie_context::lifecycle::{self, Turn};
 use valkyrie_proto::bug_steps::{Missing, missing};
-use valkyrie_proto::{Item, StepKind};
+use valkyrie_proto::{Item, ItemKind, StepKind};
 
 /// On a main-thread `Stop` of a turn that did work and didn't end on a question,
 /// `block` with what `item` is missing added, or that alone. Never on the stop right
@@ -32,7 +33,8 @@ pub fn join(
         return block;
     }
     let Some(item) = item() else { return block };
-    let Some(asks) = due_for(&item, backlog) else {
+    let cwd = payload["cwd"].as_str().map(std::path::PathBuf::from);
+    let Some(asks) = due_for(&item, cwd.as_deref(), backlog) else {
         return block;
     };
     let text = text(&item, &asks);
@@ -48,14 +50,19 @@ pub fn join(
 }
 
 /// What `item` is missing and nobody was asked for, now counted as asked.
-fn due_for(item: &Item, backlog: &Backlog) -> Option<Vec<Missing>> {
+fn due_for(item: &Item, cwd: Option<&Path>, backlog: &Backlog) -> Option<Vec<Missing>> {
     // Read from disk, where the hook's asks are kept too. A daemon that keeps its
     // backlog elsewhere has another item by this number, or none.
     let kept = backlog.get(item.id).ok()?;
     if kept.created != item.created || kept.closed() {
         return None;
     }
-    let mut asks = missing(kept.kind, &backlog.steps(item.id).ok()?.steps);
+    let recorded = backlog.steps(item.id).ok()?;
+    let missing = |ui| missing(kept.kind, &recorded.steps, &recorded.answers, ui);
+    // The branch is read only where that would add something to ask.
+    let ui = missing(true) != missing(false)
+        && cwd.is_some_and(|c| crate::ui_work::drew_since(&kept, c, backlog));
+    let mut asks = missing(ui);
     let kinds: Vec<StepKind> = asks.iter().map(Missing::kind).collect();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     let new = backlog.ask_steps(item.id, &kinds, now).ok()?;
@@ -65,8 +72,12 @@ fn due_for(item: &Item, backlog: &Backlog) -> Option<Vec<Missing>> {
 
 fn text(item: &Item, asks: &[Missing]) -> String {
     let mut out = format!(
-        "Valkyrie: #{} is a bug, and this isn't on record for it yet. Record each, or say why not:",
-        item.number
+        "Valkyrie: #{} {}, and this isn't on record for it yet. Record each, or say why not:",
+        item.number,
+        match item.kind {
+            ItemKind::Bug => "is a bug",
+            _ => "changes a screen or layout",
+        }
     );
     for ask in asks {
         out += "\n- ";
@@ -75,6 +86,11 @@ fn text(item: &Item, asks: &[Missing]) -> String {
             Missing::FailingTest => "The test that fails without the fix: `valk todo step failing-test -- <the command for that one test>`, then the same command once it passes: `valk todo step tests -- <command>`. If a test can't cover it, or the fix is in and can't easily be taken out for one run, say so in a line: `valk todo step failing-test --skip \"<why>\"`.".to_owned(),
             Missing::Tests { again: Some(command) } => format!(
                 "The test that failed, passing now. Run the same command, or it isn't matched to the failure: `valk todo step tests -- {command}`. If it can't pass yet, `valk todo step tests --skip \"<why>\"`."
+            ),
+            Missing::Mockup => format!("What the new screen or layout looks like, for the user to approve: {}", crate::ui_work::MAKE_ONE),
+            Missing::Screenshots { before, .. } => format!(
+                "{} once it's built: `valk todo step screenshots --image before=<file> --image after=<file>`. A new screen has no before: give the after and say so with `--note`. If there's nothing to show, `valk todo step screenshots --skip \"<why>\"`.",
+                if *before { "The screen as it is now" } else { "The screen before and after," }
             ),
             Missing::Tests { again: None } => "Its tests passing: `valk todo step tests -- <command>`.".to_owned(),
         };
@@ -87,7 +103,7 @@ fn text(item: &Item, asks: &[Missing]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use valkyrie_proto::{ItemKind, NewItem, NewStep, StepOutcome, StepProof};
+    use valkyrie_proto::{NewItem, NewStep, StepOutcome, StepProof};
 
     const WORKED: Option<Turn> = Some(Turn {
         wrapped: true,
@@ -175,6 +191,43 @@ mod tests {
         let (text, _) = at.stop(WORKED, None, json!({}));
         assert!(text.unwrap().contains("step tests -- cargo test tabs`"));
         assert_eq!(at.stop(WORKED, None, json!({})).0, None);
+    }
+
+    #[test]
+    fn a_new_screen_without_its_mockup_or_screenshots_is_asked_for_once() {
+        use valkyrie_context::ui_rule::Drew;
+        let screen = Drew {
+            file: true,
+            marks: 1,
+        };
+        let at = At::new("screen", ItemKind::Feature);
+        let id = at.2.id;
+        let here = json!({"cwd": at.0});
+        assert_eq!(at.stop(WORKED, None, here.clone()).0, None, "no UI");
+        at.1.draw(id, screen, 2).unwrap();
+        let (text, p) = at.stop(WORKED, None, here.clone());
+        let text = text.unwrap();
+        for said in ["changes a screen", "step mockup --image", "--image before="] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        assert_eq!(
+            p["valk_continued"]["missing"],
+            json!(["mockup", "screenshots"])
+        );
+        assert_eq!(at.stop(WORKED, None, here.clone()).0, None);
+
+        // Told as it started, then said to be small: nothing at the stop.
+        let at = At::new("small", ItemKind::Feature);
+        at.1.draw(id, screen, 2).unwrap();
+        assert!(at.1.tell_drawing(id, 2).unwrap().is_some());
+        let small = NewStep {
+            kind: StepKind::Mockup,
+            outcome: StepOutcome::Skipped,
+            note: "small fix".into(),
+            ..Default::default()
+        };
+        at.1.record_step(id, &small, "claude", None, 3).unwrap();
+        assert_eq!(at.stop(WORKED, None, here).0, None);
     }
 
     #[test]

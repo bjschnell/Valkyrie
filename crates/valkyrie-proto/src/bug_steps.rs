@@ -3,7 +3,9 @@
 //! app reads the pair the same way (web/src/lib/bugSteps.ts).
 
 use crate::backlog::{Item, ItemKind};
-use crate::work_step::{StepKind, StepOutcome, StepProof, StepState, WorkStep, stands};
+use crate::work_step::{
+    StepApproval, StepKind, StepOutcome, StepProof, StepState, WorkStep, stands,
+};
 use serde::{Deserialize, Serialize};
 
 /// How the test that failed did when the same command was last run.
@@ -99,6 +101,13 @@ pub enum Missing {
     Tests {
         again: Option<String>,
     },
+    /// UI work nobody made a mockup for (backlog #734).
+    Mockup,
+    /// Which of the two are there already.
+    Screenshots {
+        before: bool,
+        after: bool,
+    },
 }
 
 impl Missing {
@@ -107,17 +116,27 @@ impl Missing {
             Self::Reproduce => StepKind::Reproduce,
             Self::FailingTest => StepKind::FailingTest,
             Self::Tests { .. } => StepKind::Tests,
+            Self::Mockup => StepKind::Mockup,
+            Self::Screenshots { .. } => StepKind::Screenshots,
         }
     }
 }
 
 /// What an item of `kind` with `steps` is missing. The one place that says so: each
-/// kind of work adds its own here.
-pub fn missing(kind: ItemKind, steps: &[WorkStep]) -> Vec<Missing> {
-    match kind {
+/// kind of work adds its own here. `ui`: it was seen drawing a new screen or layout,
+/// which any kind of item can.
+pub fn missing(
+    kind: ItemKind,
+    steps: &[WorkStep],
+    answers: &[StepApproval],
+    ui: bool,
+) -> Vec<Missing> {
+    let mut out = match kind {
         ItemKind::Bug => bug(steps),
         _ => Vec::new(),
-    }
+    };
+    out.extend(crate::mockup::missing(steps, answers, ui));
+    out
 }
 
 fn bug(steps: &[WorkStep]) -> Vec<Missing> {
@@ -284,11 +303,14 @@ mod tests {
     #[test]
     fn a_bug_is_missing_what_nothing_shows() {
         let kinds = |steps: &[WorkStep]| -> Vec<StepKind> {
-            let missing = missing(ItemKind::Bug, steps);
+            let missing = missing(ItemKind::Bug, steps, &[], false);
             missing.iter().map(Missing::kind).collect()
         };
         assert_eq!(kinds(&[]), [Reproduce, FailingTest]);
-        assert!(missing(ItemKind::Feature, &[]).is_empty(), "bugs only");
+        assert!(
+            missing(ItemKind::Feature, &[], &[], false).is_empty(),
+            "bugs only"
+        );
 
         let failed = run(1, FailingTest, "cargo test tabs", 101, "a");
         let again = Some("cargo test tabs".to_owned());
@@ -305,7 +327,11 @@ mod tests {
             let want = [Missing::Tests {
                 again: again.clone(),
             }];
-            assert_eq!(missing(ItemKind::Bug, &steps), want, "{steps:?}");
+            assert_eq!(
+                missing(ItemKind::Bug, &steps, &[], false),
+                want,
+                "{steps:?}"
+            );
         }
         let passed = run(2, Tests, "cargo test tabs", 0, "b");
         assert!(kinds(&[failed.clone(), passed]).is_empty());

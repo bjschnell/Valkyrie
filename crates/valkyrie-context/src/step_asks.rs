@@ -11,6 +11,14 @@ impl Backlog {
     /// Those of `kinds` nobody was asked for yet on item `id`, now marked as asked.
     /// An error is a reason not to ask: uncounted, it could go on forever.
     pub fn ask_steps(&self, id: u32, kinds: &[StepKind], now: u64) -> Result<Vec<StepKind>> {
+        let keys: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+        let new = self.ask_once(id, &keys, now)?;
+        let kinds = kinds.iter().copied();
+        Ok(kinds.filter(|k| new.contains(&k.as_str())).collect())
+    }
+
+    /// Those of `keys` nobody was told yet on item `id`, now marked as told.
+    pub(crate) fn ask_once<'a>(&self, id: u32, keys: &[&'a str], now: u64) -> Result<Vec<&'a str>> {
         self.get(id)?;
         let dir = self.steps_dir(id);
         let path = dir.join("asked.json");
@@ -21,10 +29,10 @@ impl Backlog {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
         };
-        let new = |k: &&StepKind| !asked.contains_key(k.as_str());
-        let new: Vec<StepKind> = kinds.iter().filter(new).copied().collect();
+        let new = |k: &&&str| !asked.contains_key(**k);
+        let new: Vec<&str> = keys.iter().filter(new).copied().collect();
         if !new.is_empty() {
-            asked.extend(new.iter().map(|k| (k.as_str().to_owned(), now)));
+            asked.extend(new.iter().map(|k| ((*k).to_owned(), now)));
             valkyrie_proto::ensure_private_dir(&dir)?;
             crate::write_atomic(&path, &format!("{}\n", serde_json::to_string(&asked)?))?;
         }

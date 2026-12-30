@@ -1364,10 +1364,17 @@ pub fn hook(agent: &str, ambient: bool, with_skill: bool) {
             text
         }
         (_, "PreToolUse") => {
-            let parts: Vec<String> = [edit_warning(&payload, &cwd), file_decisions(&payload, &cwd)]
-                .into_iter()
-                .flatten()
-                .collect();
+            let backlog = valkyrie_proto::state_dir().join("backlog");
+            let backlog = valkyrie_context::backlog::Backlog::new(backlog);
+            let ui = crate::ui_work::before_edit(&payload, &cwd, crate::hook::my_item, &backlog);
+            let parts: Vec<String> = [
+                edit_warning(&payload, &cwd),
+                file_decisions(&payload, &cwd),
+                ui,
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
             if parts.is_empty() {
                 return;
             }

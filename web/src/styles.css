@@ -5262,6 +5262,58 @@ html.with-tabs .offline-banner {
   margin-top: var(--space-2);
 }
 
+/* A mockup waiting on you (#734): its pictures as wide as they go, a phone's narrower. */
+.mockup-new {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
+
+.mockup-shots {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.mockup-shots figure,
+.mockup-shots p {
+  margin: 0;
+}
+
+.mockup-shots p {
+  font-size: var(--text-sm);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.mockup-shots a {
+  color: var(--accent);
+}
+
+.mockup-shots img {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+}
+
+.mockup-shots .tall img {
+  max-width: min(100%, 260px);
+}
+
+.mockup-shots figcaption {
+  margin-top: var(--space-05);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+/* On a phone the two answers fill the dock. */
+@media (max-width: 559px) {
+  .mockup-dock button {
+    flex: 1;
+  }
+}
+
 .intent-write {
   align-self: flex-start;
 }

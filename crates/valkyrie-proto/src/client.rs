@@ -1592,14 +1592,14 @@ impl Client {
         }
     }
 
-    /// The user's answer to a step on an item.
+    /// The user's answer to a step on an item, and how its agent hears of it.
     pub async fn answer_step(
         &self,
         id: u32,
         step: u32,
         approved: bool,
         comment: String,
-    ) -> Result<crate::Item> {
+    ) -> Result<(crate::Item, Option<String>)> {
         match self
             .request(|req| ClientMsg::AnswerStep {
                 req,
@@ -1610,7 +1610,7 @@ impl Client {
             })
             .await?
         {
-            Reply::Item { item, .. } => Ok(*item),
+            Reply::Item { item, note } => Ok((*item, note)),
             other => bail!("unexpected reply: {other:?}"),
         }
     }

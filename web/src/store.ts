@@ -2482,6 +2482,14 @@ export async function itemSteps(id: number, host: string = HOME): Promise<StepsO
   return { steps: reply.steps, answers: reply.answers, moved: reply.moved };
 }
 
+/** Approves the mockup recorded as `step`, or says what should change; what the agent
+ * hears of it, in words. Refused once there's a newer one. */
+export async function answerMockup(id: number, step: number, approved: boolean, comment: string, host: string = HOME): Promise<string> {
+  const reply = await need(host).request({ t: "answer_step", id, step, approved, comment });
+  if (reply.t !== "item") throw new Error("unexpected reply");
+  return reply.note ?? "";
+}
+
 /** An image one of an item's steps kept, by its stored name, for an `<img>`. */
 export async function stepPicture(item: number, name: string, host: string = HOME): Promise<string> {
   const token = get().token;

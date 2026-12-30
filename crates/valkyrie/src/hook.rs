@@ -676,7 +676,7 @@ fn my_turn() -> Option<valkyrie_context::lifecycle::Turn> {
 /// The backlog item this session is on (`ClientMsg::MyItem`), asked of the daemon
 /// that runs it. Blocking, and quick to give up: none, and the stop is read in
 /// its cwd as before.
-fn my_item() -> Option<valkyrie_proto::Item> {
+pub(crate) fn my_item() -> Option<valkyrie_proto::Item> {
     let socket = std::env::var_os("VALK_SOCKET")?;
     let frame = valkyrie_proto::codec::encode(&ClientMsg::MyItem { req: 1 }).ok()?;
     let body =

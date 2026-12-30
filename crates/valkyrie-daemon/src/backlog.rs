@@ -46,6 +46,7 @@ pub(crate) type Items = Arc<Vec<Item>>;
 fn own_moves(items: &[Item]) -> Vec<valkyrie_proto::Move> {
     let mut moves = valkyrie_context::moves::drafts(items);
     moves.extend(valkyrie_context::unreproduced::waiting(items));
+    moves.extend(valkyrie_context::mockups::waiting(items));
     moves
 }
 
@@ -1431,6 +1432,8 @@ impl Registry {
         self.orchestrators.locked().launched(&item, &items, info.id);
         tracing::info!(id, session = info.id, "launched a backlog item");
         self.refresh_items();
+        // Its brief said what the user made of the mockup.
+        self.mockup_heard(&item);
         Ok(reply)
     }
 }

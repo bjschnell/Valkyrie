@@ -40,11 +40,28 @@ impl Registry {
         peer: Option<Peer>,
     ) -> Result<Reply> {
         self.vouch(peer, "answering a step")?;
+        self.answered(id, step, approved, comment)
+    }
+
+    /// `answer_step` once it's known to be the user's.
+    pub(crate) fn answered(
+        &self,
+        id: u32,
+        step: u32,
+        approved: bool,
+        comment: &str,
+    ) -> Result<Reply> {
         let backlog = self.backlog.locked();
         let item = backlog.answer_step(id, step, approved, comment, now_secs())?;
         drop(backlog);
         tracing::info!(id, step, approved, "step answered");
-        Ok(self.with_steps(item))
+        let note = self.mockup_note(&item);
+        let mut reply = self.with_steps(item);
+        if let Reply::Item { note: said, .. } = &mut reply {
+            *said = note;
+        }
+        self.tell_mockups();
+        Ok(reply)
     }
 
     fn with_steps(&self, item: Item) -> Reply {

@@ -297,6 +297,9 @@ pub struct ItemSteps {
     /// read it through `Item::unreproduced`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unreproduced: Option<crate::bug_steps::Unreproduced>,
+    /// The mockup that stands, answered or not (backlog #734).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mockup: Option<crate::mockup::Mockup>,
 }
 
 /// The record that speaks for `kind`: the newest, except that one whose command
@@ -360,9 +363,17 @@ impl Item {
         let of = |k: StepKind| steps.stands.iter().find(|s| s.kind == k);
         // Nothing to fix or test once it can't be reproduced.
         let ended = of(StepKind::Reproduce).is_some_and(|s| s.state == StepState::Couldnt);
+        // The failing test shows the bug by itself, as `bug_steps::missing` has it.
+        let shown = of(StepKind::FailingTest).is_some_and(|s| s.state == StepState::Passed);
+        let due = |k: StepKind| match k {
+            StepKind::Reproduce if shown => false,
+            // A mockup says it's UI work, so what was built from it is due.
+            StepKind::Screenshots if steps.mockup.is_some() => true,
+            k => expected.contains(&k),
+        };
         let rows = StepKind::ALL.into_iter().filter_map(|k| match of(k) {
             Some(s) => Some((k, Some(s.clone()))),
-            None => (expected.contains(&k) && !ended).then_some((k, None)),
+            None => (due(k) && !ended).then_some((k, None)),
         });
         StepsShown::Rows(rows.collect())
     }
@@ -510,8 +521,37 @@ mod tests {
                 count: steps.len() as u32,
                 stands: standing(steps),
                 unreproduced: None,
+                mockup: crate::mockup::standing(steps, &[], &[]),
             });
         };
+        let kinds = |item: &Item| -> Vec<StepKind> {
+            let StepsShown::Rows(rows) = item.steps_shown(false) else {
+                panic!("rows");
+            };
+            rows.into_iter().map(|(k, _)| k).collect()
+        };
+        // The failing test shows the bug, so how it was reproduced isn't due (#735).
+        set(&mut item, &[run(1, StepKind::FailingTest, Some(101))]);
+        assert_eq!(kinds(&item), [StepKind::FailingTest, StepKind::Tests]);
+        set(&mut item, &[run(1, StepKind::FailingTest, Some(0))]);
+        assert_eq!(kinds(&item)[0], StepKind::Reproduce, "it showed no bug");
+        // A mockup has screenshots due (#734).
+        let mut mockup = WorkStep {
+            id: 1,
+            kind: StepKind::Mockup,
+            proof: vec![StepProof::Link {
+                url: "https://e.com".into(),
+            }],
+            ..Default::default()
+        };
+        set(&mut item, std::slice::from_ref(&mockup));
+        assert!(kinds(&item).contains(&StepKind::Screenshots));
+        mockup.outcome = StepOutcome::Skipped;
+        set(&mut item, &[mockup]);
+        assert!(
+            !kinds(&item).contains(&StepKind::Screenshots),
+            "a small fix"
+        );
         set(&mut item, &[run(1, StepKind::Tests, Some(0))]);
         let StepsShown::Rows(rows) = item.steps_shown(false) else {
             panic!("rows");
