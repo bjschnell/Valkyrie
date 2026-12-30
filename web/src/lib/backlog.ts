@@ -299,7 +299,7 @@ export interface Stands {
 }
 
 export interface RowState {
-  state: "needs_input" | "blocked" | "stopped" | "working" | "review_ready" | "idle" | "exited";
+  state: "needs_input" | "blocked" | "stopped" | "working" | "review" | "review_ready" | "idle" | "exited";
   word: string;
 }
 
@@ -322,10 +322,10 @@ export function rowState(
     case "working":
       return { state: "working", word: "running" };
     case "waiting":
-      if (item.pr && !item.pr_closed) return { state: "review_ready", word: `PR #${item.pr.split("/").pop()} open` };
+      if (item.pr && !item.pr_closed) return { state: "review", word: `PR #${item.pr.split("/").pop()} open` };
       return { state: "working", word: "waiting" };
     case "review":
-      return { state: "review_ready", word: "to review" };
+      return { state: "review", word: "to review" };
     case "done":
       return { state: "review_ready", word: "merged" };
   }
@@ -700,7 +700,8 @@ export function pieceState(item: Item, lane: Lane, items: Item[], next: boolean,
     blocked: "blocked",
     stopped: "stopped",
     working: "working",
-    review_ready: "review",
+    review: "review",
+    review_ready: "done",
     idle: "open",
     exited: "done",
   };

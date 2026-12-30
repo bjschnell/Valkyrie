@@ -229,6 +229,8 @@ fn news(
         let word = match b.state {
             // Finished or partway, its agent stopped, and what's next is this one's call.
             FlowState::Stopped | FlowState::Review => "stopped",
+            // Merged, it ships by itself or by the user: nothing for the orchestrator.
+            FlowState::NeedsYou if b.stage == flow::FlowStage::Done => continue,
             FlowState::NeedsYou => "waits",
             FlowState::Blocked => "blocked",
             FlowState::Working | FlowState::Waiting | FlowState::Done => continue,
@@ -933,6 +935,55 @@ mod tests {
         assert!(!from_piece());
         w.registry.sessions.locked().remove(&lead.info().id);
         assert!(from_piece(), "its orchestrator is gone");
+    }
+
+    /// Backlog #757: every session a move in Needs you comes from shows it, and one its
+    /// orchestrator has doesn't. A chat has no say in it.
+    #[tokio::test]
+    async fn whose_move_a_session_is_agrees_with_needs_you() {
+        use valkyrie_proto::Stand;
+        let w = World::new("orchestrate-stands");
+        let r = &w.registry;
+        let root = w.item(None, &[]);
+        let (one, alone) = (w.item(Some(root), &[]), w.item(None, &[]));
+        let (lead, piece, own) = (w.on(root), w.on(one), w.resumable(alone));
+        // Needs you as it's pushed, then the list a client reads.
+        let stand = |s: &Session| {
+            r.refresh_items();
+            let all = (r.compute_queue(), r.compute_moves(), Vec::new());
+            r.queue.send_replace(Arc::new(all));
+            let list = r.standing();
+            let got = list.iter().find(|i| i.id == s.id).unwrap().stand;
+            for l in list.iter().filter(|l| l.stand != Some(Stand::Working)) {
+                let key = r.get(l.id).unwrap().key();
+                let moved = r.queue.borrow().1.iter().any(|m| m.from.contains(&key));
+                assert!(!moved || l.stand == Some(Stand::NeedsYou), "{l:?}");
+            }
+            got.unwrap()
+        };
+        let asks = |s: &Arc<Session>| {
+            work(s);
+            let ends = json!({"hook_event_name": "Stop", "last_assistant_message": "Shall I?"});
+            s.hook("claude", 1, ends);
+            r.reclassify(s);
+        };
+        assert_eq!(stand(&own), Stand::Resting, "nothing for the user");
+        asks(&own);
+        assert_eq!(stand(&own), Stand::NeedsYou);
+        asks(&piece);
+        assert_eq!(stand(&piece), Stand::Waiting, "its orchestrator has it");
+        r.sessions.locked().remove(&lead.id);
+        assert_eq!(stand(&piece), Stand::NeedsYou, "its orchestrator is gone");
+        work(&own);
+        assert_eq!(stand(&own), Stand::Working);
+        stop(&own);
+        r.reclassify(&own);
+        let ship = ItemChange::Status {
+            status: ItemStatus::Shipped,
+        };
+        let now = crate::session::now_ms() / 1000;
+        r.backlog.locked().change(alone, &ship, now).unwrap();
+        assert_eq!(stand(&own), Stand::Done);
     }
 
     /// Backlog #592: a wrap-up's "merge PR #12" is nobody's move until the poll read

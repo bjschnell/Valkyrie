@@ -19,9 +19,9 @@ const stalled = { stage: "building", side: "stalled", line: "stalled: uncommitte
 const live = (state: string, more: object = {}) => agent(7, { status: { state }, ...more });
 it.each([
   // Finished, with no pull request: its agent there, then gone.
-  ["to review", "done", {}, live("review_ready")],
-  ["to review", "done", {}, live("idle")],
-  ["to review", "done", {}, null],
+  ["to review", "idle", {}, live("review_ready")],
+  ["to review", "idle", {}, live("idle")],
+  ["to review", "idle", {}, null],
   // Ended partway.
   ["stopped", "interrupted", {}, live("interrupted")],
   ["stopped", "interrupted", {}, live("stale")],

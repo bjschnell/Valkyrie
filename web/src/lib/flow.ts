@@ -2,6 +2,7 @@
 // each feature is an orchestrator with a branch for every piece under way, each item
 // on its own is one branch, and every branch runs through the same four stages.
 import type { Item, PieceReview, QueueItem, SessionInfo, Stage, WatchedPr } from "../proto";
+import { movedOn } from "./tiles";
 import { agentFiled, features, itemNo, kept, lane, liveSession, order, refFrom, rowState, waitingOn, type Stands } from "./backlog";
 
 /** Finished pieces a feature still draws; the rest are a count. */
@@ -245,7 +246,16 @@ export function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch
     detail,
     since,
   });
+  // Merged and not shipped yet is yours, as Needs you has it, while the agent that did
+  // it rests on it. With pieces open it ships after them, by itself.
+  const toShip = (): Branch | null => {
+    if (!live || closed(item) || !stillOn(item, live.id, seen) || midTurn(live, false, seen) || movedOn(item, live, seen)) return null;
+    if (seen.items.some((i) => i.parent === item.id && i.id !== item.id && !closed(i))) return null;
+    return made(DONE, "needs", `ship #${item.number ?? item.id}`, live.status.since_ms);
+  };
   if (closed(item) || item.pr_merged) {
+    const ship = toShip();
+    if (ship) return ship;
     const word = item.status === "shipped" ? "Shipped" : item.status === "dropped" ? "Dropped" : "Merged";
     return made(DONE, "done", word, item.updated * 1000);
   }
@@ -256,7 +266,7 @@ export function branch(item: Item, live: SessionInfo | null, seen: Seen): Branch
   const work = on?.work ?? null;
   // The checked stage, then the PR, are facts; the wrap-up is what it said.
   const stage = work?.stage ? FOLD[work.stage] : openPr ? PR_OPEN : wrap?.stage ? FOLD[wrap.stage] : BUILDING;
-  if (stage === DONE) return made(DONE, "done", "Merged");
+  if (stage === DONE) return toShip() ?? made(DONE, "done", "Merged");
   const review = reviewOf(item, seen);
   const ofPr = (): [FlowState, string] | null => {
     if (!openPr) return null;

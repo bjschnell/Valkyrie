@@ -64,6 +64,11 @@ impl App {
             .map(|v| v.id)
             .chain(self.queue.iter().map(|q| q.session));
         ids.find_map(|id| tab.iter().find(|i| is(i, id)).copied())
+            // One that waits on you with its turn over isn't in the queue (backlog #757).
+            .or_else(|| {
+                let mine = |i: &&usize| self.sessions[**i].lit(false);
+                tab.iter().find(mine).copied()
+            })
             .unwrap_or(tab[0])
     }
 

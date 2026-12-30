@@ -7,14 +7,14 @@
 //! tabs and splits stay as they are.
 
 use crate::edit::LineEdit;
-use crate::theme::{state_icon, state_word};
+use crate::theme::{stand_icon, stand_word};
 use crate::{App, answerable, fit, next_key, now_ms};
 use ratatui::layout::Rect;
 use ratatui::style::{self, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::collections::HashMap;
-use valkyrie_proto::{AgentState, BOARD_MAX, SessionId, SessionInfo};
+use valkyrie_proto::{BOARD_MAX, SessionId, SessionInfo};
 
 /// Under this many columns the tiles stack; from it, two go side by side.
 const SIDE_BY_SIDE: u16 = 100;
@@ -416,19 +416,15 @@ impl App {
     ) {
         let t = self.settings.theme;
         let width = area.width.saturating_sub(2) as usize;
-        let state = if s.exited.is_some() {
-            AgentState::Exited
-        } else {
-            s.status.state
-        };
-        let color = t.state(state);
+        let stand = s.stands();
+        let color = t.stand(stand);
         let tab = self
             .sessions
             .iter()
             .position(|x| x.id == s.id)
             .filter(|&i| i < 9)
             .map_or(String::new(), |i| format!("{} ", i + 1));
-        let word = format!("  {}", state_word(state));
+        let word = format!("  {}", stand_word(stand, s.status.state));
         let room = width.saturating_sub(tab.len() + 2 + word.chars().count());
         let mut name = fit(&s.name, room).fg(t.fg).bold();
         if s.auto_name {
@@ -437,7 +433,7 @@ impl App {
         let mut head = Line::from(vec![
             if focused { "▌" } else { " " }.fg(t.accent).bold(),
             tab.fg(t.muted),
-            format!("{} ", state_icon(state, spin)).fg(color),
+            format!("{} ", stand_icon(stand, spin)).fg(color),
             name,
             word.fg(color),
         ]);

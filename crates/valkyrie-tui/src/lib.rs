@@ -78,7 +78,7 @@ use settings::{Field, Settings, TabSide, TabStyle};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use theme::{Theme, state_icon, state_word};
+use theme::{Theme, stand_icon, stand_word, state_icon, state_word};
 use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use valkyrie_proto::client::{Client, DaemonInfo, Pushes};
@@ -87,7 +87,7 @@ use valkyrie_proto::{
     AgentState, AgentStatus, ClientBuild, CloseAct, CloseOut, Color, CursorShape, Decision, Item,
     ItemChange, KeptItem, Modes, NewItem, Pane, QueueItem, ReviewAction, Row, RunReport,
     ScreenUpdate, ScrollAnchor, ServerMsg, SessionId, SessionInfo, ShippedItem, Side, Size,
-    SpawnSpec, Style,
+    SpawnSpec, Stand, Style,
 };
 
 /// Ctrl-] — detach from the attached session, whatever the keys page maps.
@@ -551,6 +551,8 @@ struct Attached {
     title: Option<String>,
     exited: Option<Option<i32>>,
     status: Option<AgentStatus>,
+    /// Whose move it is, as the last session list had it; `None` once `status` is newer.
+    stand: Option<Stand>,
     /// Screen width, for copying wrapped rows.
     cols: u16,
     /// Scrolled back into history; `None` shows the live screen.
@@ -598,6 +600,7 @@ impl Attached {
             title: None,
             exited: None,
             status,
+            stand: None,
             cols: 0,
             scroll: None,
             selection: None,
@@ -1001,6 +1004,10 @@ impl App {
                 self.restore(anchor);
                 for id in self.pane_ids() {
                     let status = self.sessions_status(id);
+                    let stand = self.sessions.iter().find(|s| s.id == id).and_then(|s| {
+                        let now = status.as_ref().is_some_and(|q| q.seq == s.status.seq);
+                        now.then(|| s.stands())
+                    });
                     // A shell's name follows the agent in its foreground.
                     let name = self
                         .sessions
@@ -1009,6 +1016,7 @@ impl App {
                         .map(|s| (s.name.clone(), s.auto_name));
                     if let Some(pane) = self.pane_mut(id) {
                         pane.status = status;
+                        pane.stand = stand;
                         if let Some((name, auto)) = name {
                             pane.name = name;
                             pane.auto_name = auto;
@@ -9765,12 +9773,13 @@ impl App {
         frame.render_widget(block, area);
 
         let status = &session.status;
-        let color = t.state(status.state);
+        let stand = session.stands();
+        let color = t.stand(stand);
         let mut head = vec![Line::from(vec![
             format!(
                 "{} {}",
-                state_icon(status.state, 0),
-                state_word(status.state)
+                stand_icon(stand, 0),
+                stand_word(stand, status.state)
             )
             .fg(color)
             .bold(),
@@ -10328,8 +10337,10 @@ impl App {
         self.tabs()
             .iter()
             .map(|tab| {
-                tab.iter()
-                    .any(|&i| self.queue.iter().any(|q| q.session == self.sessions[i].id))
+                tab.iter().any(|&i| {
+                    let s = &self.sessions[i];
+                    s.lit(self.queue.iter().any(|q| q.session == s.id))
+                })
             })
             .collect()
     }
@@ -10556,12 +10567,13 @@ impl App {
             let s = &self.sessions[self.face(tab)];
             let here = Some(i) == attached;
             let cursor = self.tab_mode && here;
-            let (state, label) = match s.exited {
-                None => (s.status.state, state_word(s.status.state)),
-                Some(_) => (AgentState::Exited, "exited"),
+            let stand = s.stands();
+            let label = match s.exited {
+                None => stand_word(stand, s.status.state),
+                Some(_) => "exited",
             };
-            let color = t.state(state);
-            let queued = self.queue.iter().any(|q| q.session == s.id);
+            let color = t.stand(stand);
+            let queued = s.lit(self.queue.iter().any(|q| q.session == s.id));
             // A split tab says how many panes it has, and `⊡` once zoomed here.
             let panes = if tab.len() > 1 {
                 let mark = if here && self.is_zoomed() {
@@ -10591,7 +10603,7 @@ impl App {
                 _ => {
                     let name_color = if queued { color } else { t.fg };
                     let icon = if minimal {
-                        format!("{} ", state_icon(state, spin))
+                        format!("{} ", stand_icon(stand, spin))
                     } else {
                         String::new()
                     };
@@ -10628,7 +10640,7 @@ impl App {
                 ),
                 s.report.is_some(),
                 label,
-                state_icon(state, spin),
+                stand_icon(stand, spin),
                 color,
                 width - 1,
                 t,
@@ -10803,12 +10815,13 @@ impl App {
             } else {
                 String::new()
             };
-            let (state, label) = match s.exited {
-                None => (s.status.state, state_word(s.status.state)),
-                Some(_) => (AgentState::Exited, "exited"),
+            let stand = s.stands();
+            let label = match s.exited {
+                None => stand_word(stand, s.status.state),
+                Some(_) => "exited",
             };
-            let color = t.state(state);
-            let queued = self.queue.iter().any(|q| q.session == s.id);
+            let color = t.stand(stand);
+            let queued = s.lit(self.queue.iter().any(|q| q.session == s.id));
             let width = rect.width as usize;
             let number = if i < 9 {
                 format!("{} ", i + 1)
@@ -10823,7 +10836,7 @@ impl App {
                 ),
                 _ => {
                     let icon = if minimal {
-                        format!("{} ", state_icon(state, spin))
+                        format!("{} ", stand_icon(stand, spin))
                     } else {
                         String::new()
                     };
@@ -10865,7 +10878,7 @@ impl App {
                 ),
                 s.report.is_some(),
                 label,
-                state_icon(state, spin),
+                stand_icon(stand, spin),
                 color,
                 width - 1,
                 t,
@@ -11218,7 +11231,7 @@ fn tab_width(s: &SessionInfo, panes: usize, minimal: bool) -> u16 {
         .report
         .as_ref()
         .map_or_else(|| program(s).width(), |r| r.width());
-    let detail = 1 + split + lead + 5 + state_word(s.status.state).width();
+    let detail = 1 + split + lead + 5 + stand_word(s.stands(), s.status.state).width();
     (name.max(detail) as u16 + 1).clamp(TAB_MIN, TAB_MAX)
 }
 
@@ -12064,7 +12077,7 @@ fn record_row(
     t: &Theme,
 ) -> Line<'static> {
     let mut line = inbox_row(
-        (AgentState::Idle, 0),
+        (Stand::Resting, 0),
         (None, name, false),
         Path::new(""),
         text,
@@ -12109,7 +12122,7 @@ const INBOX_TEXT: usize = 16;
 /// line leaves (#686); the repo (faint) goes before the line where it all fits. The
 /// path, command and adapter are the detail's, not the row's.
 fn inbox_row(
-    (state, spin): (AgentState, usize),
+    (stand, spin): (Stand, usize),
     (tab, name, auto): (Option<usize>, &str, bool),
     cwd: &Path,
     text: Vec<Span<'static>>,
@@ -12128,7 +12141,7 @@ fn inbox_row(
     let mut spans = vec![
         " ".into(),
         format!("{tab} ").fg(t.dim()),
-        format!("{} ", state_icon(state, spin)).fg(t.state(state)),
+        format!("{} ", stand_icon(stand, spin)).fg(t.stand(stand)),
     ];
     let used: usize = spans.iter().map(Span::width).sum();
     let age = format!(" {age:>4} ");
@@ -12204,7 +12217,7 @@ fn inbox_queue_row(
         text.push(report.clone().fg(t.secondary()));
     }
     inbox_row(
-        (s.state, spin),
+        (Stand::of(s.state), spin),
         (tab, &q.name, q.auto_name),
         &q.cwd,
         text,
@@ -12295,7 +12308,7 @@ fn inbox_session_row(
         text.push(overlap.clone().fg(t.secondary()));
     }
     inbox_row(
-        (state, spin),
+        (s.stands(), spin),
         (tab, &s.name, s.auto_name),
         &s.cwd,
         text,
@@ -12378,9 +12391,10 @@ fn attached_bar(
             );
         }
         (None, Some(s)) => {
-            let color = t.state(s.state);
+            let stand = view.stand.unwrap_or_else(|| Stand::of(s.state));
+            let color = t.stand(stand);
             spans.push(
-                format!(" {} {} ", state_icon(s.state, 0), state_word(s.state))
+                format!(" {} {} ", stand_icon(stand, 0), stand_word(stand, s.state))
                     .fg(color)
                     .bold(),
             );
@@ -13703,6 +13717,7 @@ mod tests {
             origin: None,
             moved_to: Vec::new(),
             started_by: None,
+            stand: None,
         }
     }
 
@@ -16306,7 +16321,7 @@ mod tests {
             let state = (AgentState::Working, 0);
             let cwd = Path::new("/r").join(repo);
             let line = inbox_row(
-                state,
+                (Stand::of(state.0), state.1),
                 (Some(0), name, false),
                 &cwd,
                 text,
@@ -19138,7 +19153,10 @@ mod tests {
         assert!(layout.hidden_before.count == 0 && layout.more_before.is_none());
         assert_eq!(after.count, 20 - layout.tabs.len());
         assert!(!after.needs);
-        // One far off to the right asks.
+        // One's finished turn waits on you (backlog #757), then another asks.
+        app.sessions[18].stand = Some(Stand::NeedsYou);
+        assert!(app.tab_layout(area).hidden_after.needs);
+        app.sessions[18].stand = None;
         app.queue = vec![queued(19)];
         let layout = app.tab_layout(area);
         assert!(layout.hidden_after.needs);

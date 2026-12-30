@@ -2805,6 +2805,7 @@ impl Session {
             origin: state.origin.clone(),
             moved_to: state.moved_to.clone(),
             started_by: state.started_by,
+            stand: None,
         }
     }
 

@@ -1256,7 +1256,8 @@ html.with-tabs .offline-banner {
 }
 
 /* A session's state is a round dot (#250): filled when it waits on you (ask,
-   stuck, done), outlined when it doesn't (running, quiet). Records are squares. */
+   stuck) or its item is finished, outlined when it doesn't (running, waiting, quiet).
+   Whose move it is comes from the daemon (#757). Records are squares. */
 .state-icon {
   --state: var(--idle);
   flex: none;
@@ -1268,6 +1269,7 @@ html.with-tabs .offline-banner {
 }
 
 .state-icon.state-text-working,
+.state-icon.state-text-review,
 .state-icon.state-text-idle,
 .state-icon.state-text-exited {
   background: none;
@@ -1293,6 +1295,8 @@ html.with-tabs .offline-banner {
 .state-text-review_ready { --state: var(--done); color: var(--done); }
 .state-text-working,
 .state-text-paused { --state: var(--working); color: var(--working); }
+/* In review isn't finished, so it's quiet, not green (#757). */
+.state-text-review { --state: var(--idle); color: var(--idle); }
 .state-text-idle,
 .state-text-exited { --state: var(--idle); color: var(--idle); }
 
@@ -4325,7 +4329,7 @@ html.with-tabs .offline-banner {
 .piece-blocked { --state: var(--blocked); }
 .piece-stopped { --state: var(--interrupted); }
 .piece-working { --state: var(--working); }
-.piece-review,
+.piece-review { --state: var(--idle); }
 .piece-done { --state: var(--done); }
 .piece-next { --state: var(--fg); }
 .piece-open { --state: var(--muted); }
@@ -4998,6 +5002,7 @@ html.with-tabs .offline-banner {
 }
 
 /* Beside its dot, a state nothing has happened to reads as a word, not a color. */
+.item-row .state-text-review,
 .item-row .state-text-idle,
 .item-row .state-text-exited {
   color: var(--soft);
@@ -9285,7 +9290,7 @@ html.with-tabs .composer-phone {
 }
 .flow-play { fill: var(--muted); }
 /* What's to review, on both; then the Features track's own marks (#484). */
-.flow-review { --state: var(--done); }
+.flow-review { --state: var(--idle); }
 .flow-node.flow-review .flow-ring {
   fill: var(--page);
   stroke: var(--state);

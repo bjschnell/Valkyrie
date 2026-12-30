@@ -19,6 +19,7 @@ import { useLook } from "../lib/theme";
 import { Chevron, Eye, Gear, Grip, Plus } from "./icons";
 import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
+import { lit, standing } from "../lib/stand";
 import { ConnectionPill, StateIcon } from "./bits";
 import { EmptyState } from "./states";
 import { EntryRow, isBatch, isMove, isRecord, MoveRow, openFailed, openMove, RecordRow, triage, useAttention } from "./Attention";
@@ -725,6 +726,8 @@ function SessionRow({
   const now = useApp((st) => st.now);
   const queued = useApp((st) => (host === HOME ? st.queue : (st.hosts[host]?.queue ?? [])).some((q) => q.session === s.id));
   const state = s.exited !== null ? "exited" : s.status.state;
+  const { look, word } = standing(s);
+  const bright = lit(s, queued);
   const resets = resetsAt(s.status, now);
   // Where the row is while a finger drags it; null when it rests.
   const [drag, setDrag] = useState<number | null>(null);
@@ -769,7 +772,7 @@ function SessionRow({
       </button>
       <button
         aria-current={current || undefined}
-        className={`row ${queued ? "queued" : ""} ${picked ? "picked" : ""} ${current ? "current" : ""} ${drag !== null ? "dragging" : ""}`}
+        className={`row ${bright ? "queued" : ""} ${picked ? "picked" : ""} ${current ? "current" : ""} ${drag !== null ? "dragging" : ""}`}
         style={x ? { transform: `translateX(${x}px)` } : undefined}
         onPointerDown={(e) => {
           swallow.current = false;
@@ -802,10 +805,10 @@ function SessionRow({
         }}
       >
         <span className="row-n">{n || ""}</span>
-        <StateIcon state={state} />
+        <StateIcon state={look} word={word} />
         <span className="row-main">
           <span
-            className={`row-name state-text-${queued ? state : "plain"}`}
+            className={`row-name state-text-${bright ? look : "plain"}`}
           >
             {s.name}
           </span>
@@ -815,7 +818,7 @@ function SessionRow({
             {program(s)} ·{" "}
             {state === "exited"
               ? `exited ${s.exited ?? ""}`
-              : stateLabel(state)}
+              : word}
             {(() => {
               const said = wrapShown(s.status.state, s.wrap, s.work) ?? s.status.summary;
               return said ? ` · ${said}` : "";
