@@ -154,7 +154,8 @@ fn what_was_said_is_found_summarized_and_resumed() {
         "[]\n"
     );
     talked(&w);
-    w.until("valk ls", "  done  ");
+    // Its turn ended: with nothing for the user, `valk ls` says idle, as before it began.
+    w.until("valk ls", "The zeppelin route is in.");
     let hit = w.until("valk search zeppelin", "helper");
     assert!(hit.contains("zeppelin"), "{hit}");
     let json: Value = serde_json::from_str(
