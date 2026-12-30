@@ -215,6 +215,9 @@ impl Registry {
             let backlog = self.backlog.locked();
             let current = backlog.get(id)?;
             let own = caller.agent.is_some() && session.is_some() && current.filed_by == session;
+            if caller.agent.is_none() && matches!(change, ItemChange::Status { .. }) {
+                valkyrie_context::refine::alone(&current, &backlog.load())?;
+            }
             match &change {
                 // Even one it filed: most pieces are their orchestrator's filing.
                 ItemChange::Status {
@@ -432,7 +435,7 @@ impl Registry {
     /// hands it over: the user's steal, or the user's launch over sessions that
     /// only took it (a take never locks the user out). Returns the sessions it's
     /// handed over from, which leave the item; they keep running.
-    fn claim(
+    pub(crate) fn claim(
         &self,
         item: &Item,
         mine: Option<SessionId>,
@@ -1184,6 +1187,7 @@ impl Registry {
             note = Some(said);
         }
         let item = self.backlog.locked().delete(id)?;
+        self.drop_refiner(&item);
         tracing::info!(id, "backlog item deleted");
         if let Some(parent) = item.parent {
             self.roll_up(parent, false).await;
@@ -1367,6 +1371,12 @@ impl Registry {
             if caller.agent.is_some() && item.kept() {
                 bail!("{}", kept_from(&item));
             }
+            // Agents, policies and chains wait for the user here (backlog #732).
+            if caller.agent.is_some()
+                && let Some(held) = item.held()
+            {
+                bail!("#{}: {}", item.number, held.says());
+            }
             let from = self.claim(
                 &item,
                 mine,
@@ -1499,7 +1509,7 @@ pub(crate) fn agent_command(agent: &str, model: &str, brief: String) -> Vec<Stri
 }
 
 /// Why an agent is refused a piece the user keeps.
-fn kept_from(item: &Item) -> String {
+pub(crate) fn kept_from(item: &Item) -> String {
     format!(
         "the user keeps #{} for themselves: leave it to them",
         item.number
@@ -1508,7 +1518,7 @@ fn kept_from(item: &Item) -> String {
 
 /// Refuses a model name that isn't one: it goes on the agent's command line, so
 /// it mustn't read as a flag or carry spaces.
-fn check_model(model: &str) -> Result<()> {
+pub(crate) fn check_model(model: &str) -> Result<()> {
     const MAX: usize = 100;
     let fits = |c: char| c.is_ascii_alphanumeric() || "._-:/[]@".contains(c);
     if model.len() > MAX || model.starts_with('-') || !model.chars().all(fits) {
@@ -1527,7 +1537,7 @@ fn blocker_of(how: Claim, launched: Option<SessionId>, newest: SessionId) -> Ses
 
 /// What `Registry::claim` is asked for.
 #[derive(Clone, Copy)]
-enum Claim {
+pub(crate) enum Claim {
     /// A take; `steal` (the user's) hands the item over from whoever has it.
     Take {
         steal: bool,

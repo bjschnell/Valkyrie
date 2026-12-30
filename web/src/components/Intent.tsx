@@ -2,8 +2,10 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { fitText } from "../lib/fitText";
 import { formOf, intentChange, type IntentForm } from "../lib/intent";
 import { age } from "../lib/time";
-import type { Intent, Item } from "../proto";
-import { changeItem, toast, useApp } from "../store";
+import { draftPieces, seen, withPieces } from "../lib/refine";
+import type { Intent, Item, SeenPiece } from "../proto";
+import { changeItem, itemsOn, toast, useApp } from "../store";
+import { Pieces } from "./Refine";
 
 /** An intent being written: what's typed, what it opened with, and the agent's draft
  * that saving it settles. */
@@ -11,6 +13,8 @@ interface Writing {
   form: IntentForm;
   from: Intent | null;
   draft: Intent | null;
+  /** The pieces proposed with that draft, settled with it (#732). */
+  pieces: SeenPiece[];
 }
 /** Kept by item, so closing its card loses nothing typed. */
 const writing = new Map<string, Writing>();
@@ -34,6 +38,9 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
   const closed = item.status === "shipped" || item.status === "dropped";
   const draft = (!closed && item.intent_draft) || null;
   const accepted = item.intent ?? null;
+  const items = useApp((s) => itemsOn(s, host));
+  const proposed = draftPieces(item, items);
+  const pieces = seen(proposed);
 
   const send = async (change: Parameters<typeof changeItem>[1]) => {
     setBusy(true);
@@ -46,7 +53,7 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
   };
   const save = async () => {
     if (!edit || busy) return;
-    const change = intentChange(edit.form, edit.from, edit.draft);
+    const change = intentChange(edit.form, edit.from, edit.draft, edit.pieces);
     if (!change) {
       if (edit.draft) toast("No changes, so the draft still waits.");
       return setEdit(null);
@@ -55,6 +62,10 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
     if (edit.draft && JSON.stringify(edit.draft) !== JSON.stringify(draft)) {
       setEdit({ ...edit, draft });
       return toast(draft ? `${draft.by} changed the draft meanwhile. Save again to replace it with yours.` : "The draft is gone. Save again to keep yours.");
+    }
+    if (edit.draft && JSON.stringify(edit.pieces) !== JSON.stringify(pieces)) {
+      setEdit({ ...edit, pieces });
+      return toast("Its pieces changed meanwhile. Read them, then save again.");
     }
     if (await send(change)) setEdit(null);
   };
@@ -65,7 +76,8 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
         <section className="intent" aria-label="Edit intent">
           <div className="intent-head">Edit intent</div>
           <IntentFields form={edit.form} onChange={(form) => setEdit({ ...edit, form })} focus />
-          {edit.draft && <p className="intent-say">Saving accepts it as you wrote it.</p>}
+          {edit.draft && <Pieces pieces={proposed} items={items} host={host} />}
+          {edit.draft && <p className="intent-say">Saving accepts it as you wrote it{pieces.length > 0 && `, and its ${pieces.length === 1 ? "piece" : `${pieces.length} pieces`}`}.</p>}
         </section>
       ),
       dock: (
@@ -80,7 +92,7 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
       ),
     };
 
-  const open = (from: Intent) => setEdit({ form: formOf(from), from, draft });
+  const open = (from: Intent) => setEdit({ form: formOf(from), from, draft, pieces });
   const section = (draft || accepted) && (
     <>
       {draft && (
@@ -96,17 +108,18 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
             {accepted && " It would replace the one below."}
           </p>
           <Parts intent={draft} />
+          <Pieces pieces={proposed} items={items} host={host} />
           <div className="intent-acts">
             {item.status === "open" && (
-              <button className="ghost" disabled={busy} onClick={() => void send({ do: "accept_intent", draft })}>
-                Accept intent
+              <button className="ghost" disabled={busy} onClick={() => void send({ do: "accept_intent", draft, pieces })}>
+                Accept {withPieces(pieces.length)}
               </button>
             )}
             <button className="ghost" disabled={busy} onClick={() => open(draft)}>
               Edit intent
             </button>
             {/* Nothing brings it back, so it's asked twice. */}
-            <button className={`ghost no ${sure ? "item-sure" : ""}`} disabled={busy} onBlur={() => setSure(false)} onClick={() => (sure ? void send({ do: "discard_intent", draft }) : setSure(true))}>
+            <button className={`ghost no ${sure ? "item-sure" : ""}`} disabled={busy} onBlur={() => setSure(false)} onClick={() => (sure ? void send({ do: "discard_intent", draft, pieces }) : setSure(true))}>
               {sure ? "Discard for good" : "Discard intent"}
             </button>
           </div>

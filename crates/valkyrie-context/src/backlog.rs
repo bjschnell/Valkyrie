@@ -199,6 +199,7 @@ impl Backlog {
             via_plan,
             intent: None,
             intent_draft: None,
+            refining: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -379,6 +380,9 @@ impl Backlog {
 
     pub fn change(&self, id: u32, change: &ItemChange, now: u64) -> Result<Item> {
         let mut item = self.get(id)?;
+        // The proposed pieces settled with a draft (backlog #732).
+        let (mut settles, mut accepts) = (Vec::new(), true);
+        let waited = item.intent_draft.is_some();
         match change {
             ItemChange::Edit {
                 title,
@@ -517,11 +521,25 @@ impl Backlog {
                 item.reviews = Some(*on);
             }
             ItemChange::Place { to } => return self.place(item, *to),
-            ItemChange::Intent { intent, draft } => {
+            ItemChange::Intent {
+                intent,
+                draft,
+                pieces,
+            } => {
+                let seen = pieces.as_deref().filter(|_| draft.is_some());
+                settles = crate::refine::same_pieces(&item, seen, &self.load())?;
+                accepts = !intent.is_empty();
                 crate::intent::set(&mut item, intent, draft.as_deref(), now)?
             }
-            ItemChange::AcceptIntent { draft } => crate::intent::accept(&mut item, draft)?,
-            ItemChange::DiscardIntent { draft } => crate::intent::discard(&mut item, draft)?,
+            ItemChange::AcceptIntent { draft, pieces } => {
+                settles = crate::refine::same_pieces(&item, pieces.as_deref(), &self.load())?;
+                crate::intent::accept(&mut item, draft)?
+            }
+            ItemChange::DiscardIntent { draft, pieces } => {
+                settles = crate::refine::same_pieces(&item, pieces.as_deref(), &self.load())?;
+                accepts = false;
+                crate::intent::discard(&mut item, draft)?
+            }
             ItemChange::Status { status } => {
                 // Shipped or dropped before the user accepted it (an agent's own
                 // work, shipped by the user's confirm): reopened, it's proposed
@@ -545,8 +563,15 @@ impl Backlog {
                 }
             }
         }
+        if waited
+            && item.intent_draft.is_none()
+            && let Some(r) = &mut item.refining
+        {
+            r.settled = true;
+        }
         item.updated = now;
         self.write(&item)?;
+        self.settle(settles, accepts, now)?;
         Ok(item)
     }
 
@@ -703,10 +728,11 @@ impl Backlog {
                     .collect();
                 item.boot = boot;
             }
+            let refining = crate::refine::relink(&mut item, was, boot);
             let filer = item.filed_by.and_then(|by| was.get(&by));
             if let Some(&id) = filer {
                 item.filed_by = Some((boot, id));
-            } else if !back {
+            } else if !back && !refining {
                 continue;
             }
             match self.write(&item) {
@@ -968,6 +994,7 @@ pub fn is_brief(text: &str) -> bool {
     .any(|k| text.starts_with(how(k)))
         || text.starts_with(ORCHESTRATE)
         || text.starts_with(REVIEW)
+        || text.starts_with(crate::refine::REFINE)
 }
 
 /// The opening of a brief for an item with pieces still open (backlog #538): its
@@ -1160,7 +1187,10 @@ pub fn brief_with(
     on: &dyn Fn(&Item) -> Option<String>,
     lead: &Lead,
 ) -> String {
-    let pieces = item.children(items);
+    // Proposed with a draft that still waits, they're as unaccepted as it is.
+    let waiting: Vec<u32> = item.draft_pieces(items).iter().map(|i| i.id).collect();
+    let mut pieces = item.children(items);
+    pieces.retain(|c| !waiting.contains(&c.id));
     let orchestrates = pieces.iter().any(|c| !c.closed());
     let how = if orchestrates {
         ORCHESTRATE
@@ -1192,10 +1222,11 @@ pub fn brief_with(
             text.push('\n');
         }
         text.push_str(&crate::intent::parent_brief(parent, excerpt));
+        let proposed: Vec<u32> = parent.draft_pieces(items).iter().map(|i| i.id).collect();
         let siblings: Vec<_> = parent
             .children(items)
             .into_iter()
-            .filter(|c| c.id != item.id)
+            .filter(|c| c.id != item.id && !proposed.contains(&c.id))
             .collect();
         if !siblings.is_empty() {
             text.push_str("\nThe other pieces:\n");
@@ -2473,6 +2504,7 @@ mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            refining: None,
             mine: false,
             reviews: None,
             pr_closed: false,

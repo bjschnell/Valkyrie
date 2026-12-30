@@ -280,6 +280,8 @@ agent: string, worktree: boolean, size: Size, env: Array<[string, string | null]
  * launch of `agent` ran, `""` is the agent's own default.
  */
 model?: string | null, }
+  | { "t": "refine_item", req: number, id: number, agent: string, size: Size, env: Array<[string, string | null]>, model?: string | null, }
+  | { "t": "half_written", session: number, from: string, on: boolean, }
   | { "t": "free_disk", req: number, }
   | { "t": "doctor", req: number, fix: boolean, }
   | { "t": "hide_findings", req: number, }
@@ -956,7 +958,11 @@ intent?: Intent | null,
  * One an agent wrote that the user hasn't accepted: in no brief, and withheld
  * from every agent but its author (ADR-0007).
  */
-intent_draft?: Intent | null, kind: ItemKind, status: ItemStatus, priority: Priority, 
+intent_draft?: Intent | null, 
+/**
+ * The agent refining it (backlog #732), while its session lives.
+ */
+refining?: Refining | null, kind: ItemKind, status: ItemStatus, priority: Priority, 
 /**
  * Where the user put it by hand (backlog #579), which it sorts by instead of
  * its priority; the priority stays as it is, and changing it clears this.
@@ -1101,9 +1107,19 @@ parent?: number | null, }
   | { "do": "mine", on: boolean, }
   | { "do": "reviews", on: boolean, }
   | { "do": "place", to: PlaceAt, }
-  | { "do": "intent", intent: Intent, draft?: Intent | null, }
-  | { "do": "accept_intent", draft: Intent, }
-  | { "do": "discard_intent", draft: Intent, };
+  | { "do": "intent", intent: Intent, draft?: Intent | null, 
+/**
+ * As `AcceptIntent` has it, for the draft it settles.
+ */
+pieces?: Array<SeenPiece> | null, }
+  | { "do": "accept_intent", draft: Intent, 
+/**
+ * The proposed pieces on screen with it (backlog #732), accepted with it:
+ * refused if they aren't the ones there now. `None` from a client that
+ * shows none leaves them proposed.
+ */
+pieces?: Array<SeenPiece> | null, }
+  | { "do": "discard_intent", draft: Intent, pieces?: Array<SeenPiece> | null, };
 
 /**
  * What an item's checkout holds, read from git rather than taken from the agent.
@@ -2192,6 +2208,32 @@ used: number,
  */
 resets_at?: number | null, };
 
+/**
+ * The agent refining an item. The daemon forgets it once its session is gone.
+ */
+export type Refining = { 
+/**
+ * The session, on the daemon `boot`.
+ */
+session: number, boot: number, 
+/**
+ * `claude`, or another agent an item can start.
+ */
+agent: string, 
+/**
+ * The throwaway checkout it reads the code in, on no branch.
+ */
+checkout: string, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, 
+/**
+ * The user accepted, edited or discarded its draft: it closes once nobody is
+ * using it. A newer draft from it takes this back.
+ */
+settled?: boolean, };
+
 export type Reply = { "t": "done" }
   | { "t": "prompted", sent: PromptSent, }
   | { "t": "memory", low: LowMemory | null, }
@@ -2595,6 +2637,11 @@ hits: Array<SearchHit>,
  * Sessions that matched, before the limit.
  */
 total: number, };
+
+/**
+ * A proposed piece as it was on screen when its item's draft was settled.
+ */
+export type SeenPiece = { id: number, title: string, body: string, };
 
 /**
  * One session a decision reached, from the project's serving log,

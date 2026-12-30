@@ -35,6 +35,7 @@ pub mod policy;
 pub mod project;
 pub mod promote;
 pub mod recall;
+pub mod refine;
 pub mod reply;
 pub mod repos;
 pub mod restated;

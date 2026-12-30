@@ -40,6 +40,7 @@ mod prs;
 mod quiet;
 mod quota;
 mod rain;
+mod refine;
 mod reports;
 mod review_run;
 #[cfg(test)]
@@ -4148,7 +4149,10 @@ impl App {
             ("1-9", "answer the selected ask with that choice"),
             ("a · d", "accept or allow · reject or deny"),
             ("x", "close, after a second x"),
-            ("r · I", "rename · a backlog item's intent, in your editor"),
+            (
+                "r · I · H",
+                "rename · edit a backlog item's intent · refine it",
+            ),
             (
                 "f · F",
                 "watch a session or stop · Watch: them side by side",
@@ -7480,8 +7484,14 @@ impl App {
                 Edited::Doc { key, base } => self.save_doc(key, base, text, Some(e.path)).await,
                 what @ Edited::Proposal { .. } => self.accept_edited(what, text, e.path).await,
                 what @ Edited::Reword { .. } => self.reword(what, text, e.path).await,
-                Edited::Intent { id, number, draft } => {
-                    self.save_intent(id, number, draft, text, e.path).await
+                Edited::Intent {
+                    id,
+                    number,
+                    draft,
+                    pieces,
+                } => {
+                    self.save_intent(id, number, draft, pieces, text, e.path)
+                        .await
                 }
                 Edited::MoveSummary { chat } => {
                     let _ = std::fs::remove_file(&e.path);
@@ -7819,7 +7829,7 @@ impl App {
         for act in todo {
             // An item that couldn't be added goes back in the prompt, not lost.
             let retry = match &act {
-                backlog::Do::Add { kind, text } => Some(backlog::Typing::Add {
+                backlog::Do::Add { kind, text, .. } => Some(backlog::Typing::Add {
                     kind: *kind,
                     text: edit::LineEdit::new(text.clone()),
                 }),
@@ -7960,7 +7970,8 @@ impl App {
                     false => format!("no second agent reviews #{}'s pull requests", item.number),
                 });
             }
-            Do::EditIntent(id) => self.edit_intent(id).await,
+            Do::EditIntent(id, pieces) => self.edit_intent(id, pieces).await,
+            Do::Refine { id, agent } => self.refine(id, agent).await?,
             Do::OpenMockup {
                 id,
                 step,
@@ -7973,7 +7984,12 @@ impl App {
                 approved,
                 comment,
             } => self.answer_mockup(id, step, approved, comment).await,
-            Do::SettleIntent { id, draft, accept } => self.settle_intent(id, draft, accept).await?,
+            Do::SettleIntent {
+                id,
+                draft,
+                accept,
+                pieces,
+            } => self.settle_intent(id, draft, accept, pieces).await?,
             Do::Place(id, to) => {
                 let change = ItemChange::Place { to };
                 let (item, _) = self.client.change_item(id, change).await?;
@@ -8098,7 +8114,7 @@ impl App {
                     self.item_no(item)
                 )),
             },
-            Do::Add { kind, text } => {
+            Do::Add { kind, text, refine } => {
                 // For the attached tab's repository, else the one the TUI is in.
                 // Another machine's paths can't be looked at here: the daemon
                 // finds the attached tab's repository itself.
@@ -8120,6 +8136,10 @@ impl App {
                     })
                     .await?;
                 self.say(format!("added #{} {}", item.number, item.title));
+                // It's filed whatever becomes of this: the prompt mustn't come back.
+                if refine && let Err(e) = self.refine(item.id, "claude").await {
+                    self.say(format!("added #{}, but not refined: {e:#}", item.number));
+                }
             }
         }
         Ok(())
@@ -13278,6 +13298,8 @@ enum Edited {
         id: u32,
         number: u32,
         draft: Option<Box<valkyrie_proto::Intent>>,
+        /// The pieces proposed with that draft, accepted with it (backlog #732).
+        pieces: Option<Vec<valkyrie_proto::SeenPiece>>,
     },
 }
 
@@ -17781,6 +17803,7 @@ mod tests {
                             via_plan: None,
                             intent: None,
                             intent_draft: None,
+                            refining: None,
                             mine: false,
                             reviews: None,
                             pr_closed: false,
@@ -17841,6 +17864,7 @@ mod tests {
                 via_plan: None,
                 intent: None,
                 intent_draft: None,
+                refining: None,
                 mine: false,
                 reviews: None,
                 pr_closed: false,
@@ -18022,6 +18046,7 @@ mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            refining: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -21508,6 +21533,7 @@ mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            refining: None,
             mine: false,
             reviews: None,
             pr_closed: false,

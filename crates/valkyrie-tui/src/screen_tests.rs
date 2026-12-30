@@ -1469,7 +1469,11 @@ fn the_backlogs_prompts_say_what_they_take_and_their_keys() {
         p.keys(keys, &rows, &[], 7);
         board(&p, &all, &[], WIDE)
     };
-    has(&press(b"nslow"), &["slow", "↩ add tab kind esc cancel"]);
+    has(
+        &press(b"nslow"),
+        &["slow", "↩ add alt ↩ add and refine tab kind esc cancel"],
+    );
+    lacks(&press(b""), &["Short on detail"]);
     press(b"\x1b");
     has(&press(b"Nmind"), &["note on #1 mind", "↩ note esc cancel"]);
     press(b"\x1b");

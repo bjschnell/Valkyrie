@@ -128,6 +128,13 @@ impl Backlog {
             at: now,
             ..new
         });
+        // More from its refining agent, after the user settled the last one.
+        if let Some(r) = &mut item.refining
+            && Some(r.session) == session
+            && r.boot == boot
+        {
+            r.settled = false;
+        }
         item.updated = now;
         self.write(&item)?;
         Ok(item)
@@ -226,13 +233,21 @@ mod tests {
         let change = ItemChange::Intent {
             intent: Box::new(new),
             draft: draft.map(Box::new),
+            pieces: None,
         };
         b.change(id, &change, 9)
     }
 
     fn accept(b: &Backlog, id: u32, draft: Intent) -> Result<Item> {
         let draft = Box::new(draft);
-        b.change(id, &ItemChange::AcceptIntent { draft }, 9)
+        b.change(
+            id,
+            &ItemChange::AcceptIntent {
+                draft,
+                pieces: None,
+            },
+            9,
+        )
     }
 
     #[test]
@@ -304,6 +319,7 @@ mod tests {
         );
         let change = ItemChange::DiscardIntent {
             draft: Box::new(draft("c")),
+            pieces: None,
         };
         let gone = b.change(id, &change, 9).unwrap();
         assert_eq!(

@@ -1,7 +1,7 @@
 // What an item is for, agreed before it's built (#731): the checks that say it's
 // done, and which accept a card offers. The checks read as the daemon's do
 // (`Item::checks`, valkyrie-proto/src/intent.rs), on the same cases.
-import type { Intent, Item, ItemChange } from "../proto";
+import type { Intent, Item, ItemChange, SeenPiece } from "../proto";
 
 const DONE_WHEN = "done when";
 
@@ -79,8 +79,8 @@ export function formOf(i: Intent | null | undefined): IntentForm {
 }
 
 /** The change that saves `form`, null when nothing in it changed. `draft`: the
- * agent's draft the form opened with, which saving settles. */
-export function intentChange(form: IntentForm, from: Intent | null | undefined, draft: Intent | null): Extract<ItemChange, { do: "intent" }> | null {
+ * agent's draft the form opened with, which saving settles with its `pieces`. */
+export function intentChange(form: IntentForm, from: Intent | null | undefined, draft: Intent | null, pieces: SeenPiece[] = []): Extract<ItemChange, { do: "intent" }> | null {
   const read = (f: IntentForm) => {
     // A pasted list keeps its bullets out of the checks.
     const list = (text: string) => once(text.split("\n").map((l) => bullet(l) ?? l));
@@ -88,5 +88,5 @@ export function intentChange(form: IntentForm, from: Intent | null | undefined, 
   };
   const mine = read(form);
   if (JSON.stringify(mine) === JSON.stringify(read(formOf(from)))) return null;
-  return { do: "intent", intent: { ...mine, by: "", boot: 0, at: 0 }, ...(draft ? { draft } : {}) };
+  return { do: "intent", intent: { ...mine, by: "", boot: 0, at: 0 }, ...(draft ? { draft, pieces } : {}) };
 }

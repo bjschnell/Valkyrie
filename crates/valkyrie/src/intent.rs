@@ -4,7 +4,7 @@
 use anyhow::{Result, bail};
 use std::io::{BufRead, Write};
 use valkyrie_proto::client::Client;
-use valkyrie_proto::{Intent, Item, ItemChange};
+use valkyrie_proto::{Intent, Item, ItemChange, SeenPiece};
 
 fn who(by: &str) -> &str {
     if by == "human" { "you" } else { by }
@@ -27,9 +27,30 @@ pub fn said_draft(i: &Intent) -> String {
     )
 }
 
+/// The pieces proposed with a draft, in full: they're accepted or discarded with it.
+fn said_pieces(pieces: &[&Item]) -> String {
+    let mut text = String::new();
+    for p in pieces {
+        text.push_str(&format!("\nproposed piece #{}: {}\n", p.number, p.title));
+        if !p.body.is_empty() {
+            text.push_str(&format!("{}\n", p.body));
+        }
+    }
+    text
+}
+
+/// "it", or it and how many pieces.
+fn all_of(pieces: usize) -> String {
+    match pieces {
+        0 => "it".into(),
+        1 => "it and its piece".into(),
+        n => format!("it and its {n} pieces"),
+    }
+}
+
 /// The accepted one goes to stdout alone, so it can be saved, changed and given
 /// back to `--set -`.
-pub fn print(item: &Item, tag: &str) {
+pub fn print(item: &Item, items: &[Item], tag: &str) {
     match &item.intent {
         Some(i) => print!("{}", i.text()),
         None => {
@@ -44,9 +65,12 @@ pub fn print(item: &Item, tag: &str) {
         }
     }
     if let Some(d) = &item.intent_draft {
+        let pieces = item.draft_pieces(items);
         eprintln!(
-            "\n{}\n`valk todo intent {tag} --accept` accepts it, `--discard` throws it away",
-            said_draft(d).trim_end()
+            "\n{}\n{}\n`valk todo intent {tag} --accept` accepts {}, `--discard` throws it away",
+            said_draft(d).trim_end(),
+            said_pieces(&pieces),
+            all_of(pieces.len())
         );
     }
 }
@@ -61,6 +85,7 @@ pub async fn set(client: &Client, item: &Item, tag: &str, text: String) -> Resul
     let change = ItemChange::Intent {
         intent: Box::new(intent),
         draft: None,
+        pieces: None,
     };
     let (now, _) = client.change_item(item.id, change).await?;
     // An agent's is kept as a draft, whatever it asked for.
@@ -82,17 +107,28 @@ pub async fn set(client: &Client, item: &Item, tag: &str, text: String) -> Resul
 
 /// Accepts or discards the draft just printed, and no other: the daemon refuses if
 /// it changed while you read it.
-pub async fn settle(client: &Client, item: &Item, tag: &str, accept: bool) -> Result<()> {
+pub async fn settle(
+    client: &Client,
+    item: &Item,
+    items: &[Item],
+    tag: &str,
+    accept: bool,
+) -> Result<()> {
     let Some(draft) = item.intent_draft.clone() else {
         bail!("{tag} has no draft intent waiting");
     };
-    println!("{}", said_draft(&draft));
+    let pieces = item.draft_pieces(items);
+    println!("{}{}", said_draft(&draft), said_pieces(&pieces));
+    if accept && !pieces.is_empty() {
+        println!("\nAccepted pieces are ready to build, so they may start on their own.");
+    }
+    let all = all_of(pieces.len());
     print!(
         "{} [y/N] ",
         match (accept, &item.intent) {
-            (true, Some(_)) => "Accept it, in place of the one you have?",
-            (true, None) => "Accept it?",
-            (false, _) => "Throw it away?",
+            (true, Some(_)) => format!("Accept {all}, in place of the intent you have?"),
+            (true, None) => format!("Accept {all}?"),
+            (false, _) => format!("Throw {all} away?"),
         }
     );
     std::io::stdout().flush()?;
@@ -102,9 +138,10 @@ pub async fn settle(client: &Client, item: &Item, tag: &str, accept: bool) -> Re
         bail!("left as it was");
     }
     let draft = Box::new(draft);
+    let pieces = Some(pieces.into_iter().map(SeenPiece::of).collect());
     let change = match accept {
-        true => ItemChange::AcceptIntent { draft },
-        false => ItemChange::DiscardIntent { draft },
+        true => ItemChange::AcceptIntent { draft, pieces },
+        false => ItemChange::DiscardIntent { draft, pieces },
     };
     client.change_item(item.id, change).await?;
     println!(

@@ -5,6 +5,7 @@
 use crate::edit::LineEdit;
 use crate::intent::{self, Accepts};
 use crate::mockup;
+use crate::refine;
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use crate::{fit, next_key};
@@ -19,8 +20,8 @@ use unicode_width::UnicodeWidthStr;
 use valkyrie_proto::flow::{FlowState, Panel, Seen, flow};
 use valkyrie_proto::tiles::{Tile, TileGroup, Under, tiles};
 use valkyrie_proto::{
-    AgentState, Feature, Intent, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem,
-    LaunchOffer, PlaceAt, Priority, SessionId, SessionInfo, ShippedItem, WatchedPr,
+    AgentState, Feature, Held, Intent, Item, ItemFacts, ItemKind, ItemLaunch, ItemStatus, KeptItem,
+    LaunchOffer, PlaceAt, Priority, SeenPiece, SessionId, SessionInfo, ShippedItem, WatchedPr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -760,6 +761,8 @@ pub(crate) struct Page {
     pub(crate) opened: Option<(u32, u32)>,
     /// Whether the detail ran past its pane as last drawn.
     cut: std::cell::Cell<bool>,
+    /// The pieces proposed with the selected item's draft (#732), as last drawn.
+    proposed: std::cell::RefCell<Option<refine::Shown>>,
     /// Opened by the capture key straight into a new item: the page closes once
     /// it's added or cancelled.
     pub(crate) capture: bool,
@@ -973,13 +976,20 @@ pub(crate) enum Do {
     Reviews(u32, bool),
     /// Somewhere else in its lane, or back in priority order: `ItemChange::Place`.
     Place(u32, PlaceAt),
-    /// The item's intent, its draft if one waits, in your editor.
-    EditIntent(u32),
+    /// The item's intent, its draft if one waits, in your editor; and the pieces
+    /// proposed with that draft, accepted as it's saved.
+    EditIntent(u32, Option<Vec<SeenPiece>>),
+    /// Has `agent` say the item back (backlog #732), or goes to the one that is.
+    Refine {
+        id: u32,
+        agent: &'static str,
+    },
     /// Accepts (`true`) or throws away the draft that was on screen.
     SettleIntent {
         id: u32,
         draft: Box<Intent>,
         accept: bool,
+        pieces: Option<Vec<SeenPiece>>,
     },
     /// Opens a mockup's pictures and pages: what `a` can then approve.
     OpenMockup {
@@ -999,6 +1009,8 @@ pub(crate) enum Do {
     Add {
         kind: ItemKind,
         text: String,
+        /// Then have it said back (`Refine`).
+        refine: bool,
     },
     Note {
         id: u32,
@@ -1084,6 +1096,13 @@ impl Page {
         let joined = [std::mem::take(&mut self.held).as_slice(), keys].concat();
         let mut keys: &[u8] = &joined;
         while !keys.is_empty() {
+            // alt ↩ on a new item: add it, then have it said back.
+            let refine = self.paste.is_none()
+                && matches!(self.typing, Some(Typing::Add { .. }))
+                && matches!(keys, [0x1b, b'\r' | b'\n', ..]);
+            if refine {
+                keys = &keys[1..];
+            }
             let key = next_key(keys);
             let whole = key.len() == keys.len();
             keys = &keys[key.len()..];
@@ -1179,6 +1198,7 @@ impl Page {
                                 out.push(Do::Add {
                                     kind,
                                     text: text.text().trim().into(),
+                                    refine,
                                 });
                             }
                             Typing::Note { id, text, .. } if !text.text().trim().is_empty() => {
@@ -1552,7 +1572,8 @@ impl Page {
             b"L" => Do::Say(format!("#{num} has no folder yet: pick one in the web app")),
             b"a" if Accepts::of(item) == Some(Accepts::Item) => Do::Status(id, ItemStatus::Open),
             b"a" if Accepts::of(item) == Some(Accepts::Intent) => {
-                intent::settle(item, true, self.shows_detail(), false)
+                let pieces = self.proposed.borrow();
+                intent::settle(item, true, self.shows_detail(), false, pieces.as_ref())
             }
             b"a" if Accepts::of(item) == Some(Accepts::Mockup) => {
                 mockup::approve(item, self.mockup_seen(self.shows_detail()))
@@ -1570,12 +1591,27 @@ impl Page {
                 if item.intent_draft.is_some() && shown && !armed {
                     self.discarding = Some(id);
                 }
-                intent::settle(item, false, shown, armed)
+                let pieces = self.proposed.borrow();
+                intent::settle(item, false, shown, armed, pieces.as_ref())
             }
             b"I" if item.closed() => {
                 Do::Say(format!("#{num} is {}: o reopens it", item.status.as_str()))
             }
-            b"I" => Do::EditIntent(id),
+            b"I" => match intent::its(item, self.proposed.borrow().as_ref()) {
+                Ok(pieces) => Do::EditIntent(id, pieces),
+                Err(why) => why,
+            },
+            b"H" => refine::press(item),
+            b"\x1b[6~" | b"\x1b[5~" => {
+                if let Some(shown) = self.proposed.borrow_mut().as_mut() {
+                    // `draw` stops it at the end.
+                    shown.top = match key {
+                        b"\x1b[6~" => shown.top.saturating_add(10),
+                        _ => shown.top.saturating_sub(10),
+                    };
+                }
+                return Vec::new();
+            }
             b"s" if item.status == ItemStatus::Open || item.agent_filed() => {
                 Do::Status(id, ItemStatus::Shipped)
             }
@@ -1710,6 +1746,7 @@ impl Page {
             .concat(),
             (Some(Typing::Add { .. }), _) => [
                 hint(" ↩ ", "add "),
+                hint(" alt ↩ ", "add and refine "),
                 hint(" tab ", "kind "),
                 hint(" esc ", "cancel "),
             ]
@@ -1806,6 +1843,12 @@ impl Page {
                 } else {
                     [hint(" ↩ ", "launch "), with].concat()
                 };
+                // One nobody has started: said back first, in the note's place.
+                let refines = *lane == Lane::Backlog && item.project.is_some();
+                let open = match refines {
+                    true => [open, hint(" H ", refine::word(item)).to_vec()].concat(),
+                    false => open,
+                };
                 let rest = [
                     hint(" e ", "edit "),
                     hint(" s ", "ship "),
@@ -1831,7 +1874,7 @@ impl Page {
                     _ if *lane == Lane::Review => "relaunch ",
                     _ => "launch ",
                 };
-                let keys = intent::keys(item, first)
+                let keys = intent::keys(item, first, item.draft_pieces(all).len())
                     .map(Vec::from)
                     .or_else(|| mockup::keys(item, self.mockup_seen(shown), first));
                 match keys.filter(|_| shown) {
@@ -2059,7 +2102,11 @@ impl Page {
                 .filter(|(l, first)| {
                     waits && (*l != Lane::Backlog || item.blocked_by != [first.id])
                 })
-                .map(|first| first_says(item, first, all));
+                .map(|first| first_says(item, first, all))
+                .or_else(|| match item.held().filter(|_| *lane == Lane::Backlog)? {
+                    Held::Refining => Some("being refined".into()),
+                    Held::Draft => Some("draft intent waits".into()),
+                });
             let at = stands(item, &seen);
             lines.push(item_line(
                 item,
@@ -2147,7 +2194,10 @@ impl Page {
             text.splice(at..at, steps);
             // Its feature, under the title and state lines: drawn whole unless
             // the Features list already shows it (an item is drawn once).
-            let shown = trees && feats.iter().any(|f| f.contains(item.id) && !f.finished());
+            // Nor when all it has are proposals, in full under its draft.
+            let proposed = item.draft_pieces(all).len();
+            let shown = trees && feats.iter().any(|f| f.contains(item.id) && !f.finished())
+                || proposed > 0 && proposed == item.children(all).len();
             let group = if shown {
                 Vec::new()
             } else {
@@ -2158,14 +2208,48 @@ impl Page {
             if !trees {
                 text.splice(at..at, chain_lines(item, *lane, all, sessions, boot, t));
             }
+            if *lane == Lane::Backlog {
+                text.splice(at..at, refine::lines(item, self.typing.is_some(), now, t));
+            }
+            let pieces = refine::piece_lines(item, all, t);
+            let has_pieces = !pieces.is_empty();
+            if has_pieces {
+                // Under the draft they came with, over an intent accepted before it.
+                let accepted = Item {
+                    intent_draft: None,
+                    refining: None,
+                    ..item.clone()
+                };
+                let below = tail_lines(item, now, t).len()
+                    + step_lines
+                    + intent::lines(&accepted, now, t).len();
+                let at = text.len() - below;
+                text.splice(at..at, pieces);
+            }
             let intent_end = text.len() - tail_lines(item, now, t).len() - step_lines;
             let steps_end = text.len() - note_lines(item, now, t).len();
             let more = intent::cut_off(item, &text[..steps_end], intent_end, step_lines, detail);
             self.cut.set(more.is_some());
+            let mut top = 0;
+            let mut more = more;
+            {
+                let mut proposed = self.proposed.borrow_mut();
+                let mut shown = refine::Shown::of(item, all, proposed.take());
+                if has_pieces {
+                    let last = refine::last_top(&text[..steps_end], detail);
+                    top = shown.scrolled(last, detail.height);
+                    // The row that says so is over the last line it hides.
+                    more = (top < last).then(|| "pgdn goes on".to_owned());
+                }
+                *proposed = Some(shown);
+            }
             // A column's width from the rule `list_and_detail` drew.
             let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
             frame.render_widget(
-                Paragraph::new(text).block(pane).wrap(Wrap { trim: false }),
+                Paragraph::new(text)
+                    .block(pane)
+                    .wrap(Wrap { trim: false })
+                    .scroll((top, 0)),
                 detail,
             );
             if let Some(what) = more {
@@ -2816,6 +2900,7 @@ pub(crate) mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            refining: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -2920,7 +3005,7 @@ pub(crate) mod tests {
         let mut one = item(1, 1);
         one.body = "keep tabs still".into();
         let plain = screen(&one, true, 80, 40);
-        assert!(plain.contains("↩ launch  L with…  e edit  s ship  N note"));
+        assert!(plain.contains("↩ launch  L with…  H refine  e edit  s ship"));
         assert!(!plain.contains("ntent"), "{plain}");
 
         let draft = valkyrie_proto::Intent {
@@ -3407,6 +3492,7 @@ pub(crate) mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            refining: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -3674,7 +3760,8 @@ pub(crate) mod tests {
             press(&mut page, b"\r"),
             [Do::Add {
                 kind: ItemKind::Feature,
-                text: "Cafésoon".into()
+                text: "Cafésoon".into(),
+                refine: false,
             }]
         );
         assert!(
@@ -3696,7 +3783,8 @@ pub(crate) mod tests {
             press(&mut page, b"\r"),
             [Do::Add {
                 kind: ItemKind::Bug,
-                text: "old ug".into()
+                text: "old ug".into(),
+                refine: false,
             }]
         );
     }

@@ -42,6 +42,7 @@ const UNANSWERED: &[&str] = &[
     "resize",
     "cell_pixels",
     "term_colors",
+    "half_written",
     "hook",
     "quota",
 ];
@@ -981,6 +982,13 @@ async fn launches(w: &World, repo: &Path) {
     c.kill(launched).await.unwrap();
     c.delete_item(next.id).await.unwrap();
     c.kill(info.id).await.unwrap();
+
+    let idea = c.add_item(item("an idea", repo)).await.unwrap();
+    refused(c.refine_item(idea.id, "bash", SIZE, None).await, "not bash");
+    let by = c.refine_item(idea.id, "claude", SIZE, None).await.unwrap();
+    assert!(by.name.starts_with("Refine #"), "{}", by.name);
+    c.half_written(by.id, "phone", true).unwrap();
+    c.delete_item(idea.id).await.unwrap();
 
     let offers = c.launch_offers().await.unwrap();
     assert_eq!(offers.iter().map(|o| o.item).collect::<Vec<_>>(), [1, 2]);

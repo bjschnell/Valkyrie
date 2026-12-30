@@ -31,7 +31,7 @@ pub enum TodoCmd {
         /// A screenshot or file to keep with it; repeat for more.
         #[arg(short, long = "file", value_name = "FILE")]
         files: Vec<PathBuf>,
-        /// The detail, the text then being only the title.
+        /// The detail, the text then being only the title; `-` reads it from stdin.
         #[arg(short, long)]
         body: Option<String>,
         /// p0 (first) to p3 (whenever); p2 if not given.
@@ -146,6 +146,21 @@ pub enum TodoCmd {
         #[arg(long)]
         discard: bool,
     },
+    /// Have an agent say an item back before it's built: it reads the code, asks at
+    /// most three questions, and drafts an intent (and pieces, for work too big for
+    /// one pull request) for you to accept. Prints the session's id; the one already
+    /// refining it, if one is.
+    Refine {
+        id: Ref,
+        #[arg(long, default_value = "claude", value_parser = clap::builder::PossibleValuesParser::new(valkyrie_proto::agent::BRIEFED))]
+        agent: String,
+        /// The model to run, as `launch` takes it.
+        #[arg(short, long)]
+        model: Option<String>,
+        /// Attach to its session.
+        #[arg(short, long)]
+        attach: bool,
+    },
     /// Start an agent on an item, in a worktree of its own on a branch named after
     /// it. Prints the session's id.
     Launch {
@@ -222,6 +237,14 @@ pub enum TodoCmd {
     /// Takes away its worktree as `ship` does, and refuses if that has changes.
     #[command(alias = "delete")]
     Rm { id: Ref },
+}
+
+/// `text`, or what's piped in when it's `-`.
+fn or_stdin(text: String) -> Result<String> {
+    if text != "-" {
+        return Ok(text);
+    }
+    std::io::read_to_string(std::io::stdin()).map_err(Into::into)
 }
 
 /// `id`, else the item the session this runs in is on: an adopted session has no
@@ -442,11 +465,12 @@ pub async fn run(
             branch,
             pr,
         } => {
-            let mut text = text.join(" ");
-            if text == "-" {
-                text.clear();
-                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+            let text = text.join(" ");
+            if text == "-" && body.as_deref() == Some("-") {
+                bail!("only one of the title and --body can come from stdin");
             }
+            let text = or_stdin(text)?;
+            let body = body.map(or_stdin).transpose()?;
             let dir_for_refs = dir.clone();
             let cwd = match (dir, no_folder) {
                 (_, true) => None,
@@ -671,6 +695,9 @@ pub async fn run(
             if let Some(d) = i.via_plan {
                 println!("accepted via plan (doc {d})");
             }
+            if let Some(r) = &i.refining {
+                println!("being refined by {} in session {}", r.agent, r.session);
+            }
             if let Some(b) = &i.branch {
                 let at = i.checkout.as_ref().map(|c| format!(" in {}", c.display()));
                 println!("branch: {b}{}", at.unwrap_or_default());
@@ -721,8 +748,10 @@ pub async fn run(
             let tag = every.tag(item);
             match (set, accept || discard) {
                 (Some(text), _) => crate::intent::set(client, item, &tag, text).await?,
-                (None, true) => crate::intent::settle(client, item, &tag, accept).await?,
-                (None, false) => crate::intent::print(item, &tag),
+                (None, true) => {
+                    crate::intent::settle(client, item, &every.all, &tag, accept).await?
+                }
+                (None, false) => crate::intent::print(item, &every.all, &tag),
             }
             Ok(None)
         }
@@ -757,14 +786,7 @@ pub async fn run(
             if title.as_deref().is_some_and(|t| t.trim().is_empty()) {
                 bail!("the title can't be empty");
             }
-            let body = match body {
-                Some(b) if b == "-" => {
-                    let mut text = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
-                    Some(text)
-                }
-                b => b,
-            };
+            let body = body.map(or_stdin).transpose()?;
             let parent = match (parent, no_parent) {
                 (Some(p), _) => Some(names.resolve(&p)?),
                 (None, true) => Some(0),
@@ -819,6 +841,33 @@ pub async fn run(
             if code != 0 {
                 std::process::exit(code);
             }
+            Ok(None)
+        }
+        TodoCmd::Refine {
+            id,
+            agent,
+            model,
+            attach,
+        } => {
+            let id = Items::load(client).await?.resolve(&id)?;
+            let size = Size {
+                cols: 120,
+                rows: 40,
+            };
+            let model = model.map(|m| if m == "default" { String::new() } else { m });
+            let info = client
+                .refine_item(id, &agent, size, model)
+                .await
+                .map_err(
+                    |e| match valkyrie_proto::refine::unknown(&format!("{e:#}")) {
+                        true => anyhow::anyhow!(valkyrie_proto::refine::TOO_OLD),
+                        false => e,
+                    },
+                )?;
+            if attach {
+                return Ok(Some(info));
+            }
+            println!("{}", info.id);
             Ok(None)
         }
         TodoCmd::Launch {

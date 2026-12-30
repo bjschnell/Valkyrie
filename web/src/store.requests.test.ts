@@ -102,6 +102,7 @@ const ROWS: Record<string, Row> = {
   itemFacts: { call: (s, h) => s.itemFacts(1, h), sends: { t: "item_facts", id: 1 }, reply: { t: "item_facts", facts: { ahead: 1 } }, gives: { ahead: 1 }, anyReply: true },
   itemSteps: { call: (s, h) => s.itemSteps(1, h), sends: { t: "item_steps", id: 1 }, reply: { t: "item_steps", steps: [1], answers: [], moved: [1] }, gives: { steps: [1], answers: [], moved: [1] } },
   launchItem: { call: (s, h) => s.launchItem(1, "claude", true, "", h), sends: { t: "launch_item", id: 1, agent: "claude", worktree: true, size, env: [], model: "" }, reply: info, gives: 12, starts: true },
+  refineItem: { call: (s, h) => s.refineItem(1, "claude", undefined, h), sends: { t: "refine_item", id: 1, agent: "claude", size, env: [] }, reply: info, gives: 12, starts: true },
   adoptSession: { call: (s, h) => s.adoptSession(1, h), sends: { t: "adopt_session", session: 1, title: null, kind: "feature" }, reply: { t: "item", item: { number: 9, title: "x" } }, refused: toasts(undefined), quietWhenGone: true, anyReply: true },
   closeOut: { call: (s, h) => s.closeOut(1, "close", h), sends: { t: "close_out", session: 1, act: "close" }, reply: { t: "text", text: "closed" }, gives: true, says: "Closed", refused: toasts(false), anyReply: true },
 };

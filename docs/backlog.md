@@ -269,5 +269,25 @@ item down in stay as they are, above it, and an item without an intent works as 
 - **Accepting an item doesn't accept its draft.** On a proposed item, `a` and **Accept
   item** take the item; the draft is asked about after that.
 
+**Refine** has an agent write that intent with you, before anything is built. It's never
+required: Save and Launch work as before, and a short item only gets a one-line hint.
+
+- **Start it** with **Refine** on an open item's card or beside Save in the web app, `H` in
+  the TUI's backlog (`alt ↩` on a new item adds and refines it), or `valk todo refine N`. An
+  item an agent filed has to be accepted first.
+- **The agent reads the code, your decisions and related items**, says back what it thinks you
+  mean, points out a decision it goes against, and asks at most three questions, each with a
+  suggested answer. Correct it in its chat until it's right. It builds nothing: it works in a
+  checkout of its own, on no branch.
+- **Work too big for one pull request comes with proposed pieces**, each with its own "Done
+  when:" list. One accept takes the intent and all its pieces, and one discard drops them. You
+  can edit a piece, not answer it alone. If a piece changed after you read it, Valkyrie refuses
+  and shows you the new one. Accepted pieces are ready to build, so they may start on their own.
+- **Nothing starts the item by itself** while it's being refined or its draft waits, and its row
+  says so. Your own Launch still works.
+- **The agent's session closes** once you've accepted or discarded, unless you have it open or
+  a message to it half-written. Its checkout goes too, unless the agent left something in it;
+  then a note on the item says what.
+
 A "Done when:" list already in an item's own words counts as its checks until it has an
 intent with some.

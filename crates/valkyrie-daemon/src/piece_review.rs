@@ -267,7 +267,7 @@ fn review_model() -> Option<String> {
 
 /// Runs `git args` in `dir` with the user's own config, so a fetch finds their
 /// credentials; it never asks for one.
-fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<()> {
+pub(crate) fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<()> {
     let mut child = Command::new("git")
         .no_window()
         .args(args)

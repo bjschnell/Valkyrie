@@ -30,6 +30,7 @@ pub mod pastes;
 pub mod place;
 pub mod push;
 pub mod quota;
+pub mod refine;
 pub mod remote;
 pub mod report;
 pub mod repos;
@@ -89,6 +90,7 @@ pub use mockup::{Mockup, MockupState};
 pub use place::{PlaceAt, Placed, place};
 pub use push::PushRefusals;
 pub use quota::{PlanQuota, Quota, QuotaHeld, QuotaLimit};
+pub use refine::{Held, Refining, SeenPiece};
 pub use report::{Place, PushPolicy, RunReport, Unattended};
 pub use repos::{
     ContextProfile, FolderProfile, KnownRepo, PROFILE_ENV, RepoEdit, RepoList, ScanFolder,
@@ -1077,6 +1079,26 @@ pub enum ClientMsg {
         /// launch of `agent` ran, `""` is the agent's own default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+    },
+    /// Starts an agent that says item `id` back as a draft intent (backlog #732), in
+    /// a throwaway checkout on no branch, or finds the one already on it. `model` as
+    /// `LaunchItem` has it. Replies `Session`.
+    RefineItem {
+        req: ReqId,
+        id: u32,
+        agent: String,
+        size: Size,
+        #[serde(default)]
+        env: Vec<(String, Option<String>)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    /// Whether a message to `session` is half written on the device `from`, which
+    /// only it can see: a refining agent isn't closed on one. No reply.
+    HalfWritten {
+        session: SessionId,
+        from: String,
+        on: bool,
     },
     /// Deletes the cargo `target/` of every linked worktree of the repositories
     /// the daemon knows of that nothing built in for an hour, whatever its work
