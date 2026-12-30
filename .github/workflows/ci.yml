@@ -231,6 +231,8 @@ jobs:
       - run: npm ci
         working-directory: web
       - run: scripts/coverage_test.py
+      # Here because this job already runs a script's tests; it needs only Python.
+      - run: scripts/rerun_stalled_test.py
       - run: scripts/coverage --check
       # Why a test failed: the script keeps each binary's output in a file.
       - if: failure()

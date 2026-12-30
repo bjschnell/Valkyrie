@@ -134,11 +134,12 @@ red run leaves the release a draft that nobody can install.
 ### When a release run fails
 
 The tag and the draft already exist, and release-please has moved on to the next
-version. If the failure was flaky, re-run the failed jobs of the `release-please`
-run. If the code needs a fix, abandon the version: delete the draft and its tag
-(`gh release delete vX.Y.Z --cleanup-tag`), which is fine because nothing could
-install it, then land the fix as a `fix:` commit and merge the next release PR.
-Never delete a tag that was published.
+version. A macOS runner that froze is rerun for you, up to twice
+(`rerun-stalled.yml`). If the failure was flaky, re-run the failed jobs of the
+`release-please` run. If the code needs a fix, abandon the version: delete the draft
+and its tag (`gh release delete vX.Y.Z --cleanup-tag`), which is fine because
+nothing could install it, then land the fix as a `fix:` commit and merge the next
+release PR. Never delete a tag that was published.
 
 ### Edge: the rolling build of `main`
 
