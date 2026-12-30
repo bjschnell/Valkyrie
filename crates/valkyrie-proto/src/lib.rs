@@ -49,7 +49,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub use agent::{
-    AgentState, AgentStatus, AskKind, Conflict, ConflictSide, Flag, QueueItem, Step, StepAction,
+    AgentState, AgentStatus, AskKind, Conflict, ConflictSide, Flag, QueueItem, Stand, Step,
+    StepAction,
 };
 pub use backlog::{
     Feature, TreeRow, chain_after, feature_of, features, merge_after, start_first, tree_parent,
@@ -402,6 +403,31 @@ pub struct SessionInfo {
     /// one that has gone since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<SessionId>,
+    /// Whose move it is (backlog #757), for its dot: only in the session list, and
+    /// left out for a chat. Read it with `stands`. Additive: older clients ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand: Option<Stand>,
+}
+
+impl SessionInfo {
+    /// Whose move it is, for its dot and word.
+    pub fn stands(&self) -> Stand {
+        match self.exited {
+            Some(_) => Stand::Exited,
+            None => (self.stand.filter(|s| *s != Stand::Unknown))
+                .unwrap_or_else(|| Stand::of(self.status.state)),
+        }
+    }
+
+    /// Whether its name is lit: it waits on the user, or it's in the queue
+    /// (`queued`) and nobody else has it.
+    pub fn lit(&self, queued: bool) -> bool {
+        match self.stands() {
+            Stand::NeedsYou => true,
+            Stand::Waiting | Stand::Working | Stand::Paused => queued && self.stand.is_none(),
+            _ => queued,
+        }
+    }
 }
 
 fn is_full(p: &ContextProfile) -> bool {

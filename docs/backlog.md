@@ -198,6 +198,11 @@ the rows:
 
 An agent's tile follows it to the item it takes next. Chats and plain shells have none.
 
+A session's dot says the same on Home, its tab, its own header, Watch and in `valk ls`:
+yellow when Needs you or Flow has something of its for you, red when it's stuck, green
+only once its item is finished, and a quiet ring when its turn ended with nothing for
+you. A piece its feature's orchestrator will pick up shows as waiting, not as yours.
+
 A feature's branches fan out from its **feature orchestrator**: an agent on the feature's own
 item, which drives the agents on its pieces. It's off until you start one (Start on
 the web, `↩` or `L` on its row in the TUI, or `valk todo launch N` on the feature),

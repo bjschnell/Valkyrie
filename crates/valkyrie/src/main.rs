@@ -1042,7 +1042,7 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             let (client, _) = connect(&socket).await?;
             for s in client.list().await? {
                 let state = match s.exited {
-                    None => s.status.state.label().to_string(),
+                    None => s.stands().label(s.status.state).to_string(),
                     Some(Some(code)) => format!("exited {code}"),
                     Some(None) => "exited".into(),
                 };

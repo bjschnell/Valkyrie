@@ -708,12 +708,81 @@ impl Registry {
             })
             .collect();
         let mut moves = valkyrie_context::moves::live(&running);
+        // Merged with pieces open, it ships by itself after them.
+        moves.retain(|m| match m.door {
+            valkyrie_proto::Door::Item { id } if m.kind == valkyrie_proto::MoveKind::Ship => {
+                !items.iter().any(|i| i.parent == Some(id) && !i.closed())
+            }
+            _ => true,
+        });
         moves.extend(valkyrie_context::moves::drafts(&items));
         valkyrie_context::unreproduced::add(&mut moves, &items, &running);
         valkyrie_context::mockups::add(&mut moves, &items, &running);
         // Stable: most urgent first, each kind in the order it came.
         moves.sort_by_key(|m| m.kind);
         moves
+    }
+
+    /// The listed sessions, each with whose move it is (backlog #757): what Flow's
+    /// tiles say, and the user's once a move in Needs you comes from it. Not mid-turn:
+    /// a move left from earlier work doesn't stop the agent.
+    fn standing(&self) -> Vec<valkyrie_proto::SessionInfo> {
+        use valkyrie_proto::{Door, SessionInfo, Stand, flow, tiles};
+        let listed = self.listed();
+        let mut sessions: Vec<SessionInfo> = listed.iter().map(|s| s.info()).collect();
+        let items = Arc::clone(&self.items.borrow());
+        let flags: HashMap<SessionId, String> = listed
+            .iter()
+            .filter_map(|s| Some((s.id, self.flag_of(s, s.id)?.reason)))
+            .collect();
+        let prs = self.watching.locked().all();
+        let seen = flow::Seen {
+            items: &items,
+            sessions: &sessions,
+            boot: self.boot,
+            flags: &flags,
+            prs: &prs,
+            now_ms: session::now_ms(),
+        };
+        let stands = tiles::stands(&tiles::tiles(seen, &flow::flow(seen)), &seen);
+        let queue = Arc::clone(&self.queue.borrow());
+        let moves = &queue.1;
+        let asks = |s: &Session, id: SessionId| {
+            let on = valkyrie_proto::session_work(&items, self.boot, id).item;
+            let key = s.key();
+            moves.iter().any(|m| {
+                let its = matches!(m.door, Door::Item { id } if on.is_some_and(|i| i.id == id));
+                m.from.contains(&key) || (m.from.is_empty() && its)
+            })
+        };
+        let of: Vec<Option<Stand>> = listed
+            .iter()
+            .zip(&sessions)
+            .map(|(s, info)| {
+                if info.exited.is_some() || s.is_chat() {
+                    return None;
+                }
+                let rests = matches!(
+                    info.status.state,
+                    valkyrie_proto::AgentState::ReviewReady | valkyrie_proto::AgentState::Idle
+                );
+                // One on no tile (a shell, the supervisor): green is a finished item's.
+                let own = || match Stand::of(info.status.state) {
+                    Stand::Done => Stand::Resting,
+                    own => own,
+                };
+                let stand = stands.get(&info.id).copied().unwrap_or_else(own);
+                let quiet = !matches!(stand, Stand::Blocked | Stand::NeedsYou);
+                Some(match rests && quiet && asks(s, info.id) {
+                    true => Stand::NeedsYou,
+                    false => stand,
+                })
+            })
+            .collect();
+        for (info, stand) in sessions.iter_mut().zip(of) {
+            info.stand = stand;
+        }
+        sessions
     }
 
     /// Session `id`. One just starting is waited for: its own program, a hook of
@@ -2472,7 +2541,7 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             ),
             ClientMsg::Upgrade { req, exe } => (req, upgrade(&registry, exe).await),
             ClientMsg::List { req } => {
-                let sessions = registry.listed().iter().map(|s| s.info()).collect();
+                let sessions = registry.standing();
                 let layouts = registry.layouts();
                 (req, Ok(Reply::Sessions { sessions, layouts }))
             }

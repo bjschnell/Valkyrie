@@ -48,6 +48,67 @@ impl AgentState {
     }
 }
 
+/// Whose move a session is, everything known of its work read together (backlog
+/// #757): the daemon works it out from Flow's tiles and the moves in Needs you
+/// (`crate::tiles::stands`), and every dot shows it. `AgentState` is only what the
+/// agent's program is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Stand {
+    NeedsYou,
+    Blocked,
+    /// Its work ended partway.
+    Stopped,
+    Working,
+    /// Nobody's move: checks are running, or its feature's orchestrator has it.
+    Waiting,
+    /// A rate limit is waited out.
+    Paused,
+    /// Its turn ended and left nothing for the user.
+    Resting,
+    /// Its item is finished. The only green one.
+    Done,
+    Exited,
+    /// One from a newer daemon that this build doesn't know. Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Stand {
+    /// What the state alone says: for a chat, or a daemon from before `Stand`.
+    pub fn of(state: AgentState) -> Self {
+        match state {
+            AgentState::NeedsInput => Self::NeedsYou,
+            AgentState::Blocked | AgentState::Interrupted | AgentState::Stale => Self::Blocked,
+            AgentState::Paused => Self::Paused,
+            AgentState::ReviewReady => Self::Done,
+            AgentState::Working => Self::Working,
+            AgentState::Idle => Self::Resting,
+            AgentState::Exited => Self::Exited,
+            AgentState::Unknown => Self::Unknown,
+        }
+    }
+
+    /// Its word beside the dot; `state` says more where it's the reason.
+    pub fn label(self, state: AgentState) -> &'static str {
+        match self {
+            Self::NeedsYou if state != AgentState::NeedsInput => "needs you",
+            Self::Blocked | Self::Stopped if Self::of(state) == Self::Blocked => state.label(),
+            Self::NeedsYou => "needs input",
+            Self::Blocked => "blocked",
+            Self::Stopped => "stopped",
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+            Self::Paused => "paused",
+            Self::Resting => "idle",
+            Self::Done => "done",
+            Self::Exited => "exited",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// What a `NeedsInput` session is waiting for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

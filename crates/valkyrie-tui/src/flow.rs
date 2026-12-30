@@ -331,7 +331,8 @@ pub(crate) fn color(state: FlowState, t: &Theme) -> Color {
         FlowState::Working | FlowState::Waiting => AgentState::Working,
         FlowState::NeedsYou => AgentState::NeedsInput,
         FlowState::Blocked => AgentState::Blocked,
-        FlowState::Review | FlowState::Done => AgentState::ReviewReady,
+        FlowState::Review => return t.review(),
+        FlowState::Done => AgentState::ReviewReady,
     })
 }
 

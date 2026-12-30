@@ -58,7 +58,7 @@ const finished = (i: Item) => i.status === "shipped" || i.status === "dropped" |
 
 /** Whether `s` has gone on from `item`, which is finished: its agent is at something
  * again, or you prompted it since. Until then it rests on what it finished. */
-function movedOn(item: Item, s: SessionInfo, seen: Seen): boolean {
+export function movedOn(item: Item, s: SessionInfo, seen: Seen): boolean {
   const at = (item.updated + 1) * 1000;
   return finished(item) && (midTurn(s, false, seen) !== null || (s.last_input_ms >= at && s.status.since_ms >= at));
 }

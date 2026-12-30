@@ -68,7 +68,7 @@ impl Lane {
             Lane::Proposed => t.accent_dim(),
             Lane::Needs => t.needs,
             Lane::Running => t.working,
-            Lane::Review => t.done,
+            Lane::Review => t.review(),
             Lane::Backlog => t.muted,
             Lane::Done | Lane::Fold | Lane::Agent => t.muted,
         }
@@ -203,7 +203,7 @@ pub(crate) fn state_word(item: &Item, lane: Lane, all: &[Item], at: Option<&Stan
 
 pub(crate) fn state_color(item: &Item, lane: Lane, at: Option<&Stands>, t: &Theme) -> style::Color {
     match at {
-        Some(at) if valkyrie_proto::flow::pr_waits(item, at.state) => t.done,
+        Some(at) if valkyrie_proto::flow::pr_waits(item, at.state) => t.review(),
         Some(at) => crate::flow::color(at.state, t),
         None => lane.color(t),
     }
@@ -2647,7 +2647,7 @@ fn detail_lines(
                 Some(s) => format!(
                     "· tab {} {} ",
                     s.id,
-                    crate::theme::state_word(s.status.state)
+                    crate::theme::stand_word(s.stands(), s.status.state)
                 )
                 .fg(t.muted),
                 None => "".into(),
@@ -3297,6 +3297,7 @@ pub(crate) mod tests {
             origin: None,
             moved_to: Vec::new(),
             started_by: None,
+            stand: None,
         }
     }
 
@@ -4253,9 +4254,9 @@ pub(crate) mod tests {
         let merged = with(&|i| (i.pr, i.pr_merged) = (Some(pr.clone()), true));
         for (spike, live, word, color) in [
             // Finished, with no pull request: its agent there, then gone.
-            (plain(), on(AgentState::ReviewReady), "to review", t.done),
-            (plain(), on(AgentState::Idle), "to review", t.done),
-            (plain(), None, "to review", t.done),
+            (plain(), on(AgentState::ReviewReady), "to review", t.muted),
+            (plain(), on(AgentState::Idle), "to review", t.muted),
+            (plain(), None, "to review", t.muted),
             // Ended partway.
             (plain(), on(AgentState::Interrupted), "stopped", t.stopped),
             (plain(), on(AgentState::Stale), "stopped", t.stopped),

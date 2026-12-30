@@ -123,7 +123,9 @@ fn stands(item: &Item, lane: Lane, next: bool, seen: &Seen) -> Stands {
             let color = crate::backlog::state_color(item, lane, Some(at), t);
             let mark = match at.state {
                 // Its pull request is open: there to look at, too.
-                FlowState::Waiting if color == t.done => FlowState::Review,
+                FlowState::Waiting if valkyrie_proto::flow::pr_waits(item, at.state) => {
+                    FlowState::Review
+                }
                 state => state,
             };
             says(crate::flow::mark(mark, seen.now), &word, color)
@@ -280,8 +282,13 @@ fn heading(
                 Some(FlowState::Blocked) => (2, t.blocked),
                 Some(FlowState::Stopped) => (3, t.stopped),
                 Some(FlowState::Working) => (4, t.working),
-                Some(FlowState::Waiting) if s.color != t.done => (4, t.working),
-                Some(_) => (5, t.done),
+                Some(FlowState::Waiting)
+                    if !valkyrie_proto::flow::pr_waits(i, FlowState::Waiting) =>
+                {
+                    (4, t.working)
+                }
+                Some(FlowState::Done) => (5, t.done),
+                Some(_) => (5, t.review()),
                 None => (6, t.dim()),
             }
         })

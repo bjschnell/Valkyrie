@@ -2783,7 +2783,12 @@ moved_to?: Array<Moved>,
  * under (`nest`). None for one the user or the daemon started; it may name
  * one that has gone since.
  */
-started_by?: number | null, };
+started_by?: number | null, 
+/**
+ * Whose move it is (backlog #757), for its dot: only in the session list, and
+ * left out for a chat. Read it with `stands`. Additive: older clients ignore it.
+ */
+stand?: Stand | null, };
 
 /**
  * What a session is for.
@@ -2871,6 +2876,14 @@ origin?: Origin | null, };
  * Where a piece of work is in its life (doc 14).
  */
 export type Stage = "shaping" | "planning" | "building" | "verifying" | "in_pr" | "your_review" | "merged" | "shipped";
+
+/**
+ * Whose move a session is, everything known of its work read together (backlog
+ * #757): the daemon works it out from Flow's tiles and the moves in Needs you
+ * (`crate::tiles::stands`), and every dot shows it. `AgentState` is only what the
+ * agent's program is doing.
+ */
+export type Stand = "needs_you" | "blocked" | "stopped" | "working" | "waiting" | "paused" | "resting" | "done" | "exited" | "unknown";
 
 /**
  * The step offered for a flag: one action from a fixed list, why

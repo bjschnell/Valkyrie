@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { stateLabel, program, type SessionInfo } from "../proto";
+import { program, type SessionInfo } from "../proto";
 import { choiceTone } from "../lib/choices";
 import { answeringLabel } from "../lib/answering";
 import { usePageKeys } from "../lib/pageKeys";
@@ -11,6 +11,7 @@ import { HostTag } from "./Connections";
 import { HASH } from "../lib/routes";
 import { useFeatureCount } from "./Work";
 import { WorkTabs } from "./Nav";
+import { standing } from "../lib/stand";
 import { StateIcon } from "./bits";
 import { ChatView } from "./Chat";
 import { EmptyState } from "./states";
@@ -156,7 +157,7 @@ function More({ more }: { more: Watched[] }) {
               </button>
               <span className="row-sub">
                 <HostTag host={host} />
-                {stateLabel(s.exited !== null ? "exited" : s.status.state)}
+                {standing(s).word}
               </span>
               <button className="ghost" onClick={() => void setWatch(s.id, false, host)}>
                 Stop watching
@@ -177,7 +178,7 @@ function Tile({ w, picked, onPick }: { w: Watched; picked: boolean; onPick: () =
   const queued = useApp((st) => (host === HOME ? st.queue : (st.hosts[host]?.queue ?? [])).some((q) => q.session === s.id));
   const sent = useApp((st) => answeringLabel(st.answering[key], prompt?.choices ?? [], s.status.seq));
   const scroller = useRef<HTMLDivElement>(null);
-  const state = s.exited !== null ? "exited" : s.status.state;
+  const { look, word } = standing(s);
   const said = wrapShown(s.status.state, s.wrap, s.work) ?? s.status.summary;
   // The choices on its screen, while it waits on you.
   const choices = queued ? (prompt?.choices ?? []) : [];
@@ -186,18 +187,18 @@ function Tile({ w, picked, onPick }: { w: Watched; picked: boolean; onPick: () =
   const question = choices.length > 0 ? prompt?.question : null;
   return (
     <section
-      className={`tile state-${state} ${picked ? "picked" : ""}`}
+      className={`tile state-${look} ${picked ? "picked" : ""}`}
       aria-label={s.name}
       aria-current={picked || undefined}
       onPointerDown={onPick}
     >
       <header className="tile-head">
-        <StateIcon state={state} />
+        <StateIcon state={look} word={word} />
         <button className="tile-name" onClick={() => open(s.id, host)} title="Open it (Enter)">
           {s.name}
         </button>
         {host !== HOME && <HostTag host={host} />}
-        <span className="tile-state">{stateLabel(state)}</span>
+        <span className="tile-state">{word}</span>
         <span className="tile-prog">{program(s)}</span>
         <button className="tile-off" aria-label={`Stop watching ${s.name}`} title="Stop watching it (f)" onClick={() => void setWatch(s.id, false, host)}>
           ×

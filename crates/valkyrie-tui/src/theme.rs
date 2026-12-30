@@ -5,7 +5,7 @@
 use ratatui::style::Color;
 use std::sync::OnceLock;
 use valkyrie_proto::themes::{self, Pack};
-use valkyrie_proto::{AgentState, TermColors};
+use valkyrie_proto::{AgentState, Stand, TermColors};
 
 pub struct Theme {
     pub name: &'static str,
@@ -804,6 +804,24 @@ impl Theme {
         }
     }
 
+    /// A session's dot, wherever it's listed (backlog #757). Green only once its
+    /// item is finished.
+    pub fn stand(&self, stand: Stand) -> Color {
+        match stand {
+            Stand::NeedsYou => self.needs,
+            Stand::Blocked => self.blocked,
+            Stand::Stopped => self.stopped,
+            Stand::Working | Stand::Waiting | Stand::Paused => self.working,
+            Stand::Done => self.done,
+            Stand::Resting | Stand::Exited | Stand::Unknown => self.muted,
+        }
+    }
+
+    /// Work in review: quiet, since it isn't finished and nothing in it asks for you.
+    pub fn review(&self) -> Color {
+        self.muted
+    }
+
     /// The secondary text level: a row's one line, a body.
     pub fn secondary(&self) -> Color {
         mix(self.fg, self.muted, 0.3)
@@ -1035,6 +1053,22 @@ pub fn state_word(state: AgentState) -> &'static str {
     }
 }
 
+/// `state_word` for a session's dot (backlog #757).
+pub fn stand_word(stand: Stand, state: AgentState) -> &'static str {
+    match stand {
+        Stand::NeedsYou if state != AgentState::NeedsInput => "needs you",
+        Stand::NeedsYou => "asks",
+        Stand::Blocked => "stuck",
+        Stand::Stopped => "stopped",
+        Stand::Working => "working",
+        Stand::Waiting => "waiting",
+        Stand::Paused => "paused",
+        Stand::Resting | Stand::Exited => "quiet",
+        Stand::Done => "finished",
+        Stand::Unknown => "unknown",
+    }
+}
+
 /// `a` blended toward `b` by `t` (0 is `a`, 1 is `b`). Named colors stay `a`.
 /// WCAG's contrast ratio between two colors, 1 to 21; small text wants 4.5.
 /// Colors that aren't RGB count as passing, since the terminal picks them.
@@ -1103,9 +1137,50 @@ pub fn state_icon(state: AgentState, frame: usize) -> &'static str {
     }
 }
 
+/// `state_icon` for a session's dot (backlog #757).
+pub fn stand_icon(stand: Stand, frame: usize) -> &'static str {
+    match stand {
+        Stand::NeedsYou | Stand::Blocked | Stand::Stopped | Stand::Done => "●",
+        Stand::Working => state_icon(AgentState::Working, frame),
+        Stand::Waiting => "◷",
+        Stand::Paused => state_icon(AgentState::Paused, frame),
+        Stand::Resting | Stand::Exited | Stand::Unknown => "○",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dots, on the cases the daemon and the web are tested on too.
+    #[test]
+    fn a_dot_says_whose_move_it_is_on_the_shared_cases() {
+        let t = &DRACULA;
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../valkyrie-proto/tests/fixtures/stands.json"
+        ))
+        .unwrap();
+        for c in cases {
+            for w in c["want"].as_array().unwrap() {
+                let stand: Stand = serde_json::from_value(w["stand"].clone()).unwrap();
+                let color = match w["dot"].as_str().unwrap() {
+                    "needs" => t.needs,
+                    "blocked" => t.blocked,
+                    "stopped" => t.stopped,
+                    "working" => t.working,
+                    "done" => t.done,
+                    "quiet" => t.muted,
+                    other => panic!("{other}"),
+                };
+                assert_eq!(t.stand(stand), color, "{}", c["name"]);
+                let filled = !matches!(w["dot"].as_str(), Some("quiet" | "working"));
+                assert_eq!(stand_icon(stand, 0) == "●", filled, "{}", c["name"]);
+            }
+        }
+        assert_eq!(stand_word(Stand::NeedsYou, AgentState::Idle), "needs you");
+        assert_eq!(stand_word(Stand::NeedsYou, AgentState::NeedsInput), "asks");
+        assert_eq!(stand_word(Stand::Resting, AgentState::ReviewReady), "quiet");
+    }
 
     #[test]
     fn names_round_trip() {

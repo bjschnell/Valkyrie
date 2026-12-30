@@ -52,8 +52,9 @@ it. Nothing opened on screen: the session runs detached.
 
 `valk dump <n>`, then `valk send <n> "What is 2 + 2? Answer in one line.\r"`,
 then `valk ls` again, and `valk dump <n>`. Commands take the session number, not
-the name; `\r` is Enter. The state goes to working, then done: "finished a turn,
-waiting for you to read it". That is the whole idea: which agent needs me, and
+the name; `\r` is Enter. The state goes to working, then idle: its
+turn ended with nothing for you, and its answer is on the line below. One that
+asks you something says "needs you" or "needs input" instead. That is the whole idea: which agent needs me, and
 why, at a glance.
 
 ## Lesson 4: the TUI

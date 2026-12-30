@@ -553,7 +553,24 @@ pub(crate) fn branch<'a>(
         detail,
         since_ms,
     };
+    // Merged and not shipped yet is the user's, as Needs you has it (`moves.rs`), while
+    // the agent that did it rests on it. With pieces open it ships after them, by itself.
+    let to_ship = || {
+        let s = live.filter(|s| still_on(item, s.id, seen))?;
+        let open = |i: &Item| i.parent == Some(item.id) && i.id != item.id && !i.closed();
+        let rests = !item.closed()
+            && mid_turn(s, false, seen).is_none()
+            && !crate::tiles::moved_on(item, s, seen)
+            && !seen.items.iter().any(open);
+        rests.then(|| {
+            let (ship, since) = (format!("ship #{}", item.number), s.status.since_ms);
+            made(FlowStage::Done, FlowState::NeedsYou, ship, Some(since))
+        })
+    };
     if item.closed() || item.pr_merged {
+        if let Some(b) = to_ship() {
+            return b;
+        }
         let word = match item.status {
             ItemStatus::Shipped => "Shipped",
             ItemStatus::Dropped => "Dropped",
@@ -578,7 +595,7 @@ pub(crate) fn branch<'a>(
         (None, None, None) => FlowStage::Building,
     };
     if stage == FlowStage::Done {
-        return made(stage, FlowState::Done, "Merged".into(), None);
+        return to_ship().unwrap_or_else(|| made(stage, FlowState::Done, "Merged".into(), None));
     }
     let of_pr = || {
         let url = open_pr?;

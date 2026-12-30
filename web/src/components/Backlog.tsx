@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
+import { standing } from "../lib/stand";
 import { editPatch } from "../lib/optimistic";
 import { GROUPS, chainLine, firstToStart, headingSays, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { formOf, intentChange, type IntentForm } from "../lib/intent";
@@ -888,7 +889,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       {live && (
         <div className="item-live">
           {lane === "needs" && <strong className="item-needs">Needs you</strong>}
-          {live.name} · {live.status.state.replace("_", " ")}
+          {live.name} · {standing(live).word}
         </div>
       )}
       {lane === "review" && !live && !pr && item.stopped && <div className="item-live">Stopped: {item.stopped}</div>}

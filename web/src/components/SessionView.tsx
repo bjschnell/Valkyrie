@@ -14,6 +14,7 @@ import { HostTag } from "./Connections";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { adoptSession, answer, bootOn, findSession, itemsOn, sessionsOn, closeOut, kill, openChoices, openQuestion, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
+import { standing } from "../lib/stand";
 import { ConnectionPill, StateIcon } from "./bits";
 import { ChatView } from "./Chat";
 import { MicButton } from "./Mic";
@@ -102,6 +103,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   const question = onScreen ?? (info?.status.state === "needs_input" ? info.status.summary : null);
   const sent = useApp((s) => answeringLabel(s.answering[self], choices, info?.status.seq));
   const state = exited || info?.exited != null ? "exited" : (info?.status.state ?? "idle");
+  const { look, word } = info && state !== "exited" ? standing(info) : { look: state, word: stateLabel(state) };
   const hasChat = !!info?.chat;
   // A chat (#452) opens in Chat whatever you last chose for work; Terminal is
   // a tab away, for this visit.
@@ -348,9 +350,9 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
             />
           )}
           <div className="title-sub">
-            <StateIcon state={state} />
+            <StateIcon state={look} word={word} />
             <HostTag host={host} />
-            {info ? program(info) : ""} · {stateLabel(state)}
+            {info ? program(info) : ""} · {word}
             {info && <span className="muted"> · {age(info.status.since_ms, now)}</span>}
             {from && (
               <span className="muted">

@@ -7,8 +7,8 @@ use crate::backlog::{Item, ItemStatus, session_work};
 use crate::flow::{
     Branch, FlowStage, FlowState, Head, Panel, Seen, branch, in_flight, line, mid_turn, still_on,
 };
-use crate::{SessionId, SessionInfo, WorkSide};
-use std::collections::HashSet;
+use crate::{AgentState, SessionId, SessionInfo, Stand, WorkSide};
+use std::collections::{HashMap, HashSet};
 
 /// One agent, or one item nobody is on.
 #[derive(Debug, Clone, PartialEq)]
@@ -180,11 +180,38 @@ pub fn tiles<'a>(seen: Seen<'a>, panels: &[Panel<'a>]) -> Vec<TileGroup<'a>> {
 
 /// Whether `s` has gone on from `item`, which is finished: its agent is at something
 /// again, or the user prompted it since. Until then it rests on what it finished.
-fn moved_on(item: &Item, s: &SessionInfo, seen: &Seen) -> bool {
+pub(crate) fn moved_on(item: &Item, s: &SessionInfo, seen: &Seen) -> bool {
     let finished = (item.updated + 1) * 1000;
     (item.closed() || item.pr_merged)
         && (mid_turn(s, false, seen).is_some()
             || (s.last_input_ms >= finished && s.status.since_ms >= finished))
+}
+
+/// Whose move each session on a tile is (backlog #757), for its dot wherever it's
+/// listed. One on two tiles, a feature it drives and a piece it took, has the state
+/// that comes first. An item's end is its session's only once the turn is over.
+pub fn stands(groups: &[TileGroup], seen: &Seen) -> HashMap<SessionId, Stand> {
+    let mut tiles: Vec<&Tile> = groups.iter().flat_map(|g| &g.tiles).collect();
+    tiles.sort_by_key(|t| t.rank());
+    let mut out = HashMap::new();
+    for t in tiles {
+        let Some(s) = t.session else { continue };
+        let state = match t.state {
+            FlowState::Done => mid_turn(s, false, seen).map_or(FlowState::Done, |(state, _)| state),
+            state => state,
+        };
+        out.entry(s.id).or_insert(match state {
+            FlowState::NeedsYou => Stand::NeedsYou,
+            FlowState::Blocked => Stand::Blocked,
+            FlowState::Stopped => Stand::Stopped,
+            FlowState::Working => Stand::Working,
+            FlowState::Waiting if s.status.state == AgentState::Paused => Stand::Paused,
+            FlowState::Waiting => Stand::Waiting,
+            FlowState::Review => Stand::Resting,
+            FlowState::Done => Stand::Done,
+        });
+    }
+    out
 }
 
 /// An agent on no item: its state, and no stage.
@@ -363,6 +390,73 @@ mod tests {
             said(&items, &live),
             [(0, vec![(2, 7, NeedsYou), (1, 0, Review), (2, 8, Working)])]
         );
+    }
+
+    /// Whose move each session is, on the cases the web and the TUI are tested on too.
+    #[test]
+    fn whose_move_a_session_is_holds_on_the_shared_cases() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/stands.json")).unwrap();
+        for c in cases {
+            let list = |key: &str| c[key].as_array().cloned().unwrap_or_default();
+            let items: Vec<Item> = list("items")
+                .into_iter()
+                .map(|v| {
+                    let on: Vec<SessionId> = serde_json::from_value(v["sessions"].clone()).unwrap();
+                    item(v["id"].as_u64().unwrap() as u32, &on, v)
+                })
+                .collect();
+            let sessions: Vec<SessionInfo> = list("sessions")
+                .iter()
+                .map(|v| {
+                    let state = serde_json::from_value(v["state"].clone()).unwrap();
+                    let mut s = session(v["id"].as_u64().unwrap() as u32, state);
+                    s.status.since_ms = v["since"].as_u64().unwrap_or(s.status.since_ms);
+                    s.last_input_ms = v["input"].as_u64().unwrap_or(0);
+                    s.work = serde_json::from_value(v["work"].clone()).unwrap();
+                    s.wrap = serde_json::from_value(v["wrap"].clone()).unwrap();
+                    s
+                })
+                .collect();
+            let prs = list("prs")
+                .into_iter()
+                .map(|v| serde_json::from_value(v).unwrap())
+                .collect::<Vec<_>>();
+            let flags: HashMap<SessionId, String> =
+                serde_json::from_value(c["flags"].clone()).unwrap_or_default();
+            let seen = Seen {
+                items: &items,
+                sessions: &sessions,
+                boot: 7,
+                flags: &flags,
+                prs: &prs,
+                now_ms: 600_000,
+            };
+            let got = stands(&tiles(seen, &flow(seen)), &seen);
+            for w in list("want") {
+                let id = w["session"].as_u64().unwrap() as u32;
+                let mut s = sessions.iter().find(|s| s.id == id).unwrap().clone();
+                s.stand = got.get(&id).copied();
+                let want: Stand = serde_json::from_value(w["stand"].clone()).unwrap();
+                assert_eq!(s.stand, Some(want), "{}", c["name"]);
+                let word = s.stands().label(s.status.state);
+                assert_eq!(word, w["word"], "{}", c["name"]);
+                assert_eq!(s.lit(false), want == Stand::NeedsYou, "{}", c["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn without_the_daemons_word_the_state_alone_says_it() {
+        let mut s = session(8, AgentState::ReviewReady);
+        assert_eq!((s.stands(), s.lit(true)), (Stand::Done, true));
+        s.stand = Some(Stand::Unknown);
+        assert_eq!(s.stands(), Stand::Done);
+        // A piece its orchestrator has isn't lit, though it's in the queue.
+        s.stand = Some(Stand::Waiting);
+        assert!(!s.lit(true));
+        s.exited = Some(Some(0));
+        assert_eq!(s.stands(), Stand::Exited);
     }
 
     #[test]
