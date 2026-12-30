@@ -2219,6 +2219,7 @@ impl Page {
                 let accepted = Item {
                     intent_draft: None,
                     refining: None,
+                    ship_due: false,
                     ..item.clone()
                 };
                 let below = tail_lines(item, now, t).len()
@@ -2902,6 +2903,7 @@ pub(crate) mod tests {
             intent: None,
             intent_draft: None,
             refining: None,
+            ship_due: false,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -3494,6 +3496,7 @@ pub(crate) mod tests {
             intent: None,
             intent_draft: None,
             refining: None,
+            ship_due: false,
             mine: false,
             reviews: None,
             pr_closed: false,

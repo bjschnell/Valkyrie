@@ -200,6 +200,7 @@ impl Backlog {
             intent: None,
             intent_draft: None,
             refining: None,
+            ship_due: false,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -569,6 +570,12 @@ impl Backlog {
         {
             r.settled = true;
         }
+        // A new intent is more to build, and a status set by hand is the user's word.
+        item.ship_due &= match change {
+            ItemChange::AcceptIntent { .. } | ItemChange::Status { .. } => false,
+            ItemChange::Intent { intent, .. } => intent.is_empty(),
+            _ => true,
+        };
         item.updated = now;
         self.write(&item)?;
         self.settle(settles, accepts, now)?;
@@ -2505,6 +2512,7 @@ mod tests {
             intent: None,
             intent_draft: None,
             refining: None,
+            ship_due: false,
             mine: false,
             reviews: None,
             pr_closed: false,

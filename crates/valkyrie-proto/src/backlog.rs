@@ -137,6 +137,10 @@ pub struct Item {
     /// The agent refining it (backlog #732), while its session lives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refining: Option<Refining>,
+    /// Its last open piece shipped or was dropped while it was held (`held`): it ships
+    /// once that ends with no new intent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ship_due: bool,
     #[serde(default)]
     pub kind: ItemKind,
     #[serde(default)]

@@ -198,6 +198,13 @@ impl Backlog {
 
     /// Records who is refining item `id`, or that nobody is any more. Not a change
     /// to the item itself, so `updated` stays.
+    /// Remembers that item `id`, held now, would have shipped with its last piece.
+    pub fn ship_due(&self, id: u32) -> Result<()> {
+        let mut item = self.get(id)?;
+        item.ship_due = true;
+        self.write(&item)
+    }
+
     pub fn refining(&self, id: u32, by: Option<Refining>) -> Result<Item> {
         let mut item = self.get(id)?;
         item.refining = by;

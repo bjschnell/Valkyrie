@@ -295,13 +295,40 @@ impl Registry {
         // left, follow.
         let reopened = closed(was) && !item.closed();
         for parent in [item.parent, was_parent].into_iter().flatten() {
+            // A proposal dropped while its feature is still being agreed isn't what
+            // finishes it: the feature may have been open with all its pieces done.
+            let held = || {
+                let up = self.backlog.locked().get(parent);
+                up.is_ok_and(|p| p.held().is_some())
+            };
+            if item.unaccepted && held() {
+                continue;
+            }
             self.roll_up(parent, reopened).await;
         }
+        // A discard may be all it waited on to ship: said, as it leaves the board.
+        let (item, note) = match self.let_go(id).await {
+            Some(shipped) => {
+                let why = shipped.notes.last().map(|n| n.text.clone());
+                (shipped, note.or(why))
+            }
+            None => (item, note),
+        };
         self.refresh_items();
         Ok(Reply::Item {
             item: Box::new(item),
             note,
         })
+    }
+
+    /// Ships item `id` if its last piece finished while it was held and nothing holds
+    /// it now (backlog #732). An accepted intent is more to build, so that clears it.
+    pub(crate) async fn let_go(&self, id: u32) -> Option<Item> {
+        let item = self.backlog.locked().get(id).ok()?;
+        match item.ship_due && item.held().is_none() {
+            true => self.roll_up(id, false).await,
+            false => None,
+        }
     }
 
     /// Keeps a group's parent in step with its pieces (backlog #235). Once every
@@ -319,9 +346,22 @@ impl Registry {
             return None;
         }
         let open = children.iter().filter(|c| !c.closed()).count();
-        // Still being agreed (backlog #732), or left with proposals nobody took up:
-        // dropping those finishes nothing.
-        if p.held().is_some() || children.iter().all(|c| c.unaccepted) {
+        // Proposals nobody took up finish nothing by being dropped (backlog #732).
+        if children.iter().all(|c| c.unaccepted) {
+            return None;
+        }
+        // Still being agreed: it waits for that, whatever is only proposed with it.
+        if p.held().is_some() {
+            let mut real = children
+                .iter()
+                .filter(|c| !c.unaccepted && c.comes_with(&items).is_none())
+                .peekable();
+            if real.peek().is_some() && real.all(|c| c.closed()) {
+                let due = self.backlog.locked().ship_due(parent);
+                if let Err(e) = due {
+                    tracing::warn!(parent, "couldn't note that a group is done: {e:#}");
+                }
+            }
             return None;
         }
         let (status, text) = match p.status {

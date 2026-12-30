@@ -962,7 +962,12 @@ intent_draft?: Intent | null,
 /**
  * The agent refining it (backlog #732), while its session lives.
  */
-refining?: Refining | null, kind: ItemKind, status: ItemStatus, priority: Priority, 
+refining?: Refining | null, 
+/**
+ * Its last open piece shipped or was dropped while it was held (`held`): it ships
+ * once that ends with no new intent.
+ */
+ship_due?: boolean, kind: ItemKind, status: ItemStatus, priority: Priority, 
 /**
  * Where the user put it by hand (backlog #579), which it sorts by instead of
  * its priority; the priority stays as it is, and changing it clears this.

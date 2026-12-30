@@ -290,19 +290,21 @@ impl Registry {
             .half
             .retain(|(session, _)| *session != r.session);
         let left = self.tidied(item, r).await;
-        let backlog = self.backlog.locked();
-        let kept = backlog.refining(item.id, None).and_then(|_| match left {
-            Some(why) => {
-                let now = crate::context::now_secs();
-                let noted = backlog.note(item.id, "valkyrie", &why, NoteOrigin::Brief, now);
-                noted.map(|_| ())
-            }
-            None => Ok(()),
-        });
-        drop(backlog);
+        let kept = {
+            let backlog = self.backlog.locked();
+            backlog.refining(item.id, None).and_then(|_| match left {
+                Some(why) => {
+                    let now = crate::context::now_secs();
+                    let noted = backlog.note(item.id, "valkyrie", &why, NoteOrigin::Brief, now);
+                    noted.map(|_| ())
+                }
+                None => Ok(()),
+            })
+        };
         if let Err(e) = kept {
             tracing::warn!(id = item.id, "couldn't end its refining: {e:#}");
         }
+        self.let_go(item.id).await;
         self.refresh_items();
     }
 
@@ -482,6 +484,23 @@ mod tests {
             self.registry.change_item(self.item, change, None).await
         }
 
+        /// Discards its draft and the pieces proposed with it.
+        async fn discard(&self) -> Result<Reply> {
+            let item = self.get();
+            let all = self.registry.backlog.locked().load();
+            let pieces = item.draft_pieces(&all).into_iter().map(SeenPiece::of);
+            let change = ItemChange::DiscardIntent {
+                draft: Box::new(item.intent_draft.clone().unwrap()),
+                pieces: Some(pieces.collect()),
+            };
+            self.registry.change_item(self.item, change, None).await
+        }
+
+        async fn set(&self, id: u32, status: ItemStatus) {
+            let change = ItemChange::Status { status };
+            self.registry.change_item(id, change, None).await.unwrap();
+        }
+
         /// Ticks until its refining agent is forgotten.
         async fn forgotten(&self) {
             for _ in 0..100 {
@@ -643,6 +662,98 @@ mod tests {
         assert_eq!(left_in(&dir).unwrap().as_deref(), Some("1 commit"));
         assert!(tidy(&w.repo, &dir).unwrap().contains("1 commit"));
         assert!(dir.is_dir());
+    }
+
+    /// Item 1 as a feature whose only accepted piece ships while it's refined, with
+    /// `draft` and a proposed piece waiting too, or not.
+    async fn finished_while_held(tag: &str, draft: bool) -> (World, Arc<Session>, u32) {
+        let w = World::new(tag);
+        let new = NewItem {
+            title: "Built".into(),
+            parent: Some(w.item),
+            cwd: Some(w.repo.clone()),
+            ..Default::default()
+        };
+        let built = w.registry.backlog.locked().add(&new, "human", 1);
+        let built = built.unwrap().id;
+        let s = w.refine().await.unwrap();
+        if draft {
+            w.draft(&s).await;
+        }
+        w.set(built, ItemStatus::Shipped).await;
+        assert_eq!(w.get().status, ItemStatus::Open, "held: it waits");
+        (w, s, built)
+    }
+
+    #[tokio::test]
+    async fn a_feature_finished_while_its_draft_waits_ships_once_thats_discarded() {
+        let (w, _s, _) = finished_while_held("due-no", true).await;
+        let Reply::Item { item, note } = w.discard().await.unwrap() else {
+            panic!("no item");
+        };
+        assert_eq!(item.status, ItemStatus::Shipped);
+        assert!(note.unwrap().starts_with("Shipped: all 2 of its pieces"));
+        assert_eq!(w.get().status, ItemStatus::Shipped);
+    }
+
+    #[tokio::test]
+    async fn a_feature_finished_while_refined_ships_once_the_agent_leaves_no_draft() {
+        let (w, s, _) = finished_while_held("due-left", false).await;
+        s.kill();
+        w.forgotten().await;
+        assert_eq!(w.get().status, ItemStatus::Shipped);
+
+        // One that leaves a draft leaves it waiting.
+        let (w, s, _) = finished_while_held("due-draft", true).await;
+        s.kill();
+        w.forgotten().await;
+        assert_eq!(w.get().status, ItemStatus::Open);
+        w.discard().await.unwrap();
+        assert_eq!(w.get().status, ItemStatus::Shipped);
+    }
+
+    #[tokio::test]
+    async fn a_feature_finished_while_held_stays_open_once_its_intent_is_accepted() {
+        // The intent alone, with nothing left open under it.
+        let (w, s, _) = finished_while_held("due-yes", false).await;
+        as_caller(Some("claude"), Some(s.clone()));
+        let intent = Box::new(Intent {
+            why: "more to build".into(),
+            ..Default::default()
+        });
+        let change = ItemChange::Intent {
+            intent,
+            draft: None,
+            pieces: None,
+        };
+        w.registry.change_item(w.item, change, None).await.unwrap();
+        as_caller(None, None);
+        w.accept(Vec::new()).await.unwrap();
+        assert_eq!(w.get().status, ItemStatus::Open);
+        // Nor when its agent, done now, is gone.
+        s.kill();
+        w.forgotten().await;
+        assert_eq!(w.get().status, ItemStatus::Open);
+    }
+
+    #[tokio::test]
+    async fn a_finished_feature_the_user_reopened_stays_open_through_a_discard() {
+        let (w, s, _) = finished_while_held("reopened", true).await;
+        w.discard().await.unwrap();
+        w.set(w.item, ItemStatus::Open).await;
+        s.kill();
+        w.forgotten().await;
+        let s = w.refine().await.unwrap();
+        let piece = w.draft(&s).await;
+        // Its agent thinks better of the piece, then the user of the rest.
+        as_caller(Some("claude"), Some(s.clone()));
+        w.set(piece.id, ItemStatus::Dropped).await;
+        as_caller(None, None);
+        w.discard().await.unwrap();
+        assert_eq!(w.get().status, ItemStatus::Open);
+        s.kill();
+        w.forgotten().await;
+        assert_eq!(w.get().status, ItemStatus::Open);
     }
 
     #[tokio::test]
