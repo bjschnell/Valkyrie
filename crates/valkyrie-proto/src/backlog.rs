@@ -1,7 +1,7 @@
 //! The backlog (DESIGN §8.12): bugs, features, chores, spikes and tech debt written down for later,
 //! each of which can start an agent session on itself.
 
-use crate::{Intent, PlaceAt, Placed, SessionId};
+use crate::{Intent, PlaceAt, Placed, Refining, SeenPiece, SessionId};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -134,6 +134,13 @@ pub struct Item {
     /// from every agent but its author (ADR-0007).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent_draft: Option<Intent>,
+    /// The agent refining it (backlog #732), while its session lives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refining: Option<Refining>,
+    /// Its last open piece shipped or was dropped while it was held (`held`): it ships
+    /// once that ends with no new intent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ship_due: bool,
     #[serde(default)]
     pub kind: ItemKind,
     #[serde(default)]
@@ -890,12 +897,26 @@ pub enum ItemChange {
         intent: Box<Intent>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft: Option<Box<Intent>>,
+        /// As `AcceptIntent` has it, for the draft it settles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pieces: Option<Vec<SeenPiece>>,
     },
     /// Accepts `draft`, the one that was on screen: refused if it changed since.
     /// The user only.
-    AcceptIntent { draft: Box<Intent> },
-    /// Throws `draft` away, likewise.
-    DiscardIntent { draft: Box<Intent> },
+    AcceptIntent {
+        draft: Box<Intent>,
+        /// The proposed pieces on screen with it (backlog #732), accepted with it:
+        /// refused if they aren't the ones there now. `None` from a client that
+        /// shows none leaves them proposed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pieces: Option<Vec<SeenPiece>>,
+    },
+    /// Throws `draft` away, likewise, and drops its pieces.
+    DiscardIntent {
+        draft: Box<Intent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pieces: Option<Vec<SeenPiece>>,
+    },
 }
 
 /// A ready item the supervisor offers to start: open,

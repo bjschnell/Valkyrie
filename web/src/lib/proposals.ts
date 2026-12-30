@@ -1,5 +1,6 @@
 import type { Item } from "../proto";
 import { agentFiled } from "./backlog";
+import { comesWith } from "./refine";
 
 /** Agents' new backlog proposals pop up as a toast (#194); this browser's choice. */
 const POPUPS_KEY = "valk.proposalPopups";
@@ -31,7 +32,7 @@ export function newProposals(known: Set<number> | null, items: Item[]): { known:
   const fresh =
     known === null
       ? []
-      : items.filter((i) => !known.has(i.id) && i.status === "proposed" && i.by !== "human" && !agentFiled(i));
+      : items.filter((i) => !known.has(i.id) && i.status === "proposed" && i.by !== "human" && !agentFiled(i) && !comesWith(i, items));
   return { known: new Set(items.map((i) => i.id)), fresh };
 }
 

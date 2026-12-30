@@ -1422,7 +1422,13 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
         }
         Some(Cmd::Mcp) => mcp::serve(connect(&socket).await?.0).await,
         Some(Cmd::Todo { action }) => {
-            if matches!(action, Some(todo::TodoCmd::Launch { attach: true, .. })) {
+            if matches!(
+                action,
+                Some(
+                    todo::TodoCmd::Launch { attach: true, .. }
+                        | todo::TodoCmd::Refine { attach: true, .. }
+                )
+            ) {
                 require_tty()?;
             }
             let (client, mut pushes) = connect(&socket).await?;

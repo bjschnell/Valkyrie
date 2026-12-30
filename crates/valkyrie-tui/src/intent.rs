@@ -2,6 +2,7 @@
 //! editor, and an agent's draft is accepted (`a`) or thrown away (`D`, twice).
 
 use crate::backlog::Do;
+use crate::refine::Shown;
 use crate::theme::Theme;
 use crate::{App, Edited};
 use anyhow::Result;
@@ -13,7 +14,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
 use std::path::PathBuf;
 use valkyrie_proto::intent::{ASSUMED, DONE_WHEN, NOT_DOING, SEE, WHY};
-use valkyrie_proto::{Intent, Item, ItemChange, ItemStatus};
+use valkyrie_proto::{Intent, Item, ItemChange, ItemStatus, SeenPiece};
 
 /// What `a` accepts on `item`: one thing at a time, the item, then its draft intent,
 /// then its mockup (#734), so no yes covers another.
@@ -39,14 +40,25 @@ impl Accepts {
 }
 
 /// What a key does to `item`'s draft. `shown`: its text is on screen, without which
-/// nothing accepts or discards it. `armed`: `D` was pressed on it just now.
-pub(crate) fn settle(item: &Item, accept: bool, shown: bool, armed: bool) -> Do {
+/// nothing accepts or discards it. `armed`: `D` was pressed on it just now. `pieces`:
+/// those drawn under it, settled with it (backlog #732).
+pub(crate) fn settle(
+    item: &Item,
+    accept: bool,
+    shown: bool,
+    armed: bool,
+    pieces: Option<&Shown>,
+) -> Do {
     let Some(draft) = &item.intent_draft else {
         return Do::Say(format!("#{} has no draft intent", item.number));
     };
     if !shown {
         return Do::Say("read it first: I opens it".into());
     }
+    let pieces = match its(item, pieces) {
+        Ok(pieces) => pieces,
+        Err(why) => return why,
+    };
     if !accept && !armed {
         return Do::Say(format!(
             "D again throws away {}'s draft intent for #{}",
@@ -57,12 +69,31 @@ pub(crate) fn settle(item: &Item, accept: bool, shown: bool, armed: bool) -> Do 
         id: item.id,
         draft: Box::new(draft.clone()),
         accept,
+        pieces,
     }
+}
+
+/// `item`'s proposed pieces as they were drawn, to settle with its draft; `Err` while
+/// some of them haven't been on screen.
+pub(crate) fn its(item: &Item, shown: Option<&Shown>) -> Result<Option<Vec<SeenPiece>>, Do> {
+    let Some(shown) = shown.filter(|s| s.id == item.id && item.intent_draft.is_some()) else {
+        return Ok(None);
+    };
+    if !shown.pieces.is_empty() && !shown.whole {
+        return Err(Do::Say(
+            "read its pieces first: pgdn goes on to the end".into(),
+        ));
+    }
+    Ok(Some(shown.pieces.clone()))
 }
 
 /// The footer's keys for an `item` with a draft: five, the primary first. `first` is
 /// what `↩` does to it.
-pub(crate) fn keys(item: &Item, first: &'static str) -> Option<[(&'static str, &'static str); 5]> {
+pub(crate) fn keys(
+    item: &Item,
+    first: &'static str,
+    pieces: usize,
+) -> Option<[(&'static str, &'static str); 5]> {
     item.intent_draft.as_ref()?;
     let edit = (" I ", "edit intent ");
     let discard = (" D ", "discard intent ");
@@ -76,10 +107,20 @@ pub(crate) fn keys(item: &Item, first: &'static str) -> Option<[(&'static str, &
         ],
         Accepts::Intent => [
             (" ↩ ", first),
-            (" a ", "accept intent "),
+            (
+                " a ",
+                match pieces {
+                    0 => "accept intent ",
+                    1 => "accept intent + piece ",
+                    _ => "accept intent + pieces ",
+                },
+            ),
             edit,
             discard,
-            (" e ", "edit "),
+            match item.refining {
+                Some(_) => (" H ", crate::refine::word(item)),
+                None => (" e ", "edit "),
+            },
         ],
         Accepts::Mockup => return None,
     })
@@ -179,12 +220,20 @@ fn runs_past(text: &[Line<'static>], pane: Rect) -> bool {
     if pane.width <= 2 {
         return false;
     }
-    // Two rows under the pane: one could be the gap between two blocks.
-    let under = Rect::new(0, 0, pane.width - 2, 2);
+    runs_past_from(text, pane.width - 2, pane.height)
+}
+
+/// Whether anything of `text`, wrapped to `width`, is drawn from row `from` on.
+pub(crate) fn runs_past_from(text: &[Line<'static>], width: u16, from: u16) -> bool {
+    if width == 0 {
+        return false;
+    }
+    // Two rows under it: one could be the gap between two blocks.
+    let under = Rect::new(0, 0, width, 2);
     let mut drawn = Buffer::empty(under);
     Paragraph::new(text.to_vec())
         .wrap(Wrap { trim: false })
-        .scroll((pane.height, 0))
+        .scroll((from, 0))
         .render(under, &mut drawn);
     drawn.content().iter().any(|c| c.symbol() != " ")
 }
@@ -205,7 +254,8 @@ pub(crate) fn draw_more(frame: &mut Frame, pane: Rect, what: &str, t: &Theme) {
 
 impl App {
     /// Opens item `id`'s draft, else its intent, else a blank one, in your editor.
-    pub(crate) async fn edit_intent(&mut self, id: u32) {
+    /// `pieces`, those drawn under a draft, are accepted as it's saved.
+    pub(crate) async fn edit_intent(&mut self, id: u32, pieces: Option<Vec<SeenPiece>>) {
         let Some(item) = self.items.iter().find(|i| i.id == id) else {
             return self.say("that item is gone".into());
         };
@@ -216,6 +266,7 @@ impl App {
             id,
             number: item.number,
             draft: draft.map(Box::new),
+            pieces,
         };
         self.start_edit(what, from.unwrap_or_default().form(), title)
             .await;
@@ -228,6 +279,7 @@ impl App {
         id: u32,
         number: u32,
         draft: Option<Box<Intent>>,
+        pieces: Option<Vec<SeenPiece>>,
         text: String,
         path: PathBuf,
     ) {
@@ -237,14 +289,23 @@ impl App {
                 return self.say(format!("not saved, yours is in {}: {why}", path.display()));
             }
         };
+        let its = with_pieces(pieces.as_ref().map_or(0, Vec::len));
         let said = match (intent.is_empty(), draft.is_some()) {
-            (true, true) => "draft intent thrown away",
-            (true, false) => "intent cleared",
-            (false, _) => "intent saved",
+            (true, true) => format!("draft intent{its} thrown away"),
+            (true, false) => "intent cleared".into(),
+            (false, _) if its.is_empty() => "intent saved".into(),
+            (false, _) => format!("intent saved{its} accepted"),
         };
         match self
             .client
-            .change_item(id, ItemChange::Intent { intent, draft })
+            .change_item(
+                id,
+                ItemChange::Intent {
+                    intent,
+                    draft,
+                    pieces,
+                },
+            )
             .await
         {
             Ok((item, _)) => {
@@ -263,10 +324,12 @@ impl App {
         id: u32,
         draft: Box<Intent>,
         accept: bool,
+        pieces: Option<Vec<SeenPiece>>,
     ) -> Result<()> {
+        let its = with_pieces(pieces.as_ref().map_or(0, Vec::len));
         let change = match accept {
-            true => ItemChange::AcceptIntent { draft },
-            false => ItemChange::DiscardIntent { draft },
+            true => ItemChange::AcceptIntent { draft, pieces },
+            false => ItemChange::DiscardIntent { draft, pieces },
         };
         let (item, _) = self.client.change_item(id, change).await?;
         let did = if accept {
@@ -274,7 +337,7 @@ impl App {
         } else {
             "thrown away"
         };
-        self.say(format!("#{} draft intent {did}", item.number));
+        self.say(format!("#{} draft intent{its} {did}", item.number));
         self.show_item(item);
         Ok(())
     }
@@ -284,6 +347,15 @@ impl App {
         if let Some(i) = self.items.iter_mut().find(|i| i.id == item.id) {
             *i = item;
         }
+    }
+}
+
+/// " and its 2 pieces", or nothing without any.
+fn with_pieces(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => " and its piece".into(),
+        n => format!(" and its {n} pieces"),
     }
 }
 
@@ -319,12 +391,16 @@ mod tests {
             id: 9,
             draft: Box::new(i.intent_draft.clone().unwrap()),
             accept,
+            pieces: None,
         };
         let said = |d: Do| matches!(d, Do::Say(_));
-        assert_eq!(settle(&i, true, true, false), done(true));
-        assert!(said(settle(&i, true, false, false)), "not on screen");
-        assert!(said(settle(&i, false, true, false)), "the first D asks");
-        assert_eq!(settle(&i, false, true, true), done(false));
-        assert!(said(settle(&item("open", false), false, true, true)));
+        assert_eq!(settle(&i, true, true, false, None), done(true));
+        assert!(said(settle(&i, true, false, false, None)), "not on screen");
+        assert!(
+            said(settle(&i, false, true, false, None)),
+            "the first D asks"
+        );
+        assert_eq!(settle(&i, false, true, true, None), done(false));
+        assert!(said(settle(&item("open", false), false, true, true, None)));
     }
 }

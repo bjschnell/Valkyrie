@@ -43,6 +43,8 @@ import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { FeatureReviews } from "./Reviews";
 import { IntentFields, useIntent } from "./Intent";
+import { comesWith, draftParent, draftPieces, heldSays, thin } from "../lib/refine";
+import { goRefine, RefineButton } from "./Refine";
 import { mockupWaits } from "../lib/mockup";
 import { useMockup } from "./Mockup";
 import { Whose } from "./Whose";
@@ -239,7 +241,9 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
   const inThisRepo = found.filter((i) => inRepo(i, repo));
   const counts = kindCounts(inThisRepo);
   const items = inThisRepo.filter((i) => ofKind(i, kind));
-  const { filed, groups } = byGroup(items, sessions, boot, all);
+  const { filed: waiting, groups } = byGroup(items, sessions, boot, all);
+  // A draft's pieces are answered with it, not one by one (#732).
+  const filed = waiting.filter((i) => !comesWith(i, all));
   const open = items.length - groups.done.length;
   // Only items with a branch can be found merged.
   const mergeable = items.some((i) => (i.status === "open" || agentFiled(i)) && i.branch && i.project);
@@ -771,10 +775,13 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
   // Its feature (#408): how far it is, on its root; the root, on the rest.
   const feature = featureOf(items, item.id);
   const [done, of] = feature ? featureProgress(feature) : [0, 0];
+  // Pieces only proposed are under the draft they came with (#732), not here too.
+  const proposed = draftPieces(item, items);
+  const onlyProposed = proposed.length > 0 && !!feature && feature.nodes.every((n) => n.item.id === item.id || proposed.includes(n.item));
   const up = item.parent == null ? undefined : items.find((i) => i.id === item.parent);
   // The feature it's part of, by name; a chain made with --after alone has none, and
   // says what starts it instead (#578).
-  const group = !feature || !isSplit(feature) || (depth > 0 && up) ? null : feature.root.id === item.id ? `${done}/${of} pieces done` : `${feature.root.title} · ${done}/${of}`;
+  const group = !feature || onlyProposed || !isSplit(feature) || (depth > 0 && up) ? null : feature.root.id === item.id ? `${done}/${of} pieces done` : `${feature.root.title} · ${done}/${of}`;
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
   const [busy, setBusy] = useState(false);
@@ -787,7 +794,12 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
   const flag = useApp((s) => (live ? flagOn(s, host, live.id) : undefined));
   const at = stands(item, items, sessions, boot, new Map(live && flag ? [[live.id, flag]] : []));
   const where = rowState(item, lane, items, at, (id) => refFrom(item, id, items));
-  const chain = inTree ? null : chainLine(item, lane, items, sessions, boot);
+  const says = inTree ? null : chainLine(item, lane, items, sessions, boot);
+  // Why it doesn't start by itself (#732): being refined, or its draft waits.
+  const held = lane === "backlog" ? heldSays(item) : null;
+  const chain = [says, held].filter(Boolean).join(" · ") || null;
+  // A piece proposed with its item's draft: answered there, all of them at once.
+  const settledBy = draftParent(item, items);
   // Accept, Open, Launch: Launch beside Open while only takes are live (it hands
   // the item over), Accept beside it for an agent's own filed work.
   const actions = cardActions(item, sessions, boot);
@@ -857,7 +869,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
 
   const details = (
     <>
-      {feature && !inTree && (
+      {feature && !onlyProposed && !inTree && (
         <div className="item-feature">
           <div className="item-feature-head">
             Feature {done}/{of} done
@@ -896,7 +908,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       {lane === "review" && pr && (
         <div className="item-live">{item.pr_closed ? "PR closed without merging" : "PR open"}</div>
       )}
-      <FeatureReviews item={item} />
+      {!onlyProposed && <FeatureReviews item={item} />}
       {item.parent != null && lane !== "done" && (
         <div className="item-whose">
           <Whose item={item} />
@@ -931,6 +943,8 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
           {!panel && intent.section}
           {!panel && mockup.section}
           {!panel && mockup.dock}
+          {thin(item) && lane === "backlog" && item.project && <p className="refine-hint">Short on detail? Refine has an agent say it back to you first.</p>}
+          {settledBy && <p className="refine-hint">Accepted or discarded with the draft intent of <a href={itemHash(settledBy.id, host)}>{itemRef(settledBy)}</a>.</p>}
           {(item.attachments ?? []).map((a) => (
             <div key={a} className="item-file">
               <Clip /> {base(a)}
@@ -998,7 +1012,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
     <>
     {item.intent_draft && actions.includes("launch") && <p className="intent-say">The draft intent isn't accepted, so the agent won't see it.</p>}
     <div className="card-actions">
-      {!live && (
+      {!live && !settledBy && (
         <button className="ghost no" disabled={busy} onClick={remove}>
           Delete
         </button>
@@ -1010,9 +1024,11 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
               Edit
             </button>
           )}
-          <button className="primary" disabled={busy} onClick={() => void status("open")}>
-            {acceptWord}
-          </button>
+          {!settledBy && (
+            <button className="primary" disabled={busy} onClick={() => void status("open")}>
+              {acceptWord}
+            </button>
+          )}
         </>
       ) : lane === "done" ? (
         <button className="ghost" disabled={busy} onClick={() => void status("open")}>
@@ -1032,6 +1048,9 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
             <button className="ghost" disabled={busy} onClick={() => (location.hash = itemHash(item.id, host, true))}>
               Edit
             </button>
+          )}
+          {item.status === "open" && item.project && (lane === "backlog" || item.refining) && (
+            <RefineButton item={item} agent={agent} model={typed === null ? undefined : (launchModel(typed) ?? "")} host={host} disabled={busy} />
           )}
           {lane === "review" && (
             <>
@@ -1410,7 +1429,8 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
     };
   }, []);
 
-  const save = async (andLaunch: boolean) => {
+  const save = async (then: "launch" | "refine" | null) => {
+    const andLaunch = then === "launch";
     if (busy || sending || empty) return;
     const blocked_by = parseIds(after, items, folder);
     if (!blocked_by) return toast("Comes after: item numbers in this repository, like #12, 14");
@@ -1435,15 +1455,17 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
         }
         if (intends && !(await changeItem(id, intends, host))) return;
         setIntent(null);
-        if (change && andLaunch && !(await changeItem(id, change, host))) return;
+        if (change && then && !(await changeItem(id, change, host))) return;
         // Saved alone, it shows at once with Undo, and the daemon hears when that's gone.
-        if (change && !andLaunch && change.do === "edit") editItem(id, change, host);
+        if (change && !then && change.do === "edit") editItem(id, change, host);
       }
       navigator.vibrate?.(10);
       if (andLaunch && saved !== null) {
         const session = await launchItem(saved, startAgent(item, read(AGENT_KEY)), true, undefined, host);
         location.replace(sessionHash(session, host));
       } else {
+        // It's filed whatever becomes of refining it.
+        if (then === "refine" && saved !== null && (await goRefine(saved, startAgent(item, read(AGENT_KEY)), undefined, host, (hash) => void location.replace(hash)))) return;
         location.replace(beside && id !== null ? itemHash(id, host) : HASH.backlog);
       }
     } catch (e) {
@@ -1459,7 +1481,7 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
-          void save(false);
+          void save(null);
         }
       }}
     >
@@ -1611,13 +1633,18 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
       </HostGate>
 
       <footer className="dock item-dock">
-        <button className="primary save" disabled={busy || sending || empty} onClick={() => void save(false)}>
+        <button className="primary save" disabled={busy || sending || empty} onClick={() => void save(null)}>
           Save
         </button>
+        {(id === null || item?.status === "open") && (
+          <button className="ghost launch" disabled={busy || sending || empty || !folder} onClick={() => void save("refine")}>
+            {item?.refining ? "Open refining" : "Refine"}
+          </button>
+        )}
         <button
           className="ghost launch"
           disabled={busy || sending || empty || !folder || running || (item !== null && item.status !== "open")}
-          onClick={() => void save(true)}
+          onClick={() => void save("launch")}
         >
           {busy ? "Saving…" : early.label ? early.label : item?.sessions?.length ? "Save & relaunch" : "Save & launch"}
         </button>

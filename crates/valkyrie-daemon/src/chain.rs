@@ -227,6 +227,7 @@ impl Registry {
                 launching.contains(&i.id)
                     || continuing.contains(&i.id)
                     || i.kept()
+                    || i.held().is_some()
                     || !self.holders(i, None).is_empty()
             })
             .map(|i| i.id)

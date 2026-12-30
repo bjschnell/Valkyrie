@@ -45,6 +45,7 @@ mod promote;
 mod pty;
 mod quota;
 mod recordings;
+pub mod refine;
 mod reports;
 mod repos;
 mod restore;
@@ -444,6 +445,7 @@ struct Registry {
     mockups: mockups::Book,
     /// The review of each piece's pull request (#571).
     piece_reviews: Mutex<piece_review::Book>,
+    refines: refine::Refines,
     /// The steps offered on flagged sessions.
     supervisor: Mutex<supervise::Supervisor>,
     /// Items a launch is starting a session on, not yet recorded on the item: a
@@ -716,6 +718,7 @@ impl Registry {
             _ => true,
         });
         moves.extend(valkyrie_context::moves::drafts(&items));
+        valkyrie_context::refine::add(&mut moves, &items, &running, self.boot);
         valkyrie_context::unreproduced::add(&mut moves, &items, &running);
         valkyrie_context::mockups::add(&mut moves, &items, &running);
         // Stable: most urgent first, each kind in the order it came.
@@ -1052,6 +1055,7 @@ fn new_registry(
             &own_socket,
             "orchestrate",
         ))),
+        refines: Default::default(),
         piece_reviews: Mutex::new(piece_review::Book::load(restore::per_daemon(
             state_dir,
             &own_socket,
@@ -1142,6 +1146,7 @@ async fn serve_forever(
     tokio::spawn(orchestrate::run(registry.clone()));
     tokio::spawn(mockups::run(registry.clone()));
     tokio::spawn(piece_review::run(registry.clone()));
+    tokio::spawn(refine::run(registry.clone()));
     tokio::spawn(tick(registry.clone()));
     tokio::spawn(jobs::run(registry.clone()));
     #[cfg(unix)]
@@ -1867,6 +1872,10 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 }
                 continue;
             }
+            ClientMsg::HalfWritten { session, from, on } => {
+                registry.half_written(session, from, on);
+                continue;
+            }
             ClientMsg::CellPixels {
                 session,
                 width,
@@ -2379,6 +2388,20 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             } => {
                 let result = registry
                     .launch_item(id, &agent, model, worktree, size, env, peer)
+                    .await;
+                mark_driven(&registry, &result, &mut driver, peer);
+                (req, result)
+            }
+            ClientMsg::RefineItem {
+                req,
+                id,
+                agent,
+                size,
+                env,
+                model,
+            } => {
+                let result = registry
+                    .refine_item(id, &agent, model, size, env, peer)
                     .await;
                 mark_driven(&registry, &result, &mut driver, peer);
                 (req, result)

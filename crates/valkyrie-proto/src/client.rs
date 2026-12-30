@@ -1750,6 +1750,40 @@ impl Client {
         }
     }
 
+    /// Has `agent` refine an item (see `ClientMsg::RefineItem`).
+    pub async fn refine_item(
+        &self,
+        id: u32,
+        agent: &str,
+        size: Size,
+        model: Option<String>,
+    ) -> Result<SessionInfo> {
+        let agent = agent.to_owned();
+        let env = crate::login_env();
+        match self
+            .request(|req| ClientMsg::RefineItem {
+                req,
+                id,
+                agent,
+                size,
+                env,
+                model,
+            })
+            .await?
+        {
+            Reply::Session { info } => Ok(*info),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// Fire-and-forget: whether a message is half written (see `ClientMsg::HalfWritten`).
+    pub fn half_written(&self, session: SessionId, from: &str, on: bool) -> Result<()> {
+        let from = from.to_owned();
+        self.out
+            .send(ClientMsg::HalfWritten { session, from, on })
+            .map_err(|_| anyhow!("daemon connection closed"))
+    }
+
     /// Fire-and-forget: the terminal's cell size in pixels (see `ClientMsg::CellPixels`).
     pub fn cell_pixels(&self, session: Option<SessionId>, width: u16, height: u16) -> Result<()> {
         self.out

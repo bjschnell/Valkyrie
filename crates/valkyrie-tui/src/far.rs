@@ -94,11 +94,14 @@ pub(crate) enum Kind {
     Ready,
 }
 
-/// The items agents filed that wait on you, oldest first.
+/// The items agents filed that wait on you, oldest first. A piece proposed with a
+/// draft intent waits with that (#732).
 pub(crate) fn filed(items: &[Item]) -> Vec<&Item> {
     let mut filed: Vec<&Item> = items
         .iter()
-        .filter(|i| i.status == ItemStatus::Proposed && !i.agent_filed())
+        .filter(|i| {
+            i.status == ItemStatus::Proposed && !i.agent_filed() && i.comes_with(items).is_none()
+        })
         .collect();
     filed.sort_by_key(|i| i.created);
     filed

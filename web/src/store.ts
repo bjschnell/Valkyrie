@@ -593,6 +593,7 @@ export function connect(): void {
     onHello: (hello) => set({ version: hello.version ?? null, appProtocol: hello.app_protocol ?? null }),
     onReady: (boot) => {
       set({ boot });
+      forgetHalfWritten(HOME);
       void loadHosts();
       reportVisible();
       void conn?.request({ t: "watch_queue" }).catch(() => {});
@@ -650,6 +651,7 @@ function onPush(msg: ServerMsg): void {
       raw = { ...raw, items: msg.items };
       set({ launches: msg.launches ?? [] });
       show();
+      tellHalfWritten();
       break;
     case "quota":
       set({ quota: msg.quota, plans: msg.plans ?? [] });
@@ -867,6 +869,7 @@ function startHost(name: string): void {
     onPush: (msg) => onFarPush(name, msg),
     onReady: (boot) => {
       patchHost(name, { boot });
+      forgetHalfWritten(name);
       void c.request({ t: "watch_queue" }).catch(() => {});
       void refreshHost(name);
       const s = get();
@@ -906,6 +909,7 @@ function onFarPush(name: string, msg: ServerMsg): void {
       rawFar.set(name, { ...(rawFar.get(name) ?? { proposals: [], queue: [] }), items: msg.items });
       patchHost(name, { launches: msg.launches ?? [] });
       show();
+      tellHalfWritten();
       break;
     case "proposals":
       rawFar.set(name, { ...(rawFar.get(name) ?? { items: [], queue: [] }), proposals: msg.items });
@@ -2519,6 +2523,51 @@ export async function launchItem(
   void (host === HOME ? refresh() : refreshHost(host));
   reportColors(reply.info.id, host);
   return reply.info.id;
+}
+
+/** Starts `agent` refining an item (#732), or finds the one that is; its session. */
+export async function refineItem(id: number, agent: string, model?: string, host: string = HOME): Promise<SessionId> {
+  const reply = await need(host).request({ t: "refine_item", id, agent, size: SPAWN_SIZE, env: [], ...(model === undefined ? {} : { model }) });
+  if (reply.t !== "session") throw new Error("unexpected reply");
+  void (host === HOME ? refresh() : refreshHost(host));
+  reportColors(reply.info.id, host);
+  return reply.info.id;
+}
+
+/** This device, to the daemon: what's half-written is kept here, for all its tabs. */
+function deviceId(): string {
+  const had = localStorage.getItem("valk.device");
+  if (had) return had;
+  const id = Math.random().toString(36).slice(2);
+  localStorage.setItem("valk.device", id);
+  return id;
+}
+/** What each refining session's daemon was last told, by `sessionKey`. */
+const halfTold = new Map<string, boolean>();
+
+/** Tells each refining session's daemon whether a message to it is half-written here:
+ * only this device has it, and the session mustn't close on it (#732). */
+export function tellHalfWritten(): void {
+  const s = get();
+  for (const host of [HOME, ...Object.keys(s.hosts)]) {
+    const boot = host === HOME ? s.boot : s.hosts[host]?.boot;
+    for (const { refining } of itemsOn(s, host)) {
+      if (!refining || refining.boot !== boot) continue;
+      const key = sessionKey(refining.session, host);
+      try {
+        const on = !!localStorage.getItem(`valk.draft.${key}`);
+        if (on !== halfTold.get(key) && connOf(host)?.send({ t: "half_written", session: refining.session, from: deviceId(), on })) halfTold.set(key, on);
+      } catch {
+        /* no drafts kept here */
+      }
+    }
+  }
+}
+
+/** `host` may have restarted: it's told again. */
+function forgetHalfWritten(host: string): void {
+  for (const key of [...halfTold.keys()]) if (key === sessionKey(parseInt(key, 10), host)) halfTold.delete(key);
+  tellHalfWritten();
 }
 
 /** Types a message into a session that may not be the open one. */

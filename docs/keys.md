@@ -35,6 +35,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `[` / `]` | the section's tabs: the backlog's filter row (All · Ready · Running · Review · Pull requests), Work's (Flow · Features · Watch), Memory's tabs, History's window (`h` / `l` there pick all, work, chats or jobs). Lists stay up to date on their own, so there's no reload key. |
 | | `K` | in Backlog, Features and Flow, on a piece of a feature: keep it for yourself, or hand it back to the feature orchestrator ([Backlog](backlog.md)) |
 | | `I` · `a` · `D` | in Backlog and Features, on an item: write or edit its intent in your editor · accept an agent's draft, once the item itself is accepted · throw the draft away (press it twice) ([Backlog](backlog.md#what-an-item-is-for)) |
+| | `H` | in Backlog, on an open item: refine it, an agent says it back to you first; or go to the one that is ([Backlog](backlog.md#what-an-item-is-for)). `alt-↩` on a new item adds and refines it. `PgUp` · `PgDn` read on through a draft with pieces |
 | | `v` · `a` · `C` | in Backlog and Features, on an item whose mockup waits on you: open its pictures and links · approve what you opened, once the item and its draft intent are accepted · say what should change ([Backlog](backlog.md#steps-with-proof)) |
 | | `V` | in Backlog, Features and Flow, on a feature with open pieces: have a second agent review its pull requests, or stop it ([it uses more quota](supervisor.md#a-review-before-you-merge-a-piece)) |
 | | `t` | in Flow: tiles or rows ([Backlog](backlog.md)) |
@@ -45,7 +46,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `Alt-/` | find a session: every session in one list, in tab order; type to narrow it (name, repo, folder, what it's doing), `↑`/`↓` or `Alt-j`/`Alt-k` move, `↩` attaches, `Esc` goes back. When the tab strip can't show every tab, its `‹3` / `3›` marks say how many it left off, with a `●` when one of them waits on you; a click on a mark opens this too |
 | | `Alt-t` · `Alt-w` · `Alt-o` | new shell tab · close tab · next pane |
 | | `Alt-z` | zoom: the pane you're in fills the screen, `Alt-z` again shows the split; `Alt-o` while zoomed shows the next pane full-size |
-| | `Alt-a` | add a bug or idea into the backlog (`↩` adds, `Esc` cancels), then back where you were |
+| | `Alt-a` | add a bug or idea into the backlog (`↩` adds, `alt-↩` adds and refines, `Esc` cancels), then back where you were |
 | | `Alt-m` | mini terminal: a small shell in a box over the screen, for a side command; `Alt-m` again puts it away, and it keeps running until you `exit` it |
 | Attached | `^\` | actions (below) |
 | | `^]` | back home |

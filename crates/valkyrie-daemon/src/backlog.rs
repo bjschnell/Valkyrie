@@ -215,6 +215,9 @@ impl Registry {
             let backlog = self.backlog.locked();
             let current = backlog.get(id)?;
             let own = caller.agent.is_some() && session.is_some() && current.filed_by == session;
+            if caller.agent.is_none() && matches!(change, ItemChange::Status { .. }) {
+                valkyrie_context::refine::alone(&current, &backlog.load())?;
+            }
             match &change {
                 // Even one it filed: most pieces are their orchestrator's filing.
                 ItemChange::Status {
@@ -292,13 +295,40 @@ impl Registry {
         // left, follow.
         let reopened = closed(was) && !item.closed();
         for parent in [item.parent, was_parent].into_iter().flatten() {
+            // A proposal dropped while its feature is still being agreed isn't what
+            // finishes it: the feature may have been open with all its pieces done.
+            let held = || {
+                let up = self.backlog.locked().get(parent);
+                up.is_ok_and(|p| p.held().is_some())
+            };
+            if item.unaccepted && held() {
+                continue;
+            }
             self.roll_up(parent, reopened).await;
         }
+        // A discard may be all it waited on to ship: said, as it leaves the board.
+        let (item, note) = match self.let_go(id).await {
+            Some(shipped) => {
+                let why = shipped.notes.last().map(|n| n.text.clone());
+                (shipped, note.or(why))
+            }
+            None => (item, note),
+        };
         self.refresh_items();
         Ok(Reply::Item {
             item: Box::new(item),
             note,
         })
+    }
+
+    /// Ships item `id` if its last piece finished while it was held and nothing holds
+    /// it now (backlog #732). An accepted intent is more to build, so that clears it.
+    pub(crate) async fn let_go(&self, id: u32) -> Option<Item> {
+        let item = self.backlog.locked().get(id).ok()?;
+        match item.ship_due && item.held().is_none() {
+            true => self.roll_up(id, false).await,
+            false => None,
+        }
     }
 
     /// Keeps a group's parent in step with its pieces (backlog #235). Once every
@@ -316,6 +346,24 @@ impl Registry {
             return None;
         }
         let open = children.iter().filter(|c| !c.closed()).count();
+        // Proposals nobody took up finish nothing by being dropped (backlog #732).
+        if children.iter().all(|c| c.unaccepted) {
+            return None;
+        }
+        // Still being agreed: it waits for that, whatever is only proposed with it.
+        if p.held().is_some() {
+            let mut real = children
+                .iter()
+                .filter(|c| !c.unaccepted && c.comes_with(&items).is_none())
+                .peekable();
+            if real.peek().is_some() && real.all(|c| c.closed()) {
+                let due = self.backlog.locked().ship_due(parent);
+                if let Err(e) = due {
+                    tracing::warn!(parent, "couldn't note that a group is done: {e:#}");
+                }
+            }
+            return None;
+        }
         let (status, text) = match p.status {
             ItemStatus::Open if open == 0 => {
                 let own_work = p.pr.is_some() || !p.sessions.is_empty() || p.branch.is_some();
@@ -432,7 +480,7 @@ impl Registry {
     /// hands it over: the user's steal, or the user's launch over sessions that
     /// only took it (a take never locks the user out). Returns the sessions it's
     /// handed over from, which leave the item; they keep running.
-    fn claim(
+    pub(crate) fn claim(
         &self,
         item: &Item,
         mine: Option<SessionId>,
@@ -1184,6 +1232,7 @@ impl Registry {
             note = Some(said);
         }
         let item = self.backlog.locked().delete(id)?;
+        self.drop_refiner(&item);
         tracing::info!(id, "backlog item deleted");
         if let Some(parent) = item.parent {
             self.roll_up(parent, false).await;
@@ -1367,6 +1416,12 @@ impl Registry {
             if caller.agent.is_some() && item.kept() {
                 bail!("{}", kept_from(&item));
             }
+            // Agents, policies and chains wait for the user here (backlog #732).
+            if caller.agent.is_some()
+                && let Some(held) = item.held()
+            {
+                bail!("#{}: {}", item.number, held.says());
+            }
             let from = self.claim(
                 &item,
                 mine,
@@ -1499,7 +1554,7 @@ pub(crate) fn agent_command(agent: &str, model: &str, brief: String) -> Vec<Stri
 }
 
 /// Why an agent is refused a piece the user keeps.
-fn kept_from(item: &Item) -> String {
+pub(crate) fn kept_from(item: &Item) -> String {
     format!(
         "the user keeps #{} for themselves: leave it to them",
         item.number
@@ -1508,7 +1563,7 @@ fn kept_from(item: &Item) -> String {
 
 /// Refuses a model name that isn't one: it goes on the agent's command line, so
 /// it mustn't read as a flag or carry spaces.
-fn check_model(model: &str) -> Result<()> {
+pub(crate) fn check_model(model: &str) -> Result<()> {
     const MAX: usize = 100;
     let fits = |c: char| c.is_ascii_alphanumeric() || "._-:/[]@".contains(c);
     if model.len() > MAX || model.starts_with('-') || !model.chars().all(fits) {
@@ -1527,7 +1582,7 @@ fn blocker_of(how: Claim, launched: Option<SessionId>, newest: SessionId) -> Ses
 
 /// What `Registry::claim` is asked for.
 #[derive(Clone, Copy)]
-enum Claim {
+pub(crate) enum Claim {
     /// A take; `steal` (the user's) hands the item over from whoever has it.
     Take {
         steal: bool,
@@ -1877,6 +1932,35 @@ mod tests {
                 .text
                 .contains("all 2 of its pieces")
         );
+        // Pieces only proposed finish nothing by being dropped (#732), nor does the
+        // last one going while its draft intent waits.
+        let split = |draft: bool| {
+            let b = registry.backlog.locked();
+            let new = |parent| NewItem {
+                title: "split".into(),
+                parent,
+                ..Default::default()
+            };
+            let up = b.add(&new(None), "human", 1).unwrap().id;
+            let by = (!draft).then_some((7, 3));
+            let who = if draft { "human" } else { "claude" };
+            let piece = b.add_filed(&new(Some(up)), who, by, 1).unwrap().id;
+            if draft {
+                let why = valkyrie_proto::Intent {
+                    why: "w".into(),
+                    ..Default::default()
+                };
+                b.draft_intent(up, &why, "claude", Some(3), 7, 1).unwrap();
+            }
+            let status = ItemStatus::Dropped;
+            b.change(piece, &ItemChange::Status { status }, 2).unwrap();
+            up
+        };
+        for draft in [false, true] {
+            let up = split(draft);
+            assert!(registry.roll_up(up, false).await.is_none(), "{draft}");
+            assert_eq!(get(up).status, ItemStatus::Open);
+        }
         // Nothing changes on a roll-up with nothing reopened...
         assert!(registry.roll_up(plan, false).await.is_none());
         // ...but a piece reopened reopens it.

@@ -106,6 +106,8 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     }
     // Before `slim`, which cuts long commands short.
     let reviewer = std::env::var_os(valkyrie_daemon::piece_review::REVIEWER_ENV).is_some();
+    // Nothing of its own to build, prove or ship (backlog #732).
+    let refiner = std::env::var_os(valkyrie_daemon::refine::REFINER_ENV).is_some();
     let repo: &dyn crate::guard::Repo = match reviewer {
         true => &crate::guard::ReadOnly,
         false => &crate::guard::Git,
@@ -130,12 +132,12 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     // (backlog #453). The merge guard above holds whatever the profile.
     let steered =
         valkyrie_proto::ContextProfile::from_env() == valkyrie_proto::ContextProfile::Full;
-    let block = (steered && polices(agent))
+    let block = (steered && polices(agent) && !refiner)
         .then(|| policy_block(&mut payload))
         .flatten();
     let block = if steered {
         let turn = std::cell::LazyCell::new(my_turn);
-        let stopped = event == "Stop" && polices(agent) && !reviewer;
+        let stopped = event == "Stop" && polices(agent) && !reviewer && !refiner;
         let block = if stopped && valkyrie_tui::context_enabled() {
             let backlog = valkyrie_proto::state_dir().join("backlog");
             let backlog = valkyrie_context::backlog::Backlog::new(backlog);

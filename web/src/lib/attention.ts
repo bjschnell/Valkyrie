@@ -9,6 +9,7 @@
 import { isMockup } from "./mockup";
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
+import { comesWith } from "./refine";
 import { atHost } from "./routes";
 import type { Decision, Door, Item, Finding, JobProposal, LaunchOffer, LowDisk, LowMemory, Move, Pane, QueueItem, RunReport, SessionInfo } from "../proto";
 import { heldLine } from "./quota";
@@ -145,7 +146,7 @@ function waitingOn(host: string, w: HostWaiting): Attn[] {
   for (const proposal of w.jobProposals ?? [])
     out.push({ kind: "job", key: `j${proposal.id}${at}`, since: proposal.made_ms, proposal, host });
   const byRepo = new Map<string, Item[]>();
-  for (const item of w.items.filter(filedByAgent)) {
+  for (const item of w.items.filter((i) => filedByAgent(i) && !comesWith(i, w.items))) {
     const repo = item.project ?? "";
     byRepo.set(repo, [...(byRepo.get(repo) ?? []), item]);
   }

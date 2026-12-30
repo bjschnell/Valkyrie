@@ -246,6 +246,7 @@ impl Proposals {
                     && i.status == ItemStatus::Proposed
                     && i.by != "human"
                     && !i.agent_filed()
+                    && i.comes_with(items).is_none()
             })
             .collect();
         self.known = items.iter().map(|i| i.id).collect();

@@ -5319,6 +5319,35 @@ html.with-tabs .offline-banner {
   }
 }
 
+/* Refine (#732): what it suggests, and the pieces a draft came with. */
+.refine-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.pieces {
+  margin-top: var(--space-3);
+}
+
+.pieces > ul {
+  padding-left: var(--space-3);
+  list-style: none;
+}
+
+.pieces > ul > li {
+  padding: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+
+.pieces > ul > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.pieces .md {
+  color: var(--muted);
+}
+
 .intent-write {
   align-self: flex-start;
 }

@@ -12,7 +12,7 @@ import { composing, type Key } from "../lib/keys";
 import { age } from "../lib/time";
 import { HostTag } from "./Connections";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
-import { adoptSession, answer, bootOn, findSession, itemsOn, sessionsOn, closeOut, kill, openChoices, openQuestion, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, toast, useApp } from "../store";
+import { adoptSession, answer, bootOn, findSession, itemsOn, sessionsOn, closeOut, kill, openChoices, openQuestion, rename, sendFile, sendKey, sendMessage, sessionDocs, sessionFiles, setWatch, tellHalfWritten, toast, useApp } from "../store";
 import { Back, Clip, Diff, Dots, Grid, Page, Send, Wrap } from "./icons";
 import { standing } from "../lib/stand";
 import { ConnectionPill, StateIcon } from "./bits";
@@ -553,6 +553,7 @@ function Composer({ session, area }: { session: string; area: RefObject<HTMLText
     if (text) localStorage.setItem(DRAFT_KEY(session), text);
     else localStorage.removeItem(DRAFT_KEY(session));
   }, [session, text]);
+  useEffect(tellHalfWritten, [session, !text]);
 
   useLayoutEffect(() => {
     const el = area.current;

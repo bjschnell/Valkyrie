@@ -698,7 +698,7 @@ describe("an intent", () => {
     for (const said of ["Draft intent", "by claude · 4m ago", "Agents don't see it until you accept it.", "Why", "You lose your place", "the tab stays", "the agent won't see it"]) expect(text).toContain(said);
     expect(text).not.toContain("Not doing");
     await press("Accept intent");
-    expect(changes()).toEqual([[1, { do: "accept_intent", draft: DRAFT }]]);
+    expect(changes()).toEqual([[1, { do: "accept_intent", draft: DRAFT, pieces: [] }]]);
     await page.push(page.home, { t: "items", items: [it_(1, "Tabs jump", { intent: DRAFT })] });
     expect(card()!.textContent).toContain("written by claude, accepted by you");
     expect(button("Accept intent")).toBeNull();
@@ -720,7 +720,7 @@ describe("an intent", () => {
     await press("Discard intent");
     expect(changes()).toEqual([]);
     await press("Discard for good");
-    expect(changes()).toEqual([[1, { do: "discard_intent", draft: DRAFT }]]);
+    expect(changes()).toEqual([[1, { do: "discard_intent", draft: DRAFT, pieces: [] }]]);
   });
 
   it("is edited in place, a check a line, and saving settles the draft", async () => {
@@ -734,7 +734,7 @@ describe("an intent", () => {
     await tap("Tabs jump");
     await tap("Tabs jump");
     await press("Save intent");
-    expect(changes()).toEqual([[1, { do: "intent", draft: DRAFT, intent: { why: "You lose your place", see: "", done_when: ["the tab stays", "a new one lands last"], not_doing: [], assumed: [], by: "", boot: 0, at: 0 } }]]);
+    expect(changes()).toEqual([[1, { do: "intent", draft: DRAFT, pieces: [], intent: { why: "You lose your place", see: "", done_when: ["the tab stays", "a new one lands last"], not_doing: [], assumed: [], by: "", boot: 0, at: 0 } }]]);
     expect(button("Launch")).toBeTruthy();
   });
 
