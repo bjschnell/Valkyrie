@@ -38,6 +38,8 @@ pub const MAX_IMAGE: u64 = 10 * 1024 * 1024;
 enum Record {
     Step(WorkStep),
     Answer(StepApproval),
+    /// An agent was told the user's answer to this step (backlog #734).
+    Heard(u32),
 }
 
 /// What an item's file holds.
@@ -45,6 +47,7 @@ enum Record {
 pub struct Recorded {
     pub steps: Vec<WorkStep>,
     pub answers: Vec<StepApproval>,
+    pub heard: Vec<u32>,
     /// Every line, one this build can't read included.
     pub count: u32,
 }
@@ -70,7 +73,12 @@ impl Backlog {
             out.count += 1;
             match serde_json::from_str(line) {
                 Ok(Record::Step(s)) => out.steps.push(s),
-                Ok(Record::Answer(a)) => out.answers.push(a),
+                Ok(Record::Answer(a)) => {
+                    // A second answer to it is news again.
+                    out.heard.retain(|s| *s != a.step);
+                    out.answers.push(a);
+                }
+                Ok(Record::Heard(step)) => out.heard.push(step),
                 Err(_) => {}
             }
         }
@@ -120,10 +128,12 @@ impl Backlog {
         comment: &str,
         now: u64,
     ) -> Result<Item> {
-        if !self.steps(id)?.steps.iter().any(|s| s.id == step) {
+        let steps = self.steps(id)?.steps;
+        let Some(about) = steps.iter().find(|s| s.id == step) else {
             bail!("no step {step} on this item");
-        }
+        };
         let comment = shown(comment, true).trim().to_owned();
+        crate::mockups::answerable(about, &steps, approved, &comment)?;
         if comment.chars().count() > MAX_NOTE {
             bail!("a comment is at most {MAX_NOTE} characters");
         }
@@ -134,6 +144,11 @@ impl Backlog {
             at: now,
         };
         self.append(id, &Record::Answer(answer), now)
+    }
+
+    /// Notes that an agent was told the user's answer to step `step` of item `id`.
+    pub fn answer_heard(&self, id: u32, step: u32, now: u64) -> Result<Item> {
+        self.append(id, &Record::Heard(step), now)
     }
 
     /// Where the image a step on item `id` kept as `name` is.
@@ -173,6 +188,11 @@ impl Backlog {
             count: recorded.count,
             stands: standing(&recorded.steps),
             unreproduced: unreproduced(&recorded, &item),
+            mockup: valkyrie_proto::mockup::standing(
+                &recorded.steps,
+                &recorded.answers,
+                &recorded.heard,
+            ),
         });
         item.updated = now;
         self.write(&item)?;
@@ -209,6 +229,13 @@ fn checked(new: &NewStep) -> Result<WorkStep> {
         StepOutcome::Couldnt if note.is_empty() => bail!("say what you tried"),
         StepOutcome::Unknown => bail!("a step is done, skipped, or couldn't be done"),
         _ => {}
+    }
+    if new.kind == StepKind::Mockup
+        && new.outcome == StepOutcome::Done
+        && new.proof.is_empty()
+        && new.images.is_empty()
+    {
+        bail!("give the mockup itself to look at: an image or a link");
     }
     if new.kind == StepKind::Other && note.is_empty() {
         bail!("say what the step was");
@@ -472,7 +499,14 @@ mod tests {
         assert!(of(StepOutcome::Skipped, " ").is_err());
         assert!(of(StepOutcome::Couldnt, "").is_err());
         assert!(of(StepOutcome::Unknown, "x").is_err());
-        assert!(of(StepOutcome::Done, "").is_ok());
+        let link = "https://example.com/m".into();
+        let mockup = NewStep {
+            kind: StepKind::Mockup,
+            proof: vec![StepProof::Link { url: link }],
+            ..Default::default()
+        };
+        assert!(checked(&mockup).is_ok());
+        assert!(of(StepOutcome::Done, "").is_err(), "nothing to look at");
         let step = of(StepOutcome::Skipped, "small\nfix").unwrap();
         assert_eq!(step.note, "small fix");
         assert!(checked(&NewStep::default()).is_err(), "other needs a word");

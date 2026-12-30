@@ -4,6 +4,7 @@
 
 use crate::edit::LineEdit;
 use crate::intent::{self, Accepts};
+use crate::mockup;
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use crate::{fit, next_key};
@@ -540,6 +541,14 @@ pub(crate) enum Typing {
         number: u32,
         text: LineEdit,
     },
+    /// What should change on the mockup recorded as `step` by the agent `by` (#734).
+    Changes {
+        id: u32,
+        number: u32,
+        step: u32,
+        by: String,
+        text: LineEdit,
+    },
     /// Item `id`'s title, its kind with Tab and its repository with Shift-Tab; the
     /// body stays as it is. `was` holds all three as the prompt opened, so only
     /// what changed here is sent.
@@ -746,6 +755,11 @@ pub(crate) struct Page {
     pub(crate) facts: Option<(u32, u64, Option<ItemFacts>)>,
     /// The selected item's steps (#733), read likewise.
     pub(crate) steps: Option<crate::work_steps::Loaded>,
+    /// The mockup `v` opened last (#734), by item and step: only that one can `a`
+    /// approve.
+    pub(crate) opened: Option<(u32, u32)>,
+    /// Whether the detail ran past its pane as last drawn.
+    cut: std::cell::Cell<bool>,
     /// Opened by the capture key straight into a new item: the page closes once
     /// it's added or cancelled.
     pub(crate) capture: bool,
@@ -908,6 +922,15 @@ impl Page {
         self.filter != Filter::Flow && (self.reading || !self.narrow())
     }
 
+    fn mockup_seen(&self, shown: bool) -> mockup::Seen<'_> {
+        mockup::Seen {
+            loaded: self.steps.as_ref(),
+            opened: self.opened,
+            shown,
+            whole: !self.cut.get(),
+        }
+    }
+
     /// One pane with a detail to open: under 100 columns, as last drawn. Flow has
     /// no detail.
     fn narrow(&self) -> bool {
@@ -957,6 +980,20 @@ pub(crate) enum Do {
         id: u32,
         draft: Box<Intent>,
         accept: bool,
+    },
+    /// Opens a mockup's pictures and pages: what `a` can then approve.
+    OpenMockup {
+        id: u32,
+        step: u32,
+        images: Vec<String>,
+        links: Vec<String>,
+    },
+    /// Your answer to the mockup recorded as `step`, and to no newer one.
+    AnswerMockup {
+        id: u32,
+        step: u32,
+        approved: bool,
+        comment: String,
     },
     Delete(u32),
     Add {
@@ -1099,6 +1136,7 @@ impl Page {
                 let text = match typing {
                     Typing::Add { text, .. }
                     | Typing::Note { text, .. }
+                    | Typing::Changes { text, .. }
                     | Typing::Edit { text, .. }
                     | Typing::Repo { text, .. } => text,
                     Typing::Launch(form) => &mut form.model,
@@ -1148,6 +1186,21 @@ impl Page {
                                     id,
                                     text: text.text().trim().into(),
                                 });
+                            }
+                            Typing::Changes { id, step, text, .. }
+                                if !text.text().trim().is_empty() =>
+                            {
+                                out.push(Do::AnswerMockup {
+                                    id,
+                                    step,
+                                    approved: false,
+                                    comment: text.text().trim().into(),
+                                });
+                            }
+                            // It says nothing without them.
+                            changes @ Typing::Changes { .. } => {
+                                self.typing = Some(changes);
+                                out.push(Do::Say("say what should change, or esc".into()));
                             }
                             Typing::Edit {
                                 id,
@@ -1355,6 +1408,7 @@ impl Page {
             Some(
                 Typing::Add { text, .. }
                 | Typing::Note { text, .. }
+                | Typing::Changes { text, .. }
                 | Typing::Edit { text, .. }
                 | Typing::Repo { text, .. },
             ) => text.insert(&decode(&mut self.partial, &typed)),
@@ -1499,6 +1553,16 @@ impl Page {
             b"a" if Accepts::of(item) == Some(Accepts::Item) => Do::Status(id, ItemStatus::Open),
             b"a" if Accepts::of(item) == Some(Accepts::Intent) => {
                 intent::settle(item, true, self.shows_detail(), false)
+            }
+            b"a" if Accepts::of(item) == Some(Accepts::Mockup) => {
+                mockup::approve(item, self.mockup_seen(self.shows_detail()))
+            }
+            b"v" if item.mockup_waiting().is_some() => {
+                mockup::view(item, self.mockup_seen(self.shows_detail()))
+            }
+            b"C" if item.mockup_waiting().is_some() => {
+                self.typing = mockup::changes(item);
+                return Vec::new();
             }
             b"D" => {
                 let armed = self.discarding.take() == Some(id);
@@ -1664,6 +1728,12 @@ impl Page {
             (Some(Typing::Note { .. }), _) => {
                 [hint(" ↩ ", "note "), hint(" esc ", "cancel ")].concat()
             }
+            (Some(Typing::Changes { by, .. }), _) => vec![
+                " ↩ ".fg(t.accent).bold(),
+                format!("send to {by} ").fg(t.muted),
+                " esc ".fg(t.accent).bold(),
+                "cancel ".fg(t.muted),
+            ],
             (Some(Typing::Launch(form)), _) => [
                 hint(" ↩ ", "launch "),
                 hint(" ↑↓ ", "field "),
@@ -1752,7 +1822,7 @@ impl Page {
             }
             (None, None) => [hint(" n ", "new "), hint(" / ", "search ")].concat(),
         };
-        // A draft intent on screen: its answers, and which of the two `a` accepts.
+        // A draft intent or a mockup on screen: its answers, and what `a` accepts next.
         let hints = match here {
             Some((lane, item)) if self.typing.is_none() && !self.search.typing => {
                 let shown = !in_flow && (self.reading || !narrow);
@@ -1761,8 +1831,11 @@ impl Page {
                     _ if *lane == Lane::Review => "relaunch ",
                     _ => "launch ",
                 };
-                match intent::keys(item, first).filter(|_| shown) {
-                    Some(keys) => keys.map(|(k, w)| hint(k, w)).concat(),
+                let keys = intent::keys(item, first)
+                    .map(Vec::from)
+                    .or_else(|| mockup::keys(item, self.mockup_seen(shown), first));
+                match keys.filter(|_| shown) {
+                    Some(keys) => keys.iter().flat_map(|(k, w)| hint(k, w)).collect(),
                     None => hints,
                 }
             }
@@ -1864,6 +1937,20 @@ impl Page {
             (list, Some(detail)) => (list, Some(detail)),
             (_, None) if self.reading && here.is_some() => (Rect::default(), Some(inner)),
             (list, None) => (list, None),
+        };
+        let prompt = self.typing.as_ref();
+        let prompt = prompt.filter(|t| !matches!(t, Typing::Launch(_)));
+        // What should change is written under what it's about (#734). Any prompt is, where
+        // the item is all there is on screen.
+        let (detail, under) = match (detail, prompt) {
+            (Some(detail), Some(typing))
+                if list.is_empty() || matches!(typing, Typing::Changes { .. }) =>
+            {
+                let [detail, under] =
+                    Layout::vertical([Constraint::Fill(1), Constraint::Length(3)]).areas(detail);
+                (Some(detail), Some((under, typing)))
+            }
+            (detail, _) => (detail, None),
         };
 
         // Under the tiles, the selected one in words.
@@ -2000,11 +2087,7 @@ impl Page {
             };
             lines.push(Line::from(fit(&none, list.width as usize).fg(t.muted)));
         }
-        if let Some(typing) = self
-            .typing
-            .as_ref()
-            .filter(|t| !matches!(t, Typing::Launch(_)))
-        {
+        if let Some(typing) = prompt.filter(|_| under.is_none()) {
             lines.push(Line::default());
             lines.push(typing_line(typing, list.width as usize, t));
             cursor_line = lines.len() - 1;
@@ -2051,7 +2134,14 @@ impl Page {
                 t,
             );
             let pieces = all.iter().any(|i| i.parent == Some(item.id));
-            let steps = crate::work_steps::lines(item, pieces, self.steps.as_ref(), now, t);
+            let mut steps = mockup::lines(item, self.mockup_seen(true), now, t);
+            steps.extend(crate::work_steps::lines(
+                item,
+                pieces,
+                self.steps.as_ref(),
+                now,
+                t,
+            ));
             let step_lines = steps.len();
             let at = text.len() - note_lines(item, now, t).len();
             text.splice(at..at, steps);
@@ -2071,6 +2161,7 @@ impl Page {
             let intent_end = text.len() - tail_lines(item, now, t).len() - step_lines;
             let steps_end = text.len() - note_lines(item, now, t).len();
             let more = intent::cut_off(item, &text[..steps_end], intent_end, step_lines, detail);
+            self.cut.set(more.is_some());
             // A column's width from the rule `list_and_detail` drew.
             let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
             frame.render_widget(
@@ -2080,6 +2171,21 @@ impl Page {
             if let Some(what) = more {
                 intent::draw_more(frame, detail, &what, t);
             }
+        }
+        if let Some((under, typing)) = under {
+            let pane = Block::new().padding(ratatui::widgets::Padding::horizontal(1));
+            let width = under.width.saturating_sub(2) as usize;
+            let mut lines = vec![Line::default()];
+            lines.extend(match typing {
+                Typing::Changes { number, text, .. } => {
+                    let label = format!(" What should change on #{number}");
+                    let mut typed = vec![" ".into()];
+                    typed.extend(text.spans(width.saturating_sub(2), t));
+                    vec![Line::from(label.fg(t.accent).bold()), Line::from(typed)]
+                }
+                other => vec![typing_line(other, width, t)],
+            });
+            frame.render_widget(Paragraph::new(lines).block(pane), under);
         }
         if let Some(Typing::Launch(form)) = &self.typing {
             let waits = all
@@ -2466,6 +2572,10 @@ fn typing_line(typing: &Typing, width: usize, t: &Theme) -> Line<'static> {
     let (label, color, text) = match typing {
         Typing::Add { kind, text } => (format!(" new {} ", kind.as_str()), t.accent, text),
         Typing::Note { number, text, .. } => (format!(" note on #{number} "), t.accent, text),
+        Typing::Changes { number, text, .. } => {
+            let label = format!(" what should change on #{number} ");
+            (label, t.accent, text)
+        }
         Typing::Edit {
             number,
             kind,

@@ -12,7 +12,7 @@ mod tracker;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
-use valkyrie_proto::{AgentState, AgentStatus, AskKind, QueueItem};
+use valkyrie_proto::{AgentState, AgentStatus, AskKind, QueueItem, Row};
 
 pub use claude::{
     PLUGIN_DIR as CLAUDE_PLUGIN_DIR, ambient_commands, install_ambient, quota_window,
@@ -94,6 +94,11 @@ pub trait Adapter: Send + Sync {
     fn prepare(&self, _command: &mut Vec<String>, _hook_exe: &Path, _support: &Path) {}
     fn normalize(&self, payload: &Value) -> Vec<AgentEvent>;
     fn scan(&self, _screen: &str) -> Option<Screen> {
+        None
+    }
+    /// Whether nothing is written in the agent's input box, from the screen's rows:
+    /// `None` where that can't be told.
+    fn box_empty(&self, _rows: &[Row]) -> Option<bool> {
         None
     }
     /// Whether some transitions fire no hook, so the screen must check for them.

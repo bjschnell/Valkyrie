@@ -1195,7 +1195,11 @@ stands?: Array<StepStands>,
  * An agent couldn't reproduce it, and nothing was recorded since (backlog #735):
  * read it through `Item::unreproduced`.
  */
-unreproduced?: Unreproduced | null, };
+unreproduced?: Unreproduced | null, 
+/**
+ * The mockup that stands, answered or not (backlog #734).
+ */
+mockup?: Mockup | null, };
 
 /**
  * One scheduled job, as the user defined it.
@@ -1584,6 +1588,32 @@ reserved: number,
  * What waits, oldest first; never empty.
  */
 held: Array<HeldStart>, };
+
+/**
+ * The newest mockup on an item, as the item carries it.
+ */
+export type Mockup = { 
+/**
+ * The `WorkStep.id` an answer names: refused once there's a newer one.
+ */
+step: number, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, by: string, state: MockupState, 
+/**
+ * What the user said with their answer.
+ */
+comment?: string, 
+/**
+ * They answered, and no agent was told yet.
+ */
+unheard?: boolean, };
+
+/**
+ * Whether the user answered a mockup, and how.
+ */
+export type MockupState = "waiting" | "approved" | "changes" | "unknown";
 
 /**
  * Terminal modes a client must mirror on its own terminal so that the raw input

@@ -6,6 +6,7 @@
 // (Disk, Failed, Decide, Filed). A turn that ended with nothing on you isn't
 // listed. A job's failed run waits as a record until its report is opened or a
 // later run ends (#527).
+import { isMockup } from "./mockup";
 import { HOME, sessionKey } from "./fleet";
 import { agentFiled, base } from "./backlog";
 import { atHost } from "./routes";
@@ -240,7 +241,7 @@ export function moveOpens(m: Move, host: string = HOME): string {
     case "doc":
       return "Read plan";
     case "item":
-      return m.kind === "approve" ? "Read intent" : "Show item";
+      return isMockup(m) ? "See mockup" : m.kind === "approve" ? "Read intent" : "Show item";
     default:
       return "Open";
   }

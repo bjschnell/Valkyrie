@@ -15,12 +15,13 @@ use std::path::PathBuf;
 use valkyrie_proto::intent::{ASSUMED, DONE_WHEN, NOT_DOING, SEE, WHY};
 use valkyrie_proto::{Intent, Item, ItemChange, ItemStatus};
 
-/// What `a` accepts on `item`: one thing at a time, the item before its draft
-/// intent, so neither yes covers the other.
+/// What `a` accepts on `item`: one thing at a time, the item, then its draft intent,
+/// then its mockup (#734), so no yes covers another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Accepts {
     Item,
     Intent,
+    Mockup,
 }
 
 impl Accepts {
@@ -29,6 +30,8 @@ impl Accepts {
             Some(Self::Item)
         } else if item.status == ItemStatus::Open && item.intent_draft.is_some() {
             Some(Self::Intent)
+        } else if item.status == ItemStatus::Open && item.mockup_waiting().is_some() {
+            Some(Self::Mockup)
         } else {
             None
         }
@@ -78,6 +81,7 @@ pub(crate) fn keys(item: &Item, first: &'static str) -> Option<[(&'static str, &
             discard,
             (" e ", "edit "),
         ],
+        Accepts::Mockup => return None,
     })
 }
 
@@ -276,7 +280,7 @@ impl App {
     }
 
     /// Shows `item` as the daemon answered, not at the next push.
-    fn show_item(&mut self, item: Item) {
+    pub(crate) fn show_item(&mut self, item: Item) {
         if let Some(i) = self.items.iter_mut().find(|i| i.id == item.id) {
             *i = item;
         }

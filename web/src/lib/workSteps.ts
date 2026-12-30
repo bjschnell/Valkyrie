@@ -88,5 +88,9 @@ export function stepsShown(item: Item, pieces: boolean): StepRow[] | "none" | nu
   const of = (k: StepKind) => stands.find((s) => s.kind === k) ?? null;
   // Nothing to fix or test once it can't be reproduced.
   const ended = of("reproduce")?.state === "couldnt";
-  return KINDS.filter((k) => of(k) || (expected.includes(k) && !ended)).map((kind) => ({ kind, stands: of(kind) }));
+  // The failing test shows the bug by itself (#735), and a mockup has screenshots due (#734).
+  const due = (k: StepKind) =>
+    k === "screenshots" ? !!item.steps?.mockup : k === "reproduce" ? of("failing-test")?.state !== "passed" : true;
+  const wanted = (k: StepKind) => expected.includes(k) || k === "screenshots";
+  return KINDS.filter((k) => of(k) || (wanted(k) && due(k) && !ended)).map((kind) => ({ kind, stands: of(kind) }));
 }

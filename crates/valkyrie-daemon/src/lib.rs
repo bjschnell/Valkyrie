@@ -33,6 +33,7 @@ mod lock;
 mod memory;
 mod merge_order;
 mod merged;
+mod mockups;
 mod move_chat;
 mod orchestrate;
 mod overlap;
@@ -439,6 +440,8 @@ struct Registry {
     dispatch_kick: Notify,
     /// What each feature's orchestrator was last told of its pieces (#427).
     orchestrators: Mutex<orchestrate::Book>,
+    /// The answers to mockups typed into an agent, until they're heard (#734).
+    mockups: mockups::Book,
     /// The review of each piece's pull request (#571).
     piece_reviews: Mutex<piece_review::Book>,
     /// The steps offered on flagged sessions.
@@ -707,6 +710,7 @@ impl Registry {
         let mut moves = valkyrie_context::moves::live(&running);
         moves.extend(valkyrie_context::moves::drafts(&items));
         valkyrie_context::unreproduced::add(&mut moves, &items, &running);
+        valkyrie_context::mockups::add(&mut moves, &items, &running);
         // Stable: most urgent first, each kind in the order it came.
         moves.sort_by_key(|m| m.kind);
         moves
@@ -973,6 +977,7 @@ fn new_registry(
             "dispatch",
         ))),
         dispatch_kick: Notify::new(),
+        mockups: Mutex::default(),
         orchestrators: Mutex::new(orchestrate::Book::load(restore::per_daemon(
             state_dir,
             &own_socket,
@@ -1066,6 +1071,7 @@ async fn serve_forever(
     tokio::spawn(memory::run(registry.clone()));
     tokio::spawn(dispatch::run(registry.clone()));
     tokio::spawn(orchestrate::run(registry.clone()));
+    tokio::spawn(mockups::run(registry.clone()));
     tokio::spawn(piece_review::run(registry.clone()));
     tokio::spawn(tick(registry.clone()));
     tokio::spawn(jobs::run(registry.clone()));

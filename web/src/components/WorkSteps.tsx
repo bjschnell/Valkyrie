@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { thenRan } from "../lib/bugSteps";
+import { mockupSays } from "../lib/mockup";
 import { age } from "../lib/time";
 import { STEP_LABEL, stepSays, stepState, stepsShown, type StepRow, type StepsOf } from "../lib/workSteps";
 import type { Item, StepProof, StepState, WorkStep } from "../proto";
@@ -88,7 +89,7 @@ export function Proof({ step, item, host }: { step: WorkStep; item: number; host
 export const by = (who: string) => (who === "human" ? "you" : who);
 
 /** One kind of step: how it stands, and a tap away its proof and every other record of it. */
-function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; item: number; host: string; now: number }) {
+function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; item: Item; host: string; now: number }) {
   const [open, setOpen] = useState(false);
   const { kind, stands } = row;
   const step = of?.steps.find((s) => s.id === stands?.step);
@@ -107,11 +108,14 @@ function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; 
     ]
       .filter(Boolean)
       .join(" · ");
+  // A mockup is a tick once you approved it, not when it was recorded (#734).
+  const mockup = mockupSays(item, stands?.step);
+  const word = answer && [mockup ? "" : answer.approved ? "approved" : "changes wanted", answer.comment].filter(Boolean).join(": ");
   const line = (
     <span className="work-step-row">
-      <Mark state={stands?.state ?? null} />
+      <Mark state={mockup?.state ?? stands?.state ?? null} />
       <span>{STEP_LABEL[kind]}</span>
-      <span className="work-step-says">{!stands ? "not reported" : step && stepSays(step)}</span>
+      <span className="work-step-says">{!stands ? "not reported" : (mockup?.says ?? (step && stepSays(step)))}</span>
       {stands && <span className="work-step-sub">{step ? about(step) : `${by(stands.by)} · ${age(stands.at * 1000, now)} ago`}</span>}
       {then && (
         <span className="work-step-sub">
@@ -119,12 +123,7 @@ function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; 
           {then.step && ` · ${about(then.step)}`}
         </span>
       )}
-      {answer && (
-        <span className="work-step-sub">
-          you: {answer.approved ? "approved" : "changes wanted"}
-          {answer.comment && `: ${answer.comment}`}
-        </span>
-      )}
+      {word && <span className="work-step-sub">you: {word}</span>}
     </span>
   );
   const more = !!step?.proof?.length || others.length > 0;
@@ -139,13 +138,13 @@ function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; 
       )}
       {more && open && (
         <div className="work-step-proof">
-          {step && <Proof step={step} item={item} host={host} />}
+          {step && <Proof step={step} item={item.id} host={host} />}
           {then?.step && (
             <div className="work-step-earlier">
               <p>
                 <Mark state={then.state} /> {then.says}
               </p>
-              <Proof step={then.step} item={item} host={host} />
+              <Proof step={then.step} item={item.id} host={host} />
             </div>
           )}
           {others.map((s) => (
@@ -153,7 +152,7 @@ function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; 
               <p>
                 <Mark state={stepState(s)} /> {stepSays(s)} · {about(s)}
               </p>
-              <Proof step={s} item={item} host={host} />
+              <Proof step={s} item={item.id} host={host} />
             </div>
           ))}
         </div>
@@ -162,15 +161,11 @@ function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; 
   );
 }
 
-/** The steps an item went through, each with its proof (#733); nothing where it has none
- * to speak of. */
-export function WorkSteps({ item, host }: { item: Item; host: string }) {
-  const now = useApp((s) => s.now);
-  const pieces = useApp((s) => itemsOn(s, host).some((i) => i.parent === item.id));
-  const shown = stepsShown(item, pieces);
+/** An item's steps, read as it changes while `wanted`. */
+export function useSteps(item: Item, host: string, wanted = true): { of: StepsOf | null; failed: boolean } {
   const [of, setOf] = useState<StepsOf | null>(null);
   const [failed, setFailed] = useState(false);
-  const count = item.steps?.count ?? 0;
+  const count = wanted ? (item.steps?.count ?? 0) : 0;
   useEffect(() => {
     if (!count) return setOf(null);
     let stale = false;
@@ -182,6 +177,16 @@ export function WorkSteps({ item, host }: { item: Item; host: string }) {
       stale = true;
     };
   }, [item.id, host, count, item.updated]);
+  return { of, failed };
+}
+
+/** The steps an item went through, each with its proof (#733); nothing where it has none
+ * to speak of. */
+export function WorkSteps({ item, host }: { item: Item; host: string }) {
+  const now = useApp((s) => s.now);
+  const pieces = useApp((s) => itemsOn(s, host).some((i) => i.parent === item.id));
+  const shown = stepsShown(item, pieces);
+  const { of, failed } = useSteps(item, host);
   if (shown === null) return null;
   return (
     <section className="work-steps" aria-label="Steps">
@@ -189,7 +194,7 @@ export function WorkSteps({ item, host }: { item: Item; host: string }) {
       {shown !== "none" && (
         <ul>
           {shown.map((row) => (
-            <Step key={row.kind} row={row} of={of} item={item.id} host={host} now={now} />
+            <Step key={row.kind} row={row} of={of} item={item} host={host} now={now} />
           ))}
         </ul>
       )}

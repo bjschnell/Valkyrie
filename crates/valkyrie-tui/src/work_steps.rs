@@ -71,7 +71,9 @@ pub(crate) fn lines(
             out.push(Line::from(format!(" ○ {label}not reported").fg(t.muted)));
             continue;
         };
-        let (sign, color) = mark(stands.state, t);
+        // A mockup is a tick once you approved it, not when it was recorded (#734).
+        let mockup = item.mockup_says(stands.step);
+        let (sign, color) = mark(mockup.map_or(stands.state, |(_, state)| state), t);
         let head = [format!(" {sign} ").fg(color), label.fg(t.fg)];
         let by = |by: &str, at: u64| format!("  {} · {}", who(by), age(at * 1000, now));
         let step = loaded.and_then(|l| l.steps.iter().find(|s| s.id == stands.step));
@@ -81,7 +83,7 @@ pub(crate) fn lines(
             out.push(Line::from(spans));
             continue;
         };
-        let mut says = step.says();
+        let mut says = mockup.map_or_else(|| step.says(), |(says, _)| says.to_owned());
         if !step.note.is_empty() {
             says += &format!(": {}", step.note.replace('\n', " "));
         }
@@ -98,20 +100,28 @@ pub(crate) fn lines(
         let mut spans = head.to_vec();
         spans.extend([says.fg(t.dim()), about.fg(t.muted)]);
         out.push(Line::from(spans));
-        out.extend(
-            proof(step)
-                .into_iter()
-                .map(|l| Line::from(format!("     {l}").fg(t.muted))),
-        );
+        // A waiting mockup's is in its own block, over this one.
+        let own = item.mockup_waiting().is_some_and(|m| m.step == step.id);
+        if !own {
+            out.extend(
+                proof(step)
+                    .into_iter()
+                    .map(|l| Line::from(format!("     {l}").fg(t.muted))),
+            );
+        }
         if let Some(a) = loaded.answers.iter().rev().find(|a| a.step == step.id) {
-            let mut word = match a.approved {
-                true => "approved".to_owned(),
-                false => "changes wanted".to_owned(),
+            // Its row says how a mockup was answered.
+            let word = match a.approved {
+                _ if mockup.is_some() => "",
+                true => "approved",
+                false => "changes wanted",
             };
-            if !a.comment.is_empty() {
-                word += &format!(": {}", a.comment.replace('\n', " "));
+            let said = [word, &a.comment.replace('\n', " ")];
+            let said = said.into_iter().filter(|s| !s.is_empty());
+            let said = said.collect::<Vec<_>>().join(": ");
+            if !said.is_empty() {
+                out.push(Line::from(format!("     you: {said}").fg(t.fg)));
             }
-            out.push(Line::from(format!("     you: {word}").fg(t.fg)));
         }
         // The test that failed, and how the same command did since (#735).
         let then = then(&loaded.steps).filter(|_| kind == StepKind::FailingTest);
@@ -219,6 +229,7 @@ mod tests {
             count: steps.len() as u32,
             stands: standing(&steps),
             unreproduced: None,
+            mockup: None,
         });
         let loaded = key(&item).filter(|_| read).map(|key| Loaded {
             key,
@@ -250,7 +261,6 @@ mod tests {
             [
                 "",
                 " Steps",
-                " ○ Reproduce     not reported",
                 " ✓ Failing test  failed, as it should  claude · 1m · at 41c9e02 · the branch has moved since",
                 "     $ cargo test tabs   exited 101",
                 "     you: approved: good",
@@ -262,7 +272,7 @@ mod tests {
         );
         // Before its proof is read, and if it can't be: where each stands.
         assert_eq!(
-            drawn(steps, vec![], false)[3..],
+            drawn(steps, vec![], false)[2..],
             [
                 " ✓ Failing test    claude · 1m",
                 " ✓ Tests           claude · 1m"

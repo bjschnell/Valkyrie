@@ -86,12 +86,40 @@ often passes, so look at the output.
 - When an agent on a bug stops after changing something, it's asked for what's missing: each
   step once per item, and not when it ended on a question.
 
+**A new screen or layout** goes mockup, your yes, build, before and after screenshots. An
+agent records a mockup with every picture in one go (`valk todo step mockup --image
+desktop=a.png --image phone=b.png`, or `--link <url>`). It waits for you as one row in
+Needs you, and only you can answer it: an agent is refused, an orchestrator too. Your answer
+is for the mockup you were looking at. If a newer one came in meanwhile it's refused, and a
+mockup recorded after your yes waits again. The agent hears your answer once it's at rest
+with nothing written in its input box, or else with the next message you send it, or in the
+brief of the item's next launch.
+
+- **Answer it** where its row opens it. In the web app and on a phone the pictures and links
+  are on the item, with **Approve mockup** and **Ask for changes** at its foot; Approve
+  works once every picture has loaded. In the TUI `v` opens them, then `a` approves and `C`
+  asks for changes. A terminal can't show pictures, so over SSH, answer in the web app.
+- **One yes at a time.** `a` in the TUI takes the item, then its draft intent, then the
+  mockup, and the footer names the next. One answer covers every mockup since your last.
+- An agent on an item is told once, as it starts, that the screen needs a mockup. What
+  counts is a new UI file (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.css`, `.scss`, `.html`, or a
+  Rust file that draws with ratatui), or 25 new elements over the item's edits. Tests,
+  stories, docs and build output don't.
+- For a small fix the agent says so in a line, `valk todo step mockup --skip "small fix:
+  <what>"`, and you see nothing of it.
+- An agent that stops without the mockup, or without the screenshots once you approved it, is
+  asked for them once.
+- It's a reminder, not a lock: the edit goes through, and an agent can go on without one.
+  Only Claude is told as it starts. Codex, and files written from a shell, are caught at the
+  stop, from what the branch changed.
+
 What's expected and wasn't recorded reads `not reported`: tests for a feature, chore or
-debt; for a bug, reproducing it and a failing test as well. The newest record of a kind is
-the one that shows, except that a failing test stays shown once it passes. Every record
-is kept until the item is deleted. A tick means valk ran that command and saw it end that
-way, so read the command too: an agent picks what to run. Text that looks like a secret is
-taken out, but a picture is kept as it is.
+debt; for a bug, a failing test as well, and how it was reproduced until that test has
+failed; screenshots once there's a mockup. The newest record of a kind is the one that
+shows, except that a failing test stays shown once it passes. Every record is kept until
+the item is deleted. On a mockup a tick is your yes. Anywhere else it means valk ran
+that command and saw it end that way, so read the command too: an agent picks what to
+run. Text that looks like a secret is taken out, but a picture is kept as it is.
 
 ### The order of a lane
 

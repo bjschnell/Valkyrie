@@ -5,6 +5,7 @@ use crate::summary::{describe_tool, one_line, pick_summary_line, question, quest
 use crate::{Adapter, AgentEvent, Screen};
 use serde_json::{Value, json};
 use std::path::Path;
+use valkyrie_proto::{Row, Span, Style};
 
 pub struct Claude;
 
@@ -87,6 +88,10 @@ impl Adapter for Claude {
 
     fn scan(&self, screen: &str) -> Option<Screen> {
         scan(screen)
+    }
+
+    fn box_empty(&self, rows: &[Row]) -> Option<bool> {
+        box_empty(rows)
     }
 
     /// Esc-deny and Esc-interrupt fire no hook (Leader findings §11).
@@ -535,6 +540,25 @@ fn scan(screen: &str) -> Option<Screen> {
     Some(Screen::Idle)
 }
 
+/// Whether the prompt box, `❯` between the screen's last two borders, holds nothing.
+/// Dim text there is Claude's own: `Try "edit <filepath>"`, or the message it suggests.
+fn box_empty(rows: &[Row]) -> Option<bool> {
+    let text = |r: &Row, dim: bool| -> String {
+        let shown = |s: &&Span| dim || s.style.flags & Style::DIM == 0;
+        let spans = r.spans.iter().filter(shown);
+        spans.map(|s| s.text.as_str()).collect()
+    };
+    let border = |r: &&Row| is_border(text(r, true).trim());
+    let foot = rows.iter().rposition(|r| border(&r))?;
+    let head = rows[..foot].iter().rposition(|r| border(&r))?;
+    let written: Vec<String> = rows[head + 1..foot]
+        .iter()
+        .map(|r| text(r, false))
+        .collect();
+    let first = written.first()?.trim_start().strip_prefix('❯')?;
+    Some(first.trim().is_empty() && written[1..].iter().all(|l| l.trim().is_empty()))
+}
+
 fn is_border(line: &str) -> bool {
     !line.is_empty() && line.chars().all(|c| c == '─')
 }
@@ -981,6 +1005,52 @@ mod tests {
             "  Enter to select · Esc to cancel\n  1. Yes\n✶ Elucidating…",
         );
         assert_eq!(scan(&quoted), Some(Screen::Busy));
+    }
+
+    /// A screen's rows, `~` around text Claude draws dim.
+    fn rows(lines: &[&str]) -> Vec<Row> {
+        let row = |(y, l): (usize, &&str)| Row {
+            y: y as u16,
+            wrapped: false,
+            spans: l
+                .split('~')
+                .enumerate()
+                .map(|(i, text)| Span {
+                    x: 0,
+                    text: text.into(),
+                    style: Style {
+                        flags: if i % 2 == 1 { Style::DIM } else { 0 },
+                        ..Default::default()
+                    },
+                })
+                .collect(),
+        };
+        lines.iter().enumerate().map(row).collect()
+    }
+
+    #[test]
+    fn a_box_is_empty_only_when_nothing_of_the_users_is_in_it() {
+        let line = "────────";
+        let boxed = |within: &[&str]| {
+            let mut all = vec!["● Done.", line];
+            all.extend(within);
+            all.extend([line, "  ? for shortcuts"]);
+            box_empty(&rows(&all))
+        };
+        assert_eq!(boxed(&["❯\u{a0}"]), Some(true));
+        assert_eq!(boxed(&["❯\u{a0}~Try \"edit <filepath>\"~"]), Some(true));
+        for written in ["❯ half a", "❯ [Pasted text #1 +40 lines]", "❯ a~ hint~"] {
+            assert_eq!(boxed(&[written]), Some(false), "{written}");
+        }
+        assert_eq!(boxed(&["❯ ", "  a second line"]), Some(false));
+        // Another mode, a dialog, or a screen it doesn't know: it can't tell.
+        assert_eq!(boxed(&["! ls"]), None);
+        assert_eq!(boxed(&[]), None);
+        assert_eq!(box_empty(&rows(&["❯ "])), None);
+        assert_eq!(
+            Adapter::box_empty(&crate::codex::Codex, &rows(&["› "])),
+            None
+        );
     }
 
     #[test]
