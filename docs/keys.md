@@ -35,6 +35,7 @@ decisions. The bar under a session lists these keys, and you can click them.
 | | `[` / `]` | the section's tabs: the backlog's filter row (All · Ready · Running · Review · Pull requests), Work's (Flow · Features · Watch), Memory's tabs, History's window (`h` / `l` there pick all, work, chats or jobs). Lists stay up to date on their own, so there's no reload key. |
 | | `K` | in Backlog, Features and Flow, on a piece of a feature: keep it for yourself, or hand it back to the feature orchestrator ([Backlog](backlog.md)) |
 | | `I` · `a` · `D` | in Backlog and Features, on an item: write or edit its intent in your editor · accept an agent's draft, once the item itself is accepted · throw the draft away (press it twice) ([Backlog](backlog.md#what-an-item-is-for)) |
+| | `v` · `a` · `C` | in Backlog and Features, on an item whose mockup waits on you: open its pictures and links · approve what you opened, once the item and its draft intent are accepted · say what should change ([Backlog](backlog.md#steps-with-proof)) |
 | | `V` | in Backlog, Features and Flow, on a feature with open pieces: have a second agent review its pull requests, or stop it ([it uses more quota](supervisor.md#a-review-before-you-merge-a-piece)) |
 | | `t` | in Flow: tiles or rows ([Backlog](backlog.md)) |
 | | `<` / `>` · `P` | in Backlog: move the item up / down in its lane, ahead of its priority · put it back in priority order ([Backlog](backlog.md#the-order-of-a-lane)) |

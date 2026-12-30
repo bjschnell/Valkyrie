@@ -935,7 +935,7 @@ async fn steps(w: &World, c: &Client, id: u32) {
     users_only(c.answer_step(id, 1, true, String::new()).await);
     users_only(c.answer_step(id, 1, false, "no".into()).await);
     w.as_user();
-    let item = c.answer_step(id, 1, true, "good".into()).await.unwrap();
+    let (item, _) = c.answer_step(id, 1, true, "good".into()).await.unwrap();
     let of = item.steps.unwrap();
     assert_eq!(of.count, 2);
     let mockup = of.mockup.unwrap();

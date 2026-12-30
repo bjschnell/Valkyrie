@@ -257,6 +257,18 @@ pub enum Opened {
 thread_local! {
     /// What tests opened, instead of a browser.
     pub static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether tests are over SSH, whatever the shell they run in.
+    pub static OVER_SSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether you're at another machine than the one this runs on.
+pub(crate) fn over_ssh() -> bool {
+    #[cfg(test)]
+    return OVER_SSH.with(std::cell::Cell::get);
+    #[cfg_attr(test, allow(unreachable_code))]
+    {
+        std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some()
+    }
 }
 
 /// Opens `url` in a browser on this machine, or over SSH copies it.
@@ -267,7 +279,7 @@ pub fn open(url: &str) -> std::io::Result<Opened> {
         return Ok(Opened::Browser);
     }
     #[cfg_attr(test, allow(unreachable_code))]
-    if std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some() {
+    if over_ssh() {
         crate::mouse::copy_to_clipboard(url)?;
         return Ok(Opened::Copied);
     }

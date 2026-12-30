@@ -100,20 +100,28 @@ pub(crate) fn lines(
         let mut spans = head.to_vec();
         spans.extend([says.fg(t.dim()), about.fg(t.muted)]);
         out.push(Line::from(spans));
-        out.extend(
-            proof(step)
-                .into_iter()
-                .map(|l| Line::from(format!("     {l}").fg(t.muted))),
-        );
+        // A waiting mockup's is in its own block, over this one.
+        let own = item.mockup_waiting().is_some_and(|m| m.step == step.id);
+        if !own {
+            out.extend(
+                proof(step)
+                    .into_iter()
+                    .map(|l| Line::from(format!("     {l}").fg(t.muted))),
+            );
+        }
         if let Some(a) = loaded.answers.iter().rev().find(|a| a.step == step.id) {
-            let mut word = match a.approved {
-                true => "approved".to_owned(),
-                false => "changes wanted".to_owned(),
+            // Its row says how a mockup was answered.
+            let word = match a.approved {
+                _ if mockup.is_some() => "",
+                true => "approved",
+                false => "changes wanted",
             };
-            if !a.comment.is_empty() {
-                word += &format!(": {}", a.comment.replace('\n', " "));
+            let said = [word, &a.comment.replace('\n', " ")];
+            let said = said.into_iter().filter(|s| !s.is_empty());
+            let said = said.collect::<Vec<_>>().join(": ");
+            if !said.is_empty() {
+                out.push(Line::from(format!("     you: {said}").fg(t.fg)));
             }
-            out.push(Line::from(format!("     you: {word}").fg(t.fg)));
         }
         // The test that failed, and how the same command did since (#735).
         let then = then(&loaded.steps).filter(|_| kind == StepKind::FailingTest);

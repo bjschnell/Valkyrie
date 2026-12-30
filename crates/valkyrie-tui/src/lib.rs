@@ -30,6 +30,7 @@ mod links;
 mod markdown;
 mod memory;
 mod mini;
+mod mockup;
 mod mouse;
 mod move_chat;
 mod panes;
@@ -7639,6 +7640,9 @@ impl App {
         self.toast = None;
         let mut page = backlog::Page::default();
         page.launches = self.launches.clone();
+        // Its row said "see mockup": on a narrow screen too, that's the item, not the list.
+        let here = self.items.iter().find(|i| i.id == id);
+        page.reading = here.is_some_and(|i| i.mockup_waiting().is_some());
         self.backlog = Some(page);
         self.load_reviews().await;
         let at = self.backlog_rows().iter().position(|(_, i)| i.id == id);
@@ -7928,6 +7932,18 @@ impl App {
                 });
             }
             Do::EditIntent(id) => self.edit_intent(id).await,
+            Do::OpenMockup {
+                id,
+                step,
+                images,
+                links,
+            } => self.open_mockup(id, step, images, links).await?,
+            Do::AnswerMockup {
+                id,
+                step,
+                approved,
+                comment,
+            } => self.answer_mockup(id, step, approved, comment).await,
             Do::SettleIntent { id, draft, accept } => self.settle_intent(id, draft, accept).await?,
             Do::Place(id, to) => {
                 let change = ItemChange::Place { to };
@@ -14007,6 +14023,30 @@ mod tests {
                         }],
                         answers: Vec::new(),
                         moved: Vec::new(),
+                    },
+                    // A picture is any file that's there.
+                    ClientMsg::StepImage { name, .. } => Reply::Text {
+                        text: match name.as_str() {
+                            "gone.png" => "/nowhere/gone.png".into(),
+                            _ => std::env::current_exe().unwrap().display().to_string(),
+                        },
+                    },
+                    // No to a mockup is refused, as one for an older mockup is.
+                    ClientMsg::AnswerStep {
+                        approved: false, ..
+                    } => {
+                        let refused = ServerMsg::Err {
+                            req,
+                            message: "there's a newer mockup".into(),
+                        };
+                        if write_frame(&mut wr, &refused).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    ClientMsg::AnswerStep { id, .. } => Reply::Item {
+                        item: Box::new(backlog::tests::item(id, 2)),
+                        note: Some("claude is being told.".into()),
                     },
                     // Its number is on its screen.
                     ClientMsg::Dump { session, .. } => Reply::Text {

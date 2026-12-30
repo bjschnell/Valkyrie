@@ -372,16 +372,18 @@ pub async fn show(client: &Client, item: &Item, pieces: bool) -> Result<String> 
             out.push('\n');
         }
         if let Some(a) = answers.iter().rev().find(|a| a.step == step.id) {
-            let word = if a.approved {
-                "approved"
-            } else {
-                "changes wanted"
+            // Its row says how a mockup was answered.
+            let word = match a.approved {
+                _ if item.mockup_says(step.id).is_some() => "",
+                true => "approved",
+                false => "changes wanted",
             };
-            out += &format!("    you: {word}");
-            if !a.comment.is_empty() {
-                out += &format!(": {}", a.comment.replace('\n', " "));
+            let said = [word, &a.comment.replace('\n', " ")];
+            let said = said.into_iter().filter(|s| !s.is_empty());
+            let said = said.collect::<Vec<_>>().join(": ");
+            if !said.is_empty() {
+                out += &format!("    you: {said}\n");
             }
-            out.push('\n');
         }
     }
     Ok(out)
