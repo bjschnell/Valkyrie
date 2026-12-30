@@ -250,7 +250,7 @@ fn corrections_become_proposals() {
         &model,
         format!(
             "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
-             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"applies\\\":\\\"task\\\",\\\"title\\\":\\\"Rerun this install\\\"}},{{\\\"applies\\\":\\\"project\\\",\\\"kind\\\":\\\"constraint\\\",\\\"title\\\":\\\"Use pnpm, never npm\\\",\\\"body\\\":\\\"The repo is pnpm.\\\"}}]}}\"}}'\n",
+             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"applies\\\":\\\"task\\\",\\\"title\\\":\\\"Rerun this install\\\"}},{{\\\"applies\\\":\\\"project\\\",\\\"repo\\\":\\\"this\\\",\\\"said\\\":\\\"we use pnpm here, never npm\\\",\\\"kind\\\":\\\"constraint\\\",\\\"title\\\":\\\"Use pnpm, never npm\\\",\\\"body\\\":\\\"The repo is pnpm.\\\"}}]}}\"}}'\n",
             calls = out.join("calls").display()
         ),
     )
@@ -333,7 +333,7 @@ fn corrections_become_proposals() {
     let shown = stored(&dir, &repo, 1);
     assert!(
         shown.contains("by: valkyrie")
-            && shown.contains("From your message: “no, we use pnpm here, never npm”"),
+            && shown.contains("From your message: “we use pnpm here, never npm”"),
         "{shown}"
     );
     std::thread::sleep(Duration::from_millis(1500));
@@ -359,6 +359,149 @@ fn corrections_become_proposals() {
     assert!(
         said.starts_with("off:") || said.contains("is for the user"),
         "{said}"
+    );
+    drop(daemon);
+}
+
+/// Backlog #462: a correction isn't proposed here when it's about another repo,
+/// when the session's agent already proposed it (in any repo), or when nobody said
+/// the words it rests on. A rule that's none of those still is.
+#[test]
+fn a_correction_proposes_only_what_is_this_repos_new_and_the_users() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-misfiled-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("alice"), dir.join("out"));
+    let other = dir.join("harness");
+    for d in [&bin, &repo.join(".git"), &other.join(".git"), &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for r in [&repo, &other] {
+        std::fs::write(r.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+    std::fs::create_dir_all(dir.join("run")).unwrap();
+    let exec: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(
+        dir.join("run"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+
+    // What the session's agent proposed a moment ago, in the other repo.
+    let store = valkyrie_context::Store::new(dir.join("state/valkyrie/context"));
+    store
+        .decide(
+            &valkyrie_proto::NewDecision {
+                cwd: other.clone(),
+                title: "The harness replaces the old gateway".into(),
+                body: "Memory stays lean: no auto-injected memory, recall by search.".into(),
+                kind: valkyrie_proto::DecisionKind::Decision,
+                propose: true,
+                supersedes: None,
+                review_every: None,
+                session: None,
+                scope: None,
+            },
+            valkyrie_proto::Provenance {
+                by: "claude".into(),
+                conversation: Some("c1".into()),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+
+    let said = "no, pin the model per job, keep memory lean, and we use pnpm here, never npm";
+    let rule = |title: &str, repo: &str, said: &str| {
+        serde_json::json!({"applies": "project", "repo": repo, "kind": "decision",
+            "title": title, "body": "Why.", "said": said})
+    };
+    let found = serde_json::json!({"decisions": [
+        rule("Pin a model on each scheduled job", "other", "pin the model per job"),
+        rule("Leave setup details out, the repo is public", "this", "alice is the public repo"),
+        rule("Keep memory lean: recall by search", "this", "keep memory lean"),
+        rule("Use pnpm, never npm", "this", "we use pnpm here, never npm"),
+    ]});
+    let reply = out.join("reply");
+    std::fs::write(
+        &reply,
+        serde_json::json!({"result": found.to_string()}).to_string() + "\n",
+    )
+    .unwrap();
+    let model = bin.join("model");
+    std::fs::write(
+        &model,
+        format!(
+            "#!/bin/sh\ncat >> {}\ncat {}\n",
+            out.join("calls").display(),
+            reply.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&model, exec.clone()).unwrap();
+
+    let transcript = out.join("t.jsonl");
+    let lines = [
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"The harness is the public repo. I'll use npm here."}]}}),
+        serde_json::json!({"type":"user","message":{"content": said}}),
+        serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"Will do."}]}}),
+    ];
+    let lines: String = lines.iter().map(|l| l.to_string() + "\n").collect();
+    std::fs::write(&transcript, lines).unwrap();
+    let hook = |event: &str| {
+        let payload = serde_json::json!({"hook_event_name": event, "source": "startup",
+            "session_id": "c1", "transcript_path": transcript});
+        sure_hook(&payload.to_string(), &out.join("hook.log"))
+    };
+    let agent = bin.join("claude");
+    std::fs::write(
+        &agent,
+        format!(
+            "#!/bin/sh\n{}sleep 0.3\n{}sleep 30\n",
+            hook("SessionStart"),
+            hook("Stop")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, exec).unwrap();
+
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let started = common::outside_session(BIN)
+        .args(["new", "--cwd"])
+        .arg(&repo)
+        .arg("--")
+        .arg(&agent)
+        .current_dir(&repo)
+        .env("PATH", &path)
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("VALK_SOCKET", dir.join("run/v.sock"))
+        .env("VALK_EXTRACTOR", &model)
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+    let titles = || -> Vec<String> { store.load(&repo).into_iter().map(|d| d.title).collect() };
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) && titles().is_empty() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Any others are proposed right after the first.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(titles(), ["Use pnpm, never npm"], "{}", seen(&dir));
+    let shown = stored(&dir, &repo, 1);
+    assert!(
+        shown.contains("From your message: “we use pnpm here, never npm”"),
+        "the words the rule rests on: {shown}"
+    );
+    // The model is shown what the session already proposed, wherever it went.
+    let calls = std::fs::read_to_string(out.join("calls")).unwrap();
+    assert!(
+        calls.contains("The harness replaces the old gateway: Memory stays lean"),
+        "{calls}"
     );
     drop(daemon);
 }
@@ -441,7 +584,7 @@ fn a_restated_decision_is_recorded_unless_an_agent_sent_it() {
         &model,
         format!(
             "#!/bin/sh\ncat >> {calls}\necho '---' >> {calls}\n\
-             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"applies\\\":\\\"project\\\",\\\"kind\\\":\\\"pattern\\\",\\\"title\\\":\\\"Run scripts/check before pushing\\\",\\\"body\\\":\\\"CI runs it.\\\"}}],\\\"restates\\\":[{id},\\\"u#{id}\\\"]}}\"}}'\n",
+             printf '%s\\n' '{{\"result\":\"{{\\\"decisions\\\":[{{\\\"applies\\\":\\\"project\\\",\\\"repo\\\":\\\"this\\\",\\\"said\\\":\\\"no, we use pnpm here, never npm\\\",\\\"kind\\\":\\\"pattern\\\",\\\"title\\\":\\\"Run scripts/check before pushing\\\",\\\"body\\\":\\\"CI runs it.\\\"}}],\\\"restates\\\":[{id},\\\"u#{id}\\\"]}}\"}}'\n",
             calls = out.join("calls").display(),
             id = rule.id,
         ),
