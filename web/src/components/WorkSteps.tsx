@@ -47,7 +47,8 @@ function Picture({ item, host, name, label }: { item: number; host: string; name
   );
 }
 
-function Proof({ step, item, host }: { step: WorkStep; item: number; host: string }) {
+/** What shows a step: its runs, words and images. */
+export function Proof({ step, item, host }: { step: WorkStep; item: number; host: string }) {
   const proof = step.proof ?? [];
   const images = proof.filter((p): p is Extract<StepProof, { is: "image" }> => p.is === "image");
   return (
@@ -85,7 +86,7 @@ function Proof({ step, item, host }: { step: WorkStep; item: number; host: strin
   );
 }
 
-const by = (who: string) => (who === "human" ? "you" : who);
+export const by = (who: string) => (who === "human" ? "you" : who);
 
 /** One kind of step: how it stands, and a tap away its proof and every other record of it. */
 function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; item: Item; host: string; now: number }) {

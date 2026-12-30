@@ -8,6 +8,7 @@ pub mod agent;
 pub mod backlog;
 pub mod bug_steps;
 pub mod chat;
+pub mod check_proof;
 pub mod client;
 pub mod codec;
 pub mod context;
@@ -62,6 +63,7 @@ pub use chat::{
     CHAT_AGENTS, ChatMoveTo, ChatReply, ChatSettings, Moved, Origin, OriginKind, SessionKind,
     chat_command,
 };
+pub use check_proof::{CheckProof, CheckState, PrProof};
 pub use context::{
     AutoMode, CardGroup, Decision, DecisionCard, DecisionKind, DecisionStatus, Freshness,
     NewDecision, Override, PolicyOverrides, Provenance, Restatement, ReviewAction, ServedTo,

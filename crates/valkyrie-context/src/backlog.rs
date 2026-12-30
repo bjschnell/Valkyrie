@@ -995,8 +995,13 @@ const REVIEW: &str = "Review this pull request before I'm asked to merge it. Ano
 
 /// What a reviewer of `item`'s pull request `url` is told (backlog #571): the
 /// result wanted and what's off limits, not how. `found` is what the last review
-/// of it found.
-pub fn review_brief(item: &Item, url: &str, found: Option<&str>) -> String {
+/// of it found, `proof` what's recorded for its checks.
+pub fn review_brief(
+    item: &Item,
+    url: &str,
+    found: Option<&str>,
+    proof: Option<&valkyrie_proto::PrProof>,
+) -> String {
     let mut text = format!("{REVIEW}\n\n# {}\n", item.title);
     if !item.body.is_empty() {
         text.push_str(&format!("\n{}\n", item.body));
@@ -1011,6 +1016,7 @@ pub fn review_brief(item: &Item, url: &str, found: Option<&str>) -> String {
     text.push_str(&format!(
         "\nThe pull request is {url}, checked out here at its head.\n"
     ));
+    text.push_str(&crate::check_proof::told(item, proof));
     if let Some(found) = found {
         text.push_str(&format!(
             "\nAn earlier review found this; say whether it's fixed:\n\n{found}\n"
@@ -1244,7 +1250,7 @@ pub fn brief_with(
         }
     }
     text.push('\n');
-    text.push_str(&footer(item.number));
+    text.push_str(&footer(item));
     text
 }
 
@@ -1260,11 +1266,12 @@ fn excerpt(body: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// What an agent on item `id` is asked to keep track of: the end of its brief.
-fn footer(id: u32) -> String {
+/// What an agent on `item` is asked to keep track of: the end of its brief.
+fn footer(item: &Item) -> String {
     format!(
-        "(This is item #{} in my Valkyrie backlog. Fix what you have to in order to deliver it, as part of this change. Anything else you find broken, keep out of this change and file it with `valk todo add -k <bug|feature|chore|spike|debt> \"<title>\" --body \"<what, how to reproduce it, how much it matters>\"`. When this is done, tell me in a line what you filed. Offer to fix a find here only when it's worth acting on now (it blocks my next step, or it's a real bug I'd want dealt with before moving on); otherwise leave it on the backlog and don't ask. If I say go ahead, take it with `valk todo take N --branch <branch>` and fix it on its own branch and pull request. If you open a pull request, record it with `valk todo take --pr <url>`. Record the steps you go through as you do them: `valk todo step tests -- <command>` runs your tests and keeps the result as proof, `valk todo step <kind> --skip \"<why>\"` says why one doesn't apply, and `valk todo step --help` lists the kinds. When you finish or stop, leave a short handoff with `valk todo note \"<what changed, what's left, anything I should check>\"`.)\n",
-        id
+        "(This is item #{} in my Valkyrie backlog. Fix what you have to in order to deliver it, as part of this change. Anything else you find broken, keep out of this change and file it with `valk todo add -k <bug|feature|chore|spike|debt> \"<title>\" --body \"<what, how to reproduce it, how much it matters>\"`. When this is done, tell me in a line what you filed. Offer to fix a find here only when it's worth acting on now (it blocks my next step, or it's a real bug I'd want dealt with before moving on); otherwise leave it on the backlog and don't ask. If I say go ahead, take it with `valk todo take N --branch <branch>` and fix it on its own branch and pull request. If you open a pull request, record it with `valk todo take --pr <url>`. Record the steps you go through as you do them: `valk todo step tests -- <command>` runs your tests and keeps the result as proof, `valk todo step <kind> --skip \"<why>\"` says why one doesn't apply, and `valk todo step --help` lists the kinds.{} When you finish or stop, leave a short handoff with `valk todo note \"<what changed, what's left, anything I should check>\"`.)\n",
+        item.number,
+        crate::check_proof::ask(item)
     )
 }
 
@@ -1465,7 +1472,7 @@ pub fn adopted(item: &Item) -> String {
         "The user just added this session to their Valkyrie backlog as item #{} “{}”: its card follows this session now. `valk todo show` prints it.\n{}",
         item.number,
         one_line(&item.title),
-        footer(item.number)
+        footer(item)
     )
 }
 
@@ -2675,7 +2682,7 @@ mod tests {
         }))
         .unwrap();
         let url = "https://github.com/o/r/pull/12";
-        let text = review_brief(&it, url, Some("the button is dead"));
+        let text = review_brief(&it, url, Some("the button is dead"), None);
         for part in ["it's tidy", url, "the button is dead", "valk verdict pass"] {
             assert!(text.contains(part), "{part}: {text}");
         }

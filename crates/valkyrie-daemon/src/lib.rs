@@ -8,6 +8,7 @@ mod chain;
 mod chat;
 mod chat_life;
 mod chats;
+mod check_proof;
 mod closeout;
 mod context;
 mod contract;

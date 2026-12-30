@@ -6,6 +6,7 @@ pub mod backlog;
 pub mod blocker;
 pub mod bug_brief;
 pub mod chain;
+mod check_proof;
 pub mod comments;
 pub mod digest;
 pub mod docs;

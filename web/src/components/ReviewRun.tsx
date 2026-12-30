@@ -7,6 +7,7 @@ import { usePageKeys } from "../lib/pageKeys";
 import { commentPr, mergePr, reviewPr, supervisorWatch, toast, useApp } from "../store";
 import { Back } from "./icons";
 import { Loading } from "./bits";
+import { CheckProofs } from "./CheckProof";
 import { FileCard, firstOpen } from "./Review";
 
 const leave = () => {
@@ -17,7 +18,8 @@ const leave = () => {
  * The review run (backlog #365, doc 15 G4), opened from an Inbox `merge PR`
  * row: the merge-ready PRs one at a time, in the merge order the PR poll worked
  * out. Each shows its CI state, its place in the order and what it collides
- * with, its session's wrap-up and its diff. Merge (as you, one PR per press),
+ * with, its session's wrap-up, the proof for its item's "Done when" lines (#736)
+ * and its diff. Merge (as you, one PR per press),
  * Comment (its session hears it as its next prompt), Skip. After a merge the next
  * PR is read again, since the merge may have changed what it collides with.
  * Beside the Inbox on a desktop, the whole screen on a phone.
@@ -194,6 +196,7 @@ export function ReviewRun() {
             )}
             {review && review.session == null && <p className="muted">Its session has ended: a comment resumes it.</p>}
             {review?.diff_error && <p className="review-run-warn">{review.diff_error}</p>}
+            {review?.proof && <CheckProofs proof={review.proof} />}
             <div className="review-run-acts">
               <button className="primary" disabled={!review || !!busy} onClick={() => void merge()}>
                 {busy ?? "Merge"}

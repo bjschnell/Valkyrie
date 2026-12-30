@@ -5520,6 +5520,62 @@ html.with-tabs .offline-banner {
   font-size: var(--text-xs);
 }
 
+/* The proof for each "Done when" line, in the review run (#736). */
+.pr-proof {
+  margin: var(--space-3) 0 var(--space-1);
+}
+
+.pr-proof h3 {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--muted);
+}
+
+.pr-proof ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pr-proof li + li {
+  border-top: 1px solid var(--divider);
+}
+
+.pr-check {
+  display: grid;
+  grid-template-columns: 1.25em minmax(0, 1fr);
+  gap: 0 var(--space-15);
+  align-items: baseline;
+  padding: var(--space-15) 0;
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.pr-check-says,
+.pr-check > .work-step-sub {
+  grid-column: 2;
+}
+
+.pr-check-says {
+  color: var(--soft);
+  font-size: var(--text-sm);
+}
+
+.pr-check.stale .work-step-mark,
+.pr-check.stale .pr-check-says {
+  color: var(--needs);
+}
+
+.pr-check.none,
+.pr-check.none .pr-check-says {
+  color: var(--muted);
+}
+
+.pr-proof-loose {
+  padding-top: var(--space-2);
+}
+
 .item-note {
   margin-top: var(--space-2);
   padding: var(--space-15) var(--space-25);

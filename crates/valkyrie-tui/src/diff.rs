@@ -439,7 +439,7 @@ fn body_lines(f: &FileDiff, width: usize, t: &Theme) -> Vec<Line<'static>> {
 }
 
 /// `text` in pieces at most `width` columns wide; an empty line is one piece.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut used = 0;
     for c in text.chars() {

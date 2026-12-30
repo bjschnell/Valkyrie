@@ -9,6 +9,7 @@ mod backlog;
 mod batch;
 mod blocks;
 mod chats;
+mod check_proof;
 mod clip;
 mod comments;
 mod compose;
@@ -303,6 +304,8 @@ enum RunDone {
     Loaded(String, Result<Box<valkyrie_proto::PrReview>, String>),
     Merged(String, Result<String, String>),
     Commented(Result<String, String>),
+    /// A picture was opened, or why not.
+    Picture(String),
 }
 
 struct Shipping {
@@ -5341,6 +5344,9 @@ impl App {
             }
             Do::Load(_) => self.run_load(),
             Do::Open(url) => self.open_url(&url),
+            Do::Picture(url, item, name) => {
+                self.open_picture(&url, item, name, remote().is_none() && links::has_desktop())
+            }
             Do::Merge(url) => {
                 let Some(tx) = self.run_done.clone() else {
                     return;
@@ -5365,6 +5371,28 @@ impl App {
                 });
             }
         }
+    }
+
+    /// Opens a picture from `url`'s proof in the desktop's viewer; `here`: there is
+    /// one in front of you, with the daemon's files on this machine.
+    fn open_picture(&mut self, url: &str, item: u32, name: String, here: bool) {
+        if !here {
+            return self.say(check_proof::elsewhere(url));
+        }
+        let Some(tx) = self.run_done.clone() else {
+            return;
+        };
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let got = match client.step_image(item, name.clone()).await {
+                Ok(path) => links::open_file(&path).await,
+                Err(e) => Err(format!("{e:#}")),
+            };
+            let _ = tx.send(RunDone::Picture(match got {
+                Ok(()) => format!("opened {name} in your picture viewer"),
+                Err(e) => format!("couldn't open {name}: {e}"),
+            }));
+        });
     }
 
     /// A review run's request came back. A merge goes on to the next PR, read
@@ -5394,6 +5422,7 @@ impl App {
                 }
                 self.say(e);
             }
+            RunDone::Picture(said) => self.say(said),
             RunDone::Commented(Ok(said)) => self.say(format!("comment {said}")),
             RunDone::Commented(Err(e)) => self.say(format!("can't send it: {e}")),
         }
@@ -18329,6 +18358,27 @@ mod tests {
                 .unwrap();
             assert_eq!(strip.backend().buffer()[(99, 2)].bg, bg, "themed: {themed}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #736: a picture opens here, or says where it can be seen.
+    #[tokio::test]
+    async fn a_picture_in_a_review_runs_proof_opens_or_says_where_to_look() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-pic-{}", std::process::id()));
+        let (mut app, sent) = answering_app(&dir, vec![info(1)]).await;
+        let (tx, mut done) = mpsc::unbounded_channel();
+        app.run_done = Some(tx);
+        let opened = || links::OPENED.with(|o| std::mem::take(&mut *o.borrow_mut()));
+        let url = "https://github.com/o/r/pull/41";
+        opened();
+        app.open_picture(url, 4, "4-1.png".into(), false);
+        assert!(app.status.contains("on Home under \"merge PR #41\""));
+        assert!(sent.lock().unwrap().is_empty() && opened().is_empty());
+        app.open_picture(url, 4, "4-1.png".into(), true);
+        app.on_run_done(done.recv().await.unwrap());
+        assert_eq!(app.status, "opened 4-1.png in your picture viewer");
+        let kept = std::env::current_exe().unwrap().display().to_string();
+        assert_eq!(opened(), [kept], "the path the daemon gave");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -377,7 +377,7 @@ mod tests {
             [
                 brief_with(&f, &[], &|_| None, &Lead::default()),
                 launch_brief(&p, &items),
-                review_brief(&f, url, None),
+                review_brief(&f, url, None, None),
                 launch_brief(&f, &items),
             ]
         };
@@ -395,6 +395,10 @@ mod tests {
         }
         let f = b.get(feature).unwrap();
         let without = briefs()[0].replacen(&brief(&f), "", 1);
+        // Its checks bring how to prove them (#736).
+        let asked = crate::check_proof::ask(&f);
+        assert!(!asked.is_empty());
+        let without = without.replacen(asked, "", 1);
         assert_eq!(without, before[0], "it adds the intent and nothing else");
     }
 }
