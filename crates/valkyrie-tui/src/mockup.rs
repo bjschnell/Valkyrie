@@ -8,9 +8,9 @@ use crate::intent::Accepts;
 use crate::theme::Theme;
 use crate::work_steps::{self, Loaded};
 use crate::{App, links};
-use anyhow::Result;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
+use valkyrie_proto::client::Client;
 use valkyrie_proto::{Item, StepProof, mockup};
 
 /// What one answer covers: every mockup since the last answer, the newest first.
@@ -245,53 +245,82 @@ pub(crate) fn lines(item: &Item, seen: Seen, now: u64, t: &Theme) -> Vec<Line<'s
     out
 }
 
+/// Opens each of them here, or says which one didn't.
+async fn open_all(
+    client: &Client,
+    id: u32,
+    images: Vec<String>,
+    pages: Vec<String>,
+) -> Result<(), String> {
+    let mut files = Vec::new();
+    for name in images {
+        let path = client.step_image(id, name.clone()).await;
+        let path = path.map_err(|e| format!("{e:#}"))?;
+        if !path.is_file() {
+            return Err(format!("{name} is gone"));
+        }
+        files.push((name, path));
+    }
+    for (name, path) in files {
+        let got = links::open_file(&path).await;
+        got.map_err(|e| format!("{name}: {e}"))?;
+    }
+    for url in pages {
+        let got = links::open_page(&url).await;
+        got.map_err(|e| format!("{url}: {e}"))?;
+    }
+    Ok(())
+}
+
 impl App {
     /// Opens a mockup's pictures and pages, after which `a` can approve it. Only what
-    /// did open counts: over SSH that's in front of somebody else's screen.
-    pub(crate) async fn open_mockup(
+    /// did open in front of you counts (backlog #756), so the opener's word is waited
+    /// for, off the key loop: `mockup_opened` hears it.
+    pub(crate) fn open_mockup(
         &mut self,
         id: u32,
         step: u32,
         images: Vec<String>,
         pages: Vec<String>,
-    ) -> Result<()> {
-        let away = crate::remote().is_some() || links::over_ssh();
-        if !images.is_empty() && away {
-            self.say(
-                "pictures can't open over SSH: approve it in the web app or on your phone".into(),
-            );
-            return Ok(());
+    ) {
+        let ssh = links::over_ssh();
+        if let (true, true, Some(page)) = (images.is_empty(), ssh, pages.first()) {
+            let said = match links::open(page) {
+                Ok(_) => format!(
+                    "copied {page} (no browser over SSH): approve it in the web app or on your phone"
+                ),
+                Err(e) => format!("can't open the mockup: {e}"),
+            };
+            return self.say(said);
         }
-        let mut open = Vec::new();
-        for name in images {
-            let path = self.client.step_image(id, name.clone()).await?;
-            if !path.is_file() {
-                self.say(format!("can't open the mockup: {name} is gone"));
-                return Ok(());
-            }
-            open.push(path.to_string_lossy().into_owned());
+        // The pictures are on the daemon's machine.
+        let far = crate::remote().is_some() && !images.is_empty();
+        if far || !links::has_desktop() {
+            let why = match far || ssh {
+                true => "pictures can't open over SSH",
+                false => "no desktop here",
+            };
+            return self.say(format!("{why}: approve it in the web app or on your phone"));
         }
-        open.extend(pages);
-        for what in &open {
-            match links::open(what) {
-                Ok(links::Opened::Browser) => {}
-                Ok(links::Opened::Copied) => {
-                    self.say(format!(
-                        "copied {what} (no browser over SSH): approve it in the web app or on your phone"
-                    ));
-                    return Ok(());
-                }
-                Err(e) => {
-                    self.say(format!("can't open the mockup: {e}"));
-                    return Ok(());
-                }
-            }
+        let Some(tx) = self.run_done.clone() else {
+            return;
+        };
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let got = open_all(&client, id, images, pages).await;
+            let _ = tx.send(crate::RunDone::Mockup { id, step, got });
+        });
+    }
+
+    /// What came of opening mockup `step` of item `id`.
+    pub(crate) fn mockup_opened(&mut self, id: u32, step: u32, got: Result<(), String>) {
+        if let Err(e) = got {
+            return self.say(format!("can't open the mockup: {e}"));
         }
         if let Some(page) = &mut self.backlog {
             page.opened = Some((id, step));
         }
         self.say(format!("opened #{}'s mockup", self.item_no(id)));
-        Ok(())
     }
 
     /// Sends your answer to the mockup that was on screen: the daemon refuses it if a
@@ -614,7 +643,8 @@ mod tests {
         );
     }
 
-    /// Only what did open can be approved: nothing opens over SSH.
+    /// Only what did open can be approved: nothing opens over SSH, with no desktop, or
+    /// with nothing that takes it (backlog #756).
     #[tokio::test]
     async fn v_opens_it_here_and_not_over_ssh() {
         let dir = std::env::temp_dir().join(format!("valk-tui-mockup-{}", std::process::id()));
@@ -625,21 +655,44 @@ mod tests {
         let took = || links::OPENED.with(|o| std::mem::take(&mut *o.borrow_mut()));
         let (images, pages) = (vec!["1-1.png".to_owned()], vec!["https://e.com".to_owned()]);
 
+        let (tx, mut done) = tokio::sync::mpsc::unbounded_channel();
+        app.run_done = Some(tx);
+        took();
+
         links::OVER_SSH.with(|s| s.set(true));
-        app.open_mockup(1, 1, images.clone(), pages.clone())
-            .await
-            .unwrap();
+        app.open_mockup(1, 1, images.clone(), pages.clone());
         assert_eq!((opened(&app), took()), (None, vec![]));
         assert!(app.status.contains("can't open over SSH"), "{}", app.status);
         links::OVER_SSH.with(|s| s.set(false));
-        app.open_mockup(1, 1, images, pages).await.unwrap();
+        // Nor with no desktop, or with an opener that says it can't.
+        links::NO_DESKTOP.with(|n| n.set(true));
+        for (images, pages) in [(images.clone(), vec![]), (vec![], pages.clone())] {
+            app.open_mockup(1, 1, images, pages);
+            assert_eq!((opened(&app), took()), (None, vec![]));
+            assert!(app.status.contains("no desktop here"), "{}", app.status);
+        }
+        links::NO_DESKTOP.with(|n| n.set(false));
+        links::REFUSES.with(|r| r.set(true));
+        for (images, pages) in [(images.clone(), vec![]), (vec![], pages.clone())] {
+            app.open_mockup(1, 1, images, pages);
+            app.on_run_done(done.recv().await.unwrap());
+            assert_eq!((opened(&app), took()), (None, vec![]));
+            assert!(
+                app.status.contains("nothing here opens it"),
+                "{}",
+                app.status
+            );
+        }
+        links::REFUSES.with(|r| r.set(false));
+        app.open_mockup(1, 1, images, pages);
+        app.on_run_done(done.recv().await.unwrap());
         assert_eq!(opened(&app), Some((1, 1)));
         assert_eq!(took().len(), 2);
         // Gone from disk: nothing was looked at.
-        app.open_mockup(1, 2, vec!["gone.png".into()], vec![])
-            .await
-            .unwrap();
+        app.open_mockup(1, 2, vec!["gone.png".into()], vec![]);
+        app.on_run_done(done.recv().await.unwrap());
         assert_eq!((opened(&app), took()), (Some((1, 1)), vec![]));
+        assert!(app.status.ends_with("gone.png is gone"), "{}", app.status);
 
         app.answer_mockup(1, 1, true, String::new()).await;
         assert_eq!(app.status, "#1 mockup approved. claude is being told.");

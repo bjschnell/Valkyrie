@@ -259,6 +259,10 @@ thread_local! {
     pub static OPENED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Whether tests are over SSH, whatever the shell they run in.
     pub static OVER_SSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether tests run with no desktop, whatever the machine they run on.
+    pub static NO_DESKTOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the opener says it can't, in tests.
+    pub static REFUSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether you're at another machine than the one this runs on.
@@ -318,22 +322,47 @@ const REFUSES_IN: std::time::Duration = std::time::Duration::from_millis(700);
 
 /// Opens the file at `path` in the program this desktop opens its kind with.
 pub(crate) async fn open_file(path: &std::path::Path) -> Result<(), String> {
-    #[cfg(test)]
-    {
-        OPENED.with(|o| o.borrow_mut().push(path.display().to_string()));
-        return Ok(());
-    }
-    #[cfg_attr(test, allow(unreachable_code))]
     let mut command = opener();
-    // Windows' own opener knows no Linux path, and exits 1 whatever it did.
-    let explorer = command.get_program() == "explorer.exe";
-    if explorer && !cfg!(windows) {
+    // Windows' own opener knows no Linux path.
+    if is_explorer(&command) && !cfg!(windows) && !cfg!(test) {
         let named = Command::new("wslpath").arg("-w").arg(path).output();
         let named = named.map_err(|e| e.to_string())?;
+        if !named.status.success() {
+            return Err("Windows can't find it".into());
+        }
         command.arg(String::from_utf8_lossy(&named.stdout).trim());
     } else {
         command.arg(path);
     }
+    hand_over(&mut command).await
+}
+
+/// Opens the page at `url` in this desktop's browser, and says if it couldn't.
+pub(crate) async fn open_page(url: &str) -> Result<(), String> {
+    let mut command = opener();
+    command.arg(url);
+    hand_over(&mut command).await
+}
+
+fn is_explorer(command: &Command) -> bool {
+    command.get_program() == "explorer.exe"
+}
+
+/// Runs an opener, and waits a moment for it to say it can't.
+async fn hand_over(command: &mut Command) -> Result<(), String> {
+    const NOTHING: &str = "nothing here opens it";
+    #[cfg(test)]
+    {
+        if REFUSES.with(std::cell::Cell::get) {
+            return Err(NOTHING.into());
+        }
+        let what = command.get_args().last().unwrap_or_default();
+        OPENED.with(|o| o.borrow_mut().push(what.to_string_lossy().into_owned()));
+        return Ok(());
+    }
+    #[cfg_attr(test, allow(unreachable_code))]
+    // It exits 1 whatever it did.
+    let explorer = is_explorer(command);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -344,7 +373,7 @@ pub(crate) async fn open_file(path: &std::path::Path) -> Result<(), String> {
     while !explorer && asked.elapsed() < REFUSES_IN {
         match child.try_wait() {
             Ok(Some(ended)) if ended.success() => return Ok(()),
-            Ok(Some(_)) => return Err("nothing here opens pictures".into()),
+            Ok(Some(_)) => return Err(NOTHING.into()),
             _ => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
         }
     }
@@ -355,6 +384,9 @@ pub(crate) async fn open_file(path: &std::path::Path) -> Result<(), String> {
 /// Whether what's opened here shows up in front of you: not over SSH, nor on a
 /// Linux machine with no desktop.
 pub(crate) fn has_desktop() -> bool {
+    #[cfg(test)]
+    return !NO_DESKTOP.with(std::cell::Cell::get) && !over_ssh();
+    #[cfg_attr(test, allow(unreachable_code))]
     let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let desktop =
         !cfg!(target_os = "linux") || is_wsl() || set("DISPLAY") || set("WAYLAND_DISPLAY");

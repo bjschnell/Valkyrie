@@ -307,6 +307,12 @@ enum RunDone {
     Commented(Result<String, String>),
     /// A picture was opened, or why not.
     Picture(String),
+    /// The backlog's `v` opened a mockup, or why not.
+    Mockup {
+        id: u32,
+        step: u32,
+        got: Result<(), String>,
+    },
 }
 
 struct Shipping {
@@ -5435,6 +5441,7 @@ impl App {
                 self.say(e);
             }
             RunDone::Picture(said) => self.say(said),
+            RunDone::Mockup { id, step, got } => self.mockup_opened(id, step, got),
             RunDone::Commented(Ok(said)) => self.say(format!("comment {said}")),
             RunDone::Commented(Err(e)) => self.say(format!("can't send it: {e}")),
         }
@@ -7985,7 +7992,7 @@ impl App {
                 step,
                 images,
                 links,
-            } => self.open_mockup(id, step, images, links).await?,
+            } => self.open_mockup(id, step, images, links),
             Do::AnswerMockup {
                 id,
                 step,
