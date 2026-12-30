@@ -23,6 +23,8 @@ qrcode = { version = "0.15", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 hkdf = "0.13"
 aes-gcm = "0.11"
+# A push service's `Retry-After`, which may be a date.
+httpdate = "1"
 # The Chat view: an edit as a diff.
 similar = "3"
 # Posting to push services; TLS by rustls with ring (no C toolchain beyond cc).

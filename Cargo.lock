@@ -6584,6 +6584,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hkdf",
+ "httpdate",
  "include_dir",
  "p256",
  "qrcode",

@@ -1,17 +1,18 @@
 //! Pushes that couldn't reach their push service (this machine just woke and has
-//! no network yet) are sent again a few times (backlog #709). That happens apart
-//! from the watching, which goes on meanwhile, so a push waiting here is kept in
-//! step with what came after it: it never replaces a newer one, closes one, or
-//! asks for what was dealt with since.
+//! no network yet), or that it turned away for now (429, 5xx), are sent again a
+//! few times (backlog #709, #717). That happens apart from the watching, which
+//! goes on meanwhile, so a push waiting here is kept in step with what came after
+//! it: it never replaces a newer one, closes one, or asks for what was dealt with
+//! since.
 
 use crate::App;
-use crate::auth::Subscription;
-use crate::notify::{self, Delivery, Note};
+use crate::notify::{self, Delivery, Held, Note};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long to wait before each new try: a laptop's network is mostly back
-/// within seconds of its waking, a slow one within a minute or two.
+/// within seconds of its waking, a slow one within a minute or two. A push service
+/// that asks for longer gets it.
 const WAITS: [Duration; 3] = if cfg!(test) {
     [Duration::from_millis(50); 3]
 } else {
@@ -66,46 +67,56 @@ impl Waiting {
     }
 }
 
-/// Pushes `note` to every subscribed device, and again later to those whose push
-/// service couldn't be reached. What it gives is how the first try went.
+/// Pushes `note` to every subscribed device, and again later to those it didn't
+/// reach but may yet. What it gives is how the first try went.
 pub(crate) async fn push(app: &Arc<App>, note: &Note) -> Delivery {
     app.resend.lock().unwrap().newer(note);
-    let delivery = notify::send(app, note, None).await;
-    if !delivery.unreached.is_empty() {
+    let mut delivery = notify::send_to(app, note, app.store.subscriptions()).await;
+    // Each waits by itself: one push service may ask for longer than another.
+    for held in delivery.held.drain(..) {
         let id = app.resend.lock().unwrap().add(note.clone());
-        tokio::spawn(again(app.clone(), id, delivery.unreached.clone()));
+        tokio::spawn(again(app.clone(), id, held, note.ttl()));
     }
     delivery
 }
 
-/// Sends the waiting push `id` to `subs` until each push service has answered.
-async fn again(app: Arc<App>, id: u64, mut subs: Vec<Subscription>) {
+/// Sends the waiting push `id` to one device until its push service takes it or
+/// refuses it for good, for as long as it's worth delivering.
+async fn again(app: Arc<App>, id: u64, mut held: Held, ttl: Duration) {
+    let began = Instant::now();
     for wait in WAITS {
+        let wait = wait.max(held.after);
+        if began.elapsed().saturating_add(wait) > ttl {
+            break;
+        }
         tokio::time::sleep(wait).await;
         let Some(mut note) = app.resend.lock().unwrap().get(id) else {
             return;
         };
         note.badge = app.badge_now();
         // Unpaired or turned off meanwhile: nothing for it.
-        let subscribed = app.store.subscriptions();
-        subs.retain(|s| subscribed.contains(s));
-        let d = notify::send_to(&app, &note, subs).await;
+        let mut subs = app.store.subscriptions();
+        subs.retain(|s| *s == held.sub);
+        let mut d = notify::send_to(&app, &note, subs).await;
         tracing::info!(
             tag = note.tag,
             sent = d.sent,
             of = d.subscribed,
             "pushed again"
         );
-        subs = d.unreached;
-        if subs.is_empty() {
-            break;
+        match d.held.pop() {
+            Some(still) => held = still,
+            None => {
+                app.resend.lock().unwrap().remove(id);
+                return;
+            }
         }
     }
     app.resend.lock().unwrap().remove(id);
-    if !subs.is_empty() {
-        tracing::warn!(
-            devices = subs.len(),
-            "gave up on a push: its push service couldn't be reached"
-        );
-    }
+    held.give_up(&app);
+    let why = held.refused.as_deref();
+    tracing::warn!(
+        "gave up on a push: {}",
+        why.unwrap_or("its push service couldn't be reached")
+    );
 }

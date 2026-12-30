@@ -57,6 +57,9 @@ pub enum Outcome {
 pub struct Refused {
     /// Its answer in a line: `400 Bad Request: BadWebPushTopic`.
     pub why: String,
+    /// It's too busy or broken just now (429, 5xx), so another try may do
+    /// (`resend`), but no sooner than this.
+    pub retry_after: Option<Duration>,
 }
 
 impl Refused {
@@ -79,6 +82,8 @@ impl Refused {
                 true => status.to_string(),
                 false => format!("{status}: {line}"),
             },
+            retry_after: (status.as_u16() == 429 || status.is_server_error())
+                .then_some(Duration::ZERO),
         }
     }
 }
@@ -185,11 +190,27 @@ impl Sender {
             200..=299 => Ok(Outcome::Sent),
             404 | 410 => Ok(Outcome::Gone),
             _ => {
+                let asked = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| retry_after(v.to_str().ok()?, SystemTime::now()));
                 let text = response.text().await.unwrap_or_default();
-                Err(Refused::new(status, &text).into())
+                let mut refused = Refused::new(status, &text);
+                refused.retry_after = refused.retry_after.map(|none| asked.unwrap_or(none));
+                Err(refused.into())
             }
         }
     }
+}
+
+/// How long a `Retry-After` asks to wait: it's in seconds, or a date.
+fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = httpdate::parse_http_date(value).ok()?;
+    Some(at.duration_since(now).unwrap_or_default())
 }
 
 /// The `Topic` for `tag`: at most 32 characters of base64 for URLs (RFC 8030 §5.4).
@@ -324,6 +345,17 @@ mod tests {
         public
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .unwrap();
+    }
+
+    #[test]
+    fn retry_after_is_in_seconds_or_a_date() {
+        let now = httpdate::parse_http_date("Wed, 30 Dec 2026 10:00:00 GMT").unwrap();
+        let wait = |value| retry_after(value, now).map(|d| d.as_secs());
+        assert_eq!(wait("120"), Some(120));
+        assert_eq!(wait("Wed, 30 Dec 2026 10:01:30 GMT"), Some(90));
+        assert_eq!(wait("Wed, 30 Dec 2026 09:00:00 GMT"), Some(0), "past");
+        assert_eq!(wait("soon"), None);
+        assert_eq!(wait("-5"), None);
     }
 
     #[test]
