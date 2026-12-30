@@ -7687,9 +7687,11 @@ impl App {
         self.toast = None;
         let mut page = backlog::Page::default();
         page.launches = self.launches.clone();
-        // Its row said "see mockup": on a narrow screen too, that's the item, not the list.
+        // Its row said "see mockup" or "read intent": on a narrow screen too, that's the
+        // item, not the list.
         let here = self.items.iter().find(|i| i.id == id);
-        page.reading = here.is_some_and(|i| i.mockup_waiting().is_some());
+        page.reading =
+            here.is_some_and(|i| i.mockup_waiting().is_some() || i.intent_draft.is_some());
         self.backlog = Some(page);
         self.load_reviews().await;
         let at = self.backlog_rows().iter().position(|(_, i)| i.id == id);
@@ -18400,6 +18402,25 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(strip.backend().buffer()[(99, 2)].bg, bg, "themed: {themed}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #767: "read intent" shows the draft on a narrow screen too, where `a`
+    /// then accepts it; an item with nothing to read opens on the list.
+    #[tokio::test]
+    async fn an_item_with_a_draft_intent_opens_on_it() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-draft-{}", std::process::id()));
+        let (mut app, _) = answering_app(&dir, vec![]).await;
+        let mut drafted = backlog::tests::item(1, 1);
+        drafted.intent_draft = Some(valkyrie_proto::Intent {
+            why: "gifts look nicer wrapped".into(),
+            ..Default::default()
+        });
+        app.items = vec![drafted, backlog::tests::item(2, 1)];
+        for (id, reads) in [(1, true), (2, false)] {
+            app.open_backlog_at(id).await;
+            assert_eq!(app.backlog.as_ref().unwrap().reading, reads, "#{id}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

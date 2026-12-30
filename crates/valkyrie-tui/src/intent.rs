@@ -39,21 +39,21 @@ impl Accepts {
     }
 }
 
-/// What a key does to `item`'s draft. `shown`: its text is on screen, without which
-/// nothing accepts or discards it. `armed`: `D` was pressed on it just now. `pieces`:
+/// What a key does to `item`'s draft. `shown`: its text is on screen, or the key that
+/// puts it there; nothing accepts or discards it unread. `armed`: `D` was pressed on it just now. `pieces`:
 /// those drawn under it, settled with it (backlog #732).
 pub(crate) fn settle(
     item: &Item,
     accept: bool,
-    shown: bool,
+    shown: Result<(), &'static str>,
     armed: bool,
     pieces: Option<&Shown>,
 ) -> Do {
     let Some(draft) = &item.intent_draft else {
         return Do::Say(format!("#{} has no draft intent", item.number));
     };
-    if !shown {
-        return Do::Say("read it first: I opens it".into());
+    if let Err(key) = shown {
+        return Do::Say(format!("read it first: {key}"));
     }
     let pieces = match its(item, pieces) {
         Ok(pieces) => pieces,
@@ -394,13 +394,20 @@ mod tests {
             pieces: None,
         };
         let said = |d: Do| matches!(d, Do::Say(_));
-        assert_eq!(settle(&i, true, true, false, None), done(true));
-        assert!(said(settle(&i, true, false, false, None)), "not on screen");
+        assert_eq!(settle(&i, true, Ok(()), false, None), done(true));
+        let unread = settle(&i, true, Err("↩ shows it"), false, None);
+        assert_eq!(unread, Do::Say("read it first: ↩ shows it".into()));
         assert!(
-            said(settle(&i, false, true, false, None)),
+            said(settle(&i, false, Ok(()), false, None)),
             "the first D asks"
         );
-        assert_eq!(settle(&i, false, true, true, None), done(false));
-        assert!(said(settle(&item("open", false), false, true, true, None)));
+        assert_eq!(settle(&i, false, Ok(()), true, None), done(false));
+        assert!(said(settle(
+            &item("open", false),
+            false,
+            Ok(()),
+            true,
+            None
+        )));
     }
 }

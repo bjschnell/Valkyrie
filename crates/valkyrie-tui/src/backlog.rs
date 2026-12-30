@@ -925,6 +925,16 @@ impl Page {
         self.filter != Filter::Flow && (self.reading || !self.narrow())
     }
 
+    /// Whether a draft intent is read here, or the key that shows it. In Flow `↩` starts
+    /// an agent, so there it's the editor.
+    fn draft_shown(&self) -> Result<(), &'static str> {
+        match self.filter {
+            _ if self.shows_detail() => Ok(()),
+            Filter::Flow => Err("I opens it"),
+            _ => Err("↩ shows it"),
+        }
+    }
+
     fn mockup_seen(&self, shown: bool) -> mockup::Seen<'_> {
         mockup::Seen {
             loaded: self.steps.as_ref(),
@@ -1573,7 +1583,7 @@ impl Page {
             b"a" if Accepts::of(item) == Some(Accepts::Item) => Do::Status(id, ItemStatus::Open),
             b"a" if Accepts::of(item) == Some(Accepts::Intent) => {
                 let pieces = self.proposed.borrow();
-                intent::settle(item, true, self.shows_detail(), false, pieces.as_ref())
+                intent::settle(item, true, self.draft_shown(), false, pieces.as_ref())
             }
             b"a" if Accepts::of(item) == Some(Accepts::Mockup) => {
                 mockup::approve(item, self.mockup_seen(self.shows_detail()))
@@ -1587,8 +1597,8 @@ impl Page {
             }
             b"D" => {
                 let armed = self.discarding.take() == Some(id);
-                let shown = self.shows_detail();
-                if item.intent_draft.is_some() && shown && !armed {
+                let shown = self.draft_shown();
+                if item.intent_draft.is_some() && shown.is_ok() && !armed {
                     self.discarding = Some(id);
                 }
                 let pieces = self.proposed.borrow();
