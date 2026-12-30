@@ -640,15 +640,18 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        let ok = Command::new("git")
+        let out = Command::new("git")
             .args(args)
             .current_dir(dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git {args:?}");
+            .output()
+            .unwrap();
+        // Why it failed, for a failure seen only on CI (#743).
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     fn commit(dir: &Path, message: &str) {
