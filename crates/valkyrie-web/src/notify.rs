@@ -123,6 +123,14 @@ impl Note {
         self
     }
 
+    /// How long the push is worth delivering.
+    pub(crate) fn ttl(&self) -> Duration {
+        match self.urgency {
+            Urgency::High => TTL_ASK,
+            Urgency::Normal => TTL_DONE,
+        }
+    }
+
     pub fn payload(&self) -> Vec<u8> {
         let mut note = self.clone();
         loop {
@@ -924,19 +932,50 @@ pub struct Delivery {
     pub subscribed: usize,
     pub sent: usize,
     pub errors: Vec<String>,
-    /// Those whose push service couldn't be reached.
+    /// Those another try may still reach.
     #[serde(skip)]
-    pub(crate) unreached: Vec<Subscription>,
+    pub(crate) held: Vec<Held>,
 }
 
-/// Pushes once to every subscribed device, or only to `device`'s.
+/// A push that didn't arrive, though another try may.
+#[derive(Debug)]
+pub(crate) struct Held {
+    pub sub: Subscription,
+    /// Its push service asked not to be tried again sooner.
+    pub after: Duration,
+    /// What the push service said, if it was reached.
+    pub refused: Option<String>,
+}
+
+impl Held {
+    /// There's no other try: a refusal now counts for Settings.
+    pub(crate) fn give_up(&self, app: &App) {
+        if let Some(why) = &self.refused {
+            keep_refusal(app, &self.sub, why);
+        }
+    }
+}
+
+fn keep_refusal(app: &App, sub: &Subscription, why: &str) {
+    if let Err(e) = app.store.refused(sub, why, now_ms()) {
+        tracing::warn!("couldn't keep the refusal for Settings: {e:#}");
+    }
+}
+
+/// Pushes once, with no other try, to every subscribed device, or only to
+/// `device`'s.
 pub(crate) async fn send(app: &App, note: &Note, device: Option<&str>) -> Delivery {
     let mut subs = app.store.subscriptions();
     subs.retain(|s| device.is_none_or(|d| s.device == d));
-    send_to(app, note, subs).await
+    let delivery = send_to(app, note, subs).await;
+    for held in &delivery.held {
+        held.give_up(app);
+    }
+    delivery
 }
 
 /// Pushes once to each of `subs`; forgets those the push service says are gone.
+/// The caller tries the `held` again, or gives them up.
 pub(crate) async fn send_to(app: &App, note: &Note, subs: Vec<Subscription>) -> Delivery {
     let mut delivery = Delivery::default();
     let Some(sender) = &app.push else {
@@ -946,15 +985,10 @@ pub(crate) async fn send_to(app: &App, note: &Note, subs: Vec<Subscription>) -> 
         return delivery;
     };
     let payload = note.payload();
-    let ttl = if note.urgency == Urgency::High {
-        TTL_ASK
-    } else {
-        TTL_DONE
-    };
     delivery.subscribed = subs.len();
     for sub in subs {
         match sender
-            .send(&sub, &payload, &note.tag, note.urgency, ttl)
+            .send(&sub, &payload, &note.tag, note.urgency, note.ttl())
             .await
         {
             Ok(Outcome::Sent) => delivery.sent += 1,
@@ -964,14 +998,22 @@ pub(crate) async fn send_to(app: &App, note: &Note, subs: Vec<Subscription>) -> 
             }
             Err(e) => {
                 tracing::warn!("push failed: {e:#}");
-                if let Some(refused) = e.downcast_ref::<Refused>()
-                    && let Err(e) = app.store.refused(&sub, &refused.why, now_ms())
-                {
-                    tracing::warn!("couldn't keep the refusal for Settings: {e:#}");
-                }
                 delivery.errors.push(format!("{e:#}"));
-                if e.is::<Unreached>() {
-                    delivery.unreached.push(sub);
+                if let Some(refused) = e.downcast_ref::<Refused>() {
+                    match refused.retry_after {
+                        Some(after) => delivery.held.push(Held {
+                            sub,
+                            after,
+                            refused: Some(refused.why.clone()),
+                        }),
+                        None => keep_refusal(app, &sub, &refused.why),
+                    }
+                } else if e.is::<Unreached>() {
+                    delivery.held.push(Held {
+                        sub,
+                        after: Duration::ZERO,
+                        refused: None,
+                    });
                 }
             }
         }

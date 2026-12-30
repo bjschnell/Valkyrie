@@ -54,7 +54,9 @@ after the last refusal.
 If this machine can't reach the push service at all, as when a laptop has just
 woken without a network, it tries again three times over about two and a half
 minutes, unless you've dealt with it by then. After that the notification is
-dropped, which only the log says.
+dropped, which only the log says. It does the same when the push service is too
+busy or broken for a moment (it answers 429 or 5xx), waiting longer if the service
+asks it to; one it still won't take counts as refused.
 
 Scan the QR code it prints. The code works once, for ten minutes; the device
 stays paired until you revoke it.

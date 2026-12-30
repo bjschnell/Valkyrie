@@ -28,7 +28,8 @@ fn takes_topic(topic: &str) -> bool {
 }
 
 /// A push service: `/<status>/...` is answered with that status, unless the
-/// topic is one Apple refuses.
+/// topic is one Apple refuses. `/503,201/...` gives one answer after another, the
+/// last from then on, and `?<when>` is its `Retry-After`.
 pub(crate) async fn service() -> (SocketAddr, Posts) {
     service_after(0).await
 }
@@ -40,12 +41,19 @@ async fn service_after(lost: usize) -> (SocketAddr, Posts) {
     let kept = posts.clone();
     let take = move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| async move {
         let path = uri.path().to_owned();
-        let status: u16 = path.split('/').nth(1).unwrap().parse().unwrap();
+        let mut said = HeaderMap::new();
         if !takes_topic(headers["topic"].to_str().unwrap()) {
-            return (StatusCode::BAD_REQUEST, "BadWebPushTopic");
+            return (StatusCode::BAD_REQUEST, said, "BadWebPushTopic");
         }
-        kept.lock().unwrap().push((path, headers, body.to_vec()));
-        (StatusCode::from_u16(status).unwrap(), "said why")
+        if let Some(when) = uri.query() {
+            said.insert("retry-after", when.parse().unwrap());
+        }
+        let mut kept = kept.lock().unwrap();
+        let before = kept.iter().filter(|(p, ..)| *p == path).count();
+        let answers: Vec<&str> = path.split('/').nth(1).unwrap().split(',').collect();
+        let status = answers[before.min(answers.len() - 1)].parse().unwrap();
+        kept.push((path, headers, body.to_vec()));
+        (StatusCode::from_u16(status).unwrap(), said, "said why")
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
@@ -365,7 +373,68 @@ async fn a_push_is_given_up_after_its_last_try() {
     assert!(posts.lock().unwrap().is_empty());
 }
 
-/// It answered, so another try would only be refused again.
+/// A push service that's busy or down for a moment lost the push for good (#717).
+#[tokio::test]
+async fn a_push_turned_away_for_now_is_sent_again() {
+    for status in [429, 500, 503] {
+        let (at, posts) = service().await;
+        let mut app = test_app(&format!("pushbusy{status}"));
+        subscribed(&mut app, &[format!("http://{at}/{status},201/phone")]);
+        let app = Arc::new(app);
+        let d = resend::push(&app, &note()).await;
+        assert_eq!((d.sent, d.errors.len()), (0, 1), "{status}");
+        assert_eq!(waiting(&app).len(), 1, "{status}: nothing waits");
+        until(|| waiting(&app).is_empty()).await;
+        assert_eq!(posts.lock().unwrap().len(), 2, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_push_waits_as_long_as_its_service_asks() {
+    let (at, posts) = service().await;
+    let mut app = test_app("pushretryafter");
+    // One asks for a second, one for nothing, one for longer than a push is worth.
+    let endpoints = ["429,201/slow?1", "503,201/quick", "503,201/never?999999999"]
+        .map(|e| format!("http://{at}/{e}"));
+    subscribed(&mut app, &endpoints);
+    let app = Arc::new(app);
+    let began = std::time::Instant::now();
+    resend::push(&app, &note()).await;
+    let count = |of: &str| {
+        let posts = posts.lock().unwrap();
+        posts.iter().filter(|(p, ..)| p.ends_with(of)).count()
+    };
+    until(|| count("quick") == 2).await;
+    until(|| count("slow") == 2).await;
+    assert!(
+        began.elapsed() >= Duration::from_secs(1),
+        "sooner than it asked"
+    );
+    until(|| waiting(&app).is_empty()).await;
+    assert_eq!(count("never"), 1);
+}
+
+/// However many tries it took, that's one push lost; one that arrived is none.
+#[tokio::test]
+async fn a_push_turned_away_every_time_counts_once_for_settings() {
+    let (at, posts) = service().await;
+    let mut app = test_app("pushbusycount");
+    let endpoints = ["503/down", "503,201/blip"].map(|e| format!("http://{at}/{e}"));
+    subscribed(&mut app, &endpoints);
+    let web_dir = app.pastes.parent().unwrap().to_owned();
+    let app = Arc::new(app);
+    for _ in 0..2 {
+        resend::push(&app, &note()).await;
+        until(|| waiting(&app).is_empty()).await;
+    }
+    let shown = || valkyrie_proto::push::refusals(&web_dir, notify::now_ms());
+    until(|| !shown().is_empty()).await;
+    let counts: Vec<_> = shown().into_iter().map(|r| (r.device, r.count)).collect();
+    assert_eq!(counts, [("phone 0".to_owned(), 2)]);
+    assert_eq!(posts.lock().unwrap().len(), 8 + 3, "four tries each time");
+}
+
+/// It refused this push itself, so another try would only be refused again.
 #[tokio::test]
 async fn a_refused_push_isnt_sent_again() {
     let (at, posts) = service().await;
