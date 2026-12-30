@@ -2,8 +2,8 @@
 //! the daemon reads the exchange around your last message, unless an agent typed it
 //! (`valk send`). If that message reads like a correction, a locked-down
 //! `claude -p --model haiku` is asked for the lasting rule in it, which is then
-//! proposed for you to review, unless it's only about the task at hand. Never
-//! anything more: its proposals wait on you like an agent's.
+//! proposed for you to review, unless it's only about the task at hand or another
+//! repository, rests on words nobody said, or the agent already proposed it (#462). Never anything more: its proposals wait on you like an agent's.
 //!
 //! A turn that ended after a tool failed also gets a retro (ADR-0011): the failed
 //! calls and what worked next are read for the lasting lesson in them, under the
@@ -170,8 +170,14 @@ async fn look(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let prompt = extract::prompt(&name, &known, exchange);
-    let yours = exchange.1.to_owned();
+    // What the agent proposed itself, here or in another repo: not again (#462).
+    let filed = || {
+        session
+            .conversation()
+            .map(|c| registry.context.locked().filed_in(&c))
+            .unwrap_or_default()
+    };
+    let prompt = extract::prompt(&name, &known, &filed(), exchange);
     let dir = registry.host.context_dir.clone();
     let command = command.to_vec();
     let checkout = valkyrie_context::project::checkout(&info.cwd);
@@ -189,39 +195,50 @@ async fn look(
             return true;
         }
     };
-    let found = extract::parse_reply(&reply);
-    // Redacted like the prompt: it's stored, shown, and once accepted, injected.
-    let quote: String = extract::redact(&yours)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let quote = if quote.chars().count() > 200 {
-        quote.chars().take(200).collect::<String>() + "…"
-    } else {
-        quote
-    };
+    let found = extract::parse_reply(&reply, exchange);
+    let quote = quoted(exchange.1);
     // What the user told the agent again that an active decision already says
     // (#549): the model names it, or a proposal it made anyway matches one.
     let again = extract::restated(&reply, &found, &known);
     if !again.is_empty() {
         record_restated(registry, &root, &again, &info.name, &quote);
     }
-    if !found.task.is_empty() {
-        let dropped = found.task.len();
-        tracing::debug!(session = id, dropped, "about the task only: not proposed");
+    if !found.left.is_empty() {
+        let dropped = found.left.len();
+        tracing::debug!(
+            session = id,
+            dropped,
+            "about the task or another repo, or in nobody's words: not proposed"
+        );
     }
+    // Read again: the agent may have proposed one while the model ran.
+    let filed = filed();
     let mut known = known;
     let mut proposed = 0;
-    for f in found.project {
+    for extract::Rule {
+        found: f,
+        said,
+        you,
+    } in found.project
+    {
         // A match to an active decision was recorded above; to any other, a
         // silent drop.
         if extract::already_known(&f.title, &known) {
             continue;
         }
+        if extract::already_filed(&f.title, &filed) {
+            tracing::debug!(session = id, "the agent proposed it already");
+            continue;
+        }
+        let whose = if you {
+            "your message"
+        } else {
+            "the agent's message"
+        };
         let new = NewDecision {
             cwd: info.cwd.clone(),
             title: f.title,
-            body: format!("{}\n\nFrom your message: “{quote}”", f.body),
+            body: format!("{}\n\nFrom {whose}: “{}”", f.body, quoted(&said)),
             kind: f.kind,
             propose: true,
             supersedes: None,
@@ -253,6 +270,18 @@ async fn look(
         registry.refresh_proposals();
     }
     true
+}
+
+/// What was said, on one line and clipped. Redacted like the prompt: it's stored,
+/// shown, and once accepted, injected.
+fn quoted(said: &str) -> String {
+    let said = extract::redact(said);
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    if said.chars().count() > 200 {
+        said.chars().take(200).collect::<String>() + "…"
+    } else {
+        said
+    }
 }
 
 /// Records that `session` restated each of `decisions` (#549), once a session

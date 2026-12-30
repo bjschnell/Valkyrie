@@ -226,6 +226,20 @@ impl Store {
         out
     }
 
+    /// What the agent in `conversation` proposed itself, in any project, oldest
+    /// first: not what Valkyrie read out of it.
+    pub fn filed_in(&self, conversation: &str) -> Vec<Decision> {
+        let mut all: Vec<Decision> = self
+            .projects()
+            .iter()
+            .flat_map(|root| self.load(root))
+            .filter(|d| d.provenance.conversation.as_deref() == Some(conversation))
+            .filter(|d| d.provenance.by != "valkyrie")
+            .collect();
+        all.sort_by_key(|d| (d.created, d.id));
+        all
+    }
+
     /// Every project's decisions waiting on review, oldest first.
     pub fn proposals(&self) -> Vec<Decision> {
         let mut all: Vec<Decision> = self

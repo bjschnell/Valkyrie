@@ -41,7 +41,9 @@ How it works:
 3. **Corrections become proposals.** When you correct an agent ("no, we use pnpm"),
    a small model (Haiku, on your own Claude login, with no tools) reads that
    exchange and proposes the rule in it. What only steers the task at hand ("leave
-   that test alone") is dropped, a rule about particular files comes scoped to them,
+   that test alone") is dropped, and so is a rule about another repo, one the agent
+   already proposed itself in that session (in any repo), and one that doesn't quote
+   the exchange word for word (the proposal says whether the words are yours or the agent's). A rule about particular files comes scoped to them,
    and none is proposed as a constraint: that kind is yours to give, when you review
    the proposal or with `valk decide`. This is on for Claude sessions by default;
    `valk decisions auto all|off` changes it. When what you said is already an

@@ -413,6 +413,9 @@ mod tests {
             quote("It broke.\n\nFrom a failure: `cargo test` → error").as_deref(),
             Some("cargo test")
         );
+        // The agent's words aren't yours (#462).
+        let agents = "Do X.\n\nFrom the agent's message: “X is done”";
+        assert_eq!(quote(agents), None);
         assert_eq!(quote("Written by hand."), None);
     }
 
