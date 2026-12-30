@@ -228,9 +228,18 @@ export function stands(item: Item, items: Item[], sessions: SessionInfo[], boot:
   return { state, flag: state === "blocked" && session ? flags.get(session.id) : undefined };
 }
 
+/** Whether the agent on `item` stopped to ask you something before building it, to
+ * approve its plan, say: yours to answer, with nothing to review yet (#753). A flag on
+ * it doesn't change that. */
+export function asksAtDesign(item: Item, items: Item[], sessions: SessionInfo[], boot: number): boolean {
+  if (!inFlight(item)) return false;
+  const { stage, state } = branch(item, liveSession(item, sessions, boot), { items, sessions, boot, flags: new Map(), prs: [], now: 0 });
+  return stage === DESIGN && state === "needs";
+}
+
 /** Where an item in a session's work stands: the board's own words and colors (#578). */
 export function workState(item: Item, items: Item[], sessions: SessionInfo[], boot: number, flags: Map<number, string>): ReturnType<typeof rowState> {
-  const at = lane(item, sessions, boot);
+  const at = lane(item, sessions, boot, items);
   return rowState(item, at === "backlog" && item.status === "proposed" ? "proposed" : at, items, stands(item, items, sessions, boot, flags), (id) => refFrom(item, id, items));
 }
 

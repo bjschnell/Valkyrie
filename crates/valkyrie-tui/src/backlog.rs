@@ -114,7 +114,8 @@ pub(crate) fn taken_only(item: &Item, sessions: &[SessionInfo], boot: u64) -> bo
 /// One with a pull request open waits on review whatever that session does, unless
 /// it needs you: a session that took several items would show them all running.
 /// An agent's own work it filed and took follows its session though not accepted.
-pub(crate) fn lane(item: &Item, sessions: &[SessionInfo], boot: u64) -> Lane {
+/// `all` is every item: a session's wrap-up is about the one it joined last.
+pub(crate) fn lane(item: &Item, all: &[Item], sessions: &[SessionInfo], boot: u64) -> Lane {
     match item.status {
         ItemStatus::Proposed if !item.agent_filed() => return Lane::Proposed,
         ItemStatus::Proposed => {}
@@ -124,6 +125,8 @@ pub(crate) fn lane(item: &Item, sessions: &[SessionInfo], boot: u64) -> Lane {
     if let Some(s) = live(item, sessions, boot) {
         return match s.status.state {
             AgentState::NeedsInput | AgentState::Blocked => Lane::Needs,
+            // It ended its turn to ask about its plan: nothing to review yet.
+            _ if valkyrie_proto::flow::asks_at_design(item, all, sessions, boot) => Lane::Needs,
             _ if item.pr.is_some() => Lane::Review,
             // An Esc-interrupted turn finished nothing: it isn't up for review, and
             // a rate-limited one carries on by itself.
@@ -178,7 +181,7 @@ pub(crate) fn seen<'a>(
 /// Where an item stands, in the words and color Flow and the web have (`rowState`,
 /// backlog #578).
 pub(crate) fn work_state(item: &Item, seen: &Seen, t: &Theme) -> (String, style::Color) {
-    let lane = lane(item, seen.sessions, seen.boot);
+    let lane = lane(item, seen.items, seen.sessions, seen.boot);
     let at = stands(item, seen);
     (
         state_word(item, lane, seen.items, at.as_ref()),
@@ -220,7 +223,7 @@ fn first_to_start<'a>(
 ) -> Option<(Lane, &'a Item)> {
     valkyrie_proto::start_first(item, all)
         .into_iter()
-        .map(|i| (lane(i, sessions, boot), i))
+        .map(|i| (lane(i, all, sessions, boot), i))
         .min_by_key(|(l, _)| match l {
             Lane::Backlog => 0,
             Lane::Proposed => 1,
@@ -348,7 +351,7 @@ pub(crate) fn rows_of(
 ) -> Vec<(Lane, Item)> {
     let mut out: Vec<(Lane, Item)> = shown
         .iter()
-        .map(|i| (lane(i, sessions, boot), i.clone()))
+        .map(|i| (lane(i, all, sessions, boot), i.clone()))
         .collect();
     let rank = |l: Lane| Lane::ORDER.iter().position(|&o| o == l).unwrap_or(0);
     let order = valkyrie_proto::order(all);
@@ -891,10 +894,10 @@ impl Page {
     ) -> Vec<(Lane, Item)> {
         if self.tiles {
             let groups = self.tile_groups(items, sessions, boot);
-            return crate::tiles::rows(&groups, items, |i| lane(i, sessions, boot));
+            return crate::tiles::rows(&groups, items, |i| lane(i, items, sessions, boot));
         }
         let panels = self.panels(items, sessions, boot);
-        crate::flow::rows(&panels, items, |i| lane(i, sessions, boot))
+        crate::flow::rows(&panels, items, |i| lane(i, items, sessions, boot))
     }
 
     /// The Features stop's rows. While `/` narrows them nothing hides.
@@ -910,7 +913,7 @@ impl Page {
             items,
             |i| self.holds(i),
             folds.then_some(&open as &dyn Fn(u32) -> bool),
-            |i| lane(i, sessions, boot),
+            |i| lane(i, items, sessions, boot),
         )
     }
 
@@ -2277,7 +2280,7 @@ impl Page {
             let waits = all
                 .iter()
                 .find(|i| i.id == form.id)
-                .filter(|i| lane(i, sessions, boot) == Lane::Backlog)
+                .filter(|i| lane(i, all, sessions, boot) == Lane::Backlog)
                 .and_then(|i| waits_says(i, all, sessions, boot));
             launch_window(frame, rect, form, waits.as_deref(), t);
         }
@@ -3438,7 +3441,7 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(done, [19, 18, 17, 16, 15], "the newest five");
         // A restarted daemon's session 3 is someone else's: the item waits on review.
-        assert_eq!(lane(&rows[0].1, &sessions, 8), Lane::Review);
+        assert_eq!(lane(&rows[0].1, &[], &sessions, 8), Lane::Review);
     }
 
     #[test]
@@ -3479,16 +3482,16 @@ pub(crate) mod tests {
             ..item(1, 1)
         };
         let working = [session(4, AgentState::Working)];
-        assert_eq!(lane(&filed, &working, 7), Lane::Running);
+        assert_eq!(lane(&filed, &[], &working, 7), Lane::Running);
         assert_eq!(
-            lane(&filed, &[session(4, AgentState::NeedsInput)], 7),
+            lane(&filed, &[], &[session(4, AgentState::NeedsInput)], 7),
             Lane::Needs
         );
         let pr = Item {
             pr: Some("https://github.com/o/r/pull/7".into()),
             ..filed.clone()
         };
-        assert_eq!(lane(&pr, &working, 7), Lane::Review);
+        assert_eq!(lane(&pr, &[], &working, 7), Lane::Review);
         // Proposed by an agent without taking it: waits on the user, as before.
         let proposed = Item {
             filed_by: None,
@@ -3505,14 +3508,14 @@ pub(crate) mod tests {
             joined: Default::default(),
             ..filed.clone()
         };
-        assert_eq!(lane(&proposed, &working, 7), Lane::Proposed);
+        assert_eq!(lane(&proposed, &[], &working, 7), Lane::Proposed);
         // Filed by an agent that hasn't taken it (yet): a proposal too.
         let untaken = Item {
             sessions: Vec::new(),
             taken: Vec::new(),
             ..filed.clone()
         };
-        assert_eq!(lane(&untaken, &[], 7), Lane::Proposed);
+        assert_eq!(lane(&untaken, &[], &[], 7), Lane::Proposed);
         let t = crate::theme::DRACULA;
         let text: Vec<String> =
             detail_lines(&filed, Lane::Running, None, false, None, None, &[], 0, &t)
@@ -3580,12 +3583,12 @@ pub(crate) mod tests {
         };
         // Esc-interrupted mid-turn: nothing in it is complete, so it isn't up for review.
         assert_eq!(
-            lane(&taken, &[session(4, AgentState::Interrupted)], 7),
+            lane(&taken, &[], &[session(4, AgentState::Interrupted)], 7),
             Lane::Running
         );
         // A finished turn is.
         assert_eq!(
-            lane(&taken, &[session(4, AgentState::ReviewReady)], 7),
+            lane(&taken, &[], &[session(4, AgentState::ReviewReady)], 7),
             Lane::Review
         );
         let pr = Item {
@@ -3593,9 +3596,44 @@ pub(crate) mod tests {
             ..taken
         };
         assert_eq!(
-            lane(&pr, &[session(4, AgentState::Interrupted)], 7),
+            lane(&pr, &[], &[session(4, AgentState::Interrupted)], 7),
             Lane::Review
         );
+    }
+
+    #[test]
+    fn an_agent_asking_about_its_plan_needs_you_not_a_review() {
+        use valkyrie_proto::{Stage, Wrap};
+        let on = |id, joined| {
+            let mut i = Item {
+                sessions: vec![4],
+                ..item(id, 1)
+            };
+            i.join(4, joined);
+            i
+        };
+        let at = |items: &[Item], stage, you: &[&str], at_ms| {
+            let mut s = session(4, AgentState::ReviewReady);
+            s.wrap = Some(Wrap {
+                stage: Some(stage),
+                you: you.iter().map(|y| (*y).to_owned()).collect(),
+                at_ms,
+                ..Wrap::default()
+            });
+            let rows = rows(items, &[s], 7);
+            rows.iter().find(|(_, i)| i.id == 1).unwrap().0
+        };
+        let one = [on(1, 10)];
+        let plan = ["approve the plan"];
+        assert_eq!(at(&one, Stage::Planning, &plan, 20_000), Lane::Needs);
+        assert_eq!(at(&one, Stage::Shaping, &plan, 20_000), Lane::Needs);
+        // Asking nothing, or past the plan, what it left is there to review.
+        assert_eq!(at(&one, Stage::Planning, &[], 20_000), Lane::Review);
+        assert_eq!(at(&one, Stage::Building, &["look"], 20_000), Lane::Review);
+        // The plan of another item: one it was on before this one, or went on to after.
+        assert_eq!(at(&one, Stage::Planning, &plan, 5_000), Lane::Review);
+        let two = [on(1, 10), on(2, 15)];
+        assert_eq!(at(&two, Stage::Planning, &plan, 20_000), Lane::Review);
     }
 
     #[test]
@@ -3605,18 +3643,18 @@ pub(crate) mod tests {
             pr: Some("https://github.com/o/r/pull/7".into()),
             ..item(id, 1)
         };
-        let lane_with = |state| lane(&pr(1), &[session(4, state)], 7);
+        let lane_with = |state| lane(&pr(1), &[], &[session(4, state)], 7);
         assert_eq!(lane_with(AgentState::Working), Lane::Review);
         assert_eq!(lane_with(AgentState::Idle), Lane::Review);
         assert_eq!(lane_with(AgentState::NeedsInput), Lane::Needs);
         assert_eq!(lane_with(AgentState::Blocked), Lane::Needs);
         // Gone, or a restarted daemon's: still waiting on review.
-        assert_eq!(lane(&pr(1), &[], 7), Lane::Review);
+        assert_eq!(lane(&pr(1), &[], &[], 7), Lane::Review);
         let shipped = Item {
             status: ItemStatus::Shipped,
             ..pr(1)
         };
-        assert_eq!(lane(&shipped, &[], 7), Lane::Done);
+        assert_eq!(lane(&shipped, &[], &[], 7), Lane::Done);
         let t = crate::theme::DRACULA;
         let text: Vec<String> =
             detail_lines(&pr(1), Lane::Review, None, false, None, None, &[], 0, &t)
@@ -3672,7 +3710,7 @@ pub(crate) mod tests {
         let mut piece = item(2, 1);
         piece.parent = Some(1);
         let press = |i: &Item| {
-            let lane = lane(i, &[], 7);
+            let lane = lane(i, &[], &[], 7);
             Page::default().keys(b"K", &[(lane, i.clone())], &[], 7)
         };
         let said = |i: &Item| -> String {
@@ -4397,7 +4435,7 @@ pub(crate) mod tests {
             assert!(said(Filter::Flow, &flow), "Flow, {case}");
             assert!(said(Filter::Features, word), "Features, {case}");
             // The board's heading says `to review` and the like for its row.
-            let lane = lane(&spike, &sessions, 7);
+            let lane = lane(&spike, &[], &sessions, 7);
             let seen = [item(1, 1), spike.clone()];
             let flags = HashMap::new();
             let board = work_state(&spike, &super::seen(&seen, &sessions, 7, &flags), t);

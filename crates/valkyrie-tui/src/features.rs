@@ -274,7 +274,7 @@ fn heading(
         .pieces()
         .iter()
         .map(|(_, i)| {
-            let lane = crate::backlog::lane(i, seen.sessions, seen.boot);
+            let lane = crate::backlog::lane(i, seen.all, seen.sessions, seen.boot);
             let s = stands(i, lane, false, seen);
             match s.state {
                 _ if lane == Lane::Done => (0, t.done),
@@ -440,7 +440,7 @@ mod tests {
             all,
             |_| true,
             Some(&|f| open.contains(&f)),
-            |i| crate::backlog::lane(i, &[], 7),
+            |i| crate::backlog::lane(i, &[], &[], 7),
         )
     }
 
@@ -501,7 +501,7 @@ mod tests {
     #[test]
     fn a_search_keeps_whole_features_and_hides_nothing() {
         let all = items();
-        let lane = |i: &Item| crate::backlog::lane(i, &[], 7);
+        let lane = |i: &Item| crate::backlog::lane(i, &[], &[], 7);
         let found = rows(&all, |i| i.id == 5, None, lane);
         assert_eq!(ids(&found), [1, 2, 3, 4, 5, 6].map(|i| (false, i)));
         assert_eq!(ids(&rows(&all, |i| i.id == 9, None, lane)), [(false, 8)]);
