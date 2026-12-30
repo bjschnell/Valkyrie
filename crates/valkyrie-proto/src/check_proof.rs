@@ -56,6 +56,9 @@ pub struct PrProof {
     /// The steps with something to show that name none of the checks, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loose: Vec<u32>,
+    /// The newest of each kind of those in a few words, Valkyrie's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub loose_says: String,
     /// Every step named above.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<WorkStep>,
@@ -107,6 +110,15 @@ impl PrProof {
             .filter(|s| !named(s.id) && (!s.proof.is_empty() || s.state() == StepState::Failed))
             .map(|s| s.id)
             .collect();
+        let mut kinds: Vec<StepKind> = Vec::new();
+        let mut newest: Vec<String> = Vec::new();
+        for s in steps.iter().rev().filter(|s| out.loose.contains(&s.id)) {
+            if !kinds.contains(&s.kind) {
+                kinds.push(s.kind);
+                newest.push(what(s));
+            }
+        }
+        out.loose_says = newest.join(" · ");
         let shown = |id: u32| named(id) || out.loose.contains(&id);
         let shown: Vec<WorkStep> = steps.iter().filter(|s| shown(s.id)).cloned().collect();
         out.steps = shown;
@@ -165,6 +177,16 @@ fn judge(check: String, steps: &[WorkStep], head: Option<&str>) -> CheckProof {
     }
 }
 
+/// What `s` is and how it went: "tests passed", "2 images".
+pub fn what(s: &WorkStep) -> String {
+    let image = |p: &StepProof| matches!(p, StepProof::Image { .. });
+    match s.state() == StepState::Reported && s.run().is_none() && s.proof.iter().any(image) {
+        // "2 images" says it.
+        true => s.says(),
+        false => format!("{} {}", s.kind.label().to_lowercase(), s.says()),
+    }
+}
+
 /// What `mine`, the steps that name a check, say of it, and the one that says so.
 fn verdict(mine: &[WorkStep], head: Option<&str>) -> Option<(CheckState, String, u32)> {
     // Only a run of the tests or the build says whether it works now. A failing
@@ -177,14 +199,6 @@ fn verdict(mine: &[WorkStep], head: Option<&str>) -> Option<(CheckState, String,
         .into_iter()
         .filter_map(ran)
         .collect();
-    let what = |s: &WorkStep| {
-        let image = |p: &StepProof| matches!(p, StepProof::Image { .. });
-        match s.state() == StepState::Reported && s.run().is_none() && s.proof.iter().any(image) {
-            // "2 images" says it.
-            true => s.says(),
-            false => format!("{} {}", s.kind.label().to_lowercase(), s.says()),
-        }
-    };
     if let Some(s) = runs.iter().find(|s| s.state() == StepState::Failed) {
         let says = match older(s, head) {
             Some(at) => format!("{}, {at}", what(s)),
@@ -471,6 +485,7 @@ mod tests {
             }]
         );
         assert_eq!((&p.loose[..], p.steps.len(), p.holding()), (&[1][..], 1, 0));
+        assert_eq!(p.loose_says, "tests passed");
     }
 
     #[test]

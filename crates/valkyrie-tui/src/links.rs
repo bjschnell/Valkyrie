@@ -271,7 +271,20 @@ pub fn open(url: &str) -> std::io::Result<Opened> {
         crate::mouse::copy_to_clipboard(url)?;
         return Ok(Opened::Copied);
     }
-    let mut command = if cfg!(target_os = "macos") {
+    let mut child = opener()
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Reaped off the UI thread, so a slow opener never holds up a frame.
+    std::thread::spawn(move || child.wait());
+    Ok(Opened::Browser)
+}
+
+/// What opens a URL or a file here, the way the desktop does.
+fn opener() -> Command {
+    if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {
         Command::new("explorer.exe")
@@ -285,16 +298,55 @@ pub fn open(url: &str) -> std::io::Result<Opened> {
         }
     } else {
         Command::new("xdg-open")
-    };
+    }
+}
+
+/// How long an opener gets to say it can't; one that shows the file itself runs on.
+const REFUSES_IN: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// Opens the file at `path` in the program this desktop opens its kind with.
+pub(crate) async fn open_file(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        OPENED.with(|o| o.borrow_mut().push(path.display().to_string()));
+        return Ok(());
+    }
+    #[cfg_attr(test, allow(unreachable_code))]
+    let mut command = opener();
+    // Windows' own opener knows no Linux path, and exits 1 whatever it did.
+    let explorer = command.get_program() == "explorer.exe";
+    if explorer && !cfg!(windows) {
+        let named = Command::new("wslpath").arg("-w").arg(path).output();
+        let named = named.map_err(|e| e.to_string())?;
+        command.arg(String::from_utf8_lossy(&named.stdout).trim());
+    } else {
+        command.arg(path);
+    }
     let mut child = command
-        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
-    // Reaped off the UI thread, so a slow opener never holds up a frame.
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let asked = std::time::Instant::now();
+    while !explorer && asked.elapsed() < REFUSES_IN {
+        match child.try_wait() {
+            Ok(Some(ended)) if ended.success() => return Ok(()),
+            Ok(Some(_)) => return Err("nothing here opens pictures".into()),
+            _ => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    }
     std::thread::spawn(move || child.wait());
-    Ok(Opened::Browser)
+    Ok(())
+}
+
+/// Whether what's opened here shows up in front of you: not over SSH, nor on a
+/// Linux machine with no desktop.
+pub(crate) fn has_desktop() -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let desktop =
+        !cfg!(target_os = "linux") || is_wsl() || set("DISPLAY") || set("WAYLAND_DISPLAY");
+    desktop && !set("SSH_CONNECTION") && !set("SSH_TTY")
 }
 
 pub fn is_wsl() -> bool {

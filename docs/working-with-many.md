@@ -129,7 +129,8 @@ each. `↩` on one of those rows (in the web app, a tap) starts a **review run**
 which shows the PRs one at a time in the order they're best merged in, the same
 order the backlog's Pull requests tab shows. For each PR you get its CI state,
 the open PRs it would conflict with, what its agent said it did and what's left,
-and its diff.
+and its diff. If its backlog item has a "Done when" list, each line shows
+[its proof](#the-proof-for-each-done-when-line).
 
 | TUI | Web | Does |
 |---|---|---|
@@ -137,6 +138,7 @@ and its diff.
 | `c` | Comment | sends your text to the PR's session as its next prompt (a session that has ended is resumed first) |
 | `→` | Skip | goes to the next PR, for this run only |
 | `o` | the PR's name | opens it on GitHub |
+| `p` | a tap on a line | shows the proof for each "Done when" line; in the TUI it takes the diff's place, and `p` or `esc` brings the diff back |
 | `esc` | Back | ends the run |
 
 After a merge, Valkyrie reads the remaining PRs again before it shows the next
@@ -146,3 +148,28 @@ daemon refuses the request when it comes from an agent, and the merge guard on
 their own `gh pr merge` hasn't changed. If GitHub refuses the merge (the branch
 is behind its base, or a required check hasn't passed), the run shows `gh`'s
 reason and stays on that PR.
+
+### The proof for each Done when line
+
+A pull request whose item has a "Done when" list says how each line stands, from the steps
+the agent [recorded](backlog.md) with `valk todo step … --proves "<the line>"`:
+
+| Mark | Means |
+|---|---|
+| `✓` | tests or a build that Valkyrie ran for this line passed on the pull request's latest commit, with nothing uncommitted |
+| `✗` | the newest run for it failed |
+| `!` | it passed, but on an older commit or with uncommitted changes |
+| `·` | something was reported for it (words, a link, images) that Valkyrie didn't run |
+| `○` | no proof |
+
+A tick says the command passed, not that it was the right command. Nothing here blocks or
+delays a merge. Proof that names no line is listed under the others as `Not tied to a line`.
+
+In the web app, failed lines and lines with images start open, and a tap opens or closes
+any line that has something to show; a tap on an image enlarges it. In the TUI, `p` shows
+all of it: `j` / `k` pick a run or a picture, and `↩` opens a run's output or shows the
+picture in your picture viewer. Over SSH, or with `--remote`, the terminal can't show
+pictures, so look in the web app.
+
+A reviewer agent, when you have [reviews](supervisor.md#a-review-before-you-merge-a-piece)
+on, gets the same lines and how each stands. An item without a list shows none of this.

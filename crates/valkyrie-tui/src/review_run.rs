@@ -4,8 +4,10 @@
 //! what it collides with, its session's wrap-up, and its diff (`diff::Page`:
 //! j/k pick a file, `↩` reads it). `m` merges it, as you, one at a time; `c`
 //! writes a comment its session hears as its next prompt; `→` skips it; `o`
-//! opens it in the browser; esc leaves.
+//! opens it in the browser; esc leaves. `p` swaps the diff for the proof of the
+//! item's "Done when" lines (`check_proof`, backlog #736), where it has any.
 
+use crate::check_proof;
 use crate::diff;
 use crate::next_key;
 use crate::prs;
@@ -13,9 +15,9 @@ use crate::theme::Theme;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use valkyrie_context::review::Review;
-use valkyrie_proto::PrReview;
+use valkyrie_proto::{PrProof, PrReview};
 
 /// What a key in the run asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +31,8 @@ pub(crate) enum Do {
     Load(String),
     /// Open this pull request in the browser.
     Open(String),
+    /// Open this picture (item, name) of this pull request's proof.
+    Picture(String, u32, String),
 }
 
 /// One run through the merge-ready pull requests.
@@ -41,6 +45,8 @@ pub(crate) struct Run {
     /// What the daemon said of it; `None` while it's read.
     got: Option<Result<PrReview, String>>,
     diff: diff::Page,
+    /// The proof, while it's on show in the diff's place.
+    proof: Option<check_proof::View>,
     /// A comment being written.
     typing: Option<String>,
     /// A merge or comment under way: what to say meanwhile.
@@ -56,6 +62,7 @@ impl Run {
             at: 0,
             got: None,
             diff: diff::Page::default(),
+            proof: None,
             typing: None,
             busy: None,
             merged: 0,
@@ -78,6 +85,7 @@ impl Run {
             return;
         }
         self.diff = diff::Page::default();
+        self.proof = None;
         match &got {
             Ok(r) => self.diff.loaded(Ok(Review {
                 root: r.url.clone(),
@@ -115,6 +123,7 @@ impl Run {
     fn next_from_here(&mut self) -> Option<Do> {
         self.got = None;
         self.diff = diff::Page::default();
+        self.proof = None;
         self.typing = None;
         self.url().map(|u| Do::Load(u.to_owned()))
     }
@@ -178,8 +187,39 @@ impl Run {
             }
             b"\x1b[C" | b"\x1bOC" => self.skip().or(Some(Do::Leave)),
             b"o" => Some(Do::Open(url)),
-            _ => self.diff.keys(key).then_some(Do::Leave),
+            _ => match self.proof_key(key, whole) {
+                Some(does) => does,
+                None => self.diff.keys(key).then_some(Do::Leave),
+            },
         }
+    }
+
+    /// The proof of what's on show, if its item has "Done when" lines.
+    fn proven(&self) -> Option<&PrProof> {
+        self.got.as_ref()?.as_ref().ok()?.proof.as_ref()
+    }
+
+    /// Keys for the proof: `p` shows and hides it, and while it's on show the rest
+    /// are its own. `None` for a key that isn't.
+    fn proof_key(&mut self, key: &[u8], whole: bool) -> Option<Option<Do>> {
+        let (url, proof) = (self.url()?.to_owned(), self.proven()?.clone());
+        if key == b"p" {
+            self.proof = match self.proof {
+                Some(_) => None,
+                None => Some(check_proof::View::default()),
+            };
+            return Some(None);
+        }
+        let view = self.proof.as_mut()?;
+        match key {
+            b"\x1b" if !whole => {}
+            b"\x1b" | b"q" | [0x03] => self.proof = None,
+            _ => {
+                let picture = view.key(key, &proof);
+                return Some(picture.map(|name| Do::Picture(url, proof.item, name)));
+            }
+        }
+        Some(None)
     }
 
     /// The footer's hints: key, label.
@@ -189,6 +229,16 @@ impl Run {
         }
         if self.busy.is_some() {
             return vec![("esc", "leave")];
+        }
+        if let (Some(view), Some(proof)) = (&self.proof, self.proven()) {
+            let mut out: Vec<_> = view.hint(proof).map(|h| ("↩", h)).into_iter().collect();
+            out.extend([
+                ("m", "merge"),
+                ("p", "diff"),
+                ("→", "skip"),
+                ("esc", "back"),
+            ]);
+            return out;
         }
         let mut out = Vec::new();
         if matches!(self.got, Some(Ok(_))) {
@@ -206,20 +256,71 @@ impl Run {
     /// The pull request's header over its diff, in `area`.
     pub(crate) fn draw(&self, frame: &mut ratatui::Frame, area: Rect, t: &Theme) {
         frame.render_widget(Clear, area);
-        let lines = self.header(t);
+        if let Some(proof) = self.proven() {
+            return self.draw_proven(frame, area, proof, t);
+        }
+        let lines = self.with_status(self.header(t), t);
         let height = (lines.len() as u16 + 2).min(area.height / 2).max(3);
         let [top, rest] =
             Layout::vertical([Constraint::Length(height), Constraint::Fill(1)]).areas(area);
-        let title = Line::from(vec![
-            " review run ".fg(t.fg).bold(),
-            format!("{} of {} ", self.at + 1, self.queue.len()).fg(t.muted),
-        ]);
-        let block = crate::frame_block(title, t);
+        let block = self.block(t);
         let inner = block.inner(top);
         frame.render_widget(block, top);
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
         if rest.height > 2 {
             self.diff.draw_in(frame, rest, t);
+        }
+    }
+
+    fn block(&self, t: &Theme) -> Block<'static> {
+        let title = Line::from(vec![
+            " review run ".fg(t.fg).bold(),
+            format!("{} of {} ", self.at + 1, self.queue.len()).fg(t.muted),
+        ]);
+        crate::frame_block(title, t)
+    }
+
+    /// The same for an item with "Done when" lines: a line each under the rest of the
+    /// header, cut so the diff keeps half the screen, or all of the proof below it.
+    fn draw_proven(&self, frame: &mut ratatui::Frame, area: Rect, proof: &PrProof, t: &Theme) {
+        let width = area.width.saturating_sub(2).max(1);
+        let text = |lines| Paragraph::new(lines).wrap(Wrap { trim: true });
+        let rows = |p: &Paragraph| u16::try_from(p.line_count(width)).unwrap_or(u16::MAX);
+        let mut head = self.header(t);
+        if self.proof.is_some() {
+            // The pull request and its state.
+            head.truncate(2);
+        }
+        let (head, status) = (text(head), text(self.with_status(Vec::new(), t)));
+        let most = area.height.div_ceil(2).saturating_sub(2).max(1);
+        let status_rows = rows(&status).min(most);
+        let left = most - status_rows;
+        let list = match self.proof {
+            Some(_) => Vec::new(),
+            // A long word from its agent doesn't push the lines out.
+            None => check_proof::list(proof, width, left.saturating_sub(rows(&head).min(4)), t),
+        };
+        let list_rows = (list.len() as u16).min(left);
+        let head_rows = rows(&head).min(left - list_rows);
+        let height = head_rows + list_rows + status_rows + 2;
+        let [top, rest] =
+            Layout::vertical([Constraint::Length(height), Constraint::Fill(1)]).areas(area);
+        let block = self.block(t);
+        let inner = block.inner(top);
+        frame.render_widget(block, top);
+        let [a, b, c] = Layout::vertical([
+            Constraint::Length(head_rows),
+            Constraint::Length(list_rows),
+            Constraint::Length(status_rows),
+        ])
+        .areas(inner);
+        frame.render_widget(head, a);
+        frame.render_widget(Paragraph::new(list), b);
+        frame.render_widget(status, c);
+        match &self.proof {
+            Some(view) => view.draw(frame, rest, proof, crate::now_ms(), t),
+            None if rest.height > 2 => self.diff.draw_in(frame, rest, t),
+            None => {}
         }
     }
 
@@ -232,12 +333,12 @@ impl Run {
                     prs::number(url).fg(t.fg).bold(),
                     "  reading it…".fg(t.muted),
                 ]));
-                return self.with_status(lines, t);
+                return lines;
             }
             Some(Err(e)) => {
                 lines.push(prs::number(url).fg(t.fg).bold().into());
                 lines.push(format!("couldn't read it: {e}").fg(t.needs).into());
-                return self.with_status(lines, t);
+                return lines;
             }
             Some(Ok(r)) => r,
         };
@@ -285,7 +386,7 @@ impl Run {
         if let Some(e) = &r.diff_error {
             lines.push(e.clone().fg(t.needs).into());
         }
-        self.with_status(lines, t)
+        lines
     }
 
     /// The comment being written, or what's under way, under the rest.

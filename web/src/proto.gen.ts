@@ -1974,6 +1974,10 @@ unaccepted?: boolean, checks?: Array<CheckProof>,
  */
 loose?: Array<number>, 
 /**
+ * The newest of each kind of those in a few words, Valkyrie's own.
+ */
+loose_says?: string, 
+/**
  * Every step named above.
  */
 steps?: Array<WorkStep>, 
