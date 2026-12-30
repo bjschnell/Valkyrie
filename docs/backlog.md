@@ -66,6 +66,21 @@ output, its images and every other record of it, in the TUI's detail and in
   it wasn't possible.
 - `--proves "<line>"` names the "Done when" line it shows.
 
+**A bug** goes reproduce, failing test, fix, test passes. Its failing test also says how
+the same command did later: `then passed, same command`, `then failed again`, or `not seen
+passing yet`. Only the same command counts, so run the one test by name both times
+(`valk todo step failing-test -- cargo test tabs`, then `valk todo step tests -- cargo test
+tabs`). A pass on the same commit with nothing uncommitted either time doesn't count, since
+no code changed. A compile error also counts as failing, and a name that matches no test
+often passes, so look at the output.
+
+- A bug a test can't cover says why: `valk todo step failing-test --skip "<why>"`.
+- One that can't be reproduced ends with `valk todo step reproduce --couldnt "<what you
+  tried>"`. It comes back to you in **Needs you** with what was tried, until another step is
+  recorded, it's launched again or you close it.
+- When an agent on a bug stops after changing something, it's asked for what's missing: each
+  step once per item, and not when it ended on a question.
+
 What's expected and wasn't recorded reads `not reported`: tests for a feature, chore or
 debt; for a bug, reproducing it and a failing test as well. The newest record of a kind is
 the one that shows, except that a failing test stays shown once it passes. Every record

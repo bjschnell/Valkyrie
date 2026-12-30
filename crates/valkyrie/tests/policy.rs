@@ -1130,3 +1130,52 @@ fn a_turn_that_did_work_without_a_wrap_up_is_asked_for_one_once() {
     assert_eq!(out, "");
     assert!(sent["valk_turn"].is_null());
 }
+
+/// Backlog #735: a bug's missing steps and the wrap-up line are one text, once; after
+/// that the wrap-up is asked for alone. A chore is asked for no steps.
+#[test]
+fn a_bug_is_asked_for_its_missing_steps_once_in_the_same_block() {
+    use valkyrie_proto::{ItemKind, NewItem};
+    let dir = Dir(std::env::temp_dir().join(format!("valkyrie-stepask-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let repo = dir.0.join("app");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    let backlog = valkyrie_context::backlog::Backlog::new(dir.0.join("state/valkyrie/backlog"));
+    let add = |title: &str, kind| {
+        let new = NewItem {
+            title: title.into(),
+            kind,
+            ..Default::default()
+        };
+        backlog.add(&new, "human", 1).unwrap()
+    };
+    let (bug, chore) = (add("breaks", ItemKind::Bug), add("tidy", ItemKind::Chore));
+    let worked = Some((false, true, false));
+    let reason = |out: &str| -> String {
+        let block: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        block["reason"].as_str().unwrap().to_owned()
+    };
+
+    let (out, sent) = stop_served(&dir.0, &repo, false, None, Some(chore), worked);
+    assert!(!reason(&out).contains("todo step"), "{out}");
+    assert_eq!(sent["valk_continued"]["template"], "wrap");
+
+    // Off for a session on a leaner profile, which doesn't use the ask up.
+    let bare = || stop_served(&dir.0, &repo, false, None, Some(bug.clone()), worked);
+    assert_eq!(on_profile("lean", bare).0, "");
+
+    let (out, sent) = stop_served(&dir.0, &repo, false, None, Some(bug.clone()), worked);
+    let text = reason(&out);
+    assert_eq!(out.trim().lines().count(), 1, "one block");
+    assert!(
+        text.contains("failing-test --") && text.contains("valk wrap"),
+        "{text}"
+    );
+    assert_eq!(sent["valk_continued"]["template"], "steps");
+    assert_eq!(sent["valk_turn"]["nudged"], true);
+
+    let (out, sent) = stop_served(&dir.0, &repo, false, None, Some(bug), worked);
+    assert!(!reason(&out).contains("todo step"), "asked once: {out}");
+    assert_eq!(sent["valk_continued"]["template"], "wrap");
+}

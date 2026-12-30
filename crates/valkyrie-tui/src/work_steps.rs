@@ -5,7 +5,8 @@ use crate::age;
 use crate::theme::Theme;
 use ratatui::style::{Color, Stylize};
 use ratatui::text::Line;
-use valkyrie_proto::{Item, StepApproval, StepProof, StepState, StepsShown, WorkStep};
+use valkyrie_proto::bug_steps::then;
+use valkyrie_proto::{Item, StepApproval, StepKind, StepProof, StepState, StepsShown, WorkStep};
 
 /// An item's steps as read from the daemon, and what they were read for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,12 +113,33 @@ pub(crate) fn lines(
             }
             out.push(Line::from(format!("     you: {word}").fg(t.fg)));
         }
+        // The test that failed, and how the same command did since (#735).
+        let then = then(&loaded.steps).filter(|_| kind == StepKind::FailingTest);
+        if let Some(then) = then {
+            let (sign, color) = mark(then.state(), t);
+            let mut about = String::new();
+            if let Some(s) = then.step() {
+                about = by(&s.by, s.at);
+                if let Some(c) = &s.commit {
+                    about += &format!(" · at {}", c.chars().take(7).collect::<String>());
+                }
+                if s.dirty {
+                    about += " · with uncommitted changes";
+                }
+            }
+            out.push(Line::from(vec![
+                format!("     {sign} ").fg(color),
+                then.says().fg(t.dim()),
+                about.fg(t.muted),
+            ]));
+        }
+        let paired = then.and_then(|p| p.step()).map(|s| s.id);
         // Every other record of it, so a later pass and what failed before both read.
         let others: Vec<&WorkStep> = loaded
             .steps
             .iter()
             .rev()
-            .filter(|s| s.kind == kind && s.id != step.id)
+            .filter(|s| s.kind == kind && s.id != step.id && Some(s.id) != paired)
             .collect();
         for s in others.iter().take(OTHERS) {
             let (sign, color) = mark(s.state(), t);
@@ -171,7 +193,7 @@ fn proof(step: &WorkStep) -> Vec<String> {
 mod tests {
     use super::*;
     use valkyrie_proto::work_step::standing;
-    use valkyrie_proto::{ItemSteps, StepKind, StepOutcome};
+    use valkyrie_proto::{ItemSteps, StepOutcome};
 
     fn ran(id: u32, kind: StepKind, exit: i32) -> WorkStep {
         WorkStep {
@@ -196,6 +218,7 @@ mod tests {
         item.steps = Some(ItemSteps {
             count: steps.len() as u32,
             stands: standing(&steps),
+            unreproduced: None,
         });
         let loaded = key(&item).filter(|_| read).map(|key| Loaded {
             key,
@@ -231,6 +254,7 @@ mod tests {
                 " ✓ Failing test  failed, as it should  claude · 1m · at 41c9e02 · the branch has moved since",
                 "     $ cargo test tabs   exited 101",
                 "     you: approved: good",
+                "     · then passed with no code changed  claude · 1m · at 41c9e02",
                 " ✓ Tests         passed  claude · 1m · at 41c9e02",
                 "     $ cargo test tabs   exited 0",
                 "     ✗ also failed, exited 101  claude · 1m",
@@ -244,6 +268,23 @@ mod tests {
                 " ✓ Tests           claude · 1m"
             ]
         );
+    }
+
+    /// Backlog #735: a rerun of the failing test pairs with the failure, and isn't
+    /// also listed as one that shows no bug.
+    #[test]
+    fn a_failing_test_says_how_the_same_command_did_since() {
+        let failed = ran(1, StepKind::FailingTest, 101);
+        let text = drawn(vec![failed.clone()], vec![], true).join("\n");
+        assert!(text.contains("     · not seen passing yet"), "{text}");
+        let mut passed = ran(2, StepKind::FailingTest, 0);
+        passed.commit = Some("9d03fa1bbbb".into());
+        let text = drawn(vec![failed, passed], vec![], true).join("\n");
+        assert!(
+            text.contains("     ✓ then passed, same command  claude · 1m · at 9d03fa1"),
+            "{text}"
+        );
+        assert!(!text.contains("shows no bug"), "{text}");
     }
 
     #[test]

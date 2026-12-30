@@ -41,9 +41,12 @@ fn closed(status: ItemStatus) -> bool {
 /// Every item, pushed to queue watchers with the queue.
 pub(crate) type Items = Arc<Vec<Item>>;
 
-/// What `moves::drafts` goes by, to tell when it would say something else.
-fn drafts(items: &[Item]) -> Vec<valkyrie_proto::Move> {
-    valkyrie_context::moves::drafts(items)
+/// The moves that come from the items themselves, to tell when they'd say something
+/// else.
+fn own_moves(items: &[Item]) -> Vec<valkyrie_proto::Move> {
+    let mut moves = valkyrie_context::moves::drafts(items);
+    moves.extend(valkyrie_context::unreproduced::waiting(items));
+    moves
 }
 
 fn now_secs() -> u64 {
@@ -69,8 +72,9 @@ impl Registry {
         self.items.send_if_modified(|current| {
             let changed = **current != items;
             if changed {
-                // A draft intent written or settled is a move, or no longer one.
-                if drafts(current) != drafts(&items) {
+                // A draft intent written or settled is a move, or no longer one, and
+                // so is a bug nobody could reproduce.
+                if own_moves(current) != own_moves(&items) {
                     self.host.changed.notify_one();
                 }
                 *current = Arc::new(items);

@@ -20,6 +20,7 @@ mod service;
 mod sessions;
 mod stats;
 mod statusline;
+mod step_ask;
 mod todo;
 mod tools;
 mod update;
