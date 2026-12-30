@@ -71,7 +71,9 @@ pub(crate) fn lines(
             out.push(Line::from(format!(" ○ {label}not reported").fg(t.muted)));
             continue;
         };
-        let (sign, color) = mark(stands.state, t);
+        // A mockup is a tick once you approved it, not when it was recorded (#734).
+        let mockup = item.mockup_says(stands.step);
+        let (sign, color) = mark(mockup.map_or(stands.state, |(_, state)| state), t);
         let head = [format!(" {sign} ").fg(color), label.fg(t.fg)];
         let by = |by: &str, at: u64| format!("  {} · {}", who(by), age(at * 1000, now));
         let step = loaded.and_then(|l| l.steps.iter().find(|s| s.id == stands.step));
@@ -81,7 +83,7 @@ pub(crate) fn lines(
             out.push(Line::from(spans));
             continue;
         };
-        let mut says = step.says();
+        let mut says = mockup.map_or_else(|| step.says(), |(says, _)| says.to_owned());
         if !step.note.is_empty() {
             says += &format!(": {}", step.note.replace('\n', " "));
         }
@@ -219,6 +221,7 @@ mod tests {
             count: steps.len() as u32,
             stands: standing(&steps),
             unreproduced: None,
+            mockup: None,
         });
         let loaded = key(&item).filter(|_| read).map(|key| Loaded {
             key,
@@ -250,7 +253,6 @@ mod tests {
             [
                 "",
                 " Steps",
-                " ○ Reproduce     not reported",
                 " ✓ Failing test  failed, as it should  claude · 1m · at 41c9e02 · the branch has moved since",
                 "     $ cargo test tabs   exited 101",
                 "     you: approved: good",
@@ -262,7 +264,7 @@ mod tests {
         );
         // Before its proof is read, and if it can't be: where each stands.
         assert_eq!(
-            drawn(steps, vec![], false)[3..],
+            drawn(steps, vec![], false)[2..],
             [
                 " ✓ Failing test    claude · 1m",
                 " ✓ Tests           claude · 1m"

@@ -931,10 +931,16 @@ async fn steps(w: &World, c: &Client, id: u32) {
     let stands = item.steps.unwrap().stands;
     assert_eq!(stands[0].state, StepState::Reported);
     assert_ne!(stands[0].by, "human");
+    // An orchestrator is an agent as any other: the peer says so, not the message.
     users_only(c.answer_step(id, 1, true, String::new()).await);
+    users_only(c.answer_step(id, 1, false, "no".into()).await);
     w.as_user();
     let item = c.answer_step(id, 1, true, "good".into()).await.unwrap();
-    assert_eq!(item.steps.unwrap().count, 2);
+    let of = item.steps.unwrap();
+    assert_eq!(of.count, 2);
+    let mockup = of.mockup.unwrap();
+    assert_eq!(mockup.state, valkyrie_proto::MockupState::Approved);
+    assert!(mockup.unheard, "no agent is on it to hear");
     let (steps, answers, moved) = c.item_steps(id).await.unwrap();
     assert_eq!((steps.len(), answers.len(), moved.len()), (1, 1, 0));
     refused(c.item_steps(77).await, "77");

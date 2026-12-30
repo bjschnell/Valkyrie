@@ -1234,6 +1234,7 @@ pub fn brief_with(
     if item.kind == ItemKind::Bug {
         text.push_str(crate::bug_brief::BUG);
     }
+    text.push_str(&crate::mockups::brief(item));
     if item.notes.iter().any(ItemNote::in_brief) {
         // Written by the user, or by an agent on an earlier launch of this item.
         text.push_str("\nNotes from earlier work on this, oldest first:\n");

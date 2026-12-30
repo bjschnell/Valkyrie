@@ -87,6 +87,8 @@ const ENTER_AFTER: Duration = Duration::from_millis(300);
 /// How long a prompt's turn gets to begin before Enter is pressed again, and
 /// again after each (backlog #588). Short in this crate's own tests.
 const ENTER_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
+/// How long since the last key before the screen is taken to show it.
+const ECHOED_MS: u64 = if cfg!(test) { 200 } else { 1500 };
 /// How many more times Enter is pressed before the prompt counts as unsent.
 const ENTERS: u32 = 3;
 
@@ -1978,7 +1980,30 @@ impl Session {
     /// [`ENTERS`] times: only while the agent sits at its input box, and never once
     /// someone has typed there. `Session::went` says how it ended.
     pub fn prompt(self: &Arc<Self>, text: &str) -> Typed {
-        self.type_prompt(self.state.locked(), text)
+        self.type_prompt(self.state.locked(), text, false)
+    }
+
+    /// `prompt`, only where nothing is written in the input box (backlog #734):
+    /// `None` where something is, or its screen can't say. Should someone start
+    /// typing before its Enter, that isn't pressed.
+    pub fn prompt_if_empty(self: &Arc<Self>, text: &str) -> Option<Typed> {
+        let state = self.state.locked();
+        self.nothing_written(&state)
+            .then(|| self.type_prompt(state, text, true))
+    }
+
+    /// Whether the agent rests at an input box seen to be empty.
+    pub fn box_empty(&self) -> bool {
+        self.nothing_written(&self.state.locked())
+    }
+
+    fn nothing_written(&self, state: &State) -> bool {
+        // What was typed just now may not be on the screen yet.
+        let typed = now_ms().saturating_sub(self.last_input_ms.load(Ordering::Relaxed));
+        let rows = || state.screen.snapshot().rows;
+        typed >= ECHOED_MS
+            && self.at_input_box(state)
+            && self.agent(state).box_empty(&rows()) == Some(true)
     }
 
     /// `prompt`, for a client: an agent's (`by`), or the user's.
@@ -1986,10 +2011,16 @@ impl Session {
         let mut state = self.state.locked();
         state.sent_by = by.map(str::to_owned);
         self.last_input_ms.store(now_ms(), Ordering::Relaxed);
-        self.type_prompt(state, text)
+        self.type_prompt(state, text, false)
     }
 
-    fn type_prompt(self: &Arc<Self>, state: MutexGuard<'_, State>, text: &str) -> Typed {
+    /// `alone`: no Enter once anything else was typed after it.
+    fn type_prompt(
+        self: &Arc<Self>,
+        state: MutexGuard<'_, State>,
+        text: &str,
+        alone: bool,
+    ) -> Typed {
         let bracketed = state.screen.snapshot().modes.bracketed_paste;
         let paste = if bracketed {
             format!("\x1b[200~{text}\x1b[201~")
@@ -1998,6 +2029,7 @@ impl Session {
         };
         self.write_input(paste.into_bytes());
         let (turns, keys) = (state.turns, state.keys);
+        let last = self.last_input_ms.load(Ordering::Relaxed);
         let busy = matches!(
             state.tracker.status().state,
             AgentState::Working | AgentState::Stale
@@ -2007,7 +2039,17 @@ impl Session {
         let session = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(ENTER_AFTER);
+            // Held over the Enter: a key can't come between look and press.
+            let state = session.state.locked();
+            if alone
+                && (state.keys != keys || session.last_input_ms.load(Ordering::Relaxed) != last)
+            {
+                drop(state);
+                let _ = tx.send(Some(PromptSent::Unsent));
+                return;
+            }
             session.write_input(b"\r".to_vec());
+            drop(state);
             let how = match busy {
                 true => PromptSent::Queued,
                 false => session.see_it_begin(turns, keys),
@@ -3718,6 +3760,48 @@ mod tests {
         let how = sent.sent().await;
         assert_eq!(how, PromptSent::Unsent);
         assert_eq!(enters(&typed), 1 + 1 + super::ENTERS as usize);
+        session.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #734: it's never typed onto a message half written, nor sent with one
+    /// begun just after.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prompt_for_an_empty_box_leaves_a_half_written_message_alone() {
+        use valkyrie_proto::PromptSent;
+        let dir = std::env::temp_dir().join(format!("valkyrie-empty-{}", std::process::id()));
+        let line = "────────";
+        let boxed = |s: &str| format!("Done\\r\\n{line}\\r\\n{s}\\r\\n{line}\\r\\n");
+        for held in ["❯ half a mess", "❯ [Pasted text #1]"] {
+            let (session, typed) = composer(&dir, &boxed(held));
+            until("its foot", || session.text().matches(line).count() == 2);
+            assert!(session.resting());
+            assert!(session.prompt_if_empty("approved").is_none(), "{held}");
+            assert_eq!(std::fs::read(&typed).unwrap_or_default(), b"", "{held}");
+            session.kill();
+        }
+        // A screen with no box it knows.
+        let (session, _) = composer(&dir, "❯ ");
+        assert!(session.prompt_if_empty("approved").is_none());
+        session.kill();
+
+        let (session, typed) = composer(&dir, &boxed("❯ \\033[2mTry this\\033[0m"));
+        until("its foot", || session.text().matches(line).count() == 2);
+        let sent = session.prompt_if_empty("approved").expect("it's empty");
+        // The user starts before the Enter.
+        session.typed(b"wait".to_vec(), None);
+        assert!(!session.box_empty(), "just typed in");
+        assert_eq!(sent.sent().await, PromptSent::Unsent);
+        assert_eq!(enters(&typed), 0, "nothing of theirs was sent");
+        session.kill();
+
+        let (session, typed) = composer(&dir, &boxed("❯ "));
+        until("its foot", || session.text().matches(line).count() == 2);
+        let sent = session.prompt_if_empty("approved").expect("it's empty");
+        until("its Enter", || enters(&typed) == 1);
+        submitted(&session, "approved");
+        assert_eq!(sent.sent().await, PromptSent::Began);
         session.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }

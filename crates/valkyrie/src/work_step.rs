@@ -123,6 +123,10 @@ pub async fn record(
         ..Default::default()
     }
     .says();
+    let says = match step.kind == StepKind::Mockup && step.outcome == StepOutcome::Done {
+        true => format!("{says}, now with the user to approve"),
+        false => says,
+    };
     let item = match client.record_step(id, step.clone()).await {
         Ok(item) => item,
         // A long run may outlast the daemon it started under: an upgrade puts
@@ -326,7 +330,12 @@ pub async fn show(client: &Client, item: &Item, pieces: bool) -> Result<String> 
             out += &format!("  {}: not reported\n", kind.as_str());
             continue;
         };
-        out += &format!("  {}: {}", kind.as_str(), step.says());
+        out += &format!(
+            "  {}: {}",
+            kind.as_str(),
+            item.mockup_says(step.id)
+                .map_or_else(|| step.says(), |(s, _)| s.to_owned())
+        );
         if !step.note.is_empty() {
             out += &format!(": {}", step.note.replace('\n', " "));
         }

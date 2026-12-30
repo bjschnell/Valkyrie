@@ -23,6 +23,7 @@ mod statusline;
 mod step_ask;
 mod todo;
 mod tools;
+mod ui_work;
 mod update;
 mod wiki;
 mod work_step;

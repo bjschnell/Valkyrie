@@ -38,7 +38,6 @@ describe("an item's steps", () => {
       { steps: [step(1, "failing-test", { proof: [run(101)], commit: "41c9e02aaaa" }), step(2, "tests", { proof: [{ is: "text", text: "212 passed" }] })], moved: [1], answers: [{ step: 1, approved: false, comment: "add a case", at: S }] },
     );
     expect(rows()).toEqual([
-      "○Reproducenot reported",
       "✓Failing testfailed, as it shouldclaude · 3m ago · at 41c9e02 · the branch has moved since· not seen passing yetyou: changes wanted: add a case",
       "·Testsreportedclaude · 3m ago",
     ]);
@@ -52,8 +51,8 @@ describe("an item's steps", () => {
       { count: 2, stands: [stands("failing-test", "passed", 1)] },
       { steps: [step(1, "failing-test", { proof: [run(101, "one failed")] }), step(2, "failing-test", { proof: [run(0, "6 passed")], commit: "9d03fa1bbbb" })] },
     );
-    expect(rows()[1]).toContain("failed, as it should");
-    expect(rows()[1]).toContain("✓ then passed, same command · claude · 3m ago · at 9d03fa1");
+    expect(rows()[0]).toContain("failed, as it should");
+    expect(rows()[0]).toContain("✓ then passed, same command · claude · 3m ago · at 9d03fa1");
     expect(ticks()).toBe(2);
     await page.user.click(screen.getByRole("button", { name: /Failing test/ }));
     expect([...document.querySelectorAll("pre")].map((p) => p.textContent)).toEqual(["one failed", "6 passed"]);

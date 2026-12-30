@@ -23,6 +23,7 @@ pub mod job;
 pub mod labels;
 pub mod layout;
 pub mod memory;
+pub mod mockup;
 pub mod nest;
 pub mod pastes;
 pub mod place;
@@ -82,6 +83,7 @@ pub use job::{
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use memory::{HeldStart, LowMemory};
+pub use mockup::{Mockup, MockupState};
 pub use place::{PlaceAt, Placed, place};
 pub use push::PushRefusals;
 pub use quota::{PlanQuota, Quota, QuotaHeld, QuotaLimit};

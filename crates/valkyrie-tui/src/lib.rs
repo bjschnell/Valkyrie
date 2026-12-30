@@ -11992,6 +11992,7 @@ fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
         Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
         Door::Pr { .. } => "open PR",
         Door::Doc { .. } => "read plan",
+        Door::Item { .. } if m.is_mockup() => "see mockup",
         Door::Item { .. } if m.kind == MoveKind::Approve => "read intent",
         Door::Item { .. } => "show item",
         Door::Session { .. } | Door::Resume { .. } => "open",
