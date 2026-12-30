@@ -106,6 +106,7 @@ fn the_tui_needs_a_terminal() {
         "new --attach -- true",
         "handoff 1 --to claude --attach",
         "todo launch 1 --attach",
+        "todo refine 1 --attach",
         "wiki explore --attach",
         "sessions resume 1 --attach",
         "supervise orchestrator --attach",
@@ -117,6 +118,39 @@ fn the_tui_needs_a_terminal() {
         );
     }
     assert_eq!(w.human("valk ls").ok(), "");
+}
+
+/// Backlog #732: an item's detail comes from a pipe, and an agent refines it without
+/// it counting as started.
+#[test]
+fn an_item_is_written_from_a_pipe_and_refined() {
+    let Some(w) = World::new("refine") else {
+        return;
+    };
+    let add = "printf 'Keep it.\\nDone when:\\n- it is kept\\n' | valk todo add 'Saved carts'";
+    w.human(&format!("{add} --body -")).ok();
+    let show = w.human("valk todo show 1").ok();
+    assert!(
+        show.contains("Keep it.\nDone when:\n- it is kept"),
+        "{show}"
+    );
+    let why = w.human("echo x | valk todo add - --body -").refused();
+    assert!(why.contains("only one of"), "{why}");
+
+    let id = w.human("valk todo refine 1").ok();
+    let show = w.until("valk todo show 1", "being refined by claude");
+    assert!(
+        show.contains("· open") && show.contains(&format!("in session {}", id.trim())),
+        "{show}"
+    );
+    assert_eq!(
+        w.human("valk todo refine 1").ok(),
+        id,
+        "the one that's there"
+    );
+    w.human("valk todo drop 1").ok();
+    let why = w.human("valk todo refine 1").refused();
+    assert!(why.contains("dropped"), "{why}");
 }
 
 #[test]

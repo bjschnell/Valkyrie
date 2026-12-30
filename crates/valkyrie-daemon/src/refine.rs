@@ -82,6 +82,10 @@ fn check_out(repo: &Path, n: u32) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// A plugin's own notes on its session, left in every folder an agent runs in: no work
+/// of the refining agent's, where git doesn't track it.
+const TOOL_STATE: &str = ".omc";
+
 /// What taking `dir` away would lose: changed files, or commits on no branch.
 fn left_in(dir: &Path) -> Result<Option<String>> {
     let count = |n: usize, what: &str| match n {
@@ -89,8 +93,10 @@ fn left_in(dir: &Path) -> Result<Option<String>> {
         n => format!("{n} {what}s"),
     };
     let changes = worktree::git_out(dir, &["status", "--porcelain"])?;
-    if !changes.is_empty() {
-        return Ok(Some(count(changes.lines().count(), "changed file")));
+    let tools = format!("?? {TOOL_STATE}/");
+    let changed = changes.lines().filter(|l| *l != tools).count();
+    if changed > 0 {
+        return Ok(Some(count(changed, "changed file")));
     }
     let only_here = ["rev-list", "HEAD", "--not", "--branches", "--remotes"];
     let commits = worktree::git_out(dir, &only_here)?;
@@ -109,10 +115,17 @@ fn tidy(repo: &Path, dir: &Path) -> Option<String> {
                 "The refining agent left {left} in {name}, so that folder is still there."
             ));
         }
-        Ok(None) => match worktree::remove(repo, dir, None, None) {
-            (true, _) => return None,
-            (false, why) => why,
-        },
+        Ok(None) => {
+            // Untracked, or it would have counted; a tracked one is the repository's.
+            let tracked = worktree::git_out(dir, &["ls-files", "--", TOOL_STATE]);
+            if tracked.is_ok_and(|t| t.is_empty()) {
+                let _ = std::fs::remove_dir_all(dir.join(TOOL_STATE));
+            }
+            match worktree::remove(repo, dir, None, None) {
+                (true, _) => return None,
+                (false, why) => why,
+            }
+        }
         Err(e) => format!("{e:#}"),
     };
     Some(format!(
@@ -619,6 +632,13 @@ mod tests {
         let w = World::new("commits");
         let dir = check_out(&w.repo, 1).unwrap();
         assert_eq!(left_in(&dir).unwrap(), None);
+        // What a plugin keeps in every folder isn't: it goes with the folder.
+        std::fs::create_dir_all(dir.join(".omc/state")).unwrap();
+        std::fs::write(dir.join(".omc/state/hud.json"), "{}").unwrap();
+        assert_eq!(left_in(&dir).unwrap(), None);
+        assert_eq!(tidy(&w.repo, &dir), None);
+        assert!(!dir.exists());
+        let dir = check_out(&w.repo, 1).unwrap();
         run_git(&dir, &["commit", "-q", "--allow-empty", "-m", "x"]);
         assert_eq!(left_in(&dir).unwrap().as_deref(), Some("1 commit"));
         assert!(tidy(&w.repo, &dir).unwrap().contains("1 commit"));

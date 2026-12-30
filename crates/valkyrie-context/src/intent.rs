@@ -323,7 +323,14 @@ mod tests {
         };
         let discard = |draft: Intent| {
             let draft = Box::new(draft);
-            b.change(id, &ItemChange::DiscardIntent { draft }, 9)
+            b.change(
+                id,
+                &ItemChange::DiscardIntent {
+                    draft,
+                    pieces: None,
+                },
+                9,
+            )
         };
         let results = [
             ("accept", accept(&b, id, read("a"))),

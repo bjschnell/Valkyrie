@@ -42,7 +42,7 @@ import { useDesktop, useMedia } from "./Terminal";
 import { MicButton } from "./Mic";
 import { FeatureReviews } from "./Reviews";
 import { IntentFields, useIntent } from "./Intent";
-import { draftParent, draftPieces, heldSays, thin } from "../lib/refine";
+import { comesWith, draftParent, draftPieces, heldSays, thin } from "../lib/refine";
 import { goRefine, RefineButton } from "./Refine";
 import { mockupWaits } from "../lib/mockup";
 import { useMockup } from "./Mockup";
@@ -242,7 +242,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
   const items = inThisRepo.filter((i) => ofKind(i, kind));
   const { filed: waiting, groups } = byGroup(items, sessions, boot, all);
   // A draft's pieces are answered with it, not one by one (#732).
-  const filed = waiting.filter((i) => !draftParent(i, all));
+  const filed = waiting.filter((i) => !comesWith(i, all));
   const open = items.length - groups.done.length;
   // Only items with a branch can be found merged.
   const mergeable = items.some((i) => (i.status === "open" || agentFiled(i)) && i.branch && i.project);
@@ -907,7 +907,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       {lane === "review" && pr && (
         <div className="item-live">{item.pr_closed ? "PR closed without merging" : "PR open"}</div>
       )}
-      <FeatureReviews item={item} />
+      {!onlyProposed && <FeatureReviews item={item} />}
       {item.parent != null && lane !== "done" && (
         <div className="item-whose">
           <Whose item={item} />

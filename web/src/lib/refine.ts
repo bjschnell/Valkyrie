@@ -24,9 +24,18 @@ export function heldSays(i: Item): string | null {
   return i.intent_draft ? "Draft intent waits on you, so it won't start by itself" : null;
 }
 
+const isProposal = (i: Item) => i.status === "proposed" && !!i.filed_by && !i.taken?.length;
+
 /** The pieces proposed along with `i`'s waiting draft, settled with it. */
-export const draftPieces = (i: Item, items: Item[]): Item[] =>
-  i.status === "open" && i.intent_draft ? items.filter((p) => p.parent === i.id && p.status === "proposed" && !!p.filed_by && !p.taken?.length) : [];
+export const draftPieces = (i: Item, items: Item[]): Item[] => (i.status === "open" && i.intent_draft ? items.filter((p) => p.parent === i.id && isProposal(p)) : []);
+
+/** Whether `i` is a proposed piece of an item being refined, or whose draft waits:
+ * answered there, so it doesn't wait on you by itself. */
+export function comesWith(i: Item, items: Item[]): boolean {
+  if (i.parent == null || !isProposal(i)) return false;
+  const up = items.find((p) => p.id === i.parent);
+  return !!up && heldSays(up) !== null;
+}
 
 /** The item whose waiting draft settles `i`; undefined for any other. */
 export function draftParent(i: Item, items: Item[]): Item | undefined {

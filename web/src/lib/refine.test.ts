@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "../proto";
-import { draftParent, draftPieces, heldSays, refineError, thin, withPieces } from "./refine";
+import { comesWith, draftParent, draftPieces, heldSays, refineError, thin, withPieces } from "./refine";
 
 const item = (id: number, more: object = {}) => ({ id, number: id, title: "Saved carts", body: "", status: "open", ...more }) as unknown as Item;
 
@@ -27,6 +27,9 @@ describe("refining an item", () => {
     expect(draftPieces(up, all).map((i) => i.id)).toEqual([2]);
     expect(all.map((i) => draftParent(i, all)?.id)).toEqual([undefined, 1, undefined, undefined]);
     expect(draftPieces(item(1), all)).toEqual([]);
+    // Those wait with it, already while it's being refined.
+    const refined = item(1, { refining: { session: 3 } });
+    for (const p of [up, refined]) expect(all.filter((i) => comesWith(i, [p, ...all.slice(1)])).map((i) => i.id)).toEqual([2]);
   });
 
   it("says what it means in words", () => {

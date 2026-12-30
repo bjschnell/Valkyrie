@@ -2106,7 +2106,8 @@ impl Page {
                 .or_else(|| match item.held().filter(|_| *lane == Lane::Backlog)? {
                     Held::Refining => Some("being refined".into()),
                     Held::Draft => Some("draft intent waits".into()),
-                });
+                })
+                .or_else(|| Some(format!("with #{}'s draft", item.comes_with(all)?.number)));
             let at = stands(item, &seen);
             lines.push(item_line(
                 item,

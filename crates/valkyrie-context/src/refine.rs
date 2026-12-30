@@ -159,7 +159,7 @@ pub fn add(moves: &mut Vec<Move>, items: &[Item], running: &[Running], boot: u64
         let Some(by) = running.iter().find(|s| s.id == r.session) else {
             continue;
         };
-        let its = |m: &Move| m.from.iter().any(|k| *k == by.key);
+        let its = |m: &Move| m.from.contains(&by.key);
         let draft = |m: &Move| {
             m.from.is_empty()
                 && m.text.starts_with("accept intent")

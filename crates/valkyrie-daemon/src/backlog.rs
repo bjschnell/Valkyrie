@@ -319,6 +319,11 @@ impl Registry {
             return None;
         }
         let open = children.iter().filter(|c| !c.closed()).count();
+        // Still being agreed (backlog #732), or left with proposals nobody took up:
+        // dropping those finishes nothing.
+        if p.held().is_some() || children.iter().all(|c| c.unaccepted) {
+            return None;
+        }
         let (status, text) = match p.status {
             ItemStatus::Open if open == 0 => {
                 let own_work = p.pr.is_some() || !p.sessions.is_empty() || p.branch.is_some();
@@ -1887,6 +1892,35 @@ mod tests {
                 .text
                 .contains("all 2 of its pieces")
         );
+        // Pieces only proposed finish nothing by being dropped (#732), nor does the
+        // last one going while its draft intent waits.
+        let split = |draft: bool| {
+            let b = registry.backlog.locked();
+            let new = |parent| NewItem {
+                title: "split".into(),
+                parent,
+                ..Default::default()
+            };
+            let up = b.add(&new(None), "human", 1).unwrap().id;
+            let by = (!draft).then_some((7, 3));
+            let who = if draft { "human" } else { "claude" };
+            let piece = b.add_filed(&new(Some(up)), who, by, 1).unwrap().id;
+            if draft {
+                let why = valkyrie_proto::Intent {
+                    why: "w".into(),
+                    ..Default::default()
+                };
+                b.draft_intent(up, &why, "claude", Some(3), 7, 1).unwrap();
+            }
+            let status = ItemStatus::Dropped;
+            b.change(piece, &ItemChange::Status { status }, 2).unwrap();
+            up
+        };
+        for draft in [false, true] {
+            let up = split(draft);
+            assert!(registry.roll_up(up, false).await.is_none(), "{draft}");
+            assert_eq!(get(up).status, ItemStatus::Open);
+        }
         // Nothing changes on a roll-up with nothing reopened...
         assert!(registry.roll_up(plan, false).await.is_none());
         // ...but a piece reopened reopens it.

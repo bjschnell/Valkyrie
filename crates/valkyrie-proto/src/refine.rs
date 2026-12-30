@@ -100,10 +100,19 @@ impl Item {
         if self.status != ItemStatus::Open || self.intent_draft.is_none() {
             return Vec::new();
         }
-        let proposed = |i: &&Item| {
-            i.status == ItemStatus::Proposed && i.filed_by.is_some() && i.taken.is_empty()
-        };
+        let proposed = |i: &&Item| i.is_proposal();
         self.children(items).into_iter().filter(proposed).collect()
+    }
+
+    fn is_proposal(&self) -> bool {
+        self.status == ItemStatus::Proposed && self.filed_by.is_some() && self.taken.is_empty()
+    }
+
+    /// The item being refined, or whose draft waits, that this is a proposed piece
+    /// of: it's answered there, so it doesn't wait on the user by itself.
+    pub fn comes_with<'a>(&self, items: &'a [Item]) -> Option<&'a Item> {
+        let up = items.iter().find(|i| Some(i.id) == self.parent)?;
+        (self.is_proposal() && up.held().is_some()).then_some(up)
     }
 
     /// Too little written to build from, with nothing agreed: what suggests Refine.
@@ -185,6 +194,14 @@ mod tests {
         ];
         let got: Vec<u32> = parent.draft_pieces(&items).iter().map(|i| i.id).collect();
         assert_eq!(got, [2]);
+        // Those wait with it, already while it's being refined.
+        let refined = item(1, serde_json::json!({"refining": {"session": 3}}));
+        for up in [parent.clone(), refined] {
+            let all = [&[up], &items[..]].concat();
+            let with = |i: &&Item| i.comes_with(&all).is_some();
+            let ids: Vec<u32> = all.iter().filter(with).map(|i| i.id).collect();
+            assert_eq!(ids, [2]);
+        }
         assert!(
             item(1, serde_json::json!({}))
                 .draft_pieces(&items)
