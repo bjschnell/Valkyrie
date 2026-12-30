@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { thenRan } from "../lib/bugSteps";
 import { age } from "../lib/time";
 import { STEP_LABEL, stepSays, stepState, stepsShown, type StepRow, type StepsOf } from "../lib/workSteps";
 import type { Item, StepProof, StepState, WorkStep } from "../proto";
@@ -90,7 +91,9 @@ function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; 
   const [open, setOpen] = useState(false);
   const { kind, stands } = row;
   const step = of?.steps.find((s) => s.id === stands?.step);
-  const others = (of?.steps ?? []).filter((s) => s.kind === kind && s.id !== stands?.step).reverse();
+  // The test that failed, and how the same command did since (#735).
+  const then = kind === "failing-test" ? thenRan(of?.steps ?? []) : null;
+  const others = (of?.steps ?? []).filter((s) => s.kind === kind && s.id !== stands?.step && s.id !== then?.step?.id).reverse();
   const answer = of?.answers.filter((a) => a.step === stands?.step).pop();
   const about = (s: WorkStep) =>
     [
@@ -109,6 +112,12 @@ function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; 
       <span>{STEP_LABEL[kind]}</span>
       <span className="work-step-says">{!stands ? "not reported" : step && stepSays(step)}</span>
       {stands && <span className="work-step-sub">{step ? about(step) : `${by(stands.by)} · ${age(stands.at * 1000, now)} ago`}</span>}
+      {then && (
+        <span className="work-step-sub">
+          <Mark state={then.state} /> {then.says}
+          {then.step && ` · ${about(then.step)}`}
+        </span>
+      )}
       {answer && (
         <span className="work-step-sub">
           you: {answer.approved ? "approved" : "changes wanted"}
@@ -130,6 +139,14 @@ function Step({ row, of, item, host, now }: { row: StepRow; of: StepsOf | null; 
       {more && open && (
         <div className="work-step-proof">
           {step && <Proof step={step} item={item} host={host} />}
+          {then?.step && (
+            <div className="work-step-earlier">
+              <p>
+                <Mark state={then.state} /> {then.says}
+              </p>
+              <Proof step={then.step} item={item} host={host} />
+            </div>
+          )}
           {others.map((s) => (
             <div key={s.id} className="work-step-earlier">
               <p>

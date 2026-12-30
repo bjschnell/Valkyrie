@@ -274,10 +274,23 @@ fn run(command: &[String]) -> StepProof {
         Err(_) => Vec::new(),
     };
     StepProof::Run {
-        command: command.join(" "),
+        command: command
+            .iter()
+            .map(|w| quoted(w))
+            .collect::<Vec<_>>()
+            .join(" "),
         exit,
         output: String::from_utf8_lossy(&bytes).into_owned(),
         ms: started.elapsed().as_millis() as u64,
+    }
+}
+
+/// `word` as a shell takes it back, so a command kept can be run again as it reads.
+fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    match !word.is_empty() && word.chars().all(plain) {
+        true => word.to_owned(),
+        false => format!("'{}'", word.replace('\'', r"'\''")),
     }
 }
 
@@ -340,6 +353,15 @@ pub async fn show(client: &Client, item: &Item, pieces: bool) -> Result<String> 
                 StepProof::Text { .. } | StepProof::Unknown => {}
             }
         }
+        if kind == StepKind::FailingTest
+            && let Some(then) = valkyrie_proto::bug_steps::then(&steps)
+        {
+            out += &format!("    {}", then.says());
+            if let Some(c) = then.step().and_then(|s| s.commit.as_deref()) {
+                out += &format!(" (at {})", &c[..c.len().min(7)]);
+            }
+            out.push('\n');
+        }
         if let Some(a) = answers.iter().rev().find(|a| a.step == step.id) {
             let word = if a.approved {
                 "approved"
@@ -378,6 +400,8 @@ mod tests {
         };
         assert_eq!(exit, Some(127));
         assert!(output.contains("/no/such/thing"));
+        let kept = ["sh", "-c", "it's; x", "a/b=c", ""].map(quoted).join(" ");
+        assert_eq!(kept, r"sh -c 'it'\''s; x' a/b=c ''");
     }
 
     #[test]

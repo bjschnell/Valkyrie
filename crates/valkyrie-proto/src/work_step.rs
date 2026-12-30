@@ -293,6 +293,10 @@ pub struct ItemSteps {
     /// Each kind recorded, in `StepKind::ALL`'s order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stands: Vec<StepStands>,
+    /// An agent couldn't reproduce it, and nothing was recorded since (backlog #735):
+    /// read it through `Item::unreproduced`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreproduced: Option<crate::bug_steps::Unreproduced>,
 }
 
 /// The record that speaks for `kind`: the newest, except that one whose command
@@ -505,6 +509,7 @@ mod tests {
             item.steps = Some(ItemSteps {
                 count: steps.len() as u32,
                 stands: standing(steps),
+                unreproduced: None,
             });
         };
         set(&mut item, &[run(1, StepKind::Tests, Some(0))]);

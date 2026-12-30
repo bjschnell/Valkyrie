@@ -6,6 +6,7 @@
 
 pub mod agent;
 pub mod backlog;
+pub mod bug_steps;
 pub mod chat;
 pub mod check_proof;
 pub mod client;
@@ -56,6 +57,7 @@ pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,
     NewItem, Priority, SessionWork, ShippedItem, WorkRole, order, session_work,
 };
+pub use bug_steps::Unreproduced;
 pub use chat::{
     CHAT_AGENTS, ChatMoveTo, ChatReply, ChatSettings, Moved, Origin, OriginKind, SessionKind,
     chat_command,

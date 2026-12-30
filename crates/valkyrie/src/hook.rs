@@ -134,7 +134,16 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
         .then(|| policy_block(&mut payload))
         .flatten();
     let block = if steered {
-        wrap_nudge(agent, &mut payload, block, my_turn)
+        let turn = std::cell::LazyCell::new(my_turn);
+        let stopped = event == "Stop" && polices(agent) && !reviewer;
+        let block = if stopped && valkyrie_tui::context_enabled() {
+            let backlog = valkyrie_proto::state_dir().join("backlog");
+            let backlog = valkyrie_context::backlog::Backlog::new(backlog);
+            crate::step_ask::join(&mut payload, block, *turn, my_item, &backlog)
+        } else {
+            block
+        };
+        wrap_nudge(agent, &mut payload, block, || *turn)
     } else {
         block
     };

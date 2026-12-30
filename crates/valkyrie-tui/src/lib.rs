@@ -14670,7 +14670,7 @@ mod tests {
         assert_eq!(asked(), 0);
         app.items[0].steps = Some(valkyrie_proto::ItemSteps {
             count: 1,
-            stands: Vec::new(),
+            ..Default::default()
         });
         app.backlog_facts().await;
         app.backlog_facts().await;

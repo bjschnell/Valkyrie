@@ -706,6 +706,7 @@ impl Registry {
             .collect();
         let mut moves = valkyrie_context::moves::live(&running);
         moves.extend(valkyrie_context::moves::drafts(&items));
+        valkyrie_context::unreproduced::add(&mut moves, &items, &running);
         // Stable: most urgent first, each kind in the order it came.
         moves.sort_by_key(|m| m.kind);
         moves

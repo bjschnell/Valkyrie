@@ -39,12 +39,25 @@ describe("an item's steps", () => {
     );
     expect(rows()).toEqual([
       "○Reproducenot reported",
-      "✓Failing testfailed, as it shouldclaude · 3m ago · at 41c9e02 · the branch has moved sinceyou: changes wanted: add a case",
+      "✓Failing testfailed, as it shouldclaude · 3m ago · at 41c9e02 · the branch has moved since· not seen passing yetyou: changes wanted: add a case",
       "·Testsreportedclaude · 3m ago",
     ]);
     expect(ticks()).toBe(1);
     // Nothing to open on what nobody reported.
     expect(screen.getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("show the test that failed with the same command passing since (#735)", async () => {
+    await open(
+      { count: 2, stands: [stands("failing-test", "passed", 1)] },
+      { steps: [step(1, "failing-test", { proof: [run(101, "one failed")] }), step(2, "failing-test", { proof: [run(0, "6 passed")], commit: "9d03fa1bbbb" })] },
+    );
+    expect(rows()[1]).toContain("failed, as it should");
+    expect(rows()[1]).toContain("✓ then passed, same command · claude · 3m ago · at 9d03fa1");
+    expect(ticks()).toBe(2);
+    await page.user.click(screen.getByRole("button", { name: /Failing test/ }));
+    expect([...document.querySelectorAll("pre")].map((p) => p.textContent)).toEqual(["one failed", "6 passed"]);
+    expect(document.body.textContent).not.toContain("shows no bug");
   });
 
   it("open to the command, its output and every earlier record", async () => {

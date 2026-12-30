@@ -5427,6 +5427,7 @@ html.with-tabs .offline-banner {
   overflow-wrap: anywhere;
 }
 
+.work-step-sub .work-step-mark,
 .work-step-proof .work-step-mark {
   display: inline-block;
 }

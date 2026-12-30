@@ -1237,6 +1237,9 @@ pub fn brief_with(
             ));
         }
     }
+    if item.kind == ItemKind::Bug {
+        text.push_str(crate::bug_brief::BUG);
+    }
     if item.notes.iter().any(ItemNote::in_brief) {
         // Written by the user, or by an agent on an earlier launch of this item.
         text.push_str("\nNotes from earlier work on this, oldest first:\n");
@@ -2488,7 +2491,11 @@ mod tests {
             ItemKind::Debt,
             ItemKind::Spike,
         ] {
-            assert!(is_brief(&brief(&mk(1, "Tidy up", kind), &[])), "{kind:?}");
+            let text = brief(&mk(1, "Tidy up", kind), &[]);
+            assert!(is_brief(&text), "{kind:?}");
+            // Only a bug's says how to record one (#735).
+            let bug = text.contains("failing-test --") && text.contains("reproduce --couldnt");
+            assert_eq!(bug, kind == ItemKind::Bug, "{text}");
         }
         assert!(!is_brief("Fix this bug: the tab title eats a letter"));
         assert_eq!(

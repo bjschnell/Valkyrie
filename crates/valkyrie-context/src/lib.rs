@@ -4,6 +4,7 @@
 
 pub mod backlog;
 pub mod blocker;
+pub mod bug_brief;
 pub mod chain;
 mod check_proof;
 pub mod comments;
@@ -43,8 +44,10 @@ pub mod search;
 pub mod served;
 pub mod skill;
 pub mod stale;
+pub mod step_asks;
 pub mod steps;
 pub mod tutor;
+pub mod unreproduced;
 pub mod usage;
 pub mod wiki;
 pub mod work_steps;
