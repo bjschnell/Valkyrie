@@ -1,0 +1,9 @@
+[
+  {"name": "what holds work up comes first, a move above a live prompt", "rows": [{"key": "prompt", "session": true, "since": 1}, {"key": "merge", "since": 9, "holds": 2}], "want": ["merge", "prompt"]},
+  {"name": "among those, the longest waiting, not the one holding most", "rows": [{"key": "new", "since": 9, "holds": 5}, {"key": "old", "session": true, "since": 3, "holds": 1}], "want": ["old", "new"]},
+  {"name": "then sessions before moves, however long the move has waited", "rows": [{"key": "ship", "since": 1}, {"key": "stuck", "session": true, "state": "blocked", "since": 5}], "want": ["stuck", "ship"]},
+  {"name": "sessions by their wait, not by what they wait for", "rows": [{"key": "prompt", "session": true, "since": 8}, {"key": "blocked", "session": true, "state": "blocked", "since": 5}, {"key": "stopped", "session": true, "state": "interrupted", "since": 2}], "want": ["stopped", "blocked", "prompt"]},
+  {"name": "moves by their wait, not by kind", "rows": [{"key": "approve", "kind": "approve", "since": 7}, {"key": "merge", "kind": "merge", "since": 2}], "want": ["merge", "approve"]},
+  {"name": "a move two sessions share waits since the first said it", "rows": [{"key": "one", "since": 5}, {"key": "two", "since": 9, "first": 3}], "want": ["two", "one"]},
+  {"name": "another host's rows go by the same rule", "rows": [{"key": "home", "session": true, "since": 5}, {"key": "far", "session": true, "since": 2, "far": true}, {"key": "far-merge", "since": 9, "far": true, "holds": 1}], "want": ["far-merge", "far", "home"]}
+]

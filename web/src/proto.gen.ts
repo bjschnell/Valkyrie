@@ -550,7 +550,7 @@ away: boolean, by: DigestGroup,
  */
 entries: Array<DigestEntry>, 
 /**
- * What only you can do, most urgent first (backlog #358).
+ * What only you can do (backlog #358), as `needs_order` has it.
  */
 moves?: Array<Move>, 
 /**
@@ -1701,10 +1701,19 @@ marks?: Array<string>,
 /**
  * Its most recent session's last activity (ms).
  */
-last_ms: number, };
+last_ms: number, 
+/**
+ * When it began to wait (ms), if that's before `last_ms`: another session had
+ * said it already (backlog #758).
+ */
+since_ms?: number | null, 
+/**
+ * How many unfinished items wait behind it (`held_up`).
+ */
+holds?: number, };
 
 /**
- * What kind of move is on you, declared most urgent first (doc 14 §4).
+ * What kind of move is on you (doc 14 §4).
  */
 export type MoveKind = "answer" | "approve" | "fix_ci" | "merge" | "ship" | "accept" | "other";
 
@@ -2195,7 +2204,11 @@ wrap?: Wrap | null,
 /**
  * Where its work is, checked (`SessionInfo::work`).
  */
-work?: Work | null, };
+work?: Work | null, 
+/**
+ * How many unfinished items wait behind the one it's on (`held_up`).
+ */
+holds?: number, };
 
 /**
  * The latest reading, from whichever Claude session last drew its status line.

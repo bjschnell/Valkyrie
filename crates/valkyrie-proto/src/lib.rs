@@ -55,7 +55,8 @@ pub use agent::{
     StepAction,
 };
 pub use backlog::{
-    Feature, TreeRow, chain_after, feature_of, features, merge_after, start_first, tree_parent,
+    Feature, TreeRow, chain_after, feature_of, features, held_up, holding_up, merge_after,
+    needs_order, start_first, tree_parent,
 };
 pub use backlog::{
     Item, ItemChange, ItemFacts, ItemKind, ItemLaunch, ItemNote, ItemStatus, KeptItem, LaunchOffer,

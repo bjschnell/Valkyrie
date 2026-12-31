@@ -190,23 +190,14 @@ pub fn queued(s: &AgentStatus) -> bool {
     }
 }
 
-fn rank(state: AgentState) -> u8 {
-    match state {
-        AgentState::NeedsInput => 0,
-        AgentState::Blocked => 1,
-        AgentState::ReviewReady => 2,
-        AgentState::Interrupted | AgentState::Stale => 3,
-        AgentState::Paused
-        | AgentState::Working
-        | AgentState::Idle
-        | AgentState::Exited
-        | AgentState::Unknown => 4,
-    }
-}
-
-/// Ranked: needs input > blocked > done > interrupted/stale; oldest first, then by id.
+/// What holds other work up first, then the longest waiting (`needs_order`), then by id.
 pub fn sort_queue(items: &mut [QueueItem]) {
-    items.sort_by_key(|i| (rank(i.status.state), i.status.since_ms, i.session));
+    items.sort_by_key(|i| {
+        (
+            valkyrie_proto::needs_order(i.holds, true, i.status.since_ms),
+            i.session,
+        )
+    });
 }
 
 #[cfg(test)]
@@ -218,6 +209,7 @@ mod tests {
         status.state = state;
         status.seen = false;
         QueueItem {
+            holds: 0,
             session,
             name: String::new(),
             auto_name: false,
@@ -231,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn ranks_by_state_then_age_then_id() {
+    fn what_holds_work_up_first_then_age_then_id() {
         let mut items = vec![
             item(1, AgentState::ReviewReady, 5),
             item(2, AgentState::NeedsInput, 9),
@@ -240,9 +232,10 @@ mod tests {
             item(5, AgentState::Blocked, 7),
             item(6, AgentState::Interrupted, 1),
         ];
+        items[1].holds = 1;
         sort_queue(&mut items);
         let order: Vec<u32> = items.iter().map(|i| i.session).collect();
-        assert_eq!(order, [4, 2, 5, 1, 3, 6]);
+        assert_eq!(order, [2, 3, 6, 4, 1, 5]);
     }
 
     #[test]

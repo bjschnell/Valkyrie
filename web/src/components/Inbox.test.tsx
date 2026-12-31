@@ -106,6 +106,25 @@ describe("with nothing going", () => {
   });
 });
 
+describe("what waits behind", () => {
+  it("is on the card and the row, which come first (#758)", async () => {
+    await open({
+      sessions: [agent(1), agent(2)],
+      queue: [waits(1), { ...waits(2), holds: 1 }],
+      moves: [move("ship", "ship #4", { to: "item", id: 4 }), move("merge", "merge PR #9", { to: "pr", url: "https://x/9" }, { holds: 2, since_ms: NOON - 7_200_000 })],
+    });
+    const names = [...section("Needs you")!.querySelectorAll(".card-name, .attn-row .row-name")].map((e) => e.textContent);
+    const card2 = card(names[1]!);
+    expect(names[0]).toBe("merge PR #9");
+    expect(names[3]).toBe("ship #4");
+    expect(card2.textContent).toContain("holding up 1 piece");
+    expect(card(names[2]!).textContent).not.toContain("holding up");
+    expect(row("merge PR #9").textContent).toContain("holding up 2 pieces · login page");
+    // Its age is how long it has waited.
+    expect(row("merge PR #9").querySelector(".row-age")!.textContent).toBe("2h");
+  });
+});
+
 describe("a session's row", () => {
   it("says how it is and what it last said, and opens it", async () => {
     await open({

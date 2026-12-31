@@ -397,6 +397,7 @@ mod tests {
 
     fn item(session: SessionId, seq: u64) -> QueueItem {
         QueueItem {
+            holds: 0,
             session,
             name: format!("proj{session}"),
             auto_name: false,

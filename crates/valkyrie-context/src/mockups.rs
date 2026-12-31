@@ -23,6 +23,8 @@ pub fn waiting(items: &[Item]) -> Vec<Move> {
             from: Vec::new(),
             marks: Vec::new(),
             last_ms: m.at * 1000,
+            since_ms: None,
+            holds: 0,
         })
     };
     items.iter().filter_map(row).collect()
@@ -46,8 +48,8 @@ pub fn add(moves: &mut Vec<Move>, items: &[Item], running: &[Running]) {
             });
         *moves = rest;
         for m in its {
+            row.joined_by(m.since(), m.last_ms);
             row.from.extend(m.from);
-            row.last_ms = row.last_ms.max(m.last_ms);
         }
         row.from.dedup();
         moves.push(row);
@@ -330,6 +332,8 @@ mod tests {
             ..Default::default()
         };
         let says = |text: &str, from: &str| Move {
+            since_ms: None,
+            holds: 0,
             kind: MoveKind::Other,
             text: text.into(),
             what: String::new(),

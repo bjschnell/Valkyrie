@@ -638,11 +638,9 @@ impl Registry {
 
     fn compute_queue(&self) -> Vec<QueueItem> {
         use valkyrie_proto::AgentState as S;
-        // Read once, and only when a session stopped partway.
-        let led = std::cell::LazyCell::new(|| {
-            let items = self.backlog.locked().load();
-            self.led(&items)
-        });
+        let backlog = self.backlog.locked().load();
+        // Only when a session stopped partway.
+        let led = std::cell::LazyCell::new(|| self.led(&backlog));
         let mut items: Vec<QueueItem> = self
             .listed()
             .iter()
@@ -671,6 +669,9 @@ impl Registry {
                 !matches!(info.status.state, S::Interrupted | S::Stale) || !led.contains(&info.id)
             })
             .map(|(info, _, flag)| QueueItem {
+                holds: self
+                    .item_of_in(&backlog, info.id)
+                    .map_or(0, |i| valkyrie_proto::held_up(&[&i], &backlog)),
                 flag,
                 session: info.id,
                 name: info.name,
@@ -733,8 +734,10 @@ impl Registry {
         valkyrie_context::refine::add(&mut moves, &items, &running, self.boot);
         valkyrie_context::unreproduced::add(&mut moves, &items, &running);
         valkyrie_context::mockups::add(&mut moves, &items, &running);
-        // Stable: most urgent first, each kind in the order it came.
-        moves.sort_by_key(|m| m.kind);
+        valkyrie_context::moves::rank(&mut moves, &items, |key| {
+            let on = running.iter().find(|r| r.key == key)?.item.as_ref()?;
+            items.iter().find(|i| i.id == on.id)
+        });
         moves
     }
 
