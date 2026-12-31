@@ -317,6 +317,9 @@ pub enum Outcome {
 #[derive(Default)]
 pub struct Graphics {
     open: Option<Open>,
+    /// The attached terminal said it draws none: a query gets no answer, which is
+    /// how a program learns that from a real one.
+    pub none: bool,
 }
 
 struct Open {
@@ -350,6 +353,9 @@ impl Graphics {
         }
         // A new command abandons a transmission left unfinished.
         self.open = None;
+        if self.none && c.action == b'q' {
+            return Vec::new();
+        }
         let open = Open {
             data: quiet(cmd),
             first: c,
@@ -618,6 +624,11 @@ mod tests {
             handle(&mut g, "i=31,s=1,v=1,a=q,t=d,f=24;AAAA"),
             [reply("\x1b_Gi=31;OK\x1b\\")]
         );
+        // Silence where the terminal draws none, and only for the question.
+        g.none = true;
+        assert!(handle(&mut g, "i=31,s=1,v=1,a=q,t=d,f=24;AAAA").is_empty());
+        assert_eq!(handle(&mut g, "a=T,i=4;AAAA").len(), 2);
+        g.none = false;
         let shm = handle(&mut g, "i=9,a=q,t=s;AAAA");
         assert!(matches!(&shm[..], [Outcome::Reply(r)] if r.starts_with(b"\x1b_Gi=9;EINVAL")));
         assert!(handle(&mut g, "i=1,a=q,q=2;AAAA").is_empty());

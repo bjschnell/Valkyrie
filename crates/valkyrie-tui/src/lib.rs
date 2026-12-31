@@ -28,6 +28,9 @@ mod job_proposals;
 mod jobs;
 mod keys;
 mod keysheet;
+// Its drawing half waits for the picture view (backlog #771).
+#[allow(dead_code)]
+mod kitty;
 mod links;
 mod markdown;
 mod memory;
@@ -452,6 +455,10 @@ struct App {
     watch: Option<watch::Page>,
     /// The Docs page is open (`D` on the home screen).
     docs: Option<docs::Page>,
+    /// The terminal's answers to whether it draws pictures (backlog #771), and the
+    /// last one: `None` until it says.
+    answers: kitty::Answers,
+    draws: Option<bool>,
     /// The docs a session wrote, read beside its panes (`D` in tab mode, or a
     /// click on a mention of one; backlog #311).
     beside: Option<Beside>,
@@ -706,6 +713,8 @@ impl App {
             reports: Vec::new(),
             watch: None,
             docs: None,
+            answers: kitty::Answers::default(),
+            draws: None,
             beside: None,
             docs_on: DocsOn::Home,
             wiki: None,
@@ -769,6 +778,7 @@ impl App {
         anim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         self.daemon = self.client.hello_as(ClientBuild::this("tui")).await.ok();
         self.report_cell(None);
+        self.ask_draws();
         if let Err(e) = self.client.watch_queue().await {
             self.status = format!("queue unavailable: {e:#}");
         }
@@ -809,6 +819,10 @@ impl App {
             tokio::select! {
                 bytes = stdin.recv() => match bytes {
                     Some(bytes) => {
+                        let bytes = self.take_answers(bytes);
+                        if bytes.is_empty() {
+                            continue;
+                        }
                         if is_you(&bytes) && here_at.is_none_or(|t| t.elapsed() >= HERE_EVERY) {
                             let _ = self.client.here();
                             here_at = Some(Instant::now());
@@ -8813,7 +8827,37 @@ impl App {
         if let Some((width, height)) = cell_pixels() {
             let _ = self.client.cell_pixels(session, width, height);
         }
+        self.report_draws();
         self.report_colors(session);
+    }
+
+    /// Asks the terminal whether it draws pictures: `take_answers` hears it.
+    fn ask_draws(&mut self) {
+        let mut out = term::outer();
+        if write!(out, "{}", kitty::ask())
+            .and_then(|()| out.flush())
+            .is_ok()
+        {
+            self.answers.asking();
+        }
+    }
+
+    /// `bytes` as typed, without what the terminal answered.
+    fn take_answers(&mut self, bytes: Vec<u8>) -> Vec<u8> {
+        let (typed, said) = self.answers.take(bytes);
+        if said.is_some() {
+            self.draws = said;
+            self.report_draws();
+        }
+        typed
+    }
+
+    /// Tells the daemon what the terminal said, for the programs in its sessions: one
+    /// of them may be a valk on another machine, asking the same.
+    fn report_draws(&self) {
+        if let Some(draws) = self.draws {
+            let _ = self.client.term_images(draws);
+        }
     }
 
     /// Tells the daemon what colors sessions are drawn with, so a program that asks

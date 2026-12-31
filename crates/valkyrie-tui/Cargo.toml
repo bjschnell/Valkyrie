@@ -17,7 +17,7 @@ base64 = "0.23"
 unicode-width = "0.2"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 jiff = "1.0"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
 [dev-dependencies]

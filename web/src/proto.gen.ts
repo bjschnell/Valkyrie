@@ -156,6 +156,7 @@ client?: ClientBuild | null, }
   | { "t": "presence", req: number, }
   | { "t": "resize", session: number, size: Size, }
   | { "t": "cell_pixels", session: number | null, width: number, height: number, }
+  | { "t": "term_images", draws: boolean, }
   | { "t": "term_colors", session: number | null, colors: TermColors | null, }
   | { "t": "hook", session: number, agent: string, 
 /**
@@ -215,6 +216,7 @@ take?: boolean, branch?: string | null, pr?: string | null, }
   | { "t": "item_steps", req: number, id: number, }
   | { "t": "answer_step", req: number, id: number, step: number, approved: boolean, comment: string, }
   | { "t": "step_image", req: number, id: number, name: string, }
+  | { "t": "read_step_image", req: number, id: number, name: string, }
   | { "t": "answer_launch", req: number, project: string, id: number, launch: boolean, }
   | { "t": "supervisor_log", req: number, }
   | { "t": "supervisor_watch", req: number, }
@@ -315,6 +317,7 @@ stop: boolean, }
   | { "t": "show_pictures", req: number, session: number, show: Array<NewPicture>, }
   | { "t": "pictures", req: number, session: number, }
   | { "t": "picture_file", req: number, session: number, id: number, }
+  | { "t": "read_picture", req: number, session: number, id: number, }
   | { "t": "open_doc", req: number, key: string, }
   | { "t": "docs_seen", req: number, at: number, }
   | { "t": "doc_comments", req: number, key: string, }
@@ -2382,6 +2385,7 @@ layouts: Array<Pane>, }
  */
 chat_host?: string | null, }
   | { "t": "text", text: string, }
+  | { "t": "bytes", data: string, }
   | { "t": "doctor", findings: Array<Finding>, fixed?: Array<string>, }
   | { "t": "pr_review", review: PrReview, }
   | { "t": "notified", watchers: number, }
