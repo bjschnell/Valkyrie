@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The app around its pages: which address shows what, on which layout, and the
 // keys that work from anywhere.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { agent, closePage, fireEvent, NOON, openPage, screen, type Page, type Size } from "./screen.testkit";
 import { item } from "./store.testkit";
@@ -39,6 +39,9 @@ const heading = () => document.querySelector("h1")?.textContent;
 const pane = () => document.querySelector(".split-pane");
 const dialog = (name: string) => screen.queryByRole("dialog", { name });
 
+// The first import reads and compiles the whole app, which is slow with coverage
+// on a busy machine: not on the first test's clock.
+beforeAll(async () => void (await import("./App")), 60_000);
 beforeEach(() => {
   // The browser's own: these pages only draw into it.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -62,14 +65,12 @@ describe("each address", () => {
     ["#/nowhere", "Home", "Home"],
   ];
 
-  it("shows its page, in its section", async () => {
+  // A test each: one that times out keeps running, and breaks those after it.
+  it.each(PAGES)("%s shows its page, in its section", async (hash, title, where) => {
     await open({ size: "desktop" });
-    const wrong: string[] = [];
-    for (const [hash, title, where] of PAGES) {
-      await go(hash);
-      if (section() !== where || (title && !page.text().includes(title))) wrong.push(`${hash}: ${section()}, ${heading()}`);
-    }
-    expect(wrong).toEqual([]);
+    await go(hash);
+    expect(section()).toBe(where);
+    expect(page.text()).toContain(title);
   });
 
   it("is headed by its section's name on every tab", async () => {
