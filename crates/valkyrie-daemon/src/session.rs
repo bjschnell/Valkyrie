@@ -1109,7 +1109,8 @@ impl Session {
     /// not filed yet, is a failure that says `why`.
     pub fn time_out(self: &Arc<Self>, why: String) {
         self.state.locked().run.killed = Some(why);
-        self.kill();
+        // Not `kill`: nobody closed it, so its exit still counts as a stop.
+        self.hang_up();
     }
 
     /// SIGKILL now, for a killed session that must not outlive a handoff unreaped.
@@ -2303,10 +2304,23 @@ impl Session {
         }
     }
 
+    /// Closes the session: ends its program, and logs that it was closed, since the
+    /// exit that follows can look like a crash (a program that dies of the hangup
+    /// is reported as exit code 1, backlog #777). Returns at once.
+    pub fn kill(self: &Arc<Self>) {
+        {
+            let mut state = self.state.locked();
+            if state.exited.is_none() {
+                state.log(now_ms(), "close", json!({}));
+            }
+        }
+        self.hang_up();
+    }
+
     /// SIGHUP the program's whole process group (it is a session leader, so this
     /// includes background jobs), then SIGKILL after a grace period. Returns at once.
     #[cfg(unix)]
-    pub fn kill(self: &Arc<Self>) {
+    fn hang_up(self: &Arc<Self>) {
         let Some(pid) = self.pid else { return };
         if !self.signal_group(pid, libc::SIGHUP) {
             return;
@@ -2333,7 +2347,7 @@ impl Session {
     /// Ends the program's job: it and everything it started. Windows has no
     /// hangup to send first.
     #[cfg(windows)]
-    pub fn kill(self: &Arc<Self>) {
+    fn hang_up(self: &Arc<Self>) {
         if !self.exited() {
             self.pty.kill();
         }

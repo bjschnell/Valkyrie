@@ -2167,6 +2167,65 @@ fn upgrade_survives_a_lost_transcript_and_finishes_pending_kills() {
     }
 }
 
+/// Backlog #777: the pty reports an agent that dies of the hangup as exit code 1,
+/// so closing its tab counted as a stop, the same as a crash.
+#[test]
+fn closing_a_tab_is_no_stop_but_a_crash_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start("close-stop");
+    // Stand-in Claudes that don't catch SIGHUP: one stays, one fails by itself.
+    let new = |name: &str, then: &str| {
+        let bin = d.dir.join(name);
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(&claude, format!("#!/bin/sh\nprintf '❯ '\n{then}\n")).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = d.ok(&["new", "--", claude.to_str().unwrap()]);
+        out.trim().to_owned()
+    };
+    // The session's event log once it holds its exit's state line.
+    let ended = |id: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = std::fs::read_dir(d.dir.join("valkyrie/sessions"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| {
+                    p.to_string_lossy()
+                        .ends_with(&format!("-{id}.events.jsonl"))
+                })
+                .map(|p| std::fs::read_to_string(p).unwrap())
+                .unwrap_or_default();
+            if log.contains("exited with code 1") {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "session {id} never ended:\n{log}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let crashed = new("crashed", "exit 1");
+    ended(&crashed);
+    // Closing its tab afterwards doesn't take the crash back.
+    d.ok(&["kill", &crashed]);
+    let closed = new("closed", "exec sleep 1000");
+    d.wait_for(&["dump", &closed], "❯");
+    d.ok(&["kill", &closed]);
+    ended(&closed);
+
+    let pings: serde_json::Value = serde_json::from_str(&d.ok(&["pings", "--json"])).unwrap();
+    let stops: Vec<&str> = pings["pings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["kind"] == "blocked")
+        .map(|p| p["session"].as_str().unwrap().rsplit_once('-').unwrap().1)
+        .collect();
+    assert_eq!(stops, [crashed.as_str()], "{pings:#}");
+}
+
 /// Review finding: killed sessions were kept alive by the handoff's kill list, so each
 /// kill leaked its PTY fds and writer thread. A killed, reaped session must free them.
 #[test]

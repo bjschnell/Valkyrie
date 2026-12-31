@@ -220,8 +220,12 @@ impl Ping {
 const BACKGROUND: &str = "background work still running";
 
 /// The summary the tracker gives an agent that was hung up on (128 + SIGHUP): you
-/// closed its tab, or its daemon went. Nothing waits on you.
+/// closed its tab, or its daemon went. Nothing waits on you. A log with a `close`
+/// line says so whatever the code.
 const HUNG_UP: &str = "exited with code 129";
+
+/// How the tracker's summary of any failed exit starts.
+const EXITED: &str = "exited with code ";
 
 /// The number of the pull request a PR poll flag is about: `12` in "CI red on
 /// PR #12: lint".
@@ -300,6 +304,8 @@ fn read_log(
     // blocked. Up to backlog #302 the daemon raised them all again on every poll
     // when a session had several red ones.
     let mut flags: HashMap<String, String> = HashMap::new();
+    // The session was closed: its exit is no stop, whatever its code (backlog #777).
+    let mut closed = false;
     // The agent wrapped up since your last prompt.
     let mut wrapped = false;
     // The `WORKED` ping of a turn the hook just nudged, for the stop after it.
@@ -370,6 +376,7 @@ fn read_log(
                     });
                 }
             }
+            "close" => closed = true,
             "wrap" => wrapped = !line["wrap"].is_null(),
             "check" if t >= since_ms => {
                 let marks: Vec<&str> = line["marks"]
@@ -457,7 +464,13 @@ fn read_log(
                         .find(|k| Some(**k) == ask)
                         .copied()
                         .unwrap_or("input"),
-                    (Some("blocked"), _) if reflag || summary == HUNG_UP => continue,
+                    (Some("blocked"), _)
+                        if reflag
+                            || summary == HUNG_UP
+                            || (closed && summary.starts_with(EXITED)) =>
+                    {
+                        continue;
+                    }
                     (Some("blocked"), _) => "blocked",
                     (Some("review_ready"), _) => "turn ended",
                     _ => continue,
