@@ -4861,13 +4861,15 @@ html.with-tabs .offline-banner {
 
 .seg.lane-switch {
   width: auto;
-  flex-wrap: nowrap;
   margin-bottom: var(--space-3);
 }
 
+/* Little at the sides, so the four fit across a 320px phone (#780); larger text
+   wraps them. Where there's room, they grow into it. */
 .lane-switch .seg-item {
   flex: 1;
   justify-content: center;
+  padding-inline: var(--space-1);
   min-height: 36px;
 }
 
