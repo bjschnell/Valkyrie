@@ -202,17 +202,25 @@ impl Setup {
     /// Waits until the daemon's list of sessions to bring back has `name`.
     pub fn saved(&self, name: &str) {
         let since = Instant::now();
-        let state = self.dir.join("state/valkyrie");
-        while !std::fs::read_dir(&state).unwrap().flatten().any(|f| {
-            f.file_name().to_string_lossy().starts_with("restore")
-                && std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains(name))
-        }) {
+        while !self.has_saved(name) {
             assert!(
                 since.elapsed() < Duration::from_secs(20),
                 "{name} not saved"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Whether the daemon's list of sessions to bring back has `name`. The file it's
+    /// written to first, `restore-….json.tmp-<pid>`, isn't the list yet.
+    pub fn has_saved(&self, name: &str) -> bool {
+        let state = self.dir.join("state/valkyrie");
+        std::fs::read_dir(&state).unwrap().flatten().any(|f| {
+            let file = f.file_name().to_string_lossy().into_owned();
+            file.starts_with("restore")
+                && file.ends_with(".json")
+                && std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains(name))
+        })
     }
 
     /// The gigabytes free of a 1000 GB disk, from the daemon's next look.
