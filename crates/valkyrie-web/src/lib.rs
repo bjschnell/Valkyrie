@@ -364,6 +364,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/dirs", get(dirs_route))
         .route("/api/review/{session}", get(review_route))
         .route("/api/step-image/{item}/{name}", get(step_image))
+        .route("/api/picture/{session}/{id}", get(picture))
+        .route("/picture-frame", get(picture_frame))
         .route("/api/upload", post(upload))
         .route("/api/themes", get(themes_route))
         .route("/themes/{key}/{name}/{*rest}", get(theme_file))
@@ -375,6 +377,10 @@ fn router(app: Arc<App>) -> Router {
         .route(
             "/hosts/{host}/api/step-image/{item}/{name}",
             get(host_proxy_step_image),
+        )
+        .route(
+            "/hosts/{host}/api/picture/{session}/{id}",
+            get(host_proxy_picture),
         )
         .route("/hosts/{name}/api/upload", post(host_proxy_upload))
         .route("/api/watching", get(watching_route))
@@ -396,6 +402,7 @@ pub(crate) fn host_router(app: Arc<App>) -> Router {
         .route("/api/hello", get(host_hello))
         .route("/api/review/{session}", get(host_review))
         .route("/api/step-image/{item}/{name}", get(host_step_image))
+        .route("/api/picture/{session}/{id}", get(host_picture))
         .route("/api/upload", post(host_upload))
         .route("/ws", get(host_ws))
         .with_state(app)
@@ -499,6 +506,18 @@ async fn host_step_image(
         return unpaired();
     }
     step_image_of(&app, item, name).await
+}
+
+/// `/api/picture/{session}/{id}` over the host listener (backlog #744).
+async fn host_picture(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path((session, id)): Path<(valkyrie_proto::SessionId, u32)>,
+) -> Response {
+    if host_device(&app, &headers).is_none() {
+        return unpaired();
+    }
+    picture_of(&app, session, id).await
 }
 
 /// `/api/upload` over the host listener (backlog #494): the file lands on this
@@ -954,6 +973,71 @@ async fn step_image_of(app: &App, item: u32, name: String) -> Response {
     }
 }
 
+/// A picture or page an agent showed in a session (backlog #744).
+async fn picture(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path((session, id)): Path<(valkyrie_proto::SessionId, u32)>,
+) -> Response {
+    if device(&app, &headers).is_none() {
+        return unpaired();
+    }
+    picture_of(&app, session, id).await
+}
+
+/// The daemon says where its copy is. A page goes as plain text: nothing at an
+/// address of this server runs what an agent wrote. The app hands the text to
+/// [`picture_frame`], which does.
+async fn picture_of(app: &App, session: valkyrie_proto::SessionId, id: u32) -> Response {
+    use valkyrie_context::pictures::MAX_BYTES;
+    let client = match valkyrie_proto::client::Client::connect(&app.socket).await {
+        Ok((client, _pushes)) => client,
+        Err(e) => return failed(StatusCode::BAD_GATEWAY, format!("daemon: {e:#}")),
+    };
+    let path = match client.picture_file(session, id).await {
+        Ok(path) => path,
+        Err(e) => return failed(StatusCode::NOT_FOUND, format!("{e:#}")),
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_BYTES), &mut bytes).ok()?;
+        Some(bytes)
+    });
+    let Ok(Some(bytes)) = read.await else {
+        return failed(StatusCode::NOT_FOUND, "the picture is gone");
+    };
+    match valkyrie_context::work_steps::image_type(&bytes) {
+        Some(kind) => theme_response(&format!("image.{kind}"), bytes),
+        None => theme_response("page.txt", bytes),
+    }
+}
+
+/// Where a page an agent showed runs: a frame with an origin of its own, so not the
+/// app's page, storage or token, and no network. It holds nothing itself and takes
+/// the page's text from the app around it, once. Writing the page into it keeps this
+/// policy, and the app's own (`default-src 'self'`) keeps the frame from leaving.
+const PICTURE_FRAME: &str = "<!doctype html><script>\
+addEventListener('message',function on(e){\
+if(e.source!==parent||typeof e.data!=='string')return;\
+removeEventListener('message',on);\
+document.open();document.write(e.data);document.close()});\
+parent.postMessage('picture-frame','*')</script>";
+
+const PICTURE_FRAME_POLICY: &str = "sandbox allow-scripts allow-forms allow-modals; \
+     default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; \
+     style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; \
+     font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+
+async fn picture_frame() -> Response {
+    let mut response = theme_response("frame.html", PICTURE_FRAME.into());
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PICTURE_FRAME_POLICY),
+    );
+    response
+}
+
 #[derive(Deserialize)]
 struct UploadQuery {
     name: String,
@@ -1351,6 +1435,22 @@ async fn host_proxy_step_image(
     far_answer(&host, at, hostproxy::get(at, &path, &token).await)
 }
 
+/// `/hosts/{host}/api/picture/{session}/{id}` (backlog #744): one shown in a far
+/// session.
+async fn host_proxy_picture(
+    State(app): State<Arc<App>>,
+    Path((host, session, id)): Path<(String, valkyrie_proto::SessionId, u32)>,
+    headers: HeaderMap,
+) -> Response {
+    let at = match far_for_browser(&app, &host, &headers).await {
+        Ok(at) => at,
+        Err(res) => return *res,
+    };
+    let token = far_token_header(&headers);
+    let path = format!("/api/picture/{session}/{id}");
+    far_answer(&host, at, hostproxy::get(at, &path, &token).await)
+}
+
 /// `/hosts/{name}/api/upload` (backlog #494): a file for a far session's
 /// agent, saved on that host, whose path comes back. The far host checks its
 /// own token and keeps its own size limit; this one only stops a body too big
@@ -1489,6 +1589,7 @@ fn allowed(msg: &ClientMsg) -> bool {
             | ClientMsg::WriteDoc { .. }
             | ClientMsg::EditDoc { .. }
             | ClientMsg::DocsRoot { root: Some(_), .. }
+            | ClientMsg::ShowPictures { .. }
     )
 }
 
@@ -2906,6 +3007,13 @@ mod tests {
                 name: "mail".into(),
                 retry: false,
             },
+        }));
+        // What an agent showed: a device looks, and names no file on this machine.
+        assert!(allowed(&ClientMsg::Pictures { req: 1, session: 1 }));
+        assert!(!allowed(&ClientMsg::ShowPictures {
+            req: 1,
+            session: 1,
+            show: Vec::new(),
         }));
         // A session's files: a device already sees the Review page.
         assert!(allowed(&ClientMsg::SessionFiles {

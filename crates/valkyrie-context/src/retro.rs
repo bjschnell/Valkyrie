@@ -68,6 +68,11 @@ const ERROR_WORDS: &[&str] = &[
     "unable",
 ];
 
+/// The [`ERROR_WORDS`] a program says of what it was asked for (`ls: cannot access
+/// x`), and the openings that look like a program's name but aren't one.
+const OWN_WORDS: &[&str] = &["cannot", "can't", "denied", "not found", "no such"];
+const NOT_PROGRAMS: &[&str] = &["warning", "note", "hint", "help"];
+
 /// What refusing a call looks like in its result.
 /// Prefixes, matched at the start of the result.
 const REFUSED: &[&str] = &[
@@ -84,6 +89,9 @@ pub struct Moment {
     pub input: String,
     /// The error's first lines.
     pub error: String,
+    /// Whether `error` is likely only what a chain of commands printed: nothing
+    /// in it reads like an error, and which command wrote it isn't known.
+    pub printed: bool,
     /// The next call of the same tool that worked, in brief; `None` when nothing
     /// has yet.
     pub then: Option<String>,
@@ -174,6 +182,9 @@ pub(crate) fn moments_in(events: &[(usize, Value)]) -> Vec<Moment> {
         let Some(error) = first_lines(error) else {
             continue;
         };
+        let printed = !refused
+            && input["command"].as_str().is_some_and(is_chain)
+            && error_line(&error.lines().collect::<Vec<_>>()).is_none();
         let call = brief(input);
         // What worked next: the same program first, else the same tool.
         let worked = |(next_id, next_tool, ..): &&(String, String, Value, usize)| {
@@ -195,6 +206,7 @@ pub(crate) fn moments_in(events: &[(usize, Value)]) -> Vec<Moment> {
             tool: tool.clone(),
             input: call,
             error,
+            printed,
             then,
             refused,
             id: id.clone(),
@@ -256,25 +268,44 @@ pub(crate) fn first_lines(error: &str) -> Option<String> {
     Some(extract::clip(&text.join("\n"), MAX_ERROR))
 }
 
-/// The line an error starts at: the first that starts one, else the first that
-/// reads like one.
+/// The line an error starts at: the first that starts one, else the first where a
+/// program says what it couldn't do, else the first that reads like one. What a
+/// line quotes doesn't count: a command printed before the failure may name
+/// errors it looks for (`grep "panicked"`, #439).
 fn error_line(lines: &[&str]) -> Option<usize> {
-    let lower: Vec<String> = lines.iter().map(|l| l.to_lowercase()).collect();
-    lower
+    let plain: Vec<String> = lines.iter().map(|l| unquote(&l.to_lowercase())).collect();
+    plain
         .iter()
         .position(|l| ERROR_STARTS.iter().any(|w| l.contains(w)))
         .or_else(|| {
-            lower.iter().position(|l| {
-                ERROR_WORDS.iter().any(|w| {
-                    l.match_indices(w).any(|(at, _)| {
-                        let before = l[..at].chars().next_back();
-                        let after = l[at + w.len()..].chars().next();
-                        !before.is_some_and(char::is_alphanumeric)
-                            && !after.is_some_and(char::is_alphanumeric)
-                    })
-                })
-            })
+            lines
+                .iter()
+                .zip(&plain)
+                .position(|(line, l)| names_program(line) && has_word(l, OWN_WORDS))
         })
+        .or_else(|| plain.iter().position(|l| has_word(l, ERROR_WORDS)))
+}
+
+/// Whether `line` opens as a program's own message does: `sed: `, `/bin/bash: `.
+fn names_program(line: &str) -> bool {
+    line.split_once(": ").is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !NOT_PROGRAMS.contains(&name)
+            && !name.contains(|c: char| {
+                !(c.is_ascii_lowercase() || c.is_ascii_digit() || "/._-+".contains(c))
+            })
+    })
+}
+
+/// Whether `text` has one of `words`, not as part of a longer word.
+fn has_word(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| {
+        text.match_indices(w).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + w.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    })
 }
 
 /// A tool call in brief: a shell command, the file an edit touched, or its input.
@@ -286,6 +317,12 @@ pub(crate) fn brief(input: &Value) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     // Redacted whole, then clipped: a clip could split a secret from its name.
     extract::clip(&extract::redact(&text), MAX_INPUT)
+}
+
+/// Whether a shell command runs several, one after another (a pipe is one).
+fn is_chain(command: &str) -> bool {
+    let plain = unquote(command.trim());
+    [";", "&&", "||", "\n"].iter().any(|op| plain.contains(op))
 }
 
 /// The program and subcommand a shell command ran (`cargo test`, `pkill`): the
@@ -824,6 +861,46 @@ mod tests {
         );
     }
 
+    /// What a chain printed before it failed isn't its error, though it names
+    /// some: a skill that greps for "panicked", then the real error (#439).
+    #[test]
+    fn the_error_is_the_programs_own_not_text_it_printed_about_errors() {
+        let skill = "Exit code 2\n# Triage a failing CI check\n\
+                     `gh run view <RUN_ID> --log-failed 2>&1 | grep -E \"panicked|FAILED|error\" | head -30`\n\
+                     `gh run view <RUN_ID> --json event,headSha -q '.event'`\n\
+                     9. Re-run only the failed job, then wait for it:\n";
+        assert_eq!(
+            first_lines(&format!(
+                "{skill}sed: can't read tests/web.rs: No such file or directory"
+            ))
+            .unwrap(),
+            "(exit 2)\nsed: can't read tests/web.rs: No such file or directory"
+        );
+        assert_eq!(
+            first_lines(&format!(
+                "{skill}ls: cannot access '.cargo': No such file or directory\ndeny.toml"
+            ))
+            .unwrap(),
+            "(exit 2)\nls: cannot access '.cargo': No such file or directory\ndeny.toml"
+        );
+        // A name in quotes doesn't hide the error around it.
+        assert_eq!(
+            error_line(&[
+                "let e = \"error: x\";",
+                "thread 'a::b' panicked at src/a.rs:3:"
+            ]),
+            Some(1)
+        );
+        // A place in a file isn't a program: the compiler's first error stands.
+        assert_eq!(
+            error_line(&[
+                "src/a.ts(6,10): error TS2305: no exported member 'X'.",
+                "src/b.ts(1,30): error TS2591: Cannot find name 'node:fs'.",
+            ]),
+            Some(0)
+        );
+    }
+
     #[test]
     fn mechanics_and_refusals_are_the_tools_own_words() {
         let t = jsonl(&[
@@ -847,6 +924,7 @@ mod tests {
             tool: "Bash".into(),
             input: "curl -H 'Authorization: Bearer abcdef123456' x".into(),
             error: "(exit 22)\n401".into(),
+            printed: false,
             then: Some("curl x".into()),
             refused: false,
             signature: 1,
@@ -889,6 +967,7 @@ mod tests {
             tool: "Bash".into(),
             input: "git push --tags".into(),
             error: "fatal: no upstream".into(),
+            printed: false,
             then: None,
             refused: false,
             signature: 1,
@@ -951,6 +1030,7 @@ mod tests {
             tool: "Bash".into(),
             input: "pkill -f valk".into(),
             error: "(exit 144)".into(),
+            printed: false,
             then: Some("kill 42".into()),
             refused: false,
             signature,

@@ -1227,6 +1227,24 @@ async fn files(w: &World, repo: &Path) {
         c.read_session_file(s.id, "../v.sock").await,
         "not a plain path",
     );
+
+    let show = |what: &Path| {
+        vec![valkyrie_proto::NewPicture {
+            what: what.display().to_string(),
+            label: String::new(),
+        }]
+    };
+    std::fs::write(repo.join("flow.html"), "<p>one").unwrap();
+    let shown = c.show_pictures(s.id, show(&repo.join("flow.html"))).await;
+    let id = shown.unwrap()[0].id;
+    refused(
+        c.show_pictures(s.id, show(&repo.join("new.txt"))).await,
+        "isn't a png",
+    );
+    assert_eq!(c.pictures(s.id).await.unwrap().len(), 1);
+    refused(c.pictures(NOBODY).await, "no session 9999");
+    assert!(c.picture_file(s.id, id).await.unwrap().exists());
+    refused(c.picture_file(s.id, 77).await, "no picture 77");
     s.kill();
 }
 

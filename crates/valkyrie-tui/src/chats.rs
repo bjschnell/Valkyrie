@@ -82,6 +82,41 @@ pub(crate) struct Row {
     pub report: Option<(u64, bool)>,
     /// A personal job's live run, not a chat (backlog #529).
     pub run: bool,
+    /// When its session started, unix seconds; 0 for a search's hit.
+    pub started: u64,
+}
+
+/// What a row is, by identity, so the cursor finds it again (backlog #545).
+#[derive(Debug, Clone, PartialEq)]
+enum RowId {
+    /// A live chat's session and when it started, which its past row shares.
+    Chat(SessionId, u64),
+    Past(String),
+    Report(u64),
+    /// A run's session and when it started, as its report names it.
+    Run(SessionId, u64),
+}
+
+impl Row {
+    fn id(&self) -> Option<RowId> {
+        match (&self.live, &self.past, self.report) {
+            (_, _, Some((id, _))) => Some(RowId::Report(id)),
+            (Some((id, _)), _, _) if self.run => Some(RowId::Run(*id, self.started)),
+            (Some((id, _)), _, _) => Some(RowId::Chat(*id, self.started)),
+            (_, Some(key), _) => Some(RowId::Past(key.clone())),
+            _ => None,
+        }
+    }
+
+    /// Whether this is the past row of the chat that ran as `session` from
+    /// `started`. A key ends in its session's id, and ids are used again after
+    /// a restart, so when it started has to match too.
+    fn was(&self, session: SessionId, started: u64) -> bool {
+        self.past
+            .as_ref()
+            .is_some_and(|key| key.ends_with(&format!("-{session}")))
+            && self.started.abs_diff(started) <= 1
+    }
 }
 
 /// Chat's Job runs (backlog #529): the personal runs still going, newest first.
@@ -110,6 +145,7 @@ pub(crate) fn run_rows(sessions: &[SessionInfo], reports: &[RunReport]) -> Vec<R
                 moves: Vec::new(),
                 report: None,
                 run: true,
+                started: s.created_unix,
             })
         })
         .collect();
@@ -152,6 +188,7 @@ pub(crate) fn report_rows(reports: &[RunReport]) -> Vec<Row> {
             moves: Vec::new(),
             report: Some((r.id, r.ok)),
             run: false,
+            started: r.started,
         })
         .collect()
 }
@@ -234,6 +271,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             moves: Vec::new(),
             report: None,
             run: false,
+            started: s.created_unix,
         })
         .collect();
     for p in past {
@@ -265,6 +303,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], past: &[PastSession]) -> Vec<Row> {
             moves: p.moved_to.clone(),
             report: None,
             run: false,
+            started: p.started_ms / 1000,
         });
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
@@ -301,6 +340,7 @@ pub(crate) fn hit_rows(hits: &[SearchHit], sessions: &[SessionInfo]) -> Vec<Row>
                 moves: Vec::new(),
                 report: None,
                 run: false,
+                started: 0,
             }
         })
         .collect()
@@ -374,6 +414,8 @@ struct Ask {
 #[derive(Debug, Default)]
 pub(crate) struct Page {
     cursor: usize,
+    /// The row the cursor is on: it stays there when others land above it.
+    picked: Option<RowId>,
     search: Option<Search>,
     ask: Option<Ask>,
     form: Option<Form>,
@@ -384,8 +426,8 @@ pub(crate) struct Page {
     /// picked (backlog #530); none is this one.
     pub(crate) hosts: Vec<String>,
     pub(crate) chat_host: Option<String>,
-    /// How many live chats the past was read at: one ending reads it again.
-    pub(crate) live_at: usize,
+    /// The live chats the past was read at: one ending reads it again.
+    pub(crate) live_at: Vec<(SessionId, u64)>,
     /// A chat is being started or resumed: a second ↩ waits.
     pub(crate) starting: bool,
     /// Move to a project, open over the list (backlog #497); the app has its
@@ -412,8 +454,50 @@ impl Page {
             && s.query.text().trim() == query
         {
             s.hits = Some(hits);
-            self.cursor = 0;
+            self.reset_cursor();
         }
+    }
+
+    fn reset_cursor(&mut self) {
+        self.cursor = 0;
+        self.picked = None;
+    }
+
+    /// Where the picked row is in `shown` now. A run that ended is its report,
+    /// and a chat that did its past row (backlog #776); one that's gone leaves the cursor where it was.
+    fn at(&self, shown: &[Row], reports: &[RunReport]) -> usize {
+        let last = self.cursor.min(shown.len().saturating_sub(1));
+        let Some(picked) = &self.picked else {
+            return last;
+        };
+        let find = |id: &RowId| shown.iter().position(|r| r.id().as_ref() == Some(id));
+        if shown.get(last).and_then(Row::id).as_ref() == Some(picked) {
+            return last;
+        }
+        find(picked)
+            .or_else(|| match *picked {
+                RowId::Run(session, started) => {
+                    let filed = reports
+                        .iter()
+                        .find(|r| r.session == session && r.started == started)?;
+                    find(&RowId::Report(filed.id))
+                }
+                RowId::Chat(session, started) => shown.iter().position(|r| r.was(session, started)),
+                _ => None,
+            })
+            .unwrap_or(last)
+    }
+
+    fn pick(&mut self, i: usize, shown: &[Row]) {
+        self.cursor = i.min(shown.len().saturating_sub(1));
+        self.picked = shown.get(self.cursor).and_then(Row::id);
+    }
+
+    /// Puts the cursor back on its row, before a draw: the row drawn as picked
+    /// is the one ↩ opens, whatever lands in between.
+    pub(crate) fn settle(&mut self, sessions: &[SessionInfo], reports: &[RunReport]) {
+        let shown = self.shown(sessions, reports);
+        self.pick(self.at(&shown, reports), &shown);
     }
 
     /// The daemon refused the settings: say why in the dialog, and keep it open.
@@ -573,13 +657,10 @@ impl Page {
                 continue;
             }
             let shown = self.shown(sessions, reports);
-            let n = shown.len();
-            self.cursor = self.cursor.min(n.saturating_sub(1));
+            self.pick(self.at(&shown, reports), &shown);
             match key {
-                b"k" | b"\x1b[A" | b"\x1bOA" => self.cursor = self.cursor.saturating_sub(1),
-                b"j" | b"\x1b[B" | b"\x1bOB" => {
-                    self.cursor = (self.cursor + 1).min(n.saturating_sub(1))
-                }
+                b"k" | b"\x1b[A" | b"\x1bOA" => self.pick(self.cursor.saturating_sub(1), &shown),
+                b"j" | b"\x1b[B" | b"\x1bOB" => self.pick(self.cursor + 1, &shown),
                 b"\r" | b"\n" => match shown.get(self.cursor) {
                     Some(Row {
                         report: Some((id, _)),
@@ -650,7 +731,7 @@ impl Page {
                 // Esc leaves the hits for the list first, then the page.
                 _ if (esc || key == b"q") && self.search.is_some() => {
                     self.search = None;
-                    self.cursor = 0;
+                    self.reset_cursor();
                 }
                 b"q" | [0x03] => out.push(Do::Close),
                 _ if esc => out.push(Do::Close),
@@ -675,7 +756,7 @@ impl Page {
         let inner = rect.width.saturating_sub(4) as usize;
         let room = crate::section_room(rect, t);
         let shown = self.shown(sessions, reports);
-        let cursor = self.cursor.min(shown.len().saturating_sub(1));
+        let cursor = self.at(&shown, reports);
 
         let mut lines = vec![Line::default()];
         let searching = self.search.as_ref();
@@ -1367,6 +1448,95 @@ mod tests {
         assert_eq!(run_rows(&sessions, &[filed]).len(), 1);
         sessions[0].exited = Some(Some(0));
         assert!(run_rows(&sessions, &[]).is_empty());
+    }
+
+    /// The picked row stays picked when a report or a job run lands above it,
+    /// and a run that ends hands the pick to its report (backlog #545).
+    #[test]
+    fn the_picked_row_stays_when_rows_land_above_it() {
+        let utc = TimeZone::UTC;
+        let mut page = Page {
+            past: Some(vec![past("a", 5, true, None), past("b", 4, true, None)]),
+            settings: Some(settings()),
+            ..Page::default()
+        };
+        let mut sessions = vec![chat(1, 10, AgentState::Idle, true)];
+        assert!(page.keys(b"j", &sessions, &[], &utc).is_empty());
+        // A personal job fires, and another's report is filed.
+        let mut run = crate::tests::info(4);
+        run.unattended = Some(valkyrie_proto::Unattended {
+            job: "news".into(),
+            place: Place::Personal,
+            ..Default::default()
+        });
+        sessions.push(run);
+        let mut reports = vec![report(1, 10, false, Place::Personal)];
+        assert_eq!(
+            page.keys(b"\r", &sessions, &reports, &utc),
+            [Do::Resume("a".into())]
+        );
+        page.starting = false;
+        // j and k go on from where it is now.
+        assert_eq!(
+            page.keys(b"k\r", &sessions, &reports, &utc),
+            [Do::Attach(1)]
+        );
+        // The row drawn as picked is too, before any key.
+        let mut fresh = Page {
+            past: Some(Vec::new()),
+            ..Page::default()
+        };
+        fresh.settle(&sessions[..1], &[]);
+        assert_eq!(
+            fresh.keys(b"\r", &sessions, &reports, &utc),
+            [Do::Attach(1)]
+        );
+        // Up to the run, which ends: its report, under a newer one, is picked.
+        assert_eq!(
+            page.keys(b"kk\r", &sessions, &reports, &utc),
+            [Do::Attach(4)]
+        );
+        let run = sessions.pop().unwrap();
+        let mut filed = report(3, 20, false, Place::Personal);
+        (filed.session, filed.started) = (run.id, run.created_unix);
+        reports.extend([filed, report(5, 30, false, Place::Personal)]);
+        assert_eq!(
+            page.keys(b"\r", &sessions, &reports, &utc),
+            [Do::OpenReport(3)]
+        );
+    }
+
+    /// A picked chat that ends is its past row now, wherever that lands
+    /// (backlog #776): not another's whose session had the same id.
+    #[test]
+    fn the_picked_chat_stays_when_it_ends() {
+        let utc = TimeZone::UTC;
+        let mut page = Page {
+            past: Some(vec![past("a", 5, true, None)]),
+            settings: Some(settings()),
+            ..Page::default()
+        };
+        let mut sessions = vec![
+            chat(1, 30, AgentState::Idle, true),
+            chat(2, 20, AgentState::Idle, true),
+        ];
+        sessions[1].created_unix = 500;
+        assert_eq!(page.keys(b"j\r", &sessions, &[], &utc), [Do::Attach(2)]);
+        sessions.pop();
+        let ended = |key: &str, last_ms, started_ms| {
+            let mut p = past(key, last_ms, true, None);
+            p.started_ms = started_ms;
+            p
+        };
+        page.past = Some(vec![
+            ended("500000000000-2", 40, 500_400),
+            ended("100000000000-2", 35, 100_000),
+            past("a", 5, true, None),
+        ]);
+        assert_eq!(
+            page.keys(b"\r", &sessions, &[], &utc),
+            [Do::Resume("500000000000-2".into())]
+        );
     }
 
     /// ↩ on a report reads it; `c` asks a first message that opens with the

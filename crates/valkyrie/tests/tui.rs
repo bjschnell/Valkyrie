@@ -7,7 +7,7 @@ mod common;
 #[path = "common/tui.rs"]
 mod tui;
 
-use tui::{Tui, busy, comes};
+use tui::{Setup, Tui, busy, comes};
 
 const ESC: &str = "\x1b";
 /// The actions key, the only one a session gives up besides Alt's.
@@ -306,6 +306,28 @@ fn a_dropped_daemon_is_survived_and_a_lost_one_ends_it() {
     tui::kill_daemon(&t.on.dir, tui::ON);
     t.sees(&["reconnecting…"]);
     t.sees(&["Error: lost the daemon connection"]);
+}
+
+/// The daemon writes its list to a file beside it, then renames that over it. Killed
+/// in between, it brings back what the list had before (backlog #778).
+#[test]
+fn a_list_still_being_written_is_not_saved() {
+    let dir = std::env::temp_dir().join(format!("valk-tui-saved-{}", std::process::id()));
+    let state = dir.join("state/valkyrie");
+    std::fs::create_dir_all(&state).unwrap();
+    let on = Setup {
+        repo: dir.join("app"),
+        dir,
+    };
+    let (list, writing) = (
+        state.join("restore-host-1.json"),
+        state.join("restore-host-1.json.tmp-7"),
+    );
+    std::fs::write(&list, "asker").unwrap();
+    std::fs::write(&writing, "asker plain").unwrap();
+    assert!(!on.has_saved("plain"), "it isn't in the list yet");
+    std::fs::rename(&writing, &list).unwrap();
+    assert!(on.has_saved("plain"));
 }
 
 #[test]

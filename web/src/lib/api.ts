@@ -17,7 +17,7 @@ export async function api(token: string, path: string, body?: unknown, host: str
 }
 
 /** `path` on `host`: home's own, or through the home server to another host
- * (backlog #494), which only `/api/review`, `/api/step-image` and `/api/upload` go to. */
+ * (backlog #494), which only `/api/review`, `/api/step-image`, `/api/picture` and `/api/upload` go to. */
 export function hostPath(host: string, path: string): string {
   return host === HOME ? path : `/hosts/${encodeURIComponent(host)}${path}`;
 }
@@ -48,7 +48,17 @@ const PICTURES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 /** An image a step on item `item` kept (#733), as a `data:` URL: an `<img>` can't send
  * the token itself, and the page's policy takes images only from here or `data:`. */
 export async function stepImage(token: string, item: number, name: string, host: string = HOME): Promise<string> {
-  const blob = await (await api(token, `/api/step-image/${item}/${encodeURIComponent(name)}`, undefined, host)).blob();
+  return dataUrl(await (await api(token, `/api/step-image/${item}/${encodeURIComponent(name)}`, undefined, host)).blob());
+}
+
+/** What an agent showed in a session (#744): a picture as a `data:` URL, or a page's
+ * HTML, which the server sends as plain text and only a sandboxed frame may run. */
+export async function shownFile(token: string, session: number, id: number, host: string = HOME): Promise<{ src: string } | { html: string }> {
+  const blob = await (await api(token, `/api/picture/${session}/${id}`, undefined, host)).blob();
+  return blob.type.startsWith("text/plain") ? { html: await blob.text() } : { src: await dataUrl(blob) };
+}
+
+async function dataUrl(blob: Blob): Promise<string> {
   if (!PICTURES.includes(blob.type)) throw new Error("not a picture");
   return new Promise((done, fail) => {
     const reader = new FileReader();

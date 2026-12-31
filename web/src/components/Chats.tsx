@@ -65,6 +65,10 @@ const hitRow = ({ hit: h, host }: { hit: SearchHit; host: string }) => ({
   host,
 });
 
+/** A job run's key in the list: the session, and when it started, as its report
+ * names it. */
+const runKey = (id: number, started: number, host: string) => `r${sessionKey(id, host)} ${started}`;
+
 const NO_PAST: PastSession[] = [];
 
 /** The Chat section; `open` is the live chat on show, `past` the ended one,
@@ -156,7 +160,9 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
   const [hits, setHits] = useState<{ hit: SearchHit; host: string }[] | null>(null);
   // The hosts a search didn't reach, a line each.
   const [missing, setMissing] = useState<{ host: string; line: string }[]>([]);
-  const [sel, setSel] = useState(-1);
+  // The picked row, by what it is and where it was last; a live chat's session
+  // too, to know its past row by once it ends.
+  const [at, setAt] = useState<{ key: string; i: number; chat: ChatRow | null } | null>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const q = query.trim();
@@ -177,14 +183,46 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
       clearTimeout(t);
     };
   }, [query]);
-  useEffect(() => setSel(-1), [query]);
+  useEffect(() => setAt(null), [query]);
 
   const searching = hits !== null;
   // j/k go through the hosts to pair, the job runs, the reports, then the chats, as they're drawn.
-  const count = searching ? hits.length : chatsAt + rows.length;
+  const order = searching
+    ? hits.map((h) => `h${h.hit.key}@${h.host}`)
+    : [
+        ...unpaired.map((h) => `u${h}`),
+        ...runs.map(({ s, host }) => runKey(s.id, s.created_unix, host)),
+        ...reports.map(({ r, host }) => `p${sessionKey(r.id, host)}`),
+        ...rows.map((r) => `c${r.key}`),
+      ];
+  const count = order.length;
+  // The pick stays on its row when others land above it (#545). A run that
+  // ended is its report now, and a chat that ended its past row (#776): until
+  // that's read, nothing is picked. Another row that's gone leaves the pick
+  // where it was.
+  const mark = (i: number) => {
+    const r = searching ? undefined : rows[i - chatsAt];
+    return { key: order[i], i, chat: r?.session ? r : null };
+  };
+  const whereNow = ({ key, i, chat }: { key: string; i: number; chat: ChatRow | null }) => {
+    if (order[i] === key) return i;
+    const same = order.indexOf(key);
+    if (same >= 0) return same;
+    if (chat?.session && !searching) {
+      const ended = pastKeyOf(chat.session, chats.find((h) => h.host === chat.host)?.past ?? NO_PAST);
+      const now = ended === null ? -1 : rows.findIndex((r) => r.past === ended && r.host === chat.host);
+      return now < 0 ? -1 : chatsAt + now;
+    }
+    const filed = searching ? -1 : reports.findIndex(({ r, host }) => runKey(r.session, r.started, host) === key);
+    return filed >= 0 ? reportsAt + filed : Math.min(i, count - 1);
+  };
+  const sel = at ? whereNow(at) : -1;
+  if (at && sel >= 0 && (sel !== at.i || order[sel] !== at.key)) setAt(mark(sel));
+  // j and k go on from where a chat that just ended was: the next row is there now.
+  const gone = at && sel < 0 ? at.i : null;
   const pick = (i: number) => {
     const next = Math.max(0, Math.min(count - 1, i));
-    setSel(next);
+    setAt(count ? mark(next) : null);
     document.querySelectorAll<HTMLElement>(".chat-list [data-pick]")[next]?.scrollIntoView({ block: "nearest" });
   };
   const enter = () => {
@@ -205,8 +243,8 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
   usePageKeys(
     "chat",
     {
-      j: () => pick(sel + 1),
-      k: () => pick(sel - 1),
+      j: () => pick(gone ?? sel + 1),
+      k: () => pick((gone ?? sel) - 1),
       Enter: enter,
       "/": () => searchBox.current?.focus(),
       n: () => {
@@ -215,7 +253,7 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
       },
       Escape: () => {
         if (query) setQuery("");
-        else if (sel >= 0) setSel(-1);
+        else if (at) setAt(null);
         else if (open !== null || pastKey !== null) location.hash = HASH.chat;
       },
     },

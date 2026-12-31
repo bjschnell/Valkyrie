@@ -297,6 +297,9 @@ remote: boolean, remove: boolean, }
   | { "t": "docs", req: number, count_only?: boolean, session?: number | null, }
   | { "t": "session_files", req: number, session: number, check?: Array<string>, }
   | { "t": "read_session_file", req: number, session: number, path: string, }
+  | { "t": "show_pictures", req: number, session: number, show: Array<NewPicture>, }
+  | { "t": "pictures", req: number, session: number, }
+  | { "t": "picture_file", req: number, session: number, id: number, }
   | { "t": "open_doc", req: number, key: string, }
   | { "t": "docs_seen", req: number, at: number, }
   | { "t": "doc_comments", req: number, key: string, }
@@ -1791,6 +1794,12 @@ cwd?: string | null,
 attachments?: Array<string>, };
 
 /**
+ * One thing to show: a file's absolute path on the daemon's machine, or an
+ * http(s) link.
+ */
+export type NewPicture = { what: string, label?: string, };
+
+/**
  * A step as a client asks to record it; the daemon adds who, where from and when.
  */
 export type NewStep = { kind: StepKind, outcome: StepOutcome, note: string, 
@@ -1945,6 +1954,29 @@ chat?: boolean,
  * #529). Runs logged before that don't say.
  */
 job?: string | null, };
+
+/**
+ * One thing shown in a session.
+ */
+export type Picture = { 
+/**
+ * Counts up within the session's conversation and is never used again.
+ */
+id: number, kind: PictureKind, 
+/**
+ * What the agent called it, or the file's own name.
+ */
+label: string, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, 
+/**
+ * A link's address; empty for a file.
+ */
+url?: string, };
+
+export type PictureKind = "picture" | "page" | "link" | "unknown";
 
 /**
  * The review a second agent gives a piece's green pull request (backlog #571),
@@ -2356,6 +2388,7 @@ unread: number,
  */
 at: number, }
   | { "t": "session_files", files: Array<SessionFile>, passing: Array<FileMention>, }
+  | { "t": "pictures", pictures: Array<Picture>, }
   | { "t": "session_file_text", file: SessionFile, text: string, }
   | { "t": "item", item: Item, 
 /**
@@ -2872,7 +2905,12 @@ started_by?: number | null,
  * Whose move it is (backlog #757), for its dot: only in the session list, and
  * left out for a chat. Read it with `stands`. Additive: older clients ignore it.
  */
-stand?: Stand | null, };
+stand?: Stand | null, 
+/**
+ * The newest picture shown in it since the daemon started (backlog #744): a
+ * client with the list open asks again when it moves. Additive.
+ */
+shown?: number | null, };
 
 /**
  * What a session is for.

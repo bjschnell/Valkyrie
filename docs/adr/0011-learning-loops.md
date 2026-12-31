@@ -31,7 +31,7 @@ Constraints:
 1. **A retro reads what went wrong, and proposes `gotcha`s and `fix`es.**
    - **When:** a session's agent ended a turn (`Stop`) after at least one tool failure since its last retro. A turn without a failure has nothing to read, so the session's end adds nothing. A retro the hourly limits hold back waits for the next turn's end, and so does a failure nothing has worked after yet.
    - **Moments:** the retro reads a moment, not the whole transcript. A moment is one of:
-     - **A recovery:** a failed tool call (`tool_result.is_error`), and the next call of that tool that succeeded (the same program first). The command or input is kept with up to six lines of the error, from the line where it starts (`error:`, `fatal:`, a panic; warnings don't count). When no line reads like an error, only the last two lines are kept.
+     - **A recovery:** a failed tool call (`tool_result.is_error`), and the next call of that tool that succeeded (the same program first). The command or input is kept with up to six lines of the error, from the line where it starts (`error:`, `fatal:`, a panic; warnings don't count). What a line quotes doesn't count either, and a program's own complaint (`ls: cannot access x`) comes before other lines that only have an error's words. When no line reads like an error, only the last two lines are kept; after a chain of commands, a search shows them but doesn't match on them (#439).
      - **A denial:** you or a permission check refused a call.
      - Corrections stay the extractor's.
    - **Not sent:** harness mechanics teach nothing about the project and are dropped: "File has not been read yet", "modified since read", `InputValidationError`, and a bare exit code with no output.
