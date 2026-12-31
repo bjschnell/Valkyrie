@@ -4951,7 +4951,7 @@ html.with-tabs .offline-banner {
   border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
 
-.item-slot[style] > .item-row {
+.item-slot[style*="--depth"] > .item-row {
   padding-left: calc(var(--space-35) + var(--depth) * var(--space-5));
   background-image: linear-gradient(var(--divider), var(--divider));
   background-size: 1px 100%;

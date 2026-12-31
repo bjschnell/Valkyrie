@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // The backlog's board: what's in which lane, finding, moving and answering cards.
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agent, closePage, fireEvent, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
 import { item } from "../store.testkit";
@@ -54,6 +55,23 @@ afterEach(() => {
 });
 
 describe("the lanes", () => {
+  it("indent a piece only while it's under its parent (#781)", async () => {
+    // The stylesheet's own selector: a row that stops being nested keeps an empty
+    // `style`, which `[style]` still matched, and its padding was gone.
+    const indents = /^(\.item-slot\[.+\]) > \.item-row \{\n  padding-left/m.exec(readFileSync("src/styles.css", "utf8"))![1];
+    const slot = () => row("Its piece").closest(".item-slot")!;
+    const piece = it_(21, "Its piece", { parent: 20 });
+    await open({ items: [it_(20, "A feature"), piece] });
+    expect(slot().matches(indents)).toBe(true);
+    const was = slot();
+    await page.push(page.home, { t: "items", items: [it_(20, "A feature", { status: "shipped" }), piece] });
+    expect(slot()).toBe(was);
+    // A browser keeps the attribute, empty; happy-dom drops it.
+    expect(slot().getAttribute("style") ?? "").toBe("");
+    slot().setAttribute("style", "");
+    expect(slot().matches(indents)).toBe(false);
+  });
+
   it("hold each item by where its work stands", async () => {
     await open();
     expect(titles(lane("Up next"))).toEqual(["Login loops", "Search is slow", "On the web", "After login"]);
