@@ -5301,6 +5301,32 @@ html.with-tabs .offline-banner {
   padding-left: 1.1em;
 }
 
+/* A change's lines (#746): the sign, then the words. */
+.intent .intent-edits {
+  padding: 0;
+  list-style: none;
+}
+
+.intent-edits li {
+  display: grid;
+  grid-template-columns: 1.1em 1fr;
+}
+
+.intent-edits li > span:first-child,
+.intent-edits .gone,
+.intent-was {
+  color: var(--muted);
+}
+
+.intent-edits .gone > span:last-child {
+  text-decoration: line-through;
+}
+
+.intent-was {
+  display: block;
+  font-size: var(--text-sm);
+}
+
 .intent .field {
   margin-top: var(--space-3);
 }

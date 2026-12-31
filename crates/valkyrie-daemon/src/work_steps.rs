@@ -4,6 +4,7 @@
 use crate::Registry;
 use crate::context::{Peer, now_secs};
 use crate::lock::Locked;
+use crate::mockups::About;
 use anyhow::Result;
 use std::path::Path;
 use std::time::Duration;
@@ -55,12 +56,12 @@ impl Registry {
         let item = backlog.answer_step(id, step, approved, comment, now_secs())?;
         drop(backlog);
         tracing::info!(id, step, approved, "step answered");
-        let note = self.mockup_note(&item);
+        let note = self.answer_note(About::Mockup, &item);
         let mut reply = self.with_steps(item);
         if let Reply::Item { note: said, .. } = &mut reply {
             *said = note;
         }
-        self.tell_mockups();
+        self.tell_answers();
         Ok(reply)
     }
 

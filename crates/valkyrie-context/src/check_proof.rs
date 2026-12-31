@@ -2,14 +2,15 @@
 
 use valkyrie_proto::{Item, ItemStatus, PrProof};
 
-/// For the agent that builds `item`: how to tie what it runs to a "Done when" line.
+/// For the agent that builds `item`: how to tie what it runs to a "Done when" line,
+/// and how to propose a change to those (backlog #746).
 /// Empty for an item with none, whose brief is what it was, and for one the user
 /// hasn't accepted, whose lines are an agent's words.
-pub(crate) fn ask(item: &Item) -> &'static str {
+pub(crate) fn ask(item: &Item) -> String {
     let accepted = item.status != ItemStatus::Proposed && !item.unaccepted;
     match accepted && !item.checks().is_empty() {
-        true => ASK,
-        false => "",
+        true => format!("{ASK}{}", crate::intent::CHANGE),
+        false => String::new(),
     }
 }
 

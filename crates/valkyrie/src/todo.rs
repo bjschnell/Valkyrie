@@ -139,6 +139,19 @@ pub enum TodoCmd {
         /// brief until the user accepts it.
         #[arg(long, value_name = "TEXT", conflicts_with_all = ["accept", "discard"])]
         set: Option<String>,
+        /// Add a line to the agreed intent: a "Done when" check, or `Not doing: <line>`
+        /// for another part. Repeat for more. From an agent it's a change that waits
+        /// for the user to accept, as with --reword and --drop; until then the agreed
+        /// intent stands.
+        #[arg(long, value_name = "LINE", conflicts_with_all = ["set", "accept", "discard"])]
+        add: Vec<String>,
+        /// Reword a line of it, named as written ("Why" or "What you'll see" names that
+        /// whole text). Repeat for more.
+        #[arg(long, num_args = 2, value_names = ["LINE", "NEW"], conflicts_with_all = ["set", "accept", "discard"])]
+        reword: Vec<String>,
+        /// Drop a line of it, likewise. Repeat for more.
+        #[arg(long, value_name = "LINE", conflicts_with_all = ["set", "accept", "discard"])]
+        drop: Vec<String>,
         /// Read the draft an agent wrote, then accept it. Yours to do, not an agent's.
         #[arg(long, conflicts_with = "discard")]
         accept: bool,
@@ -737,6 +750,9 @@ pub async fn run(
         TodoCmd::Intent {
             id,
             set,
+            add,
+            reword,
+            drop,
             accept,
             discard,
         } => {
@@ -746,6 +762,10 @@ pub async fn run(
                 bail!("no item with id {id}");
             };
             let tag = every.tag(item);
+            if !(add.is_empty() && reword.is_empty() && drop.is_empty()) {
+                crate::intent::change(client, item, &tag, &add, &reword, &drop).await?;
+                return Ok(None);
+            }
             match (set, accept || discard) {
                 (Some(text), _) => crate::intent::set(client, item, &tag, text).await?,
                 (None, true) => {
@@ -884,8 +904,12 @@ pub async fn run(
                 .iter()
                 .find(|i| i.id == id && i.intent_draft.is_some())
             {
+                let what = match i.intent_change() {
+                    Some(_) => "a change to its intent",
+                    None => "its draft intent",
+                };
                 eprintln!(
-                    "its draft intent isn't accepted, so the agent isn't told of it: `valk todo intent {}` shows it",
+                    "{what} isn't accepted, so the agent isn't told of it: `valk todo intent {}` shows it",
                     names.tag(i)
                 );
             }

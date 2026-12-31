@@ -25,6 +25,7 @@ valk todo step tests -- cargo test  # run it, and keep how it ended as proof on 
 valk todo step mockup --skip "only a label changed"  # a step left out, and why
 valk todo return 5         # back to the backlog: stops its sessions, keeps the branch and worktree
 valk todo intent 5         # what it's for and when it's done; --set writes it, --accept takes an agent's draft
+valk todo intent 5 --add "it exports CSV"   # change one line of it; --reword and --drop too
 valk todo accept 5         # also: show, drop, reopen, rm
 ```
 
@@ -272,6 +273,16 @@ item down in stay as they are, above it, and an item without an intent works as 
   read. Then **Accept intent**, **Edit intent** (saving accepts it as you wrote it) or
   **Discard intent**; in the TUI `a`, `I`, and `D` twice. If the agent changed it after
   you read it, Valkyrie refuses and shows you the new one.
+- **It can change during the build.** Tell the agent "oh, and also..." and, when that changes
+  what you'd get or how you'd check it, it proposes the lines to add, reword or drop, not a
+  new intent. You see what's added (`+`), changed (`~`, with what it was) and removed (`-`)
+  over the intent as agreed: **Accept change** or **Discard change**, `a` or `D` twice in the
+  TUI. Until you accept, the agreed intent stands and the agent builds that; then it's told
+  what's agreed now. Checks that didn't change keep their proof, and new ones start with none.
+  If you edit the intent meanwhile, the change follows your version. A remark that changes
+  none of it asks you nothing. The review run says when a change still waits, since merging
+  ships the item without it. From a terminal: `valk todo intent N --add "<line>"`,
+  `--reword "<line>" "<new>"` and `--drop "<line>"`; yours are made as you say them.
 - **Accepting an item doesn't accept its draft.** On a proposed item, `a` and **Accept
   item** take the item; the draft is asked about after that.
 

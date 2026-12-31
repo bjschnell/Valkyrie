@@ -1,4 +1,5 @@
-//! Telling an agent what the user said of its mockup (backlog #734). The answer is
+//! Telling an agent what the user said of its mockup (backlog #734), or of a change it
+//! proposed to its item's intent (#746). The answer is
 //! kept on the item until an agent has heard it, so it outlives a restart and a
 //! session that's gone. It's typed in only while the agent rests at an input box
 //! that's seen to be empty: a message half written there would be sent with it.
@@ -11,10 +12,27 @@ use crate::session::{Session, Typed};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use valkyrie_context::mockups;
+use valkyrie_context::{intent, mockups};
 use valkyrie_proto::{Item, PromptSent};
 
 const EVERY: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 2 });
+
+/// What an answer is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum About {
+    Mockup,
+    Intent,
+}
+
+impl About {
+    /// What the agent is told of the user's answer on `item`, while nobody told it.
+    fn told(self, item: &Item) -> Option<String> {
+        match self {
+            Self::Mockup => mockups::told(item),
+            Self::Intent => intent::told(item),
+        }
+    }
+}
 
 /// An answer typed into a session, by the item it's about.
 pub(crate) struct Typing {
@@ -25,7 +43,7 @@ pub(crate) struct Typing {
     typed: Option<Typed>,
 }
 
-pub(crate) type Book = Mutex<HashMap<u32, Typing>>;
+pub(crate) type Book = Mutex<HashMap<(About, u32), Typing>>;
 
 fn step_of(item: &Item) -> Option<u32> {
     Some(item.steps.as_ref()?.mockup.as_ref()?.step)
@@ -39,25 +57,60 @@ impl Registry {
         let steps = self.backlog.locked().steps(item.id).ok()?.steps;
         let by = steps.into_iter().find(|s| s.id == step)?.session;
         let conversation = by.and_then(|s| s.conversation);
-        let agent = |s: &Arc<Session>| !s.exited() && s.agent_behind().is_some() && s.runs_agent();
-        let live = self.listed();
-        let live = || live.iter().filter(|s| agent(s));
+        let live = self.live_agents();
         if conversation.is_some()
-            && let Some(s) = live().find(|s| s.conversation() == conversation)
+            && let Some(s) = live.iter().find(|s| s.conversation() == conversation)
         {
             return Some(s.clone());
         }
+        self.on_item(item, live)
+    }
+
+    fn live_agents(&self) -> Vec<Arc<Session>> {
+        let agent = |s: &Arc<Session>| !s.exited() && s.agent_behind().is_some() && s.runs_agent();
+        self.listed().into_iter().filter(agent).collect()
+    }
+
+    /// The last of `live` to join `item`.
+    fn on_item(&self, item: &Item, live: Vec<Arc<Session>>) -> Option<Arc<Session>> {
         let on = self.item_sessions(item);
-        live()
+        live.into_iter()
             .filter(|s| on.contains(&s.info().id))
             .max_by_key(|s| s.info().id)
-            .cloned()
+    }
+
+    /// The live agent to tell `about` on `item`. A change to its intent is answered to
+    /// the one that proposed it, else the last to join the item.
+    fn answer_session(&self, about: About, item: &Item) -> Option<Arc<Session>> {
+        if about == About::Mockup {
+            return self.mockup_session(item);
+        }
+        let by = item.intent_answer.as_ref()?;
+        let live = self.live_agents();
+        let own = |s: &&Arc<Session>| by.boot == self.boot && s.info().id == by.session;
+        match live.iter().find(own) {
+            Some(s) => Some(s.clone()),
+            None => self.on_item(item, live),
+        }
+    }
+
+    /// The answers nobody heard yet.
+    fn unheard(&self) -> Vec<(About, Item, String)> {
+        let items = self.items.borrow();
+        let of = |i: &Item| {
+            let said = |a: About| Some((a, i.clone(), a.told(i)?));
+            [About::Mockup, About::Intent]
+                .into_iter()
+                .filter_map(said)
+                .collect::<Vec<_>>()
+        };
+        items.iter().flat_map(of).collect()
     }
 
     /// How the agent will hear the answer just given, for the user.
-    pub(crate) fn mockup_note(&self, item: &Item) -> Option<String> {
-        mockups::told(item)?;
-        let Some(session) = self.mockup_session(item) else {
+    pub(crate) fn answer_note(&self, about: About, item: &Item) -> Option<String> {
+        about.told(item)?;
+        let Some(session) = self.answer_session(about, item) else {
             return Some("No agent is on it now: the next one starts with your answer.".into());
         };
         let agent = session.agent_behind().unwrap_or_else(|| "The agent".into());
@@ -71,69 +124,57 @@ impl Registry {
     }
 
     /// The answers `session`'s agent is told with the prompt it was just sent.
-    pub(crate) fn mockup_answers(&self, session: &Session) -> Vec<String> {
-        let items: Vec<Item> = {
-            let items = self.items.borrow();
-            let unheard = items.iter().filter(|i| mockups::told(i).is_some());
-            unheard.cloned().collect()
-        };
+    pub(crate) fn answers_for(&self, session: &Session) -> Vec<String> {
         let mut said = Vec::new();
-        for item in items {
-            let Some(text) = mockups::told(&item) else {
-                continue;
-            };
-            let to = self.mockup_session(&item).map(|s| s.info().id);
+        for (about, item, text) in self.unheard() {
+            let to = self.answer_session(about, &item).map(|s| s.info().id);
             // One typed in is the prompt itself.
             let typed = {
                 let book = self.mockups.locked();
-                book.get(&item.id)
+                book.get(&(about, item.id))
                     .is_some_and(|t| t.typed.is_some() && t.text == text)
             };
             if to != Some(session.info().id) || typed {
                 continue;
             }
             said.push(text);
-            self.mockup_heard(&item);
+            self.answer_heard(about, &item);
         }
         said
     }
 
     /// Notes that an agent has `item`'s answer, a launch's brief included.
-    pub(crate) fn mockup_heard(&self, item: &Item) {
-        self.mockups.locked().remove(&item.id);
-        let Some(step) = step_of(item).filter(|_| mockups::told(item).is_some()) else {
+    pub(crate) fn answer_heard(&self, about: About, item: &Item) {
+        self.mockups.locked().remove(&(about, item.id));
+        if about.told(item).is_none() {
             return;
+        }
+        let backlog = self.backlog.locked();
+        let noted = match (about, step_of(item)) {
+            (About::Intent, _) => backlog.change_heard(item.id),
+            (About::Mockup, Some(step)) => backlog.answer_heard(item.id, step, now_secs()),
+            (About::Mockup, None) => return,
         };
-        let noted = self
-            .backlog
-            .locked()
-            .answer_heard(item.id, step, now_secs());
+        drop(backlog);
         match noted {
             Ok(_) => self.refresh_items(),
-            Err(e) => tracing::warn!(id = item.id, "couldn't note a mockup's answer: {e:#}"),
+            Err(e) => tracing::warn!(id = item.id, "couldn't note an answer: {e:#}"),
         }
     }
 
     /// Types each answer nobody heard into its agent, where that's safe.
-    pub(crate) fn tell_mockups(&self) {
-        let items: Vec<Item> = {
-            let items = self.items.borrow();
-            let unheard = items.iter().filter(|i| mockups::told(i).is_some());
-            unheard.cloned().collect()
-        };
-        for item in items {
-            let Some(text) = mockups::told(&item) else {
+    pub(crate) fn tell_answers(&self) {
+        for (about, item, text) in self.unheard() {
+            let Some(session) = self.answer_session(about, &item) else {
                 continue;
             };
-            let Some(session) = self.mockup_session(&item) else {
-                continue;
-            };
+            let key = (about, item.id);
             let mut book = self.mockups.locked();
-            if let Some(t) = book.get_mut(&item.id).filter(|t| t.text == text) {
+            if let Some(t) = book.get_mut(&key).filter(|t| t.text == text) {
                 match t.typed.as_ref().map(|typed| session.went(typed)) {
                     Some(Some(PromptSent::Began)) => {
                         drop(book);
-                        self.mockup_heard(&item);
+                        self.answer_heard(about, &item);
                     }
                     Some(Some(_)) => t.typed = None,
                     Some(None) | None => {}
@@ -142,8 +183,8 @@ impl Registry {
             }
             if let Some(typed) = session.prompt_if_empty(&text) {
                 let typed = Some(typed);
-                book.insert(item.id, Typing { text, typed });
-                tracing::info!(id = item.id, "typed a mockup's answer in");
+                book.insert(key, Typing { text, typed });
+                tracing::info!(id = item.id, ?about, "typed an answer in");
             }
         }
     }
@@ -154,7 +195,7 @@ pub(crate) async fn run(registry: Arc<Registry>) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        registry.tell_mockups();
+        registry.tell_answers();
     }
 }
 
@@ -291,11 +332,11 @@ mod tests {
         assert!(w.unheard(id), "not before its turn begins");
         // The prompt it was typed as doesn't say it a second time.
         submits(&s, "Valkyrie: the user wants changes");
-        assert!(w.1.mockup_answers(&s).is_empty());
-        w.1.tell_mockups();
+        assert!(w.1.answers_for(&s).is_empty());
+        w.1.tell_answers();
         assert!(!w.unheard(id));
         let before = read(&typed);
-        w.1.tell_mockups();
+        w.1.tell_answers();
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(read(&typed), before);
     }
@@ -307,7 +348,7 @@ mod tests {
         let note = w.answer(id, 1, true, "");
         assert!(note.contains("next message you send it"), "{note}");
         for _ in 0..3 {
-            w.1.tell_mockups();
+            w.1.tell_answers();
         }
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(read(&typed), "", "nothing was typed over it");
@@ -318,7 +359,7 @@ mod tests {
         };
         assert!(text.contains("approved the mockup for #1"), "{text}");
         assert!(!w.unheard(id));
-        assert!(w.1.mockup_answers(&s).is_empty(), "once");
+        assert!(w.1.answers_for(&s).is_empty(), "once");
     }
 
     #[tokio::test]
@@ -326,10 +367,74 @@ mod tests {
         let (w, id) = World::new("gone");
         let note = w.answer(id, 1, true, "ship it");
         assert!(note.starts_with("No agent is on it"), "{note}");
-        w.1.tell_mockups();
+        w.1.tell_answers();
         assert!(w.unheard(id));
         let item = w.1.backlog.locked().get(id).unwrap();
-        w.1.mockup_heard(&item);
+        w.1.answer_heard(About::Mockup, &item);
         assert!(!w.unheard(id), "a launch's brief said it");
+    }
+
+    /// A change to the intent of item `id`, proposed by the agent in `s` and answered.
+    fn change(w: &World, id: u32, s: &Session, accept: bool) {
+        use valkyrie_proto::{Intent, IntentEdit, ItemChange};
+        let b = w.1.backlog.locked();
+        let agreed = ItemChange::Intent {
+            intent: Box::new(Intent {
+                done_when: vec!["it saves".into()],
+                ..Default::default()
+            }),
+            draft: None,
+            pieces: None,
+        };
+        b.change(id, &agreed, 3).unwrap();
+        let edits = [IntentEdit::add("it exports")];
+        let by = Some(s.info().id);
+        let item = b
+            .draft_change(id, &edits, "claude", by, w.1.boot, 4)
+            .unwrap();
+        let draft = Box::new(item.intent_draft.unwrap());
+        let pieces = None;
+        let answer = match accept {
+            true => ItemChange::AcceptIntent { draft, pieces },
+            false => ItemChange::DiscardIntent { draft, pieces },
+        };
+        b.change(id, &answer, 5).unwrap();
+        drop(b);
+        w.1.refresh_items();
+    }
+
+    /// Backlog #746: the agent builds to what's agreed now, and isn't told twice.
+    #[tokio::test]
+    async fn the_agent_that_proposed_a_change_hears_your_answer_once() {
+        for (accept, says) in [(true, "- it exports"), (false, "turned down")] {
+            let (w, id) = World::new(if accept { "yes" } else { "no" });
+            let (s, typed) = w.claude(id, "");
+            change(&w, id, &s, accept);
+            w.1.tell_answers();
+            until(|| read(&typed).ends_with('\r'));
+            assert!(read(&typed).contains(says), "{}", read(&typed));
+            submits(&s, "Valkyrie: the user");
+            assert!(w.1.answers_for(&s).is_empty(), "it was the prompt itself");
+            w.1.tell_answers();
+            let item = w.1.backlog.locked().get(id).unwrap();
+            assert_eq!(item.intent_answer, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_change_never_types_over_a_half_written_message() {
+        let (w, id) = World::new("chalf");
+        let (s, typed) = w.claude(id, "half a mess");
+        change(&w, id, &s, true);
+        w.1.tell_answers();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(read(&typed), "");
+        submits(&s, "half a message, whole");
+        let said = w.1.answers_for(&s);
+        assert!(
+            said.len() == 1 && said[0].contains("- it exports"),
+            "{said:?}"
+        );
+        assert!(w.1.answers_for(&s).is_empty(), "once");
     }
 }

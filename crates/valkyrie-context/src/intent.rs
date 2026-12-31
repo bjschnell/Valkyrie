@@ -3,8 +3,8 @@
 
 use crate::backlog::Backlog;
 use crate::shown;
-use anyhow::{Result, bail};
-use valkyrie_proto::{Intent, Item, SessionId};
+use anyhow::{Result, anyhow, bail};
+use valkyrie_proto::{Intent, IntentEdit, Item, ItemStatus, SessionId};
 
 /// Longest `why` or `see`: a paragraph or two, not the plan.
 pub const MAX_TEXT: usize = 2000;
@@ -59,13 +59,15 @@ fn clean(new: &Intent) -> Result<Intent> {
 }
 
 /// Refuses unless `seen` is the draft that waits on `item`. Its `boot` isn't
-/// compared: it's over 2^53, so a browser sends back a rounded one (#755).
+/// compared: it's over 2^53, so a browser sends back a rounded one (#755). Nor are its
+/// `edits`, which a client from before them leaves out: the parts say the same.
 fn same_draft(item: &Item, seen: &Intent) -> Result<()> {
     let same = |draft: &Intent| {
         let boot = draft.boot;
         *draft
             == Intent {
                 boot,
+                edits: draft.edits.clone(),
                 ..seen.clone()
             }
     };
@@ -100,7 +102,18 @@ pub(crate) fn set(item: &mut Item, new: &Intent, draft: Option<&Intent>, now: u6
 
 pub(crate) fn accept(item: &mut Item, seen: &Intent) -> Result<()> {
     same_draft(item, seen)?;
-    item.intent = item.intent_draft.take();
+    let agreed = item.agreed();
+    item.intent = item.intent_draft.take().map(|draft| match agreed {
+        // Still whose it was: the agent changed some lines of it.
+        Some(agreed) if draft.is_change() => Intent {
+            by: agreed.by,
+            session: agreed.session,
+            boot: agreed.boot,
+            edits: Vec::new(),
+            ..draft
+        },
+        _ => draft,
+    });
     Ok(())
 }
 
@@ -110,7 +123,139 @@ pub(crate) fn discard(item: &mut Item, seen: &Intent) -> Result<()> {
     Ok(())
 }
 
+/// The user's own `edits` to what's agreed, made as they're sent.
+pub(crate) fn change(item: &mut Item, edits: &[IntentEdit], now: u64) -> Result<()> {
+    let new = changed(item, None, edits)?;
+    let agreed = Intent {
+        edits: Vec::new(),
+        ..new.unwrap_or_default()
+    };
+    set(item, &agreed, None, now)
+}
+
+/// What's agreed for `item` with `edits` on top of the change in `draft`.
+fn changed(item: &Item, draft: Option<&Intent>, edits: &[IntentEdit]) -> Result<Option<Intent>> {
+    let n = item.number;
+    let Some(agreed) = item.agreed() else {
+        bail!(match item.status {
+            ItemStatus::Proposed =>
+                format!("the user hasn't accepted #{n}: change its own words with `valk todo edit`"),
+            _ => format!("nothing is agreed for #{n} yet, so there's nothing to change"),
+        });
+    };
+    let edits: Vec<IntentEdit> = edits.iter().map(clean_edit).collect();
+    agreed
+        .changed(draft, &edits)
+        .map_err(|e| anyhow!("#{n}: {e}"))
+}
+
+/// `e` as `clean` keeps the part it's in, so the two compare.
+fn clean_edit(e: &IntentEdit) -> IntentEdit {
+    let line = |text: &str| match e.part.prose() {
+        true => shown(text, true).trim().to_owned(),
+        false => crate::backlog::one_line(&shown(text, false)),
+    };
+    IntentEdit {
+        part: e.part,
+        was: line(&e.was),
+        now: line(&e.now),
+    }
+}
+
+/// Keeps the change that waits on `item` a change to what's agreed now, which the
+/// user may just have edited: accepting it never takes that back. Lines that no
+/// longer fit are left out, and the draft goes with the last of them.
+pub(crate) fn follow(item: &mut Item) {
+    if item.status != ItemStatus::Open {
+        return;
+    }
+    let Some(draft) = item.intent_change() else {
+        return;
+    };
+    let new = item.agreed().and_then(|agreed| agreed.with(&draft.edits));
+    let (by, session, boot, at) = (draft.by.clone(), draft.session, draft.boot, draft.at);
+    item.intent_draft = new.map(|new| Intent {
+        by,
+        session,
+        boot,
+        at,
+        ..new
+    });
+}
+
+/// What the agent that proposed a change is told once the user answered it.
+pub fn told(item: &Item) -> Option<String> {
+    let answer = item.intent_answer.as_ref().filter(|_| !item.closed())?;
+    let n = item.number;
+    let agreed = item.agreed().map(|i| i.text()).unwrap_or_default();
+    Some(match answer.accepted {
+        true => format!(
+            "Valkyrie: the user answered your change to the intent of #{n}. This is what's agreed now, so build to it, and show each \"Done when\" line that has no proof yet:\n\n{agreed}"
+        ),
+        false => format!(
+            "Valkyrie: the user turned down your change to the intent of #{n}. Leave it out. What's agreed stands:\n\n{agreed}"
+        ),
+    })
+}
+
+/// How the agent building `item` proposes a change to what's agreed.
+pub(crate) const CHANGE: &str = " If I tell you something while you build that changes what I'd get or how I'd check it, propose those lines, not a new intent: `valk todo intent --add \"<line>\"`, `--reword \"<line, as written>\" \"<new>\"` or `--drop \"<line>\"` (a \"Done when\" line, or `Not doing: <line>` for another part). I accept it on the item; until I do, build what's agreed and leave the change out. A remark on how you do it, on wording or on a small fix changes none of that: just do it, and ask nothing.";
+
 impl Backlog {
+    /// Keeps the agent `by`'s `edits` to what's agreed for item `id` as its draft, on
+    /// top of a change of its own that waits. Taking back all of that ends it.
+    pub fn draft_change(
+        &self,
+        id: u32,
+        edits: &[IntentEdit],
+        by: &str,
+        session: Option<SessionId>,
+        boot: u64,
+        now: u64,
+    ) -> Result<Item> {
+        let mut item = self.get(id)?;
+        if item.closed() {
+            bail!("#{} is {}", item.number, item.status.as_str());
+        }
+        if let Some(d) = &item.intent_draft {
+            let own = session.is_some() && d.session == session && d.boot == boot;
+            if !d.is_change() || !own {
+                bail!(
+                    "{}'s {} for #{} waits on the user: they answer that first",
+                    d.by,
+                    if d.is_change() {
+                        "change"
+                    } else {
+                        "draft intent"
+                    },
+                    item.number
+                );
+            }
+        }
+        item.intent_draft = match changed(&item, item.intent_draft.as_ref(), edits)? {
+            Some(new) => Some(Intent {
+                by: by.to_owned(),
+                session,
+                boot,
+                at: now,
+                edits: new.edits.clone(),
+                ..clean(&new)?
+            }),
+            None => None,
+        };
+        item.updated = now;
+        self.write(&item)?;
+        Ok(item)
+    }
+
+    /// Notes that an agent heard the user's answer to its change of item `id`.
+    pub fn change_heard(&self, id: u32) -> Result<Item> {
+        let mut item = self.get(id)?;
+        item.intent_answer = None;
+        self.write(&item)?;
+        Ok(item)
+    }
+
     /// Keeps the agent `by`'s `new` on item `id` as its draft, in place of any that
     /// waited. `session` is the agent's, on the daemon `boot`.
     pub fn draft_intent(
@@ -125,6 +270,12 @@ impl Backlog {
         let mut item = self.get(id)?;
         if item.closed() {
             bail!("#{} is {}", item.number, item.status.as_str());
+        }
+        if item.intent_change().is_some() {
+            bail!(
+                "a change to #{}'s intent waits on the user: they answer that first",
+                item.number
+            );
         }
         let new = clean(new)?;
         if new.is_empty() {
@@ -505,7 +656,144 @@ mod tests {
         // Its checks bring how to prove them (#736).
         let asked = crate::check_proof::ask(&f);
         assert!(!asked.is_empty());
-        let without = without.replacen(asked, "", 1);
+        let without = without.replacen(&asked, "", 1);
         assert_eq!(without, before[0], "it adds the intent and nothing else");
+    }
+
+    fn propose(b: &Backlog, id: u32, edits: &[IntentEdit]) -> Result<Item> {
+        b.draft_change(id, edits, "claude", Some(4), 7, 5)
+    }
+
+    fn mine(b: &Backlog, id: u32, checks: &[&str]) -> Item {
+        let done_when = checks.iter().map(|c| c.to_string()).collect();
+        let new = Intent {
+            done_when,
+            ..intent("x")
+        };
+        save(b, id, new, None).unwrap()
+    }
+
+    #[test]
+    fn a_change_waits_beside_what_stands_until_its_accepted() {
+        let dir = Temp::new();
+        let b = Backlog::new(&dir.0);
+        let id = add(&b, "one", None).id;
+        let agreed = mine(&b, id, &["it saves", "it prints"]).intent.unwrap();
+        let edits = [
+            IntentEdit::add(" it  \u{1b}exports "),
+            IntentEdit::reword(&agreed, "it prints", "").unwrap(),
+        ];
+        let item = propose(&b, id, &edits).unwrap();
+        assert_eq!(item.checks(), ["it saves", "it prints"], "it stands");
+        assert!(!launch_brief(&item, &[]).contains("it exports"));
+        assert_eq!(item.held(), Some(valkyrie_proto::Held::Change));
+        // Another says it instead, or an agent sends a whole one over it.
+        let other = b.draft_change(id, &edits, "codex", Some(5), 7, 6);
+        assert!(other.unwrap_err().to_string().contains("answer that first"));
+        let whole = b.draft_intent(id, &intent("all new"), "claude", Some(4), 7, 6);
+        assert!(whole.is_err());
+
+        let draft = item.intent_draft.unwrap();
+        assert_eq!(draft.edits.len(), 2);
+        let taken = accept(&b, id, draft).unwrap();
+        assert_eq!(taken.checks(), ["it saves", "it exports"]);
+        let now = taken.intent.as_ref().unwrap();
+        assert_eq!((now.by.as_str(), now.is_change()), ("human", false));
+        let told = told(&taken).unwrap();
+        assert!(told.contains("- it exports"), "{told}");
+        assert_eq!(super::told(&b.change_heard(id).unwrap()), None);
+    }
+
+    #[test]
+    fn a_change_turned_down_leaves_the_intent_and_says_so() {
+        let dir = Temp::new();
+        let b = Backlog::new(&dir.0);
+        let id = add(&b, "one", None).id;
+        mine(&b, id, &["it saves"]);
+        let item = propose(&b, id, &[IntentEdit::add("it exports")]).unwrap();
+        // From a client that knows no edits.
+        let mut draft = item.intent_draft.unwrap();
+        draft.edits.clear();
+        let change = ItemChange::DiscardIntent {
+            draft: Box::new(draft),
+            pieces: None,
+        };
+        let item = b.change(id, &change, 9).unwrap();
+        assert_eq!(
+            (item.checks(), &item.intent_draft),
+            (vec!["it saves".into()], &None)
+        );
+        let told = told(&item).unwrap();
+        assert!(
+            told.contains("turned down") && !told.contains("exports"),
+            "{told}"
+        );
+    }
+
+    #[test]
+    fn your_edit_meanwhile_is_never_taken_back() {
+        let dir = Temp::new();
+        let b = Backlog::new(&dir.0);
+        let id = add(&b, "one", None).id;
+        mine(&b, id, &["it saves"]);
+        propose(&b, id, &[IntentEdit::add("it exports")]).unwrap();
+        let item = mine(&b, id, &["it saves twice"]);
+        let draft = item.intent_draft.unwrap();
+        assert_eq!(draft.done_when, ["it saves twice", "it exports"]);
+        // Written in yourself, it's nothing to ask any more, and its agent hears.
+        let item = mine(&b, id, &["it saves twice", "it exports"]);
+        assert_eq!(item.intent_draft, None);
+        assert!(told(&item).unwrap().contains("- it exports"));
+    }
+
+    #[test]
+    fn a_done_when_list_in_the_items_words_takes_a_change_too() {
+        let dir = Temp::new();
+        let b = Backlog::new(&dir.0);
+        let new = NewItem {
+            title: "x".into(),
+            body: "Words.\n\nDone when:\n- it saves".into(),
+            ..NewItem::default()
+        };
+        let id = b.add(&new, "human", 1).unwrap().id;
+        let item = propose(&b, id, &[IntentEdit::add("it exports")]).unwrap();
+        assert_eq!(item.checks(), ["it saves"]);
+        let taken = accept(&b, id, item.intent_draft.unwrap()).unwrap();
+        assert_eq!(taken.checks(), ["it saves", "it exports"]);
+        assert_eq!(taken.body, new.body);
+        // With nothing agreed there's nothing to change, or to ask.
+        let bare = add(&b, "two", None).id;
+        let err = propose(&b, bare, &[IntentEdit::add("it exports")]).unwrap_err();
+        assert!(err.to_string().contains("nothing is agreed"), "{err}");
+        assert_eq!(b.get(bare).unwrap().intent_draft, None);
+    }
+
+    #[test]
+    fn your_own_change_is_made_as_its_sent() {
+        let dir = Temp::new();
+        let b = Backlog::new(&dir.0);
+        let id = add(&b, "one", None).id;
+        mine(&b, id, &["it saves"]);
+        let edits = vec![IntentEdit::add("it exports")];
+        let item = b
+            .change(id, &ItemChange::ChangeIntent { edits }, 9)
+            .unwrap();
+        assert_eq!(item.checks(), ["it saves", "it exports"]);
+        assert!(item.intent_draft.is_none() && !item.intent.unwrap().is_change());
+    }
+
+    #[test]
+    fn a_change_takes_no_proposed_piece_with_it() {
+        let dir = Temp::new();
+        let b = Backlog::new(&dir.0);
+        let id = add(&b, "one", None).id;
+        mine(&b, id, &["it saves"]);
+        let mut piece = add(&b, "two", Some(id));
+        (piece.status, piece.filed_by) = (ItemStatus::Proposed, Some((7, 4)));
+        b.write(&piece).unwrap();
+        let item = propose(&b, id, &[IntentEdit::add("it exports")]).unwrap();
+        let all = b.load();
+        assert!(item.draft_pieces(&all).is_empty());
+        assert!(piece.comes_with(&all).is_none(), "it waits by itself");
     }
 }

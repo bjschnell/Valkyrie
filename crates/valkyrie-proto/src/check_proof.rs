@@ -51,6 +51,10 @@ pub struct PrProof {
     /// The user hasn't accepted the item, so the checks are an agent's words.
     #[serde(default, skip_serializing_if = "crate::backlog::is_false")]
     pub unaccepted: bool,
+    /// A change to its intent waits on the user (backlog #746): merging ships the
+    /// item without it. Said, and holds nothing.
+    #[serde(default, skip_serializing_if = "crate::backlog::is_false")]
+    pub change_waits: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckProof>,
     /// The steps with something to show that name none of the checks, newest first.
@@ -82,6 +86,7 @@ impl PrProof {
         let mut out = Self {
             item: item.id,
             unaccepted: item.unaccepted || item.status == ItemStatus::Proposed,
+            change_waits: item.status == ItemStatus::Open && item.intent_change().is_some(),
             ..Self::default()
         };
         let steps = match steps {
@@ -486,6 +491,47 @@ mod tests {
         );
         assert_eq!((&p.loose[..], p.steps.len(), p.holding()), (&[1][..], 1, 0));
         assert_eq!(p.loose_says, "tests passed");
+    }
+
+    /// Backlog #746: what's proven is what the user wants now.
+    #[test]
+    fn a_change_accepted_keeps_the_proof_of_the_checks_it_left() {
+        let mut it = item("Done when:\n- it saves\n- it prints");
+        let agreed = it.agreed().unwrap();
+        let edits = [
+            crate::IntentEdit::add("it exports"),
+            crate::IntentEdit::reword(&agreed, "it prints", "it prints on A4").unwrap(),
+        ];
+        it.intent_draft = agreed.changed(None, &edits).unwrap();
+        let mut pass = ran(1, StepKind::Tests, 0, HEAD);
+        pass.proves = vec!["it saves".into(), "it prints".into()];
+        let states = |it: &Item| {
+            let p = PrProof::of(it, Ok(vec![pass.clone()]), Some(HEAD)).unwrap();
+            let checks = p.checks.into_iter().map(|c| (c.check, c.state));
+            (p.change_waits, checks.collect::<Vec<_>>())
+        };
+        let (holds, none) = (CheckState::Holds, CheckState::None);
+        let line = |s: &str, state| (s.to_owned(), state);
+        assert_eq!(
+            states(&it),
+            (
+                true,
+                vec![line("it saves", holds), line("it prints", holds)]
+            ),
+            "the agreed one stands meanwhile"
+        );
+        it.intent = it.intent_draft.take();
+        assert_eq!(
+            states(&it),
+            (
+                false,
+                vec![
+                    line("it saves", holds),
+                    line("it prints on A4", none),
+                    line("it exports", none)
+                ]
+            )
+        );
     }
 
     #[test]

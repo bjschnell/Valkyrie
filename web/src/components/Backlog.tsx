@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSPropert
 import { standing } from "../lib/stand";
 import { editPatch } from "../lib/optimistic";
 import { GROUPS, chainLine, firstToStart, headingSays, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
-import { formOf, intentChange, type IntentForm } from "../lib/intent";
+import { formOf, intentChange, isChange, type IntentForm } from "../lib/intent";
 import { finds, landing, named, namedFirst } from "../lib/backlogSearch";
 import { dropAt, movable } from "../lib/place";
 import { useReorder } from "../lib/useReorder";
@@ -1010,7 +1010,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
   // board's card they're beside the pictures, and the card keeps its own.
   const buttons = intent.dock ?? (panel ? mockup.dock : null) ?? (
     <>
-    {item.intent_draft && actions.includes("launch") && <p className="intent-say">The draft intent isn't accepted, so the agent won't see it.</p>}
+    {item.intent_draft && actions.includes("launch") && <p className="intent-say">{isChange(item.intent_draft) ? "The change to its intent" : "The draft intent"} isn't accepted, so the agent won't see it.</p>}
     <div className="card-actions">
       {!live && !settledBy && (
         <button className="ghost no" disabled={busy} onClick={remove}>

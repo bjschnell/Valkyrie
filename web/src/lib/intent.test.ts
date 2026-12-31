@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import cases from "../../../crates/valkyrie-proto/src/intent_cases.json";
 import type { Intent } from "../proto";
-import { accepts, checksOf, formOf, intentChange } from "./intent";
+import { accepts, checksKept, checksOf, editsByPart, formOf, intentChange } from "./intent";
 
 const intent = (more: Partial<Intent> = {}): Intent => ({ by: "claude", boot: 1, at: 1, why: "w", ...more });
 
@@ -35,5 +35,27 @@ describe("the intent form", () => {
     const draft = intent({ done_when: ["one"] });
     const change = intentChange({ ...formOf(draft), done_when: "- one\n\ntwo\nTwo" }, draft, draft);
     expect(change).toMatchObject({ do: "intent", intent: { why: "w", done_when: ["one", "two"] }, draft });
+  });
+});
+
+describe("a change to an agreed intent (#746)", () => {
+  const change = intent({
+    done_when: ["it opens in 1s", "it saves", "it exports"],
+    edits: [
+      { part: "not_doing", now: "sync" },
+      { part: "done_when", now: "it exports" },
+      { part: "done_when", was: "it opens fast", now: "it opens in 1s" },
+      { part: "done_when", was: "it prints" },
+    ],
+  });
+
+  it("reads by part, in the order an intent does", () => {
+    expect(editsByPart(change).map((p) => [p.name, p.edits.length])).toEqual([["Done when", 3], ["Not doing", 1]]);
+  });
+
+  it("counts the checks it leaves alone", () => {
+    expect(checksKept(change)).toBe("1 other check stays as it is");
+    expect(checksKept({ ...change, done_when: [...change.done_when!, "it loads"] })).toBe("2 other checks stay as they are");
+    expect(checksKept({ ...change, done_when: ["it exports"] })).toBe("");
   });
 });

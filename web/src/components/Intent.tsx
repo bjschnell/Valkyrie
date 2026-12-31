@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { fitText } from "../lib/fitText";
-import { formOf, intentChange, type IntentForm } from "../lib/intent";
+import { checksKept, editsByPart, formOf, intentChange, isChange, type IntentForm } from "../lib/intent";
 import { age } from "../lib/time";
 import { draftPieces, seen, withPieces } from "../lib/refine";
 import type { Intent, Item, SeenPiece } from "../proto";
@@ -93,26 +93,33 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
     };
 
   const open = (from: Intent) => setEdit({ form: formOf(from), from, draft, pieces });
+  const changes = isChange(draft);
   const section = (draft || accepted) && (
     <>
       {draft && (
-        <section className="intent intent-draft" aria-label="Draft intent">
+        <section className="intent intent-draft" aria-label={changes ? "Change to the intent" : "Draft intent"}>
           <div className="intent-head">
-            <span className="accept-tag">Draft intent</span>
+            <span className="accept-tag">{changes ? "Change to the intent" : "Draft intent"}</span>
             <span className="intent-by">
               by {draft.by} · {age(draft.at * 1000, now)} ago
             </span>
           </div>
           <p className="intent-say">
-            {item.status === "proposed" ? "Accept the item first, then this. Agents don't see it until you do." : "Agents don't see it until you accept it."}
-            {accepted && " It would replace the one below."}
+            {changes ? (
+              "What's agreed stands until you accept it."
+            ) : (
+              <>
+                {item.status === "proposed" ? "Accept the item first, then this. Agents don't see it until you do." : "Agents don't see it until you accept it."}
+                {accepted && " It would replace the one below."}
+              </>
+            )}
           </p>
-          <Parts intent={draft} />
+          {changes ? <Changes change={draft} /> : <Parts intent={draft} />}
           <Pieces pieces={proposed} items={items} host={host} />
           <div className="intent-acts">
             {item.status === "open" && (
               <button className="ghost" disabled={busy} onClick={() => void send({ do: "accept_intent", draft, pieces })}>
-                Accept {withPieces(pieces.length)}
+                Accept {changes ? "change" : withPieces(pieces.length)}
               </button>
             )}
             <button className="ghost" disabled={busy} onClick={() => open(draft)}>
@@ -120,7 +127,7 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
             </button>
             {/* Nothing brings it back, so it's asked twice. */}
             <button className={`ghost no ${sure ? "item-sure" : ""}`} disabled={busy} onBlur={() => setSure(false)} onClick={() => (sure ? void send({ do: "discard_intent", draft, pieces }) : setSure(true))}>
-              {sure ? "Discard for good" : "Discard intent"}
+              {sure ? "Discard for good" : changes ? "Discard change" : "Discard intent"}
             </button>
           </div>
         </section>
@@ -143,6 +150,38 @@ export function useIntent(item: Item, host: string): { section: ReactNode; dock:
     </>
   );
   return { section, dock: null };
+}
+
+/** What a change adds, rewords and drops (#746), a line each. */
+function Changes({ change }: { change: Intent }) {
+  const kept = checksKept(change);
+  return (
+    <dl>
+      {editsByPart(change).map(({ part, name, edits }) => (
+        <div key={name}>
+          <dt>{name}</dt>
+          <dd>
+            <ul className="intent-edits">
+              {edits.map((e) => {
+                const [sign, does] = !e.was ? ["+", "Added"] : !e.now ? ["−", "Removed"] : ["~", "Changed"];
+                return (
+                  <li key={`${e.was} ${e.now}`} className={e.now ? undefined : "gone"}>
+                    <span aria-hidden="true">{sign}</span>
+                    <span>
+                      <span className="sr-only">{does}: </span>
+                      {e.now || e.was}
+                      {e.was && e.now && <span className="intent-was">was: {e.was}</span>}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+            {part === "done_when" && kept && <p className="intent-say">{kept}</p>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 function Parts({ intent }: { intent: Intent }) {

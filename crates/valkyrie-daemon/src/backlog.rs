@@ -3,6 +3,7 @@
 
 use crate::context::Peer;
 use crate::lock::Locked;
+use crate::mockups::About;
 use crate::work::{Check, Pr, PrLookup};
 use crate::{Registry, worktree};
 use anyhow::{Result, bail};
@@ -257,7 +258,16 @@ impl Registry {
                 // Even one it filed: the order is the user's, as priority is.
                 ItemChange::Place { .. } => caller.vouch("moving a backlog item in its lane")?,
                 // An agent's is only ever a draft, kept as one below.
-                ItemChange::Intent { .. } => {}
+                ItemChange::Intent { .. } => {
+                    if caller.agent.is_some() && self.rewrites(session, &current) {
+                        bail!(
+                            "#{} has an agreed intent: propose the lines that change, with `valk todo intent {} --add \"<line>\"`, `--reword \"<line>\" \"<new>\"` or `--drop \"<line>\"`",
+                            current.number,
+                            current.number
+                        );
+                    }
+                }
+                ItemChange::ChangeIntent { .. } => {}
                 ItemChange::AcceptIntent { .. } => caller.vouch("accepting an intent")?,
                 ItemChange::DiscardIntent { .. } => caller.vouch("discarding a draft intent")?,
                 ItemChange::Status { status } => caller.vouch(match (current.status, status) {
@@ -275,6 +285,10 @@ impl Registry {
                 (ItemChange::Intent { intent, .. }, Some(by)) => {
                     let session = caller.session.as_ref().map(|s| s.id);
                     backlog.draft_intent(id, intent, by, session, self.boot, now_secs())?
+                }
+                (ItemChange::ChangeIntent { edits }, Some(by)) => {
+                    let session = caller.session.as_ref().map(|s| s.id);
+                    backlog.draft_change(id, edits, by, session, self.boot, now_secs())?
                 }
                 _ => backlog.change(id, &change, now_secs())?,
             };
@@ -315,10 +329,25 @@ impl Registry {
             None => (item, note),
         };
         self.refresh_items();
+        let note = note.or_else(|| self.answer_note(About::Intent, &item));
+        self.tell_answers();
         Ok(Reply::Item {
             item: Box::new(item),
             note,
         })
+    }
+
+    /// Whether an intent `session`'s agent sends for `item` would write over what's
+    /// agreed (backlog #746), and not say it anew: its refining agent's does.
+    fn rewrites(&self, session: Option<(u64, SessionId)>, item: &Item) -> bool {
+        let refines = |(boot, id)| {
+            let mut r = item.refining.iter();
+            r.any(|r| (r.boot, r.session) == (boot, id))
+        };
+        let builds = |(boot, id)| item.boot == boot && item.sessions.contains(&id);
+        item.agreed().is_some()
+            && !session.is_some_and(refines)
+            && (item.intent.is_some() || session.is_some_and(builds))
     }
 
     /// Ships item `id` if its last piece finished while it was held and nothing holds
@@ -1487,8 +1516,9 @@ impl Registry {
         self.orchestrators.locked().launched(&item, &items, info.id);
         tracing::info!(id, session = info.id, "launched a backlog item");
         self.refresh_items();
-        // Its brief said what the user made of the mockup.
-        self.mockup_heard(&item);
+        // Its brief said what the user made of the mockup, and what's agreed now.
+        self.answer_heard(About::Mockup, &item);
+        self.answer_heard(About::Intent, &item);
         Ok(reply)
     }
 }
