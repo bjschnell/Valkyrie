@@ -2194,6 +2194,28 @@ html.with-tabs .offline-banner {
   font: var(--type-label);
 }
 
+.work-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Quiet: a way elsewhere, on the item's own line. */
+.work-flow {
+  flex: none;
+  min-height: 0;
+  padding: var(--space-1) 0;
+  font: var(--type-label);
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  /* Tall enough for a thumb, without making the line taller. */
+  .work-flow {
+    padding-block: var(--space-3);
+    margin-block: calc(-1 * var(--space-2));
+  }
+}
+
 .work-rows {
   list-style: none;
   margin: 0;
@@ -7345,6 +7367,68 @@ section + .new-row-slot {
   margin: 0;
   color: var(--muted);
   font-size: var(--text-md);
+}
+
+/* Where an Alt+N run ends (#760). */
+.everyone {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: 100%;
+  max-width: 660px;
+  margin: 0 auto;
+  padding: var(--space-6);
+}
+
+.everyone p {
+  margin: 0;
+}
+
+.everyone kbd {
+  color: var(--fg);
+  font: inherit;
+}
+
+.everyone-needs {
+  color: var(--needs);
+}
+
+.everyone-working {
+  margin-top: var(--space-3) !important;
+}
+
+.everyone-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.everyone-list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.everyone-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--working);
+  border-radius: 50%;
+}
+
+.everyone-number {
+  color: var(--muted);
+  font: var(--type-mono);
+}
+
+.everyone-home {
+  align-self: flex-start;
+  color: var(--accent);
 }
 
 .home-composer {

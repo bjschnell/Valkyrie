@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attention, bytes, diskLine, filedLine, memoryLine, memoryTitle, memoryWhy, moveDo, moveOpens, needsBlocks, needsCount, entryLine, recordLine, sessionKind, sessionRows, waitingSessions, type Waiting } from "./attention";
+import { attention, bytes, diskLine, filedLine, memoryLine, memoryTitle, memoryWhy, moveDo, moveOpens, needsBlocks, needsCount, entryLine, recordLine, sessionKind, sessionRows, type Waiting } from "./attention";
 import cases from "../../../crates/valkyrie-proto/tests/fixtures/needs_order.json";
 import { HOME } from "./fleet";
 import type { AgentState, Decision, Door, Item, JobProposal, LaunchOffer, Move, MoveKind, QueueItem, SessionInfo } from "../proto";
@@ -45,8 +45,6 @@ describe("attention", () => {
     const got = list({ queue: [q(1, "needs_input", 5)], far: [{ host: "box", queue: [q(1, "needs_input", 2)], proposals: [], launches: [], items: [] }] });
     expect(got.map((a) => a.key)).toEqual(["s1@box", "s1"]);
     expect(got.map((a) => (a.kind === "ask" ? a.host : null))).toEqual(["box", ""]);
-    // Alt+N and following the queue go by home's sessions alone.
-    expect(waitingSessions(got)).toEqual([1]);
   });
   it("merges every kind another host has waiting, keyed and tagged by host (#524)", () => {
     const same = {
@@ -144,7 +142,14 @@ describe("moves (#359)", () => {
       proposals: [decision(7, 0)],
     });
     expect(got.map((a) => a.key)).toEqual(["s1", "mmerge:merge PR #12", "mapprove:approve plan (doc 20)", "decide"]);
-    expect(waitingSessions(got)).toEqual([1]);
+  });
+
+  it("nothing waits on go under everything and count for nothing (#747)", () => {
+    const ask = { ...mv("other", "is #8 what you meant?", { to: "item", id: 9 }), quiet: true };
+    const got = list({ moves: [ask, mv("ship", "ship #4", { to: "item", id: 4 }, 9)], launches: [offer(1, 1)] });
+    expect(got.map((a) => a.key)).toEqual(["mship:ship #4", "ready", "mother:is #8 what you meant?"]);
+    expect(needsCount(got)).toBe(1);
+    expect(moveOpens(ask)).toBe("Answer");
   });
 
   it("do in one tap what the Inbox can, and open the rest", () => {
@@ -178,7 +183,6 @@ describe("a low disk", () => {
   it("is one row, before every session", () => {
     const got = list({ queue: [q(1, "needs_input", 0)], disk: { low, since: 5 } });
     expect(got.map((a) => a.key)).toEqual(["disk", "s1"]);
-    expect(waitingSessions(got)).toEqual([1]);
     expect(list({ disk: { low: [], since: 0 } })).toEqual([]);
   });
   it("is a row per host, saying which (#542)", () => {

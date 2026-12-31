@@ -1,6 +1,6 @@
 // Beside the Inbox on a wide screen, the right pane shows the top waiting
-// session instead of "No session open", and moves to the next one when you
-// answer it, unless you're typing there (#248).
+// session instead of "No session open" (#248). It moves on to the next only when you
+// answered it with a button: after a typed reply you stay (#760).
 
 /** What the pane does now. */
 export type Follow =
@@ -16,19 +16,22 @@ export interface FollowState {
   followed: number | null;
   /** Waiting sessions, top first. */
   queue: number[];
-  /** You have something typed, or the keyboard, in the open session. */
+  /** You have something typed, or the keyboard, in the pane. */
   typing: boolean;
+  /** Your last answer to the open session was a button's. */
+  pressed: boolean;
 }
 
 /**
  * Where the pane goes. On the bare Inbox it opens the top waiting session. On
- * a session it opened itself, once that one stops waiting it moves to the next
- * that waits; with nothing else waiting it stays put. A session you opened
- * yourself is never moved away from.
+ * a session it opened itself, once a button's answer stops it waiting it moves to
+ * the next that waits; with nothing else waiting it stays put. It never moves while
+ * you type, after a typed reply, or away from a session you opened yourself.
  */
-export function follow({ open, followed, queue, typing }: FollowState): Follow {
+export function follow({ open, followed, queue, typing, pressed }: FollowState): Follow {
+  if (typing) return null;
   if (open === null) return queue.length ? { open: queue[0] } : null;
-  if (open !== followed || typing || queue.includes(open)) return null;
+  if (open !== followed || !pressed || queue.includes(open)) return null;
   return queue.length ? { open: queue[0] } : null;
 }
 
@@ -42,11 +45,11 @@ const draft = (id: number) => {
 };
 
 /**
- * You're typing in the open session: a field in the pane holds the keyboard
- * with something in it (or is its terminal), or the session has a saved draft.
+ * You're typing in the pane: a field there holds the keyboard with something in it
+ * (or is the session's terminal), or the open session `id` has a saved draft.
  */
-export function typingIn(id: number, pane: Element | null): boolean {
-  if (draft(id)) return true;
+export function typingIn(id: number | null, pane: Element | null): boolean {
+  if (id !== null && draft(id)) return true;
   const el = document.activeElement;
   if (!pane || !el || !pane.contains(el)) return false;
   if (el.classList.contains("typing-field")) return true;

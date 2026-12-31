@@ -6,6 +6,8 @@ import { useCached } from "../cache";
 import { entries, rank, type Entry } from "../lib/palette";
 import { lookList, lookText, setLook, useLook, useLooksVersion } from "../lib/theme";
 import { allDocs, decide, openOrchestrator, setStatus, useApp } from "../store";
+import { needing } from "../lib/needing";
+import { useAttention } from "./Attention";
 import { PAGES } from "./Nav";
 
 /** Drawn at once; typing narrows the rest in. */
@@ -40,7 +42,7 @@ export function Palette({ onClose, onShortcuts }: { onClose: () => void; onShort
   const list = useRef<HTMLDivElement>(null);
   const sessions = useApp((s) => s.sessions);
   const hosts = useApp((s) => s.hosts);
-  const queue = useApp((s) => s.queue);
+  const attn = useAttention();
   const proposals = useApp((s) => s.proposals);
   const items = useApp((s) => s.items);
   // What the Docs page last loaded, at once, then the daemon's (it marks none read).
@@ -58,7 +60,7 @@ export function Palette({ onClose, onShortcuts }: { onClose: () => void; onShort
         sessions,
         // A far host's list is empty while it isn't connected (#487).
         far: Object.entries(hosts).map(([host, h]) => ({ host, sessions: h.sessions })),
-        needs: queue.map((q) => q.session),
+        needs: needing(attn, sessions),
         proposals,
         items,
         docs: docs ?? [],
@@ -66,7 +68,7 @@ export function Palette({ onClose, onShortcuts }: { onClose: () => void; onShort
         looks: lookList().map((key) => ({ key, ...lookText(key) })),
         look,
       }),
-    [sessions, hosts, queue, proposals, items, docs, look, looksVersion],
+    [sessions, hosts, attn, proposals, items, docs, look, looksVersion],
   );
   const shown = useMemo(() => rank(all, query).slice(0, SHOWN), [all, query]);
   const pick = Math.max(0, shown.findIndex((e) => e.key === sel));

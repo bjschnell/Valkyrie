@@ -117,9 +117,9 @@ export function MoveRow({ a, picked }: { a: MoveAttn; picked: boolean }) {
   return (
     <div className={`attn-slot move-slot ${picked ? "picked" : ""}`} data-pick>
       <button className={`row attn-row ${picked ? "picked" : ""}`} onClick={() => openMove(m, a.host)} title={moveOpens(m, a.host)}>
-        <span className="attn-mark attn-move" aria-hidden />
+        <span className={`attn-mark ${m.quiet ? "" : "attn-move"}`} aria-hidden />
         <span className="row-main">
-          <span className="row-name">{m.text}</span>
+          <span className="row-name">{m.quiet ? m.text.replace(/^./, (c) => c.toUpperCase()) : m.text}</span>
           <span className="row-sub">
             {sub}
             {(m.marks ?? []).map((k) => (

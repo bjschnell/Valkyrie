@@ -496,6 +496,7 @@ mod tests {
                     url,
                     base: "main".into(),
                     head: "h1".into(),
+                    commit: String::new(),
                     author: author.into(),
                 };
             }

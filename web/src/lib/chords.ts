@@ -35,12 +35,13 @@ export function chord(e: KeyLike, mac = false): Chord | null {
   return LETTERS[own.toLowerCase()] ?? null;
 }
 
-/** Where a chord leads: a session, home, or nowhere (`undefined`). */
+/** Where a chord leads: a session, home, or nowhere (`undefined`). Alt+N goes by its
+ * run instead (lib/needing.ts). */
 export function chordTarget(
-  c: Chord,
-  at: { sessions: number[]; needs: number[]; open: number | null; recent: number[] },
+  c: Exclude<Chord, { go: "needs" }>,
+  at: { sessions: number[]; open: number | null; recent: number[] },
 ): { session: number } | "home" | undefined {
-  const { sessions, needs, open, recent } = at;
+  const { sessions, open, recent } = at;
   const step = (list: number[], by: 1 | -1) => {
     if (!list.length) return undefined;
     const i = open === null ? -1 : list.indexOf(open);
@@ -54,8 +55,6 @@ export function chordTarget(
       return step(sessions, 1);
     case "prev":
       return step(sessions, -1);
-    case "needs":
-      return step(needs, 1);
     case "last": {
       // The latest session you were on that isn't this one and still exists.
       const last = recent.findLast((id) => id !== open && sessions.includes(id));

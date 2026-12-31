@@ -33,11 +33,13 @@ mod keysheet;
 mod kitty;
 mod links;
 mod markdown;
+mod meant;
 mod memory;
 mod mini;
 mod mockup;
 mod mouse;
 mod move_chat;
+mod needing;
 mod panes;
 mod pictures;
 mod ping;
@@ -106,14 +108,6 @@ const TABS_KEY: u8 = 0x1c;
 /// The first direct key in `bytes`: where it starts, what it does, and its length.
 fn find_direct(bytes: &[u8], map: &Keymap) -> Option<(usize, Action, usize)> {
     (0..bytes.len()).find_map(|i| map.at(&bytes[i..]).map(|(a, n)| (i, a, n)))
-}
-
-/// A run of Alt-n: where it started (`None`: home), where it last landed, and every
-/// session it has shown, so each one that needs you comes up once.
-struct NeedingRun {
-    from: Option<SessionId>,
-    at: SessionId,
-    shown: Vec<SessionId>,
 }
 
 /// How long the TUI keeps trying to reach the daemon after the connection drops. An
@@ -520,8 +514,8 @@ struct App {
     home_cols: std::cell::Cell<u16>,
     /// That screen is open, for the selected session.
     home_detail: bool,
-    /// The Alt-n run going on, if the last switch was one.
-    needing: Option<NeedingRun>,
+    /// The Alt-n run going on, and the page it ends on (`needing`).
+    needing: needing::Needing,
     /// The session being renamed, and the name typed so far.
     renaming: Option<(SessionId, edit::LineEdit)>,
     /// A tab's menu, opened with a right click or Alt-w.
@@ -742,7 +736,7 @@ impl App {
             bar_cols: std::cell::Cell::new(80),
             home_cols: std::cell::Cell::new(120),
             home_detail: false,
-            needing: None,
+            needing: needing::Needing::default(),
             renaming: None,
             menu: None,
             reviewing: None,
@@ -1091,6 +1085,7 @@ impl App {
         self.help = false;
         self.keys_open = false;
         self.kill_armed = None;
+        self.close_needing();
         self.attach_tab(id).await;
     }
 
@@ -1143,6 +1138,9 @@ impl App {
         // A dialog over everything: it has every key and click while open.
         if self.switcher.is_some() {
             return self.switcher_input(bytes).await;
+        }
+        if self.needing_over() && !self.dialog_open() && !self.mini_open() {
+            return self.needing_input(bytes).await;
         }
         // A dialog over the backlog has the keys, as over the other pages.
         if self.view.is_none()
@@ -1565,6 +1563,10 @@ impl App {
 
     /// Keys on the home screen.
     async fn home_input(&mut self, bytes: &[u8]) {
+        // An Alt-n earlier in the read ended its run: home is behind that page.
+        if self.needing_over() {
+            return Box::pin(self.needing_input(bytes.to_vec())).await;
+        }
         let mut answered = false;
         for (key, end) in home_keys_at(bytes, &self.settings.keys) {
             // One answer a read: after it the queue moves, and a second digit
@@ -1710,6 +1712,8 @@ impl App {
         }
         if self.switcher.is_some() {
             self.switcher_input(keys.to_vec()).await;
+        } else if self.needing_over() {
+            Box::pin(self.needing_input(keys.to_vec())).await;
         } else if self.backlog.is_some() {
             self.backlog_keys(keys).await;
         } else if self.menu.is_some() {
@@ -1964,6 +1968,26 @@ impl App {
                     }
                     return;
                 }
+                // Where its item is: its feature in Features, and itself in Flow (backlog
+                // #752). Esc there comes back to the session.
+                b"f" => {
+                    self.tab_mode = false;
+                    let feature = self.view.as_ref().and_then(|v| self.feature_of(v.id));
+                    match feature {
+                        Some(id) => self.open_features(Some(id)).await,
+                        None => self.say("its item isn't a piece of a feature".into()),
+                    }
+                    return;
+                }
+                b"F" => {
+                    self.tab_mode = false;
+                    let session = self.view.as_ref().map(|v| v.id);
+                    match session.and_then(|s| Some((self.flowing_on(s)?, s))) {
+                        Some((item, session)) => self.open_flow_at(item, session).await,
+                        None => self.say("this session isn't on an item under way".into()),
+                    }
+                    return;
+                }
                 // Splits of the focused pane, vim's way round: `s` below, `v` beside.
                 b"s" | b"v" | b"S" | b"V" => {
                     self.tab_mode = false;
@@ -2051,47 +2075,6 @@ impl App {
         }
         if !keys.is_empty() && self.view.is_some() {
             Box::pin(self.on_keys(keys.to_vec())).await;
-        }
-    }
-
-    /// Attaches to the next session that needs you, in queue order after this one,
-    /// each once; when none is left, goes back to where the run started.
-    async fn next_needing(&mut self) {
-        let here = self.view.as_ref().map(|v| v.id);
-        // A run goes on while you are where it left you; anywhere else starts one.
-        let mut run = match self.needing.take() {
-            Some(run) if Some(run.at) == here => run,
-            _ => NeedingRun {
-                from: here,
-                at: SessionId::default(),
-                shown: here.into_iter().collect(),
-            },
-        };
-        let n = self.queue.len();
-        let start = self
-            .queue
-            .iter()
-            .position(|q| Some(q.session) == here)
-            .map_or(0, |i| i + 1);
-        let next = (0..n)
-            .map(|k| self.queue[(start + k) % n].session)
-            .find(|id| !run.shown.contains(id) && Some(*id) != run.from);
-        match next {
-            Some(id) => {
-                self.switch_to(id).await;
-                run.at = id;
-                run.shown.push(id);
-                self.needing = Some(run);
-            }
-            None if run.from != here => match run.from {
-                Some(id) if self.sessions.iter().any(|s| s.id == id) => {
-                    self.switch_to(id).await;
-                    self.say("back where you were".into());
-                }
-                Some(_) => self.say("nothing else needs you".into()),
-                None => self.detach().await,
-            },
-            None => self.say("nothing else needs you".into()),
         }
     }
 
@@ -2214,6 +2197,10 @@ impl App {
     /// A section's page is over home: Backlog, Memory, History, or one of the
     /// pages reached by a key (Docs, Wiki, PRs, the supervisor).
     fn page_open(&self) -> bool {
+        self.needing_over() || self.section_open()
+    }
+
+    fn section_open(&self) -> bool {
         self.backlog.is_some()
             || self.memory.is_some()
             || self.digest.is_some()
@@ -2727,6 +2714,20 @@ impl App {
                     valkyrie_proto::ItemStatus::Open | valkyrie_proto::ItemStatus::Proposed
                 )
         })
+    }
+
+    /// The feature the item `id` is on is a piece of (backlog #752).
+    fn feature_of(&self, id: SessionId) -> Option<u32> {
+        let work = valkyrie_proto::session_work(&self.items, self.boot(), id);
+        Some(work.parent?.id)
+    }
+
+    /// The item `id` is on, when it's under way and so in Flow (backlog #752).
+    fn flowing_on(&self, id: SessionId) -> Option<u32> {
+        let item = valkyrie_proto::session_work(&self.items, self.boot(), id).item?;
+        let flags = self.flag_reasons();
+        let seen = backlog::seen(&self.items, &self.sessions, self.boot(), &flags);
+        valkyrie_proto::flow::in_flow(item, seen).then_some(item.id)
     }
 
     /// Where `id` is among the attached tab's panes (from 1), how many there are,
@@ -3988,6 +3989,8 @@ impl App {
         if !self.doctor.is_empty() {
             rows.push(InboxRow::Doctor);
         }
+        // What nothing waits on, under all of it (#747).
+        rows.extend(self.quiet_rows());
         rows.push(InboxRow::Compose);
         // Offered while none runs (#584); running, it's a row under Sessions.
         if !self.orchestrator_runs() {
@@ -4007,7 +4010,7 @@ impl App {
         let session = |q: &QueueItem| needs_order(q.holds, true, q.status.since_ms);
         let a_move = |m: &valkyrie_proto::Move| needs_order(m.holds, false, m.since());
         let queue = self.queue.iter().enumerate();
-        let moves = self.moves.iter().enumerate();
+        let moves = self.moves.iter().enumerate().filter(|(_, m)| !m.quiet);
         let mut rows: Vec<((u8, u64), InboxRow)> = queue
             .map(|(i, q)| (session(q), InboxRow::Queue(i)))
             .chain(moves.map(|(i, m)| (a_move(m), InboxRow::Move(i))))
@@ -4018,11 +4021,26 @@ impl App {
             rows.extend(
                 queue.map(|q| (session(q), InboxRow::Far(h, far::Row::Session(q.session)))),
             );
-            let moves = needs.moves.iter().enumerate();
+            let moves = needs.moves.iter().enumerate().filter(|(_, m)| !m.quiet);
             rows.extend(moves.map(|(i, m)| (a_move(m), InboxRow::Far(h, far::Row::Move(i)))));
         }
         rows.sort_by_key(|(at, _)| *at);
         rows.into_iter().map(|(_, row)| row).collect()
+    }
+
+    /// The moves nothing waits on, home's then the other hosts' (`Move::quiet`).
+    fn quiet_rows(&self) -> impl Iterator<Item = InboxRow> {
+        let quiet = |moves: &[valkyrie_proto::Move]| -> Vec<usize> {
+            let moves = moves.iter().enumerate();
+            moves.filter(|(_, m)| m.quiet).map(|(i, _)| i).collect()
+        };
+        let home = quiet(&self.moves).into_iter().map(InboxRow::Move);
+        let hosts = self.far.hosts.iter().enumerate();
+        let far = hosts.flat_map(move |(h, host)| {
+            let its = quiet(&host.needs.moves).into_iter();
+            its.map(move |i| InboxRow::Far(h, far::Row::Move(i)))
+        });
+        home.chain(far)
     }
 
     /// Whether the orchestrator, the one session over all the others, runs
@@ -4227,7 +4245,7 @@ impl App {
         if self.switcher.is_some() {
             return true;
         }
-        if self.settings_cursor.is_some() {
+        if self.settings_cursor.is_some() || self.needing_over() {
             return false;
         }
         if let Some(page) = &self.keys_page {
@@ -4303,7 +4321,12 @@ impl App {
         };
         self.drop_g();
         self.kill_armed = None;
-        if len == 1 && bytes[0] == b'?' && self.page_open() && !self.dialog_open() {
+        if len == 1
+            && bytes[0] == b'?'
+            && self.section_open()
+            && !self.needing_over()
+            && !self.dialog_open()
+        {
             // The page has no use for it, but any other key disarms a delete there.
             Box::pin(self.page_keys(b"?")).await;
         }
@@ -4502,9 +4525,18 @@ impl App {
     /// no `^\` first; the session dims behind (spec: Attached).
     fn draw_which_key(&self, frame: &mut ratatui::Frame, main: Rect) {
         let on_item = (self.view.as_ref()).is_some_and(|v| self.open_item_on(v.id).is_some());
+        let session = self.view.as_ref().map(|v| v.id);
+        let in_feature = session.is_some_and(|s| self.feature_of(s).is_some());
+        let in_flow = session.is_some_and(|s| self.flowing_on(s).is_some());
         let own = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
             rows.iter()
-                .filter(|(k, _)| *k != "I" || on_item)
+                .filter(|(k, _)| match *k {
+                    "I" => on_item,
+                    "f F" => in_feature && in_flow,
+                    "f" => in_feature && !in_flow,
+                    "F" => in_flow && !in_feature,
+                    _ => true,
+                })
                 .map(|(k, d)| (k.to_string(), d.to_string()))
                 .collect()
         };
@@ -4527,6 +4559,10 @@ impl App {
                     ("p", "pane menu"),
                     ("r", "rename"),
                     ("I", "the item's intent, in your editor"),
+                    // One row for both: at 80x24 the panel has no room for two.
+                    ("f F", "its feature · see it in Flow"),
+                    ("f", "its feature, in Features"),
+                    ("F", "see it in Flow"),
                     ("D", "its docs and files, beside it"),
                     ("C", "its changes, beside it"),
                     ("b", "backlog"),
@@ -5330,7 +5366,7 @@ impl App {
     fn need_you(&self) -> usize {
         // A step the quota holds waits for its reset, not for you (backlog #306).
         self.queue.iter().filter(|q| !step_held(q)).count()
-            + self.moves.len()
+            + valkyrie_proto::Move::count(&self.moves)
             + self.proposals.len()
             + self.job_proposals.len()
             + self.failed_reports().count()
@@ -7858,6 +7894,15 @@ impl App {
         self.load_flow().await;
     }
 
+    /// Flow on the item `id`, the tile of `session` when it shows tiles (backlog #752).
+    async fn open_flow_at(&mut self, id: u32, session: SessionId) {
+        self.open_flow().await;
+        let rows = self.backlog_rows();
+        if let Some(page) = &mut self.backlog {
+            page.show_in_flow(id, session, &rows);
+        }
+    }
+
     /// The Backlog's Features (backlog #408), on the feature item `at` is in.
     async fn open_features(&mut self, at: Option<u32>) {
         self.open_backlog().await;
@@ -8254,6 +8299,7 @@ impl App {
                 approved,
                 comment,
             } => self.answer_mockup(id, step, approved, comment).await,
+            Do::Meant { id, answer, words } => self.answer_meant(id, answer, words).await,
             Do::SettleIntent {
                 id,
                 draft,
@@ -8763,6 +8809,9 @@ impl App {
                     now_ms(),
                     t,
                 );
+            }
+            if self.needing_over() {
+                self.draw_needing(frame);
             }
             // Over a section's page, a toast or what a key said.
             self.draw_said(frame);
@@ -12337,7 +12386,10 @@ fn move_row(
         text.push(format!(" {mark}").fg(t.needs));
     }
     record_row(
-        "●".fg(t.needs),
+        match m.quiet {
+            true => "■".fg(t.accent),
+            false => "●".fg(t.needs),
+        },
         &m.text,
         text,
         age(m.since(), now),
@@ -12353,6 +12405,7 @@ fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
         Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
         Door::Pr { .. } => "open PR",
         Door::Doc { .. } => "read plan",
+        Door::Item { .. } if m.quiet => "answer",
         Door::Item { .. } if m.is_mockup() => "see mockup",
         Door::Item { .. } if m.kind == MoveKind::Approve => "read intent",
         Door::Item { .. } => "show item",
@@ -14220,7 +14273,7 @@ mod tests {
     }
 
     /// The whole screen as it's drawn, dialogs and the keys popup with it.
-    fn whole(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    pub(crate) fn whole(app: &mut App, width: u16, height: u16) -> Vec<String> {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -18031,7 +18084,7 @@ mod tests {
         assert_eq!(notice(&app).as_deref(), Some("no tab to go back to"));
         // Nothing needs you and the run started here: stay.
         app.on_keys(b"\x1bn".to_vec()).await;
-        assert_eq!(notice(&app).as_deref(), Some("nothing else needs you"));
+        assert_eq!(notice(&app).as_deref(), Some("no agent needs you"));
         assert_eq!(app.view.as_ref().map(|v| v.id), Some(2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -18082,7 +18135,9 @@ mod tests {
             text: text.into(),
             what: "lifecycle 5/6".into(),
             door,
+            quiet: false,
             from: vec!["k1".into()],
+            sessions: Vec::new(),
             marks: Vec::new(),
             last_ms: 0,
         };
@@ -18137,6 +18192,40 @@ mod tests {
         })
         .unwrap();
         assert_eq!(app.need_you(), 0);
+        // One nothing waits on (#747) goes under the rest, uncounted.
+        let mut ask = mv(
+            MoveKind::Other,
+            "is #8 what you meant?",
+            Door::Item { id: 8 },
+        );
+        ask.quiet = true;
+        let ship = mv(MoveKind::Ship, "ship #359", Door::Item { id: 41 });
+        app.on_push(ServerMsg::Queue {
+            items: vec![],
+            moves: vec![ask, ship],
+            replies: Vec::new(),
+        })
+        .unwrap();
+        app.launches = vec![valkyrie_proto::LaunchOffer {
+            id: 5,
+            project: "/r/app".into(),
+            item: 2,
+            number: 2,
+            title: "Fix login".into(),
+            agent: "claude".into(),
+            model: String::new(),
+            why: String::new(),
+            waived: Vec::new(),
+            made: 0,
+            held: None,
+        }];
+        assert_eq!(app.need_you(), 1);
+        let rows = app.inbox_rows();
+        let waits = [InboxRow::Move(1), InboxRow::Ready, InboxRow::Move(0)];
+        assert_eq!(&rows[..3], &waits);
+        app.cursor_moved = true;
+        app.selected = 2;
+        assert!(footer(&app).contains("answer"), "{}", footer(&app));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -18276,6 +18365,9 @@ mod tests {
                             intent_answer: None,
                             refining: None,
                             ship_due: false,
+                            meant: None,
+                            lands: None,
+                            not_meant: None,
                             mine: false,
                             reviews: None,
                             pr_closed: false,
@@ -18339,6 +18431,9 @@ mod tests {
                 intent_answer: None,
                 refining: None,
                 ship_due: false,
+                meant: None,
+                lands: None,
+                not_meant: None,
                 mine: false,
                 reviews: None,
                 pr_closed: false,
@@ -18523,6 +18618,9 @@ mod tests {
             intent_answer: None,
             refining: None,
             ship_due: false,
+            meant: None,
+            lands: None,
+            not_meant: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -22011,6 +22109,79 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// `^\` `F` opens Flow on the session's item, in rows and tiles, and `^\` `f` its
+    /// feature in Features; `esc` comes back to the session (backlog #752).
+    #[tokio::test]
+    async fn a_session_leads_to_flow_and_to_its_feature() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-lead-{}", std::process::id()));
+        let (mut app, _sent) = answering_app(&dir, vec![info(1), info(2)]).await;
+        let boot = app.boot();
+        let item = |id: u32, more: serde_json::Value| -> Item {
+            let mut v = serde_json::json!({
+                "id": id, "number": id, "title": format!("item {id}"), "boot": boot,
+                "created": id, "updated": id,
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        app.items = vec![
+            item(1, serde_json::json!({ "sessions": [9] })),
+            item(20, serde_json::json!({})),
+            item(21, serde_json::json!({ "parent": 20, "sessions": [2, 1] })),
+        ];
+        app.view = Some(Attached::new(1, "app".into(), None));
+        app.on_input(vec![TABS_KEY]).await;
+        let rows = whole(&mut app, 80, 24).join("\n");
+        assert!(rows.contains("its feature · see it in Flow"), "{rows}");
+        // Every key still fits.
+        assert!(rows.contains("find a session"), "{rows}");
+        assert!(!rows.contains("↑↓ more"), "{rows}");
+        app.on_input(b"\x1b".to_vec()).await;
+
+        for tiles in [false, true] {
+            app.settings.flow_tiles = tiles;
+            app.on_input(vec![TABS_KEY, b'F']).await;
+            assert_eq!(app.section(), Section::Flow);
+            let at = app.backlog.as_ref().unwrap().cursor;
+            let on = &app.backlog_rows()[at].1;
+            assert_eq!(on.id, 21, "tiles {tiles}");
+            // Two agents are on it: this session's tile.
+            assert!(!tiles || on.sessions == [1]);
+            for (width, height) in [(80, 24), (140, 40)] {
+                let rows = whole(&mut app, width, height).join("\n");
+                assert!(rows.contains("#21"), "{rows}");
+            }
+            app.on_input(b"\x1b".to_vec()).await;
+            assert!(app.backlog.is_none() && app.view.as_ref().unwrap().id == 1);
+        }
+
+        app.on_input(vec![TABS_KEY, b'f']).await;
+        assert_eq!(app.tab_on(), Some(PageTab::Features));
+        let at = app.backlog.as_ref().unwrap().cursor;
+        assert_eq!(app.backlog_rows()[at].1.id, 20);
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.backlog.is_none() && app.view.is_some());
+
+        // Shipped, it's in Features still and not in Flow; on no item, in neither.
+        app.items[2].status = valkyrie_proto::ItemStatus::Shipped;
+        app.on_input(vec![TABS_KEY]).await;
+        let rows = whole(&mut app, 80, 24).join("\n");
+        assert!(rows.contains("in Features") && !rows.contains("see it in Flow"));
+        app.on_input(b"F".to_vec()).await;
+        assert!(app.backlog.is_none());
+        let said = &app.view.as_ref().unwrap().notice.as_ref().unwrap().0;
+        assert!(said.contains("isn't on an item under way"), "{said}");
+        app.items.clear();
+        app.on_input(vec![TABS_KEY]).await;
+        let rows = whole(&mut app, 80, 24).join("\n");
+        assert!(!rows.contains("in Features"), "{rows}");
+        app.on_input(b"f".to_vec()).await;
+        assert!(app.backlog.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `^\` `I` opens the intent of the item the session is on, and is listed only
     /// for one that is.
     #[tokio::test]
@@ -22190,6 +22361,9 @@ mod tests {
             intent_answer: None,
             refining: None,
             ship_due: false,
+            meant: None,
+            lands: None,
+            not_meant: None,
             mine: false,
             reviews: None,
             pr_closed: false,

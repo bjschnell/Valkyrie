@@ -824,6 +824,14 @@ pub(crate) fn kept_for(
     ))
 }
 
+/// Whether `commit` is in `repo`'s default branch, as last fetched, a squash merge
+/// included.
+pub(crate) fn landed(repo: &Path, commit: &str) -> bool {
+    let (_, tips) = tips(repo, true);
+    tips.iter()
+        .any(|tip| ancestor(repo, commit, tip) || squashed(repo, commit, tip))
+}
+
 fn ancestor(repo: &Path, head: &str, tip: &str) -> bool {
     git(repo, &["merge-base", "--is-ancestor", head, tip]).is_ok()
 }

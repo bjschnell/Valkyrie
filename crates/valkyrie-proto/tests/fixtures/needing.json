@@ -1,0 +1,11 @@
+[
+  {"name": "prompts and moves in Needs you's order", "sessions": [{"id": 1, "stand": "needs_you"}, {"id": 2, "stand": "needs_you"}, {"id": 3, "stand": "needs_you"}, {"id": 4, "stand": "working"}], "rows": [{"session": 1, "since": 5}, {"of": [2], "since": 1}, {"of": [3], "since": 9, "holds": 2}], "want": [3, 1, 2]},
+  {"name": "one with several rows comes up once, at the first", "sessions": [{"id": 1, "stand": "needs_you"}, {"id": 2, "stand": "needs_you"}], "rows": [{"of": [1], "since": 1}, {"of": [2], "since": 2}, {"of": [1], "since": 3}], "want": [1, 2]},
+  {"name": "a move two agents wait on goes to both", "sessions": [{"id": 1, "stand": "needs_you"}, {"id": 2, "stand": "needs_you"}], "rows": [{"of": [2, 1], "since": 1}], "want": [2, 1]},
+  {"name": "not to an agent at work again, whatever it left", "sessions": [{"id": 1, "stand": "working"}, {"id": 2, "stand": "waiting"}, {"id": 3, "stand": "resting"}], "rows": [{"of": [1, 2, 3], "since": 1}], "want": []},
+  {"name": "a blocked or stopped one in the queue counts, as its card does", "sessions": [{"id": 1, "stand": "blocked"}, {"id": 2, "stand": "stopped"}, {"id": 3, "stand": "blocked"}], "rows": [{"session": 2, "since": 2}, {"session": 1, "since": 1}], "want": [1, 2]},
+  {"name": "one whose dot says needs-you with no row goes last, the longest wait first", "sessions": [{"id": 1, "stand": "needs_you", "since": 8}, {"id": 2, "stand": "needs_you", "since": 3}, {"id": 3, "stand": "needs_you", "since": 1}], "rows": [{"session": 3, "since": 9}], "want": [3, 2, 1]},
+  {"name": "one you went past stays while it's blocked, though opening it took it off the queue", "sessions": [{"id": 1, "stand": "blocked", "since": 1}, {"id": 2, "stand": "working"}, {"id": 3, "stand": "blocked"}], "rows": [], "kept": [1, 2], "want": [1]},
+  {"name": "never one that exited or is gone", "sessions": [{"id": 1, "stand": "needs_you", "exited": true}], "rows": [{"of": [1, 7], "since": 1}, {"session": 8, "since": 1}], "want": []},
+  {"name": "another host's are its own", "sessions": [{"id": 1, "stand": "resting"}], "rows": [{"session": 1, "since": 1, "far": true}, {"of": [1], "since": 2, "far": true}], "want": []}
+]

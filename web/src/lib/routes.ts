@@ -6,6 +6,8 @@ import { HOME } from "./fleet";
 
 export const HASH = {
   inbox: "#/",
+  /** Where an Alt+N run through who needs you ends (#760). */
+  everyone: "#/everyone",
   /** Chats (#452), a section of their own. One open is `#/chat/<session>`. */
   chat: "#/chat",
   backlog: "#/backlog",

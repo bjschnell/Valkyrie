@@ -113,7 +113,7 @@ impl Needs {
         usize::from(!self.disk.is_empty())
             + usize::from(self.memory.is_some())
             + self.queue.iter().filter(|q| !crate::step_held(q)).count()
-            + self.moves.len()
+            + valkyrie_proto::Move::count(&self.moves)
             + self.failed.len()
             + self.decisions.len()
             + self.jobs.len()

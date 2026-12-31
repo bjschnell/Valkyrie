@@ -29,6 +29,8 @@ export function pageName(r: Route, s: State, hash: string): string {
       return "New session";
     case "start":
       return "Start agents";
+    case "everyone":
+      return "That is everyone";
     case "run":
       return "Review run";
     case "chat-past":

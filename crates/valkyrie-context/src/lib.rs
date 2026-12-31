@@ -25,6 +25,7 @@ pub mod inject;
 pub mod intent;
 pub mod labels;
 pub mod lifecycle;
+pub mod meant;
 pub mod mine;
 pub mod mockups;
 pub mod model;
