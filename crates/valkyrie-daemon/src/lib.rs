@@ -636,6 +636,12 @@ impl Registry {
     }
 
     fn compute_queue(&self) -> Vec<QueueItem> {
+        use valkyrie_proto::AgentState as S;
+        // Read once, and only when a session stopped partway.
+        let led = std::cell::LazyCell::new(|| {
+            let items = self.backlog.locked().load();
+            self.led(&items)
+        });
         let mut items: Vec<QueueItem> = self
             .listed()
             .iter()
@@ -654,9 +660,14 @@ impl Registry {
                 // opening the session (as a wide web app does with the top
                 // waiting one, #248) leaves it in Needs you until a step is taken
                 // or left, or the agent moves on (backlog #396).
-                let offered = info.status.state == valkyrie_proto::AgentState::Blocked
+                let offered = info.status.state == S::Blocked
                     && flag.as_ref().is_some_and(|f| f.step.is_some());
                 (valkyrie_agents::queued(&info.status) || offered).then_some((info, s, flag))
+            })
+            // A piece stopped partway is its orchestrator's to pick up, as Flow says
+            // (backlog #765). A failed turn stays: Flow says blocked.
+            .filter(|(info, ..)| {
+                !matches!(info.status.state, S::Interrupted | S::Stale) || !led.contains(&info.id)
             })
             .map(|(info, _, flag)| QueueItem {
                 flag,
