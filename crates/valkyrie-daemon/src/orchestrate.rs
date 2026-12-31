@@ -986,6 +986,67 @@ mod tests {
         assert_eq!(stand(&own), Stand::Done);
     }
 
+    /// Backlog #765: a piece stopped partway (Esc, or gone quiet) is no card in Needs
+    /// you while its orchestrator has it, as Flow says. A failed turn is one: Flow
+    /// says blocked.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_piece_is_no_card_while_its_orchestrator_has_it() {
+        use std::os::unix::fs::PermissionsExt;
+        use valkyrie_proto::{AgentState as S, Stand};
+        let w = World::new("orchestrate-stopped");
+        let r = &w.registry;
+        let root = w.item(None, &[]);
+        let (one, two) = (w.item(Some(root), &[]), w.item(Some(root), &[]));
+        // Claude back at its prompt, which is all an Esc leaves: no hook fires.
+        let claude = w.dir.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\necho '❯ '\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let lead = w.on(root);
+        let esc = w.start(one, vec![claude.to_str().unwrap().into()]);
+        let quiet = w.on(two);
+        let state = |s: &Session| s.info().status.state;
+        let card = |s: &Session| r.compute_queue().iter().any(|q| q.session == s.id);
+        let stand = |s: &Session| {
+            r.refresh_items();
+            let list = r.standing();
+            list.iter().find(|i| i.id == s.id).unwrap().stand.unwrap()
+        };
+        work(&lead);
+        work(&esc);
+        let from = Instant::now();
+        while state(&esc) != S::Interrupted {
+            assert!(from.elapsed() < Duration::from_secs(10), "{:?}", esc.info());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let now = crate::session::now_ms();
+            esc.tick(now + 1_000);
+            esc.tick(now + 30_000);
+        }
+        work(&quiet);
+        quiet.tick(crate::session::now_ms() + valkyrie_agents::STALE_AFTER_MS + 1_000);
+        assert_eq!(state(&quiet), S::Stale);
+        for s in [&esc, &quiet] {
+            assert_eq!(stand(s), Stand::Waiting, "Flow: its orchestrator has it");
+            assert!(!card(s), "{:?}", r.compute_queue());
+        }
+
+        // One the user keeps is theirs, and so is any once the orchestrator is gone.
+        let keep = |on| {
+            let b = r.backlog.locked();
+            b.change(one, &ItemChange::Mine { on }, 2).unwrap();
+        };
+        keep(true);
+        assert!(card(&esc) && !card(&quiet));
+        keep(false);
+        assert!(!card(&esc));
+        let fails = json!({"hook_event_name": "StopFailure", "error": "server_error"});
+        quiet.hook("claude", 2, fails);
+        assert_eq!((state(&quiet), stand(&quiet)), (S::Blocked, Stand::Blocked));
+        assert!(card(&quiet), "a failed turn");
+        r.sessions.locked().remove(&lead.id);
+        assert!(card(&esc), "its orchestrator is gone");
+    }
+
     /// Backlog #592: a wrap-up's "merge PR #12" is nobody's move until the poll read
     /// the PR green: neither before its first read nor while its checks run. A
     /// question beside it is.
