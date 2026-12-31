@@ -333,12 +333,12 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
                         text: said.text,
                         what: e.what.clone(),
                         door: said.door,
+                        quiet: false,
                         from: vec![e.key.clone()],
                         marks: marks.clone(),
                         last_ms: e.last_ms,
                         since_ms: None,
                         holds: 0,
-                        quiet: false,
                     },
                 )),
             }
@@ -456,12 +456,12 @@ pub fn drafts(items: &[Item]) -> Vec<Move> {
                 },
                 what: i.title.clone(),
                 door: Door::Item { id: i.id },
+                quiet: false,
                 from: Vec::new(),
                 marks: Vec::new(),
                 last_ms: draft.at * 1000,
                 since_ms: None,
                 holds: 0,
-                quiet: false,
             })
         })
         .collect()

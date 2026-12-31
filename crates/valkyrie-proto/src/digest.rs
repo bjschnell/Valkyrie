@@ -219,6 +219,9 @@ pub struct Move {
     /// What the work is about: the first session's `what`.
     pub what: String,
     pub door: Door,
+    /// Nothing waits on it, so it's listed last and counted nowhere (backlog #747).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The entries (`key`) it came from, the most recent first.
     pub from: Vec<String>,
     /// Where the facts say otherwise: "⚠ says merge-ready, CI red".
@@ -233,9 +236,6 @@ pub struct Move {
     /// How many unfinished items wait behind it (`held_up`).
     #[serde(default, skip_serializing_if = "crate::backlog::is_zero")]
     pub holds: u32,
-    /// Nothing waits on it, so it's listed last and counted nowhere (backlog #747).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub quiet: bool,
 }
 
 impl Move {

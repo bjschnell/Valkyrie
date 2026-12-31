@@ -20,12 +20,12 @@ pub fn waiting(items: &[Item]) -> Vec<Move> {
             text: format!("{} for #{}", valkyrie_proto::mockup::ROW, i.number),
             what: i.title.clone(),
             door: Door::Item { id: i.id },
+            quiet: false,
             from: Vec::new(),
             marks: Vec::new(),
             last_ms: m.at * 1000,
             since_ms: None,
             holds: 0,
-            quiet: false,
         })
     };
     items.iter().filter_map(row).collect()
@@ -335,11 +335,11 @@ mod tests {
         let says = |text: &str, from: &str| Move {
             since_ms: None,
             holds: 0,
-            quiet: false,
             kind: MoveKind::Other,
             text: text.into(),
             what: String::new(),
             door: Door::Session { id: 7 },
+            quiet: false,
             from: vec![from.into()],
             marks: Vec::new(),
             last_ms: 9000,

@@ -10,26 +10,29 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 use valkyrie_proto::{Item, ItemChange, MeantAnswer};
 
-/// What `key` does to the question on `item`; `None` when it isn't one of its keys, or
+/// What `a` or `D` says to the question on `item`; `None` for another key, or when
 /// nothing is asked.
-pub(crate) fn press(item: &Item, key: &[u8]) -> Option<Result<Do, Typing>> {
+pub(crate) fn press(item: &Item, key: &[u8]) -> Option<Do> {
     item.meant_open()?;
-    let say = |answer| {
-        Ok(Do::Meant {
-            id: item.id,
-            answer,
-            words: String::new(),
-        })
-    };
-    Some(match key {
-        b"a" => say(MeantAnswer::Yes),
-        b"D" => say(MeantAnswer::Dismissed),
-        b"C" => Err(Typing::Meant {
-            id: item.id,
-            number: item.number,
-            text: LineEdit::default(),
-        }),
+    let answer = match key {
+        b"a" => MeantAnswer::Yes,
+        b"D" => MeantAnswer::Dismissed,
         _ => return None,
+    };
+    Some(Do::Meant {
+        id: item.id,
+        answer,
+        words: String::new(),
+    })
+}
+
+/// `C`: what's different, to write.
+pub(crate) fn no(item: &Item) -> Option<Typing> {
+    item.meant_open()?;
+    Some(Typing::Meant {
+        id: item.id,
+        number: item.number,
+        text: LineEdit::default(),
     })
 }
 

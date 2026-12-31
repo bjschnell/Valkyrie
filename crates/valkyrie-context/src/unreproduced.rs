@@ -13,12 +13,12 @@ pub fn waiting(items: &[Item]) -> Vec<Move> {
             text: format!("couldn't reproduce #{}", i.number),
             what: format!("{} · tried: {}", i.title, un.tried),
             door: Door::Item { id: i.id },
+            quiet: false,
             from: Vec::new(),
             marks: Vec::new(),
             last_ms: un.at * 1000,
             since_ms: None,
             holds: 0,
-            quiet: false,
         })
     };
     items.iter().filter_map(row).collect()
@@ -80,11 +80,11 @@ mod tests {
         Move {
             since_ms: None,
             holds: 0,
-            quiet: false,
             kind,
             text: "answer: which browser?".into(),
             what: String::new(),
             door: Door::Session { id: 7 },
+            quiet: false,
             from: vec![from.into()],
             marks: Vec::new(),
             last_ms: 9000,

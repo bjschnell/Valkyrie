@@ -18057,11 +18057,11 @@ mod tests {
         let mv = |kind, text: &str, door| Move {
             since_ms: None,
             holds: 0,
-            quiet: false,
             kind,
             text: text.into(),
             what: "lifecycle 5/6".into(),
             door,
+            quiet: false,
             from: vec!["k1".into()],
             marks: Vec::new(),
             last_ms: 0,

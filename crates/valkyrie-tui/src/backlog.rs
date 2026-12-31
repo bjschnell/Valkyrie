@@ -1646,14 +1646,14 @@ impl Page {
             && item.project.is_some()
             && self.early != key.first().map(|&k| (id, k));
         // Only where the question is on screen.
-        let asked = self.shows_detail().then(|| meant::press(item, key));
-        match asked.flatten() {
-            Some(Ok(act)) => return vec![act],
-            Some(Err(typing)) => {
-                self.typing = Some(typing);
+        if self.shows_detail() {
+            if let Some(answer) = meant::press(item, key) {
+                return vec![answer];
+            }
+            if key == b"C" && item.meant_open().is_some() {
+                self.typing = meant::no(item);
                 return Vec::new();
             }
-            None => {}
         }
         let act = match key {
             b"\r" | b"\n" => match live {

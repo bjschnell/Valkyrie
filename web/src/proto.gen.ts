@@ -1744,6 +1744,10 @@ text: string,
  */
 what: string, door: Door, 
 /**
+ * Nothing waits on it, so it's listed last and counted nowhere (backlog #747).
+ */
+quiet?: boolean, 
+/**
  * The entries (`key`) it came from, the most recent first.
  */
 from: Array<string>, 
@@ -1763,11 +1767,7 @@ since_ms?: number | null,
 /**
  * How many unfinished items wait behind it (`held_up`).
  */
-holds?: number, 
-/**
- * Nothing waits on it, so it's listed last and counted nowhere (backlog #747).
- */
-quiet?: boolean, };
+holds?: number, };
 
 /**
  * What kind of move is on you (doc 14 §4).

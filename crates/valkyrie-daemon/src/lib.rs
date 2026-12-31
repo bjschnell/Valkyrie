@@ -731,12 +731,12 @@ impl Registry {
             }
             _ => true,
         });
+        let now = session::now_ms() / 1000;
+        moves.extend(valkyrie_context::meant::waiting(&items, now));
         moves.extend(valkyrie_context::moves::drafts(&items));
         valkyrie_context::refine::add(&mut moves, &items, &running, self.boot);
         valkyrie_context::unreproduced::add(&mut moves, &items, &running);
         valkyrie_context::mockups::add(&mut moves, &items, &running);
-        let now = session::now_ms() / 1000;
-        moves.extend(valkyrie_context::meant::waiting(&items, now));
         valkyrie_context::moves::rank(&mut moves, &items, |key| {
             let on = running.iter().find(|r| r.key == key)?.item.as_ref()?;
             items.iter().find(|i| i.id == on.id)
