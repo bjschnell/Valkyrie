@@ -4,6 +4,7 @@
 
 use crate::edit::LineEdit;
 use crate::intent::{self, Accepts};
+use crate::keysheet::Keys;
 use crate::mockup;
 use crate::refine;
 use crate::search::{Search, Searched};
@@ -12,7 +13,7 @@ use crate::{fit, next_key};
 use ratatui::layout::Rect;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{self, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -628,6 +629,46 @@ pub(crate) fn briefed(agent: &str) -> Option<&'static str> {
 pub(crate) fn reviewed(item: &Item, all: &[Item], setting: bool) -> Option<bool> {
     let leads = all.iter().any(|i| i.parent == Some(item.id) && !i.closed());
     (leads && !item.closed()).then(|| item.reviews.unwrap_or(setting))
+}
+
+impl Typing {
+    /// The prompt's keys, while it's open.
+    fn shown_keys(&self) -> Keys {
+        match self {
+            Typing::Add { .. } => Keys::typing("New item")
+                .key("↩", "add")
+                .key("alt ↩", "add and refine")
+                .key("tab", "change the kind")
+                .key("esc", "cancel"),
+            Typing::Edit { number, .. } => Keys::typing(format!("Edit #{number}"))
+                .key("↩", "save")
+                .key("tab", "change the kind")
+                .key("shift-tab", "change the repo")
+                .key("^r", "add a repo")
+                .key("esc", "cancel"),
+            Typing::Repo { .. } => Keys::typing("Add a repo")
+                .key("↩", "add")
+                .key("esc", "back"),
+            Typing::Note { number, .. } => Keys::typing(format!("Note on #{number}"))
+                .key("↩", "note")
+                .key("esc", "cancel"),
+            Typing::Changes { by, number, .. } => {
+                Keys::typing(format!("What should change on #{number}"))
+                    .key("↩", format!("send to {by}"))
+                    .key("esc", "cancel")
+            }
+            Typing::Launch(form) => {
+                let keys = Keys::typing(format!("Launch #{}", form.number))
+                    .key("↩", "launch")
+                    .key("↑ ↓", "next field");
+                match form.field {
+                    Field::Model => keys.key("tab", "next model"),
+                    _ => keys.key("space", "change"),
+                }
+                .key("esc", "cancel")
+            }
+        }
+    }
 }
 
 impl LaunchForm {
@@ -1712,6 +1753,136 @@ impl Page {
         vec![act]
     }
 
+    /// The page's keys as it stands: the prompt's while one is open, else the selected
+    /// row's, the primary first, then the page's.
+    fn shown_keys(
+        &self,
+        rows: &[(Lane, Item)],
+        all: &[Item],
+        sessions: &[SessionInfo],
+        boot: u64,
+        narrow: bool,
+    ) -> Keys {
+        if let Some(typing) = &self.typing {
+            return typing.shown_keys();
+        }
+        if self.search.typing {
+            return self.search.shown_keys();
+        }
+        let in_flow = self.filter == Filter::Flow;
+        let read = narrow && !self.reading;
+        let keys = match rows.get(self.cursor) {
+            None => Keys::default(),
+            Some((Lane::Fold, _)) => Keys::page("On this group").key("↩", "show or hide"),
+            Some((Lane::Agent, _)) => Keys::page("On this agent").key("↩", "open"),
+            Some((lane, item)) => {
+                let on = match lane {
+                    Lane::Backlog if item.blocked_by.is_empty() => "ready",
+                    Lane::Backlog => "waiting on another",
+                    lane => lane.title(),
+                };
+                let keys = Keys::page(format!("On #{}, {on}", item.number));
+                // Narrow, on the list: ↩ reads the item first.
+                let keys = keys.key_if(read, "↩", "details");
+                self.item_keys(keys, *lane, item, all, sessions, boot, narrow)
+            }
+        };
+        let work = self.filter.is_work();
+        let keys = keys
+            .group(if work { "On Work" } else { "On Backlog" })
+            .key_if(self.reading && narrow, "esc", "back to the list")
+            .key("n", "new item")
+            .key("/", "search");
+        let offers = self.waiting_launch(rows).is_some();
+        keys.key_if(offers, "R", "start what the supervisor offers")
+            .key_if(offers, "X", "leave it")
+            .key("[ ]", if work { "tabs" } else { "filter" })
+            .key_if(in_flow, "t", if self.tiles { "rows" } else { "tiles" })
+            .moves()
+            .sections()
+    }
+
+    /// What acts on `item`, added to `keys`: only what works on it as it is.
+    #[allow(clippy::too_many_arguments)]
+    fn item_keys(
+        &self,
+        keys: Keys,
+        lane: Lane,
+        item: &Item,
+        all: &[Item],
+        sessions: &[SessionInfo],
+        boot: u64,
+        narrow: bool,
+    ) -> Keys {
+        let in_flow = self.filter == Filter::Flow;
+        let handed = taken_only(item, sessions, boot);
+        let live = live(item, sessions, boot).is_some();
+        let open = item.status == ItemStatus::Open;
+        let launchable = open && (!live || handed);
+        let placed = item.project.is_some();
+        let tile = in_flow && self.tiles && on_it(item, sessions).is_some();
+        let first = if live && !handed || tile {
+            "open"
+        } else if in_flow && item.children(all).iter().any(|c| !c.closed()) {
+            "start feature orchestrator"
+        } else if lane == Lane::Review {
+            "relaunch"
+        } else {
+            "launch"
+        };
+        // A draft intent or a mockup on screen: its answers come first.
+        let shown = !in_flow && (self.reading || !narrow);
+        let asks = shown
+            .then(|| {
+                intent::keys(item, first, item.draft_pieces(all).len())
+                    .map(Vec::from)
+                    .or_else(|| mockup::keys(item, self.mockup_seen(shown), first))
+            })
+            .flatten();
+        let keys = keys
+            .keys(asks.unwrap_or_default())
+            .key_if(Accepts::of(item) == Some(Accepts::Item), "a", "accept")
+            .key_if(lane == Lane::Done, "o", "reopen")
+            .key_if(live || launchable && placed, "↩", first)
+            .key_if(launchable && placed, "L", "launch with…")
+            .key_if(handed, "o", "open its session")
+            .key_if(
+                lane == Lane::Backlog && placed,
+                "H",
+                crate::refine::word(item),
+            )
+            .key("e", "edit")
+            .key_if(!item.closed(), "I", "edit its intent")
+            .key("N", "note")
+            .key_if(open || item.agent_filed(), "s", "ship");
+        let keys = match reviewed(item, all, self.reviews_on) {
+            Some(true) => keys.key("V", "PR reviews off"),
+            Some(false) => keys.key("V", "PR reviews on"),
+            None => keys,
+        };
+        let piece = item.parent.is_some() && !item.closed();
+        let keep = match item.kept() {
+            true => "hand it to the orchestrator",
+            false => "keep it for yourself",
+        };
+        let returns = !item.sessions.is_empty()
+            && item.pr.is_none()
+            && !matches!(lane, Lane::Done | Lane::Proposed);
+        let moves = !self.filter.is_work() && !matches!(lane, Lane::Done | Lane::Proposed);
+        keys.key_if(piece, "K", keep)
+            .key_if(returns, "B", "return to the backlog")
+            .key_if(lane != Lane::Done, "+ -", "priority")
+            .key_if(moves, "< >", "move up · down")
+            .key_if(
+                item.place.is_some() && !item.closed(),
+                "P",
+                "back in priority order",
+            )
+            .key_if(item.status != ItemStatus::Dropped, "d", "drop")
+            .key_if(!live, "x", "delete")
+            .key_if(lane == Lane::Done, "S", "ship merged")
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &self,
@@ -1728,189 +1899,13 @@ impl Page {
         let rect = crate::section_rect(area);
         frame.render_widget(Clear, rect);
         self.hits.clear();
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
         let here = rows.get(self.cursor);
         // Flow is one pane at any width: its rows have no detail to read first.
         let in_flow = self.filter == Filter::Flow;
         let as_tiles = in_flow && self.tiles;
         let narrow = rect.width.saturating_sub(2) < 100 && !in_flow;
-        let hints: Vec<_> = match (&self.typing, here) {
-            (None, _) if self.search.typing => {
-                [hint(" ↩ ", "keep "), hint(" esc ", "clear ")].concat()
-            }
-            (None, Some((Lane::Fold, _))) => [
-                hint(" ↩ ", "show or hide "),
-                hint(" n ", "new "),
-                hint(" / ", "search "),
-            ]
-            .concat(),
-            (None, Some((Lane::Agent, _))) => [
-                hint(" ↩ ", "open "),
-                hint(" n ", "new "),
-                hint(" / ", "search "),
-            ]
-            .concat(),
-            // Narrow, on the list: ↩ reads the item first.
-            (None, Some(_)) if narrow && !self.reading => [
-                hint(" ↩ ", "details "),
-                hint(" n ", "new "),
-                hint(" / ", "search "),
-            ]
-            .concat(),
-            (Some(Typing::Add { .. }), _) => [
-                hint(" ↩ ", "add "),
-                hint(" alt ↩ ", "add and refine "),
-                hint(" tab ", "kind "),
-                hint(" esc ", "cancel "),
-            ]
-            .concat(),
-            (Some(Typing::Edit { .. }), _) => [
-                hint(" ↩ ", "save "),
-                hint(" tab ", "kind "),
-                hint(" ⇧tab ", "repo "),
-                hint(" ^r ", "add repo "),
-                hint(" esc ", "cancel "),
-            ]
-            .concat(),
-            (Some(Typing::Repo { .. }), _) => {
-                [hint(" ↩ ", "add "), hint(" esc ", "back ")].concat()
-            }
-            (Some(Typing::Note { .. }), _) => {
-                [hint(" ↩ ", "note "), hint(" esc ", "cancel ")].concat()
-            }
-            (Some(Typing::Changes { by, .. }), _) => vec![
-                " ↩ ".fg(t.accent).bold(),
-                format!("send to {by} ").fg(t.muted),
-                " esc ".fg(t.accent).bold(),
-                "cancel ".fg(t.muted),
-            ],
-            (Some(Typing::Launch(form)), _) => [
-                hint(" ↩ ", "launch "),
-                hint(" ↑↓ ", "field "),
-                if form.field == Field::Model {
-                    hint(" tab ", "next model ")
-                } else {
-                    hint(" ␣ ", "change ")
-                },
-                hint(" esc ", "cancel "),
-            ]
-            .concat(),
-            // Five at most, the primary first (spec: One key grammar); the
-            // rest are on `?`.
-            (None, Some((Lane::Proposed, _))) => [
-                hint(" a ", "accept "),
-                hint(" e ", "edit "),
-                hint(" d ", "drop "),
-                hint(" x ", "delete "),
-                hint(" +/- ", "priority "),
-            ]
-            .concat(),
-            (None, Some((Lane::Done, _))) => [
-                hint(" o ", "reopen "),
-                hint(" e ", "edit "),
-                hint(" x ", "delete "),
-                hint(" S ", "ship merged "),
-                hint(" n ", "new "),
-            ]
-            .concat(),
-            (None, Some((_, item)))
-                if in_flow
-                    && item.status == ItemStatus::Open
-                    && live(item, sessions, boot).is_none()
-                    && item.children(all).iter().any(|c| !c.closed()) =>
-            {
-                [
-                    hint(" ↩ ", "start feature orchestrator "),
-                    hint(" L ", "with… "),
-                    hint(" e ", "edit "),
-                    hint(" N ", "note "),
-                ]
-                .concat()
-            }
-            (None, Some((lane, item))) => {
-                let with = hint(" L ", "with… ");
-                let open = if as_tiles && on_it(item, sessions).is_some() {
-                    hint(" ↩ ", "open ").to_vec()
-                } else if taken_only(item, sessions, boot) {
-                    [
-                        hint(" ↩ ", "launch "),
-                        with,
-                        hint(" o ", "open its session "),
-                    ]
-                    .concat()
-                } else if live(item, sessions, boot).is_some() {
-                    let mut open = hint(" ↩ ", "open ").to_vec();
-                    if let Some(on) = reviewed(item, all, self.reviews_on) {
-                        let word = if on {
-                            "PR reviews off "
-                        } else {
-                            "PR reviews on "
-                        };
-                        open.extend(hint(" V ", word));
-                    }
-                    open
-                } else if item.agent_filed() {
-                    hint(" a ", "accept ").to_vec()
-                } else if *lane == Lane::Review {
-                    [hint(" ↩ ", "relaunch "), with].concat()
-                } else {
-                    [hint(" ↩ ", "launch "), with].concat()
-                };
-                // One nobody has started: said back first, in the note's place.
-                let refines = *lane == Lane::Backlog && item.project.is_some();
-                let open = match refines {
-                    true => [open, hint(" H ", refine::word(item)).to_vec()].concat(),
-                    false => open,
-                };
-                let rest = [
-                    hint(" e ", "edit "),
-                    hint(" s ", "ship "),
-                    hint(" N ", "note "),
-                    hint(" d ", "drop "),
-                ];
-                // The primary and its second (`L with…`, `o`), then the rest:
-                // five in all.
-                [open, rest.concat()]
-                    .concat()
-                    .into_iter()
-                    .take(10)
-                    .collect()
-            }
-            (None, None) => [hint(" n ", "new "), hint(" / ", "search ")].concat(),
-        };
-        // A draft intent or a mockup on screen: its answers, and what `a` accepts next.
-        let hints = match here {
-            Some((lane, item)) if self.typing.is_none() && !self.search.typing => {
-                let shown = !in_flow && (self.reading || !narrow);
-                let first = match live(item, sessions, boot) {
-                    Some(_) if !taken_only(item, sessions, boot) => "open ",
-                    _ if *lane == Lane::Review => "relaunch ",
-                    _ => "launch ",
-                };
-                let keys = intent::keys(item, first, item.draft_pieces(all).len())
-                    .map(Vec::from)
-                    .or_else(|| mockup::keys(item, self.mockup_seen(shown), first));
-                match keys.filter(|_| shown) {
-                    Some(keys) => keys.iter().flat_map(|(k, w)| hint(k, w)).collect(),
-                    None => hints,
-                }
-            }
-            _ => hints,
-        };
-        let around = if self.typing.is_some() || self.search.typing {
-            ""
-        } else if self.reading && narrow {
-            "esc back · j/k move"
-        } else if as_tiles {
-            "[ ] tabs · t rows · j/k move"
-        } else if in_flow {
-            "[ ] tabs · t tiles · j/k move"
-        } else if self.filter.is_work() {
-            "[ ] tabs · j/k move"
-        } else {
-            "[ ] filter · j/k move · </> reorder"
-        };
-        let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
+        let keys = self.shown_keys(rows, all, sessions, boot, narrow);
+        let footer = crate::keysheet::footer(&keys, rect, t);
         let open = rows
             .iter()
             .filter(|(l, _)| !matches!(l, Lane::Done | Lane::Fold | Lane::Agent))
@@ -2310,21 +2305,6 @@ impl Page {
             .find(|o| Some(&o.project) == scope.as_ref())
             .or(self.launches.first())
     }
-}
-
-/// The hints, key and word in pairs, that fit in `room` columns: the first ones,
-/// which matter most, since a centered title too wide loses its start.
-pub(crate) fn fit_hints(hints: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
-    let mut used = 0;
-    hints
-        .chunks(2)
-        .take_while(|pair| {
-            used += pair.iter().map(Span::width).sum::<usize>();
-            used <= room
-        })
-        .flatten()
-        .cloned()
-        .collect()
 }
 
 /// `L`'s window, over the middle of the page: a row per field, the one being
@@ -2980,13 +2960,13 @@ pub(crate) mod tests {
             !text.contains("the long story") && !text.contains('│'),
             "{text}"
         );
-        assert!(text.contains("↩ details"), "{text}");
+        assert!(crate::keysheet::said().starts_with("↩ details · "));
         // ↩ reads the item; ↩ there launches; Esc is back at the list.
         assert!(page.keys(b"\r", &rows, &[], 7).is_empty());
         assert!(page.reading && !page.at_list());
         let text = screen(&page, 80, 24).join("\n");
         assert!(
-            text.contains("the long story") && text.contains("esc back"),
+            text.contains("the long story") && crate::keysheet::said().contains("esc back"),
             "{text}"
         );
         assert!(!text.contains("item 2"), "the item alone: {text}");
@@ -3075,14 +3055,17 @@ pub(crate) mod tests {
                 .content()
                 .chunks(w as usize)
                 .map(|r| r.iter().map(|c| c.symbol()).collect())
+                .chain([crate::keysheet::said()])
                 .collect();
             lines.join("\n")
         };
         let mut one = item(1, 1);
         one.body = "keep tabs still".into();
         let plain = screen(&one, true, 80, 40);
-        assert!(plain.contains("↩ launch  L with…  H refine  e edit  s ship"));
-        assert!(!plain.contains("ntent"), "{plain}");
+        assert!(
+            plain.contains("↩ launch · L launch with… · H refine · e edit · I edit its intent")
+        );
+        assert!(!plain.contains("Draft intent"), "{plain}");
 
         let draft = valkyrie_proto::Intent {
             why: "you lose your place".into(),
@@ -3097,13 +3080,13 @@ pub(crate) mod tests {
             "a accepts it · I edits it · D discards it",
             "Why",
             "- it holds after a restart",
-            "↩ launch  a accept intent  I edit intent  D discard intent  e edit",
+            "↩ launch · a accept intent · I edit intent · D discard intent · e edit",
         ] {
             assert!(text.contains(said), "{said}: {text}");
         }
         assert!(!text.contains("Not doing"), "an empty part: {text}");
         assert!(!text.contains("there's more"), "{text}");
-        // The narrow list hasn't shown it, so its footer offers no answer to it.
+        // The narrow list hasn't shown it, so its keys offer no answer to it.
         assert!(!screen(&one, false, 80, 40).contains("accept intent"));
         assert!(screen(&one, false, 160, 40).contains("a accept intent"));
 
@@ -3111,7 +3094,7 @@ pub(crate) mod tests {
         one.status = ItemStatus::Proposed;
         let text = screen(&one, true, 80, 40);
         assert!(
-            text.contains("a accept item  I edit intent  D discard intent  e edit  d drop item"),
+            text.contains("a accept item · I edit intent · D discard intent · e edit"),
             "{text}"
         );
         assert!(text.contains("accept the item first (a), then this"));
@@ -3168,7 +3151,7 @@ pub(crate) mod tests {
         let text = screen(&one, true, 80, 40);
         assert!(text.contains("Intent by claude, accepted by you · I edits it"));
         assert!(
-            text.contains("L with…") && !text.contains("Draft"),
+            text.contains("L launch with…") && !text.contains("Draft"),
             "{text}"
         );
     }
@@ -3395,23 +3378,6 @@ pub(crate) mod tests {
             ..item(1, 1)
         };
         assert_eq!(last_agent(&shell), "claude");
-    }
-
-    #[test]
-    fn hints_too_wide_lose_their_end_not_their_start() {
-        let pair = |k: &'static str, w: &'static str| [Span::raw(k), Span::raw(w)];
-        let hints = [
-            pair(" ↩ ", "launch "),
-            pair(" L ", "with… "),
-            pair(" esc ", "close "),
-        ]
-        .concat();
-        let words = |h: Vec<Span>| h.iter().map(|s| s.content.to_string()).collect::<String>();
-        assert_eq!(
-            words(fit_hints(hints.clone(), 80)),
-            " ↩ launch  L with…  esc close "
-        );
-        assert_eq!(words(fit_hints(hints, 20)), " ↩ launch  L with… ");
     }
 
     #[test]
@@ -3644,6 +3610,29 @@ pub(crate) mod tests {
             page.keys(b"a", &rows, &[], 7),
             [Do::Status(1, ItemStatus::Open)]
         );
+    }
+
+    /// What `a` accepts leads the keys, whoever wrote the item down (#763).
+    #[test]
+    fn an_item_to_accept_says_so_first() {
+        for taken in [vec![], vec![4]] {
+            let mut one = item(1, 1);
+            one.status = ItemStatus::Proposed;
+            one.filed_by = Some((1, 4));
+            one.taken = taken;
+            let rows = rows(std::slice::from_ref(&one), &[], 7);
+            let all = std::slice::from_ref(&one);
+            let page = Page {
+                cursor: rows.iter().position(|(_, i)| i.id == 1).unwrap(),
+                ..Page::default()
+            };
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+            term.draw(|f| page.draw(f, &rows, all, &[], 7, 60_000, &crate::theme::DRACULA))
+                .unwrap();
+            let said = crate::keysheet::said();
+            assert!(said.starts_with("a accept · "), "{said}");
+        }
     }
 
     #[test]

@@ -31,6 +31,8 @@ fn drawn((w, h): (u16, u16), draw: impl FnOnce(&mut Frame)) -> String {
     cells
         .chunks(w as usize)
         .map(row)
+        // Its keys, which `?` shows, after the screen.
+        .chain([crate::keysheet::said()])
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -89,7 +91,7 @@ async fn watch_shows_each_tile_its_state_and_the_bottom_of_its_screen() {
             "$ session 1 runs",
             "$ session 2 runs",
             "also edits src/a.rs",
-            "↩ attach / write f stop watching esc back",
+            "↩ attach · / write to it · f stop watching",
         ],
     );
     lacks(&wide, &["1-9 answer"]);
@@ -259,7 +261,7 @@ fn reports_draws_the_list_a_report_and_what_can_be_done_with_it() {
             "1h",
             "● job2 · timed out Said 2.",
             "2h",
-            "↩ read esc close",
+            "↩ read · j k move · esc close",
         ],
     );
     has(&show(&page, &list, false, NARROW), &["job1", "job2"]);
@@ -285,7 +287,7 @@ fn reports_draws_the_list_a_report_and_what_can_be_done_with_it() {
             "agent claude · folder /srv/mail",
             "Said 2.",
             "a point",
-            "r run again o job s session c reply esc back",
+            "r run again · o open its job · s open its session · c reply",
         ],
     );
     let gone = show(&page, &list, false, WIDE);
@@ -478,7 +480,7 @@ fn supervisor_draws_what_waits_the_pull_requests_and_the_log() {
             "it is pending fix/x",
             "What it did · last 90 days",
             "2h you took: fix CI app",
-            "a take o other step d leave c orchestrator / search",
+            "a take · o other step · d leave · c orchestrator · / search",
         ],
     );
     has(&show(&page, &waits, NARROW), &["Waiting on you · 3", "PR"]);
@@ -552,15 +554,16 @@ fn review(n: u32) -> PrReview {
 #[test]
 fn a_review_run_draws_reading_the_pr_its_handoff_and_what_went_wrong() {
     let show = |r: &review_run::Run, size| drawn(size, |f| r.draw(f, f.area(), T));
-    let keys = |r: &review_run::Run| -> String {
-        r.hints().iter().map(|(k, w)| format!("{k} {w} ")).collect()
-    };
+    let keys = |r: &review_run::Run| -> String { r.shown_keys().said() };
     let mut run = review_run::Run::new(vec![pr(7), pr(8)]).unwrap();
     has(
         &show(&run, WIDE),
         &["review run 1 of 2", "PR #7 reading it…"],
     );
-    assert_eq!(keys(&run), "c comment → skip o browser esc leave ");
+    assert_eq!(
+        keys(&run),
+        "c comment · → skip · o browser · ↩ read the file · j k move · esc leave"
+    );
 
     run.loaded(&pr(7), Err("gh isn't here".into()));
     has(&show(&run, WIDE), &["couldn't read it: gh isn't here"]);
@@ -604,12 +607,12 @@ fn a_review_run_draws_reading_the_pr_its_handoff_and_what_went_wrong() {
 
     run.keys(b"cWhy?");
     has(&show(&run, WIDE), &["comment › Why?▏"]);
-    assert_eq!(keys(&run), "↩ send esc cancel ");
+    assert_eq!(keys(&run), "↩ send · esc cancel");
     // Cleared, it sends nothing.
     assert_eq!(run.keys(b"\x15\r"), None);
     run.set_busy(Some("merging PR #7…".into()));
     has(&show(&run, WIDE), &["merging PR #7…"]);
-    assert_eq!(keys(&run), "esc leave ");
+    assert_eq!(keys(&run), "esc leave");
     // One merged that isn't on show moves nothing.
     assert_eq!(run.merged(&pr(8)), None);
     assert_eq!(run.url(), Some(pr(7).as_str()));
@@ -701,7 +704,10 @@ fn chats() -> Chats {
 #[test]
 fn chat_draws_reading_empty_and_its_groups() {
     let mut c = chats();
-    has(&c.show(WIDE), &["reading…", "n new chat", ", settings"]);
+    has(
+        &c.show(WIDE),
+        &["reading…", "n new chat", ", chat settings"],
+    );
     let wait = "reading the chat settings: a moment";
     c.says("n", wait);
     c.says(",", wait);
@@ -838,7 +844,7 @@ fn a_new_chats_line_takes_a_paste_a_model_and_a_report() {
         &asks,
         &[
             "claude · sonnet · lean · /srv/assistant",
-            "↩ start tab model esc cancel",
+            "↩ start · tab change the model · esc cancel",
         ],
     );
     has(&c.show(NARROW), &["Ask anything", "claude"]);
@@ -899,7 +905,7 @@ fn the_chat_settings_dialog_edits_checks_and_picks_a_host() {
             "account the agent's own login (inherit)",
             "idle ends 15",
             "where chats run; made if it isn't there",
-            "↩ save tab next esc cancel",
+            "↩ save · tab next field",
         ],
     );
     lacks(&form, &["chat host"]);
@@ -956,7 +962,7 @@ fn the_chat_settings_dialog_edits_checks_and_picks_a_host() {
     assert_eq!(host, "box");
     c.keys("\x1b");
     c.page.set_hosts(&["box:7900".into()], Some("box".into()));
-    has(&c.show(WIDE), &["n chat on box"]);
+    has(&c.show(WIDE), &["n new chat on box"]);
     assert_eq!(c.keys("n"), [chats::Do::OnHost("box".into())]);
     c.keys(",");
     has(&c.show(WIDE), &["○ this machine ● box"]);
@@ -1164,7 +1170,7 @@ fn historys_moves_say_what_opens_and_who_said_them() {
             "read doc 15",
             "show the item in the backlog",
             "R resume its session",
-            "R resume / search",
+            "R resume · / search",
         ],
     );
     assert_eq!(p.keys(b"k\r", tz), [digest::Do::Item(4)]);
@@ -1247,7 +1253,7 @@ fn jobs_draws_the_list_a_job_and_its_runs() {
             "quiet if it says nothing: no report",
             "in chat, whatever its folder",
             "reading…",
-            "r run now R retry p pause e edit esc back",
+            "r run now · R retry · p pause · e edit · x remove",
         ],
     );
     page.runs_read("news", vec![]);
@@ -1471,13 +1477,19 @@ fn the_backlogs_prompts_say_what_they_take_and_their_keys() {
     };
     has(
         &press(b"nslow"),
-        &["slow", "↩ add alt ↩ add and refine tab kind esc cancel"],
+        &[
+            "slow",
+            "↩ add · alt ↩ add and refine · tab change the kind · esc cancel",
+        ],
     );
     lacks(&press(b""), &["Short on detail"]);
     press(b"\x1b");
     has(&press(b"Nmind"), &["note on #1 mind", "↩ note esc cancel"]);
     press(b"\x1b");
-    has(&press(b"e"), &["#1 feature the login", "↩ save tab kind"]);
+    has(
+        &press(b"e"),
+        &["#1 feature the login", "↩ save · tab change the kind"],
+    );
     press(b"\x1b");
     has(
         &press(b"L"),

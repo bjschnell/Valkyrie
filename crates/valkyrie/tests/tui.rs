@@ -27,7 +27,12 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
         "Permission: Bash rm -r build",
     ]);
     // The row under the cursor says what its keys do.
-    t.press("j", &["Else the old page shows.", "a accept", "d reject"]);
+    t.press("j", &["Else the old page shows.", "? keys"]);
+    t.press(
+        "?",
+        &["On decision #", "a accept", "d reject", "? every key"],
+    );
+    t.leaves(ESC, &["d reject"]);
     t.press(
         "j",
         &["filed by agents, not accepted yet", "triage in the backlog"],
@@ -35,7 +40,8 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
     t.press("jjjj", &[&at("worker"), "worker here"]);
     t.press("5", &["1-9 answer a session that asks"]);
     // Tab goes to the next that waits, round to the first.
-    t.press("\t", &[&at("asker"), "1-9 answer"]);
+    t.press("\t", &[&at("asker")]);
+    t.press("?", &["On asker", "1-9 answer"]);
     t.press("1", &["answered asker with 1"]);
     t.press("r", &["rename #1 asker"]);
     t.press("\x15gate\r", &[&at("gate")]);
@@ -177,9 +183,14 @@ fn a_sessions_actions_key_splits_zooms_renames_and_reviews() {
     t.press("\x1b1", &["⌂ home", "asker here", "● asks"]);
     t.press(
         ACTIONS,
-        &[" actions ", "split below · beside", "every key", "esc back"],
+        &[
+            "In this session",
+            "split below · beside",
+            "every key",
+            "esc back",
+        ],
     );
-    t.leaves(ESC, &[" actions "]);
+    t.leaves(ESC, &["In this session"]);
     t.press("\x1cD", &["This session hasn't written a doc"]);
     t.leaves(ESC, &["hasn't written"]);
     t.press("\x1cC", &["No changes since the last commit."]);
@@ -301,6 +312,7 @@ fn a_dropped_daemon_is_survived_and_a_lost_one_ends_it() {
 fn q_quits_and_hands_the_terminal_back() {
     let t = Tui::open("quit", (100, 30), |_| {});
     t.sees(&["Home"]);
+    t.press("?", &["On Home", "? every key"]);
     t.press("?", &["Every key"]);
     t.leaves(ESC, &["Every key"]);
     t.leaves("q", &["VALKYRIE", "Home"]);

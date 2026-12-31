@@ -57,6 +57,33 @@ impl Page {
         }
     }
 
+    /// A file is open, not the list.
+    pub(crate) fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// The keys for moving about in it, which a review run lists under its own.
+    pub(crate) fn shown_rows(&self) -> Vec<(&'static str, &'static str)> {
+        match self.reading() {
+            true => vec![
+                ("j k", "scroll"),
+                ("space", "a page on"),
+                ("b", "a page back"),
+            ],
+            false => vec![("↩", "read the file"), ("j k", "move")],
+        }
+    }
+
+    fn shown_keys(&self) -> crate::keysheet::Keys {
+        let (on, back) = match self.reading() {
+            true => ("On this file", "back to the files"),
+            false => ("On Changes", "close"),
+        };
+        crate::keysheet::Keys::page(on)
+            .keys(self.shown_rows())
+            .key("esc", back)
+    }
+
     pub(crate) fn listed(&self) -> bool {
         self.review.is_some()
     }
@@ -218,8 +245,7 @@ impl Page {
             }
         }
         top.push(Line::default());
-        let hints = [hint(" ↩ ", "read ", t), hint(" esc ", "close ", t)].concat();
-        let footer = crate::page_footer(hints, "j/k move", rect.width.saturating_sub(2), t);
+        let footer = crate::keysheet::footer(&self.shown_keys(), rect, t);
         let block = page_block(footer, t);
         let body = block.inner(rect);
         let room = (body.height as usize).saturating_sub(top.len() + 1);
@@ -273,8 +299,7 @@ impl Page {
         }
         head.push(Line::default());
         let body = body_lines(f, inner, t);
-        let hints = [hint(" esc ", "back ", t), hint(" space ", "page ", t)].concat();
-        let footer = crate::page_footer(hints, "j/k scroll", rect.width.saturating_sub(2), t);
+        let footer = crate::keysheet::footer(&self.shown_keys(), rect, t);
         let block = page_block(footer, t);
         let room = (block.inner(rect).height as usize).saturating_sub(head.len());
         self.rows.set((body.len(), room));
@@ -471,10 +496,6 @@ fn page_block(footer: Line<'static>, t: &Theme) -> ratatui::widgets::Block<'stat
     crate::section_block(t)
         .title(" Changes ".fg(t.fg).bold())
         .title_bottom(footer.left_aligned())
-}
-
-fn hint(k: &'static str, w: &'static str, t: &Theme) -> Vec<Span<'static>> {
-    vec![k.fg(t.accent).bold(), w.fg(t.muted)]
 }
 
 fn plural(n: usize, what: &str) -> String {

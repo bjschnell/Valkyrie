@@ -4,11 +4,12 @@
 //! browser. It moved here from the supervisor page: pull requests are the
 //! backlog's work, under way.
 
+use crate::keysheet::Keys;
 use crate::next_key;
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use ratatui::style::{self, Color, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::collections::HashMap;
 use valkyrie_proto::supervisor::Watch;
@@ -138,20 +139,20 @@ impl Page {
         let rect = crate::section_rect(area);
         frame.render_widget(Clear, rect);
         self.hits.clear();
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let (hints, around): (Vec<Span>, _) = if self.search.typing {
-            ([hint(" ↩ ", "keep "), hint(" esc ", "clear ")].concat(), "")
+        let keys = if self.search.typing {
+            self.search.shown_keys()
         } else {
-            (
-                [hint(" ↩ ", "open "), hint(" / ", "search ")].concat(),
-                "[ ] filter · j/k move",
-            )
+            Keys::page("On this pull request")
+                .key_if(!self.prs().is_empty(), "↩", "open")
+                .group("On Pull requests")
+                .key("/", "search")
+                .key("[ ]", "filter")
+                .moves()
+                .sections()
         };
         let block = crate::section_block(t)
             .title(" Pull requests ".fg(t.fg).bold())
-            .title_bottom(
-                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
-            );
+            .title_bottom(crate::keysheet::footer(&keys, rect, t).left_aligned());
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
 

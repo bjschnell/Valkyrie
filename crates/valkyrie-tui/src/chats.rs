@@ -13,6 +13,7 @@
 //! a chat seeded with it.
 
 use crate::edit::LineEdit;
+use crate::keysheet::Keys;
 use crate::theme::{Theme, state_word};
 use crate::{fit, next_key};
 use jiff::tz::TimeZone;
@@ -402,9 +403,8 @@ impl Page {
     }
 
     /// Something is being typed: the keys are its, text included.
-    #[cfg(test)]
     pub(crate) fn typing(&self) -> bool {
-        !self.at_list()
+        !self.at_list() && self.moving.is_none()
     }
 
     pub(crate) fn hits_read(&mut self, query: &str, hits: Vec<SearchHit>) {
@@ -673,7 +673,6 @@ impl Page {
         let rect = crate::section_rect(area);
         frame.render_widget(Clear, rect);
         let inner = rect.width.saturating_sub(4) as usize;
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
         let room = crate::section_room(rect, t);
         let shown = self.shown(sessions, reports);
         let cursor = self.cursor.min(shown.len().saturating_sub(1));
@@ -740,50 +739,38 @@ impl Page {
         let skip = (at_cursor + below).saturating_sub(room);
         let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
 
-        let mut hints = Vec::new();
-        let around = if searching.is_some_and(|s| s.typing) {
-            hints.extend(hint(" ↩ ", "search "));
-            hints.extend(hint(" esc ", "cancel "));
-            ""
+        let keys = if let Some(s) = searching.filter(|s| s.typing) {
+            let _ = s;
+            Keys::typing("Search")
+                .key("↩", "search")
+                .key("esc", "cancel")
         } else {
-            if !shown.is_empty() {
-                hints.extend(hint(" ↩ ", "open "));
-            }
-            match &self.chat_host {
-                Some(host) => {
-                    hints.push(" n ".fg(t.accent).bold());
-                    hints.push(format!("chat on {host} ").fg(t.muted));
-                }
-                None => hints.extend(hint(" n ", "new chat ")),
-            }
-            hints.extend(hint(" / ", "search "));
-            // Five hints at most (rule 9): a live chat's move, or a report's
-            // reply, over the settings, which `,` still opens.
-            if shown.get(cursor).is_some_and(|r| r.report.is_some()) {
-                hints.extend(hint(" c ", "reply "));
-            } else if shown
-                .get(cursor)
-                .is_some_and(|r| r.live.is_some() && !r.run)
-            {
-                hints.extend(hint(" m ", "move "));
-            } else {
-                hints.extend(hint(" , ", "settings "));
-            }
-            hints.extend(hint(
-                " esc ",
-                if searching.is_some() {
-                    "all chats "
-                } else {
-                    "close "
-                },
-            ));
-            "j/k move"
+            let keys = match shown.get(cursor) {
+                None => Keys::default(),
+                Some(r) if r.report.is_some() => Keys::page("On this report")
+                    .key("↩", "open")
+                    .key("c", "reply"),
+                Some(r) => Keys::page("On this chat").key("↩", "open").key_if(
+                    r.live.is_some() && !r.run,
+                    "m",
+                    "move it to a project",
+                ),
+            };
+            let new = match &self.chat_host {
+                Some(host) => format!("new chat on {host}"),
+                None => "new chat".into(),
+            };
+            keys.group("On Chat")
+                .key("n", new)
+                .key("/", "search")
+                .key_if(searching.is_some(), "esc", "all chats")
+                .key(",", "chat settings")
+                .moves()
+                .sections()
         };
         let block = crate::section_block(t)
             .title(" Chat ".fg(t.fg).bold())
-            .title_bottom(
-                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
-            );
+            .title_bottom(crate::keysheet::footer(&keys, rect, t).left_aligned());
         frame.render_widget(Paragraph::new(lines).block(block), rect);
         if let Some(ask) = &self.ask {
             self.draw_ask(ask, frame, rect, t);
@@ -837,11 +824,10 @@ impl Page {
             .as_ref()
             .map(model_choices)
             .unwrap_or_default();
-        let mut bottom = vec![" ↩ ".fg(t.accent).bold(), "start ".fg(t.muted)];
-        if choices.len() > 1 {
-            bottom.extend([" tab ".fg(t.accent).bold(), "model ".fg(t.muted)]);
-        }
-        bottom.extend([" esc ".fg(t.accent).bold(), "cancel ".fg(t.muted)]);
+        let keys = Keys::typing("New chat")
+            .key("↩", "start")
+            .key_if(choices.len() > 1, "tab", "change the model")
+            .key("esc", "cancel");
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
@@ -854,8 +840,8 @@ impl Page {
                 .fg(t.fg)
                 .bold(),
             )
-            .title_bottom(Line::from(bottom))
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let block = crate::keysheet::on_border(block, &keys, rect, t);
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let room = inner.width.saturating_sub(3) as usize;
@@ -1125,15 +1111,14 @@ impl Form {
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
             .title(" Chat settings ".fg(t.fg).bold())
-            .title_bottom(Line::from(vec![
-                " ↩ ".fg(t.accent).bold(),
-                "save ".fg(t.muted),
-                " tab ".fg(t.accent).bold(),
-                "next ".fg(t.muted),
-                " esc ".fg(t.accent).bold(),
-                "cancel ".fg(t.muted),
-            ]))
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let keys = Keys::typing("Chat settings")
+            .key("↩", "save")
+            .key("tab", "next field")
+            .key("shift-tab", "last field")
+            .key("← →", "change a choice")
+            .key("esc", "cancel");
+        let block = crate::keysheet::on_border(block, &keys, rect, t);
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let room = inner.width.saturating_sub(16) as usize;

@@ -31,6 +31,13 @@ pub(crate) enum Searched {
 }
 
 impl Search {
+    /// Its keys, while it's typed.
+    pub(crate) fn shown_keys(&self) -> crate::keysheet::Keys {
+        crate::keysheet::Keys::typing("Search")
+            .key("↩", "keep")
+            .key("esc", "clear")
+    }
+
     /// The key, if it's the search's: `/` starts typing; while typing, text,
     /// backspace, ↩ (keep) and Esc or ^C (clear); on the list, Esc clears a
     /// query before it closes anything.

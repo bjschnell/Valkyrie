@@ -6,6 +6,7 @@
 //! (`r`, backlog #528), while the job is there.
 //! `c` replies: a new chat that opens with the report quoted (#526).
 
+use crate::keysheet::Keys;
 use crate::theme::Theme;
 use crate::{age, fit, jobs, next_key};
 use ratatui::style::{self, Stylize};
@@ -281,13 +282,12 @@ impl Page {
         let rect = crate::section_rect(area);
         frame.render_widget(Clear, rect);
         let inner = rect.width.saturating_sub(4) as usize;
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
         let room = crate::section_room(rect, t);
 
         let reading = self
             .reading
             .and_then(|id| reports.iter().find(|r| r.id == id));
-        let (title, lines, hints, around) = match (self.reading, reading) {
+        let (title, lines, keys) = match (self.reading, reading) {
             (Some(_), Some(r)) => {
                 let color = if r.ok { t.done } else { t.blocked };
                 let run = self.run.as_ref().filter(|(id, _)| *id == r.id);
@@ -315,17 +315,15 @@ impl Page {
                 }
                 let skip = self.scroll.min(lines.len().saturating_sub(room));
                 let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
-                let mut hints = Vec::new();
-                if has_job(r) {
-                    hints.extend(hint(" r ", "run again "));
-                    hints.extend(hint(" o ", "job "));
-                }
-                if has_session(r) {
-                    hints.extend(hint(" s ", "session "));
-                }
-                hints.extend(hint(" c ", "reply "));
-                hints.extend(hint(" esc ", "back "));
-                (format!(" {} ", r.job), lines, hints, "j/k scroll")
+                let keys = Keys::page("On this report")
+                    .key_if(has_job(r), "r", "run again")
+                    .key_if(has_job(r), "o", "open its job")
+                    .key_if(has_session(r), "s", "open its session")
+                    .key("c", "reply")
+                    .group("Reading")
+                    .key("j k", "scroll")
+                    .key("esc", "back to the reports");
+                (format!(" {} ", r.job), lines, keys)
             }
             (Some(_), None) => (
                 " Report ".to_owned(),
@@ -335,8 +333,7 @@ impl Page {
                         .fg(t.muted)
                         .into(),
                 ],
-                hint(" esc ", "back ").to_vec(),
-                "",
+                Keys::page("Reports").key("esc", "back to the reports"),
             ),
             (None, _) => {
                 let mut lines = vec![
@@ -367,16 +364,18 @@ impl Page {
                 (
                     " Reports ".to_owned(),
                     lines,
-                    [hint(" ↩ ", "read "), hint(" esc ", "close ")].concat(),
-                    "j/k move",
+                    Keys::page("On this report")
+                        .key_if(!reports.is_empty(), "↩", "read")
+                        .group("On Reports")
+                        .moves()
+                        .key("esc", "close")
+                        .key(",", "settings"),
                 )
             }
         };
         let block = crate::section_block(t)
             .title(title.fg(t.fg).bold())
-            .title_bottom(
-                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
-            );
+            .title_bottom(crate::keysheet::footer(&keys, rect, t).left_aligned());
         frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
 }

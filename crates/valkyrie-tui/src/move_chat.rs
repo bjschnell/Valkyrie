@@ -236,17 +236,14 @@ impl Dialog {
             height,
         );
         frame.render_widget(Clear, rect);
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let mut bottom = Vec::new();
-        for (k, w) in [
-            (" ↩ ", "start "),
-            (" j/k ", "pick "),
-            (" e ", "edit summary "),
-            (" a ", "agent "),
-            (" esc ", "cancel "),
-        ] {
-            bottom.extend(hint(k, w));
-        }
+        let keys = crate::keysheet::Keys::dialog("Move this chat")
+            .key("↩", "start")
+            .key("a", "change the agent")
+            .key("s", "change the steering")
+            .key("t", "the transcript, with it or not")
+            .key("e", "edit the summary")
+            .key("j k", "pick the repo")
+            .key("esc", "cancel");
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
@@ -255,8 +252,8 @@ impl Dialog {
                     .fg(t.fg)
                     .bold(),
             )
-            .title_bottom(Line::from(bottom))
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let block = crate::keysheet::on_border(block, &keys, rect, t);
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let w = inner.width as usize;

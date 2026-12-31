@@ -37,7 +37,7 @@ attaching, the TUI, decisions, the backlog, the supervisor. It opens a shell
 pane beside itself for you to type in and reads what happened, so there is
 nothing to paste back. Before teaching a command it reads that command's
 `--help`, so it teaches the build you have. A second `valk tutor` opens the
-lesson in progress instead of starting over. `?` on the TUI's home screen
+lesson in progress instead of starting over. `?` twice, then `t`, in the TUI
 and "Start the tutor" in the web app start the same one.
 `valk setup claude` also installs it as a skill, so `/valk-tutor` works in any
 Claude Code session, and `valk tutor --print` shows its brief.

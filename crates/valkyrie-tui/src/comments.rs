@@ -4,9 +4,10 @@
 //! hears it at its next prompt. Blocks are quoted as the web app quotes them
 //! (`blocks.rs`), so a comment from either finds its block in the other.
 
-use crate::backlog::{decode, fit_hints};
+use crate::backlog::decode;
 use crate::blocks::{self, Block};
 use crate::edit::LineEdit;
+use crate::keysheet::{self, Keys};
 use crate::theme::Theme;
 use jiff::tz::TimeZone;
 use ratatui::layout::Rect;
@@ -58,6 +59,11 @@ pub(crate) struct Comments {
 }
 
 impl Comments {
+    /// One is being written: the keys are its text.
+    pub(crate) fn writing(&self) -> bool {
+        matches!(self.mode, Some(Mode::Write { .. }))
+    }
+
     /// Whether the load failed, so the page's live reload asks again.
     pub(crate) fn failed(&self) -> bool {
         self.failed.is_some()
@@ -229,7 +235,7 @@ impl Comments {
         let room = width.saturating_sub(4) as usize;
         let tz = TimeZone::system();
         let mut lines: Vec<Line> = vec![Line::default()];
-        let (title, hints, cursor_rows) = match mode {
+        let (title, keys, cursor_rows) = match mode {
             Mode::List { cursor } => {
                 if let Some(e) = &self.failed {
                     lines.push(
@@ -280,15 +286,15 @@ impl Comments {
                     0 => " Comments ".to_string(),
                     n => format!(" Comments · {n} open "),
                 };
-                let mut hints = hint(" n ", "new ", t);
-                if shown
+                let unresolved = shown
                     .get(*cursor)
-                    .is_some_and(|c| c.state != CommentState::Resolved)
-                {
-                    hints.extend(hint(" x ", "resolve ", t));
-                }
-                hints.extend(hint(" esc ", "back ", t));
-                (title, hints, at)
+                    .is_some_and(|c| c.state != CommentState::Resolved);
+                let keys = Keys::dialog("Comments")
+                    .key("n", "new")
+                    .key_if(unresolved, "x", "resolve")
+                    .moves()
+                    .key("esc", "back");
+                (title, keys, at)
             }
             Mode::Pick { cursor, blocks } => {
                 lines.push("Which part is it about?".fg(t.muted).into());
@@ -325,8 +331,11 @@ impl Comments {
                     }
                     lines.push(row);
                 }
-                let hints = [hint(" ↩ ", "comment on it ", t), hint(" esc ", "back ", t)].concat();
-                (" Comment on… ".to_string(), hints, at)
+                let keys = Keys::dialog("On this part")
+                    .key("↩", "comment on it")
+                    .moves()
+                    .key("esc", "back");
+                (" Comment on… ".to_string(), keys, at)
             }
             Mode::Write {
                 quote,
@@ -345,12 +354,13 @@ impl Comments {
                 let mut input = vec![Span::from("› ").fg(t.accent)];
                 input.extend(text.spans(room.saturating_sub(2), t));
                 lines.push(Line::from(input));
-                let hints = if *sending {
-                    vec![" sending… ".fg(t.muted)]
-                } else {
-                    [hint(" ↩ ", "send ", t), hint(" esc ", "cancel ", t)].concat()
-                };
-                (" Comment ".to_string(), hints, (0, 0))
+                if *sending {
+                    lines.push("sending…".fg(t.muted).into());
+                }
+                let keys = Keys::typing("Comment")
+                    .key("↩", "send")
+                    .key("esc", "cancel");
+                (" Comment ".to_string(), keys, (0, 0))
             }
         };
         let height = u16::try_from(lines.len())
@@ -372,9 +382,9 @@ impl Comments {
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
             .title(title.fg(t.fg).bold())
-            .title_bottom(Line::from(fit_hints(hints, room)).centered())
             .padding(ratatui::widgets::Padding::horizontal(1))
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let block = keysheet::on_border(block, &keys, rect, t);
         frame.render_widget(Clear, rect);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
@@ -426,10 +436,6 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
         out.push(row);
     }
     out.into_iter().map(|r| fit(&r, width)).collect()
-}
-
-fn hint(k: &'static str, w: &'static str, t: &Theme) -> Vec<Span<'static>> {
-    vec![k.fg(t.accent).bold(), w.fg(t.muted)]
 }
 
 fn fit(text: &str, max: usize) -> String {

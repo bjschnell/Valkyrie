@@ -4,6 +4,7 @@
 //! runs. ↩ starts them all; Esc goes back to the draft as it was.
 
 use crate::compose::{AGENTS, Defaults};
+use crate::keysheet::Keys;
 use crate::next_key;
 use crate::theme::Theme;
 use ratatui::layout::Rect;
@@ -223,15 +224,15 @@ fn row_line(row: &Row, here: bool, room: usize, t: &Theme) -> Line<'static> {
     }
 }
 
-/// The keys the dialog's footer shows (rule 8: a dialog's footer is its own).
-pub(crate) fn hints(b: &Batch) -> Vec<(String, &'static str)> {
-    vec![
-        ("↩".into(), start_label(b.rows.len())),
-        ("tab".into(), "repo"),
-        ("shift-tab".into(), "agent"),
-        ("d".into(), "drop"),
-        ("esc".into(), "back"),
-    ]
+/// The dialog's keys (rule 8: a dialog's footer is its own).
+pub(crate) fn shown_keys(b: &Batch) -> Keys {
+    Keys::dialog("On this task")
+        .key("↩", start_label(b.rows.len()))
+        .key("tab", "change the repo")
+        .key("shift-tab", "change the agent")
+        .key("d", "drop it")
+        .moves()
+        .key("esc", "back")
 }
 
 fn start_label(n: usize) -> &'static str {

@@ -91,7 +91,7 @@ pub(crate) fn its(item: &Item, shown: Option<&Shown>) -> Result<Option<Vec<SeenP
     Ok(Some(shown.pieces.clone()))
 }
 
-/// The footer's keys for an `item` with a draft: five, the primary first. `first` is
+/// The first keys for an `item` with a draft, the primary on top. `first` is
 /// what `↩` does to it.
 pub(crate) fn keys(
     item: &Item,
@@ -99,35 +99,35 @@ pub(crate) fn keys(
     pieces: usize,
 ) -> Option<[(&'static str, &'static str); 5]> {
     let changes = item.intent_draft.as_ref()?.is_change();
-    let edit = (" I ", "edit intent ");
+    let edit = ("I", "edit intent");
     let discard = match changes {
-        true => (" D ", "discard change "),
-        false => (" D ", "discard intent "),
+        true => ("D", "discard change"),
+        false => ("D", "discard intent"),
     };
     Some(match Accepts::of(item)? {
         Accepts::Item => [
-            (" a ", "accept item "),
+            ("a", "accept item"),
             edit,
             discard,
-            (" e ", "edit "),
-            (" d ", "drop item "),
+            ("e", "edit"),
+            ("d", "drop item"),
         ],
         Accepts::Intent => [
-            (" ↩ ", first),
+            ("↩", first),
             (
-                " a ",
+                "a",
                 match pieces {
-                    _ if changes => "accept change ",
-                    0 => "accept intent ",
-                    1 => "accept intent + piece ",
-                    _ => "accept intent + pieces ",
+                    _ if changes => "accept change",
+                    0 => "accept intent",
+                    1 => "accept intent + piece",
+                    _ => "accept intent + pieces",
                 },
             ),
             edit,
             discard,
             match item.refining {
-                Some(_) => (" H ", crate::refine::word(item)),
-                None => (" e ", "edit "),
+                Some(_) => ("H", crate::refine::word(item)),
+                None => ("e", "edit"),
             },
         ],
         Accepts::Mockup => return None,
@@ -507,11 +507,8 @@ mod tests {
         ] {
             assert!(text.contains(want), "{want}\n--\n{text}");
         }
-        let keys = keys(&i, "launch ", 0).unwrap();
-        assert_eq!(
-            (keys[1].1, keys[3].1),
-            ("accept change ", "discard change ")
-        );
+        let keys = keys(&i, "launch", 0).unwrap();
+        assert_eq!((keys[1].1, keys[3].1), ("accept change", "discard change"));
         // One key takes it, once it's on screen.
         let taken = Do::SettleIntent {
             id: 9,

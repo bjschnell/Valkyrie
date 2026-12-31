@@ -3,6 +3,7 @@
 //! you answered and the ones policies took without asking. Opened on purpose
 //! and closed again, never a pane that stays up.
 
+use crate::keysheet::Keys;
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use crate::{fit, next_key};
@@ -281,27 +282,23 @@ impl Page {
         let skip = (at_cursor + 1).saturating_sub(room);
         let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
 
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let (hints, around) = if self.search.typing {
-            ([hint(" ↩ ", "keep "), hint(" esc ", "clear ")].concat(), "")
+        let keys = if self.search.typing {
+            self.search.shown_keys()
         } else {
-            (
-                [
-                    hint(" a ", "take "),
-                    hint(" o ", "other step "),
-                    hint(" d ", "leave "),
-                    hint(" c ", "orchestrator "),
-                    hint(" / ", "search "),
-                ]
-                .concat(),
-                "j/k move",
-            )
+            Keys::page("On what it offers")
+                .key("a", "take")
+                .key("o", "other step")
+                .key("d", "leave")
+                .group("On Supervisor")
+                .key("c", "orchestrator")
+                .key("/", "search")
+                .moves()
+                .key("esc", "close")
+                .key(",", "settings")
         };
         let block = crate::section_block(t)
             .title(" Supervisor ".fg(t.fg).bold())
-            .title_bottom(
-                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
-            );
+            .title_bottom(crate::keysheet::footer(&keys, rect, t).left_aligned());
         frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
 }

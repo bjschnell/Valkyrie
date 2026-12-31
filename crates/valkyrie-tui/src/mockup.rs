@@ -145,24 +145,20 @@ pub(crate) fn keys(
     first: &'static str,
 ) -> Option<Vec<(&'static str, &'static str)>> {
     item.mockup_waiting()?;
-    let (view, change) = ((" v ", "view mockup "), (" C ", "ask for changes "));
-    let edit = (" e ", "edit ");
+    let (view, change) = (("v", "view mockup"), ("C", "ask for changes"));
+    let edit = ("e", "edit");
     match Accepts::of(item)? {
         Accepts::Intent => None,
         Accepts::Item => Some(vec![
-            (" a ", "accept item "),
+            ("a", "accept item"),
             view,
             change,
             edit,
-            (" d ", "drop item "),
+            ("d", "drop item"),
         ]),
         Accepts::Mockup => {
-            let first = if first == "open " {
-                "open agent "
-            } else {
-                first
-            };
-            let mut keys = vec![(" ↩ ", first)];
+            let first = if first == "open" { "open agent" } else { first };
+            let mut keys = vec![("↩", first)];
             let shows = shows(item, seen.loaded);
             // In words, there's nothing for `v` to open.
             if shows.as_ref().is_none_or(Shows::opens) {
@@ -170,7 +166,7 @@ pub(crate) fn keys(
             }
             // Offered only where it works.
             if shows.is_some_and(|s| seen.ready(item, &s).is_ok()) {
-                keys.push((" a ", "approve mockup "));
+                keys.push(("a", "approve mockup"));
             }
             keys.extend([change, edit]);
             Some(keys)
@@ -451,7 +447,8 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         let row = |r: &[ratatui::buffer::Cell]| r.iter().map(|c| c.symbol()).collect::<String>();
-        let lines: Vec<String> = buffer.content().chunks(84).map(row).collect();
+        let keys = crate::keysheet::said();
+        let lines: Vec<String> = buffer.content().chunks(84).map(row).chain([keys]).collect();
         lines.join("\n")
     }
 
@@ -477,7 +474,7 @@ mod tests {
             "   phone    1-phone.png",
             "   link     https://example.com/m",
             "· Mockup        waiting on you",
-            "↩ launch  v view mockup  C ask for changes  e edit",
+            "↩ launch · v view mockup · C ask for changes · e edit",
         ] {
             assert!(text.contains(said), "{said}: {text}");
         }
@@ -501,7 +498,7 @@ mod tests {
             "· opened",
             "a approves what you opened · C asks for changes",
             "✓ desktop  1-desktop.png",
-            "↩ launch  v view mockup  a approve mockup  C ask for changes  e edit",
+            "↩ launch · v view mockup · a approve mockup · C ask for changes · e edit",
         ] {
             assert!(text.contains(said), "{said}: {text}");
         }
@@ -540,13 +537,13 @@ mod tests {
         });
         let text = screen(&p, &item, 40);
         assert!(text.contains("a takes the item, then the intent, then this"));
-        assert!(text.contains("a accept item  I edit intent"), "{text}");
+        assert!(text.contains("a accept item · I edit intent"), "{text}");
         assert!(!text.contains("approve mockup"), "{text}");
         assert_eq!(press(&mut p, &item, "a"), [Do::Status(1, ItemStatus::Open)]);
         item.status = ItemStatus::Open;
         let text = screen(&p, &item, 40);
         assert!(text.contains("a takes the intent first, then this"));
-        assert!(text.contains("a accept intent  I edit intent"), "{text}");
+        assert!(text.contains("a accept intent · I edit intent"), "{text}");
         assert!(!text.contains("approve mockup"), "{text}");
         assert!(matches!(
             &press(&mut p, &item, "a")[..],
@@ -557,7 +554,7 @@ mod tests {
         // Without an intent the item still comes first.
         item.status = ItemStatus::Proposed;
         let text = screen(&p, &item, 40);
-        let keys = "a accept item  v view mockup  C ask for changes  e edit  d drop item";
+        let keys = "a accept item · v view mockup · C ask for changes · e edit · d drop item";
         assert!(text.contains(keys), "{text}");
         assert_eq!(press(&mut p, &item, "a"), [Do::Status(1, ItemStatus::Open)]);
         // Finished: nothing waits.
@@ -574,7 +571,7 @@ mod tests {
         let mut p = page(&loaded);
         let text = screen(&p, &item, 40);
         assert!(text.contains("a list, then a button") && text.contains(odd));
-        assert!(text.contains("↩ launch  a approve mockup  C ask for changes  e edit"));
+        assert!(text.contains("↩ launch · a approve mockup · C ask for changes · e edit"));
         assert!(matches!(&press(&mut p, &item, "v")[..], [Do::Say(_)]));
         assert_eq!(press(&mut p, &item, "a"), [approves(1)]);
         // Cut off, it wasn't all seen.

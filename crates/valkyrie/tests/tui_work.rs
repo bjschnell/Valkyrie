@@ -42,7 +42,8 @@ fn an_item_is_started_noted_returned_shipped_and_deleted() {
     t.press("B", &["#1 back in the backlog"]);
     t.press("s", &["#1 shipped"]);
     t.press("S", &["nothing merged to ship"]);
-    t.press("G", &["reopen"]);
+    t.press("G", &["shipped · p2"]);
+    t.press("?", &["o reopen"]);
     t.press("o", &["#1 open"]);
     t.press("d", &["dropped"]);
     t.press("Gx", &["for good"]);
@@ -68,7 +69,7 @@ fn a_docs_comments_and_versions() {
     t.press("y", &["copied"]);
     t.on.program("ed", "sleep 0.5; echo 'Ship it all.' > \"$1\"\n");
     t.press("e", &["Ship it all.", "Saved."]);
-    t.press("h", &["restore"]);
+    t.press("h", &["History · "]);
     t.press("j\r", &["As it was", "Ship the canary first."]);
     t.press("R", &["Restored. What it replaced is in its history."]);
     comes(
@@ -210,7 +211,9 @@ fn the_supervisors_offers_are_left_and_taken() {
     t.press("a", &["started session #1", "you took: start #2"]);
     t.press(ESC, &["all clear", "Sessions 1"]);
     // What's next is a key on the composer: the top ready item.
-    t.press("kkkk", &["s start app#1"]);
+    t.press("kkkk", &["What's next?"]);
+    t.press("?", &["On New session", "s start app#1"]);
+    // A key it lists works with it open.
     t.press("s", &["⌂ home", "1 #2 The footer"]);
     t.press(HOME, &["Sessions 2"]);
 }
@@ -286,13 +289,9 @@ fn a_failed_job_is_read_and_replied_to_from_home() {
     t.press(ESC, &["Home · 1 needs you", "sweep", "no space left"]);
     t.press(
         "\r",
-        &[
-            "● Failed: exited 2",
-            "started by you",
-            "no space left",
-            "c reply",
-        ],
+        &["● Failed: exited 2", "started by you", "no space left"],
     );
+    t.press("?", &["c reply"]);
     t.press(
         "c",
         &[
@@ -310,7 +309,7 @@ fn a_failed_job_is_read_and_replied_to_from_home() {
 fn home_pairs_a_device_and_starts_the_tutor() {
     let t = Tui::open("tutor", (130, 40), |_| {});
     t.press("p", &["add a device: type", "works once, for 5 minutes"]);
-    t.press("?", &["t starts the tutor"]);
+    t.press("??", &["t starts the tutor"]);
     t.press("t", &["⌂ home"]);
     t.press(HOME, &["Sessions 1"]);
 }

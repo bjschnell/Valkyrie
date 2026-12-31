@@ -76,8 +76,8 @@ pub(crate) fn press(item: &Item) -> Do {
 /// The footer's word for `H`.
 pub(crate) fn word(item: &Item) -> &'static str {
     match item.refining {
-        Some(_) => "open refining ",
-        None => "refine ",
+        Some(_) => "open refining",
+        None => "refine",
     }
 }
 
@@ -210,6 +210,7 @@ mod tests {
         let cells = terminal.backend().buffer().content().chunks(90);
         let lines: Vec<String> = cells
             .map(|r| r.iter().map(|c| c.symbol()).collect())
+            .chain([crate::keysheet::said()])
             .collect();
         lines.join("\n")
     }
