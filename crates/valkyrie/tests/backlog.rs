@@ -1091,6 +1091,52 @@ fn an_agents_intent_reaches_no_brief_until_the_user_accepts_it() {
         mine.contains("intent saved") && mine.contains("Why:\nmine\n"),
         "{mine}"
     );
+
+    // Backlog #746: what an agent changes of that is the lines, and it waits.
+    human(
+        "valk todo intent 1 --add 'it opens' --add 'it prints'",
+        "own",
+    );
+    let builder = agent(
+        "builder",
+        [
+            run("valk todo take 1", "c-take"),
+            run("valk todo intent 1 --set 'Why: all new'", "c-set"),
+            run("valk todo intent 1 --add 'it OPENS'", "c-same"),
+            run(
+                "valk todo intent 1 --add 'it exports' --reword 'it prints' 'it prints on A4'",
+                "c-change",
+            ),
+        ]
+        .concat(),
+    );
+    human("valk todo return 1", "return2");
+    human(
+        &format!("valk new --cwd {} -- {builder}", repo.display()),
+        "new-c",
+    );
+    let refused = read("c-set");
+    assert!(
+        refused.contains("propose the lines that change"),
+        "{refused}"
+    );
+    assert!(read("c-same").contains("already"), "{}", read("c-same"));
+    let change =
+        "~ it prints on A4\n  was: it prints\n+ it exports\n(1 other check stays as it is)";
+    let said = read("c-change");
+    assert!(said.contains(change), "{said}");
+    let waits = human("valk todo intent 1", "waits");
+    assert!(
+        waits.contains("Done when:\n- it opens\n- it prints\n") && waits.contains(change),
+        "{waits}"
+    );
+    let took = human("echo y | valk todo intent 1 --accept", "accept2");
+    assert!(took.contains("intent change accepted"), "{took}");
+    let now = human("valk todo intent 1", "now");
+    assert_eq!(
+        now.replace('\r', ""),
+        "Why:\nmine\n\nDone when:\n- it opens\n- it prints on A4\n- it exports\n"
+    );
     drop(daemon);
 }
 

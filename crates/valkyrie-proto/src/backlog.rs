@@ -1,7 +1,7 @@
 //! The backlog (DESIGN §8.12): bugs, features, chores, spikes and tech debt written down for later,
 //! each of which can start an agent session on itself.
 
-use crate::{Intent, PlaceAt, Placed, Refining, SeenPiece, SessionId};
+use crate::{Intent, IntentAnswer, IntentEdit, PlaceAt, Placed, Refining, SeenPiece, SessionId};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -134,6 +134,9 @@ pub struct Item {
     /// from every agent but its author (ADR-0007).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent_draft: Option<Intent>,
+    /// The user's answer to a change of its intent, until its agent hears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent_answer: Option<IntentAnswer>,
     /// The agent refining it (backlog #732), while its session lives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refining: Option<Refining>,
@@ -901,6 +904,10 @@ pub enum ItemChange {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pieces: Option<Vec<SeenPiece>>,
     },
+    /// Changes lines of the intent that's agreed (backlog #746). An agent's waits as
+    /// the draft, joining a change of its own that waits already; the user's is made
+    /// as it's sent. Refused when it changes nothing.
+    ChangeIntent { edits: Vec<IntentEdit> },
     /// Accepts `draft`, the one that was on screen: refused if it changed since.
     /// The user only.
     AcceptIntent {

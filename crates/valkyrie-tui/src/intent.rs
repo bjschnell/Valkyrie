@@ -14,7 +14,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
 use std::path::PathBuf;
 use valkyrie_proto::intent::{ASSUMED, DONE_WHEN, NOT_DOING, SEE, WHY};
-use valkyrie_proto::{Intent, Item, ItemChange, ItemStatus, SeenPiece};
+use valkyrie_proto::{Intent, IntentPart, Item, ItemChange, ItemStatus, SeenPiece};
 
 /// What `a` accepts on `item`: one thing at a time, the item, then its draft intent,
 /// then its mockup (#734), so no yes covers another.
@@ -60,8 +60,12 @@ pub(crate) fn settle(
         Err(why) => return why,
     };
     if !accept && !armed {
+        let what = match draft.is_change() {
+            true => "change to the intent of",
+            false => "draft intent for",
+        };
         return Do::Say(format!(
-            "D again throws away {}'s draft intent for #{}",
+            "D again throws away {}'s {what} #{}",
             draft.by, item.number
         ));
     }
@@ -94,9 +98,12 @@ pub(crate) fn keys(
     first: &'static str,
     pieces: usize,
 ) -> Option<[(&'static str, &'static str); 5]> {
-    item.intent_draft.as_ref()?;
+    let changes = item.intent_draft.as_ref()?.is_change();
     let edit = (" I ", "edit intent ");
-    let discard = (" D ", "discard intent ");
+    let discard = match changes {
+        true => (" D ", "discard change "),
+        false => (" D ", "discard intent "),
+    };
     Some(match Accepts::of(item)? {
         Accepts::Item => [
             (" a ", "accept item "),
@@ -110,6 +117,7 @@ pub(crate) fn keys(
             (
                 " a ",
                 match pieces {
+                    _ if changes => "accept change ",
                     0 => "accept intent ",
                     1 => "accept intent + piece ",
                     _ => "accept intent + pieces ",
@@ -130,7 +138,9 @@ pub(crate) fn keys(
 /// accepted. Nothing for an item without either.
 pub(crate) fn lines(item: &Item, now: u64, t: &Theme) -> Vec<Line<'static>> {
     let mut out = Vec::new();
-    if let Some(draft) = item.intent_draft.as_ref().filter(|_| !item.closed()) {
+    if let Some(change) = item.intent_change().filter(|_| !item.closed()) {
+        change_lines(item, change, now, t, &mut out);
+    } else if let Some(draft) = item.intent_draft.as_ref().filter(|_| !item.closed()) {
         let ago = crate::age(draft.at * 1000, now);
         let mut how = match Accepts::of(item) {
             Some(Accepts::Item) => " accept the item first (a), then this".to_owned(),
@@ -172,6 +182,51 @@ pub(crate) fn lines(item: &Item, now: u64, t: &Theme) -> Vec<Line<'static>> {
         parts(accepted, t, &mut out);
     }
     out
+}
+
+/// A change an agent proposes (backlog #746): the lines it adds, rewords and drops.
+fn change_lines(item: &Item, change: &Intent, now: u64, t: &Theme, out: &mut Vec<Line<'static>>) {
+    let ago = crate::age(change.at * 1000, now);
+    let how = match Accepts::of(item) {
+        Some(Accepts::Item) => "accept the item first (a), then this",
+        _ => "a accepts it",
+    };
+    out.push(Line::default());
+    out.push(Line::from(vec![
+        " Change to the intent".fg(t.accent).bold(),
+        format!(
+            " by {} · {ago} · what's agreed stands until you accept it",
+            change.by
+        )
+        .fg(t.muted),
+    ]));
+    out.push(Line::from(
+        format!(" {how} · I edits it · D discards it").fg(t.muted),
+    ));
+    for (part, edits) in change.edits_by_part() {
+        out.push(Line::from(format!(" {}", part.name()).fg(t.muted)));
+        for e in edits {
+            let words = match e.sign() {
+                '-' => t.muted,
+                _ => t.fg,
+            };
+            for (i, line) in e.line().lines().enumerate() {
+                let sign = if i == 0 { e.sign() } else { ' ' };
+                out.push(Line::from(vec![
+                    format!("   {sign} ").fg(t.muted).bold(),
+                    line.to_owned().fg(words),
+                ]));
+            }
+            if e.sign() == '~' {
+                let was = e.was.split_whitespace().collect::<Vec<_>>().join(" ");
+                out.push(Line::from(format!("     was: {was}").fg(t.muted)));
+            }
+        }
+        let kept = change.checks_kept();
+        if part == IntentPart::DoneWhen && !kept.is_empty() {
+            out.push(Line::from(format!("   {kept}").fg(t.muted)));
+        }
+    }
 }
 
 fn parts(intent: &Intent, t: &Theme, out: &mut Vec<Line<'static>>) {
@@ -291,6 +346,9 @@ impl App {
         };
         let its = with_pieces(pieces.as_ref().map_or(0, Vec::len));
         let said = match (intent.is_empty(), draft.is_some()) {
+            (true, true) if draft.as_ref().is_some_and(|d| d.is_change()) => {
+                "change to the intent thrown away".into()
+            }
             (true, true) => format!("draft intent{its} thrown away"),
             (true, false) => "intent cleared".into(),
             (false, _) if its.is_empty() => "intent saved".into(),
@@ -327,11 +385,19 @@ impl App {
         pieces: Option<Vec<SeenPiece>>,
     ) -> Result<()> {
         let its = with_pieces(pieces.as_ref().map_or(0, Vec::len));
+        let changes = draft.is_change();
         let change = match accept {
             true => ItemChange::AcceptIntent { draft, pieces },
             false => ItemChange::DiscardIntent { draft, pieces },
         };
-        let (item, _) = self.client.change_item(id, change).await?;
+        let (item, note) = self.client.change_item(id, change).await?;
+        if changes {
+            let did = if accept { "accepted" } else { "thrown away" };
+            let note = note.map(|n| format!(" · {n}")).unwrap_or_default();
+            self.say(format!("#{} intent change {did}{note}", item.number));
+            self.show_item(item);
+            return Ok(());
+        }
         let did = if accept {
             "accepted: it goes into the brief"
         } else {
@@ -409,5 +475,56 @@ mod tests {
             true,
             None
         )));
+    }
+
+    #[test]
+    fn a_change_shows_its_lines_and_what_stands_under_them() {
+        use valkyrie_proto::IntentEdit;
+        let agreed = Intent {
+            done_when: vec!["opens fast".into(), "prints".into(), "saves".into()],
+            by: "human".into(),
+            ..Default::default()
+        };
+        let edits = [
+            IntentEdit::add("exports CSV"),
+            IntentEdit::reword(&agreed, "opens fast", "opens in 1s").unwrap(),
+            IntentEdit::reword(&agreed, "prints", "").unwrap(),
+        ];
+        let mut i = item("open", false);
+        i.intent_draft = agreed.changed(None, &edits).unwrap();
+        i.intent_draft.as_mut().unwrap().by = "claude".into();
+        i.intent = Some(agreed);
+        let t = crate::theme::DRACULA;
+        let said = |i: &Item| {
+            let lines = lines(i, 0, &t).into_iter().map(|l| l.to_string());
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        let text = said(&i);
+        for want in [
+            " Change to the intent by claude",
+            " a accepts it · I edits it · D discards it\n Done when\n   + exports CSV\n   ~ opens in 1s\n     was: opens fast\n   - prints\n   1 other check stays as it is\n",
+            " Intent by you\n Done when\n   - opens fast\n   - prints\n   - saves",
+        ] {
+            assert!(text.contains(want), "{want}\n--\n{text}");
+        }
+        let keys = keys(&i, "launch ", 0).unwrap();
+        assert_eq!(
+            (keys[1].1, keys[3].1),
+            ("accept change ", "discard change ")
+        );
+        // One key takes it, once it's on screen.
+        let taken = Do::SettleIntent {
+            id: 9,
+            draft: Box::new(i.intent_draft.clone().unwrap()),
+            accept: true,
+            pieces: None,
+        };
+        assert_eq!(settle(&i, true, Ok(()), false, None), taken);
+        assert!(matches!(
+            settle(&i, true, Err("↩"), false, None),
+            Do::Say(_)
+        ));
+        i.status = ItemStatus::Shipped;
+        assert!(!said(&i).contains("Change to"));
     }
 }

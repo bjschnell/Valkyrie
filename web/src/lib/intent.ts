@@ -1,7 +1,7 @@
 // What an item is for, agreed before it's built (#731): the checks that say it's
 // done, and which accept a card offers. The checks read as the daemon's do
 // (`Item::checks`, valkyrie-proto/src/intent.rs), on the same cases.
-import type { Intent, Item, ItemChange, SeenPiece } from "../proto";
+import type { Intent, IntentEdit, IntentPart, Item, ItemChange, SeenPiece } from "../proto";
 
 const DONE_WHEN = "done when";
 
@@ -62,6 +62,29 @@ export const checksOf = (item: Pick<Item, "body" | "intent">): string[] =>
 export function accepts(item: Pick<Item, "status" | "intent_draft">): "item" | "intent" | null {
   if (item.status === "proposed") return "item";
   return item.status === "open" && item.intent_draft ? "intent" : null;
+}
+
+/** Whether a draft is a change to what's agreed (#746), and not an intent of its own. */
+export const isChange = (draft: Intent | null | undefined): boolean => !!draft?.edits?.length;
+
+const PART_NAMES: [IntentPart, string][] = [
+  ["why", "Why"],
+  ["see", "What you'll see"],
+  ["done_when", "Done when"],
+  ["not_doing", "Not doing"],
+  ["assumed", "Assumed"],
+];
+
+/** A change's lines by part, in the order the parts are read. */
+export const editsByPart = (change: Intent): { part: IntentPart; name: string; edits: IntentEdit[] }[] =>
+  PART_NAMES.map(([part, name]) => ({ part, name, edits: (change.edits ?? []).filter((e) => e.part === part) })).filter((p) => p.edits.length > 0);
+
+/** How many checks a change leaves as they are, as the daemon says it
+ * (`Intent::checks_kept`); empty for none. */
+export function checksKept(change: Intent): string {
+  const now = (change.edits ?? []).flatMap((e) => (e.part === "done_when" && e.now ? [e.now] : []));
+  const n = (change.done_when ?? []).filter((line) => !now.some((l) => sameCheck(l, line))).length;
+  return n === 0 ? "" : n === 1 ? "1 other check stays as it is" : `${n} other checks stay as they are`;
 }
 
 /** An intent as its form holds it: a list is a line each. */

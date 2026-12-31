@@ -2,6 +2,7 @@
 //! see, the checks that say it's done, where it stops and what was assumed. All of
 //! it optional. The item's own words are never rewritten: this sits beside them.
 
+use crate::intent_change::{IntentEdit, IntentPart};
 use crate::{Item, SessionId};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,10 @@ pub struct Intent {
     /// Seconds since the epoch.
     #[serde(default)]
     pub at: u64,
+    /// Set on a draft that changes an agreed intent (backlog #746): what it changes.
+    /// The parts above are then the whole as it would read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<IntentEdit>,
 }
 
 /// The parts, in the order they're read, by the names every screen gives them.
@@ -133,6 +138,12 @@ fn part_of(line: &str) -> Option<(usize, &str)> {
         let rest = heading(line, name)?;
         Some((i, rest))
     })
+}
+
+/// The part `line` names, and what it says of it: `Not doing: x`, or the name alone.
+pub(crate) fn named_part(line: &str) -> Option<(IntentPart, &str)> {
+    let (part, rest) = part_of(line.trim())?;
+    Some((IntentPart::ALL[part], rest))
 }
 
 /// What follows `name` when `line` opens with it as a heading: `Name:`, `Name: text`,

@@ -66,12 +66,15 @@ impl SeenPiece {
 pub enum Held {
     Refining,
     Draft,
+    /// A change to what's agreed (backlog #746).
+    Change,
 }
 
 impl Held {
     pub fn says(self) -> &'static str {
         match self {
             Self::Refining => "Being refined, so it won't start by itself",
+            Self::Change => "A change to its intent waits on you, so it won't start by itself",
             Self::Draft => "Draft intent waits on you, so it won't start by itself",
         }
     }
@@ -91,13 +94,18 @@ impl Item {
         if self.being_refined() {
             return Some(Held::Refining);
         }
-        self.intent_draft.as_ref().map(|_| Held::Draft)
+        self.intent_draft.as_ref().map(|d| match d.is_change() {
+            true => Held::Change,
+            false => Held::Draft,
+        })
     }
 
     /// The pieces proposed along with its waiting draft: settled with it, all of
-    /// them or none. One an agent took for its own work isn't a proposal.
+    /// them or none. One an agent took for its own work isn't a proposal, and a change
+    /// to an agreed intent comes with none: a yes to that covers nothing else.
     pub fn draft_pieces<'a>(&self, items: &'a [Item]) -> Vec<&'a Item> {
-        if self.status != ItemStatus::Open || self.intent_draft.is_none() {
+        let draft = self.intent_draft.as_ref().filter(|d| !d.is_change());
+        if self.status != ItemStatus::Open || draft.is_none() {
             return Vec::new();
         }
         let proposed = |i: &&Item| i.is_proposal();
@@ -112,7 +120,8 @@ impl Item {
     /// of: it's answered there, so it doesn't wait on the user by itself.
     pub fn comes_with<'a>(&self, items: &'a [Item]) -> Option<&'a Item> {
         let up = items.iter().find(|i| Some(i.id) == self.parent)?;
-        (self.is_proposal() && up.held().is_some()).then_some(up)
+        let agreeing = matches!(up.held(), Some(Held::Refining | Held::Draft));
+        (self.is_proposal() && agreeing).then_some(up)
     }
 
     /// Too little written to build from, with nothing agreed: what suggests Refine.

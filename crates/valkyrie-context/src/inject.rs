@@ -42,7 +42,11 @@ fn how_to_propose(valk: &str) -> String {
          add --parent N`, `--after M` where order matters, each body ending in a short \"Done \
          when:\" list. Work for one pull request stays one item. Either way, \
          `{valk} todo take N --pr <url>` once the pull request is open and `{valk} todo note \
-         -i N` for what's left, so the user can follow and ship it. Never ship, accept or \
+         -i N` for what's left, so the user can follow and ship it. When the user says \
+         something mid-build that changes what's agreed for its item (what they'd get, or how \
+         they'd check it), propose those lines with `{valk} todo intent N --add \"<line>\"`, \
+         `--reword \"<line>\" \"<new>\"` or `--drop \"<line>\"`, and build what's agreed until \
+         they accept; a remark that changes none of that needs no asking. Never ship, accept or \
          merge on your own: those are the user's.\n\nYou run in a Valkyrie tab: `{valk} \
          pane` splits it and runs, reads and waits on commands in the other panes \
          (`{valk} pane --help`); `{valk} status \"tests 41/50\"` shows progress on it. \

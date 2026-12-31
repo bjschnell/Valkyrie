@@ -110,6 +110,7 @@ export function CheckProofs({ proof }: { proof: PrProof }) {
       <h3>{proof.error ? "Done when" : `Done when: ${holding} of ${checks.length} passed on the latest commit`}</h3>
       {proof.error && <p className="review-run-warn">Couldn't read the proof: {proof.error}</p>}
       {proof.unaccepted && <p className="work-step-sub">You haven't accepted these lines.</p>}
+      {proof.change_waits && <p className="review-run-warn">A change to its intent waits on you. Merging ships it without that.</p>}
       <ul>
         {checks.map((c, i) => (
           <Check key={i} check={c} of={proof} now={now} />
