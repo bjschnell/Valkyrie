@@ -14,6 +14,7 @@ pub fn waiting(items: &[Item]) -> Vec<Move> {
             what: format!("{} · tried: {}", i.title, un.tried),
             door: Door::Item { id: i.id },
             from: Vec::new(),
+            sessions: Vec::new(),
             marks: Vec::new(),
             last_ms: un.at * 1000,
             since_ms: None,
@@ -84,6 +85,7 @@ mod tests {
             what: String::new(),
             door: Door::Session { id: 7 },
             from: vec![from.into()],
+            sessions: Vec::new(),
             marks: Vec::new(),
             last_ms: 9000,
         }
