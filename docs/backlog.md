@@ -102,7 +102,7 @@ brief of the item's next launch.
   asks for changes. A terminal can't show pictures, so over SSH or with no desktop, answer in
   the web app.
 - **One yes at a time.** `a` in the TUI takes the item, then its draft intent, then the
-  mockup, and the footer names the next. One answer covers every mockup since your last.
+  mockup, and `?` names the next. One answer covers every mockup since your last.
 - An agent on an item is told once, as it starts, that the screen needs a mockup. What
   counts is a new UI file (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.css`, `.scss`, `.html`, or a
   Rust file that draws with ratatui), or 25 new elements over the item's edits. Tests,

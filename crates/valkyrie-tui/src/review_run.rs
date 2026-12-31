@@ -9,6 +9,7 @@
 
 use crate::check_proof;
 use crate::diff;
+use crate::keysheet::Keys;
 use crate::next_key;
 use crate::prs;
 use crate::theme::Theme;
@@ -72,11 +73,6 @@ impl Run {
     /// The pull request on show.
     pub(crate) fn url(&self) -> Option<&str> {
         self.queue.get(self.at).map(String::as_str)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn typing(&self) -> bool {
-        self.typing.is_some()
     }
 
     /// The daemon's read of `url`; one for a PR no longer on show is dropped.
@@ -222,35 +218,52 @@ impl Run {
         Some(None)
     }
 
-    /// The footer's hints: key, label.
-    pub(crate) fn hints(&self) -> Vec<(&'static str, &'static str)> {
+    /// A comment is being typed.
+    pub(crate) fn typing(&self) -> bool {
+        self.typing.is_some()
+    }
+
+    /// The run's keys as it stands.
+    pub(crate) fn shown_keys(&self) -> Keys {
         if self.typing.is_some() {
-            return vec![("↩", "send"), ("esc", "cancel")];
+            return Keys::typing("Comment")
+                .key("↩", "send")
+                .key("esc", "cancel");
         }
+        let run = Keys::page("On this pull request");
         if self.busy.is_some() {
-            return vec![("esc", "leave")];
+            return run.key("esc", "leave");
         }
+        let read = matches!(self.got, Some(Ok(_)));
         if let (Some(view), Some(proof)) = (&self.proof, self.proven()) {
-            let mut out: Vec<_> = view.hint(proof).map(|h| ("↩", h)).into_iter().collect();
-            out.extend([
-                ("m", "merge"),
-                ("p", "diff"),
-                ("→", "skip"),
-                ("esc", "back"),
-            ]);
-            return out;
+            let run = match view.hint(proof) {
+                Some(does) => run.key("↩", does),
+                None => run,
+            };
+            return run
+                .key("m", "merge")
+                .key("p", "diff")
+                .key("c", "comment")
+                .key("→", "skip")
+                .key("o", "browser")
+                .moves()
+                .key("esc", "back to the diff");
         }
-        let mut out = Vec::new();
-        if matches!(self.got, Some(Ok(_))) {
-            out.push(("m", "merge"));
-        }
-        out.extend([
-            ("c", "comment"),
-            ("→", "skip"),
-            ("o", "browser"),
-            ("esc", "leave"),
-        ]);
-        out
+        run.key_if(read, "m", "merge")
+            .key("c", "comment")
+            .key("→", "skip")
+            .key("o", "browser")
+            .key_if(self.proven().is_some(), "p", "the proof")
+            .group("In its diff")
+            .keys(self.diff.shown_rows())
+            .key(
+                "esc",
+                if self.diff.reading() {
+                    "back to the files"
+                } else {
+                    "leave"
+                },
+            )
     }
 
     /// The pull request's header over its diff, in `area`.

@@ -11,10 +11,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use crate::backlog::fit_hints;
 use crate::comments::{self, Comments};
 use crate::conflict::{Choice, Conflict};
 use crate::history::{self, History};
+use crate::keysheet::{self, Keys};
 use crate::markdown::{self, Rendered, Target};
 use crate::next_key;
 use crate::pictures::{self, Shot};
@@ -182,6 +182,11 @@ impl Page {
     /// Text goes to it: a search, or a comment being written.
     pub(crate) fn typing(&self) -> bool {
         self.search.typing || self.reader.as_ref().is_some_and(|r| r.comments.is_open())
+    }
+
+    /// Text is being typed: a search, or a comment.
+    pub(crate) fn writing(&self) -> bool {
+        self.search.typing || self.reader.as_ref().is_some_and(|r| r.comments.writing())
     }
 
     pub(crate) fn at_list(&self) -> bool {
@@ -1280,31 +1285,27 @@ impl Page {
         let mut lines = top;
         lines.extend(list.into_iter().skip(skip).take(room));
 
-        let (hints, around) = if self.search.typing {
-            (
-                [hint(" ↩ ", "keep ", t), hint(" esc ", "clear ", t)].concat(),
-                "",
-            )
+        let keys = if self.search.typing {
+            self.search.shown_keys()
         } else {
-            (
-                [
-                    match self.selected().and_then(|d| Shot::from_key(&d.key)) {
-                        Some(_) => hint(" ↩ ", "open ", t),
-                        None => hint(" ↩ ", "read ", t),
-                    },
-                    if self.undo.is_some() {
-                        hint(" z ", "undo ", t)
-                    } else {
-                        Vec::new()
-                    },
-                    hint(" / ", "search ", t),
-                    hint(" t ", "recently deleted ", t),
-                ]
-                .concat(),
-                "[ ] tab · j/k move",
-            )
+            // What a session's agent showed opens on your desktop (#744).
+            let (on, does) = match self.selected().and_then(|d| Shot::from_key(&d.key)) {
+                Some(_) => ("On this picture", "open"),
+                None => ("On this doc", "read"),
+            };
+            let keys = Keys::page(on)
+                .key_if(!self.docs().is_empty(), "↩", does)
+                .group("On Docs")
+                .key_if(self.undo.is_some(), "z", "undo the delete")
+                .key("/", "search")
+                .key("t", "recently deleted");
+            // A session's column has no tabs or sections to go to, only closes.
+            match self.beside {
+                true => keys.moves().key("esc", "close"),
+                false => keys.key("[ ]", "tabs").moves().sections(),
+            }
         };
-        let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
+        let footer = keysheet::footer(&keys, rect, t);
         let block = page_block(" Docs ".into(), footer, t);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
         if let Some(trash) = &self.trash {
@@ -1361,62 +1362,34 @@ impl Page {
         let takes = doc.is_some_and(|d| d.id > 0);
         let file = file_path(&r.key).is_some();
         let open = r.comments.open_count();
-        // Five at most (spec: One key grammar): what you'd do to the doc;
-        // scrolling and going back are on the right.
-        let hints = [
-            if file {
-                Vec::new()
-            } else {
-                hint(" e ", "edit ", t)
-            },
-            if takes {
-                hint(
-                    " c ",
-                    if open > 0 {
-                        "comments ●"
-                    } else {
-                        "comments "
-                    },
-                    t,
-                )
-            } else {
-                Vec::new()
-            },
-            if takes {
-                hint(" h ", "history ", t)
-            } else {
-                Vec::new()
-            },
-            if file {
-                Vec::new()
-            } else {
-                hint(" x ", "delete ", t)
-            },
-            hint(" y ", "copy ", t),
-        ]
-        .concat();
         let links = r
             .drawn
             .borrow()
             .as_ref()
             .is_some_and(|(_, b)| !b.links.is_empty());
-        let around = match (r.conflict.is_some(), links) {
-            (true, _) => "",
-            (false, true) => "tab links · j/k scroll · esc back",
-            (false, false) => "j/k scroll · esc back",
-        };
-        let hints = if r.conflict.is_some() {
-            [
-                hint(" t ", "use theirs ", t),
-                hint(" e ", "keep editing ", t),
-                hint(" s ", "save mine over it ", t),
-            ]
-            .concat()
-        } else {
-            hints
-        };
         let inner_w = rect.width.saturating_sub(4);
-        let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
+        let keys = if r.conflict.is_some() {
+            Keys::dialog("It changed while you edited it")
+                .key("t", "use theirs")
+                .key("e", "keep editing")
+                .key("s", "save mine over it")
+        } else {
+            let comments = if open > 0 { "comments ●" } else { "comments" };
+            Keys::page("On this doc")
+                .key_if(!file, "e", "edit")
+                .key_if(takes, "c", comments)
+                .key_if(takes, "h", "history")
+                .key_if(!file, "x", "delete")
+                .key("y", "copy")
+                .group("Reading")
+                .key_if(links, "tab", "next link")
+                .key_if(links, "↩", "follow it")
+                .key("j k", "scroll")
+                .key("space", "a page on")
+                .key("b", "a page back")
+                .key("esc", "back")
+        };
+        let footer = keysheet::footer(&keys, rect, t);
         let block = page_block(format!(" {} ", fit(&title, inner_w as usize)), footer, t);
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
@@ -1580,14 +1553,17 @@ fn draw_trash(frame: &mut ratatui::Frame, area: Rect, trash: &Trash, t: &Theme) 
         Some(d) => format!(" Recently deleted · {} ", d.len()),
         None => " Recently deleted ".into(),
     };
-    let hints = [hint(" ↩ ", "put back ", t), hint(" esc ", "back ", t)].concat();
     let rect = area;
     let rows = rect.height.saturating_sub(2) as usize;
     let skip = (trash.cursor * 2 + 3).saturating_sub(rows);
     let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
+    let keys = Keys::page("On this doc")
+        .key("↩", "put it back")
+        .moves()
+        .key("esc", "back to the docs");
     let block = crate::section_block(t)
         .title(title.fg(t.fg).bold())
-        .title_bottom(Line::from(fit_hints(hints, room)).left_aligned())
+        .title_bottom(keysheet::footer(&keys, rect, t).left_aligned())
         .padding(ratatui::widgets::Padding::horizontal(1));
     frame.render_widget(Clear, rect);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
@@ -1660,10 +1636,6 @@ impl Reader {
     }
 }
 
-fn hint(k: &'static str, w: &'static str, t: &Theme) -> Vec<ratatui::text::Span<'static>> {
-    vec![k.fg(t.accent).bold(), w.fg(t.muted)]
-}
-
 fn page_block(title: String, footer: Line<'static>, t: &Theme) -> Block<'static> {
     crate::section_block(t)
         .title(title.fg(t.fg).bold())
@@ -1723,6 +1695,8 @@ mod tests {
         buf.content
             .chunks(buf.area.width as usize)
             .map(|r| r.iter().map(|c| c.symbol()).collect::<String>())
+            // Its keys, which `?` shows, after the screen.
+            .chain([crate::keysheet::said()])
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -2225,7 +2199,7 @@ mod tests {
         let mut page = linking();
         let shown = screen(&page, 120, 20);
         assert!(shown.contains("See nowhere and the next one."), "{shown}");
-        assert!(shown.contains("tab links"), "{shown}");
+        assert!(shown.contains("tab next link"), "{shown}");
         let area = page.reader.as_ref().unwrap().area.get();
         let at = |page: &Page, col: u16| page.link_at(area.x + col, area.y);
         assert_eq!(at(&page, 4), None, "a missing one isn't a link");
@@ -2373,6 +2347,8 @@ mod tests {
             .collect();
         assert_eq!(heads, ["zeta", FILES_GROUP]);
         let shown = screen(&page, 60, 14);
+        let keys = crate::keysheet::said();
+        assert!(keys.ends_with("j k move · esc close"), "{keys}");
         assert!(
             shown.contains("1 doc and 1 file from this session"),
             "{shown}"

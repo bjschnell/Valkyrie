@@ -78,10 +78,6 @@ pub struct Settings {
     /// Each tab is one row, its state's icon and its name, with no program or
     /// state word: the peek still has those.
     pub minimal_tabs: bool,
-    /// The bar under a session shows its keys. Off (the default), it shows one
-    /// chip that opens the key sheet. Tab mode, menus and renames show theirs
-    /// either way.
-    pub hints: bool,
     /// The TUI starts on the Chat section instead of the Inbox (#499). The
     /// Inbox's count still carries what waits on you.
     pub open_on_chat: bool,
@@ -125,7 +121,6 @@ impl PartialEq for Settings {
                 s.tabs,
                 s.tab_side,
                 s.minimal_tabs,
-                s.hints,
                 s.open_on_chat,
                 s.flow_tiles,
             )
@@ -163,7 +158,6 @@ impl Default for Settings {
             tabs: TabStyle::Underline,
             tab_side: TabSide::Top,
             minimal_tabs: false,
-            hints: false,
             open_on_chat: false,
             flow_tiles: false,
             sound: true,
@@ -189,7 +183,6 @@ pub enum Field {
     Tabs,
     TabSide,
     TabDetail,
-    Hints,
     OpenOn,
     Sound,
     Desktop,
@@ -212,7 +205,6 @@ impl Field {
         Field::Tabs,
         Field::TabSide,
         Field::TabDetail,
-        Field::Hints,
         Field::OpenOn,
         Field::Sound,
         Field::Desktop,
@@ -233,7 +225,6 @@ impl Field {
             Field::Tabs => "Tab style",
             Field::TabSide => "Tabs on",
             Field::TabDetail => "Tab detail",
-            Field::Hints => "Key hints",
             Field::OpenOn => "Open on",
             Field::Sound => "Sound",
             Field::Desktop => "Desktop",
@@ -260,7 +251,6 @@ impl Settings {
             ("tabs", "VALK_TABS"),
             ("tab_side", "VALK_TAB_SIDE"),
             ("tab_detail", "VALK_TAB_DETAIL"),
-            ("hints", "VALK_HINTS"),
             ("open_on", "VALK_OPEN_ON"),
             ("sound", "VALK_SOUND"),
             ("desktop", "VALK_DESKTOP"),
@@ -300,7 +290,6 @@ impl Settings {
             Field::Tabs => kept.tabs = self.tabs,
             Field::TabSide => kept.tab_side = self.tab_side,
             Field::TabDetail => kept.minimal_tabs = self.minimal_tabs,
-            Field::Hints => kept.hints = self.hints,
             Field::OpenOn => kept.open_on_chat = self.open_on_chat,
             Field::Sound => (kept.sound, kept.noise) = (self.sound, self.noise),
             Field::Desktop => kept.desktop = self.desktop,
@@ -350,7 +339,6 @@ impl Settings {
              tabs = \"{}\"      # {}\n\
              tab_side = \"{}\"  # {}\n\
              tab_detail = \"{}\"  # full | minimal: a row per tab, its state and name\n\
-             hints = {}        # the bar under a session shows its keys\n\
              open_on = \"{}\"   # inbox (Home) | chat: the section valk starts on\n\
              flow = \"{}\"      # rows | tiles: how Flow looks\n\
              sound = \"{}\"     # none | {}\n\
@@ -370,7 +358,6 @@ impl Settings {
             self.tab_side.name(),
             names(TabSide::ALL.iter().map(|s| s.name())),
             self.value(Field::TabDetail),
-            self.hints,
             // The stored word, not the "home" the panel shows (#581).
             if self.open_on_chat { "chat" } else { "inbox" },
             if self.flow_tiles { "tiles" } else { "rows" },
@@ -445,11 +432,6 @@ impl Settings {
             "proposals" => match value {
                 "true" | "on" => self.proposals = true,
                 "false" | "off" => self.proposals = false,
-                _ => {}
-            },
-            "hints" => match value {
-                "true" | "on" => self.hints = true,
-                "false" | "off" => self.hints = false,
                 _ => {}
             },
             "open_on" => match value {
@@ -531,7 +513,6 @@ impl Settings {
                     "none"
                 }
             }
-            Field::Hints => on_off(self.hints),
             Field::OpenOn => {
                 if self.open_on_chat {
                     "chat"
@@ -565,7 +546,6 @@ impl Settings {
             }
             Field::SessionColors => self.themed_sessions = !self.themed_sessions,
             Field::TabDetail => self.minimal_tabs = !self.minimal_tabs,
-            Field::Hints => self.hints = !self.hints,
             Field::OpenOn => self.open_on_chat = !self.open_on_chat,
             Field::Desktop => self.desktop = !self.desktop,
             Field::Proposals => self.proposals = !self.proposals,
@@ -630,6 +610,7 @@ const OURS: [&str; 14] = [
     "tabs",
     "tab_side",
     "tab_detail",
+    // Gone since #763: an older file's is dropped.
     "hints",
     "open_on",
     "sound",
@@ -861,7 +842,6 @@ mod tests {
                 Field::Sound => Noise::ALL.len() + 1,
                 Field::SessionColors
                 | Field::TabDetail
-                | Field::Hints
                 | Field::OpenOn
                 | Field::Desktop
                 | Field::Proposals
@@ -885,7 +865,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("valkyrie-flow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("settings.toml");
-        std::fs::write(&file, "hints = true\n").unwrap();
+        std::fs::write(&file, "desktop = false\nhints = true\n").unwrap();
         let picked = Settings {
             flow_tiles: true,
             ..Settings::default()
@@ -893,6 +873,25 @@ mod tests {
         picked.save_flow(&file);
         let kept = Settings::kept(&file);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(kept.flow_tiles && kept.hints);
+        assert!(kept.flow_tiles && !kept.desktop);
+    }
+
+    /// "Key hints" is gone (#763): a file that has it still loads, and the next save
+    /// drops the line.
+    #[test]
+    fn a_file_with_the_old_key_hints_setting_still_loads() {
+        let file = std::env::temp_dir().join(format!("valkyrie-hints-{}.toml", std::process::id()));
+        std::fs::write(
+            &file,
+            "hints = true\ntab_side = \"left\"\nmax_running = 3\n",
+        )
+        .unwrap();
+        let kept = Settings::kept(&file);
+        assert_eq!(kept.tab_side, TabSide::Left);
+        kept.save_flow(&file);
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(!text.contains("hints"), "{text}");
+        assert!(text.contains("max_running = 3"), "{text}");
     }
 }

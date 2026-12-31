@@ -12,12 +12,13 @@
 //! keeps every one in its group when that's "Due for a check" (past its review
 //! date, nothing else) or "No evidence either way".
 
+use crate::keysheet::Keys;
 use crate::markdown;
 use crate::next_key;
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use ratatui::style::{self, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use std::path::{Path, PathBuf};
 use valkyrie_proto::{
@@ -983,7 +984,6 @@ impl Page {
         frame.render_widget(Clear, rect);
         // Reading in full or typing a search: no rows to click.
         self.hits.clear();
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
         let picks = self.picks(proposals);
         let cursor = self.place(&picks, proposals);
         let here = picks.get(cursor).cloned();
@@ -997,69 +997,57 @@ impl Page {
             Some(Row::Card(i)) => self.card(i),
             _ => None,
         };
-        let row_keys: Vec<[Span; 2]> = if let Some(c) = card {
-            // Keep first: what most cards want. The batched ones can go at once.
-            let mut keys = vec![hint(" a ", "keep ")];
-            if batched(c.group) {
-                keys.push(hint(" A ", "keep all "));
-            } else {
-                keys.push(hint(" e ", "reword "));
-            }
-            keys.push(hint(" x ", "retire "));
-            if pinnable(&c.decision) {
-                keys.push(match c.decision.pinned {
-                    true => hint(" p ", "unpin "),
-                    false => hint(" p ", "pin "),
-                });
-            }
-            keys
-        } else if on_review {
-            let mut keys = vec![hint(" a ", "accept ")];
-            if proposed {
-                keys.push(hint(" e ", "edit "));
-            }
-            keys.push(hint(" d ", "reject "));
-            keys
-        } else if policy.is_some() {
-            vec![hint(" e ", "reword ")]
-        } else if matches!(here, Some(Row::Lesson(_))) {
-            vec![hint(" x ", "forget ")]
+        let keys = if self.search.typing {
+            self.search.shown_keys()
         } else {
-            Vec::new()
-        };
-        let hints: Vec<Span> = if self.reading.is_some() {
-            // At most five: undo (z) still works here, unlisted.
-            let mut hints = row_keys;
-            hints.push(hint(" ↑↓ ", "scroll "));
-            hints.push(hint(" esc ", "back "));
-            hints.concat()
-        } else if self.search.typing {
-            [hint(" ↩ ", "keep "), hint(" esc ", "clear ")].concat()
-        } else {
-            let read = hint(" ↩ ", "read ");
-            let undo = self.undo.is_some().then(|| hint(" z ", "undo "));
-            let mut hints = row_keys;
-            if card.is_some() {
-                // Five at most: undo (z) and search (/) still work, unlisted.
-                hints.push(read);
+            let row = if let Some(c) = card {
+                // Keep first: what most cards want. The batched ones can go at once.
+                let pinned = c.decision.pinned;
+                Keys::page(format!("On decision #{}", c.decision.id))
+                    .key("a", "keep")
+                    .key_if(batched(c.group), "A", "keep all")
+                    .key_if(!batched(c.group), "e", "reword")
+                    .key("x", "retire")
+                    .key_if(
+                        pinnable(&c.decision),
+                        "p",
+                        if pinned { "unpin" } else { "pin" },
+                    )
             } else if on_review {
-                hints.extend(undo);
-                hints.push(read);
+                Keys::page("On this proposal")
+                    .key("a", "accept")
+                    .key_if(proposed, "e", "edit")
+                    .key("d", "reject")
+            } else if policy.is_some() {
+                // One you keep overriding: rewording it is the thing to do.
+                Keys::page("On this habit")
+                    .key_if(self.reading.is_none() && !flagged, "↩", "read")
+                    .key("e", "reword")
+            } else if matches!(here, Some(Row::Lesson(_))) {
+                Keys::page("On this lesson")
+                    .key_if(self.reading.is_none(), "↩", "read")
+                    .key("x", "forget")
             } else {
-                // A policy you keep overriding: rewording it is the thing to do.
-                match flagged {
-                    true => hints.push(read),
-                    false => hints.insert(0, read),
-                }
-                hints.extend(undo);
-                hints.push(hint(" / ", "search "));
+                Keys::page("On this row")
+            };
+            let listed = self.reading.is_none();
+            let row = row.key_if(listed && here.is_some(), "↩", "read").key_if(
+                self.undo.is_some(),
+                "z",
+                "undo the last answer",
+            );
+            if listed {
+                row.group("On Memory")
+                    .key("/", "search")
+                    .key("[ ]", "tabs")
+                    .moves()
+                    .sections()
+            } else {
+                row.group("Reading")
+                    .key("j k", "scroll")
+                    .key("space", "a page on")
+                    .key("esc", "back to the list")
             }
-            hints.concat()
-        };
-        let around = if self.reading.is_some() || self.search.typing {
-            ""
-        } else {
-            "[ ] tab · j/k move"
         };
         let title = match self.tab {
             Tab::Decisions => " Decisions ",
@@ -1069,9 +1057,7 @@ impl Page {
         };
         let block = crate::section_block(t)
             .title(title.fg(t.fg).bold())
-            .title_bottom(
-                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
-            );
+            .title_bottom(crate::keysheet::footer(&keys, rect, t).left_aligned());
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
 
@@ -1732,6 +1718,7 @@ mod tests {
                 .content
                 .iter()
                 .map(|c| c.symbol())
+                .chain([crate::keysheet::said().as_str()])
                 .collect();
             for want in [
                 "To review 1",
@@ -1784,6 +1771,7 @@ mod overrides {
             .content
             .iter()
             .map(|c| c.symbol())
+            .chain([crate::keysheet::said().as_str()])
             .collect()
     }
 
@@ -1808,7 +1796,7 @@ mod overrides {
         // Reading it in full, e rewords it too.
         page.keys(b"\r", &[]);
         let reading = screen(&page, 160);
-        assert!(reading.contains("e reword  ↑↓ scroll  esc back"), "footer");
+        assert!(reading.contains("e reword · j k scroll"), "{reading}");
         assert_eq!(page.keys(b"e", &[]), [Do::Reword(Box::new(policy))]);
         assert!(page.at_list());
     }
@@ -1830,8 +1818,8 @@ mod overrides {
             "“no, just fix the test first”",
             "2 where what you said wasn't recorded",
             "e reword it",
-            // Rewording first in the footer: it's the thing to do here.
-            "e reword  ↩ read",
+            // Rewording first of its keys: it's the thing to do here.
+            "e reword · ↩ read",
         ] {
             assert!(wide.contains(want), "lacks {want:?}");
         }
@@ -1841,7 +1829,7 @@ mod overrides {
         page.keys(b"j", &[]);
         let wide = screen(&page, 160);
         assert!(wide.contains("overridden in 3 of the 5"));
-        assert!(wide.contains("↩ read  e reword"), "footer");
+        assert!(wide.contains("↩ read · e reword"), "{wide}");
         // A failed load keeps what was there.
         page.overrides_loaded(Err("gone".into()));
         assert!(screen(&page, 160).contains("overridden · api"));
@@ -1896,6 +1884,7 @@ mod lessons {
                     .map(|x| buf[(x, y)].symbol())
                     .collect::<String>()
             })
+            .chain([crate::keysheet::said()])
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -2045,6 +2034,7 @@ mod review {
                     .map(|x| buf[(x, y)].symbol())
                     .collect::<String>()
             })
+            .chain([crate::keysheet::said()])
             .collect::<Vec<_>>()
             .join("\n")
     }

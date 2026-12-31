@@ -4,6 +4,7 @@
 //! rewrites only the stale pages, each after a second key to confirm, since it
 //! starts an agent.
 
+use crate::keysheet::Keys;
 use crate::markdown;
 use crate::next_key;
 use crate::search::{Search, Searched};
@@ -189,14 +190,10 @@ impl Page {
             false => crate::section_rect(area),
         };
         frame.render_widget(Clear, rect);
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let block = |title: String, hints: Vec<ratatui::text::Span<'static>>, around: &str| {
+        let block = |title: String, keys: &Keys| {
             crate::section_block(t)
                 .title(title.fg(t.fg).bold())
-                .title_bottom(
-                    crate::page_footer(hints, around, rect.width.saturating_sub(2), t)
-                        .left_aligned(),
-                )
+                .title_bottom(crate::keysheet::footer(keys, rect, t).left_aligned())
         };
         let inner = rect.width.saturating_sub(4) as usize;
         let fit = crate::fit;
@@ -243,9 +240,13 @@ impl Page {
             let room = crate::section_room(rect, t);
             let scroll = (*scroll).min(lines.len().saturating_sub(room));
             let shown: Vec<Line> = lines.into_iter().skip(scroll).take(room).collect();
-            let hints = [hint(" ↑↓ ", "scroll "), hint(" esc ", "back ")].concat();
+            let keys = Keys::page("Reading")
+                .key("j k", "scroll")
+                .key("space", "a page on")
+                .key("g", "to the top")
+                .key("esc", "back to the pages");
             frame.render_widget(
-                Paragraph::new(shown).block(block(format!(" {} ", p.title), hints, "")),
+                Paragraph::new(shown).block(block(format!(" {} ", p.title), &keys)),
                 rect,
             );
             return;
@@ -359,30 +360,29 @@ impl Page {
         lines.extend(list.into_iter().skip(skip).take(room));
 
         let busy = self.starting || self.confirm.is_some();
-        let mut hints = Vec::new();
-        let mut around = "[ ] tab · j/k move";
-        if self.search.typing {
-            hints.extend(hint(" ↩ ", "keep "));
-            hints.extend(hint(" esc ", "clear "));
-            around = "";
-        } else if !busy {
-            if !self.pages().is_empty() {
-                hints.extend(hint(" ↩ ", "read "));
-            }
-            if self.listing.is_some() {
-                hints.extend(if self.all().is_empty() {
-                    hint(" s ", "map it ")
-                } else {
-                    hint(" s ", "explore again ")
-                });
-            }
-            if self.stale() > 0 {
-                hints.extend(hint(" S ", "refresh stale "));
-            }
-            hints.extend(hint(" / ", "search "));
-        }
+        let keys = if self.search.typing {
+            self.search.shown_keys()
+        } else if self.confirm.is_some() {
+            Keys::dialog("Start it?")
+                .key("↩", "start")
+                .key("esc", "leave it")
+        } else {
+            let explore = match self.all().is_empty() {
+                true => "map it",
+                false => "explore again",
+            };
+            Keys::page("On this page")
+                .key_if(!self.pages().is_empty(), "↩", "read")
+                .group("On Wiki")
+                .key_if(!busy && self.listing.is_some(), "s", explore)
+                .key_if(!busy && self.stale() > 0, "S", "refresh stale")
+                .key("/", "search")
+                .key("[ ]", "tabs")
+                .moves()
+                .sections()
+        };
         frame.render_widget(
-            Paragraph::new(lines).block(block(format!(" Wiki · {repo} "), hints, around)),
+            Paragraph::new(lines).block(block(format!(" Wiki · {repo} "), &keys)),
             rect,
         );
     }
@@ -420,6 +420,7 @@ mod tests {
             .content
             .iter()
             .map(|c| c.symbol())
+            .chain([crate::keysheet::said().as_str()])
             .collect()
     }
 

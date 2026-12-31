@@ -5,7 +5,7 @@
 
 use ratatui::layout::Rect;
 use ratatui::style::{self, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 use valkyrie_proto::{SessionId, SessionInfo};
 
@@ -147,14 +147,13 @@ impl Switcher {
         });
         frame.render_widget(Paragraph::new(lines), inner);
         // The footer is the dialog's.
-        let mut spans: Vec<Span> = Vec::new();
-        for (key, what) in [("↩", "attach"), ("↑↓", "move"), ("esc", "back")] {
-            spans.push(" ".into());
-            spans.push(format!(" {key} ").fg(t.accent).bold());
-            spans.push(format!("{what} ").fg(t.dim()));
-        }
+        let keys = crate::keysheet::Keys::typing("Find a session")
+            .key("↩", "attach")
+            .key("↑ ↓", "move")
+            .key("esc", "back");
+        let line = crate::keysheet::footer(&keys, footer, t);
         frame.render_widget(Clear, footer);
-        frame.render_widget(Paragraph::new(Line::from(spans)), footer);
+        frame.render_widget(Paragraph::new(line), footer);
     }
 
     /// The row a click at `(x, y)` lands on, among the ones that match.

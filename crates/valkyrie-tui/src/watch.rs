@@ -7,6 +7,7 @@
 //! tabs and splits stay as they are.
 
 use crate::edit::LineEdit;
+use crate::keysheet::Keys;
 use crate::theme::{stand_icon, stand_word};
 use crate::{App, answerable, fit, next_key, now_ms};
 use ratatui::layout::Rect;
@@ -327,7 +328,6 @@ impl App {
             .and_then(|s| self.queue.iter().find(|q| q.session == s.id))
             .is_some_and(answerable);
 
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
         let title = Line::from(vec![
             " Watch ".fg(t.fg).bold(),
             format!("· {} of {BOARD_MAX} ", tiles.len()).fg(t.muted),
@@ -338,26 +338,26 @@ impl App {
                 .iter()
                 .find(|s| s.id == *id)
                 .map_or("it", |s| s.name.as_str());
+            let keys = Keys::typing(format!("Write to {}", fit(name, 24)))
+                .key("↩", "send")
+                .key("esc", "drop it");
+            crate::keysheet::say(&keys);
             let label = format!(" to {} ", fit(name, 24));
             let room = (rect.width as usize).saturating_sub(label.chars().count() + 4);
             let mut spans = vec![label.fg(t.accent).bold(), " ".into()];
             spans.extend(text.spans(room, t));
             Line::from(spans)
         } else {
-            let mut hints = hint(" ↩ ", "attach ").to_vec();
-            if asks {
-                hints.extend(hint(" 1-9 ", "answer "));
-            }
-            hints.extend(hint(" / ", "write "));
-            hints.extend(hint(" f ", "stop watching "));
-            hints.extend(hint(" esc ", "back "));
-            crate::page_footer(
-                hints,
-                "[ ] tabs · j/k move",
-                rect.width.saturating_sub(2),
-                t,
-            )
-            .left_aligned()
+            let keys = match tiles.get(focus) {
+                Some(s) => Keys::page(format!("On {}", fit(&s.name, 28)))
+                    .key("↩", "attach")
+                    .key_if(asks, "1-9", "answer")
+                    .key("/", "write to it")
+                    .key("f", "stop watching"),
+                None => Keys::default(),
+            };
+            let keys = keys.group("On Watch").key("[ ]", "tabs").moves().sections();
+            crate::keysheet::footer(&keys, rect, t).left_aligned()
         };
         let block = crate::section_block(t).title(title).title_bottom(footer);
         let inner = block.inner(rect);
