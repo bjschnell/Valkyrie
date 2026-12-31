@@ -248,6 +248,9 @@ export interface State {
   /** Answers sent and not yet confirmed, or confirmed while the screen catches
    * up, by `sessionKey`. */
   answering: Record<string, Answering>;
+  /** The session (`sessionKey`) you last answered with a button, until something is typed
+   * there: the pane may then move on (#760). */
+  pressed: string | null;
   /** `action`: a button on it, such as Undo; the toast stays longer. A backlog
    * proposal's (#194) has `actions` (Accept, Decline), `open` for a tap on its
    * text, and its own `ms`. */
@@ -310,6 +313,7 @@ export const useApp = create<State>(() => ({
   pastChat: null,
   prompts: {},
   answering: {},
+  pressed: null,
   toast: null,
   focusItem: null,
   now: Date.now(),
@@ -1239,6 +1243,8 @@ export function closePast(): void {
 /** Bytes for `session` on `host`; the open session's host unless said. */
 function input(session: SessionId, data: number[], host: string = get().openHost): boolean {
   const ok = connOf(host)?.send({ t: "input", session, data }) ?? false;
+  // An answer's own keys go through here too: it says it was a button's after them.
+  if (get().pressed === sessionKey(session, host)) set({ pressed: null });
   if (!ok) toast("not connected; nothing was sent");
   return ok;
 }
@@ -1415,6 +1421,7 @@ async function sendAnswer(
   // until the program redraws them, or a few seconds pass.
   const prompts = { ...get().prompts };
   delete prompts[key];
+  set({ pressed: key });
   if (mine && get().answering[key] === mine) {
     const done = { ...mine, done: true };
     set({ prompts, answering: { ...get().answering, [key]: done } });
@@ -2477,6 +2484,7 @@ export async function takeStep(
   try {
     const reply = await c.request({ t: "take_step", session, seq, action });
     if (reply.t === "step_taken") toast(reply.said);
+    set({ pressed: sessionKey(session, host) });
     return true;
   } catch (e) {
     toast((e as Error).message);

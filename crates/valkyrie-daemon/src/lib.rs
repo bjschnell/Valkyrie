@@ -739,6 +739,7 @@ impl Registry {
             let on = running.iter().find(|r| r.key == key)?.item.as_ref()?;
             items.iter().find(|i| i.id == on.id)
         });
+        valkyrie_context::moves::name_sessions(&mut moves, &running);
         moves
     }
 

@@ -240,18 +240,53 @@ describe("beside the list", () => {
 });
 
 describe("what waits on you", () => {
-  it("opens in the empty pane, and the next once it's answered", async () => {
+  it("opens in the empty pane, and the next once a button answered it", async () => {
     await open({ sessions: [agent(1), agent(2), agent(3)], queue: [waits(2), waits(3)] });
     await settle();
     expect(page.hash()).toBe("#/s/2");
+    const choices = [{ n: 1, label: "Yes", selected: true }, { n: 2, label: "No", selected: false }];
+    await act(async () => void page.store.answer(2, choices, choices[0]));
     await page.push(page.home, { t: "queue", items: [waits(3)] });
     await settle();
     expect(page.hash()).toBe("#/s/3");
     // One you opened stays.
     await go("#/s/1");
+    await act(async () => void page.store.answer(1, choices, choices[0]));
     await page.push(page.home, { t: "queue", items: [waits(2)] });
     await settle();
     expect(page.hash()).toBe("#/s/1");
+  });
+
+  it("opens for a finished turn that left you something too", async () => {
+    await open({ sessions: [agent(1), agent(2, { stand: "needs_you", status: { state: "idle" } })] });
+    await page.push(page.home, { t: "queue", items: [], moves: [{ kind: "merge", text: "merge PR #7", what: "", door: { to: "pr", url: "u" }, from: ["k"], sessions: [2], last_ms: NOON }] });
+    await settle();
+    expect(page.hash()).toBe("#/s/2");
+  });
+
+  it("stays with you after a typed reply (#760)", async () => {
+    await open({ sessions: [agent(1), agent(2), agent(3)], queue: [waits(2), waits(3)] });
+    await settle();
+    expect(page.hash()).toBe("#/s/2");
+    const choices = [{ n: 1, label: "Yes", selected: true }, { n: 2, label: "No", selected: false }];
+    await act(async () => void page.store.answer(2, choices, choices[0]));
+    await settle();
+    // A button, then words, before it stopped waiting: the words are the last answer.
+    await act(async () => void page.store.sendMessage("use pnpm"));
+    await page.push(page.home, { t: "queue", items: [waits(3)] });
+    await settle();
+    expect(page.hash()).toBe("#/s/2");
+  });
+
+  it("leaves the composer you're typing in on Home", async () => {
+    await open({ sessions: [agent(1), agent(2)] });
+    const field = pane()!.querySelector("textarea")!;
+    await page.fill(field, "half a task");
+    await page.push(page.home, { t: "queue", items: [waits(2)] });
+    await settle();
+    expect(page.hash()).toBe("#/new");
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("half a task");
   });
 
   it("doesn't take you from what you're typing", async () => {
@@ -262,6 +297,7 @@ describe("what waits on you", () => {
     field.value = "half a";
     pane()!.appendChild(field);
     field.focus();
+    page.store.useApp.setState({ pressed: "1" });
     await page.push(page.home, { t: "queue", items: [waits(2)] });
     await settle();
     expect(page.hash()).toBe("#/s/1");
@@ -552,6 +588,54 @@ describe("the keys that work anywhere", () => {
     await alt("p", "KeyP");
     await settle();
     expect(page.hash()).toBe(first);
+  });
+
+  const move = (sessions: number[], last_ms = NOON) => ({ kind: "merge", text: `merge PR #${sessions}`, what: "", door: { to: "pr", url: "u" }, from: ["k"], sessions, last_ms });
+
+  it("Alt+N goes through everyone once, says who was skipped, and goes back to them", async () => {
+    const needs = { stand: "needs_you", status: { state: "idle" } };
+    await open({ size: "desktop", sessions: [agent(1, { stand: "working" }), agent(2, needs), agent(3, needs), agent(4, { stand: "blocked", status: { state: "blocked" } })] });
+    await page.push(page.home, { t: "queue", items: [{ ...waits(4), status: agent(4, { status: { state: "blocked" } }).status }], moves: [move([3], NOON - 9), move([2], NOON - 5)] });
+    for (const at of ["#/s/4", "#/s/3", "#/s/2"]) {
+      await alt("n", "KeyN");
+      await settle();
+      expect(page.hash()).toBe(at);
+      // Read, a blocked one leaves the queue; it still needs you.
+      await page.push(page.home, { t: "queue", items: [], moves: [move([3], NOON - 9), move([2], NOON - 5)] });
+    }
+    // One is answered.
+    await page.push(page.home, { t: "queue", items: [], moves: [move([3])] });
+    page.store.useApp.setState({ sessions: page.state().sessions.map((s) => (s.id === 2 ? { ...s, stand: "working" as const } : s)) });
+    await alt("n", "KeyN");
+    await settle();
+    expect(page.hash()).toBe("#/everyone");
+    expect(heading()).toBe("That is everyone for now");
+    expect(page.text()).toContain("You skipped 2. They still need you.");
+    expect([...document.querySelectorAll(".everyone-list li")].map((l) => l.textContent)).toEqual(["s1", "s2"]);
+    await alt("n", "KeyN");
+    await settle();
+    expect(page.hash()).toBe("#/s/3");
+    await alt("n", "KeyN");
+    await settle();
+    expect(page.hash()).toBe("#/s/4");
+  });
+
+  it("Alt+N ends with nothing needing you once all are answered, and Alt+H goes home", async () => {
+    await open({ size: "desktop", sessions: [agent(1), agent(3)], queue: [waits(3)] });
+    await alt("n", "KeyN");
+    await settle();
+    await page.push(page.home, { t: "queue", items: [] });
+    await alt("n", "KeyN");
+    await settle();
+    expect(heading()).toBe("Nothing needs you");
+    await alt("h", "KeyH");
+    await settle();
+    expect(page.hash()).toBe("#/");
+    // Nobody at all: you stay, and it says so.
+    await alt("n", "KeyN");
+    await settle();
+    expect(page.hash()).toBe("#/");
+    expect(page.text()).toContain("No agent needs you · 2 still working");
   });
 
   it("do nothing on a phone", async () => {

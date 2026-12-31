@@ -1,7 +1,7 @@
 # Keys and the mouse
 
 A few keys get you started: `↩` on the home screen opens a session, `^]`
-or `Alt-h` takes you home, and `Alt-n` steps through each session that needs you.
+or `Alt-h` takes you home, and `Alt-n` goes through each session that needs you.
 Rest the mouse on a tab for a peek at its agent's state, summary and screen.
 In a session, `^\` is actions, for what the Alt keys don't do: split, rename,
 decisions.
@@ -48,7 +48,7 @@ Press `?` again for every key there is. In a session or while you're typing, whe
 | | `<` / `>` · `P` | in Backlog: move the item up / down in its lane, ahead of its priority · put it back in priority order ([Backlog](backlog.md#the-order-of-a-lane)) |
 | Anywhere | `Alt-1`–`Alt-9` · `Alt-h` | jump to a tab · home |
 | | `Alt-j` / `Alt-k` · `Alt-p` | next / previous tab · the tab you were last on |
-| | `Alt-n` | each session that needs you, then back where you started |
+| | `Alt-n` | the next session that needs you: a prompt, a question, or a finished turn that left you something, in the order of Needs you. Each comes up once; press it again to skip one. After the last, a page says who you skipped and who is still working, and `Alt-n` there goes through the skipped ones again (`↩` or `Esc`: home). With nobody to go to, you stay where you are |
 | | `Alt-/` | find a session: every session in one list, in tab order; type to narrow it (name, repo, folder, what it's doing), `↑`/`↓` or `Alt-j`/`Alt-k` move, `↩` attaches, `Esc` goes back. When the tab strip can't show every tab, its `‹3` / `3›` marks say how many it left off, with a `●` when one of them waits on you; a click on a mark opens this too |
 | | `Alt-t` · `Alt-w` · `Alt-o` | new shell tab · close tab · next pane |
 | | `Alt-z` | zoom: the pane you're in fills the screen, `Alt-z` again shows the split; `Alt-o` while zoomed shows the next pane full-size |

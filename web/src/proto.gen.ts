@@ -1713,6 +1713,11 @@ what: string, door: Door,
  */
 from: Array<string>, 
 /**
+ * The running sessions it waits on you in, the most recent first (backlog #760):
+ * Alt-n goes to them. Only in the queue's push. Additive.
+ */
+sessions?: Array<number>, 
+/**
  * Where the facts say otherwise: "⚠ says merge-ready, CI red".
  */
 marks?: Array<string>, 

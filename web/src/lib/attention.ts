@@ -208,13 +208,6 @@ export const unblocking = (a: Attn) => a.kind === "ready" || a.kind === "doctor"
 export const needsCount = (list: Attn[]): number =>
   list.reduce((n, a) => n + (unblocking(a) || stepHeld(a) ? 0 : a.kind === "decide" ? a.list.length : a.kind === "filed" ? a.items.length : 1), 0);
 
-/** The waiting home sessions' ids, in the queue's order: the chords and
- * following the queue go by these. */
-export const waitingSessions = (list: Attn[]) =>
-  list.flatMap((a) =>
-    (a.kind === "ask" || a.kind === "stuck" || a.kind === "done") && a.host === HOME ? [a.item.session] : [],
-  );
-
 /** A record in Needs you: decisions, ready items, a job, filed items or a low disk. */
 export type RecordAttn = Exclude<Attn, { kind: "ask" | "stuck" | "done" | "move" }>;
 

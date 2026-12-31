@@ -221,6 +221,10 @@ pub struct Move {
     pub door: Door,
     /// The entries (`key`) it came from, the most recent first.
     pub from: Vec<String>,
+    /// The running sessions it waits on you in, the most recent first (backlog #760):
+    /// Alt-n goes to them. Only in the queue's push. Additive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<SessionId>,
     /// Where the facts say otherwise: "⚠ says merge-ready, CI red".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<String>,

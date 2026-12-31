@@ -35,6 +35,7 @@ mod mini;
 mod mockup;
 mod mouse;
 mod move_chat;
+mod needing;
 mod panes;
 mod pictures;
 mod ping;
@@ -103,14 +104,6 @@ const TABS_KEY: u8 = 0x1c;
 /// The first direct key in `bytes`: where it starts, what it does, and its length.
 fn find_direct(bytes: &[u8], map: &Keymap) -> Option<(usize, Action, usize)> {
     (0..bytes.len()).find_map(|i| map.at(&bytes[i..]).map(|(a, n)| (i, a, n)))
-}
-
-/// A run of Alt-n: where it started (`None`: home), where it last landed, and every
-/// session it has shown, so each one that needs you comes up once.
-struct NeedingRun {
-    from: Option<SessionId>,
-    at: SessionId,
-    shown: Vec<SessionId>,
 }
 
 /// How long the TUI keeps trying to reach the daemon after the connection drops. An
@@ -513,8 +506,8 @@ struct App {
     home_cols: std::cell::Cell<u16>,
     /// That screen is open, for the selected session.
     home_detail: bool,
-    /// The Alt-n run going on, if the last switch was one.
-    needing: Option<NeedingRun>,
+    /// The Alt-n run going on, and the page it ends on (`needing`).
+    needing: needing::Needing,
     /// The session being renamed, and the name typed so far.
     renaming: Option<(SessionId, edit::LineEdit)>,
     /// A tab's menu, opened with a right click or Alt-w.
@@ -733,7 +726,7 @@ impl App {
             bar_cols: std::cell::Cell::new(80),
             home_cols: std::cell::Cell::new(120),
             home_detail: false,
-            needing: None,
+            needing: needing::Needing::default(),
             renaming: None,
             menu: None,
             reviewing: None,
@@ -1077,6 +1070,7 @@ impl App {
         self.help = false;
         self.keys_open = false;
         self.kill_armed = None;
+        self.close_needing();
         self.attach_tab(id).await;
     }
 
@@ -1129,6 +1123,9 @@ impl App {
         // A dialog over everything: it has every key and click while open.
         if self.switcher.is_some() {
             return self.switcher_input(bytes).await;
+        }
+        if self.needing_over() && !self.dialog_open() && !self.mini_open() {
+            return self.needing_input(bytes).await;
         }
         // A dialog over the backlog has the keys, as over the other pages.
         if self.view.is_none()
@@ -1551,6 +1548,10 @@ impl App {
 
     /// Keys on the home screen.
     async fn home_input(&mut self, bytes: &[u8]) {
+        // An Alt-n earlier in the read ended its run: home is behind that page.
+        if self.needing_over() {
+            return Box::pin(self.needing_input(bytes.to_vec())).await;
+        }
         let mut answered = false;
         for (key, end) in home_keys_at(bytes, &self.settings.keys) {
             // One answer a read: after it the queue moves, and a second digit
@@ -1696,6 +1697,8 @@ impl App {
         }
         if self.switcher.is_some() {
             self.switcher_input(keys.to_vec()).await;
+        } else if self.needing_over() {
+            Box::pin(self.needing_input(keys.to_vec())).await;
         } else if self.backlog.is_some() {
             self.backlog_keys(keys).await;
         } else if self.menu.is_some() {
@@ -2040,47 +2043,6 @@ impl App {
         }
     }
 
-    /// Attaches to the next session that needs you, in queue order after this one,
-    /// each once; when none is left, goes back to where the run started.
-    async fn next_needing(&mut self) {
-        let here = self.view.as_ref().map(|v| v.id);
-        // A run goes on while you are where it left you; anywhere else starts one.
-        let mut run = match self.needing.take() {
-            Some(run) if Some(run.at) == here => run,
-            _ => NeedingRun {
-                from: here,
-                at: SessionId::default(),
-                shown: here.into_iter().collect(),
-            },
-        };
-        let n = self.queue.len();
-        let start = self
-            .queue
-            .iter()
-            .position(|q| Some(q.session) == here)
-            .map_or(0, |i| i + 1);
-        let next = (0..n)
-            .map(|k| self.queue[(start + k) % n].session)
-            .find(|id| !run.shown.contains(id) && Some(*id) != run.from);
-        match next {
-            Some(id) => {
-                self.switch_to(id).await;
-                run.at = id;
-                run.shown.push(id);
-                self.needing = Some(run);
-            }
-            None if run.from != here => match run.from {
-                Some(id) if self.sessions.iter().any(|s| s.id == id) => {
-                    self.switch_to(id).await;
-                    self.say("back where you were".into());
-                }
-                Some(_) => self.say("nothing else needs you".into()),
-                None => self.detach().await,
-            },
-            None => self.say("nothing else needs you".into()),
-        }
-    }
-
     /// Keys while a name is being typed: Enter saves (blank: back to the directory's
     /// name), Esc cancels, and the rest edit it (`LineEdit::key`).
     async fn rename_keys(&mut self, mut keys: &[u8]) {
@@ -2200,6 +2162,10 @@ impl App {
     /// A section's page is over home: Backlog, Memory, History, or one of the
     /// pages reached by a key (Docs, Wiki, PRs, the supervisor).
     fn page_open(&self) -> bool {
+        self.needing_over() || self.section_open()
+    }
+
+    fn section_open(&self) -> bool {
         self.backlog.is_some()
             || self.memory.is_some()
             || self.digest.is_some()
@@ -4213,7 +4179,7 @@ impl App {
         if self.switcher.is_some() {
             return true;
         }
-        if self.settings_cursor.is_some() {
+        if self.settings_cursor.is_some() || self.needing_over() {
             return false;
         }
         if let Some(page) = &self.keys_page {
@@ -4289,7 +4255,12 @@ impl App {
         };
         self.drop_g();
         self.kill_armed = None;
-        if len == 1 && bytes[0] == b'?' && self.page_open() && !self.dialog_open() {
+        if len == 1
+            && bytes[0] == b'?'
+            && self.section_open()
+            && !self.needing_over()
+            && !self.dialog_open()
+        {
             // The page has no use for it, but any other key disarms a delete there.
             Box::pin(self.page_keys(b"?")).await;
         }
@@ -8749,6 +8720,9 @@ impl App {
                     now_ms(),
                     t,
                 );
+            }
+            if self.needing_over() {
+                self.draw_needing(frame);
             }
             // Over a section's page, a toast or what a key said.
             self.draw_said(frame);
@@ -14176,7 +14150,7 @@ mod tests {
     }
 
     /// The whole screen as it's drawn, dialogs and the keys popup with it.
-    fn whole(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    pub(crate) fn whole(app: &mut App, width: u16, height: u16) -> Vec<String> {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -17987,7 +17961,7 @@ mod tests {
         assert_eq!(notice(&app).as_deref(), Some("no tab to go back to"));
         // Nothing needs you and the run started here: stay.
         app.on_keys(b"\x1bn".to_vec()).await;
-        assert_eq!(notice(&app).as_deref(), Some("nothing else needs you"));
+        assert_eq!(notice(&app).as_deref(), Some("no agent needs you"));
         assert_eq!(app.view.as_ref().map(|v| v.id), Some(2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -18039,6 +18013,7 @@ mod tests {
             what: "lifecycle 5/6".into(),
             door,
             from: vec!["k1".into()],
+            sessions: Vec::new(),
             marks: Vec::new(),
             last_ms: 0,
         };
