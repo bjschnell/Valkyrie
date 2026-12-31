@@ -54,6 +54,21 @@ Valkyrie keeps one list for all your clients, so the terminal and the web app
 watch the same sessions. It's a view, not a layout: your tabs and splits stay
 as they are.
 
+## What each row on Home says
+
+A session on a backlog item says which one, and how far it is: four steps, for
+Design, In progress, PR open and Done, as Flow has them.
+
+- **On the web** the row starts with the steps and the item's number, `shop#3`
+  when the rows are from several repositories. Then what the agent said, or the
+  stage in words when it said nothing.
+- **In the TUI** the steps are four squares before the age (`▪▪▫▫`). The number is
+  in the detail beside the list.
+
+A session driving a feature has no steps, since its pieces are each at their own.
+One on no item says its agent and state, as does one gone on from an item that
+shipped.
+
 ## The order of your sessions
 
 Sessions keep the order you put them in, and nothing else reorders them: a new one goes

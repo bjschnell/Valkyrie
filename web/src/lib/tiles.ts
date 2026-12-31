@@ -81,6 +81,23 @@ function onNoItem(s: SessionInfo, seen: Seen): Tile {
   return { item: null, session: s, stage: null, state, detail, since: s.status.since_ms, lead: false };
 }
 
+/** The item `s` is on now, the one it joined last: none once it has gone on from it. */
+function itemOf(s: SessionInfo, seen: Seen): Item | null {
+  const { item } = sessionWork(seen.items, seen.boot, s.id);
+  return item && (inFlight(item) || item.status === "shipped") && !movedOn(item, s, seen) ? item : null;
+}
+
+/** What Home's row for `s` says of its work (#751): the item it's on, and the stage its
+ * tile has, null for a feature it drives. Pull requests' checks change a tile's state,
+ * never its stage, so `seen` may leave them out. */
+export function onItem(s: SessionInfo, seen: Seen): { item: Item; stage: number | null } | null {
+  if (s.exited !== null || s.kind === "chat" || s.supervisor) return null;
+  const item = itemOf(s, seen);
+  if (!item) return null;
+  const drives = item.status !== "shipped" && seen.items.some((i) => i.parent === item.id);
+  return { item, stage: drives ? null : branch(item, s, seen).stage };
+}
+
 /** `panels` (from `flow`, every one of them) as tiles, with the agents Flow's rows leave
  * out, so each running agent has one. Groups with something for you come first, and so
  * do the tiles in them. */
@@ -98,8 +115,8 @@ export function tiles(seen: Seen, panels: Panel[]): TileGroup[] {
   for (const s of seen.sessions) {
     const agent = s.exited === null && s.kind !== "chat" && !s.supervisor && (HOOKED_AGENTS as readonly string[]).includes(s.status.agent);
     if (!agent || shown.has(s.id)) continue;
-    const { item } = sessionWork(seen.items, seen.boot, s.id);
-    if (!item || !(inFlight(item) || item.status === "shipped") || movedOn(item, s, seen)) {
+    const item = itemOf(s, seen);
+    if (!item) {
       none.tiles.push(onNoItem(s, seen));
       continue;
     }

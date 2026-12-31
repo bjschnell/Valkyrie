@@ -5,6 +5,7 @@ import {
   stateLabel,
   program,
   type Conflict,
+  type Item,
   type QueueItem,
   type SessionInfo,
 } from "../proto";
@@ -19,7 +20,10 @@ import { useLook } from "../lib/theme";
 import { Chevron, Eye, Gear, Grip, Plus } from "./icons";
 import { useDesktop, useWide } from "./Terminal";
 import { Composer, focusComposer, ReadyList } from "./Composer";
+import { base } from "../lib/backlog";
+import { flagsIn, STAGES } from "../lib/flow";
 import { lit, standing } from "../lib/stand";
+import { onItem } from "../lib/tiles";
 import { ConnectionPill, StateIcon } from "./bits";
 import { EmptyState } from "./states";
 import { EntryRow, isBatch, isMove, isRecord, MoveRow, openFailed, openMove, RecordRow, triage, useAttention } from "./Attention";
@@ -106,6 +110,25 @@ export function Inbox({
       .map(([host, h]) => ({ host, sessions: h.sessions, layouts: h.layouts })),
     inInbox,
   );
+  // The item each row's agent is on, and its stage (#751).
+  const items = useApp((s) => s.items);
+  const boot = useApp((s) => s.boot);
+  const queue = useApp((s) => s.queue);
+  const onItems = useMemo(() => {
+    const of = (host: string, list: SessionInfo[], items: Item[], boot: number, queue: QueueItem[]) => {
+      const seen = { items, sessions: list, boot, flags: flagsIn(queue), prs: [], now: 0 };
+      return list.flatMap((s) => {
+        const on = inInbox(s) && onItem(s, seen);
+        return on ? [[sessionKey(s.id, host), on] as const] : [];
+      });
+    };
+    return new Map([
+      ...of(HOME, sessions, items, boot, queue),
+      ...Object.entries(hosts).flatMap(([host, h]) => (h.status === "open" ? of(host, h.sessions, h.items, h.boot, h.queue) : [])),
+    ]);
+  }, [sessions, items, boot, queue, hosts]);
+  // Numbers repeat across repositories: with several in the list, each says its own.
+  const severalRepos = new Set([...onItems.values()].map(({ item }) => base(item.project ?? ""))).size > 1;
   // Unattended runs' reports (#450): beside Needs you, never in it or its
   // count, but for a job's failed run that waits there (#527).
   // Other hosts' follow by age among home's, each tagged (#503).
@@ -268,6 +291,8 @@ export function Inbox({
         n={n}
         host={host}
         depth={depth}
+        on={onItems.get(key)}
+        named={severalRepos}
         starter={depth ? rows.find((r) => r.host === host && r.s.id === s.started_by)?.s.name : undefined}
         picked={selected === `r${key}`}
         current={beside === key}
@@ -688,6 +713,33 @@ function ConflictSides({ conflict }: { conflict: Conflict }) {
 /** How far a row slides to show its Close button. */
 const REVEAL = 88;
 
+/** A row's item (#751): how far it is as a bar, and its number, in the place of the
+ * agent's name and state, which a screen reader still hears (the state from the dot).
+ * The stage is in words only on a row that says nothing else (`quiet`). */
+function OnItem({ item, stage, named, program, quiet }: { item: Item; stage: number | null; named: boolean; program: string; quiet: boolean }) {
+  return (
+    <>
+      <span className="sr-only">{program} · </span>
+      {stage !== null && (
+        <span className="row-stage" aria-hidden>
+          {STAGES.map((s, i) => (
+            <span key={s} className={i <= stage ? "on" : ""} />
+          ))}
+        </span>
+      )}
+      {named && item.project && <span className="row-repo">{base(item.project)}</span>}#{item.number}
+      {stage !== null && (
+        <>
+          <span className="sr-only">
+            {" "}· {STAGES[stage]}, stage {stage + 1} of {STAGES.length}
+          </span>
+          {quiet && <span aria-hidden> · {STAGES[stage]}</span>}
+        </>
+      )}
+    </>
+  );
+}
+
 /**
  * A session in the list. Swiped left on a touch screen it shows Close, which
  * ends the session; tapping the row again slides it back.
@@ -701,6 +753,8 @@ function SessionRow({
   onSwipe,
   host,
   depth,
+  on,
+  named,
   starter,
   mark,
   grip,
@@ -711,6 +765,10 @@ function SessionRow({
   host: string;
   /** How many sessions it's under: an agent there started it (#668). */
   depth: number;
+  /** The backlog item it's on, and its place in `STAGES`: null for a feature it drives. */
+  on?: { item: Item; stage: number | null };
+  /** Its item's number needs its repository. */
+  named: boolean;
   /** The name of the one it's under. */
   starter?: string;
   picked: boolean;
@@ -729,6 +787,8 @@ function SessionRow({
   const { look, word } = standing(s);
   const bright = lit(s, queued);
   const resets = resetsAt(s.status, now);
+  const said = wrapShown(s.status.state, s.wrap, s.work) ?? s.status.summary;
+  const pausedTill = resets && state === "paused" ? resets : null;
   // Where the row is while a finger drags it; null when it rests.
   const [drag, setDrag] = useState<number | null>(null);
   // Null until the finger has moved far enough to tell a swipe from a scroll.
@@ -815,15 +875,13 @@ function SessionRow({
           <span className="row-sub">
             <HostTag host={host} />
             {runLabel(s) ? `${runLabel(s)} · ` : ""}
-            {program(s)} ·{" "}
-            {state === "exited"
-              ? `exited ${s.exited ?? ""}`
-              : word}
-            {(() => {
-              const said = wrapShown(s.status.state, s.wrap, s.work) ?? s.status.summary;
-              return said ? ` · ${said}` : "";
-            })()}
-            {resets && state === "paused" ? ` · resets ${resets}` : ""}
+            {on ? (
+              <OnItem {...on} named={named} program={program(s)} quiet={!said && !s.report && !pausedTill} />
+            ) : (
+              `${program(s)} · ${state === "exited" ? `exited ${s.exited ?? ""}` : word}`
+            )}
+            {said ? ` · ${said}` : ""}
+            {pausedTill ? ` · resets ${pausedTill}` : ""}
             {s.report ? <span className="report"> · {s.report}</span> : null}
             {s.ghost ? <span> · {s.ghost}</span> : null}
             {starter && <span className="sr-only"> · started by {starter}</span>}
