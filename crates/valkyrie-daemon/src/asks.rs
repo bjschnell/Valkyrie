@@ -367,7 +367,7 @@ impl Registry {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn asks_on(&self, session: valkyrie_proto::SessionId) -> Vec<Ask> {
         let asks = self.compute_moves().into_iter().filter_map(|m| m.ask);
         asks.map(|a| *a)
