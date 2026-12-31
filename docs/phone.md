@@ -86,6 +86,10 @@ underlined in its chat and its
 terminal; click it to read it beside the session (Shift-click while a program
 has the mouse).
 
+Pictures and HTML mockups an agent shows with `valk show` are in the same place, above its
+docs ([more](usage.md#pictures-and-mockups-an-agent-shows-you)). In one, Previous and Next
+(or the left and right arrow keys) go through the rest, and Full screen gives it the window.
+
 On a wide screen the session list stays beside a session opened from Home. Opened
 from anywhere else (Flow, Watch, a backlog item), the session has the full width, and
 Back, or `q`, returns you there. A reload forgets where that was: Back then goes Home.

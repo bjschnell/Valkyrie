@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { stateLabel, program, type Doc, type SessionFile } from "../proto";
 import { closeOut as offered } from "../lib/wrap";
 import { fitText } from "../lib/fitText";
-import { adoptable } from "../lib/backlog";
+import { adoptable, sessionWork } from "../lib/backlog";
 import { HASH, chatHash } from "../lib/routes";
 import { goBack, leaveClosed, useOrigin } from "../lib/origin";
 import { movedFrom } from "../lib/moves";
@@ -26,6 +26,7 @@ import { takeReply } from "../lib/reply";
 import { DocOpener, FileOpener, type FileLinks } from "./docRefs";
 import type { TermLink } from "../lib/termLinks";
 import { SessionDocs, type Reading } from "./SessionDocs";
+import { useShots } from "./SessionPictures";
 import { SessionDiff } from "./SessionDiff";
 import { SessionWork } from "./SessionWork";
 import { ReentryCard } from "./ReentryCard";
@@ -179,6 +180,12 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       fresh = false;
     };
   }, [id, host, status, turn, paneOpen]);
+  const items = useApp((s) => itemsOn(s, host));
+  const boot = useApp((s) => bootOn(s, host));
+  const item = useMemo(() => sessionWork(items, boot, id).item, [items, boot, id]);
+  // `shown` moves with each picture its agent shows, mid-turn too.
+  const shots = useShots(id, host, item, `${status} ${turn} ${paneOpen} ${info?.shown ?? ""}`);
+  const nShots = shots.length;
   const askFiles = useCallback(
     (paths: string[]) => {
       const fresh = paths.filter((p) => !asked.current.has(p));
@@ -222,6 +229,8 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   };
   // Just one thing to show: straight to it.
   const docsPane = (): Beside["pane"] => {
+    if (nShots === 1 && nDocs + nFiles === 0 && shots[0].kind !== "link") return { reading: { shot: shots[0].key } };
+    if (nShots > 0) return { reading: null };
     if (nDocs === 1 && nFiles === 0 && docs?.[0].key) return { reading: { doc: docs[0].key } };
     if (nDocs === 0 && nFiles === 1 && files) return { reading: { file: files[0].path } };
     return { reading: null };
@@ -377,16 +386,16 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
             {wide ? "Move to a project" : "Move"}
           </button>
         )}
-        {(paneOpen || nDocs + nFiles > 0) && (
+        {(paneOpen || nShots + nDocs + nFiles > 0) && (
           <button
             className={`icon-btn docs-btn ${paneOpen ? "lit" : ""}`}
-            aria-label={`Docs and files from this session (${nDocs + nFiles})`}
+            aria-label={`Docs and files from this session (${nShots + nDocs + nFiles})`}
             aria-pressed={paneOpen}
             title="Docs and files from this session (D)"
             onClick={toggleDocs}
           >
             <Page />
-            <span className="docs-btn-n">{nDocs + nFiles}</span>
+            <span className="docs-btn-n">{nShots + nDocs + nFiles}</span>
           </button>
         )}
         {/* Beside the session only where there's room for both; a phone has
@@ -449,6 +458,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
             <SessionDocs
               session={id}
               host={host}
+              shots={shots}
               docs={docs}
               files={files}
               failed={docsFailed}

@@ -108,9 +108,10 @@ impl Pictures {
         }
         // Every one read before any is written.
         let read = new.iter().map(take).collect::<Result<Vec<_>>>()?;
-        let mut shown = self.load()?;
         valkyrie_proto::ensure_private_dir(&self.root)?;
         prune(&self.root);
+        // After pruning, which may have taken this conversation's own.
+        let mut shown = self.load()?;
         valkyrie_proto::ensure_private_dir(&self.dir)?;
         for (mut kept, bytes) in read {
             shown.last += 1;
