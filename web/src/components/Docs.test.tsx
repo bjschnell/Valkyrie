@@ -169,6 +169,34 @@ describe("a doc", () => {
   });
 });
 
+describe("a doc that's open (#775)", () => {
+  const edited = () => (page.home.answers.open_doc = { t: "doc", doc: doc(7, "Plan", { text: "Second thoughts", hash: "h8" }) });
+
+  it("shows what its agent edits in it, and keeps the comment you're writing", async () => {
+    await view({ comments: [comment(1)] });
+    await page.click("Comment");
+    await page.fill(field(), "Half a thou");
+    edited();
+    await page.pass(6_000);
+    expect(page.text()).toContain("Second thoughts");
+    expect(page.text()).not.toContain("Goals");
+    expect(page.text()).toContain("c1");
+    expect(field().value).toBe("Half a thou");
+  });
+
+  it("is left alone while you edit it, and is the new one after", async () => {
+    await view();
+    await page.click("Edit");
+    await page.fill(field(), "Mine");
+    edited();
+    await page.pass(6_000);
+    expect(field().value).toBe("Mine");
+    await page.click("Discard");
+    await page.pass(6_000);
+    expect(page.text()).toContain("Second thoughts");
+  });
+});
+
 describe("its comments", () => {
   it("go on a block you tap, and its session hears them", async () => {
     await view();
