@@ -31,7 +31,7 @@ import type {
   Doc,
   DeletedDoc,
   FileMention,
-  SessionFile,
+  Picture, SessionFile,
   DocComment,
   DocVersion,
   Item,
@@ -67,7 +67,7 @@ import { watchedAll, watchFull, type Watched } from "./lib/watch";
 import { mergeSearch, skipReason, type HostAnswer, type MergedSearch } from "./lib/search";
 import { choiceKeys, findChoices, promptContext, promptQuestion, type Choice } from "./lib/choices";
 import type { StepsOf } from "./lib/workSteps";
-import { getJson, stepImage, upload, type Places } from "./lib/api";
+import { getJson, shownFile, stepImage, upload, type Places } from "./lib/api";
 import { itemNo, shippedSummary, wouldShip, type BriefAgent } from "./lib/backlog";
 import { shrinkImage } from "./lib/shrink";
 import { HASH, itemHash } from "./lib/routes";
@@ -1709,6 +1709,20 @@ export async function readSessionFile(
   const reply = await c.request({ t: "read_session_file", session: id, path });
   if (reply.t !== "session_file_text") throw new Error("unexpected reply");
   return { file: reply.file, text: reply.text };
+}
+
+/** What session `id`'s agent showed (#744), newest first. */
+export async function sessionPictures(id: SessionId, host: string = HOME): Promise<Picture[]> {
+  const reply = await need(host).request({ t: "pictures", session: id });
+  if (reply.t !== "pictures") throw new Error("unexpected reply");
+  return reply.pictures;
+}
+
+/** One of them: a picture for an `<img>`, or a page's HTML. */
+export async function sessionPicture(id: SessionId, picture: number, host: string = HOME): Promise<{ src: string } | { html: string }> {
+  const token = get().token;
+  if (!token) throw new Error("pair this device first");
+  return shownFile(token, id, picture, host);
 }
 
 /** What every agent did since `sinceMs`, or since you were last gone (backlog

@@ -54,7 +54,11 @@ fn how_to_propose(valk: &str) -> String {
          needs something from the user) with `{valk} wrap --done \"<what got done>\" \
          [--left \"#N\"] [--you \"<verb + object, e.g. merge PR #12>\"] [--next \"...\"] \
          [--stage <building|in-pr|your-review|...>]` (MCP `set_wrap`): it's what the user \
-         sees on your row, their move first, instead of asking you where things stand.\n\nMarkdown meant for the user to read (a plan, \
+         sees on your row, their move first, instead of asking you where things stand.\n\nShow the user a picture or mockup \
+         you made with `{valk} show <file>... [--label \"after\"]` (MCP `show_picture`), not by \
+         its path: it opens beside this session, on their phone too. An .html file opens as \
+         a live page they can click through; keep its styles and scripts inside it, since it \
+         gets no network.\n\nMarkdown meant for the user to read (a plan, \
          research, a report) goes in their docs folder, not a file in the repository or \
          /tmp: `{valk} doc write \"<title>\" -k <plan|research|report|note> -` with the \
          markdown on stdin (`--global` for one that isn't about this repository). To \

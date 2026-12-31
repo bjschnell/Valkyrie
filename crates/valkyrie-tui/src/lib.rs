@@ -35,6 +35,7 @@ mod mockup;
 mod mouse;
 mod move_chat;
 mod panes;
+mod pictures;
 mod ping;
 mod prs;
 mod quiet;
@@ -7150,6 +7151,11 @@ impl App {
             b.page.named(all);
         }
         let mut got = self.client.session_docs(session).await;
+        if let Ok(listing) = &mut got {
+            let on = self.item_on(session);
+            let shown = pictures::rows(&self.client, session, on).await;
+            listing.docs.splice(0..0, shown);
+        }
         // Its markdown and text files after its docs.
         if let Ok(listing) = &mut got {
             match self.client.session_files(session, Vec::new()).await {
@@ -7242,6 +7248,11 @@ impl App {
                 DocsOn::Beside => self.close_beside(),
             },
             docs::Do::Url(url) => self.open_url(&url),
+            docs::Do::Show(key) => {
+                if let Some(session) = self.beside.as_ref().map(|b| b.session) {
+                    self.open_shot(session, &key);
+                }
+            }
             docs::Do::Open(key) => {
                 let got = match (docs::file_path(&key), &self.beside) {
                     // A session's file, read through the daemon's checks.
@@ -13792,6 +13803,7 @@ mod tests {
             moved_to: Vec::new(),
             started_by: None,
             stand: None,
+            shown: None,
         }
     }
 
@@ -14141,6 +14153,18 @@ mod tests {
                         }],
                         answers: Vec::new(),
                         moved: Vec::new(),
+                    },
+                    // Session 2's agent showed a picture.
+                    ClientMsg::Pictures { session, .. } => Reply::Pictures {
+                        pictures: (session == 2)
+                            .then(|| valkyrie_proto::Picture {
+                                id: 3,
+                                kind: valkyrie_proto::PictureKind::Picture,
+                                label: "after the fix".into(),
+                                ..Default::default()
+                            })
+                            .into_iter()
+                            .collect(),
                     },
                     // A picture is any file that's there.
                     ClientMsg::StepImage { name, .. } => Reply::Text {
@@ -14727,6 +14751,24 @@ mod tests {
         app.others.clear();
         assert!(!app.beside_shown());
         assert_eq!(app.split_body(full).0, whole);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What its agent showed is listed there too (backlog #744), and over SSH says
+    /// where it can be seen.
+    #[tokio::test]
+    async fn a_sessions_pictures_are_beside_it() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-shown-{}", std::process::id()));
+        let (mut app, _) = answering_app(&dir, vec![info(2)]).await;
+        app.view = Some(Attached::new(2, "app".into(), None));
+        app.on_keys(vec![TABS_KEY, b'D']).await;
+        links::OVER_SSH.with(|s| s.set(true));
+        app.on_keys(b"\r".to_vec()).await;
+        links::OVER_SSH.with(|s| s.set(false));
+        let said = app.view.as_ref().and_then(|v| v.notice.clone());
+        let said = said.map(|(text, _)| text).unwrap_or_default();
+        assert!(said.contains("open it on the web or phone"), "{said}");
+        assert!(app.beside_shown(), "the list stays");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

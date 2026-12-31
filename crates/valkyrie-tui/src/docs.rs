@@ -17,6 +17,7 @@ use crate::conflict::{Choice, Conflict};
 use crate::history::{self, History};
 use crate::markdown::{self, Rendered, Target};
 use crate::next_key;
+use crate::pictures::{self, Shot};
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use jiff::tz::TimeZone;
@@ -32,6 +33,8 @@ pub(crate) enum Do {
     Close,
     /// Read the doc with this key.
     Open(String),
+    /// Open what the session's agent showed, by its row's key.
+    Show(String),
     /// Open this http(s) link in the browser.
     Url(String),
     /// Put this on the clipboard.
@@ -461,9 +464,10 @@ impl Page {
                 }
                 let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
                 for (i, d) in listing.docs.iter().enumerate() {
-                    let g = match file_path(&d.key) {
-                        Some(_) => FILES_GROUP,
-                        None => group_of(&d.path),
+                    let g = match (file_path(&d.key), Shot::from_key(&d.key)) {
+                        (Some(_), _) => FILES_GROUP,
+                        (_, Some(_)) => pictures::GROUP,
+                        _ => group_of(&d.path),
                     };
                     match groups.iter_mut().find(|(name, _)| *name == g) {
                         Some((_, list)) => list.push(i),
@@ -472,9 +476,13 @@ impl Page {
                 }
                 // Agent-level first, then each repository's by name.
                 // Case aside, as the web app's localeCompare has it.
-                // A session's files come after its docs.
+                // What a session's agent showed comes before its docs, its files after.
                 groups.sort_by(|(a, _), (b, _)| {
-                    let files = |g: &str| g == FILES_GROUP;
+                    let files = |g: &str| match g {
+                        pictures::GROUP => 0,
+                        FILES_GROUP => 2,
+                        _ => 1,
+                    };
                     (files(a), !a.is_empty(), a.to_lowercase(), *a).cmp(&(
                         files(b),
                         !b.is_empty(),
@@ -817,6 +825,8 @@ impl Page {
                 if let Some(d) = self.selected() {
                     if d.key.is_empty() {
                         out.push(Do::Say("that doc can't be opened from here".into()));
+                    } else if Shot::from_key(&d.key).is_some() {
+                        out.push(Do::Show(d.key.clone()));
                     } else {
                         let key = d.key.clone();
                         self.back.clear();
@@ -1148,13 +1158,28 @@ impl Page {
                     .iter()
                     .filter(|d| file_path(&d.key).is_some())
                     .count();
+                let shots = l.docs.iter().filter(|d| Shot::from_key(&d.key).is_some());
+                let shots = shots.count();
                 let about = match self.beside {
-                    true if files > 0 => format!(
-                        "{} and {} from this session",
-                        plural(l.docs.len() - files, "doc"),
-                        plural(files, "file")
-                    ),
-                    true => format!("{} from this session", plural(l.docs.len(), "doc")),
+                    true => {
+                        let docs = l.docs.len() - files - shots;
+                        let mut has = Vec::new();
+                        if shots > 0 {
+                            has.push(plural(shots, "picture"));
+                        }
+                        if docs > 0 || files + shots == 0 {
+                            has.push(plural(docs, "doc"));
+                        }
+                        if files > 0 {
+                            has.push(plural(files, "file"));
+                        }
+                        let last = has.pop().unwrap_or_default();
+                        let list = match has.is_empty() {
+                            true => last,
+                            false => format!("{} and {last}", has.join(", ")),
+                        };
+                        format!("{list} from this session")
+                    }
                     false => format!(
                         "{} in {}{unread}",
                         plural(l.docs.len(), "doc"),
@@ -1169,7 +1194,7 @@ impl Page {
                 if l.docs.is_empty() {
                     let none = match self.beside {
                         true => {
-                            " This session hasn't written a doc or changed a markdown file yet."
+                            " This session hasn't written a doc, shown a picture or changed a markdown file."
                         }
                         false => " No docs yet. Agents write them with `valk doc write`.",
                     };
@@ -1201,10 +1226,12 @@ impl Page {
                 Row::Doc(at) => {
                     let Some(d) = docs.get(*at) else { continue };
                     let here = i == self.cursor;
-                    let kind = match file_path(&d.key) {
-                        Some(p) if is_text(p) => "text",
-                        Some(_) => "md",
-                        None => d.kind.as_str(),
+                    let shot = Shot::from_key(&d.key);
+                    let kind = match (file_path(&d.key), &shot) {
+                        (Some(p), _) if is_text(p) => "text",
+                        (Some(_), _) => "md",
+                        (_, Some(shot)) => shot.word(),
+                        _ => d.kind.as_str(),
                     };
                     let mut first = vec![
                         if here { "▌".fg(t.accent) } else { " ".into() },
@@ -1261,7 +1288,10 @@ impl Page {
         } else {
             (
                 [
-                    hint(" ↩ ", "read ", t),
+                    match self.selected().and_then(|d| Shot::from_key(&d.key)) {
+                        Some(_) => hint(" ↩ ", "open ", t),
+                        None => hint(" ↩ ", "read ", t),
+                    },
                     if self.undo.is_some() {
                         hint(" z ", "undo ", t)
                     } else {
@@ -2360,6 +2390,43 @@ mod tests {
         );
         assert!(matches!(page.keys(b"e").as_slice(), [Do::Say(s)] if s.contains("read-only")));
         assert!(matches!(page.keys(b"x").as_slice(), [Do::Say(s)] if s.contains("read-only")));
+    }
+
+    /// What its agent showed (backlog #744) is a row to open, never a doc to read.
+    #[test]
+    fn pictures_come_first_and_open_outside_the_list() {
+        let mut page = Page {
+            beside: true,
+            ..Default::default()
+        };
+        let file = SessionFile {
+            path: "README.md".into(),
+            size: 3,
+            modified: None,
+        };
+        let mut shot = file_doc(&file, None);
+        shot.key = "shown:page:4".into();
+        shot.title = "The flow".into();
+        shot.by = "#7 waits on you".into();
+        page.loaded(Ok(DocsListing {
+            docs: vec![file_doc(&file, None), shot],
+            ..Default::default()
+        }));
+        let shown = screen(&page, 70, 14);
+        let at = |what: &str| {
+            shown
+                .find(what)
+                .unwrap_or_else(|| panic!("{what}: {shown}"))
+        };
+        assert!(at("pictures and mockups") < at("files on its branch"));
+        at("1 picture and 1 file from this session");
+        at("page     The flow");
+        at("#7 waits on you");
+        at("↩ open");
+        assert_eq!(page.keys(b"\r"), [Do::Show("shown:page:4".into())]);
+        assert!(!page.reading());
+        page.keys(b"j");
+        assert!(screen(&page, 70, 14).contains("↩ read"));
     }
 
     #[test]
