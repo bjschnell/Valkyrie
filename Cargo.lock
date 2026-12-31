@@ -6484,6 +6484,7 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
+ "image",
  "jiff",
  "libc",
  "serde_json",

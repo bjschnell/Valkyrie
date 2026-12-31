@@ -367,6 +367,8 @@ The author's Ghostty image previews (yazi) break under herdr, whose `experimenta
 - **Client.** The TUI writes each command at its cell (save cursor, `CUP`, command, restore) and clears all images (`a=d,d=A,q=2`) when it leaves a session or exits.
   - It reports `ClientMsg::CellPixels` from `TIOCGWINSZ` (Ghostty sets it, and SSH forwards it): at startup, before `valk new` spawns, on attach and on every resize.
   - Any late reply from the terminal is skipped as a whole on the home screen.
+- **What the terminal can do** (2026-12-31, backlog #771). The daemon said yes to every `a=q`, whatever the terminal, which hid the answer from a `valk --remote` in a tab. The TUI now asks its own terminal (`a=q`, then DA1: only DA1 back means no) and tells the daemon (`ClientMsg::TermImages`, all sessions, the last client to say). After a no, a query gets silence, as from that terminal. Until a client says, it's a yes, as before.
+- **The TUI's own pictures** (2026-12-31, backlog #771). `kitty.rs` has the commands and decoding, `picture_view.rs` the view. The bytes come from `ReadPicture` / `ReadStepImage`, since a path means nothing on another machine. They're drawn after each frame, by id and at `z=1`, and taken off while anything else is on top, since images lie over text; a session's own images are left alone. At a desk, `↩` still opens the picture viewer.
 - **Placement styles.** Both work.
   - Direct placements at the cursor are what yazi 26 uses (one `a=t`, then a placement per cell).
   - Unicode placeholders (`U=1`) are ordinary text cells on the screen, so they scroll and redraw with everything else.

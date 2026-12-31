@@ -194,6 +194,8 @@ pub(crate) struct Place {
     pub on: Rect,
     pub from: (u32, u32),
     pub size: (u32, u32),
+    /// Pixel for pixel, not stretched to the cells.
+    pub exact: bool,
 }
 
 /// The whole of a `size` picture in `area`, never larger than it is. `cell` is one
@@ -214,6 +216,7 @@ pub(crate) fn whole(size: (u32, u32), area: Rect, cell: (u16, u16)) -> Place {
         },
         from: (0, 0),
         size,
+        exact: false,
     }
 }
 
@@ -236,18 +239,22 @@ pub(crate) fn part(size: (u32, u32), area: Rect, cell: (u16, u16), at: (u32, u32
         },
         from: (x, y),
         size: (w, h),
+        exact: true,
     }
 }
 
 /// Shows picture `id` at `place`, in place of where it was, with the cursor left alone.
 pub(crate) fn place(id: u32, place: &Place) -> String {
-    let Place { on, from, size } = place;
+    let Place { on, from, size, .. } = place;
+    let cells = match place.exact {
+        true => String::new(),
+        false => format!("c={},r={},", on.width, on.height),
+    };
+    // Over what a program in the session drew.
     format!(
-        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={id},p=1,c={},r={},x={},y={},w={},h={},C=1,q=2\x1b\\\x1b8",
+        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={id},p=1,z=1,{cells}x={},y={},w={},h={},C=1,q=2\x1b\\\x1b8",
         on.y + 1,
         on.x + 1,
-        on.width,
-        on.height,
         from.0,
         from.1,
         size.0,
@@ -375,8 +382,7 @@ mod tests {
         let p = part((800, 300), area, (10, 20), (9999, 50));
         assert_eq!((p.on.width, p.on.height), (40, 15));
         assert_eq!((p.from, p.size), ((400, 0), (400, 300)));
-        assert!(
-            place(7, &p).contains("\x1b[3;6H\x1b_Ga=p,i=7,p=1,c=40,r=15,x=400,y=0,w=400,h=300")
-        );
+        assert!(place(7, &p).contains("\x1b[3;6H\x1b_Ga=p,i=7,p=1,z=1,x=400,y=0,w=400,h=300,"));
+        assert!(place(7, &wide).contains(",z=1,c=40,r=10,x=0,y=0,w=800,h=400,"));
     }
 }
