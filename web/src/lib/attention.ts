@@ -188,7 +188,7 @@ export function attention(w: Waiting): Attn[] {
   if (w.doctor && w.doctor.list.length > 0)
     out.push({ kind: "doctor", key: "doctor", since: w.doctor.since, findings: w.doctor.list, host: HOME });
   // Sessions and moves are one list, where the first of them goes.
-  const rank = (a: Attn) => (isRecordKind(a.kind) ? ATTN_ORDER.indexOf(a.kind) : ATTN_ORDER.indexOf("ask") + needsOrder(a) / 10);
+  const rank = (a: Attn) => (isQuiet(a) ? ATTN_ORDER.length : isRecordKind(a.kind) ? ATTN_ORDER.indexOf(a.kind) : ATTN_ORDER.indexOf("ask") + needsOrder(a) / 10);
   // Stable: equal times keep the order the daemon sent them in, home's first.
   return out.sort((a, b) => rank(a) - rank(b) || a.since - b.since);
 }
@@ -196,15 +196,18 @@ export function attention(w: Waiting): Attn[] {
 /** Neither a session nor a move. */
 const isRecordKind = (k: AttnKind) => k !== "ask" && k !== "stuck" && k !== "done" && k !== "move";
 
+/** A move nothing waits on (#747): under everything else, and not counted. */
+export const isQuiet = (a: Attn): boolean => a.kind === "move" && !!a.move.quiet;
+
 /** A flagged session whose step waits for the quota's reset, not for you (#306). */
 const stepHeld = (a: Attn) => "item" in a && !!a.item.flag?.step?.held;
 
 /** Listed in Needs you, though nothing is blocked on it. */
-export const unblocking = (a: Attn) => a.kind === "ready" || a.kind === "doctor";
+export const unblocking = (a: Attn) => a.kind === "ready" || a.kind === "doctor" || isQuiet(a);
 
 /** How many wait on you: the heading's, the badge's and the notifications' one
  * number, as the TUI and `notify.rs` count it. A batched row counts what's in it,
- * offers to start and the install's upkeep none (#687, #373). */
+ * offers to start, the install's upkeep and a quiet move none (#687, #373, #747). */
 export const needsCount = (list: Attn[]): number =>
   list.reduce((n, a) => n + (unblocking(a) || stepHeld(a) ? 0 : a.kind === "decide" ? a.list.length : a.kind === "filed" ? a.items.length : 1), 0);
 
@@ -252,7 +255,7 @@ export function moveOpens(m: Move, host: string = HOME): string {
     case "doc":
       return "Read plan";
     case "item":
-      return isMockup(m) ? "See mockup" : m.kind === "approve" ? "Read intent" : "Show item";
+      return m.quiet ? "Answer" : isMockup(m) ? "See mockup" : m.kind === "approve" ? "Read intent" : "Show item";
     default:
       return "Open";
   }

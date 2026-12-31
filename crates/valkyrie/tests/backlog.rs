@@ -1137,6 +1137,25 @@ fn an_agents_intent_reaches_no_brief_until_the_user_accepts_it() {
         now.replace('\r', ""),
         "Why:\nmine\n\nDone when:\n- it opens\n- it prints on A4\n- it exports\n"
     );
+
+    // Backlog #747: shipped, whether it's what was meant is the user's to say.
+    human("valk todo ship 1", "ship");
+    let asked = human("valk todo show 1", "asked");
+    assert!(asked.contains("is this what you meant?"), "{asked}");
+    let guess = agent("guess", run("valk todo meant 1 yes", "d-yes"));
+    human(
+        &format!("valk new --cwd {} -- {guess}", repo.display()),
+        "new-d",
+    );
+    let refused = read("d-yes");
+    assert!(refused.contains("is for the user, not claude"), "{refused}");
+    let no = human("valk todo meant 1 no 'it prints sideways'", "no");
+    assert!(no.contains("filed as #2 it prints sideways"), "{no}");
+    let filed = human("valk todo show 2", "filed");
+    assert!(
+        filed.contains("filed because #1 wasn't what you meant"),
+        "{filed}"
+    );
     drop(daemon);
 }
 

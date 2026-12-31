@@ -250,6 +250,9 @@ current repository week by week, over the last 8 weeks (`--weeks N`, up to 13):
   policy blocks you overrode.
 - **Backlog:** items you and the agents filed, shipped, and the median days from
   filed to shipped, with a split by the agent and model each item last launched.
+- **Is this what you meant?** by kind of work: how many shipped items you were asked
+  about, how many you answered, and how many of those answers were no
+  ([Backlog](backlog.md#is-it-what-you-meant)).
 
 On top, a trend sets the later half of the window against the earlier half and
 says better, worse or flat. The trend shows correlation, not cause: a better

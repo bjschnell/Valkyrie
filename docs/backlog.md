@@ -26,6 +26,7 @@ valk todo step mockup --skip "only a label changed"  # a step left out, and why
 valk todo return 5         # back to the backlog: stops its sessions, keeps the branch and worktree
 valk todo intent 5         # what it's for and when it's done; --set writes it, --accept takes an agent's draft
 valk todo intent 5 --add "it exports CSV"   # change one line of it; --reword and --drop too
+valk todo meant 5 no "it exports PDF only"   # shipped, but not what you meant: files a linked item
 valk todo accept 5         # also: show, drop, reopen, rm
 ```
 
@@ -309,3 +310,26 @@ required: Save and Launch work as before, and a short item only gets a one-line 
 
 A "Done when:" list already in an item's own words counts as its checks until it has an
 intent with some.
+
+### Is it what you meant?
+
+Once an item with an accepted intent ships and its work is in the default branch, Valkyrie
+asks **Is this what you meant?**, once. It's the last row in Needs you, it isn't counted and
+nothing notifies you, and it goes after 7 days. Leave it until you've tried the result: the
+question stays on the item, over what you agreed.
+
+- **Yes** or **Dismiss** ends it. **No** asks what's different and files that, in your words,
+  as a new open item in the same repository, each linked to the other. The shipped one stays
+  shipped.
+- **Answer it** on the item in the web app, with `a`, `C` (no, and what's different) or `D`
+  (dismiss) in the TUI, or with `valk todo meant N yes`, `no "<what's different>"` or
+  `dismiss`. Only you can: an agent is refused.
+- **A feature is asked about whole**, once every piece is in the default branch, and its
+  pieces aren't.
+- **A pull request merged into another branch** is asked about once its merge commit is in
+  the default branch, as last fetched. If that branch is squashed on its way there, Valkyrie
+  can't always tell, so it may not ask; `valk todo meant` still takes your answer.
+- **It can't see a deploy.** "In the default branch" is as far as it knows, so for a project
+  that deploys separately the row may come before the change is live.
+
+`valk stats` shows how often the answer was no, by kind of work.

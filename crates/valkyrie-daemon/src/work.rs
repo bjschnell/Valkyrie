@@ -72,6 +72,8 @@ pub enum Pr {
         base: String,
         /// The head commit that merged; empty when `gh` didn't say.
         head: String,
+        /// The commit it merged as (`mergeCommit`); empty when `gh` didn't say.
+        commit: String,
         /// Who opened it (`author.login`); empty when `gh` didn't say.
         author: String,
     },
@@ -89,6 +91,7 @@ impl Pr {
             url: url.into(),
             base: "main".into(),
             head: String::new(),
+            commit: String::new(),
             author: "me".into(),
         }
     }
@@ -350,7 +353,7 @@ pub fn gh_pr(cwd: &Path, which: &str, timeout: Duration) -> Pr {
             "view",
             which,
             "--json",
-            "state,url,statusCheckRollup,mergeable,baseRefName,headRefOid,author",
+            "state,url,statusCheckRollup,mergeable,baseRefName,headRefOid,mergeCommit,author",
         ])
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -388,7 +391,7 @@ pub fn gh_pr(cwd: &Path, which: &str, timeout: Duration) -> Pr {
     serde_json::from_slice::<Value>(&out.stdout).map_or(Pr::Unknown, |v| parse_pr(&v))
 }
 
-/// `gh pr view --json state,url,statusCheckRollup,mergeable,baseRefName,headRefOid,author`,
+/// `gh pr view --json state,url,statusCheckRollup,mergeable,baseRefName,headRefOid,mergeCommit,author`,
 /// read.
 fn parse_pr(v: &Value) -> Pr {
     let url = v["url"].as_str().unwrap_or("").to_owned();
@@ -400,6 +403,7 @@ fn parse_pr(v: &Value) -> Pr {
                 url,
                 base: text(&v["baseRefName"]),
                 head: text(&v["headRefOid"]),
+                commit: text(&v["mergeCommit"]["oid"]),
                 author: text(&v["author"]["login"]),
             };
         }
@@ -887,6 +891,8 @@ mod tests {
             ),
             Pr::merged("u")
         );
+        let merged = json!({"state": "MERGED", "url": "u", "mergeCommit": {"oid": "c1"}});
+        assert!(matches!(parse_pr(&merged), Pr::Merged { commit, .. } if commit == "c1"));
         assert_eq!(pr("CLOSED", json!([])), Pr::Closed { url: "u".into() });
         assert_eq!(pr("", json!([])), Pr::Unknown);
     }

@@ -219,6 +219,9 @@ pub struct Move {
     /// What the work is about: the first session's `what`.
     pub what: String,
     pub door: Door,
+    /// Nothing waits on it, so it's listed last and counted nowhere (backlog #747).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The entries (`key`) it came from, the most recent first.
     pub from: Vec<String>,
     /// The running sessions it waits on you in, the most recent first (backlog #760):
@@ -240,6 +243,11 @@ pub struct Move {
 }
 
 impl Move {
+    /// How many of `moves` count as waiting on you.
+    pub fn count(moves: &[Move]) -> usize {
+        moves.iter().filter(|m| !m.quiet).count()
+    }
+
     /// How long it has waited: since when (ms).
     pub fn since(&self) -> u64 {
         self.since_ms.unwrap_or(self.last_ms)

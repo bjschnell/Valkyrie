@@ -5,6 +5,7 @@
 use crate::edit::LineEdit;
 use crate::intent::{self, Accepts};
 use crate::keysheet::Keys;
+use crate::meant;
 use crate::mockup;
 use crate::refine;
 use crate::search::{Search, Searched};
@@ -545,6 +546,12 @@ pub(crate) enum Typing {
         by: String,
         text: LineEdit,
     },
+    /// What's different from what you meant by item `id` (#747).
+    Meant {
+        id: u32,
+        number: u32,
+        text: LineEdit,
+    },
     /// Item `id`'s title, its kind with Tab and its repository with Shift-Tab; the
     /// body stays as it is. `was` holds all three as the prompt opened, so only
     /// what changed here is sent.
@@ -648,6 +655,9 @@ impl Typing {
                     .key("↩", format!("send to {by}"))
                     .key("esc", "cancel")
             }
+            Typing::Meant { number, .. } => Keys::typing(format!("What's different on #{number}"))
+                .key("↩", "file it")
+                .key("esc", "cancel"),
             Typing::Launch(form) => {
                 let keys = Keys::typing(format!("Launch #{}", form.number))
                     .key("↩", "launch")
@@ -1085,6 +1095,12 @@ pub(crate) enum Do {
         approved: bool,
         comment: String,
     },
+    /// Whether item `id` is what you meant; a no files `words` as a new item.
+    Meant {
+        id: u32,
+        answer: valkyrie_proto::MeantAnswer,
+        words: String,
+    },
     Delete(u32),
     Add {
         kind: ItemKind,
@@ -1238,6 +1254,7 @@ impl Page {
                     Typing::Add { text, .. }
                     | Typing::Note { text, .. }
                     | Typing::Changes { text, .. }
+                    | Typing::Meant { text, .. }
                     | Typing::Edit { text, .. }
                     | Typing::Repo { text, .. } => text,
                     Typing::Launch(form) => &mut form.model,
@@ -1303,6 +1320,17 @@ impl Page {
                             changes @ Typing::Changes { .. } => {
                                 self.typing = Some(changes);
                                 out.push(Do::Say("say what should change, or esc".into()));
+                            }
+                            Typing::Meant { id, text, .. } if !text.text().trim().is_empty() => {
+                                out.push(Do::Meant {
+                                    id,
+                                    answer: valkyrie_proto::MeantAnswer::No,
+                                    words: text.text().trim().into(),
+                                });
+                            }
+                            meant @ Typing::Meant { .. } => {
+                                self.typing = Some(meant);
+                                out.push(Do::Say("say what's different, or esc".into()));
                             }
                             Typing::Edit {
                                 id,
@@ -1525,6 +1553,7 @@ impl Page {
                 Typing::Add { text, .. }
                 | Typing::Note { text, .. }
                 | Typing::Changes { text, .. }
+                | Typing::Meant { text, .. }
                 | Typing::Edit { text, .. }
                 | Typing::Repo { text, .. },
             ) => text.insert(&decode(&mut self.partial, &typed)),
@@ -1616,6 +1645,16 @@ impl Page {
             && !item.blocked_by.is_empty()
             && item.project.is_some()
             && self.early != key.first().map(|&k| (id, k));
+        // Only where the question is on screen.
+        if self.shows_detail() {
+            if let Some(answer) = meant::press(item, key) {
+                return vec![answer];
+            }
+            if key == b"C" && item.meant_open().is_some() {
+                self.typing = meant::no(item);
+                return Vec::new();
+            }
+        }
         let act = match key {
             b"\r" | b"\n" => match live {
                 Some(s) if !hand_over => Do::Attach(s),
@@ -1883,6 +1922,7 @@ impl Page {
                 intent::keys(item, first, item.draft_pieces(all).len())
                     .map(Vec::from)
                     .or_else(|| mockup::keys(item, self.mockup_seen(shown), first))
+                    .or_else(|| meant::keys(item))
             })
             .flatten();
         let keys = keys
@@ -2066,7 +2106,8 @@ impl Page {
         // the item is all there is on screen.
         let (detail, under) = match (detail, prompt) {
             (Some(detail), Some(typing))
-                if list.is_empty() || matches!(typing, Typing::Changes { .. }) =>
+                if list.is_empty()
+                    || matches!(typing, Typing::Changes { .. } | Typing::Meant { .. }) =>
             {
                 let [detail, under] =
                     Layout::vertical([Constraint::Fill(1), Constraint::Length(3)]).areas(detail);
@@ -2282,6 +2323,10 @@ impl Page {
                 now,
                 t,
             );
+            let at =
+                text.len() - tail_lines(item, now, t).len() - intent::lines(item, now, t).len();
+            let writes = matches!(self.typing, Some(Typing::Meant { .. }));
+            text.splice(at..at, meant::lines(item, all, writes, now, t));
             let pieces = all.iter().any(|i| i.parent == Some(item.id));
             let mut steps = mockup::lines(item, self.mockup_seen(true), now, t);
             steps.extend(crate::work_steps::lines(
@@ -2321,6 +2366,9 @@ impl Page {
                     intent_draft: None,
                     refining: None,
                     ship_due: false,
+                    meant: None,
+                    lands: None,
+                    not_meant: None,
                     ..item.clone()
                 };
                 let below = tail_lines(item, now, t).len()
@@ -2364,8 +2412,11 @@ impl Page {
             let width = under.width.saturating_sub(2) as usize;
             let mut lines = vec![Line::default()];
             lines.extend(match typing {
-                Typing::Changes { number, text, .. } => {
-                    let label = format!(" What should change on #{number}");
+                Typing::Changes { number, text, .. } | Typing::Meant { number, text, .. } => {
+                    let label = match typing {
+                        Typing::Meant { .. } => format!(" What's different on #{number}"),
+                        _ => format!(" What should change on #{number}"),
+                    };
                     let mut typed = vec![" ".into()];
                     typed.extend(text.spans(width.saturating_sub(2), t));
                     vec![Line::from(label.fg(t.accent).bold()), Line::from(typed)]
@@ -2748,6 +2799,9 @@ fn typing_line(typing: &Typing, width: usize, t: &Theme) -> Line<'static> {
             let label = format!(" what should change on #{number} ");
             (label, t.accent, text)
         }
+        Typing::Meant { number, text, .. } => {
+            (format!(" what's different on #{number} "), t.accent, text)
+        }
         Typing::Edit {
             number,
             kind,
@@ -2991,6 +3045,9 @@ pub(crate) mod tests {
             intent_answer: None,
             refining: None,
             ship_due: false,
+            meant: None,
+            lands: None,
+            not_meant: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -3627,6 +3684,9 @@ pub(crate) mod tests {
             intent_answer: None,
             refining: None,
             ship_due: false,
+            meant: None,
+            lands: None,
+            not_meant: None,
             mine: false,
             reviews: None,
             pr_closed: false,

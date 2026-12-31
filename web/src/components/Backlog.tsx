@@ -47,6 +47,7 @@ import { IntentFields, useIntent } from "./Intent";
 import { comesWith, draftParent, draftPieces, heldSays, thin } from "../lib/refine";
 import { goRefine, RefineButton } from "./Refine";
 import { mockupWaits } from "../lib/mockup";
+import { Meant } from "./Meant";
 import { useMockup } from "./Mockup";
 import { Whose } from "./Whose";
 import { WorkSteps } from "./WorkSteps";
@@ -943,6 +944,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       {(
         <>
           {!panel && item.body && item.body !== item.title && <p className="decision-body">{item.body}</p>}
+          {!panel && <Meant key={item.id} item={item} host={host} />}
           {!panel && intent.section}
           {!panel && mockup.section}
           {!panel && mockup.dock}
@@ -1132,6 +1134,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
   );
   return { details, buttons, asks: (
       <>
+        <Meant key={item.id} item={item} host={host} />
         {intent.section}
         {mockup.section}
       </>
