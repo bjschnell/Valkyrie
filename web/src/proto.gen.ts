@@ -292,6 +292,21 @@ model?: string | null, }
  */
 remote: boolean, remove: boolean, }
   | { "t": "write_doc", req: number, doc: NewDoc, }
+  | { "t": "save_plan", req: number, 
+/**
+ * The draft's path, which tells one draft from another. Never opened.
+ */
+path: string, cwd: string, 
+/**
+ * The conversation the hook ran for: another than the session's (a
+ * `claude -p` its agent ran) isn't the session's plan.
+ */
+conversation: string | null, body: string, 
+/**
+ * Sent as a turn ends, not after a write: only what the agent must act on
+ * is worth keeping it going for.
+ */
+stop: boolean, }
   | { "t": "read_doc", req: number, which: string, }
   | { "t": "edit_doc", req: number, id: number, base: string, body: string, }
   | { "t": "docs", req: number, count_only?: boolean, session?: number | null, }

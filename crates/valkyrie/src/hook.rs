@@ -29,6 +29,10 @@
 //! daemon left for this session is claimed and printed as the call's context,
 //! once, and the payload says so, so the daemon takes the next call of that tool
 //! as the attempt it's measured by.
+//!
+//! And a plan Claude writes to its own plans folder goes to the daemon, to be kept
+//! as a doc (backlog #714, `plan_draft`); what Claude has to hear of that is printed
+//! the same way, or as a block when the turn is ending.
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -126,6 +130,9 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
         copilot_reply(&mut payload);
         copilot_failure(&mut payload);
     }
+    let plan = (agent == "claude")
+        .then(|| crate::plan_draft::save(&payload, socket))
+        .flatten();
     let mut payload = slim(payload);
     // The policies, the wrap-up nudge, a second look and a peer's fix are
     // steering, which a session on a profile short of `Full` goes without
@@ -149,9 +156,14 @@ fn forward(agent: &str, socket: &Path) -> Result<()> {
     } else {
         block
     };
+    let (plan, block) = match plan {
+        Some(plan) if event == "Stop" => (None, Some(plan_block(&mut payload, block, &plan))),
+        plan => (plan, block),
+    };
     let look = (steered && matches!(agent, "claude" | "codex" | "pi" | "copilot"))
         .then(|| second_look(agent, &mut payload, &event, socket, session))
         .flatten();
+    let look = crate::plan_draft::add(look, plan, &event);
     let fix = (steered && agent == "claude")
         .then(|| peer_fix(&mut payload, socket, session))
         .flatten();
@@ -650,6 +662,18 @@ fn nudge_stop(
     }
 }
 
+/// Keeps the turn going for what the agent has to hear of the plan it left in its
+/// plans folder, with any other block.
+fn plan_block(payload: &mut Value, block: Option<String>, plan: &str) -> String {
+    match block {
+        Some(block) => format!("{plan}\n\n{block}"),
+        None => {
+            payload["valk_continued"] = serde_json::json!({"template": "plan"});
+            plan.to_owned()
+        }
+    }
+}
+
 /// What the daemon saw of this session's turn (`ClientMsg::MyTurn`); none when
 /// it can't say in time, and the stop goes through.
 fn my_turn() -> Option<valkyrie_context::lifecycle::Turn> {
@@ -878,11 +902,15 @@ pub fn setup_copilot(exe: &Path, path: &Path, remove: bool, dry_run: bool) -> Re
 /// Claude Code's user settings: `$CLAUDE_CONFIG_DIR/settings.json`, else
 /// `~/.claude/settings.json`.
 pub fn claude_settings_path() -> PathBuf {
-    let home = std::env::var_os("CLAUDE_CONFIG_DIR")
+    claude_home().join("settings.json")
+}
+
+/// Claude Code's folder: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub(crate) fn claude_home() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| valkyrie_proto::home_dir().join(".claude"));
-    home.join("settings.json")
+        .unwrap_or_else(|| valkyrie_proto::home_dir().join(".claude"))
 }
 
 /// Puts Valkyrie's hooks in Claude Code's own settings, or takes them out, to match

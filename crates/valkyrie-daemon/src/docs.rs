@@ -5,10 +5,10 @@ use crate::Registry;
 use crate::context::{Peer, now_secs};
 use crate::lock::Locked;
 use crate::session::Session;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::path::PathBuf;
 use std::sync::Arc;
-use valkyrie_context::docs::{Author, Deleted, Origin, Saved};
+use valkyrie_context::docs::{Author, Deleted, Origin, PlanDraft, PlanSaved, Saved};
 use valkyrie_proto::{NewDoc, Reply, SessionId};
 
 /// The user, writing from the web app. Vouched for, so not an agent; and not
@@ -62,8 +62,77 @@ impl Registry {
         Ok(Reply::Doc { doc: Box::new(doc) })
     }
 
-    pub(crate) fn read_doc(&self, which: &str) -> Result<Reply> {
-        let doc = self.docs.locked().read(which)?;
+    /// A plan the caller's agent wrote to its own plans folder, kept as a doc of
+    /// its session (ADR-0021 item 11). Replies what the agent has to hear.
+    pub(crate) fn save_plan(
+        &self,
+        draft: &PlanDraft,
+        conversation: Option<&str>,
+        stop: bool,
+        peer: Option<Peer>,
+    ) -> Result<Reply> {
+        let author = self.author(peer, Some(&draft.cwd));
+        if author.by == "human" || author.session.is_none() {
+            bail!("only a session's agent has plans to save: use `valk doc write`");
+        }
+        let said = |text: String| Ok(Reply::Text { text });
+        // Another agent the session's one ran, a `claude -p` say.
+        if let (Some(ours), Some(theirs)) = (&author.conversation, conversation)
+            && ours != theirs
+        {
+            return said(String::new());
+        }
+        let saved = self.docs.locked().save_plan(draft, &author, now_secs())?;
+        let (doc, text) = match saved {
+            PlanSaved::Same => return said(String::new()),
+            PlanSaved::Edited(id) => {
+                tracing::info!(id, "plan not saved: its doc was edited");
+                return said(format!(
+                    "Not saved for the user: doc {id}, the copy of this plan they read, was edited \
+                     since you last saw it. Run `valk doc read {id}`, fold those edits into {}, and \
+                     write it again.",
+                    draft.path
+                ));
+            }
+            PlanSaved::Written(doc) => {
+                let text = match stop {
+                    true => String::new(),
+                    false => format!(
+                        "Valkyrie saved this plan as doc {}, where the user reads and comments on \
+                         it. Writing the file again updates the doc, so don't also save it with \
+                         `valk doc write`.",
+                        doc.id
+                    ),
+                };
+                (doc, text)
+            }
+            PlanSaved::Updated(doc) => {
+                self.answers_comments(doc.id, &author);
+                (doc, String::new())
+            }
+            PlanSaved::Superseded { approved, doc } => {
+                let text = format!(
+                    "The user approved this plan as doc {approved}, which stays as it was. What you \
+                     wrote to {} since is saved as doc {}, which they haven't approved: tell them \
+                     what changed, and don't build from it until they approve it.",
+                    draft.path, doc.id
+                );
+                (doc, text)
+            }
+        };
+        tracing::info!(id = doc.id, path = doc.path, by = author.by, "plan saved");
+        // A plan waits on the user now (backlog #355).
+        self.reclassify_all();
+        said(text)
+    }
+
+    pub(crate) fn read_doc(&self, which: &str, peer: Option<Peer>) -> Result<Reply> {
+        let conversation = self.caller(peer).session.and_then(|s| s.conversation());
+        let mut docs = self.docs.locked();
+        let doc = docs.read(which)?;
+        if let Err(e) = docs.agent_knows(&doc, conversation.as_deref()) {
+            tracing::warn!(id = doc.id, "doc read: {e:#}");
+        }
         Ok(Reply::Doc { doc: Box::new(doc) })
     }
 
@@ -80,21 +149,30 @@ impl Registry {
             .locked()
             .edit(id, base, body, &author, now_secs())?;
         tracing::info!(id, path = doc.path, by = author.by, "doc edited");
-        // An edit by the session a comment was told to answers it.
-        if author.session.is_some() || author.conversation.is_some() {
-            let docs = self.docs.locked();
-            match docs.comments().edited_by(
-                id,
-                author.session.as_deref(),
-                author.conversation.as_deref(),
-                now_secs(),
-            ) {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(id, n, "doc comments answered"),
-                Err(e) => tracing::warn!(id, "doc comments: {e:#}"),
-            }
+        self.answers_comments(id, &author);
+        let known = author.conversation.as_deref();
+        if let Err(e) = self.docs.locked().agent_knows(&doc, known) {
+            tracing::warn!(id, "doc edit: {e:#}");
         }
         Ok(Reply::Doc { doc: Box::new(doc) })
+    }
+
+    /// An edit by the session a comment was told to answers it.
+    fn answers_comments(&self, id: u32, author: &Author) {
+        if author.session.is_none() && author.conversation.is_none() {
+            return;
+        }
+        let docs = self.docs.locked();
+        match docs.comments().edited_by(
+            id,
+            author.session.as_deref(),
+            author.conversation.as_deref(),
+            now_secs(),
+        ) {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(id, n, "doc comments answered"),
+            Err(e) => tracing::warn!(id, "doc comments: {e:#}"),
+        }
     }
 
     /// The user's save from the web app's editor. Only a human
@@ -503,6 +581,113 @@ mod tests {
         author.kill();
         other.kill();
         // On Windows a killed session can still hold its files a moment (#113).
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #714: a plan its agent wrote to its own folder is a doc of the
+    /// session, and only that session's agent can save one.
+    #[tokio::test]
+    async fn a_plan_draft_is_a_doc_of_its_session() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-plan-draft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spec = SpawnSpec {
+            command: vec!["sleep".into(), "30".into()],
+            cwd: Some(dir.clone()),
+            size: Size { cols: 40, rows: 10 },
+            ..Default::default()
+        };
+        let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+            panic!("no session");
+        };
+        let session = registry.get(info.id).unwrap();
+        session.driven_by("claude");
+        session.set_conversation(Some("conv-a".into()));
+        let save = |body: &str, conversation: &str, stop: bool| {
+            let draft = PlanDraft {
+                path: "/plans/conv-a-drafts/plan-for-review.md".into(),
+                cwd: dir.clone(),
+                body: body.into(),
+            };
+            match registry.save_plan(&draft, Some(conversation), stop, None) {
+                Ok(Reply::Text { text }) => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        let listed = || match registry.docs(false, Some(info.id)).unwrap() {
+            Reply::Docs { docs, .. } => docs,
+            other => panic!("{other:?}"),
+        };
+
+        // The user has `valk doc write`.
+        as_caller(None, Some(session.clone()));
+        let draft = PlanDraft {
+            path: "/p.md".into(),
+            cwd: dir.clone(),
+            body: "x".into(),
+        };
+        assert!(registry.save_plan(&draft, None, false, None).is_err());
+
+        as_caller(Some("claude"), Some(session.clone()));
+        // A `claude -p` the agent ran has another conversation.
+        assert_eq!(save("# Nested\n", "conv-z", false), "");
+        assert!(listed().is_empty());
+
+        let said = save("# The plan\n\none\n", "conv-a", false);
+        assert!(said.contains("saved this plan as doc 1"), "{said}");
+        let docs = listed();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(
+            (docs[0].title.as_str(), docs[0].kind),
+            ("The plan", DocKind::Plan)
+        );
+
+        // A rewrite answers the comment that asked for it.
+        as_caller(None, None);
+        registry.comment_doc("1", None, "add two", None).unwrap();
+        registry.comments_for(&session);
+        as_caller(Some("claude"), Some(session.clone()));
+        assert_eq!(save("# The plan\n\ntwo\n", "conv-a", true), "");
+        assert_eq!(states(registry.doc_comments("1")), [CommentState::Answered]);
+
+        // The user's edit stands until the agent reads it.
+        as_caller(None, None);
+        let Reply::Doc { doc } = registry.open_doc("1").unwrap() else {
+            panic!("no doc");
+        };
+        let base = doc.hash.unwrap();
+        registry.save_doc("1", &base, "mine\n", None).unwrap();
+        as_caller(Some("claude"), Some(session.clone()));
+        let said = save("# The plan\n\nthree\n", "conv-a", true);
+        assert!(said.contains("Run `valk doc read 1`"), "{said}");
+        registry.read_doc("1", None).unwrap();
+        assert_eq!(save("# The plan\n\nmine, three\n", "conv-a", false), "");
+
+        // Approved: that doc stays, and the agent is told, as a turn ends too.
+        as_caller(None, None);
+        registry.comment_doc("1", None, "lgtm", None).unwrap();
+        as_caller(Some("claude"), Some(session.clone()));
+        let said = save("# Next\n", "conv-a", true);
+        assert!(
+            said.contains("as doc 1, which stays") && said.contains("as doc 2"),
+            "{said}"
+        );
+        let plans = registry.plans_of(&session);
+        let approved = |id| plans.iter().find(|p| p.id == id).unwrap().approved;
+        assert!(approved(1) && !approved(2));
+
+        AS_CALLER.with(|c| *c.borrow_mut() = None);
+        session.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

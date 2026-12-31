@@ -1212,6 +1212,16 @@ async fn docs(w: &World, repo: &Path) {
     std::fs::create_dir_all(&root).unwrap();
     let set = c.docs_root(Some(root.clone())).await.unwrap();
     assert_eq!(Path::new(&set), root);
+
+    // A plan is saved for a session's agent only.
+    let draft = json!({"t": "save_plan", "path": "/p/plan.md", "cwd": repo, "body": "# Draft"});
+    refused(w.raw(draft.clone()).await, "only a session's agent");
+    let s = w.start("planner", repo, "sleep 60").await;
+    w.as_caller(Some("claude"), Some(s.clone()));
+    let said = w.raw(draft).await.unwrap()["text"].to_string();
+    assert!(said.contains("saved this plan as doc"), "{said}");
+    w.as_user();
+    s.kill();
 }
 
 async fn files(w: &World, repo: &Path) {
