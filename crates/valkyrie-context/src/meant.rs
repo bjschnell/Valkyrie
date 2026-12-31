@@ -24,6 +24,8 @@ pub fn waiting(items: &[Item], now: u64) -> Vec<Move> {
             since_ms: None,
             holds: 0,
             quiet: true,
+            sessions: Vec::new(),
+            ask: None,
         })
     };
     items.iter().filter_map(row).collect()

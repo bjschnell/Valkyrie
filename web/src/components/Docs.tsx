@@ -1,5 +1,6 @@
 import { atHost, docHash, HASH } from "../lib/routes";
 import { HOME } from "../lib/fleet";
+import { PlanAsk } from "./Asks";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MemoryTabs } from "./Nav";
@@ -306,6 +307,7 @@ export function DocView({ docKey, host }: { docKey: string; host: string }) {
         {!doc && !error && <Loading rows={6} />}
         {doc && (
           <>
+            {doc.id != null && mode === "read" && <PlanAsk id={doc.id} host={host} />}
             <div className="doc-meta">
               <From doc={doc} item={doc.item ? itemNo(items, doc.item) : null} />
               {mode === "read" && (

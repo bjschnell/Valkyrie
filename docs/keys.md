@@ -59,6 +59,7 @@ Press `?` again for every key there is. In a session or while you're typing, whe
 | | `^]` | back home |
 | Actions | `s` / `v` · `p` · `z` | split below / beside · the pane's menu · zoom |
 | | `/` | find a session, as `Alt-/` |
+| | `a` | when its agent asks you to accept something (a line over the status bar): read it, then `a` accepts and `d` says not yet |
 | | `r` · `,` | rename the tab · settings |
 | | `m` | minimal tabs: one row each; at the side, a rail of icons that opens under the mouse |
 | | `d` | decisions to review, over the session (`a`/`d` accept/reject) |

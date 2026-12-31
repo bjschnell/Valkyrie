@@ -404,6 +404,9 @@ pub fn told(kept: &Kept, items: &[Item], plan: Option<&PlanSeen>) -> Option<Stri
 
 /// What a row in Needs you asks to have accepted, where it does.
 fn asked_by(m: &Move, items: &[Item]) -> Option<AskOf> {
+    if m.quiet {
+        return None;
+    }
     match (m.kind, &m.door) {
         (MoveKind::Accept, Door::Item { id }) => Some(AskOf::Item { id: *id }),
         (MoveKind::Approve, Door::Item { id }) if !m.is_mockup() => Some(AskOf::Intent { id: *id }),
@@ -448,6 +451,11 @@ pub fn add(moves: &mut Vec<Move>, around: &Around) {
             Some(k) => ask_of(k, mark, around),
             None => said(of, mark, &m, around),
         };
+        // Its session has the row too, whoever's work left it there.
+        let asker = around.running.iter().find(|r| Some(r.id) == ask.session);
+        if let Some(r) = asker.filter(|r| !m.from.contains(&r.key)) {
+            m.from.insert(0, r.key.clone());
+        }
         m.text = text(of, items);
         m.ask = Some(Box::new(ask));
         out.push(m);
@@ -481,6 +489,8 @@ pub fn add(moves: &mut Vec<Move>, around: &Around) {
             since_ms: None,
             holds: 0,
             ask: Some(Box::new(ask)),
+            quiet: false,
+            sessions: Vec::new(),
         });
     }
     *moves = out;
@@ -758,6 +768,8 @@ mod tests {
             since_ms: None,
             holds: 0,
             ask: None,
+            quiet: false,
+            sessions: Vec::new(),
         };
         // Its session left it waiting without asking outright.
         let got = rows(vec![own.clone()], &items, &[]);
@@ -784,6 +796,7 @@ mod tests {
             ]
         );
         assert_eq!(got[0].ask.as_ref().unwrap().session, Some(4));
+        assert_eq!(got[0].from, ["k4", "k5"], "in the asker's session too");
         assert_eq!(
             (got[2].what.as_str(), &got[2].from[0]),
             ("The plan", &"k5".to_owned())

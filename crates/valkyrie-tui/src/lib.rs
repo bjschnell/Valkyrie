@@ -4,6 +4,7 @@
 //! program sees exactly what the user's terminal sends. For that to be correct the
 //! outer terminal mirrors the program's input modes (app cursor, bracketed paste…).
 
+mod asks;
 mod avatar;
 mod backlog;
 mod batch;
@@ -475,6 +476,8 @@ struct App {
     /// Tab mode: the next key acts on the attached tab (split, rename, …) rather
     /// than going to the program.
     tab_mode: bool,
+    /// What an agent asks you to accept, open to read and answer.
+    ask: Option<asks::Dialog>,
     /// The tab attached before this one, for Alt-p.
     previous: Option<SessionId>,
     /// The section page you attached from, set aside until you come home, so
@@ -714,6 +717,7 @@ impl App {
             new_proposals: ping::Proposals::default(),
             partial: Vec::new(),
             tab_mode: false,
+            ask: None,
             previous: None,
             parked: None,
             g_pending: false,
@@ -1116,6 +1120,9 @@ impl App {
         }
         if self.help {
             return self.help_input(bytes).await;
+        }
+        if self.ask.is_some() {
+            return self.ask_input(bytes).await;
         }
         let Some(bytes) = self.keys_asked(bytes).await else {
             return;
@@ -2027,6 +2034,13 @@ impl App {
                     }
                     return;
                 }
+                // What the agent here asks you to accept, to read. It goes before a
+                // toast's proposal: one that pops as you press it is never accepted.
+                b"a" if self.ask_row() => {
+                    self.tab_mode = false;
+                    self.open_ask_here().await;
+                    return;
+                }
                 // The backlog proposal on the toast, answered without leaving.
                 b"a" | b"x" => {
                     self.tab_mode = false;
@@ -2114,7 +2128,8 @@ impl App {
         // pasted line break mustn't end it.
         let want = self.backlog.as_ref().is_some_and(|p| p.typing.is_some())
             || self.searching()
-            || self.composing();
+            || self.composing()
+            || self.noting_ask();
         let program = self.view.as_ref().is_some_and(|v| v.modes.bracketed_paste);
         let Some(final_byte) = paste_change(want, self.paste_forced, program) else {
             return;
@@ -2129,6 +2144,9 @@ impl App {
     fn draw_session_bar(&self, frame: &mut ratatui::Frame, view: &Attached, body: Rect, bar: Rect) {
         self.bar_cols.set(bar.width);
         let panel = style::Style::new().bg(self.settings.theme.panel);
+        if self.ask_row() && bar.y > body.y {
+            self.draw_ask_row(frame, Rect::new(body.x, bar.y - 1, body.width, 1));
+        }
         // A toast takes its own row over the bar for its few seconds, never the
         // bar's own line, which it would push off (rule 9, backlog #203).
         if let Some(toast) = self.toast()
@@ -3721,6 +3739,13 @@ impl App {
         if m.kind == MouseKind::Press && self.screen().is_ok_and(|s| m.y == s.rows) {
             return self.bar_click(m.x).await;
         }
+        if m.kind == MouseKind::Press
+            && self.ask_row()
+            && self.screen().is_ok_and(|s| m.y + 1 == s.rows)
+        {
+            self.open_ask_here().await;
+            return;
+        }
         let tabs = self.tabs_area();
         let on_strip = tabs.filter(|tabs| tabs.contains(Position::new(m.x, m.y)));
         // On the rail it opens; anywhere else it shuts.
@@ -4120,6 +4145,7 @@ impl App {
             || self.keys_page.is_some()
             || self.web_page.is_some()
             || self.conn_page.is_some()
+            || self.ask.is_some()
     }
 
     /// Whether `,` and `?` are the app's over the open page: it isn't being typed
@@ -4230,6 +4256,9 @@ impl App {
     fn typing_text(&self) -> bool {
         if self.switcher.is_some() {
             return true;
+        }
+        if self.ask.is_some() {
+            return self.noting_ask();
         }
         if self.settings_cursor.is_some() || self.needing_over() {
             return false;
@@ -4518,6 +4547,7 @@ impl App {
             rows.iter()
                 .filter(|(k, _)| match *k {
                     "I" => on_item,
+                    "a" => self.ask_row(),
                     "f F" => in_feature && in_flow,
                     "f" => in_feature && !in_flow,
                     "F" => in_flow && !in_feature,
@@ -4540,6 +4570,7 @@ impl App {
             (
                 "In this session".to_string(),
                 own(&[
+                    ("a", "read what waits to be accepted"),
                     ("s v", "split below · beside"),
                     ("z", "zoom"),
                     ("p", "pane menu"),
@@ -5491,6 +5522,9 @@ impl App {
     async fn open_move(&mut self, i: usize) {
         use valkyrie_proto::Door;
         let Some(m) = self.moves.get(i) else { return };
+        if let Some(of) = m.ask.as_ref().map(|a| a.of) {
+            return self.open_ask(of).await;
+        }
         match m.door.clone() {
             Door::Session { id } => self.attach(id).await,
             Door::Pr { url } => self.open_url(&url),
@@ -5511,6 +5545,10 @@ impl App {
         let Some(m) = self.moves.get(i).cloned() else {
             return;
         };
+        // Read first: it's accepted in there.
+        if m.ask.is_some() {
+            return self.open_move(i).await;
+        }
         let said = match (m.kind, &m.door) {
             (MoveKind::Approve, Door::Doc { id }) => {
                 match self
@@ -8547,6 +8585,7 @@ impl App {
                 page.flags = flags;
             }
             self.restore(anchor);
+            self.asks_pushed();
             return Ok(true);
         }
         let session = match &msg {
@@ -8661,6 +8700,7 @@ impl App {
                     let (whole, tabs) = self.split_tabs(body);
                     let (main, docs_area) = self.beside_split(whole);
                     let cursor = !self.tab_mode
+                        && self.ask.is_none()
                         && self.renaming.is_none()
                         && self.menu.is_none()
                         && self.reviewing.is_none()
@@ -8820,6 +8860,7 @@ impl App {
                 dim(frame, area, t);
                 page.draw(frame, t, now_ms());
             }
+            self.draw_ask(frame);
             self.draw_switcher(frame);
         }
         let mut shown = keysheet::finish(frame);
@@ -8942,10 +8983,14 @@ impl App {
         if self.view.is_none() {
             return Some("b open".into());
         }
-        if self.tab_mode {
-            return Some(format!("a accept #{id} · x decline · b open"));
-        }
         let tabs = self.settings.keys.get(Action::Tabs)?.label();
+        // `a` reads what the agent here asks for.
+        match (self.ask_row(), self.tab_mode) {
+            (true, true) => return Some("x decline · b open".into()),
+            (true, false) => return Some(format!("{tabs} x decline · b open")),
+            (false, true) => return Some(format!("a accept #{id} · x decline · b open")),
+            (false, false) => {}
+        }
         Some(format!("{tabs} a accept #{id} · x decline"))
     }
 
@@ -10554,6 +10599,11 @@ impl App {
 
     /// The body split into the session's area and, when shown, the tab strip's.
     fn split_tabs(&self, body: Rect) -> (Rect, Option<Rect>) {
+        // An ask's line has the last row, so it hides nothing of the program's.
+        let body = Rect {
+            height: body.height.saturating_sub(self.ask_row().into()),
+            ..body
+        };
         let side = |at| Layout::horizontal(at).areas::<2>(body);
         let width = match (self.rail(), self.settings.minimal_tabs) {
             (true, _) => RAIL_WIDTH,
@@ -12357,6 +12407,9 @@ fn move_row(
 /// What Enter on a move opens, for its hint.
 fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
     use valkyrie_proto::{Door, MoveKind};
+    if let Some(ask) = &m.ask {
+        return asks::reads(ask.of);
+    }
     match m.door {
         Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
         Door::Pr { .. } => "open PR",
@@ -12372,6 +12425,9 @@ fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
 /// What `a` does on a move, when the Inbox can do it itself.
 fn move_verb(m: &valkyrie_proto::Move) -> Option<&'static str> {
     use valkyrie_proto::{Door, MoveKind};
+    if m.ask.is_some() {
+        return None;
+    }
     match (m.kind, &m.door) {
         (MoveKind::Approve, Door::Doc { .. }) => Some("approve"),
         (MoveKind::Ship, Door::Item { .. }) => Some("ship"),
@@ -14349,6 +14405,17 @@ mod tests {
                             info: Box::new(chat),
                         }
                     }
+                    ClientMsg::ReadAsk { of, .. } => Reply::Ask {
+                        shown: Box::new(asks::tests::fake(of, "m1")),
+                    },
+                    // It changed since it was read as `m1`.
+                    ClientMsg::AnswerAsk { of, mark, .. } => {
+                        let changed = (mark == "m1").then(|| asks::tests::fake(of, "m2"));
+                        Reply::AskAnswered {
+                            note: changed.is_none().then(|| "claude is being told.".into()),
+                            changed: changed.map(Box::new),
+                        }
+                    }
                     ClientMsg::ItemSteps { .. } => Reply::ItemSteps {
                         steps: vec![valkyrie_proto::WorkStep {
                             id: 1,
@@ -15132,6 +15199,16 @@ mod tests {
         let toast = app.toast().unwrap();
         let hint = app.toast_hint(toast).unwrap();
         assert!(hint.ends_with("a accept #3 · x decline"), "{hint}");
+        // With something to accept in this session, `a` reads that, and says so: a
+        // toast that pops as you press it accepts nothing (backlog #745).
+        let of = valkyrie_proto::AskOf::Item { id: 9 };
+        app.moves = vec![asks::tests::asks(of, "accept #9", 1)];
+        let hint = app.toast_hint(app.toast().unwrap()).unwrap();
+        assert!(
+            hint.ends_with("x decline · b open") && !hint.contains("accept"),
+            "{hint}"
+        );
+        app.moves.clear();
         app.on_keys(vec![TABS_KEY, b'b']).await;
         let rows = app.backlog_rows();
         let cursor = app.backlog.as_ref().expect("the backlog opened").cursor;

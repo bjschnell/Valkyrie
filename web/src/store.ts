@@ -7,6 +7,8 @@ import type { Mismatch } from "./lib/protocol";
 import { termColors } from "./lib/theme";
 import { glide, moved } from "./lib/glide";
 import type {
+  AskOf,
+  AskShown,
   ChatSettings,
   ContextProfile,
   CloseAct,
@@ -264,6 +266,8 @@ export interface State {
   } | null;
   /** The backlog card to open and scroll to, once, when the backlog shows. */
   focusItem: number | null;
+  /** The ask opened from Needs you (`askKey`), shown first in its session (#745). */
+  askPicked: string | null;
   /** What to pick and scroll to, once, when Flow shows: an item, and the session it was
    * opened from (#752). */
   focusFlow: { item: number; session: number } | null;
@@ -319,6 +323,7 @@ export const useApp = create<State>(() => ({
   pressed: null,
   toast: null,
   focusItem: null,
+  askPicked: null,
   focusFlow: null,
   now: Date.now(),
   push: "unknown",
@@ -363,6 +368,8 @@ const NO_ITEMS: Item[] = [];
 const NO_DECISIONS: Decision[] = [];
 const NO_LAUNCHES: LaunchOffer[] = [];
 const NO_SESSIONS: SessionInfo[] = [];
+const NO_MOVES: Move[] = [];
+export const movesOn = (s: State, host: string): Move[] => (host === HOME ? s.moves : (s.hosts[host]?.moves ?? NO_MOVES));
 export const itemsOn = (s: State, host: string): Item[] => (host === HOME ? s.items : (s.hosts[host]?.items ?? NO_ITEMS));
 export const proposalsOn = (s: State, host: string): Decision[] =>
   host === HOME ? s.proposals : (s.hosts[host]?.proposals ?? NO_DECISIONS);
@@ -2518,6 +2525,21 @@ export async function answerMockup(id: number, step: number, approved: boolean, 
   const reply = await need(host).request({ t: "answer_step", id, step, approved, comment });
   if (reply.t !== "item") throw new Error("unexpected reply");
   return reply.note ?? "";
+}
+
+/** What an ask (#745) would have you accept, as it is now. */
+export async function readAsk(of: AskOf, host: string = HOME): Promise<AskShown> {
+  const reply = await need(host).request({ t: "read_ask", of });
+  if (reply.t !== "ask") throw new Error("unexpected reply");
+  return reply.shown;
+}
+
+/** Your answer to the ask you read as `mark`: how its agent hears of it, or the ask as
+ * it is now, where that changed and so nothing was answered. */
+export async function answerAsk(of: AskOf, mark: string, accept: boolean, comment: string, host: string = HOME): Promise<{ note: string; changed: AskShown | null }> {
+  const reply = await need(host).request({ t: "answer_ask", of, mark, accept, comment });
+  if (reply.t !== "ask_answered") throw new Error("unexpected reply");
+  return { note: reply.note ?? "", changed: reply.changed ?? null };
 }
 
 /** An image one of an item's steps kept, by its stored name, for an `<img>`. */

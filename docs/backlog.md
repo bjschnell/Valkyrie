@@ -88,6 +88,26 @@ often passes, so look at the output.
 - When an agent on a bug stops after changing something, it's asked for what's missing: each
   step once per item, and not when it ended on a question.
 
+### When an agent asks you to accept something
+
+An agent that needs an item, a draft intent or a plan accepted asks for it where it works,
+with `valk todo ask N` or `valk doc ask N`. One that tries to start an item you haven't
+accepted is refused, and that becomes the ask. You read the thing itself there and answer:
+
+- **On the web and a phone** it's a card over the message box, with **Accept** and **Not
+  yet**. It folds to a line while you write. Over a desktop's terminal it's in the corner.
+- **In the TUI** it's a line over the status bar. `^\ a` opens it: `a` accepts, `d` says not
+  yet. It never opens by itself.
+- **In Needs you** it's one row, which opens the same card. Answer in either place, or on the
+  item's own card, and it's gone from both.
+
+You accept what was on screen. If the agent changed it since, nothing is accepted and you
+get the new version. **Not yet** drops nothing: its agent hears it, with your note if you
+write one, and the row stays away until the thing changes or the agent asks again. Accepting
+doesn't start an item. Its agent hears your yes and goes on. Only you can answer: any
+agent is refused, an orchestrator too. What an agent files in passing isn't an ask. It waits
+in the tray as before. One session has at most five asks waiting.
+
 **A new screen or layout** goes mockup, your yes, build, before and after screenshots. An
 agent records a mockup with every picture in one go (`valk todo step mockup --image
 desktop=a.png --image phone=b.png`, or `--link <url>`). It waits for you as one row in
@@ -271,8 +291,9 @@ item down in stay as they are, above it, and an item without an intent works as 
 - **It goes in the brief** of the agent you start on the item, on a piece of it, and of the
   one that reviews its pull request.
 - **An agent's intent is a draft** until you accept it. No brief has it, and other agents
-  see that one waits, not what it says. It's a row in Needs you, which opens the item to
-  read. Then **Accept intent**, **Edit intent** (saving accepts it as you wrote it) or
+  see that one waits, not what it says. It's a row in Needs you, which opens it
+  [where its agent asks](#when-an-agent-asks-you-to-accept-something). On its
+  card there's **Accept intent**, **Edit intent** (saving accepts it as you wrote it) or
   **Discard intent**; in the TUI `a`, `I`, and `D` twice. If the agent changed it after
   you read it, Valkyrie refuses and shows you the new one.
 - **It can change during the build.** Tell the agent "oh, and also..." and, when that changes
