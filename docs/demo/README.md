@@ -8,6 +8,7 @@ sessions, and `frames.py` turns them into a looping GIF with a caption under eac
 frame. To change it, edit the test or the captions, then:
 
 ```sh
+mkdir -p /tmp/valk-frames
 VALK_SNAPSHOT_DIR=/tmp/valk-frames cargo test -p valkyrie-tui --lib demo_walks
 python3 docs/demo/frames.py /tmp/valk-frames docs/images/demo.gif
 ```
@@ -22,9 +23,26 @@ real recording can replace it later.
 `home_screen_renders_queue_sessions_and_preview`:
 
 ```sh
+mkdir -p /tmp/valk-frames
 VALK_SNAPSHOT_DIR=/tmp/valk-frames cargo test -p valkyrie-tui --lib home_screen_renders_queue
 python3 docs/demo/themes.py /tmp/valk-frames docs/images/themes.png
 ```
+
+## The desktop screenshots
+
+`docs/images/web-*.png` are the built web app in headless Chromium at desktop size.
+`desktop.mjs` stands in for the daemon, as `phone.mjs` below does (they share
+`harness.mjs`), with one made-up web shop, so every picture tells the same story.
+`mockup.html` is the mockup its item #25 shows. After a web change:
+
+```sh
+cd web && npm run build
+npm i --no-save playwright && npx playwright install chromium
+node ../docs/demo/desktop.mjs ../docs/images            # all of them
+node ../docs/demo/desktop.mjs ../docs/images flow chat  # or some, by name
+```
+
+It stops if a screen doesn't show what its picture is of. It needs ImageMagick too.
 
 ## The phone screenshots
 
