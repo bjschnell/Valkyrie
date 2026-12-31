@@ -98,7 +98,8 @@ brief of the item's next launch.
 - **Answer it** where its row opens it. In the web app and on a phone the pictures and links
   are on the item, with **Approve mockup** and **Ask for changes** at its foot; Approve
   works once every picture has loaded. In the TUI `v` opens them, then `a` approves and `C`
-  asks for changes. A terminal can't show pictures, so over SSH, answer in the web app.
+  asks for changes. A terminal can't show pictures, so over SSH or with no desktop, answer in
+  the web app.
 - **One yes at a time.** `a` in the TUI takes the item, then its draft intent, then the
   mockup, and the footer names the next. One answer covers every mockup since your last.
 - An agent on an item is told once, as it starts, that the screen needs a mockup. What
