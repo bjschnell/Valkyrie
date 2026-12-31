@@ -948,6 +948,17 @@ impl Page {
         groups
     }
 
+    /// Puts the cursor on item `id` in Flow's `rows`: on `session`'s own tile, where the
+    /// item has one for each agent on it.
+    pub(crate) fn show_in_flow(&mut self, id: u32, session: SessionId, rows: &[(Lane, Item)]) {
+        let of = |(l, i): &(Lane, Item)| *l != Lane::Agent && i.id == id;
+        let own = rows
+            .iter()
+            .position(|r| self.tiles && of(r) && r.1.sessions.last() == Some(&session));
+        self.cursor = own.or_else(|| rows.iter().position(of)).unwrap_or(0);
+        self.on_tile = rows.get(self.cursor).map(crate::tiles::name_of);
+    }
+
     /// Keeps the cursor on its tile as `rows` move under it.
     pub(crate) fn follow_tile(&mut self, rows: &[(Lane, Item)]) {
         if self.filter != Filter::Flow || !self.tiles {

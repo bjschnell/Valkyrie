@@ -119,6 +119,10 @@ export function flow(seen: Seen): Panel[] {
   return [...heads, ...singles.map((i) => panel("single", i, [i], seen))];
 }
 
+/** Whether `item` is under way and Flow draws it: not a piece of a closed feature. */
+export const inFlow = (item: Item, seen: Seen): boolean =>
+  inFlight(item) && flow(seen).some((p) => (p.kind === "feature" && p.root.id === item.id) || p.branches.some((b) => b.item.id === item.id));
+
 /** How long a resting orchestrator has to pick up what a piece left before it's the
  * user's: past the five minutes a question of its own holds its news back. */
 const TAKES_MS = 6 * 60_000;

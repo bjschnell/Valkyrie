@@ -47,13 +47,37 @@ describe("a session's work", () => {
     await page.user.click(screen.getByRole("button", { name: /#6/ }));
     expect(page.hash()).toBe("#/backlog/6");
     await page.user.click(screen.getByRole("button", { name: /part of/ }));
-    expect(page.hash()).toBe("#/backlog/1");
+    // Its feature has a page of its own (#752).
+    expect(page.hash()).toBe("#/work/features/1");
     const kept = page.local.getItem("valk.sessionWork.open");
     expect(kept).toBe("1");
     await page.turn(<p />);
     const { SessionWork } = await import("./SessionWork");
     await page.turn(<SessionWork session={1} />);
     expect(rows()).toHaveLength(4);
+  });
+
+  const inFlow = () => screen.queryByRole("button", { name: "See in Flow" });
+  it("offers Flow only for an item under way (#752)", async () => {
+    // Merged and not shipped is still in Flow; so is a feature with its orchestrator.
+    for (const items of [[mine()], [mine({ pr_merged: true })], [mine(), at(5, { parent: 4 })]]) {
+      await open({ items });
+      expect(inFlow()).toBeTruthy();
+      closePage();
+    }
+    for (const items of [
+      [mine({ status: "shipped" })],
+      [mine({ status: "dropped" })],
+      [at(7, { filed_by: [1, 1] })],
+      // Flow leaves out a closed feature's pieces.
+      [at(1, { status: "shipped" }), mine({ parent: 1 })],
+    ]) {
+      await open({ items });
+      expect(document.querySelector(".work")).toBeTruthy();
+      expect(inFlow()).toBeNull();
+      closePage();
+    }
+    await open({ items: [mine()] });
   });
 
   it("goes by keys once open", async () => {
@@ -87,6 +111,9 @@ describe("a session's work", () => {
     await page.pass();
     await page.user.click(screen.getByRole("button", { name: /related/ }));
     expect(page.hash()).toBe("#/backlog/6@box");
+    // Flow shows the picked machine's.
+    await page.user.click(screen.getByRole("button", { name: "See in Flow" }));
+    expect([page.hash(), page.store.useApp.getState().picked]).toEqual(["#/work", "box"]);
   });
 
   describe("closing it", () => {

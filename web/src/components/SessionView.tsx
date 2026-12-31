@@ -28,6 +28,7 @@ import type { TermLink } from "../lib/termLinks";
 import { SessionDocs, type Reading } from "./SessionDocs";
 import { useShots } from "./SessionPictures";
 import { SessionDiff } from "./SessionDiff";
+import { BackTo } from "./BackTo";
 import { SessionWork } from "./SessionWork";
 import { ReentryCard } from "./ReentryCard";
 import { Slot } from "../lib/slot";
@@ -325,10 +326,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
     <div className="page session">
       <header className="topbar">
         {origin && desktop ? (
-          <button className="icon-btn back-to" aria-label={`Back to ${origin.label}`} title={`Back to ${origin.label} (q)`} onClick={() => goBack(origin)}>
-            <Back />
-            <span>{origin.label}</span>
-          </button>
+          <BackTo origin={origin} />
         ) : (
           <button className="icon-btn" aria-label="Back" onClick={() => (!wide && history.length > 1 ? history.back() : (location.hash = isChat ? HASH.chat : "#/"))}>
             <Back />

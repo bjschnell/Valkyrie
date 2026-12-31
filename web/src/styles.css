@@ -2194,6 +2194,28 @@ html.with-tabs .offline-banner {
   font: var(--type-label);
 }
 
+.work-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Quiet: a way elsewhere, on the item's own line. */
+.work-flow {
+  flex: none;
+  min-height: 0;
+  padding: var(--space-1) 0;
+  font: var(--type-label);
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  /* Tall enough for a thumb, without making the line taller. */
+  .work-flow {
+    padding-block: var(--space-3);
+    margin-block: calc(-1 * var(--space-2));
+  }
+}
+
 .work-rows {
   list-style: none;
   margin: 0;

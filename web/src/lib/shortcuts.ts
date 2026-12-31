@@ -153,7 +153,7 @@ export const PAGE_KEYS = {
     Escape: "Close it, then clear the search",
     n: "Write an item down",
     a: "Write an item down",
-    q: "Back to Home",
+    q: "Back to Home, or to the session that led here",
   },
   work: {
     j: "Pick the next, previous one",
@@ -165,7 +165,7 @@ export const PAGE_KEYS = {
     t: "In Flow, tiles or rows",
     n: "Write an item down",
     a: "Write an item down",
-    q: "Back to Home",
+    q: "Back to Home, or to the session that led here",
   },
   decisions: {
     j: "Pick the next, previous one",

@@ -264,6 +264,9 @@ export interface State {
   } | null;
   /** The backlog card to open and scroll to, once, when the backlog shows. */
   focusItem: number | null;
+  /** What to pick and scroll to, once, when Flow shows: an item, and the session it was
+   * opened from (#752). */
+  focusFlow: { item: number; session: number } | null;
   now: number;
   push: PushState;
   /** Turning notifications on: the browser's push service can take a while. */
@@ -316,6 +319,7 @@ export const useApp = create<State>(() => ({
   pressed: null,
   toast: null,
   focusItem: null,
+  focusFlow: null,
   now: Date.now(),
   push: "unknown",
   pushBusy: false,

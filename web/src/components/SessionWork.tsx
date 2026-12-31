@@ -1,10 +1,10 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { bootOn, closeOut, itemsOn, sessionsOn, useApp } from "../store";
+import { bootOn, closeOut, itemsOn, pickHost, sessionsOn, useApp } from "../store";
 import { HOME } from "../lib/fleet";
-import { itemHash } from "../lib/routes";
-import { leaveClosed, useOrigin } from "../lib/origin";
+import { HASH, featureHash, itemHash } from "../lib/routes";
+import { leadTo, leaveClosed, useOrigin } from "../lib/origin";
 import { sessionWork, workLeft, workTally } from "../lib/backlog";
-import { flagsIn, workState } from "../lib/flow";
+import { flagsIn, inFlow, workState } from "../lib/flow";
 import { closeOut as offered } from "../lib/wrap";
 import type { CloseAct, Item, QueueItem, SessionInfo } from "../proto";
 
@@ -39,9 +39,13 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   const boot = useApp((s) => bootOn(s, host));
   const queue = useApp((s) => (host === HOME ? s.queue : (s.hosts[host]?.queue ?? NO_QUEUE)));
   const flags = useMemo(() => flagsIn(queue), [queue]);
-  const openItem = (item: Item) => (location.hash = itemHash(item.id, host));
   const work = useMemo(() => sessionWork(items, boot, session), [items, boot, session]);
   const info = sessions.find((s) => s.id === session);
+  // Only an item under way has a place in Flow. Its pull request's checks don't change that.
+  const flowing = useMemo(
+    () => !!work.item && inFlow(work.item, { items, sessions, boot, flags, prs: [], now: Date.now() }),
+    [work, items, sessions, boot, flags],
+  );
   const [open, setOpen] = useState(keptOpen);
   const list = useRef<HTMLUListElement>(null);
   if (!work.item && work.rows.length === 0) return null;
@@ -49,6 +53,20 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
   const toggle = () => {
     keepOpen(!open);
     setOpen(!open);
+  };
+  // Each page this leads to has its way back here (#752).
+  const lead = (hash: string) =>
+    leadTo(hash, { hash: location.hash, label: info?.name ?? `Session ${session}`, section: info?.kind === "chat" ? "chat" : "inbox", direct: true });
+  const openItem = (item: Item) => lead(itemHash(item.id, host));
+  // Flow and Features show the picked machine's work.
+  const openFeature = (item: Item) => {
+    pickHost(host);
+    lead(featureHash(item.id));
+  };
+  const seeInFlow = (item: Item) => {
+    pickHost(host);
+    useApp.setState({ focusFlow: { item: item.id, session } });
+    lead(HASH.flow);
   };
   const left = workLeft(work);
   const clear = left === 0 && (!work.item || done(work.item));
@@ -70,27 +88,34 @@ export function SessionWork({ session, host = HOME }: { session: number; host?: 
 
   return (
     <section className="work" aria-label="Work in this session">
-      <button className="work-head" aria-expanded={open} onClick={toggle}>
-        {work.item ? (
-          <>
-            <span className="work-no">#{work.item.number}</span>
-            <span className="work-title">{work.item.title}</span>
-            {head && <span className={`work-state state-${head.state}`}>{head.word}</span>}
-          </>
-        ) : (
-          <span className="work-title">Filed in this session</span>
+      <div className="work-line">
+        <button className="work-head" aria-expanded={open} onClick={toggle}>
+          {work.item ? (
+            <>
+              <span className="work-no">#{work.item.number}</span>
+              <span className="work-title">{work.item.title}</span>
+              {head && <span className={`work-state state-${head.state}`}>{head.word}</span>}
+            </>
+          ) : (
+            <span className="work-title">Filed in this session</span>
+          )}
+          <span className={`work-tally ${clear ? "state-review_ready" : ""}`}>{workTally(work)}</span>
+          <span className="work-caret" aria-hidden>
+            {open ? "▾" : "▸"}
+          </span>
+        </button>
+        {flowing && (
+          <button className="ghost work-flow" onClick={() => seeInFlow(work.item!)}>
+            See in Flow
+          </button>
         )}
-        <span className={`work-tally ${clear ? "state-review_ready" : ""}`}>{workTally(work)}</span>
-        <span className="work-caret" aria-hidden>
-          {open ? "▾" : "▸"}
-        </span>
-      </button>
+      </div>
       {info && <CloseOutBar key={info.id} session={info} host={host} />}
       {open && (
         <ul className="work-rows" ref={list} onKeyDown={keys}>
           {work.parent && (
             <li>
-              <button className="work-row" onClick={() => openItem(work.parent!)}>
+              <button className="work-row" onClick={() => openFeature(work.parent!)}>
                 <span className="work-role">part of</span>
                 <span className="work-no">#{work.parent.number}</span>
                 <span className="work-title">{work.parent.title}</span>

@@ -27,7 +27,7 @@ import { useSectionKeys } from "./lib/sectionKeys";
 import { showNeeds, showPage } from "./lib/badge";
 import { findItem, itemAddress } from "./lib/itemLink";
 import { pageName } from "./lib/pageName";
-import { OriginContext, stamp, stamped, type Origin } from "./lib/origin";
+import { OriginContext, stamp, stamped, takeLed, type Origin } from "./lib/origin";
 import { isRecord, RecordCard, useAttention, type RecordItem } from "./components/Attention";
 import { needsCount, unblocking } from "./lib/attention";
 import { atWork, needing, nobody, step, type Run } from "./lib/needing";
@@ -205,7 +205,8 @@ export function App() {
   const token = useApp((s) => s.token);
   const status = useApp((s) => s.status);
   const [raw, setAt] = useState(route);
-  // Where the open session was opened, when that wasn't Home (#749).
+  // Where the open session was opened, when that wasn't Home (#749), or the session
+  // that led to the page open (#752).
   const [origin, setOrigin] = useState<Origin | null>(null);
   const originRef = useRef(origin);
   // An item's address has its number (#725): which item that is, its host's items say.
@@ -262,8 +263,12 @@ export function App() {
       const next = route();
       const from = atRef.current;
       let opened: Origin | null = null;
-      if (onSession(next)) {
-        const kept = stamped();
+      const led = takeLed();
+      const kept = stamped();
+      if (!onSession(next)) {
+        opened = kept ?? led;
+        if (!kept && led) stamp(led);
+      } else {
         // From one session to the next, or to its changes, it's still where you opened the first.
         if (kept !== undefined) opened = kept;
         else if (onSession(from)) opened = originRef.current && { ...originRef.current, direct: false };
@@ -547,7 +552,7 @@ export function App() {
   }, [rail, tabs, at.page]);
   const chrome = (
     <>
-      {rail && <Rail at={origin?.section ?? navKey(at)} />}
+      {rail && <Rail at={(onSession(at) && origin?.section) || navKey(at)} />}
       {tabs && <TabBar at={navKey(at)} />}
       {palette && <Palette onClose={closePalette} onShortcuts={openSheet} />}
       {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page === "chat-past" ? "chat" : at.page === "decisions" && at.shelf === "check-up" ? "decision-review" : at.page === "item" && wide && at.id !== null && !at.edit ? "backlog" : at.page} onClose={closeSheet} />}
@@ -588,10 +593,10 @@ export function App() {
   // An item opens in a panel beside the backlog's board when there's room (#252, #723).
   if (wide && (at.page === "backlog" || at.page === "item")) {
     return (
-      <>
+      <OriginContext value={origin}>
         <Backlog panel={at.page === "item" ? { id: at.id, host: at.host, edit: at.edit ?? false } : null} />
         {chrome}
-      </>
+      </OriginContext>
     );
   }
   return (
