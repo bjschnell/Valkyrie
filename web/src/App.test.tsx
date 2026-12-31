@@ -375,10 +375,12 @@ describe("where a session was opened (#749)", () => {
   });
 
   it("from Home keeps the list beside it, and goes Home", async () => {
-    await from("#/new");
+    // Nothing waits: Home would open a waiting session by itself (#248).
+    await from("#/new", { queue: [] });
     expect(pane()!.querySelector(".session")).toBeTruthy();
     expect(section()).toBe("Home");
     await page.press("q");
+    await settle();
     expect(page.hash()).toBe("#/");
   });
 

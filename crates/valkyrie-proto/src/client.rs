@@ -835,6 +835,51 @@ impl Client {
         }
     }
 
+    /// Shows `show` in session `id`; everything shown in it, newest first.
+    pub async fn show_pictures(
+        &self,
+        id: crate::SessionId,
+        show: Vec<crate::NewPicture>,
+    ) -> Result<Vec<crate::Picture>> {
+        match self
+            .request(|req| ClientMsg::ShowPictures {
+                req,
+                session: id,
+                show,
+            })
+            .await?
+        {
+            Reply::Pictures { pictures } => Ok(pictures),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// What was shown in session `id`, newest first.
+    pub async fn pictures(&self, id: crate::SessionId) -> Result<Vec<crate::Picture>> {
+        match self
+            .request(|req| ClientMsg::Pictures { req, session: id })
+            .await?
+        {
+            Reply::Pictures { pictures } => Ok(pictures),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
+    /// The path of a picture's or page's copy, on the daemon's machine.
+    pub async fn picture_file(
+        &self,
+        session: crate::SessionId,
+        id: u32,
+    ) -> Result<std::path::PathBuf> {
+        match self
+            .request(|req| ClientMsg::PictureFile { req, session, id })
+            .await?
+        {
+            Reply::Text { text } => Ok(text.into()),
+            other => bail!("unexpected reply: {other:?}"),
+        }
+    }
+
     /// The docs session `id` wrote, newest first (backlog #311). Listing them
     /// marks nothing read.
     pub async fn session_docs(&self, id: crate::SessionId) -> Result<crate::DocsListing> {

@@ -2189,7 +2189,7 @@ fn mcp_serves_and_proposes_decisions() {
         .collect();
     assert_eq!(replies.len(), 9, "{replies:?}");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "valkyrie");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 20);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 21);
     let text = |i: usize| {
         replies[i]["result"]["content"][0]["text"]
             .as_str()

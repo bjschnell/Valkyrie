@@ -21,7 +21,7 @@ use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, native_pty_system};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
@@ -257,6 +257,9 @@ pub struct SavedSession {
     /// The pull request it's blocked over (backlog #692).
     #[serde(default)]
     blocked_pr: Option<(String, u64)>,
+    /// What each pull request was last flagged with (backlog #302).
+    #[serde(default)]
+    pr_flags: HashMap<String, String>,
     /// What the user typed lately, by prompt number: without it a policy's step
     /// they overrode just before an upgrade reads as handled (backlog #704).
     #[serde(default)]
@@ -402,6 +405,8 @@ struct State {
     scan_due: bool,
     /// The agent's own conversation id, from its hooks, to resume it after a restart.
     conversation: Option<String>,
+    /// The newest picture its agent showed (backlog #744).
+    shown: Option<u32>,
     /// The account a chat started on (backlog #452), as the settings named it.
     account: Option<JobEnv>,
     /// The chat it was moved out of (backlog #497); renumbered on restore.
@@ -464,6 +469,10 @@ struct State {
     /// The pull request it's blocked over and the transition that blocked it: the
     /// PR poll's flag, or a stop `ci-fix` gave up on (`unblock_pr`).
     blocked_pr: Option<(String, u64)>,
+    /// What the PR poll last flagged each pull request with since the session came
+    /// to rest, by URL: with several red, each flag replaces the one before, and
+    /// without this every poll would raise them all again (backlog #302).
+    pr_flags: HashMap<String, String>,
     /// Which live agents in the repository changed the same files as this one
     /// (`overlap`), shown beside its state.
     overlap: Option<String>,
@@ -732,9 +741,11 @@ impl Session {
             flagged: None,
             unflagged: None,
             blocked_pr: None,
+            pr_flags: HashMap::new(),
             overlap: None,
             foreign: Default::default(),
             report: None,
+            shown: None,
             ghost: Default::default(),
             told_fixes: Default::default(),
             wrap: None,
@@ -890,9 +901,11 @@ impl Session {
             flagged: saved.flagged,
             unflagged: saved.unflagged,
             blocked_pr: saved.blocked_pr,
+            pr_flags: saved.pr_flags,
             overlap: None,
             foreign: Default::default(),
             report: None,
+            shown: None,
             ghost: Default::default(),
             told_fixes: Default::default(),
             wrap: saved.wrap,
@@ -1162,6 +1175,7 @@ impl Session {
             flagged: state.flagged.clone(),
             unflagged: state.unflagged.clone(),
             blocked_pr: state.blocked_pr.clone(),
+            pr_flags: state.pr_flags.clone(),
             said: state.said.clone(),
             input: self
                 .input
@@ -1842,11 +1856,13 @@ impl Session {
         let status = state.tracker.status().clone();
         let idle = matches!(status.state, AgentState::Idle | AgentState::ReviewReady);
         // Still showing the poll's own flag (nobody has prompted it since), now
-        // with another reason: CI went green and main moved, say.
+        // with another reason: CI went green and main moved, say. Not one it has
+        // shown already, which another pull request's flag then replaced.
         let reflag = status.state == AgentState::Blocked
             && status.summary.is_some()
             && status.summary == state.flagged
-            && state.flagged.as_deref() != Some(summary);
+            && state.flagged.as_deref() != Some(summary)
+            && pr.is_none_or(|url| state.pr_flags.get(url).is_none_or(|s| s != summary));
         if state.exited.is_some() || !(idle || reflag) {
             // Raised by an image that didn't say over which pull request.
             if status.state == AgentState::Blocked
@@ -1869,6 +1885,10 @@ impl Session {
         // A new reason on a flag keeps how it rested before the first.
         if idle {
             state.unflagged = Some(status);
+            state.pr_flags.clear();
+        }
+        if let Some(url) = pr {
+            state.pr_flags.insert(url.to_owned(), summary.to_owned());
         }
         let seq = state.tracker.status().seq;
         state.blocked_pr = pr.map(|url| (url.to_owned(), seq));
@@ -1901,6 +1921,8 @@ impl Session {
     pub fn unblock_pr(&self, url: &str) -> bool {
         let now = now_ms();
         let mut state = self.state.locked();
+        // Red again later, it's news again.
+        state.pr_flags.remove(url);
         blocked_pr(&state) == Some(url) && self.rest_again(&mut state, now)
     }
 
@@ -1914,6 +1936,7 @@ impl Session {
         }
         state.flagged = None;
         state.blocked_pr = None;
+        state.pr_flags.clear();
         // Not `after_change`: this is the rest it already reported, not a new one.
         let status = state.tracker.status().clone();
         state.log(now, "state", json!({"status": status}));
@@ -2806,6 +2829,7 @@ impl Session {
             moved_to: state.moved_to.clone(),
             started_by: state.started_by,
             stand: None,
+            shown: state.shown,
         }
     }
 
@@ -2889,6 +2913,12 @@ impl Session {
         state.report = report;
         drop(state);
         // The queue carries it too.
+        self.changed.notify_one();
+    }
+
+    /// Its agent showed a picture, the newest of them `id`: open lists ask again.
+    pub fn set_shown(&self, id: u32) {
+        self.state.locked().shown = Some(id);
         self.changed.notify_one();
     }
 

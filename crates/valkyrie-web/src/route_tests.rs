@@ -54,6 +54,14 @@ const WEB: &[(&str, Wants)] = &[
         Device("GET", "/api/step-image/1/1-1.png", ""),
     ),
     (
+        "/api/picture/{session}/{id}",
+        Device("GET", "/api/picture/1/1", ""),
+    ),
+    (
+        "/picture-frame",
+        Anyone("an empty page: the app writes into it what a device's token got"),
+    ),
+    (
         "/api/upload",
         Device("POST", "/api/upload?name=a.txt", "hi"),
     ),
@@ -81,6 +89,10 @@ const WEB: &[(&str, Wants)] = &[
         Device("GET", "/hosts/box/api/step-image/1/1-1.png", ""),
     ),
     (
+        "/hosts/{host}/api/picture/{session}/{id}",
+        Device("GET", "/hosts/box/api/picture/1/1", ""),
+    ),
+    (
         "/hosts/{name}/api/upload",
         Device("POST", "/hosts/box/api/upload?name=a", "hi"),
     ),
@@ -98,6 +110,10 @@ const HOST: &[(&str, Wants)] = &[
     (
         "/api/step-image/{item}/{name}",
         Device("GET", "/api/step-image/1/1-1.png", ""),
+    ),
+    (
+        "/api/picture/{session}/{id}",
+        Device("GET", "/api/picture/1/1", ""),
     ),
     (
         "/api/upload",
@@ -527,6 +543,56 @@ async fn a_phone_sees_a_steps_image_and_nothing_else() {
     assert_eq!(of("/api/step-image/4/3-1.png").await, 404, "gone");
     assert_eq!(of("/api/step-image/4/steps.jsonl").await, 404);
     assert_eq!(of("/api/step-image/x/1-1.png").await, 400);
+}
+
+/// What an agent showed (#744): a page goes out as text, never as a page.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_page_an_agent_showed_is_text_until_the_frame_runs_it() {
+    use crate::bridge_tests::Daemon;
+    let (at, app, auth) = phone("routespicture").await;
+    let dir = app.pastes.with_file_name("pictures");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("1"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(dir.join("2"), b"<script>x()</script>").unwrap();
+    let _daemon = Daemon::start(&app, Vec::new(), move |m| {
+        (m["t"] == "picture_file" && m["session"] == 4).then(|| valkyrie_proto::Reply::Text {
+            text: dir.join(m["id"].to_string()).display().to_string(),
+        })
+    });
+    assert_eq!(get_req(at, "/api/picture/4/1", &auth).await.0, 200);
+    let page = get_req(at, "/api/picture/4/2", &auth).await;
+    assert_eq!((page.0, &*page.1), (200, "<script>x()</script>"));
+    assert_eq!(get_req(at, "/api/picture/4/3", &auth).await.0, 404, "gone");
+    assert_eq!(get_req(at, "/api/picture/5/1", &auth).await.0, 404);
+    let sent = crate::theme_response("page.txt", Vec::new());
+    assert_eq!(sent.headers()["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(sent.headers()["x-content-type-options"], "nosniff");
+}
+
+/// The frame a page runs in: an origin of its own, no network, only in the app.
+#[tokio::test]
+async fn the_picture_frame_shares_nothing_with_the_app() {
+    let res = crate::picture_frame().await;
+    assert_eq!(res.headers()["content-type"], "text/html; charset=utf-8");
+    let policy = res.headers()["content-security-policy"].to_str().unwrap();
+    for has in [
+        "sandbox allow-scripts",
+        "default-src 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'self'",
+    ] {
+        assert!(policy.contains(has), "{policy}");
+    }
+    for not in [
+        "same-origin",
+        "top-navigation",
+        "popups",
+        "http",
+        "connect-src",
+    ] {
+        assert!(!policy.contains(not), "{not} in {policy}");
+    }
 }
 
 /// What `valk web pair` prints opens a code a phone can use.

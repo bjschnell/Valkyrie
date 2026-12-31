@@ -31,6 +31,7 @@ pub mod model;
 pub mod moves;
 pub mod outcome;
 pub mod peerfix;
+pub mod pictures;
 pub mod policy;
 pub mod project;
 pub mod promote;
