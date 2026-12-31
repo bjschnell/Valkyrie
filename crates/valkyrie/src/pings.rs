@@ -219,6 +219,21 @@ impl Ping {
 /// The summary the tracker gives a turn still waiting on background work.
 const BACKGROUND: &str = "background work still running";
 
+/// The summary the tracker gives an agent that was hung up on (128 + SIGHUP): you
+/// closed its tab, or its daemon went. Nothing waits on you.
+const HUNG_UP: &str = "exited with code 129";
+
+/// The number of the pull request a PR poll flag is about: `12` in "CI red on
+/// PR #12: lint".
+fn flag_pr(summary: &str) -> Option<&str> {
+    let at = summary.find("PR #")?;
+    let rest = &summary[at + 4..];
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    (digits > 0).then(|| &rest[..digits])
+}
+
 /// The pings since `since_ms` in every event log in `dir`, oldest first; with
 /// `repo`, only those whose agent ran in that project (any of its worktrees).
 pub fn collect(dir: &Path, since_ms: u64, repo: Option<&Path>) -> Result<Vec<Ping>> {
@@ -281,6 +296,10 @@ fn read_log(
     // The last ping this log added, when it's a turn end: the daemon writes where
     // that turn left its work a moment later, once git has been read.
     let mut last_end: Option<usize> = None;
+    // Each pull request's last flag since the session was last anything but
+    // blocked. Up to backlog #302 the daemon raised them all again on every poll
+    // when a session had several red ones.
+    let mut flags: HashMap<String, String> = HashMap::new();
     // The agent wrapped up since your last prompt.
     let mut wrapped = false;
     // The `WORKED` ping of a turn the hook just nudged, for the stop after it.
@@ -412,6 +431,13 @@ fn read_log(
                 let stop = stop.take();
                 let state = s["state"].as_str();
                 let summary = s["summary"].as_str().unwrap_or("").to_owned();
+                let mut reflag = false;
+                if state != Some("blocked") {
+                    flags.clear();
+                } else if let Some(pr) = flag_pr(&summary) {
+                    let last = flags.insert(pr.to_owned(), summary.clone());
+                    reflag = last.as_ref() == Some(&summary);
+                }
                 if state == Some("working") && summary == BACKGROUND {
                     background = ended.is_some();
                     continue;
@@ -431,6 +457,7 @@ fn read_log(
                         .find(|k| Some(**k) == ask)
                         .copied()
                         .unwrap_or("input"),
+                    (Some("blocked"), _) if reflag || summary == HUNG_UP => continue,
                     (Some("blocked"), _) => "blocked",
                     (Some("review_ready"), _) => "turn ended",
                     _ => continue,
@@ -878,6 +905,59 @@ mod tests {
             payload["transcript_path"] = json!(p);
         }
         json!({"k": "hook", "t": t, "agent": "claude", "payload": payload})
+    }
+
+    /// The blocked stops counted from a log of `states`, `(state, summary)` in order.
+    fn blocked(name: &str, states: &[(&str, &str)]) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("valkyrie-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines: Vec<Value> = (1..)
+            .zip(states)
+            .map(|(n, (s, summary))| state(n, n, s, None, summary, false))
+            .collect();
+        write_log(&dir, "1-1", &lines);
+        let pings = collect(&dir, 0, None).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        pings
+            .into_iter()
+            .filter(|p| p.kind == "blocked")
+            .map(|p| p.summary)
+            .collect()
+    }
+
+    /// Backlog #302: until it was fixed, the PR poll raised each red PR of a session
+    /// again every five minutes, as they replaced each other's flags.
+    #[test]
+    fn a_flag_the_poll_raised_again_is_one_stop() {
+        let (a, b) = ("CI red on PR #1: lint", "CI red on PR #2: web");
+        let more = "PR #1 conflicts with main; CI red: lint";
+        let got = blocked(
+            "reflags",
+            &[
+                ("blocked", a),
+                ("blocked", b),
+                ("blocked", a),
+                ("blocked", b),
+                // Another reason, and the first one back after it: both news.
+                ("blocked", more),
+                ("blocked", b),
+                ("blocked", a),
+                // Prompted since: red again is a new stop.
+                ("working", ""),
+                ("blocked", a),
+            ],
+        );
+        assert_eq!(got, [a, b, more, a, a]);
+    }
+
+    /// Backlog #302: closing a tab hangs up its agent; one that failed still counts.
+    #[test]
+    fn closing_a_tab_is_no_stop() {
+        let hung_up = "exited with code 129";
+        assert!(blocked("hangup", &[("blocked", hung_up)]).is_empty());
+        let failed = "exited with code 1";
+        assert_eq!(blocked("failed", &[("blocked", failed)]), [failed]);
     }
 
     fn ping(kind: &'static str, session: &str, t: u64, text: &str) -> Ping {
