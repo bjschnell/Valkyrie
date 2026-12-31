@@ -3,7 +3,7 @@
 
 import { ITEM_KINDS } from "../proto";
 import { bySpot, spot } from "./place";
-import type { FlowState } from "./flow";
+import { asksAtDesign, type FlowState } from "./flow";
 import type { Item, ItemChange, ItemFacts, ItemKind, ItemNote, KeptItem, LaunchOffer, Priority, SessionInfo, ShippedItem } from "../proto";
 
 export type Lane = "proposed" | "needs" | "running" | "review" | "backlog" | "done";
@@ -110,8 +110,9 @@ export function cardActions(item: Item, sessions: SessionInfo[], boot: number): 
 
 /** Where an item stands. One with a pull request open waits on review whatever its
  * session does, unless that needs you: a session that took several items would
- * otherwise show them all running. */
-export function lane(item: Item, sessions: SessionInfo[], boot: number): Lane {
+ * otherwise show them all running. `all` is every item: a session's wrap-up is about
+ * the one it joined last. */
+export function lane(item: Item, sessions: SessionInfo[], boot: number, all: Item[] = [item]): Lane {
   if (item.status === "proposed" && !agentFiled(item)) return "proposed";
   if (item.status !== "open" && !agentFiled(item)) return "done";
   const live = liveSession(item, sessions, boot);
@@ -129,8 +130,8 @@ export function lane(item: Item, sessions: SessionInfo[], boot: number): Lane {
         // An Esc-interrupted turn finished nothing: it isn't up for review.
         return item.pr ? "review" : "running";
       default:
-        // Done with its turn or idle: its work is waiting on you.
-        return "review";
+        // Done with its turn or idle: its work is waiting on you, or its plan is.
+        return asksAtDesign(item, all, sessions, boot) ? "needs" : "review";
     }
   }
   return item.pr || (item.sessions?.length ?? 0) > 0 ? "review" : "backlog";
@@ -199,7 +200,7 @@ export function splitNext<T extends { item: Item }>(rows: T[], items: Item[]): {
 /** The one of `startFirst` to name: one that can start now, else one to accept, else
  * the first already under way. */
 export function firstToStart(item: Item, items: Item[], sessions: SessionInfo[], boot: number): { item: Item; lane: Lane } | null {
-  const found = startFirst(item, items).map((i) => ({ item: i, lane: lane(i, sessions, boot) }));
+  const found = startFirst(item, items).map((i) => ({ item: i, lane: lane(i, sessions, boot, items) }));
   return found.find((f) => f.lane === "backlog") ?? found.find((f) => f.lane === "proposed") ?? found[0] ?? null;
 }
 
@@ -253,7 +254,7 @@ export function order(items: Item[]): (a: Item, b: Item) => number {
  * first, by when they were closed. `all` is every item, for what they wait on. */
 export function byLane(items: Item[], sessions: SessionInfo[], boot: number, all: Item[] = items): Record<Lane, Item[]> {
   const out: Record<Lane, Item[]> = { proposed: [], needs: [], running: [], review: [], backlog: [], done: [] };
-  for (const item of items) out[lane(item, sessions, boot)].push(item);
+  for (const item of items) out[lane(item, sessions, boot, all)].push(item);
   const work = order(all);
   for (const [l, list] of Object.entries(out)) {
     list.sort(l === "done" ? (a, b) => b.updated - a.updated || b.id - a.id : work);

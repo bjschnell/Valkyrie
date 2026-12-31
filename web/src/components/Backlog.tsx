@@ -1275,7 +1275,8 @@ export function ItemPage({ id, host, edit }: { id: number | null; host: string; 
 function ItemRead({ item, host, order }: { item: Item; host: string; order?: Order }) {
   const sessions = useApp((s) => sessionsOn(s, host));
   const boot = useApp((s) => bootOn(s, host));
-  const lane = laneOf(item, sessions, boot);
+  const items = useApp((s) => itemsOn(s, host));
+  const lane = laneOf(item, sessions, boot, items);
   const { details, buttons, asks, where, chain, now } = useItem({ item, lane, host, open: true, order, panel: true });
   return (
     <>
@@ -1400,7 +1401,7 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
   const empty = id === null ? !text.trim() : !title.trim();
 
   // As the board's Launch: one that would wait, by what's typed here, asks once more.
-  const fresh = item === null || laneOf(item, sessions, boot) === "backlog";
+  const fresh = item === null || laneOf(item, sessions, boot, items) === "backlog";
   const typedAfter = { id: id ?? 0, number: 0, project: folder || null, blocked_by: parseIds(after, items, folder) ?? [] } as unknown as Item;
   const early = useEarly(fresh ? waitingOn(typedAfter, items) : [], typedAfter, items, sessions, boot);
 

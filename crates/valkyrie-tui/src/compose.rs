@@ -389,7 +389,7 @@ fn can(item: &Item, items: &[Item], sessions: &[SessionInfo], boot: u64) -> Can 
     if let Some(first) = waits.first() {
         return Can::No(format!("after {first}"));
     }
-    match backlog::lane(item, sessions, boot) {
+    match backlog::lane(item, items, sessions, boot) {
         Lane::Backlog if item.project.is_some() => Can::Start,
         Lane::Backlog => Can::No("no folder yet".into()),
         Lane::Review => Can::No("in review".into()),

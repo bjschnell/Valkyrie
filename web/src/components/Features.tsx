@@ -154,7 +154,7 @@ export function Features({ at, side, card }: { at: ReturnType<typeof useFeatures
 
   const flags = flagsIn(queue);
   const look = (item: Item, next: Item | null) => {
-    const lane = laneOf(item, sessions, boot);
+    const lane = laneOf(item, sessions, boot, items);
     const live = liveSession(item, sessions, boot);
     const at = stands(item, items, sessions, boot, flags);
     return { lane, who: live?.name ?? null, ...pieceState(item, lane, items, next?.id === item.id, at) };

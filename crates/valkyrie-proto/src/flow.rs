@@ -512,6 +512,25 @@ pub fn stands<'a>(item: &'a Item, seen: &Seen<'a>) -> Option<Branch<'a>> {
     in_flight(item).then(|| branch(item, session_of(item, seen), seen))
 }
 
+/// Whether the agent on `item` stopped to ask the user something before building it, to
+/// approve its plan, say: theirs to answer, with nothing to review yet (backlog #753).
+/// A flag on it doesn't change that.
+pub fn asks_at_design(item: &Item, items: &[Item], sessions: &[SessionInfo], boot: u64) -> bool {
+    let flags = HashMap::new();
+    let seen = Seen {
+        items,
+        sessions,
+        boot,
+        flags: &flags,
+        prs: &[],
+        now_ms: 0,
+    };
+    in_flight(item) && {
+        let b = branch(item, session_of(item, &seen), &seen);
+        b.stage == FlowStage::Design && b.state == FlowState::NeedsYou
+    }
+}
+
 /// The supervisor's flag on it, in its first words, when that's what blocks it.
 pub fn flag_word<'a>(at: &Branch, seen: &Seen<'a>) -> Option<&'a str> {
     let s = at.session.filter(|_| at.state == FlowState::Blocked)?;

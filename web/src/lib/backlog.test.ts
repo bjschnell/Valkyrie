@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { headingSays, GROUPS, leads, adoptable, acceptTag, sessionWork, workLeft, workTally, agentFiled, boardStep, byGroup, firstLane, itemRef, rowState, tree, inRepo, kindCounts, kindFilter, ofKind, launchesOn, launchesShown, repoChoices, cardActions, byLane, editChange, factsLine, lane, liveSession, noteOrigin, itemNo, pieces, progress, prLink, shippedSummary, startAgent, startModel, launchModel, takenOnly, waitingOn, wouldShip, features, featureOf, featureNext, featureFinished, featureProgress, mergeAfter, featureStep, foldedItems, inPieceOrder, pieceState, pieceTally, treeRows, startFirst, chainAfter, chainLine, splitNext, type Feature } from "./backlog";
 import { workState } from "./flow";
-import type { AgentState, Item, LaunchOffer, SessionInfo } from "../proto";
+import type { AgentState, Item, LaunchOffer, SessionInfo, Stage } from "../proto";
 
 const item = (over: Partial<Item> = {}): Item => ({
   id: 1,
@@ -91,6 +91,24 @@ describe("lane", () => {
     expect(lane({ ...filed, sessions: [], taken: [] }, [], 7)).toBe("proposed");
     expect(agentFiled({ ...filed, status: "open" })).toBe(false);
     expect(lane({ ...filed, status: "shipped" }, [], 7)).toBe("done");
+  });
+
+  it("needs you when the agent stopped to ask about its plan: there's nothing to review yet (#753)", () => {
+    const i = item({ sessions: [4], joined: [[4, 10]] });
+    const wrapped = (stage: Stage, you: string[], at_ms = 20_000) => ({ ...session(4, "review_ready"), wrap: { stage, you, at_ms } }) as SessionInfo;
+    const at = (s: SessionInfo, items = [i]) => {
+      const lanes = byLane(items, [s], 7);
+      return Object.entries(lanes).find(([, list]) => list.some((x) => x.id === i.id))![0];
+    };
+    expect(at(wrapped("planning", ["approve the plan"]))).toBe("needs");
+    expect(at(wrapped("shaping", ["pick a mockup"]))).toBe("needs");
+    // Asking nothing, or past the plan, what it left is there to review.
+    expect(at(wrapped("planning", []))).toBe("review");
+    expect(at(wrapped("building", ["look at the result"]))).toBe("review");
+    // The plan of another item: one it was on before this one, or went on to after.
+    expect(at(wrapped("planning", ["approve the plan"], 5_000))).toBe("review");
+    const later = item({ id: 2, number: 2, sessions: [4], joined: [[4, 15]] });
+    expect(at(wrapped("planning", ["approve the plan"]), [i, later])).toBe("review");
   });
 
   it("puts shipped and dropped items in done, whatever runs", () => {
