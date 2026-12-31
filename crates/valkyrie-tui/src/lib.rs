@@ -8391,6 +8391,9 @@ impl App {
         if self.view.is_none() {
             self.capture_home();
         }
+        if let Some(page) = &mut self.chats_page {
+            page.settle(&self.sessions, &self.reports);
+        }
         terminal.draw(|frame| {
             let [body, bar] =
                 Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());

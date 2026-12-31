@@ -65,6 +65,10 @@ const hitRow = ({ hit: h, host }: { hit: SearchHit; host: string }) => ({
   host,
 });
 
+/** A job run's key in the list: the session, and when it started, as its report
+ * names it. */
+const runKey = (id: number, started: number, host: string) => `r${sessionKey(id, host)} ${started}`;
+
 const NO_PAST: PastSession[] = [];
 
 /** The Chat section; `open` is the live chat on show, `past` the ended one,
@@ -156,7 +160,8 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
   const [hits, setHits] = useState<{ hit: SearchHit; host: string }[] | null>(null);
   // The hosts a search didn't reach, a line each.
   const [missing, setMissing] = useState<{ host: string; line: string }[]>([]);
-  const [sel, setSel] = useState(-1);
+  // The picked row, by what it is and where it was last.
+  const [at, setAt] = useState<{ key: string; i: number } | null>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const q = query.trim();
@@ -177,14 +182,33 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
       clearTimeout(t);
     };
   }, [query]);
-  useEffect(() => setSel(-1), [query]);
+  useEffect(() => setAt(null), [query]);
 
   const searching = hits !== null;
   // j/k go through the hosts to pair, the job runs, the reports, then the chats, as they're drawn.
-  const count = searching ? hits.length : chatsAt + rows.length;
+  const order = searching
+    ? hits.map((h) => `h${h.hit.key}@${h.host}`)
+    : [
+        ...unpaired.map((h) => `u${h}`),
+        ...runs.map(({ s, host }) => runKey(s.id, s.created_unix, host)),
+        ...reports.map(({ r, host }) => `p${sessionKey(r.id, host)}`),
+        ...rows.map((r) => `c${r.key}`),
+      ];
+  const count = order.length;
+  // The pick stays on its row when others land above it (#545). A run that
+  // ended is its report now; a row that's gone leaves the pick where it was.
+  const whereNow = (key: string, i: number) => {
+    if (order[i] === key) return i;
+    const same = order.indexOf(key);
+    if (same >= 0) return same;
+    const filed = searching ? -1 : reports.findIndex(({ r, host }) => runKey(r.session, r.started, host) === key);
+    return filed >= 0 ? reportsAt + filed : Math.min(i, count - 1);
+  };
+  const sel = at ? whereNow(at.key, at.i) : -1;
+  if (at && sel >= 0 && (sel !== at.i || order[sel] !== at.key)) setAt({ key: order[sel], i: sel });
   const pick = (i: number) => {
     const next = Math.max(0, Math.min(count - 1, i));
-    setSel(next);
+    setAt(count ? { key: order[next], i: next } : null);
     document.querySelectorAll<HTMLElement>(".chat-list [data-pick]")[next]?.scrollIntoView({ block: "nearest" });
   };
   const enter = () => {
@@ -215,7 +239,7 @@ export function ChatSection({ open, past: pastKey = null, host = HOME }: { open:
       },
       Escape: () => {
         if (query) setQuery("");
-        else if (sel >= 0) setSel(-1);
+        else if (sel >= 0) setAt(null);
         else if (open !== null || pastKey !== null) location.hash = HASH.chat;
       },
     },
