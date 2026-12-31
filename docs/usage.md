@@ -330,6 +330,11 @@ valk doc list                      # newest first
 valk doc read 3                    # with the hash an edit needs
 ```
 
+A plan Claude writes to its own folder (`~/.claude/plans/`) is saved as a doc here
+too, and updated when Claude rewrites it. If you've edited the doc, your version stays
+until Claude has read it. Once a comment of yours approves it (`lgtm`), it stays as it
+was, and a rewrite becomes a new doc.
+
 Docs from inside a repository go in `repos/<name>/`, the rest at the top. Each
 one says which agent, session, commit and backlog item it came from. Agents can
 edit any doc, yours too, but only from the version on disk: if you saved in

@@ -15,6 +15,7 @@ mod jobs;
 mod mcp;
 mod pane;
 mod pings;
+mod plan_draft;
 mod remote;
 mod service;
 mod sessions;
