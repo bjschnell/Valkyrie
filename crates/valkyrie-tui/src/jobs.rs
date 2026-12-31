@@ -20,6 +20,7 @@
 
 use crate::edit::LineEdit;
 use crate::far::{self, Link};
+use crate::keysheet::Keys;
 use crate::theme::Theme;
 use crate::{fit, next_key};
 use ratatui::layout::Rect;
@@ -630,7 +631,6 @@ impl Page {
         let rect = crate::section_rect(area);
         frame.render_widget(Clear, rect);
         let inner = rect.width.saturating_sub(4) as usize;
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
         let room = crate::section_room(rect, t);
         let list = jobs.unwrap_or_default();
         let open = self
@@ -638,7 +638,7 @@ impl Page {
             .as_ref()
             .and_then(|o| Some((o, view_of(o, list, &self.hosts)?)));
 
-        let (title, lines, hints, around) = match open {
+        let (title, lines, keys) = match open {
             Some((o, v)) => {
                 let j = &v.job;
                 let mut lines = vec![
@@ -719,11 +719,11 @@ impl Page {
                     lines.push(Line::default());
                     let more = format!(" Earlier runs and changes are on {host}: ↩, then J.");
                     lines.push(fit(&more, inner).fg(t.muted).into());
-                    let mut hints = hint(" ↩ ", "open ").to_vec();
-                    hints.push(format!("{host} ").fg(t.muted));
-                    hints.extend(hint(" esc ", "back "));
-                    let title = format!(" {} · {host} ", j.name);
-                    (title, lines, hints, "read-only")
+                    let keys = Keys::page(format!("On {}, read-only", j.name))
+                        .key("↩", format!("open {host}"))
+                        .key("esc", "back to the jobs");
+                    let title = format!(" {} · {host} · read-only ", j.name);
+                    (title, lines, keys)
                 } else {
                     let runs = o.runs.as_deref();
                     lines.push(Line::from(vec![
@@ -756,19 +756,18 @@ impl Page {
                     }
                     let skip = (at_cursor + 1).saturating_sub(room);
                     let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
-                    let mut hints = hint(" r ", "run now ").to_vec();
-                    if can_retry(v) {
-                        hints.extend(hint(" R ", "retry "));
-                    }
-                    hints.extend(hint(" p ", if j.paused { "resume " } else { "pause " }));
-                    hints.extend(hint(" e ", "edit "));
-                    hints.extend(hint(" esc ", "back "));
-                    (
-                        format!(" {} ", j.name),
-                        lines,
-                        hints,
-                        "j/k runs · ↩ report · x remove",
-                    )
+                    let keys = Keys::page(format!("On {}", j.name))
+                        .key("r", "run now")
+                        .key_if(can_retry(v), "R", "retry")
+                        .key("p", if j.paused { "resume" } else { "pause" })
+                        .key("e", "edit")
+                        .key("x", "remove")
+                        .group("On its runs")
+                        .key("↩", "open the report")
+                        .moves()
+                        .key("n", "new job")
+                        .key("esc", "back to the jobs");
+                    (format!(" {} ", j.name), lines, keys)
                 }
             }
             None => {
@@ -808,20 +807,18 @@ impl Page {
                 }
                 let skip = (at_cursor + 2).saturating_sub(room);
                 let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
-                let mut hints = Vec::new();
-                if !rows.is_empty() {
-                    hints.extend(hint(" ↩ ", "open "));
-                }
-                hints.extend(hint(" n ", "new job "));
-                hints.extend(hint(" esc ", "close "));
-                (" Jobs ".to_owned(), lines, hints, "j/k move")
+                let keys = Keys::page("On this job")
+                    .key_if(!rows.is_empty(), "↩", "open")
+                    .group("On Jobs")
+                    .key("n", "new job")
+                    .moves()
+                    .sections();
+                (" Jobs ".to_owned(), lines, keys)
             }
         };
         let block = crate::section_block(t)
             .title(title.fg(t.fg).bold())
-            .title_bottom(
-                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
-            );
+            .title_bottom(crate::keysheet::footer(&keys, rect, t).left_aligned());
         frame.render_widget(Paragraph::new(lines).block(block), rect);
         if let Some(form) = &self.form {
             form.draw(frame, rect, t);
@@ -1482,23 +1479,22 @@ impl Form {
             (None, _) => " New job ".into(),
         };
         let save = if self.answering.is_some() {
-            "approve "
+            "approve"
         } else {
-            "save "
+            "save"
         };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
             .title(title.fg(t.fg).bold())
-            .title_bottom(Line::from(vec![
-                " ↩ ".fg(t.accent).bold(),
-                save.fg(t.muted),
-                " tab ".fg(t.accent).bold(),
-                "next ".fg(t.muted),
-                " esc ".fg(t.accent).bold(),
-                "cancel ".fg(t.muted),
-            ]))
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let keys = Keys::typing("This job")
+            .key("↩", save)
+            .key("tab", "next field")
+            .key("shift-tab", "last field")
+            .key("← →", "change a choice")
+            .key("esc", "cancel");
+        let block = crate::keysheet::on_border(block, &keys, rect, t);
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let room = inner.width.saturating_sub(15) as usize;
@@ -2010,7 +2006,7 @@ pub(crate) mod tests {
         terminal
             .draw(|f| page.draw(f, Some(jobs), &[], |_| false, 0, &crate::theme::VALKYRIE))
             .unwrap();
-        terminal.backend().to_string()
+        format!("{}{}", terminal.backend(), crate::keysheet::said())
     }
 
     fn host(entry: &str, link: Link, jobs: Option<Vec<JobView>>) -> far::Host {

@@ -3,13 +3,13 @@
 //! it, newest first. `↩` shows one; `R` puts it back, and what it replaces joins
 //! the list, so a restore is undone the same way.
 
-use crate::backlog::fit_hints;
 use crate::docs::body;
+use crate::keysheet::{self, Keys};
 use crate::theme::Theme;
 use jiff::tz::TimeZone;
 use ratatui::layout::Rect;
 use ratatui::style::{self, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{BorderType, Clear, Paragraph, Wrap};
 use valkyrie_proto::DocVersion;
 
@@ -109,7 +109,7 @@ impl History {
         let room = width.saturating_sub(4) as usize;
         let tz = TimeZone::system();
         let mut lines: Vec<Line> = vec![Line::default()];
-        let hints: Vec<Span<'static>>;
+        let keys;
         let title;
         if let Some((version, text)) = &self.shown {
             let at = self
@@ -125,12 +125,12 @@ impl History {
                     .skip(usize::from(self.top))
                     .map(|l| Line::from(l.to_string().fg(t.fg))),
             );
-            hints = [
-                hint(" j/k ", "scroll ", t),
-                hint(" R ", "restore this ", t),
-                hint(" esc ", "back ", t),
-            ]
-            .concat();
+            keys = Keys::dialog("This version")
+                .key("R", "restore it")
+                .key("j k", "scroll")
+                .key("space", "a page on")
+                .key("b", "a page back")
+                .key("esc", "back");
         } else {
             title = match &self.versions {
                 Some(v) => format!(" History · {} ", v.len()),
@@ -171,12 +171,11 @@ impl History {
                     }
                 }
             }
-            hints = [
-                hint(" ↩ ", "show ", t),
-                hint(" R ", "restore ", t),
-                hint(" esc ", "back ", t),
-            ]
-            .concat();
+            keys = Keys::dialog("On this version")
+                .key("↩", "show it")
+                .key("R", "restore it")
+                .moves()
+                .key("esc", "back");
         }
         let want = u16::try_from(lines.len())
             .unwrap_or(u16::MAX)
@@ -205,9 +204,9 @@ impl History {
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
             .title(title.fg(t.fg).bold())
-            .title_bottom(Line::from(fit_hints(hints, room)).centered())
             .padding(ratatui::widgets::Padding::horizontal(1))
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let block = keysheet::on_border(block, &keys, rect, t);
         frame.render_widget(Clear, rect);
         frame.render_widget(
             Paragraph::new(lines)
@@ -235,10 +234,6 @@ fn kb(bytes: u64) -> String {
     } else {
         format!("{:.1} KB", bytes as f64 / 1024.0)
     }
-}
-
-fn hint(k: &'static str, w: &'static str, t: &Theme) -> Vec<Span<'static>> {
-    vec![k.fg(t.accent).bold(), w.fg(t.muted)]
 }
 
 #[cfg(test)]
@@ -295,7 +290,7 @@ mod tests {
         h.peeked("a", "old words".into());
         let s = draw(&h);
         assert!(
-            s.contains("As it was") && s.contains("old words") && s.contains("restore this"),
+            s.contains("As it was") && s.contains("old words") && s.contains("esc back"),
             "{s}"
         );
     }

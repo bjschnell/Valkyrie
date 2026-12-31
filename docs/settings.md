@@ -10,11 +10,9 @@ Press `,` to open the settings panel. You can change:
 - the tab style (`underline`, `folder`, `cards`), side (`top`, `left`, `right`)
   and detail (`full`, or `minimal`: one row per tab; at the side, a rail of numbers
   and state icons that opens over the session under the mouse)
-- key hints (`on`/`off`, off by default): on, the bar under a session also shows `^\ actions` and `alt h home`. Off, it says where every key is instead (`^\ ? keys`); click that, or press the actions key then `?`, for the sheet.
 - open on (home or chat, home by default; the file says `open_on = "inbox"` for Home): the section valk starts on. Chat lands you on your chats; Home's count still says what waits on you. The web app has its own choice, per browser, under Settings → Open on, so a phone can open on Chat while a desktop keeps Home. It applies to a launch from the home-screen icon or the bare address; a notification's or a bookmark's link still opens where it points.
-  Actions (`^\`) show their keys either way
 - Flow as rows or tiles (`flow = "rows"` or `"tiles"`): not in the panel, since `t` on
-  Work's Flow tab changes it
+  Flow changes it
 - the ping sound (`chime`, `pop`, `wood`, `beep`, 8-bit `coin`, `powerup`, `zap`,
   `1up`, or `none`), desktop notifications for toasts (`on`/`off`), and project context
 - proposals (`on`/`off`): an agent's new backlog item pops up as a toast. While it's

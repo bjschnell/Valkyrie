@@ -20,10 +20,9 @@ fn a_doc_is_read_edited_deleted_and_brought_back() {
         s.program("ed", "sleep 0.5; printf 'And tell support.\\n' >> \"$1\"\n");
     });
     t.press("D", &["Rollout plan", "1 new since you last looked"]);
-    t.press(
-        "\r",
-        &["Ship the canary first.", "e edit", "plan · by claude"],
-    );
+    t.press("\r", &["Ship the canary first.", "plan · by claude"]);
+    t.press("?", &["Keys", "e edit"]);
+    t.leaves(ESC, &["e edit"]);
     t.press("e", &["And tell support.", "Saved."]);
     assert!(
         t.on.valk(&["doc", "read", "1"])
@@ -58,9 +57,9 @@ fn a_doc_is_read_edited_deleted_and_brought_back() {
         |s| !s.contains("Mine."),
     );
     t.leaves("t", &["use theirs"]);
-    t.press("h", &["restore"]);
-    t.leaves(ESC, &["restore"]);
-    t.press(ESC, &["↩ read"]);
+    t.press("h", &["History · "]);
+    t.leaves(ESC, &["History · "]);
+    t.press(ESC, &["1 doc in "]);
     t.press("/", &["/ ▏"]);
     // By title: a word only the text has finds nothing.
     t.leaves("canary", &["Rollout plan"]);
@@ -69,7 +68,7 @@ fn a_doc_is_read_edited_deleted_and_brought_back() {
         &["/ roll esc clears", "Rollout plan"],
     );
     t.leaves(ESC, &["/ roll"]);
-    t.press("\r", &["x delete"]);
+    t.press("\r", &["Ship the canary first."]);
     t.press("x", &["x again"]);
     t.press("x", &["z"]);
     comes(
@@ -149,7 +148,7 @@ fn memory_reviews_edits_undoes_and_reads() {
         "gm",
         &["Decisions 4", "To review 4", "Clear the cache first"],
     );
-    t.press("\r", &["Else the old page shows.", "↑↓ scroll"]);
+    t.press("\r", &["Else the old page shows.", "? keys"]);
     t.press(ESC, &["To review 4"]);
     // Edited, then accepted as edited.
     t.press("e", &["accepted", "To review 3"]);
@@ -201,7 +200,7 @@ fn chat_starts_one_and_keeps_its_settings() {
     t.press("n", &["claude · opus"]);
     t.leaves(ESC, &["Ask anything"]);
     t.press("\r", &["assistant ○ quiet"]);
-    t.press(HOME, &["↩ open"]);
+    t.press(HOME, &["Chat", "chat · claude", "? keys"]);
     t.press("gi", &["Home · "]);
 }
 

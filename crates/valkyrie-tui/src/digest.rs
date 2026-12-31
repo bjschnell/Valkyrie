@@ -7,10 +7,11 @@
 //! wide screen.
 //!
 //! Since you left is the away digest rebuilt from the agents' wrap-ups (backlog
-//! #358): your moves on top, most urgent first, then a line per session in
+//! #358): your moves on top, then a line per session in
 //! flight, waiting on CI, and finished. `↩` on a line opens what it's about: the
 //! session, the PR, the plan doc or the item.
 
+use crate::keysheet::Keys;
 use crate::next_key;
 use crate::theme::Theme;
 use jiff::tz::TimeZone;
@@ -183,7 +184,7 @@ impl Row {
             Row::Day(..) => 0,
             Row::Entry(e) => e.ended_ms.unwrap_or(e.last_ms),
             Row::Step(s) => s.at * 1000,
-            Row::Move(m, _) => m.last_ms,
+            Row::Move(m, _) => m.since(),
         }
     }
 
@@ -247,6 +248,11 @@ pub(crate) struct Page {
 impl Page {
     /// On the list, not typing a search or waiting on a resume: where section
     /// keys are the app's.
+    /// A search is being typed.
+    pub(crate) fn typing(&self) -> bool {
+        self.typing
+    }
+
     pub(crate) fn at_list(&self) -> bool {
         !self.typing && !self.resuming
     }
@@ -383,7 +389,7 @@ impl Page {
         }
     }
 
-    /// Since you left (backlog #358): your moves, most urgent first, then each
+    /// Since you left (backlog #358): your moves, then each
     /// session under its group, newest first. The supervisor's steps are in the
     /// other windows.
     fn build_away(&mut self) {
@@ -723,7 +729,7 @@ impl Page {
                 for mark in &m.marks {
                     spans.push(format!(" {mark}").fg(t.blocked));
                 }
-                let mut about = format!(" · {}", m.what);
+                let mut about = format!(" · {}", crate::holding_first(m.holds, m.what.clone()));
                 if !repo.is_empty() {
                     about.push_str(&format!(" · {repo}"));
                 }
@@ -844,6 +850,7 @@ impl Page {
             Row::Move(m, repo) => {
                 lines.push(Line::from(m.text.clone().fg(t.fg).bold()));
                 lines.push(Line::from(format!("{} · {repo}", m.what).fg(t.muted)));
+                lines.extend(crate::holding_line(m.holds, t));
                 for mark in &m.marks {
                     lines.push(Line::from(mark.clone().fg(t.blocked)));
                 }
@@ -902,32 +909,30 @@ impl Page {
         frame.render_widget(Clear, rect);
         self.hits.clear();
 
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let first = match self.selected().and_then(Row::door) {
-            Some(Door::Resume { key }) if matches!(self.resumable(&key), Some(Ok(()))) => {
-                hint(" R ", "resume ").to_vec()
-            }
-            Some(Door::Resume { .. }) | None => Vec::new(),
-            Some(_) => hint(" ↩ ", "open ").to_vec(),
-        };
-        let (hints, around) = if self.typing {
-            ([hint(" ↩ ", "done "), hint(" esc ", "clear ")].concat(), "")
+        let keys = if self.typing {
+            Keys::typing("Search").key("↩", "done").key("esc", "clear")
         } else {
-            (
-                [
-                    first,
-                    hint(" / ", "search ").to_vec(),
-                    hint(" y ", "copy ").to_vec(),
-                ]
-                .concat(),
-                "[ ] window · h/l kind · j/k move",
-            )
+            let row = Keys::page("On this row");
+            match self.selected().and_then(Row::door) {
+                Some(Door::Resume { key }) => {
+                    let can = matches!(self.resumable(&key), Some(Ok(())));
+                    row.key_if(can, "R", "resume")
+                }
+                Some(_) => row.key("↩", "open"),
+                None => row,
+            }
+            .group("On History")
+            .key("/", "search")
+            .key("y", "copy")
+            .key("[ ]", "how far back")
+            .key("h", "last kind")
+            .key("l", "next kind")
+            .moves()
+            .sections()
         };
         let block = crate::section_block(t)
             .title(" History ".fg(t.fg).bold())
-            .title_bottom(
-                crate::page_footer(hints, around, rect.width.saturating_sub(2), t).left_aligned(),
-            );
+            .title_bottom(crate::keysheet::footer(&keys, rect, t).left_aligned());
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
 

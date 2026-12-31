@@ -494,6 +494,41 @@ pub fn chain_after<'a>(item: &Item, items: &'a [Item]) -> Vec<&'a Item> {
     out
 }
 
+/// How many unfinished items wait on any of `on`, directly or through one another
+/// (backlog #758): what's held up while those wait on the user. A closed item holds
+/// nothing up, and a feature waiting for its pieces isn't counted.
+pub fn held_up(on: &[&Item], items: &[Item]) -> u32 {
+    let behind: std::collections::HashSet<u32> = on
+        .iter()
+        .filter(|i| !i.closed())
+        .flat_map(|i| chain_after(i, items))
+        .map(|i| i.id)
+        .filter(|id| !on.iter().any(|i| i.id == *id))
+        .collect();
+    behind.len() as u32
+}
+
+/// `holding up 2 pieces`; `None` when nothing waits.
+pub fn holding_up(holds: u32) -> Option<String> {
+    match holds {
+        0 => None,
+        1 => Some("holding up 1 piece".into()),
+        n => Some(format!("holding up {n} pieces")),
+    }
+}
+
+/// Where a session or a move goes among those in Needs you (backlog #758), the first
+/// first: what holds other work up, then sessions, then moves, each by who has waited
+/// longest. `web/src/lib/attention.ts` mirrors it.
+pub fn needs_order(holds: u32, session: bool, since_ms: u64) -> (u8, u64) {
+    let group = match (holds, session) {
+        (1.., _) => 0,
+        (0, true) => 1,
+        (0, false) => 2,
+    };
+    (group, since_ms)
+}
+
 /// The item `item` hangs under in a feature tree (backlog #408): the item it's a
 /// piece of, else the first item it waits on, in its own repository. One place
 /// only, so an item waiting on two features' pieces doesn't glue them into one;
@@ -800,7 +835,7 @@ impl ItemNote {
     }
 }
 
-fn is_zero(n: &u32) -> bool {
+pub(crate) fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
@@ -1391,6 +1426,38 @@ mod tests {
             shape(false, 2)[1..3],
             [(3, 2, vec![true], false), (4, 2, vec![true], true)]
         );
+    }
+
+    #[test]
+    fn what_waits_behind_is_the_whole_chain_each_once() {
+        let open = |id, after| item(id, Priority::P2, after, ItemStatus::Open);
+        let mut piece = open(6, vec![]);
+        piece.parent = Some(1);
+        let items = [
+            open(1, vec![]),
+            open(2, vec![1]),
+            open(3, vec![2, 1]),
+            item(4, Priority::P2, vec![1], ItemStatus::Shipped),
+            open(5, vec![4]),
+            piece,
+            item(7, Priority::P2, vec![], ItemStatus::Shipped),
+            open(8, vec![7]),
+        ];
+        assert_eq!(
+            held_up(&[&items[0]], &items),
+            2,
+            "not its piece, nor past 4"
+        );
+        assert_eq!(held_up(&[&items[0], &items[1]], &items), 1, "3, once");
+        assert_eq!(
+            held_up(&[&items[5]], &items),
+            0,
+            "its feature isn't counted"
+        );
+        assert_eq!(held_up(&[&items[6]], &items), 0, "shipped");
+        assert_eq!(holding_up(0), None);
+        assert_eq!(holding_up(1).unwrap(), "holding up 1 piece");
+        assert_eq!(holding_up(2).unwrap(), "holding up 2 pieces");
     }
 
     #[test]

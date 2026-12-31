@@ -62,9 +62,10 @@ why, at a glance.
 They are in it already. Have them go home (`Alt-h`, or `Ctrl-]`) and press `.`
 for the keys page. Teach from it: open a session, step to the next session that
 needs you (`Alt-n`), jump to a tab, the actions menu inside a session, adding a
-thought to the backlog from anywhere. Then `,` for settings (theme, tab layout,
-sounds, key hints). One thing to notice: inside a session every Valkyrie key is
-Alt plus a key, so it never collides with the agent.
+thought to the backlog from anywhere. `?` on any screen lists the keys that work
+there. Then `,` for settings (theme, tab layout, sounds). One thing to notice:
+inside a session every Valkyrie key is Alt plus a key, so it never collides with
+the agent.
 
 ## Lesson 5: decisions
 

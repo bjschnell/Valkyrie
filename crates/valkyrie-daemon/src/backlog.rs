@@ -51,6 +51,13 @@ fn own_moves(items: &[Item]) -> Vec<valkyrie_proto::Move> {
     moves
 }
 
+/// What the counts of what's held up are read from (backlog #758), to tell when they
+/// may have changed: the unfinished items, what each comes after, and its PR.
+fn held_by(items: &[Item]) -> impl Iterator<Item = (u32, &[u32], Option<&str>)> {
+    let open = items.iter().filter(|i| !i.closed());
+    open.map(|i| (i.id, &i.blocked_by[..], i.pr.as_deref()))
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -76,7 +83,8 @@ impl Registry {
             if changed {
                 // A draft intent written or settled is a move, or no longer one, and
                 // so is a bug nobody could reproduce.
-                if own_moves(current) != own_moves(&items) {
+                if own_moves(current) != own_moves(&items) || !held_by(current).eq(held_by(&items))
+                {
                     self.host.changed.notify_one();
                 }
                 *current = Arc::new(items);
@@ -2220,6 +2228,121 @@ mod tests {
             s.kill();
         }
         // Best effort: on Windows a just-killed child can still hold the dir.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Backlog #302: a session with several red PRs is flagged once over each, not
+    /// again on every poll as they replace each other; a new reason on one is
+    /// still news, and one PR settled shows what's still wrong with another.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn several_red_prs_flag_their_session_once_each() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-reds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let spec = SpawnSpec {
+            command: vec!["sleep".into(), "30".into()],
+            cwd: Some(dir.clone()),
+            name: None,
+            size: Size { cols: 40, rows: 10 },
+            env: Vec::new(),
+            worktree: None,
+            hidden: false,
+            ..Default::default()
+        };
+        let Reply::Session { info } = crate::spawn(&registry, spec).unwrap() else {
+            panic!("no session");
+        };
+        let s = registry.get(info.id).unwrap();
+        s.as_agent("claude");
+        for n in [1, 2] {
+            let b = registry.backlog.locked();
+            let new = NewItem {
+                title: format!("item {n}"),
+                ..Default::default()
+            };
+            let item = b.add(&new, "human", 1).unwrap();
+            let open = ItemChange::Status {
+                status: ItemStatus::Open,
+            };
+            b.change(item.id, &open, 1).unwrap();
+            let url = format!("https://github.com/o/r/pull/{n}");
+            b.taken(
+                item.id,
+                info.id,
+                registry.boot,
+                &[],
+                None,
+                Some(&url),
+                None,
+                1,
+            )
+            .unwrap();
+        }
+        // What's red on PR #1 and on PR #2; nothing is green.
+        let reds = |one: Option<&'static str>, two: Option<&'static str>| -> PrLookup {
+            Arc::new(move |_, pr| Pr::Open {
+                url: pr.to_owned(),
+                failed: if pr.ends_with("/1") { one } else { two }
+                    .into_iter()
+                    .map(|name| Check {
+                        name: name.into(),
+                        url: String::new(),
+                        run: None,
+                        cancelled: false,
+                    })
+                    .collect(),
+                conflicts: None,
+                head: String::new(),
+                settled: true,
+                author: String::new(),
+            })
+        };
+        let status = || s.info().status;
+        let start = status().seq;
+        registry
+            .ship_merged_prs(reds(Some("lint"), Some("web")))
+            .await;
+        let first = status();
+        assert_eq!(first.state, AgentState::Blocked);
+        assert_eq!(first.seq, start + 2, "one flag for each");
+        s.mark_seen(first.seq);
+        for _ in 0..3 {
+            registry
+                .ship_merged_prs(reds(Some("lint"), Some("web")))
+                .await;
+        }
+        assert_eq!(status().seq, first.seq, "raised again: {:?}", status());
+        assert!(status().seen);
+        // Not said before.
+        registry
+            .ship_merged_prs(reds(Some("windows"), Some("web")))
+            .await;
+        let news = status();
+        assert_eq!(news.seq, first.seq + 1);
+        assert_eq!(news.summary.as_deref(), Some("CI red on PR #1: windows"));
+        // PR #1 is green: the session is still blocked, over the other.
+        registry.ship_merged_prs(reds(None, Some("web"))).await;
+        assert_eq!(status().summary.as_deref(), Some("CI red on PR #2: web"));
+        // Red again for the same reason, after it was green.
+        registry
+            .ship_merged_prs(reds(Some("windows"), Some("web")))
+            .await;
+        assert_eq!(
+            status().summary.as_deref(),
+            Some("CI red on PR #1: windows")
+        );
+        s.kill();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

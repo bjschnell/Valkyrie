@@ -1,3 +1,5 @@
+// The MCP tools are one `json!` list, past the default limit of 128.
+#![recursion_limit = "256"]
 mod alias;
 #[cfg(all(test, unix))]
 mod alone_tests;
@@ -19,6 +21,7 @@ mod plan_draft;
 mod remote;
 mod service;
 mod sessions;
+mod shown;
 mod stats;
 mod statusline;
 mod step_ask;
@@ -181,6 +184,21 @@ enum Cmd {
         /// One line on why.
         why: String,
         /// The session saying it, when not run inside one.
+        #[arg(long, short)]
+        session: Option<SessionId>,
+    },
+    /// Show the user pictures, mockups or links beside this session, where they can
+    /// open them from the web app, a phone or the TUI: `valk show after.png`. An
+    /// .html file opens as a live page they can click through; it must hold its own
+    /// styles and scripts, since it gets no network. The files are copied.
+    Show {
+        /// png, jpeg, webp, gif or .html files, or http(s) links.
+        #[arg(required = true, value_name = "FILE|LINK")]
+        what: Vec<String>,
+        /// What to call it, when showing one; its file name otherwise.
+        #[arg(long, short)]
+        label: Option<String>,
+        /// The session to show it in, when not run inside one.
         #[arg(long, short)]
         session: Option<SessionId>,
     },
@@ -1269,6 +1287,26 @@ async fn run(cmd: Option<Cmd>, socket: PathBuf) -> Result<()> {
             println!(
                 "{}",
                 connect(&socket).await?.0.untangle(session, why).await?
+            );
+            Ok(())
+        }
+        Some(Cmd::Show {
+            what,
+            label,
+            session,
+        }) => {
+            let session = session.or_else(pane::me).context(
+                "not in a Valkyrie session: say which with --session (`valk ls` lists them)",
+            )?;
+            if label.is_some() && what.len() > 1 {
+                anyhow::bail!("--label names one: show them one at a time to name each");
+            }
+            let label = label.unwrap_or_default();
+            let show = what.iter().map(|w| shown::new_picture(w, &label));
+            let show = show.collect::<Result<Vec<_>>>()?;
+            println!(
+                "{}",
+                shown::show(&connect(&socket).await?.0, session, show).await?
             );
             Ok(())
         }

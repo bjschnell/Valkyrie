@@ -1,5 +1,5 @@
 //! Plans Claude writes to its own plans folder (`~/.claude/plans`), handed to the
-//! daemon to keep as docs of the session (backlog #714, ADR-0021 item 10). The hook
+//! daemon to keep as docs of the session (backlog #714, ADR-0021 item 11). The hook
 //! reads the file, so the daemon opens nothing outside the docs folder for it.
 
 use serde_json::Value;

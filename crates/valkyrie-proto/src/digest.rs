@@ -188,7 +188,7 @@ pub enum Door {
     Item { id: u32 },
 }
 
-/// What kind of move is on you, declared most urgent first (doc 14 §4).
+/// What kind of move is on you (doc 14 §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -226,6 +226,28 @@ pub struct Move {
     pub marks: Vec<String>,
     /// Its most recent session's last activity (ms).
     pub last_ms: u64,
+    /// When it began to wait (ms), if that's before `last_ms`: another session had
+    /// said it already (backlog #758).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// How many unfinished items wait behind it (`held_up`).
+    #[serde(default, skip_serializing_if = "crate::backlog::is_zero")]
+    pub holds: u32,
+}
+
+impl Move {
+    /// How long it has waited: since when (ms).
+    pub fn since(&self) -> u64 {
+        self.since_ms.unwrap_or(self.last_ms)
+    }
+
+    /// Takes in the times of another that says the same: waiting since the earlier,
+    /// last touched at the later.
+    pub fn joined_by(&mut self, since: u64, last_ms: u64) {
+        let since = self.since().min(since);
+        self.last_ms = self.last_ms.max(last_ms);
+        self.since_ms = (since < self.last_ms).then_some(since);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -239,7 +261,7 @@ pub struct Digest {
     pub by: DigestGroup,
     /// Most urgent first, then most recent.
     pub entries: Vec<DigestEntry>,
-    /// What only you can do, most urgent first (backlog #358).
+    /// What only you can do (backlog #358), as `needs_order` has it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<Move>,
     /// The same, as markdown to paste: a standup, a message.

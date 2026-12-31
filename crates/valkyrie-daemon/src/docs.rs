@@ -63,7 +63,7 @@ impl Registry {
     }
 
     /// A plan the caller's agent wrote to its own plans folder, kept as a doc of
-    /// its session (ADR-0021 item 10). Replies what the agent has to hear.
+    /// its session (ADR-0021 item 11). Replies what the agent has to hear.
     pub(crate) fn save_plan(
         &self,
         draft: &PlanDraft,

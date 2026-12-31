@@ -823,7 +823,10 @@ pub fn build(runs: &[Run], known: &Known, now: u64) -> (Vec<DigestEntry>, Vec<Mo
             busy: *busy,
         })
         .collect();
-    let moves = moves::moves(&sources);
+    let mut moves = moves::moves(&sources);
+    moves::rank(&mut moves, known.items, |key| {
+        out.iter().find(|(e, ..)| e.key == key)?.1
+    });
     (out.into_iter().map(|(e, ..)| e).collect(), moves)
 }
 
@@ -859,7 +862,9 @@ pub fn render(digest: &Digest, tz: &TimeZone) -> String {
         out.push_str("\n## Your moves\n\n");
         for m in &digest.moves {
             let marks = m.marks.iter().map(|k| format!(" {k}")).collect::<String>();
-            out.push_str(&format!("- **{}** ({}){marks}\n", m.text, m.what));
+            let holds = valkyrie_proto::holding_up(m.holds);
+            let holds = holds.map(|h| format!(", {h}")).unwrap_or_default();
+            out.push_str(&format!("- **{}** ({}{holds}){marks}\n", m.text, m.what));
         }
     }
     for (key, list) in grouped(digest, tz) {

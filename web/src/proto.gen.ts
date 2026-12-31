@@ -312,6 +312,9 @@ stop: boolean, }
   | { "t": "docs", req: number, count_only?: boolean, session?: number | null, }
   | { "t": "session_files", req: number, session: number, check?: Array<string>, }
   | { "t": "read_session_file", req: number, session: number, path: string, }
+  | { "t": "show_pictures", req: number, session: number, show: Array<NewPicture>, }
+  | { "t": "pictures", req: number, session: number, }
+  | { "t": "picture_file", req: number, session: number, id: number, }
   | { "t": "open_doc", req: number, key: string, }
   | { "t": "docs_seen", req: number, at: number, }
   | { "t": "doc_comments", req: number, key: string, }
@@ -565,7 +568,7 @@ away: boolean, by: DigestGroup,
  */
 entries: Array<DigestEntry>, 
 /**
- * What only you can do, most urgent first (backlog #358).
+ * What only you can do (backlog #358), as `needs_order` has it.
  */
 moves?: Array<Move>, 
 /**
@@ -1716,10 +1719,19 @@ marks?: Array<string>,
 /**
  * Its most recent session's last activity (ms).
  */
-last_ms: number, };
+last_ms: number, 
+/**
+ * When it began to wait (ms), if that's before `last_ms`: another session had
+ * said it already (backlog #758).
+ */
+since_ms?: number | null, 
+/**
+ * How many unfinished items wait behind it (`held_up`).
+ */
+holds?: number, };
 
 /**
- * What kind of move is on you, declared most urgent first (doc 14 §4).
+ * What kind of move is on you (doc 14 §4).
  */
 export type MoveKind = "answer" | "approve" | "fix_ci" | "merge" | "ship" | "accept" | "other";
 
@@ -1804,6 +1816,12 @@ cwd?: string | null,
  * Files to keep with it (an upload's path, or any file the daemon can read).
  */
 attachments?: Array<string>, };
+
+/**
+ * One thing to show: a file's absolute path on the daemon's machine, or an
+ * http(s) link.
+ */
+export type NewPicture = { what: string, label?: string, };
 
 /**
  * A step as a client asks to record it; the daemon adds who, where from and when.
@@ -1960,6 +1978,29 @@ chat?: boolean,
  * #529). Runs logged before that don't say.
  */
 job?: string | null, };
+
+/**
+ * One thing shown in a session.
+ */
+export type Picture = { 
+/**
+ * Counts up within the session's conversation and is never used again.
+ */
+id: number, kind: PictureKind, 
+/**
+ * What the agent called it, or the file's own name.
+ */
+label: string, 
+/**
+ * Seconds since the epoch.
+ */
+at: number, 
+/**
+ * A link's address; empty for a file.
+ */
+url?: string, };
+
+export type PictureKind = "picture" | "page" | "link" | "unknown";
 
 /**
  * The review a second agent gives a piece's green pull request (backlog #571),
@@ -2210,7 +2251,11 @@ wrap?: Wrap | null,
 /**
  * Where its work is, checked (`SessionInfo::work`).
  */
-work?: Work | null, };
+work?: Work | null, 
+/**
+ * How many unfinished items wait behind the one it's on (`held_up`).
+ */
+holds?: number, };
 
 /**
  * The latest reading, from whichever Claude session last drew its status line.
@@ -2371,6 +2416,7 @@ unread: number,
  */
 at: number, }
   | { "t": "session_files", files: Array<SessionFile>, passing: Array<FileMention>, }
+  | { "t": "pictures", pictures: Array<Picture>, }
   | { "t": "session_file_text", file: SessionFile, text: string, }
   | { "t": "item", item: Item, 
 /**
@@ -2887,7 +2933,12 @@ started_by?: number | null,
  * Whose move it is (backlog #757), for its dot: only in the session list, and
  * left out for a chat. Read it with `stands`. Additive: older clients ignore it.
  */
-stand?: Stand | null, };
+stand?: Stand | null, 
+/**
+ * The newest picture shown in it since the daemon started (backlog #744): a
+ * client with the list open asks again when it moves. Additive.
+ */
+shown?: number | null, };
 
 /**
  * What a session is for.

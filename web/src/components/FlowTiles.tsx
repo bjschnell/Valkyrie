@@ -5,7 +5,7 @@ import { HASH } from "../lib/routes";
 import { loud, tileKey, tileTally, type Tile, type TileGroup } from "../lib/tiles";
 import { age } from "../lib/time";
 import { useApp } from "../store";
-import { Node, type NameOf } from "./Flow";
+import { FeatureLink, Node, type NameOf } from "./Flow";
 import { usePicked } from "./HostPicker";
 
 /** Opens a tile: the session on it, else its card on the board. */
@@ -52,7 +52,7 @@ export function FlowTiles({ groups, at, name }: { groups: TileGroup[]; at: strin
           <section className="flow-panel" key={key} aria-label={title}>
             <header className="flow-head">
               {typeof g.under !== "string" && <span className="flow-num">{name(g.under)}</span>}
-              <h2>{title}</h2>
+              <h2>{typeof g.under === "string" ? title : <FeatureLink root={g.under} />}</h2>
               <Tally tiles={g.tiles} />
             </header>
             <div className="flow-grid">

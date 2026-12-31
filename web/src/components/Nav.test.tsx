@@ -20,7 +20,7 @@ describe("the sections", () => {
     page = await openPage();
     const { Rail } = await import("./Nav");
     await page.show(<Rail at="backlog" />);
-    expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["New session", "Home", "Chat", "Backlog", "Work", "Jobs", "Memory", "History", "Settings"]);
+    expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["New session", "Home", "Flow", "Backlog", "Chat", "Jobs", "Memory", "History", "Settings"]);
     expect(button("Backlog").getAttribute("aria-current")).toBe("page");
     await page.push(page.home, { t: "queue", items: [{ session: 1, name: "s1", status: agent(1, { status: { state: "needs_input" } }).status }] });
     expect(button("Home, 1").textContent).toContain("1");
@@ -136,9 +136,11 @@ describe("a section's tabs", () => {
     page.home.answers.list = { t: "sessions", sessions: [agent(1, { board: 1 })] };
     page.box.answers.list = { t: "sessions", sessions: [agent(1, { board: 2 })] };
     await page.pass(5_000);
-    const { WorkTabs } = await import("./Nav");
-    await page.show(<WorkTabs features={4} />);
-    expect(screen.getAllByRole("link").map((a) => a.textContent)).toEqual(["Flow", "Features4", "Watch2"]);
+    const { BacklogTabs, HomeTabs } = await import("./Nav");
+    await page.show(<HomeTabs at="#/" />);
+    expect([screen.getAllByRole("link").map((a) => a.textContent), current()]).toEqual([["Sessions", "Watch2"], "Sessions"]);
+    await page.turn(<BacklogTabs features={4} at="#/work/features" />);
+    expect([screen.getAllByRole("link").map((a) => a.textContent), current()]).toEqual([["Board", "Features4"], "Features4"]);
   });
 });
 

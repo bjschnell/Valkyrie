@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The app around its pages: which address shows what, on which layout, and the
 // keys that work from anywhere.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { agent, closePage, fireEvent, NOON, openPage, screen, type Page, type Size } from "./screen.testkit";
 import { item } from "./store.testkit";
@@ -39,6 +39,9 @@ const heading = () => document.querySelector("h1")?.textContent;
 const pane = () => document.querySelector(".split-pane");
 const dialog = (name: string) => screen.queryByRole("dialog", { name });
 
+// The first import reads and compiles the whole app, which is slow with coverage
+// on a busy machine: not on the first test's clock.
+beforeAll(async () => void (await import("./App")), 60_000);
 beforeEach(() => {
   // The browser's own: these pages only draw into it.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -54,7 +57,7 @@ describe("each address", () => {
   const PAGES: [string, string, string][] = [
     // address, heading, section
     ["#/", "Home", "Home"], ["#/chat", "Chat", "Chat"], ["#/backlog", "Backlog", "Backlog"], ["#/backlog/new", "Write it down", "Backlog"],
-    ["#/work", "Work", "Work"], ["#/work/features", "Work", "Work"], ["#/work/features/3", "Work", "Work"], ["#/work/watch", "Work", "Work"],
+    ["#/work", "Flow", "Flow"], ["#/work/features", "Backlog", "Backlog"], ["#/work/features/3", "Backlog", "Backlog"], ["#/work/watch", "Home", "Home"],
     ["#/jobs", "Jobs", "Jobs"], ["#/jobs/new", "New job", "Jobs"], ["#/job/news", "news", "Jobs"], ["#/job/%E0%A4%A", "Jobs", "Jobs"],
     ["#/memory", "Memory", "Memory"], ["#/memory/check-up", "Memory", "Memory"], ["#/memory/review", "Memory", "Memory"], ["#/memory/docs", "Memory", "Memory"], ["#/memory/docs/3", "", "Memory"], ["#/memory/wiki", "Memory", "Memory"],
     ["#/history", "History", "History"], ["#/history/search", "History", "History"], ["#/history/supervisor", "History", "History"], ["#/history/reports", "History", "History"], ["#/report/7", "Report", "History"],
@@ -62,14 +65,12 @@ describe("each address", () => {
     ["#/nowhere", "Home", "Home"],
   ];
 
-  it("shows its page, in its section", async () => {
+  // A test each: one that times out keeps running, and breaks those after it.
+  it.each(PAGES)("%s shows its page, in its section", async (hash, title, where) => {
     await open({ size: "desktop" });
-    const wrong: string[] = [];
-    for (const [hash, title, where] of PAGES) {
-      await go(hash);
-      if (section() !== where || (title && !page.text().includes(title))) wrong.push(`${hash}: ${section()}, ${heading()}`);
-    }
-    expect(wrong).toEqual([]);
+    await go(hash);
+    expect(section()).toBe(where);
+    expect(page.text()).toContain(title);
   });
 
   it("is headed by its section's name on every tab", async () => {
@@ -77,7 +78,7 @@ describe("each address", () => {
     const wrong: string[] = [];
     for (const [hash, name] of [
       ["#/backlog", "Backlog"], ["#/jobs", "Jobs 0"], ["#/settings", "Settings"], ["#/settings/connections", "Settings"],
-      ["#/work", "Work"], ["#/work/features", "Work"], ["#/work/watch", "Work"],
+      ["#/work", "Flow"], ["#/work/features", "Backlog"], ["#/work/watch", "Home"],
       ["#/memory", "Memory"], ["#/memory/review", "Memory"], ["#/memory/wiki", "Memory"], ["#/memory/docs", "Memory"],
       ["#/history", "History"], ["#/history/supervisor", "History"], ["#/history/reports", "History"],
     ]) {
@@ -356,9 +357,9 @@ describe("where a session was opened (#749)", () => {
       closePage();
     }
   };
-  it("from Flow", () => comesBack("#/work", "Flow", "Work"));
-  it("from Features", () => comesBack("#/work/features/483", "Features", "Work"));
-  it("from Watch", () => comesBack("#/work/watch", "Watch", "Work"));
+  it("from Flow", () => comesBack("#/work", "Flow", "Flow"));
+  it("from Features", () => comesBack("#/work/features/483", "Features", "Backlog"));
+  it("from Watch", () => comesBack("#/work/watch", "Watch", "Home"));
   it("from Backlog", () => comesBack("#/backlog", "Backlog", "Backlog"));
   it("from an item", () => comesBack("#/backlog/valkyrie/461", "#461", "Backlog"));
   it("from any other section", async () => {
@@ -375,10 +376,12 @@ describe("where a session was opened (#749)", () => {
   });
 
   it("from Home keeps the list beside it, and goes Home", async () => {
-    await from("#/new");
+    // Nothing waits: Home would open a waiting session by itself (#248).
+    await from("#/new", { queue: [] });
     expect(pane()!.querySelector(".session")).toBeTruthy();
     expect(section()).toBe("Home");
     await page.press("q");
+    await settle();
     expect(page.hash()).toBe("#/");
   });
 
@@ -407,7 +410,7 @@ describe("where a session was opened (#749)", () => {
     await act(async () => location.replace("#/s/2"));
     await settle();
     await go("#/s/2/review");
-    expect([document.querySelector(".split"), section()]).toEqual([null, "Work"]);
+    expect([document.querySelector(".split"), section()]).toEqual([null, "Flow"]);
     await page.click("Back");
     await settle();
     await page.click("Back to Flow");

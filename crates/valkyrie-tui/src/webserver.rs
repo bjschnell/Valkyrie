@@ -5,6 +5,7 @@
 //! machines may connect (the host listener, ADR-0026 §1), and what it's doing.
 //! The daemon keeps these in `settings.toml` (`ClientMsg::WebServerConfig`).
 
+use crate::keysheet::Keys;
 use crate::theme::Theme;
 use ratatui::layout::Rect;
 use ratatui::style::{self, Stylize};
@@ -95,6 +96,11 @@ fn join(host: &str, port: &str) -> String {
 }
 
 impl Page {
+    /// A value is being typed.
+    pub(crate) fn typing(&self) -> bool {
+        self.editing.is_some()
+    }
+
     fn row(&self) -> Row {
         Row::ALL[self.cursor.min(Row::ALL.len() - 1)]
     }
@@ -436,31 +442,26 @@ impl Page {
             height,
         )
         .intersection(area);
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let hints: Vec<Span> = if self.editing.is_some() {
-            [hint(" ↩ ", "save "), hint(" esc ", "cancel ")].concat()
-        } else if self.row().typed() {
-            [
-                hint(" ↑↓ ", "choose "),
-                hint(" ↩ ", "edit "),
-                hint(" esc ", "back "),
-            ]
-            .concat()
+        let keys = if self.typing() {
+            Keys::typing("Edit it")
+                .key("↩", "save")
+                .key("esc", "cancel")
         } else {
-            [
-                hint(" ↑↓ ", "choose "),
-                hint(" ←→ ", "change "),
-                hint(" esc ", "back "),
-            ]
-            .concat()
+            let typed = self.row().typed();
+            Keys::dialog("On this setting")
+                .key_if(typed, "↩", "edit")
+                .key_if(!typed, "← →", "change")
+                .group("In web server")
+                .moves()
+                .key("esc", "back")
         };
         frame.render_widget(Clear, rect);
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
             .title(" Web server ".fg(t.fg).bold())
-            .title_bottom(Line::from(hints).centered())
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let block = crate::keysheet::on_border(block, &keys, rect, t);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
 }

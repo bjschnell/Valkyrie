@@ -11,10 +11,11 @@
 //! host over `valk --remote` in a session of its own. Pairing a host for the
 //! phone is the web app's; this page says where.
 
+use crate::keysheet::Keys;
 use crate::theme::Theme;
 use ratatui::layout::Rect;
 use ratatui::style::{self, Color, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use std::collections::HashMap;
 use valkyrie_proto::{HostAnswer, HostProbe, PROTOCOL};
@@ -335,8 +336,8 @@ impl Page {
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
             .title(" Connections ".fg(t.fg).bold())
-            .title_bottom(Line::from(self.hints(t)).centered())
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let block = crate::keysheet::on_border(block, &self.shown_keys(), rect, t);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
 
@@ -381,25 +382,26 @@ impl Page {
         [top, meta, why]
     }
 
-    /// At most five, the first the primary action (rule 9).
-    fn hints(&self, t: &Theme) -> Vec<Span<'static>> {
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        if self.adding.is_some() {
-            return [hint(" ↩ ", "add "), hint(" esc ", "cancel ")].concat();
+    /// A host is being typed.
+    pub(crate) fn typing(&self) -> bool {
+        self.adding.is_some()
+    }
+
+    fn shown_keys(&self) -> Keys {
+        if self.typing() {
+            return Keys::typing("Add a host")
+                .key("↩", "add")
+                .key("esc", "cancel");
         }
-        if self.remote.is_some() || self.hosts.is_none() {
-            return hint(" esc ", "back ").to_vec();
-        }
-        if self.entries().is_empty() {
-            return [hint(" n ", "add a host "), hint(" esc ", "back ")].concat();
-        }
-        [
-            hint(" ↩ ", "open "),
-            hint(" n ", "add "),
-            hint(" x ", "remove "),
-            hint(" esc ", "back "),
-        ]
-        .concat()
+        let ours = self.remote.is_none() && self.hosts.is_some();
+        let any = ours && !self.entries().is_empty();
+        Keys::dialog("On this host")
+            .key_if(any, "↩", "open")
+            .key_if(any, "x", "remove")
+            .group("In connections")
+            .key_if(ours, "n", "add a host")
+            .key_if(any, "j k", "move")
+            .key("esc", "back")
     }
 }
 

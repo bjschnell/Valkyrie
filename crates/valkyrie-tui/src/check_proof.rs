@@ -227,7 +227,7 @@ impl View {
         }
     }
 
-    /// What `↩` does now, for the footer.
+    /// What `↩` does now, for the keys popup.
     pub(crate) fn hint(&self, proof: &PrProof) -> Option<&'static str> {
         Some(match targets(proof).get(self.at)? {
             StepProof::Image { .. } => "open",
@@ -534,12 +534,7 @@ mod tests {
     }
 
     fn hints(run: &Run) -> String {
-        let all: Vec<String> = run
-            .hints()
-            .iter()
-            .map(|(k, w)| format!("{k} {w}"))
-            .collect();
-        all.join(" · ")
+        run.shown_keys().said()
     }
 
     #[track_caller]
@@ -567,7 +562,7 @@ mod tests {
         has(&rows, "f9.rs src/");
         assert_eq!(
             hints(&run),
-            "m merge · c comment · → skip · o browser · esc leave"
+            "m merge · c comment · → skip · o browser · p the proof · ↩ read the file · j k move · esc leave"
         );
     }
 
@@ -633,7 +628,7 @@ mod tests {
         has(&rows, "Not tied to a line: build passed");
         assert_eq!(
             hints(&run),
-            "↩ output · m merge · p diff · → skip · esc back"
+            "↩ output · m merge · p diff · c comment · → skip · o browser · j k move · esc back to the diff"
         );
 
         run.keys(b"j\r");
@@ -745,7 +740,7 @@ mod tests {
         assert_eq!(drawn(&run, (100, 30)), before);
         assert_eq!(
             hints(&run),
-            "m merge · c comment · → skip · o browser · esc leave"
+            "m merge · c comment · → skip · o browser · ↩ read the file · j k move · esc leave"
         );
     }
 

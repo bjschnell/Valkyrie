@@ -7,7 +7,7 @@ mod common;
 #[path = "common/tui.rs"]
 mod tui;
 
-use tui::{Tui, busy, comes};
+use tui::{Setup, Tui, busy, comes};
 
 const ESC: &str = "\x1b";
 /// The actions key, the only one a session gives up besides Alt's.
@@ -27,7 +27,12 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
         "Permission: Bash rm -r build",
     ]);
     // The row under the cursor says what its keys do.
-    t.press("j", &["Else the old page shows.", "a accept", "d reject"]);
+    t.press("j", &["Else the old page shows.", "? keys"]);
+    t.press(
+        "?",
+        &["On decision #", "a accept", "d reject", "? every key"],
+    );
+    t.leaves(ESC, &["d reject"]);
     t.press(
         "j",
         &["filed by agents, not accepted yet", "triage in the backlog"],
@@ -35,14 +40,15 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
     t.press("jjjj", &[&at("worker"), "worker here"]);
     t.press("5", &["1-9 answer a session that asks"]);
     // Tab goes to the next that waits, round to the first.
-    t.press("\t", &[&at("asker"), "1-9 answer"]);
+    t.press("\t", &[&at("asker")]);
+    t.press("?", &["On asker", "1-9 answer"]);
     t.press("1", &["answered asker with 1"]);
     t.press("r", &["rename #1 asker"]);
     t.press("\x15gate\r", &[&at("gate")]);
     t.press("r", &["rename #1 gate"]);
     t.leaves(&format!("x{ESC}"), &["rename #1"]);
     t.sees(&[&at("gate")]);
-    t.press("f", &["1 watched", "watching gate · F shows it"]);
+    t.press("f", &["Watch 1", "watching gate · F shows it"]);
     t.press("F", &["Watch · 1 of 4", "Permission: Bash rm -r build"]);
     t.press("f", &["Watch · 0 of 4"]);
     t.press(ESC, &["Home · 4 need you"]);
@@ -96,13 +102,21 @@ fn every_section_opens_by_its_key_and_steps_through_its_tabs() {
     t.sees(&["Home · 4 need you"]);
     t.press(
         "gb",
-        &["Backlog 2 open", "to accept 2", "The login page is blank"],
+        &[
+            "Board Features Pull requests",
+            "All · Ready · Running · Review t 2 open",
+            "to accept 2",
+            "The login page is blank",
+        ],
     );
-    t.press("gw", &["Work", "Flow 0 open"]);
-    t.press("]", &["Features 0 open"]);
+    t.press("t", &["nothing ready"]);
+    t.press("]", &["no features: one is an item"]);
+    t.press("]", &["Pull requests"]);
+    t.press("]", &["to accept 2"]);
+    t.press("gw", &["Flow 0 open"]);
+    t.press("gi", &["Home · 4 need you"]);
     t.press("]", &["Watch · 0 of 4"]);
-    t.press("]", &["Flow 0 open"]);
-    t.press("[", &["Watch · 0 of 4"]);
+    t.press("[", &["Home · 4 need you"]);
     t.press("gm", &["To review 1"]);
     t.press("]", &["what you accept is checked here"]);
     t.press("]", &["No skills yet"]);
@@ -177,9 +191,14 @@ fn a_sessions_actions_key_splits_zooms_renames_and_reviews() {
     t.press("\x1b1", &["⌂ home", "asker here", "● asks"]);
     t.press(
         ACTIONS,
-        &[" actions ", "split below · beside", "every key", "esc back"],
+        &[
+            "In this session",
+            "split below · beside",
+            "every key",
+            "esc back",
+        ],
     );
-    t.leaves(ESC, &[" actions "]);
+    t.leaves(ESC, &["In this session"]);
     t.press("\x1cD", &["This session hasn't written a doc"]);
     t.leaves(ESC, &["hasn't written"]);
     t.press("\x1cC", &["No changes since the last commit."]);
@@ -297,10 +316,33 @@ fn a_dropped_daemon_is_survived_and_a_lost_one_ends_it() {
     t.sees(&["Error: lost the daemon connection"]);
 }
 
+/// The daemon writes its list to a file beside it, then renames that over it. Killed
+/// in between, it brings back what the list had before (backlog #778).
+#[test]
+fn a_list_still_being_written_is_not_saved() {
+    let dir = std::env::temp_dir().join(format!("valk-tui-saved-{}", std::process::id()));
+    let state = dir.join("state/valkyrie");
+    std::fs::create_dir_all(&state).unwrap();
+    let on = Setup {
+        repo: dir.join("app"),
+        dir,
+    };
+    let (list, writing) = (
+        state.join("restore-host-1.json"),
+        state.join("restore-host-1.json.tmp-7"),
+    );
+    std::fs::write(&list, "asker").unwrap();
+    std::fs::write(&writing, "asker plain").unwrap();
+    assert!(!on.has_saved("plain"), "it isn't in the list yet");
+    std::fs::rename(&writing, &list).unwrap();
+    assert!(on.has_saved("plain"));
+}
+
 #[test]
 fn q_quits_and_hands_the_terminal_back() {
     let t = Tui::open("quit", (100, 30), |_| {});
     t.sees(&["Home"]);
+    t.press("?", &["On Home", "? every key"]);
     t.press("?", &["Every key"]);
     t.leaves(ESC, &["Every key"]);
     t.leaves("q", &["VALKYRIE", "Home"]);

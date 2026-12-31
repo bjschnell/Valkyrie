@@ -27,6 +27,7 @@ mod intent;
 mod job_proposals;
 mod jobs;
 mod keys;
+mod keysheet;
 mod links;
 mod markdown;
 mod memory;
@@ -35,6 +36,7 @@ mod mockup;
 mod mouse;
 mod move_chat;
 mod panes;
+mod pictures;
 mod ping;
 mod prs;
 mod quiet;
@@ -334,7 +336,7 @@ struct App {
     daemon: Option<DaemonInfo>,
     /// The ranked attention queue, as last pushed by the daemon.
     queue: Vec<QueueItem>,
-    /// What the running sessions' work leaves on you, most urgent first, as
+    /// What the running sessions' work leaves on you, as
     /// pushed with the queue (backlog #359).
     moves: Vec<valkyrie_proto::Move>,
     sessions: Vec<SessionInfo>,
@@ -493,7 +495,13 @@ struct App {
     /// `x` pressed once on this session: a second closes it (rule 9: x always
     /// confirms).
     kill_armed: Option<SessionId>,
-    /// The `?` sheet of every key is open.
+    /// The popup of the keys on this screen is open (`keysheet`), over everything.
+    keys_open: bool,
+    /// How far it's scrolled, where it doesn't fit.
+    keys_top: u16,
+    /// What the last draw said the screen's keys are, and where it put them.
+    shown_keys: keysheet::Shown,
+    /// The sheet of every key is open, from `?` in that popup.
     help: bool,
     /// Find a session (Alt-/): every session, to type in and pick from.
     switcher: Option<switcher::Switcher>,
@@ -717,6 +725,9 @@ impl App {
             g_pending: false,
             cursor_moved: false,
             kill_armed: None,
+            keys_open: false,
+            keys_top: 0,
+            shown_keys: keysheet::Shown::default(),
             help: false,
             switcher: None,
             bar_cols: std::cell::Cell::new(80),
@@ -790,6 +801,9 @@ impl App {
         let mut here_at: Option<Instant> = None;
 
         while !self.quit {
+            // However the sessions were read: a chat that ended is drawn as its
+            // past row at once (backlog #776).
+            self.chats_follow().await;
             self.draw(terminal)?;
             let peek_due = self.peek_due();
             tokio::select! {
@@ -826,7 +840,6 @@ impl App {
                     });
                     self.mini_reap().await;
                     self.jobs_follow().await;
-                    self.chats_follow().await;
                     if let Some(id) = ended {
                         self.on_ended(id).await;
                     } else if queue_changed {
@@ -1062,6 +1075,7 @@ impl App {
         self.drop_g();
         self.home_detail = false;
         self.help = false;
+        self.keys_open = false;
         self.kill_armed = None;
         self.attach_tab(id).await;
     }
@@ -1069,6 +1083,7 @@ impl App {
     async fn detach(&mut self) {
         self.drop_g();
         self.help = false;
+        self.keys_open = false;
         self.kill_armed = None;
         if let Some(view) = &self.view {
             self.previous = Some(view.id);
@@ -1100,6 +1115,17 @@ impl App {
             joined.extend(bytes);
             bytes = joined;
         }
+        // The keys popup is over everything, and the sheet it opens over the rest.
+        if self.keys_open {
+            return self.popup_input(bytes).await;
+        }
+        if self.help {
+            return self.help_input(bytes).await;
+        }
+        let Some(bytes) = self.keys_asked(bytes).await else {
+            return;
+        };
+        let mut bytes = bytes;
         // A dialog over everything: it has every key and click while open.
         if self.switcher.is_some() {
             return self.switcher_input(bytes).await;
@@ -1200,7 +1226,6 @@ impl App {
             let partial = std::mem::take(&mut self.partial);
             for input in mouse::split(&bytes) {
                 match input {
-                    Input::Mouse(m) if m.kind == MouseKind::Press => self.help = false,
                     Input::Mouse(_) => {}
                     // A key earlier in the read closed the backlog.
                     Input::Bytes(keys) if self.backlog.is_none() => {
@@ -1237,15 +1262,9 @@ impl App {
                         Box::pin(self.home_screen_keys(rest)).await;
                     }
                     (_, Input::Mouse(_)) if self.backlog.is_some() => {}
-                    // The key sheet is open over the session: keys are its, and a
-                    // press closes it and goes no further.
+                    // The key sheet opened over the session earlier in the read.
                     (Some(_), Input::Bytes(rest)) if self.help => {
                         Box::pin(self.help_keys(&rest)).await;
-                    }
-                    (Some(_), Input::Mouse(m)) if self.help => {
-                        if m.kind == MouseKind::Press {
-                            self.help = false;
-                        }
                     }
                     // Detached mid-read: the rest belongs to the home screen.
                     (None, Input::Bytes(rest)) => Box::pin(self.home_input(&rest)).await,
@@ -1287,9 +1306,6 @@ impl App {
         if self.page_open() {
             self.status.clear();
         }
-        if self.help {
-            return self.help_keys(&bytes).await;
-        }
         let Some(bytes) = self.section_keys(bytes).await else {
             return;
         };
@@ -1303,8 +1319,8 @@ impl App {
             return self.keys_page_keys(&bytes);
         }
         // `,` or `?` over a page opened one of these in this read.
-        if self.help {
-            return self.help_keys(&bytes).await;
+        if self.keys_open {
+            return self.popup_input(bytes).await;
         }
         if self.settings_cursor.is_some() {
             return self.settings_keys(&bytes).await;
@@ -1376,13 +1392,6 @@ impl App {
     /// selection, or scrolls a proposal's text over the preview.
     async fn on_home_mouse(&mut self, m: Mouse) {
         self.drop_g();
-        // Over the `?` sheet, a press closes it and goes no further.
-        if self.help {
-            if m.kind == MouseKind::Press {
-                self.help = false;
-            }
-            return;
-        }
         // Settings and its pages take keys only: a click isn't the page's behind.
         if self.dialog_open() {
             return;
@@ -1392,6 +1401,20 @@ impl App {
             && let Some(Hit::Section(section)) = self.home_hit(Position::new(m.x, m.y))
         {
             return self.go_section(section).await;
+        }
+        if m.kind == MouseKind::Press
+            && let Some(Hit::Tab(tab)) = self.home_hit(Position::new(m.x, m.y))
+        {
+            if self.tab_on() != Some(tab) && self.sections_listen() {
+                self.open_tab(tab).await;
+            }
+            return;
+        }
+        // A feature's name in Flow leads to it in Features (backlog #750).
+        if m.kind == MouseKind::Press
+            && let Some(id) = self.backlog.as_ref().and_then(|p| p.name_at(m.x, m.y))
+        {
+            return self.open_features(Some(id)).await;
         }
         if self.docs.is_some() {
             return self.on_docs_mouse(m).await;
@@ -1442,6 +1465,7 @@ impl App {
                 }
                 Some(Hit::Key(key)) => self.on_home_key(key).await,
                 Some(Hit::Section(section)) => self.go_section(section).await,
+                Some(Hit::Tab(_)) => {}
                 // Links are a proposal's: after one, the preview holds a session.
                 Some(Hit::Preview) if self.proposal().is_some() => {
                     if let Some(url) = self.proposal_link_at(m.x, m.y) {
@@ -1556,6 +1580,7 @@ impl App {
         self.view.is_none()
             && !self.page_open()
             && !self.help
+            && !self.keys_open
             && self.switcher.is_none()
             && !self.mini_open()
             && self.web_page.is_none()
@@ -1915,6 +1940,16 @@ impl App {
                         return Box::pin(self.rename_keys(keys)).await;
                     }
                 }
+                // The intent of the item it's on, in your editor.
+                b"I" => {
+                    self.tab_mode = false;
+                    let item = self.view.as_ref().and_then(|v| self.open_item_on(v.id));
+                    match item.map(|i| i.id) {
+                        Some(id) => self.edit_intent(id, None).await,
+                        None => self.say("this session isn't on a backlog item".into()),
+                    }
+                    return;
+                }
                 // Splits of the focused pane, vim's way round: `s` below, `v` beside.
                 b"s" | b"v" | b"S" | b"V" => {
                     self.tab_mode = false;
@@ -2112,7 +2147,7 @@ impl App {
         self.bar_cols.set(bar.width);
         let panel = style::Style::new().bg(self.settings.theme.panel);
         // A toast takes its own row over the bar for its few seconds, never the
-        // bar's own line, where the hints would push it off (rule 9, backlog #203).
+        // bar's own line, which it would push off (rule 9, backlog #203).
         if let Some(toast) = self.toast()
             && bar.y > body.y
         {
@@ -2648,7 +2683,6 @@ impl App {
             self.bar_panes(view.id),
             mode,
             self.need_you(),
-            self.settings.hints,
             self.bar_cols.get(),
             self.settings.theme,
             &self.settings.keys,
@@ -2662,19 +2696,23 @@ impl App {
         if let Some(s) = self.sessions.iter().find(|s| s.id == id) {
             place.extend(s.cwd.file_name().map(|n| n.to_string_lossy().into_owned()));
         }
-        let item = self.items.iter().find(|i| {
+        if let Some(item) = self.open_item_on(id) {
+            place.extend(item.branch.clone());
+            place.push(format!("#{}", item.number));
+        }
+        place.join(" · ")
+    }
+
+    /// The backlog item session `id` is on, if it isn't closed.
+    fn open_item_on(&self, id: SessionId) -> Option<&valkyrie_proto::Item> {
+        self.items.iter().find(|i| {
             i.boot == self.boot()
                 && i.sessions.contains(&id)
                 && matches!(
                     i.status,
                     valkyrie_proto::ItemStatus::Open | valkyrie_proto::ItemStatus::Proposed
                 )
-        });
-        if let Some(item) = item {
-            place.extend(item.branch.clone());
-            place.push(format!("#{}", item.number));
-        }
-        place.join(" · ")
+        })
     }
 
     /// Where `id` is among the attached tab's panes (from 1), how many there are,
@@ -3892,8 +3930,9 @@ impl App {
         self.inbox_rows().len()
     }
 
-    /// The Inbox's rows in the order they're drawn: what waits on you by kind,
-    /// home's before the other hosts' (backlog #541) within each, then New session
+    /// The Inbox's rows in the order they're drawn: what waits on you: a low
+    /// disk or memory, the sessions and moves (`waiting_rows`), then the records by
+    /// kind, home's before the other hosts' (backlog #541) within each, then New session
     /// and the orchestrator (#687), then reports, then every session in tab order, the waiting ones too (spec: Inbox,
     /// backlog #387), each under the one whose agent started it (#668).
     fn inbox_rows(&self) -> Vec<InboxRow> {
@@ -3913,10 +3952,7 @@ impl App {
             rows.push(InboxRow::Memory);
         }
         far(&mut rows, Kind::Memory);
-        rows.extend((0..self.queue.len()).map(InboxRow::Queue));
-        far(&mut rows, Kind::Session);
-        rows.extend((0..self.moves.len()).map(InboxRow::Move));
-        far(&mut rows, Kind::Move);
+        rows.extend(self.waiting_rows());
         rows.extend(self.failed_reports().map(|r| InboxRow::Failed(r.id)));
         far(&mut rows, Kind::Failed);
         if !self.proposals.is_empty() {
@@ -3947,6 +3983,32 @@ impl App {
         rows.extend(self.unread_reports().map(|r| InboxRow::Report(r.id)));
         rows.extend(self.nested().iter().map(|(s, _)| InboxRow::Session(s.id)));
         rows
+    }
+
+    /// The sessions and moves waiting on you, home's and the other hosts' as one
+    /// list: what holds other work up, then sessions, then moves, each by who has
+    /// waited longest (backlog #758). On a tie home's come first.
+    fn waiting_rows(&self) -> Vec<InboxRow> {
+        use valkyrie_proto::needs_order;
+        let session = |q: &QueueItem| needs_order(q.holds, true, q.status.since_ms);
+        let a_move = |m: &valkyrie_proto::Move| needs_order(m.holds, false, m.since());
+        let queue = self.queue.iter().enumerate();
+        let moves = self.moves.iter().enumerate();
+        let mut rows: Vec<((u8, u64), InboxRow)> = queue
+            .map(|(i, q)| (session(q), InboxRow::Queue(i)))
+            .chain(moves.map(|(i, m)| (a_move(m), InboxRow::Move(i))))
+            .collect();
+        for (h, host) in self.far.hosts.iter().enumerate() {
+            let needs = &host.needs;
+            let queue = needs.queue.iter();
+            rows.extend(
+                queue.map(|q| (session(q), InboxRow::Far(h, far::Row::Session(q.session)))),
+            );
+            let moves = needs.moves.iter().enumerate();
+            rows.extend(moves.map(|(i, m)| (a_move(m), InboxRow::Far(h, far::Row::Move(i)))));
+        }
+        rows.sort_by_key(|(at, _)| *at);
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 
     /// Whether the orchestrator, the one session over all the others, runs
@@ -3988,9 +4050,14 @@ impl App {
             Section::Chat
         } else if self.jobs_page.is_some() && self.reports_page.is_none() {
             Section::Jobs
-        } else if self.watch.is_some() || self.backlog.as_ref().is_some_and(|p| p.filter.is_work())
+        } else if self.watch.is_some() {
+            Section::Inbox
+        } else if self
+            .backlog
+            .as_ref()
+            .is_some_and(|p| p.filter == backlog::Filter::Flow)
         {
-            Section::Work
+            Section::Flow
         } else if self.backlog.is_some() || self.prs.is_some() {
             Section::Backlog
         } else if self.docs_shown() || self.wiki.is_some() || self.memory.is_some() {
@@ -4030,6 +4097,7 @@ impl App {
     /// section's page, it has the keyboard.
     fn dialog_open(&self) -> bool {
         self.help
+            || self.keys_open
             || self.settings_cursor.is_some()
             || self.keys_page.is_some()
             || self.web_page.is_some()
@@ -4053,7 +4121,7 @@ impl App {
             && self.digest.as_ref().is_none_or(digest::Page::at_list)
     }
 
-    /// `,` or `?` over a section's page: settings or the key sheet, as on Home
+    /// `,` or `?` over a section's page: settings or the page's keys, as on Home
     /// (rule 9, backlog #671). Chat's `,` stays its own settings. Whether it was one.
     async fn dialog_key(&mut self, key: &[u8]) -> bool {
         let chats = self.chats_page.is_some() && self.reports_page.is_none();
@@ -4064,7 +4132,7 @@ impl App {
         // The page has no use for it, but any other key disarms a delete there.
         Box::pin(self.page_keys(key)).await;
         if key == b"?" {
-            self.help = true;
+            self.open_keys();
         } else {
             self.open_settings().await;
         }
@@ -4087,7 +4155,7 @@ impl App {
         self.unpark_unless_attached();
     }
 
-    /// `g i/c/b/w/j/m/h` go to a section and `[ ]` cycle the section's tabs, before
+    /// `g i/w/b/c/j/m/h` go to a section and `[ ]` cycle the section's tabs, before
     /// the page has the keys; `g g` is the page's own `g` (to the top). Returns
     /// the keys left for the page, from the first one that isn't these.
     async fn section_keys(&mut self, bytes: Vec<u8>) -> Option<Vec<u8>> {
@@ -4122,14 +4190,9 @@ impl App {
             } else if key == b"g" {
                 self.g_pending = true;
                 self.status =
-                    "g: i home · c chat · b backlog · w work · j jobs · m memory · h history"
+                    "g: i home · w flow · b backlog · c chat · j jobs · m memory · h history"
                         .into();
-            } else if (key == b"[" || key == b"]")
-                && matches!(
-                    self.section(),
-                    Section::Memory | Section::Backlog | Section::Work
-                )
-            {
+            } else if (key == b"[" || key == b"]") && !self.page_tabs().is_empty() {
                 self.cycle_tab(key == b"]").await;
             } else {
                 return Some(rest.to_vec());
@@ -4139,11 +4202,200 @@ impl App {
         (!rest.is_empty()).then(|| rest.to_vec())
     }
 
-    /// Keys over the `?` sheet: `t` starts the tutor; Esc, `q` or `?` close it.
+    /// The popup of this screen's keys, from its top.
+    fn open_keys(&mut self) {
+        self.keys_open = true;
+        self.keys_top = 0;
+    }
+
+    /// Text is being typed on the screen that has the keyboard: `?` is text there.
+    fn typing_text(&self) -> bool {
+        if self.switcher.is_some() {
+            return true;
+        }
+        if self.settings_cursor.is_some() {
+            return false;
+        }
+        if let Some(page) = &self.keys_page {
+            return page.capturing;
+        }
+        if let Some(page) = &self.web_page {
+            return page.typing();
+        }
+        if let Some(page) = &self.conn_page {
+            return page.typing();
+        }
+        self.renaming.is_some()
+            || self.searching()
+            || self.composing()
+            || self.run.as_ref().is_some_and(review_run::Run::typing)
+            || self.backlog.as_ref().is_some_and(|p| p.typing.is_some())
+            || self.docs.as_ref().is_some_and(docs::Page::writing)
+            || self.jobs_page.as_ref().is_some_and(|p| p.typing())
+            || self.chats_page.as_ref().is_some_and(chats::Page::typing)
+            || self.watch.as_ref().is_some_and(|p| !p.at_list())
+            || self.digest.as_ref().is_some_and(digest::Page::typing)
+    }
+
+    /// Whether the keyboard is Valkyrie's, not a session's program's: at home, or in
+    /// something open over the session.
+    fn keyboard_ours(&self) -> bool {
+        self.view.is_none()
+            || self.switcher.is_some()
+            || self.backlog.is_some()
+            || self.dialog_open()
+            || self.reviewing.is_some()
+    }
+
+    /// `bytes` when they don't ask for this screen's keys. They do with `?`, where it
+    /// isn't text; with the actions key (`^\`) anywhere the keyboard is ours; and
+    /// with a click on the footer's pointer.
+    async fn keys_asked(&mut self, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        if self.mini_open() && self.switcher.is_none() {
+            return Some(bytes);
+        }
+        let clicked = matches!(mouse::split(&bytes)[..], [Input::Mouse(m)]
+            if m.kind == MouseKind::Press && self.shown_keys.pointer_at(m.x, m.y));
+        if clicked {
+            self.kill_armed = None;
+            self.open_keys();
+            return None;
+        }
+        let beside = self.beside_shown()
+            && !self.tab_mode
+            && self.menu.is_none()
+            && self.renaming.is_none()
+            && self
+                .beside
+                .as_ref()
+                .is_some_and(|b| b.diff.is_some() || !b.page.writing());
+        if !self.keyboard_ours() {
+            // The docs beside a session have the keyboard, but for the actions key.
+            if beside && bytes.starts_with(b"?") {
+                self.open_keys();
+                return self.keys_rest(&bytes[1..]).await;
+            }
+            return Some(bytes);
+        }
+        let actions = self.settings.keys.get(Action::Tabs).map(Key::bytes);
+        // It ends a rename or the decisions over a session, and can be mapped anew.
+        let takes_actions = self.renaming.is_none()
+            && self.reviewing.is_none()
+            && self.keys_page.is_none_or(|p| !p.capturing);
+        let len = match actions {
+            Some(a) if takes_actions && bytes.starts_with(&a) => a.len(),
+            _ if bytes.starts_with(b"?") && !self.typing_text() => 1,
+            _ => return Some(bytes),
+        };
+        self.drop_g();
+        self.kill_armed = None;
+        if len == 1 && bytes[0] == b'?' && self.page_open() && !self.dialog_open() {
+            // The page has no use for it, but any other key disarms a delete there.
+            Box::pin(self.page_keys(b"?")).await;
+        }
+        self.open_keys();
+        self.keys_rest(&bytes[len..]).await
+    }
+
+    /// What came in the same read as the key that opened the popup is the popup's.
+    async fn keys_rest(&mut self, rest: &[u8]) -> Option<Vec<u8>> {
+        if !rest.is_empty() {
+            Box::pin(self.on_input(rest.to_vec())).await;
+        }
+        None
+    }
+
+    /// Keys and clicks while the keys popup is open. Esc and `q` close it, `?` goes on
+    /// to every key, and any other key closes it and does what it does on the screen.
+    async fn popup_input(&mut self, mut bytes: Vec<u8>) {
+        if let Some(cut) = mouse::unfinished(&bytes) {
+            self.partial = bytes.split_off(cut);
+        }
+        let typing = self.shown_keys.keys.is_typing();
+        let over = self.shown_keys.over;
+        for input in mouse::split(&bytes) {
+            let keys = match input {
+                Input::Mouse(m) => match m.kind {
+                    MouseKind::WheelDown => {
+                        self.keys_top = (self.keys_top + 1).min(over);
+                        continue;
+                    }
+                    MouseKind::WheelUp => {
+                        self.keys_top = self.keys_top.saturating_sub(1);
+                        continue;
+                    }
+                    MouseKind::Press => match self.shown_keys.row_at(m.x, m.y) {
+                        Some(keys) => keys,
+                        // On a line that's no one key, it stays.
+                        None if self.shown_keys.in_popup(m.x, m.y) => continue,
+                        None => {
+                            self.keys_open = false;
+                            return;
+                        }
+                    },
+                    _ => continue,
+                },
+                Input::Bytes(keys) => {
+                    let key = next_key(&keys);
+                    let whole = key.len() == keys.len();
+                    let step = match key {
+                        b"\x1b[B" | b"\x1bOB" => 1,
+                        b"\x1b[A" | b"\x1bOA" => -1,
+                        b"j" if !typing => 1,
+                        b"k" if !typing => -1,
+                        b"\x1b[6~" => 10,
+                        b"\x1b[5~" => -10,
+                        _ => 0,
+                    };
+                    let closes = self.is_tabs_key(key)
+                        || !typing && (matches!(key, b"q" | [0x03]) || key == b"\x1b" && whole);
+                    let rest = keys[key.len()..].to_vec();
+                    if step != 0 && over > 0 {
+                        self.keys_top = self.keys_top.saturating_add_signed(step).min(over);
+                    } else if closes {
+                        self.keys_open = false;
+                    } else if key == b"?" && !typing {
+                        self.keys_open = false;
+                        self.help = true;
+                    } else {
+                        self.keys_open = false;
+                        return Box::pin(self.on_input(keys)).await;
+                    }
+                    if !rest.is_empty() {
+                        return Box::pin(self.on_input(rest)).await;
+                    }
+                    continue;
+                }
+            };
+            self.keys_open = false;
+            return Box::pin(self.on_input(keys)).await;
+        }
+    }
+
+    /// Keys and clicks while the sheet of every key is open: a press closes it.
+    async fn help_input(&mut self, mut bytes: Vec<u8>) {
+        if let Some(cut) = mouse::unfinished(&bytes) {
+            self.partial = bytes.split_off(cut);
+        }
+        for input in mouse::split(&bytes) {
+            match input {
+                Input::Bytes(keys) if self.help => self.help_keys(&keys).await,
+                Input::Mouse(m) if m.kind == MouseKind::Press => self.help = false,
+                _ => {}
+            }
+        }
+    }
+
+    /// Keys over the sheet of every key: `t` starts the tutor; Esc, `q` or `?` close it.
     async fn help_keys(&mut self, bytes: &[u8]) {
         match next_key(bytes) {
             b"t" => {
                 self.help = false;
+                // It may be over settings or a page of theirs.
+                self.settings_cursor = None;
+                self.keys_page = None;
+                self.web_page = None;
+                self.conn_page = None;
                 self.start_tutor().await;
             }
             b"\x1b" | b"q" | b"?" | [0x03] => self.help = false,
@@ -4151,7 +4403,7 @@ impl App {
         }
     }
 
-    /// The `?` sheet: every key, by what it does on every screen (spec: One key
+    /// The sheet of every key: each key, by what it does on every screen (spec: One key
     /// grammar), the old keys that still work, and the tutor at its foot. A
     /// dialog: what's behind it dims.
     fn draw_help(&self, frame: &mut ratatui::Frame) {
@@ -4176,10 +4428,13 @@ impl App {
             ("n · s", "new session, typed · start the top ready item"),
             ("O", "the orchestrator: one agent over all your sessions"),
             ("# · ^f", "a backlog item to start · file what you typed"),
-            ("/ · [ ]", "search · cycle a section's tabs or filter"),
-            ("g i · c · b · w", "Home · Chat · Backlog · Work"),
+            (
+                "/ · [ ] · t",
+                "search · a section's tabs · Board filter, tiles",
+            ),
+            ("g i · w · b · c", "Home · Flow · Backlog · Chat"),
             ("g j · m · h", "Jobs (or J) · Memory · History"),
-            (", · ?", "settings (. there: the keys) · this sheet"),
+            (", · ?", "settings (. there: the keys) · this screen's keys"),
             ("alt h · ctrl ]", "home, from a session"),
             ("alt /", "find a session: type, ↩ attach"),
             ("q", "quit"),
@@ -4229,53 +4484,47 @@ impl App {
         );
     }
 
-    /// `^\`'s panel over a session: what each key does there, bottom right, the
-    /// session dimmed behind (spec: Attached). Only the keys tab mode has.
+    /// `^\`'s panel over a session: what each key does there, then the keys that need
+    /// no `^\` first; the session dims behind (spec: Attached).
     fn draw_which_key(&self, frame: &mut ratatui::Frame, main: Rect) {
-        let t = self.settings.theme;
-        let rows: &[(&str, &str)] = &[
-            ("s · v", "split below · beside"),
-            ("z", "zoom"),
-            ("/", "find a session"),
-            ("p", "pane menu"),
-            ("r · I", "rename · a backlog item's intent, in your editor"),
-            ("b", "backlog"),
-            ("d", "decisions"),
-            ("D", "its docs and files, beside it"),
-            ("C", "its changes, beside it"),
-            ("m", "minimal tabs"),
-            (",", "settings"),
-            ("?", "every key"),
+        let on_item = (self.view.as_ref()).is_some_and(|v| self.open_item_on(v.id).is_some());
+        let own = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+            rows.iter()
+                .filter(|(k, _)| *k != "I" || on_item)
+                .map(|(k, d)| (k.to_string(), d.to_string()))
+                .collect()
+        };
+        let label = |a: Action| self.settings.keys.get(a).map(Key::label);
+        let actions = label(Action::Tabs).unwrap_or_default();
+        let direct = [
+            (Action::Home, "home"),
+            (Action::Needing, "next that needs you"),
+            (Action::Sessions, "find a session"),
+        ]
+        .into_iter()
+        .filter_map(|(a, does)| Some((label(a)?, does.to_string())))
+        .collect();
+        let groups = [
+            (
+                "In this session".to_string(),
+                own(&[
+                    ("s v", "split below · beside"),
+                    ("z", "zoom"),
+                    ("p", "pane menu"),
+                    ("r", "rename"),
+                    ("I", "the item's intent, in your editor"),
+                    ("D", "its docs and files, beside it"),
+                    ("C", "its changes, beside it"),
+                    ("b", "backlog"),
+                    ("d", "decisions"),
+                    ("m", "minimal tabs"),
+                    (",", "settings"),
+                ]),
+            ),
+            (format!("Without {actions} first"), direct),
         ];
-        let mut lines: Vec<Line> = rows
-            .iter()
-            .map(|(k, w)| {
-                Line::from(vec![
-                    format!(" {k:<6}").fg(t.accent).bold(),
-                    w.to_string().fg(t.secondary()),
-                ])
-            })
-            .collect();
-        lines.push(Line::default());
-        lines.push(Line::from(vec![
-            " esc ".fg(t.accent).bold(),
-            "back".fg(t.dim()),
-        ]));
-        let block = panel(Line::from(" actions ".fg(t.fg).bold()), t, true);
-        // As wide as its longest line, with what the border and padding take.
-        let frame_width = main.width - block.inner(main).width;
-        let longest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
-        let width = (longest + frame_width).min(main.width);
-        let height = (lines.len() as u16 + 2).min(main.height);
-        let rect = Rect::new(
-            main.right().saturating_sub(width + 1),
-            main.bottom().saturating_sub(height),
-            width,
-            height,
-        )
-        .intersection(main);
-        frame.render_widget(ratatui::widgets::Clear, rect);
-        frame.render_widget(Paragraph::new(lines).block(block), rect);
+        let ends = [("esc", "back"), ("?", "every key")];
+        keysheet::panel(frame, main, &groups, &ends, 0, self.settings.theme);
     }
 
     /// Forgets a pending `g`, and the hint it put up.
@@ -4286,9 +4535,9 @@ impl App {
     }
 
     /// Opens `section`'s page in place of whatever section is open (its first
-    /// tab), or closes them all for the Inbox.
+    /// tab), or closes them all for the Inbox. From another of its tabs too.
     async fn go_section(&mut self, section: Section) {
-        if section == self.section() {
+        if section == self.section() && self.page_tabs().first().copied() == self.tab_on() {
             return;
         }
         self.backlog = None;
@@ -4304,73 +4553,86 @@ impl App {
             Section::Inbox => {}
             Section::Chat => self.open_chats().await,
             Section::Backlog => self.open_backlog().await,
-            Section::Work => self.open_work(WORK_TABS[0]).await,
+            Section::Flow => self.open_flow().await,
             Section::Jobs => self.open_jobs().await,
             Section::Memory => self.open_memory(memory::Tab::Decisions).await,
             Section::History => self.open_digest().await,
         }
     }
 
-    /// `]` (forward) or `[` in Memory (Decisions, Skills, Docs, Wiki) or
-    /// Backlog (its filter row: All to Review, then Pull requests) or Work (Flow,
-    /// Features, Watch): the next or last stop. History's are its window, which its
-    /// page keeps.
+    /// `]` (forward) or `[`: the section's next or last tab, and round again.
+    /// History's are its window, which its page keeps.
     async fn cycle_tab(&mut self, forward: bool) {
-        if self.section() == Section::Work {
-            let at = WORK_TABS
-                .iter()
-                .position(|&tab| tab == self.work_tab())
-                .unwrap_or(0);
-            let n = WORK_TABS.len();
-            let next = if forward { at + 1 } else { at + n - 1 } % n;
-            self.open_work(WORK_TABS[next]).await;
-            return;
-        }
-        if self.section() == Section::Backlog {
-            match backlog::Filter::step(self.backlog.as_ref().map(|p| p.filter), forward) {
-                Some(filter) => {
-                    if self.backlog.is_none() {
-                        self.prs = None;
-                        self.open_backlog().await;
-                    }
-                    if let Some(page) = &mut self.backlog {
-                        page.filter = filter;
-                        page.cursor = 0;
-                        page.armed = None;
-                    }
-                }
-                None => {
-                    self.backlog = None;
-                    self.open_prs().await;
-                }
-            }
-            return;
-        }
-        let at = MEMORY_TABS
-            .iter()
-            .position(|&tab| tab == self.memory_tab())
-            .unwrap_or(0);
-        let n = MEMORY_TABS.len();
-        let mut next = if forward {
-            (at + 1) % n
-        } else {
-            (at + n - 1) % n
-        };
+        let mut tabs = self.page_tabs();
+        let on = self.tab_on();
         // The wiki is a repository's: with none to show, step past it.
-        if MEMORY_TABS[next] == MemoryTab::Wiki && self.wiki_repo().is_none() {
-            next = if forward {
-                (next + 1) % n
-            } else {
-                (next + n - 1) % n
-            };
+        tabs.retain(|&tab| {
+            tab != PageTab::Memory(MemoryTab::Wiki) || on == Some(tab) || self.wiki_repo().is_some()
+        });
+        let n = tabs.len();
+        let Some(at) = tabs.iter().position(|&tab| Some(tab) == on) else {
+            return;
+        };
+        let next = if forward { at + 1 } else { at + n - 1 } % n;
+        self.open_tab(tabs[next]).await;
+    }
+
+    /// The tabs of the section on screen, in the order `]` goes through them; none
+    /// for one that's a single page, or under a page that isn't the section's.
+    fn page_tabs(&self) -> Vec<PageTab> {
+        if self.supervisor.is_some() || self.reports_page.is_some() {
+            return Vec::new();
         }
+        match self.section() {
+            Section::Inbox => vec![PageTab::Sessions, PageTab::Watch],
+            Section::Backlog => vec![PageTab::Board, PageTab::Features, PageTab::PullRequests],
+            Section::Memory => MEMORY_TABS.map(PageTab::Memory).to_vec(),
+            Section::Flow | Section::Chat | Section::Jobs | Section::History => Vec::new(),
+        }
+    }
+
+    /// The tab on screen, in a section that has them.
+    fn tab_on(&self) -> Option<PageTab> {
+        Some(match self.section() {
+            Section::Inbox if self.watch.is_some() => PageTab::Watch,
+            Section::Inbox => PageTab::Sessions,
+            Section::Backlog if self.prs.is_some() => PageTab::PullRequests,
+            Section::Backlog
+                if self
+                    .backlog
+                    .as_ref()
+                    .is_some_and(|p| p.filter == backlog::Filter::Features) =>
+            {
+                PageTab::Features
+            }
+            Section::Backlog => PageTab::Board,
+            Section::Memory => PageTab::Memory(self.memory_tab()),
+            Section::Flow | Section::Chat | Section::Jobs | Section::History => return None,
+        })
+    }
+
+    /// Opens one of a section's tabs in place of the page open.
+    async fn open_tab(&mut self, tab: PageTab) {
+        // The wiki is a repository's: with none to show, stay, and say so.
+        let selected = self.selection().0;
+        if tab == PageTab::Memory(MemoryTab::Wiki) && self.wiki_repo_for(selected).is_none() {
+            return self.open_wiki(selected).await;
+        }
+        self.backlog = None;
+        self.prs = None;
+        self.watch = None;
         self.docs = None;
         self.wiki = None;
         let kept = self.memory.take();
-        match MEMORY_TABS[next] {
-            MemoryTab::Docs => self.open_docs().await,
-            MemoryTab::Wiki => self.open_wiki(self.selection().0).await,
-            MemoryTab::Page(tab) => match kept {
+        match tab {
+            PageTab::Sessions => {}
+            PageTab::Watch => self.open_watch().await,
+            PageTab::Board => self.open_backlog().await,
+            PageTab::Features => self.open_features(None).await,
+            PageTab::PullRequests => self.open_prs().await,
+            PageTab::Memory(MemoryTab::Docs) => self.open_docs().await,
+            PageTab::Memory(MemoryTab::Wiki) => self.open_wiki(selected).await,
+            PageTab::Memory(MemoryTab::Page(tab)) => match kept {
                 // The same data, another tab: no need to ask again.
                 Some(mut page) => {
                     page.tab = tab;
@@ -4379,6 +4641,71 @@ impl App {
                 None => self.open_memory(tab).await,
             },
         }
+    }
+
+    /// What a tab is called, with its count where it has one.
+    fn tab_name(&self, tab: PageTab, counts: bool) -> String {
+        let (name, n) = match tab {
+            PageTab::Sessions => ("Sessions", None),
+            PageTab::Watch => ("Watch", Some(self.watch_ids().len()).filter(|n| *n > 0)),
+            PageTab::Board => ("Board", None),
+            PageTab::Features => ("Features", None),
+            PageTab::PullRequests => (
+                "Pull requests",
+                self.prs.as_ref().and_then(prs::Page::count),
+            ),
+            PageTab::Memory(MemoryTab::Docs) => ("Docs", None),
+            PageTab::Memory(MemoryTab::Wiki) => ("Wiki", None),
+            PageTab::Memory(MemoryTab::Page(tab)) => (
+                match tab {
+                    memory::Tab::Decisions => "Decisions",
+                    memory::Tab::Review => "Check-up",
+                    memory::Tab::Skills => "Skills",
+                    memory::Tab::Lessons => "Lessons",
+                },
+                self.memory
+                    .as_ref()
+                    .and_then(|p| p.count(tab, &self.proposals)),
+            ),
+        };
+        match n.filter(|_| counts || self.tab_on() == Some(tab)) {
+            Some(n) => format!("{name} {n}"),
+            None => name.into(),
+        }
+    }
+
+    /// The section's tabs on a row of their own under the strip (backlog #750), the
+    /// one open filled, and where each is. Too long for `width`, the air in them goes
+    /// first, then the `[ ]`, then the counts of the ones not open.
+    fn tabs_line(&self, width: u16) -> (Line<'static>, Vec<(u16, u16, PageTab)>) {
+        let t = self.settings.theme;
+        let on = self.tab_on();
+        let row = |pad: usize, keys: bool, counts: bool| {
+            let mut spans: Vec<Span<'static>> = vec![" ".into()];
+            let mut places = Vec::new();
+            let mut at = 1;
+            for tab in self.page_tabs() {
+                let air = " ".repeat(pad);
+                let name = format!("{air}{}{air}", self.tab_name(tab, counts));
+                let to = at + name.width() as u16;
+                places.push((at, to, tab));
+                at = to;
+                spans.push(if Some(tab) == on {
+                    name.fg(t.bg).bg(t.accent).bold()
+                } else {
+                    name.fg(t.fg)
+                });
+            }
+            if keys {
+                spans.push("  [ ]".fg(t.accent).bold());
+            }
+            (Line::from(spans), places)
+        };
+        [(2, true, true), (1, true, true), (1, false, true)]
+            .into_iter()
+            .map(|(pad, keys, counts)| row(pad, keys, counts))
+            .find(|(line, _)| line.width() <= width as usize)
+            .unwrap_or_else(|| row(1, false, false))
     }
 
     /// Which of Memory's tabs is open.
@@ -4895,33 +5222,6 @@ impl App {
     /// 100 columns the others are a letter, but Home is always spelled out: the
     /// lone `H` is History, as in `g h` (#581). Also where each name is.
     fn strip_line(&self, width: u16, now: u64) -> (Line<'static>, Vec<(u16, u16, Section)>) {
-        let narrow = width < 100;
-        let full = self.strip_with(width, now, narrow, true);
-        if narrow {
-            return full;
-        }
-        // Memory's tabs drop their counts before the name goes, which would move
-        // every section along (#686).
-        let named = |strip: &(Line, _)| strip.0.spans[1].content == WORDMARK;
-        let full = match named(&full) {
-            true => full,
-            false => self.strip_with(width, now, false, false),
-        };
-        // A letter for the other sections too, rather than cut this one's tabs.
-        if full.0.width() > width as usize {
-            return self.strip_with(width, now, true, true);
-        }
-        full
-    }
-
-    /// The strip, the sections not on screen a letter each when `short`.
-    fn strip_with(
-        &self,
-        width: u16,
-        now: u64,
-        short: bool,
-        counts: bool,
-    ) -> (Line<'static>, Vec<(u16, u16, Section)>) {
         let t = self.settings.theme;
         // The rune as an accent chip, then the name where there's room (#286).
         let rune = match &t.rain {
@@ -4939,7 +5239,7 @@ impl App {
             spans.push(if narrow { " " } else { "  " }.into());
             let from = Line::from(spans.clone()).width() as u16;
             let on = section == here;
-            let name = match (short && !on, section) {
+            let name = match (narrow && !on, section) {
                 (true, Section::Inbox) => "Home".to_string(),
                 (true, s) => s.name()[..1].to_string(),
                 (false, s) => s.name().to_string(),
@@ -4959,92 +5259,6 @@ impl App {
             let to = Line::from(spans.clone()).width() as u16;
             places.push((from, to, section));
         }
-        // The section's tabs, the one open marked, and the keys between them.
-        let open = self.memory_tab();
-        let counted = |tab: memory::Tab, name: &str| match &self.memory {
-            _ if !counts && open != MemoryTab::Page(tab) => name.to_string(),
-            Some(page) => match page.count(tab, &self.proposals) {
-                Some(n) => format!("{name} {n}"),
-                None => name.to_string(),
-            },
-            None => name.to_string(),
-        };
-        let tabs: Vec<(String, bool)> = match here {
-            Section::Backlog => backlog::Filter::ALL
-                .iter()
-                .map(|&f| {
-                    let on = self.backlog.as_ref().is_some_and(|p| p.filter == f);
-                    (f.label().to_string(), on)
-                })
-                .chain([(
-                    match self.prs.as_ref().and_then(prs::Page::count) {
-                        Some(n) => format!("Pull requests {n}"),
-                        None => "Pull requests".into(),
-                    },
-                    self.prs.is_some(),
-                )])
-                .collect(),
-            Section::Work => WORK_TABS
-                .iter()
-                .map(|&tab| (tab.label().to_string(), tab == self.work_tab()))
-                .collect(),
-            Section::Memory => MEMORY_TABS
-                .iter()
-                .map(|&tab| {
-                    let name = match tab {
-                        MemoryTab::Page(memory::Tab::Decisions) => {
-                            counted(memory::Tab::Decisions, "Decisions")
-                        }
-                        MemoryTab::Page(memory::Tab::Review) => {
-                            counted(memory::Tab::Review, "Check-up")
-                        }
-                        MemoryTab::Page(memory::Tab::Skills) => {
-                            counted(memory::Tab::Skills, "Skills")
-                        }
-                        MemoryTab::Page(memory::Tab::Lessons) => {
-                            counted(memory::Tab::Lessons, "Lessons")
-                        }
-                        MemoryTab::Docs => "Docs".into(),
-                        MemoryTab::Wiki => "Wiki".into(),
-                    };
-                    (name, tab == open)
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        if !tabs.is_empty() && !narrow {
-            spans.push(if counts { "    " } else { "  " }.into());
-            for (i, (name, on)) in tabs.iter().enumerate() {
-                if i > 0 {
-                    spans.push(" · ".fg(t.muted));
-                }
-                spans.push(if *on {
-                    name.to_string().fg(t.fg).bold()
-                } else {
-                    name.to_string().fg(t.dim())
-                });
-            }
-            if counts {
-                spans.push("  [ ]".fg(t.accent).bold());
-            }
-        }
-        // Too long for the width: the name goes before the tabs are cut, then
-        // the `[ ]` hint (the page's footer says it too).
-        let named = !narrow && spans.get(1).is_some_and(|s| s.content == WORDMARK);
-        if named && Line::from(spans.clone()).width() > width as usize {
-            let cut = spans.remove(1).width() as u16;
-            for (from, to, _) in &mut places {
-                *from -= cut;
-                *to -= cut;
-            }
-        }
-        if !tabs.is_empty()
-            && !narrow
-            && Line::from(spans.clone()).width() > width as usize
-            && spans.last().is_some_and(|s| s.content == "  [ ]")
-        {
-            spans.pop();
-        }
         (Line::from(spans), places)
     }
 
@@ -5052,7 +5266,7 @@ impl App {
     fn inbox_title(&self) -> Line<'static> {
         let t = self.settings.theme;
         let need = self.need_you();
-        let mut title = vec![
+        let title = vec![
             " Home".fg(t.fg).bold(),
             " · ".fg(t.dim()),
             if need == 0 {
@@ -5061,13 +5275,6 @@ impl App {
                 format!("{need} need{} you ", if need == 1 { "s" } else { "" }).fg(t.needs)
             },
         ];
-        // Watch, when you watch anything: F shows it.
-        let watched = self.watch_ids().len();
-        if watched > 0 {
-            title.push("· ".fg(t.dim()));
-            title.push(format!("{watched} watched ").fg(t.muted));
-            title.push("F ".fg(t.accent).bold());
-        }
         Line::from(title)
     }
 
@@ -5952,7 +6159,7 @@ impl App {
                 }
                 _ => self.say("1-9 answer a session that asks".into()),
             },
-            HomeKey::Help => self.help = true,
+            HomeKey::Help => self.open_keys(),
             HomeKey::Back => self.home_detail = false,
             HomeKey::NewShell => self.new_shell(None).await,
             HomeKey::Compose => self.compose_focus("").await,
@@ -6424,14 +6631,15 @@ impl App {
         }
     }
 
-    fn live_chats(&self) -> usize {
+    fn live_chats(&self) -> Vec<(SessionId, u64)> {
         self.sessions
             .iter()
             .filter(|s| s.kind.is_chat() && s.exited.is_none())
-            .count()
+            .map(|s| (s.id, s.created_unix))
+            .collect()
     }
 
-    /// After a push: a chat started or ended, so the past ones again.
+    /// Before a draw: a chat started or ended, so the past ones again.
     async fn chats_follow(&mut self) {
         let live = self.live_chats();
         if self.chats_page.as_ref().is_some_and(|p| p.live_at != live) {
@@ -7150,6 +7358,11 @@ impl App {
             b.page.named(all);
         }
         let mut got = self.client.session_docs(session).await;
+        if let Ok(listing) = &mut got {
+            let on = self.item_on(session);
+            let shown = pictures::rows(&self.client, session, on).await;
+            listing.docs.splice(0..0, shown);
+        }
         // Its markdown and text files after its docs.
         if let Ok(listing) = &mut got {
             match self.client.session_files(session, Vec::new()).await {
@@ -7242,6 +7455,11 @@ impl App {
                 DocsOn::Beside => self.close_beside(),
             },
             docs::Do::Url(url) => self.open_url(&url),
+            docs::Do::Show(key) => {
+                if let Some(session) = self.beside.as_ref().map(|b| b.session) {
+                    self.open_shot(session, &key);
+                }
+            }
             docs::Do::Open(key) => {
                 let got = match (docs::file_path(&key), &self.beside) {
                     // A session's file, read through the daemon's checks.
@@ -7616,28 +7834,26 @@ impl App {
         self.backlog_facts().await;
     }
 
-    /// Work's tab on screen (backlog #575).
-    fn work_tab(&self) -> WorkTab {
-        match &self.backlog {
-            Some(p) if p.filter.is_work() => WorkTab::Items(p.filter),
-            _ => WorkTab::Watch,
+    /// Flow (backlog #538), a section of its own (#750), in place of the page open.
+    async fn open_flow(&mut self) {
+        self.open_backlog().await;
+        if let Some(page) = &mut self.backlog {
+            page.filter = backlog::Filter::Flow;
+            page.tiles = self.settings.flow_tiles;
         }
+        self.load_flow().await;
     }
 
-    /// Opens one of Work's tabs in place of the one open.
-    async fn open_work(&mut self, tab: WorkTab) {
-        self.backlog = None;
-        self.watch = None;
-        match tab {
-            WorkTab::Items(filter) => {
-                self.open_backlog().await;
-                if let Some(page) = &mut self.backlog {
-                    page.filter = filter;
-                    page.tiles = self.settings.flow_tiles;
-                }
-                self.load_flow().await;
-            }
-            WorkTab::Watch => self.open_watch().await,
+    /// The Backlog's Features (backlog #408), on the feature item `at` is in.
+    async fn open_features(&mut self, at: Option<u32>) {
+        self.open_backlog().await;
+        if let Some(page) = &mut self.backlog {
+            page.filter = backlog::Filter::Features;
+        }
+        self.load_flow().await;
+        let boot = self.boot();
+        if let (Some(page), Some(id)) = (&mut self.backlog, at) {
+            page.show_feature(id, &self.items, &self.sessions, boot);
         }
     }
 
@@ -7913,6 +8129,17 @@ impl App {
             Do::Fold(root) => {
                 if let Some(page) = &mut self.backlog {
                     page.fold(root, &self.items);
+                }
+            }
+            Do::Feature(id) => {
+                let feats = valkyrie_proto::features(&self.items);
+                if feats
+                    .iter()
+                    .any(|f| f.nodes.iter().any(|(_, i)| i.id == id))
+                {
+                    self.open_features(Some(id)).await;
+                } else if let Some(item) = self.items.iter().find(|i| i.id == id) {
+                    self.say(format!("#{} isn't part of a feature", item.number));
                 }
             }
             Do::Say(text) => self.say(text),
@@ -8367,7 +8594,20 @@ impl App {
         if self.view.is_none() {
             self.capture_home();
         }
-        terminal.draw(|frame| {
+        if let Some(page) = &mut self.chats_page {
+            page.settle(&self.sessions, &self.reports);
+        }
+        let mut shown = keysheet::Shown::default();
+        terminal.draw(|frame| shown = self.draw_all(frame))?;
+        self.shown_keys = shown;
+        Ok(())
+    }
+
+    /// The whole screen: the section or session, what's open over it, then the keys
+    /// popup. Says what the top one's keys are.
+    fn draw_all(&self, frame: &mut ratatui::Frame) -> keysheet::Shown {
+        keysheet::begin(self.settings.keys.get(Action::Tabs).map(Key::label));
+        {
             let [body, bar] =
                 Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
             match &self.view {
@@ -8407,7 +8647,6 @@ impl App {
                         self.draw_peek(frame, main, tabs, session);
                     }
                     if self.tab_mode {
-                        dim(frame, main, self.settings.theme);
                         self.draw_which_key(frame, main);
                     }
                     if let Some(menu) = &self.menu {
@@ -8483,7 +8722,9 @@ impl App {
             if let Some(page) = self.watch.as_ref().filter(|_| self.view.is_none()) {
                 self.draw_watch(frame, page);
             }
+            let under_tabs = self.view.is_none() && !self.page_tabs().is_empty();
             if let Some(page) = &self.wiki {
+                page.under_tabs.set(under_tabs);
                 page.draw(frame, self.settings.theme);
             }
             if let Some(page) = self.memory.as_ref().filter(|_| self.view.is_none()) {
@@ -8498,6 +8739,7 @@ impl App {
             if let Some(page) = &self.backlog {
                 let rows = self.backlog_rows();
                 let t = self.settings.theme;
+                page.under_tabs.set(under_tabs);
                 page.draw(
                     frame,
                     &rows,
@@ -8513,9 +8755,6 @@ impl App {
             let t = self.settings.theme;
             let area = frame.area();
             // Dialogs last, over a dimmed screen (rule 8: a box is a dialog).
-            if self.help {
-                self.draw_help(frame);
-            }
             if let Some(cursor) = self.settings_cursor {
                 dim(frame, area, t);
                 self.draw_settings(frame, cursor);
@@ -8533,8 +8772,22 @@ impl App {
                 page.draw(frame, t, now_ms());
             }
             self.draw_switcher(frame);
-        })?;
-        Ok(())
+        }
+        let mut shown = keysheet::finish(frame);
+        let t = self.settings.theme;
+        if self.help {
+            self.draw_help(frame);
+        }
+        if self.keys_open {
+            // Over the footer's row, which says how to close it.
+            let area = frame.area();
+            let body = Rect {
+                height: area.height.saturating_sub(1),
+                ..area
+            };
+            keysheet::draw(frame, body, &mut shown, self.keys_top, t);
+        }
+        shown
     }
 }
 
@@ -8726,8 +8979,10 @@ impl App {
 
         // The notice line sits over the footer: a toast or what a key said, else a
         // faint rule. Never the hint line (rule 9).
-        let [header, main, notice_area] = Layout::vertical([
+        let tabs = u16::from(!self.page_tabs().is_empty());
+        let [header, tab_row, main, notice_area] = Layout::vertical([
             Constraint::Length(1),
+            Constraint::Length(tabs),
             Constraint::Fill(1),
             Constraint::Length(1),
         ])
@@ -8743,6 +8998,16 @@ impl App {
         // The strip is a bar on the panel color, not loose text (backlog #286).
         frame.render_widget(Block::new().style(style::Style::new().bg(t.panel)), header);
         frame.render_widget(Paragraph::new(left.clone()), header);
+        if tabs > 0 {
+            let (line, places) = self.tabs_line(tab_row.width);
+            for (from, to, tab) in places {
+                self.home_rows.borrow_mut().push((
+                    Rect::new(tab_row.x + from, tab_row.y, to - from, 1).intersection(tab_row),
+                    Hit::Tab(tab),
+                ));
+            }
+            frame.render_widget(Paragraph::new(line), tab_row);
+        }
         // On the right, the plan's quota and a newer release, each only where it
         // clears the counts on the left; the quota first, it's the one to act on.
         let notice = self
@@ -8799,7 +9064,6 @@ impl App {
         let preview = split.map(|(_, detail)| detail);
         self.home_cols.set(main.width);
         let inbox_area = lists;
-        let in_proposals = self.proposal().is_some();
         if self.narrow_detail() || (self.run.is_some() && preview.is_none()) {
             // Narrow: the selected session's detail, or the review run, is the
             // screen; Esc goes back.
@@ -8850,15 +9114,16 @@ impl App {
         }
         frame.render_widget(Paragraph::new(notice_line), notice_area);
 
-        let (footer, chips) = match &self.renaming {
-            Some((id, typed)) => (rename_line(*id, typed, t), Vec::new()),
-            None => self.footer_line(bar.width, in_proposals),
+        let footer = match &self.renaming {
+            Some((id, typed)) => {
+                let keys = keysheet::Keys::typing("Rename")
+                    .key("↩", "save")
+                    .key("esc", "cancel");
+                keysheet::say(&keys);
+                rename_line(*id, typed, t)
+            }
+            None => keysheet::footer(&self.home_shown_keys(), bar, t),
         };
-        self.home_rows.borrow_mut().extend(
-            chips.into_iter().map(|(from, to, key)| {
-                (Rect::new(bar.x + from, bar.y, to - from, 1), Hit::Key(key))
-            }),
-        );
         frame.render_widget(
             Paragraph::new(footer).style(style::Style::new().bg(t.panel)),
             bar,
@@ -8905,215 +9170,173 @@ impl App {
         (Line::from(format!(" {said} ").fg(t.fg).bold()), None)
     }
 
-    /// The footer: at most five keys for what's selected, the first the one
-    /// that does the most, then the ones for getting around, faint, on the
-    /// right (spec: One key grammar). Each key's columns, for a click.
-    fn footer_line(
-        &self,
-        width: u16,
-        on_proposal: bool,
-    ) -> (Line<'static>, Vec<(u16, u16, HomeKey)>) {
-        let t = self.settings.theme;
-        // The review run's keys, while it has them (backlog #365).
+    /// Home's keys: the selected row's, the one that does the most first, then the
+    /// ones for getting around (spec: One key grammar).
+    fn home_shown_keys(&self) -> keysheet::Keys {
+        use keysheet::Keys;
+        // The review run and Start agents have the keyboard while they're open.
         if let Some(run) = &self.run {
-            let mut spans: Vec<Span> = Vec::new();
-            for (key, what) in run.hints() {
-                spans.push(" ".into());
-                spans.push(format!(" {key} ").fg(t.accent).bold());
-                spans.push(format!("{what} ").fg(t.dim()));
-            }
-            return (Line::from(spans), Vec::new());
+            return run.shown_keys();
         }
-        // A dialog's footer is its own (rule 8).
         if let Some(b) = &self.batch {
-            let mut spans: Vec<Span> = Vec::new();
-            for (key, what) in batch::hints(b) {
-                spans.push(" ".into());
-                spans.push(format!(" {key} ").fg(t.accent).bold());
-                spans.push(format!("{what} ").fg(t.dim()));
-            }
-            return (Line::from(spans), Vec::new());
+            return batch::shown_keys(b);
         }
-        let step = self.offered().map(|(_, _, step)| step);
-        let asks = matches!(self.selection(), (_, Some(q)) if answerable(q));
-        let mut hints: Vec<(String, String, HomeKey)> = Vec::new();
-        let mut hint = |k: &str, w: &str, key: HomeKey| hints.push((k.into(), w.into(), key));
-        // Typing: only the composer's keys, since letters type (spec: Home composer).
-        let typing = self.composing();
-        if typing && self.composer.item_query().is_some() {
-            let found = self.compose_found();
-            match found.get(self.composer.pick) {
-                Some(
-                    f @ compose::Found {
-                        what: compose::Can::Start,
-                        ..
-                    },
-                ) => hint("↩", &format!("start {}", f.label), HomeKey::Compose),
-                Some(
-                    f @ compose::Found {
-                        what: compose::Can::Open(..),
-                        ..
-                    },
-                ) => hint("↩", &format!("open {}", f.label), HomeKey::Compose),
-                _ => {}
-            }
-            hint("↑↓", "pick", HomeKey::Compose);
-            hint("esc", "back to text", HomeKey::Compose);
-        } else if typing {
-            let lines = self
-                .composer
-                .task()
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count();
-            if lines > 1 {
-                hint("↩", &format!("review and start {lines}"), HomeKey::Compose);
-            } else {
-                hint("↩", "start", HomeKey::Compose);
-            }
-            hint("^f", "file to backlog", HomeKey::Compose);
-            hint("#", "item", HomeKey::Compose);
-            hint("tab", "repo", HomeKey::Compose);
-            hint("esc", "done", HomeKey::Compose);
-        } else if self.kill_armed.is_some() {
-            hint("x", "close it", HomeKey::Kill);
+        if self.composing() {
+            return self.compose_shown_keys();
+        }
+        let name = |id: SessionId| {
+            let s = self.sessions.iter().find(|s| s.id == id);
+            s.map_or("this session".to_string(), |s| fit(&s.name, 28))
+        };
+        let (selected, asked) = self.selection();
+        let mut keys = if let Some(id) = self.kill_armed {
+            Keys::page(format!("On {}", name(id))).key("x", "close it: you pressed x once")
         } else if self.narrow_detail() {
-            hint("↩", "attach", HomeKey::Enter);
-            hint("esc", "back", HomeKey::Back);
-        } else if let Some(step) = &step {
-            hint("a", step.action.label(), HomeKey::Accept);
-            if let Some(alt) = step.alt {
-                hint("o", alt.label(), HomeKey::Other);
-            }
+            let on = selected.map_or("this session".into(), name);
+            Keys::page(format!("On {on}"))
+                .key("↩", "attach")
+                .key("esc", "back to the list")
+        } else if let Some((id, _, step)) = self.offered() {
             // For a conflict between agents, leaving it lets both run (#350).
             let leave = match self.offered_conflict() {
                 Some(_) => "let both run",
                 None => "leave it",
             };
-            hint("d", leave, HomeKey::Reject);
-            hint("↩", "open", HomeKey::Enter);
-        } else if on_proposal {
-            let d = self.proposal();
-            if d.is_some_and(|d| d.fresh.review.is_some()) {
-                hint("a", "still holds", HomeKey::Accept);
-                hint("d", "retire", HomeKey::Reject);
-            } else if d.and_then(scoping).is_some() {
-                hint("a", "scope it", HomeKey::Accept);
-                hint("d", "keep everywhere", HomeKey::Reject);
+            let mut keys = Keys::page(format!("On {}", name(id))).key("a", step.action.label());
+            if let Some(alt) = step.alt {
+                keys = keys.key("o", alt.label());
+            }
+            keys.key("d", leave).key("↩", "open")
+        } else if let Some(d) = self.proposal() {
+            let (yes, no) = if d.fresh.review.is_some() {
+                ("still holds", "retire")
+            } else if scoping(d).is_some() {
+                ("scope it", "keep everywhere")
             } else {
-                hint("a", "accept", HomeKey::Accept);
-                hint("d", "reject", HomeKey::Reject);
-            }
-            hint("↩", "review all", HomeKey::Enter);
+                ("accept", "reject")
+            };
+            Keys::page(format!("On decision #{}", d.id))
+                .key("a", yes)
+                .key("d", no)
+                .key("↩", "review all")
         } else {
-            match self.row() {
-                Some(InboxRow::Compose) => {
-                    hint("/", "type", HomeKey::Compose);
-                    hint("n", "shell", HomeKey::NewShell);
-                    if let Some(top) =
-                        compose::ready(&self.items, &self.sessions, self.boot()).first()
-                    {
-                        hint(
-                            "s",
-                            &format!("start {}", compose::label(top)),
-                            HomeKey::Supervisor,
-                        );
-                    }
-                }
-                Some(InboxRow::Move(i)) => {
-                    let m = &self.moves[i];
-                    hint("↩", move_door_word(m), HomeKey::Enter);
-                    if let Some(verb) = move_verb(m) {
-                        hint("a", verb, HomeKey::Accept);
-                    }
-                }
-                Some(InboxRow::Decide) => hint("↩", "open", HomeKey::Enter),
-                Some(InboxRow::Job(_)) => {
-                    hint("a", "approve", HomeKey::Accept);
-                    hint("↩", "edit", HomeKey::Enter);
-                    hint("d", "reject", HomeKey::Reject);
-                }
-                Some(InboxRow::Ready) => hint("↩", "supervisor", HomeKey::Enter),
-                Some(InboxRow::Orchestrator) => hint("↩", "start the orchestrator", HomeKey::Enter),
-                Some(InboxRow::Filed) => hint("↩", "triage", HomeKey::Enter),
-                Some(InboxRow::Failed(_)) => hint("↩", "open report", HomeKey::Enter),
-                Some(InboxRow::Disk) => hint("↩", "free space", HomeKey::Enter),
-                Some(InboxRow::Doctor) => hint("d", "hide", HomeKey::Reject),
-                // Nothing to press: they go once there's room.
-                Some(InboxRow::Memory) => {}
-                Some(InboxRow::Far(i, _)) => {
-                    let name = self.far.hosts[i].name();
-                    hint("↩", &format!("answer on {name}"), HomeKey::Enter);
-                }
-                Some(_) => {
-                    match self.close_offer() {
-                        Some((_, CloseOut::Clear)) => hint("x", "close, all clear", HomeKey::Kill),
-                        Some((_, CloseOut::Left { next, back, .. })) => {
-                            if let Some(n) = next {
-                                hint("a", &format!("continue #{n}"), HomeKey::Accept);
-                            }
-                            if back.is_some() {
-                                hint("B", "return to backlog", HomeKey::ReturnItem);
-                            }
-                        }
-                        None => {}
-                    }
-                    hint("↩", "open", HomeKey::Enter);
-                    if asks {
-                        hint("1-9", "answer", HomeKey::Answer(1));
-                    }
-                    match self.close_offer() {
-                        Some((_, CloseOut::Clear)) => {}
-                        Some(_) => hint("x", "close anyway", HomeKey::Kill),
-                        None => hint("x", "close", HomeKey::Kill),
-                    }
-                    hint("r", "rename", HomeKey::Rename);
-                    if self.adoptable().is_some() {
-                        hint("A", "adopt", HomeKey::Adopt);
-                    }
-                }
-                None => hint("n", "new shell", HomeKey::NewShell),
-            }
-        }
-        hints.truncate(5);
-        let mut spans: Vec<Span> = Vec::new();
-        let mut chips = Vec::new();
-        let at = |spans: &[Span]| spans.iter().map(|s| s.width() as u16).sum::<u16>();
-        for (key, what, home) in hints {
-            spans.push(" ".into());
-            let from = at(&spans);
-            spans.push(format!(" {key} ").fg(t.accent).bold());
-            spans.push(format!("{what} ").fg(t.dim()));
-            chips.push((from, at(&spans), home));
-        }
-        // Getting around, faint, as much as there is room for; `? keys` last
-        // to go, since it leads to the rest.
-        let left = at(&spans) as usize;
-        let around: &[&str] = if typing {
-            &["shift-tab agent · ^t steering ", "shift-tab agent "]
-        } else if self.row() == Some(InboxRow::Compose) {
-            // `/ type` and `n shell` are already the first hints.
-            &[
-                "j/k move · g sections · ? keys ",
-                "j/k move · ? keys ",
-                "? keys ",
-            ]
-        } else {
-            &[
-                "n shell · j/k move · g sections · ? keys ",
-                "j/k move · ? keys ",
-                "? keys ",
-            ]
+            self.row_shown_keys()
         };
-        let around = around
-            .iter()
-            .find(|a| left + a.chars().count() + 2 <= width as usize);
-        if let Some(around) = around {
-            let pad = (width as usize).saturating_sub(left + around.chars().count());
-            spans.push(" ".repeat(pad).into());
-            spans.push(around.fg(t.muted));
+        if let (Some(_), false) = (selected, self.narrow_detail()) {
+            let asks = asked.is_some_and(answerable);
+            keys = keys
+                .key_if(asks, "1-9", "answer")
+                .key("x", "close")
+                .key("r", "rename")
+                .key_if(self.adoptable().is_some(), "A", "adopt")
+                .key("f", "watch it, or stop")
+                .key("< >", "move it up · down");
         }
-        (Line::from(spans), chips)
+        keys.group("On Home")
+            .key("n", "new shell")
+            .key("/", "type a task for an agent")
+            .key("#", "find a backlog item")
+            .key("tab", "next that needs you")
+            .key("[ ]", "tabs")
+            .moves()
+            .sections()
+    }
+
+    /// The composer's keys while you type: letters are its text.
+    fn compose_shown_keys(&self) -> keysheet::Keys {
+        if self.composer.item_query().is_some() {
+            let keys = keysheet::Keys::typing("Find a backlog item");
+            let found = self.compose_found();
+            return match found.get(self.composer.pick) {
+                Some(f) => match f.what {
+                    compose::Can::Start => keys.key("↩", format!("start {}", f.label)),
+                    compose::Can::Open(..) => keys.key("↩", format!("open {}", f.label)),
+                    _ => keys,
+                },
+                None => keys,
+            }
+            .key("↑ ↓", "pick")
+            .key("esc", "back to text");
+        }
+        let task = self.composer.task();
+        let lines = task.lines().filter(|l| !l.trim().is_empty()).count();
+        let start = match lines {
+            0 | 1 => "start".into(),
+            n => format!("review and start {n}"),
+        };
+        keysheet::Keys::typing("New session")
+            .key("↩", start)
+            .key("alt ↩", "another line")
+            .key("^f", "file it to the backlog")
+            .key("#", "a backlog item")
+            .key("tab", "change the repo")
+            .key("shift-tab", "change the agent")
+            .key("^t", "change the steering")
+            .key("esc", "done, the draft stays")
+    }
+
+    /// The selected row's own keys, where it isn't a proposal or a supervisor's offer.
+    fn row_shown_keys(&self) -> keysheet::Keys {
+        use keysheet::Keys;
+        let opens = |on: &str, does: &str| Keys::page(on).key("↩", does);
+        match self.row() {
+            Some(InboxRow::Compose) => {
+                let ready = compose::ready(&self.items, &self.sessions, self.boot());
+                let keys = Keys::page("On New session")
+                    .key("/", "type a task for an agent")
+                    .key("n", "new shell");
+                match ready.first() {
+                    Some(top) => keys.key("s", format!("start {}", compose::label(top))),
+                    None => keys,
+                }
+            }
+            Some(InboxRow::Move(i)) => {
+                let m = &self.moves[i];
+                let keys = opens("On this row", move_door_word(m));
+                match move_verb(m) {
+                    Some(verb) => keys.key("a", verb),
+                    None => keys,
+                }
+            }
+            Some(InboxRow::Decide) => opens("On what's to accept", "open"),
+            Some(InboxRow::Job(_)) => Keys::page("On this job")
+                .key("a", "approve")
+                .key("↩", "edit")
+                .key("d", "reject"),
+            Some(InboxRow::Ready) => opens("On what's ready", "supervisor"),
+            Some(InboxRow::Orchestrator) => opens("On the orchestrator", "start the orchestrator"),
+            Some(InboxRow::Filed) => opens("On what agents filed", "triage"),
+            Some(InboxRow::Failed(_)) => opens("On this report", "open report"),
+            Some(InboxRow::Disk) => opens("On the disk", "free space"),
+            Some(InboxRow::Doctor) => Keys::page("On this row").key("d", "hide"),
+            // Nothing to press: they go once there's room.
+            Some(InboxRow::Memory) | None => Keys::default(),
+            Some(InboxRow::Far(i, _)) => {
+                let name = self.far.hosts[i].name();
+                opens(&format!("On {name}"), &format!("answer on {name}"))
+            }
+            Some(_) => {
+                let (selected, _) = self.selection();
+                let s = selected.and_then(|id| self.sessions.iter().find(|s| s.id == id));
+                let on = s.map_or("this row".into(), |s| fit(&s.name, 28));
+                let keys = Keys::page(format!("On {on}"));
+                match self.close_offer() {
+                    Some((_, CloseOut::Clear)) => {
+                        keys.key("x", "close, all clear").key("↩", "open")
+                    }
+                    Some((_, CloseOut::Left { next, back, .. })) => {
+                        let mut keys = keys;
+                        if let Some(n) = next {
+                            keys = keys.key("a", format!("continue #{n}"));
+                        }
+                        keys.key_if(back.is_some(), "B", "return to backlog")
+                            .key("↩", "open")
+                            .key("x", "close anyway")
+                    }
+                    None => keys.key("↩", "open"),
+                }
+            }
+        }
     }
 
     /// Under 100 columns the composer is in the list, not a pane of its own.
@@ -9285,8 +9508,11 @@ impl App {
                 Line::default(),
                 Line::from(vec![
                     "new here? ".fg(t.muted),
-                    " ? ".fg(t.accent).bold(),
-                    " starts the tutor".fg(t.muted),
+                    "press ".fg(t.muted),
+                    "? ?".fg(t.accent).bold(),
+                    " then ".fg(t.muted),
+                    "t".fg(t.accent).bold(),
+                    " for the tutor".fg(t.muted),
                 ])
                 .centered(),
             ];
@@ -9749,6 +9975,8 @@ impl App {
                 tail.fg(color),
             ]));
         }
+        let asks = self.queue.iter().find(|q| q.session == id);
+        lines.extend(asks.and_then(|q| holding_line(q.holds, t)));
         if let Some(parent) = work.parent {
             let (done, of) = parent.progress(&self.items);
             let lead = format!("part of #{} ", parent.number);
@@ -10009,41 +10237,20 @@ impl App {
             "decisions to review ".fg(t.fg).bold(),
             format!("{} ", self.proposals.len()).fg(t.muted),
         ]);
-        let flagged = d.fresh.review.is_some();
-        let keys: &[(&str, &str)] = if flagged {
-            &[
-                ("j/k", "move"),
-                ("a", "still holds"),
-                ("d", "retire"),
-                ("esc", "back"),
-            ]
+        let (yes, no) = if d.fresh.review.is_some() {
+            ("still holds", "retire")
         } else if scoping(d).is_some() {
-            &[
-                ("j/k", "move"),
-                ("a", "scope it"),
-                ("d", "keep everywhere"),
-                ("esc", "back"),
-            ]
+            ("scope it", "keep everywhere")
         } else {
-            &[
-                ("j/k", "move"),
-                ("pgup/dn", "scroll"),
-                ("a", "accept"),
-                ("d", "reject"),
-                ("esc", "back"),
-            ]
+            ("accept", "reject")
         };
-        let hints = Line::from(
-            keys.iter()
-                .flat_map(|(key, what)| {
-                    [
-                        format!(" {key} ").fg(t.accent).bold(),
-                        format!("{what} ").fg(t.muted),
-                    ]
-                })
-                .collect::<Vec<_>>(),
-        );
-        let block = panel(title, t, true).title_bottom(hints.centered());
+        let keys = keysheet::Keys::dialog(format!("On decision #{}", d.id))
+            .key("a", yes)
+            .key("d", no)
+            .moves()
+            .key("pgup pgdn", "scroll")
+            .key("esc", "back");
+        let block = keysheet::on_border(panel(title, t, true), &keys, rect, t);
         let inner = block.inner(rect);
         frame.render_widget(ratatui::widgets::Clear, rect);
         frame.render_widget(block, rect);
@@ -11117,33 +11324,26 @@ impl App {
             _ => file.to_string(),
         };
         lines.push(Line::from(format!("  {under}").fg(t.muted)));
-        let mut hints = vec![
-            " ↑↓ ".fg(t.accent).bold(),
-            "choose ".fg(t.muted),
-            " ←→ ".fg(t.accent).bold(),
-            "change ".fg(t.muted),
-        ];
         // The web server's address and URL are on a page of their own.
-        if matches!(
+        let more = matches!(
             Field::ALL.get(cursor),
             Some(&Field::WebServer | &Field::Connections)
-        ) {
-            hints.extend([" ↩ ".fg(t.accent).bold(), "more ".fg(t.muted)]);
-        }
-        hints.extend([
-            " . ".fg(t.accent).bold(),
-            "keys ".fg(t.muted),
-            " esc ".fg(t.accent).bold(),
-            "done ".fg(t.muted),
-        ]);
-        let hints = Line::from(hints);
+        );
+        let on = Field::ALL.get(cursor).map_or("Settings", |f| f.label());
+        let keys = keysheet::Keys::dialog(format!("On {on}"))
+            .key_if(more, "↩", "more")
+            .key("← →", "change")
+            .group("In settings")
+            .moves()
+            .key(".", "change the direct keys")
+            .key("esc", "done");
         frame.render_widget(ratatui::widgets::Clear, rect);
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
             .title(" Settings ".fg(t.fg).bold())
-            .title_bottom(hints.centered())
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let block = keysheet::on_border(block, &keys, rect, t);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
 }
@@ -11201,26 +11401,26 @@ impl App {
         }
         lines.push(Line::default());
         lines.push(Line::from("  ^]  home, always".fg(t.muted)));
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
-        let hints: Vec<_> = if page.capturing {
-            hint(" esc ", "cancel ").to_vec()
+        let keys = if page.capturing {
+            keysheet::Keys::typing("Press the new key").key("esc", "cancel")
         } else {
-            [
-                hint(" ↩ ", "change "),
-                hint(" ⌫ ", "clear "),
-                hint(" r ", "reset "),
-                hint(" R ", "all "),
-                hint(" esc ", "done "),
-            ]
-            .concat()
+            let on = Action::ALL[page.cursor].label();
+            keysheet::Keys::dialog(format!("On {on}"))
+                .key("↩", "change")
+                .key("⌫", "clear")
+                .key("r", "back to its default")
+                .group("In keys")
+                .key("R", "every key back to its default")
+                .moves()
+                .key("esc", "done")
         };
         frame.render_widget(ratatui::widgets::Clear, rect);
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(style::Style::new().fg(t.accent))
             .title(" Keys ".fg(t.fg).bold())
-            .title_bottom(Line::from(hints).centered())
             .style(style::Style::new().bg(t.panel).fg(t.fg));
+        let block = keysheet::on_border(block, &keys, rect, t);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
 }
@@ -11419,30 +11619,6 @@ pub(crate) fn frame_block(title: Line<'static>, t: &Theme) -> Block<'static> {
         .padding(Padding::horizontal(1))
 }
 
-/// A section page's footer (spec: One key grammar): at most five hints for the
-/// selection, primary first, then `around` faint on the right (`j/k move`,
-/// `[ ] filter`) when there's room. `hints` is key and label spans in pairs.
-pub(crate) fn page_footer(
-    hints: Vec<Span<'static>>,
-    around: &str,
-    width: u16,
-    t: &Theme,
-) -> Line<'static> {
-    let mut spans: Vec<Span<'static>> = hints.into_iter().take(10).collect();
-    let used: usize = spans.iter().map(Span::width).sum();
-    let width = width as usize;
-    if used > width {
-        return Line::from(backlog::fit_hints(spans, width));
-    }
-    let around = format!("{around} ");
-    let room = around.chars().count();
-    if !around.trim().is_empty() && used + room + 2 <= width {
-        spans.push(" ".repeat(width - used - room).into());
-        spans.push(around.fg(t.muted));
-    }
-    Line::from(spans)
-}
-
 /// A section's page: the whole screen under the strip, down to the footer's
 /// row (spec: sections are full screens; rule 8, no box for grouping).
 pub(crate) fn section_rect(area: Rect) -> Rect {
@@ -11451,6 +11627,17 @@ pub(crate) fn section_rect(area: Rect) -> Rect {
         area.y + 1,
         area.width,
         area.height.saturating_sub(1),
+    )
+}
+
+/// `section_rect` in a section with tabs: under their row too (backlog #750).
+pub(crate) fn tabbed_rect(area: Rect) -> Rect {
+    let rect = section_rect(area);
+    Rect::new(
+        rect.x,
+        rect.y + 1,
+        rect.width,
+        rect.height.saturating_sub(1),
     )
 }
 
@@ -12059,12 +12246,27 @@ fn held_at(held: &valkyrie_proto::QuotaHeld, now_secs: u64, tz: &jiff::tz::TimeZ
     }
 }
 
+/// `said` after what it holds up (backlog #758): first, so a narrow row keeps it.
+fn holding_first(holds: u32, said: String) -> String {
+    match valkyrie_proto::holding_up(holds) {
+        Some(holding) if said.is_empty() => holding,
+        Some(holding) => format!("{holding} · {said}"),
+        None => said,
+    }
+}
+
+/// `holding up 2 pieces` on a line of its own, for a detail pane.
+fn holding_line(holds: u32, t: &Theme) -> Option<Line<'static>> {
+    valkyrie_proto::holding_up(holds).map(|h| Line::from(h.fg(t.fg)))
+}
+
 /// A move in full, for the preview.
 fn move_lines(m: &valkyrie_proto::Move, t: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(m.text.clone().fg(t.fg).bold()),
         Line::from(m.what.clone().fg(t.secondary())),
     ];
+    lines.extend(holding_line(m.holds, t));
     if m.from.len() > 1 {
         lines.push(Line::from(
             format!("said by {} sessions", m.from.len()).fg(t.muted),
@@ -12083,7 +12285,7 @@ fn move_row(
     width: usize,
     t: &Theme,
 ) -> Line<'static> {
-    let mut text = hosted(host, m.what.clone(), t);
+    let mut text = hosted(host, holding_first(m.holds, m.what.clone()), t);
     if m.from.len() > 1 {
         text.push(format!(" · {} sessions", m.from.len()).fg(t.muted));
     }
@@ -12094,7 +12296,7 @@ fn move_row(
         "●".fg(t.needs),
         &m.text,
         text,
-        age(m.last_ms, now),
+        age(m.since(), now),
         width,
         t,
     )
@@ -12172,6 +12374,8 @@ const WORDMARK: &str = " VALKYRIE";
 
 /// What an Inbox row's text keeps, in cells, beside a name too long for both.
 const INBOX_TEXT: usize = 16;
+/// The same when it starts with `holding up 2 pieces` (#758): enough for that whole.
+const HOLDING_TEXT: usize = 20;
 
 /// What a row's stage takes, in cells: the gap before it, and one for each stage.
 const STAGE_CELLS: usize = 2 + FlowStage::ALL.len();
@@ -12233,7 +12437,8 @@ fn inbox_row(
     let keep = if said == 0 {
         0
     } else {
-        said.min(INBOX_TEXT) + 2
+        let holding = text.iter().any(|s| s.content.starts_with("holding up "));
+        said.min(if holding { HOLDING_TEXT } else { INBOX_TEXT }) + 2
     };
     let name = fit(name, room.saturating_sub(keep));
     let mut left = room.saturating_sub(name.width());
@@ -12270,7 +12475,7 @@ fn inbox_queue_row(
     let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref(), q.work.as_ref())
         .or_else(|| s.summary.clone())
         .unwrap_or_default();
-    let mut text = hosted(host, said, t);
+    let mut text = hosted(host, holding_first(q.holds, said), t);
     // The supervisor's offer on a flag: `a` takes it, here only.
     if host.is_none()
         && let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref())
@@ -12391,7 +12596,10 @@ fn inbox_session_row(
 fn rename_line(id: SessionId, typed: &edit::LineEdit, t: &Theme) -> Line<'static> {
     let mut spans = vec![format!(" rename #{id} ").fg(t.accent).bold(), " ".into()];
     spans.extend(typed.spans(NAME_MAX + 1, t));
-    for (key, what) in [("↩", "save"), ("esc", "cancel"), ("blank", "folder name")] {
+    if typed.text().is_empty() {
+        spans.push(" blank: its folder's name ".fg(t.muted));
+    }
+    for (key, what) in [("↩", "save"), ("esc", "cancel")] {
         spans.push(" ".into());
         spans.push(format!(" {key} ").fg(t.accent).bold());
         spans.push(format!(" {what}").fg(t.dim()));
@@ -12413,7 +12621,7 @@ enum BarMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarClick {
     Action(Action),
-    /// The `keys` chip, while hints are off: the `?` sheet.
+    /// The `keys` chip: the sheet of every key.
     Help,
 }
 
@@ -12423,8 +12631,6 @@ struct Bar {
     clicks: Vec<(u16, u16, BarClick)>,
 }
 
-/// The bar under an attached session. Without `hints` it shows no keys until
-/// you're in tab mode, a menu or a rename.
 /// The attached pane's place in a split tab, for the bar.
 #[derive(Debug, Clone, Copy)]
 struct BarPanes {
@@ -12433,6 +12639,8 @@ struct BarPanes {
     zoomed: bool,
 }
 
+/// The bar under an attached session: its one key says where the rest are, until
+/// you're in tab mode, a menu or a rename.
 #[allow(clippy::too_many_arguments)]
 fn attached_bar(
     view: &Attached,
@@ -12440,7 +12648,6 @@ fn attached_bar(
     panes: Option<BarPanes>,
     mode: BarMode,
     need_you: usize,
-    hints: bool,
     cols: u16,
     t: &Theme,
     map: &Keymap,
@@ -12510,35 +12717,23 @@ fn attached_bar(
                     format!("● {need_you} need you ").fg(t.needs).bold(),
                     Some(BarClick::Action(Action::Home)),
                 ));
-                if hints && let Some(k) = label(Action::Needing) {
-                    right.push((key(k), Some(BarClick::Action(Action::Needing))));
-                }
                 right.push(("  ".into(), None));
             }
             if mode == BarMode::Tabs {
                 right.push((key("esc".into()), None));
                 right.push((what("back"), None));
-            } else if hints {
-                if let Some(k) = label(Action::Tabs) {
-                    right.push((key(k), Some(BarClick::Action(Action::Tabs))));
-                    right.push((what("actions"), Some(BarClick::Action(Action::Tabs))));
-                }
-                if let Some(k) = label(Action::Home) {
-                    right.push((key(k), Some(BarClick::Action(Action::Home))));
-                    right.push((what("home"), Some(BarClick::Action(Action::Home))));
-                }
             } else if let Some(k) = label(Action::Tabs) {
-                // Hints off (the default): only where every key is, tab mode's
-                // key then `?` (a bare `?` is the session's). A click opens it.
+                // Only where every key is, tab mode's key then `?` (a bare `?` is
+                // the session's). A click opens it.
                 right.push((key(format!("{k} ?")), Some(BarClick::Help)));
                 right.push((what("keys"), Some(BarClick::Help)));
             }
         }
         BarMode::Menu | BarMode::Renaming => {
             let keys: &[(&str, &str)] = if mode == BarMode::Menu {
-                &[("↑/↓", "move"), ("↩", "pick"), ("esc", "close menu")]
+                &[("↩", "pick"), ("esc", "close menu")]
             } else {
-                &[("↩", "save"), ("esc", "cancel"), ("blank", "folder name")]
+                &[("↩", "save"), ("esc", "cancel")]
             };
             for (k, w) in keys {
                 right.push((key(k.to_string()), None));
@@ -13031,17 +13226,19 @@ enum Hit {
     Preview,
     /// A section's name on the strip.
     Section(Section),
+    /// One of its tabs, on the row under it.
+    Tab(PageTab),
 }
 
-/// The sections of home (spec: Four sections; Chat, Jobs and Work came later), each a page; the Inbox,
+/// The sections of home (spec: Four sections; Chat, Jobs and Flow came later), each a page; the Inbox,
 /// which people see as "Home" (#581), is home itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Inbox,
-    Chat,
+    /// How what's under way is going (backlog #538).
+    Flow,
     Backlog,
-    /// How what's under way is going (backlog #575).
-    Work,
+    Chat,
     Jobs,
     Memory,
     History,
@@ -13050,9 +13247,9 @@ enum Section {
 impl Section {
     const ALL: [Section; 7] = [
         Section::Inbox,
-        Section::Chat,
+        Section::Flow,
         Section::Backlog,
-        Section::Work,
+        Section::Chat,
         Section::Jobs,
         Section::Memory,
         Section::History,
@@ -13063,7 +13260,7 @@ impl Section {
             Section::Inbox => "Home",
             Section::Chat => "Chat",
             Section::Backlog => "Backlog",
-            Section::Work => "Work",
+            Section::Flow => "Flow",
             Section::Jobs => "Jobs",
             Section::Memory => "Memory",
             Section::History => "History",
@@ -13076,7 +13273,7 @@ impl Section {
             Section::Inbox => b"i",
             Section::Chat => b"c",
             Section::Backlog => b"b",
-            Section::Work => b"w",
+            Section::Flow => b"w",
             Section::Jobs => b"j",
             Section::Memory => b"m",
             Section::History => b"h",
@@ -13084,29 +13281,17 @@ impl Section {
     }
 }
 
-/// One of Work's tabs: Flow and Features are the backlog page's rows drawn their
-/// own way; Watch is a page of its own.
+/// One of a section's tabs (backlog #750). Board and Features are the backlog page's
+/// rows drawn their own way; the others are pages of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WorkTab {
-    Items(backlog::Filter),
+enum PageTab {
+    Sessions,
     Watch,
+    Board,
+    Features,
+    PullRequests,
+    Memory(MemoryTab),
 }
-
-impl WorkTab {
-    fn label(self) -> &'static str {
-        match self {
-            WorkTab::Items(filter) => filter.label(),
-            WorkTab::Watch => "Watch",
-        }
-    }
-}
-
-/// Work's tabs in the order `]` goes through them, as on the web.
-const WORK_TABS: [WorkTab; 3] = [
-    WorkTab::Items(backlog::Filter::Flow),
-    WorkTab::Items(backlog::Filter::Features),
-    WorkTab::Watch,
-];
 
 /// One of Memory's tabs: Decisions and Skills are the memory page's;
 /// Docs and Wiki are pages of their own.
@@ -13789,11 +13974,13 @@ mod tests {
             moved_to: Vec::new(),
             started_by: None,
             stand: None,
+            shown: None,
         }
     }
 
     pub(crate) fn queued(id: SessionId) -> QueueItem {
         QueueItem {
+            holds: 0,
             session: id,
             name: String::new(),
             auto_name: false,
@@ -13988,38 +14175,18 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A page's footer: five hints at most, primary first, then what gets you
-    /// around, faint on the right, when there's room for it (spec: One key
-    /// grammar).
-    #[test]
-    fn a_page_footer_keeps_five_hints_and_puts_moving_on_the_right() {
-        let t = crate::theme::DRACULA;
-        let hint = |k: &str| vec![format!(" {k} ").into(), format!("{k}-label ").into()];
-        let hints: Vec<ratatui::text::Span<'static>> = ["a", "b", "c", "d", "e", "f", "g"]
-            .into_iter()
-            .flat_map(hint)
-            .collect();
-        let text = |line: Line| {
-            line.spans
-                .iter()
-                .map(|s| s.content.to_string())
-                .collect::<String>()
-        };
-        let wide = text(page_footer(hints.clone(), "j/k move", 120, &t));
-        assert!(
-            wide.contains(" e e-label ") && !wide.contains(" f "),
-            "{wide}"
-        );
-        assert!(wide.trim_end().ends_with("j/k move"), "{wide}");
-        assert_eq!(wide.chars().count(), 120, "{wide}");
-        // Narrow: the hints first; what gets you around goes, then hints do.
-        let narrow = text(page_footer(hints.clone(), "j/k move", 60, &t));
-        assert!(
-            !narrow.contains("j/k move") && narrow.contains(" a a-label "),
-            "{narrow}"
-        );
-        let tiny = text(page_footer(hints, "j/k move", 24, &t));
-        assert!(tiny.chars().count() <= 24, "{tiny}");
+    /// The whole screen as it's drawn, dialogs and the keys popup with it.
+    fn whole(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut shown = keysheet::Shown::default();
+        terminal.draw(|frame| shown = app.draw_all(frame)).unwrap();
+        app.shown_keys = shown;
+        let buffer = terminal.backend().buffer();
+        let rows = buffer.content().chunks(width as usize);
+        rows.map(|row| row.iter().map(|c| c.symbol()).collect())
+            .collect()
     }
 
     /// An App over a socket nobody answers: enough for state and drawing.
@@ -14138,6 +14305,18 @@ mod tests {
                         }],
                         answers: Vec::new(),
                         moved: Vec::new(),
+                    },
+                    // Session 2's agent showed a picture.
+                    ClientMsg::Pictures { session, .. } => Reply::Pictures {
+                        pictures: (session == 2)
+                            .then(|| valkyrie_proto::Picture {
+                                id: 3,
+                                kind: valkyrie_proto::PictureKind::Picture,
+                                label: "after the fix".into(),
+                                ..Default::default()
+                            })
+                            .into_iter()
+                            .collect(),
                     },
                     // A picture is any file that's there.
                     ClientMsg::StepImage { name, .. } => Reply::Text {
@@ -14344,7 +14523,7 @@ mod tests {
             all.contains("chat · claude sonnet · lean · /home/u") && all.contains("assistant"),
             "{all}"
         );
-        assert!(all.contains("n new chat"), "{all}");
+        assert!(keysheet::said().contains("n new chat"));
 
         app.on_input(b"nhello there\r".to_vec()).await;
         let started: Vec<(String, Option<String>)> = sent
@@ -14727,6 +14906,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What its agent showed is listed there too (backlog #744), and over SSH says
+    /// where it can be seen.
+    #[tokio::test]
+    async fn a_sessions_pictures_are_beside_it() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-shown-{}", std::process::id()));
+        let (mut app, _) = answering_app(&dir, vec![info(2)]).await;
+        app.view = Some(Attached::new(2, "app".into(), None));
+        app.on_keys(vec![TABS_KEY, b'D']).await;
+        links::OVER_SSH.with(|s| s.set(true));
+        app.on_keys(b"\r".to_vec()).await;
+        links::OVER_SSH.with(|s| s.set(false));
+        let said = app.view.as_ref().and_then(|v| v.notice.clone());
+        let said = said.map(|(text, _)| text).unwrap_or_default();
+        assert!(said.contains("open it on the web or phone"), "{said}");
+        assert!(app.beside_shown(), "the list stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `^\ C` shows a session's changes in the column its docs use, read from
     /// its repository; `^\ D` swaps back to its docs, and `^\ C` twice closes.
     #[tokio::test]
@@ -15051,7 +15248,7 @@ mod tests {
             all.contains("Every day at 07:00 · no next run · hasn't run yet"),
             "{all}"
         );
-        assert!(all.contains("n new job"), "{all}");
+        assert!(keysheet::said().contains("n new job"));
 
         app.on_input(b"\rrp".to_vec()).await;
         let asked: Vec<JobAction> = sent
@@ -15134,6 +15331,113 @@ mod tests {
         assert!(app.jobs_page.is_none());
         assert_eq!(app.far.hosts.len(), 1, "Needs you follows it still");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The cases the web app is tested on too (`attention.test.ts`).
+    #[tokio::test]
+    async fn needs_you_goes_by_what_it_holds_up_then_the_longest_wait() {
+        use valkyrie_proto::{HostNews, HostSaid};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-order-{}", std::process::id()));
+        let (mut app, _) = answering_app(&dir, Vec::new()).await;
+        app.follow_hosts(vec!["box:7900".into()]);
+        app.on_far(HostNews {
+            entry: "box:7900".into(),
+            said: HostSaid::Linked,
+        });
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../valkyrie-proto/tests/fixtures/needs_order.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let push = |far: bool| {
+                let (mut items, mut moves) = (Vec::new(), Vec::new());
+                for (n, r) in (1..).zip(case["rows"].as_array().unwrap()) {
+                    if r["far"].as_bool().unwrap_or_default() != far {
+                        continue;
+                    }
+                    let or = |k: &str, or: &str| r[k].as_str().unwrap_or(or).to_owned();
+                    let holds = r["holds"].as_u64().unwrap_or(0) as u32;
+                    if r["session"].as_bool().unwrap_or_default() {
+                        let mut q = queued(n);
+                        q.name = or("key", "");
+                        q.status.state =
+                            serde_json::from_value(or("state", "needs_input").into()).unwrap();
+                        (q.status.since_ms, q.holds) = (r["since"].as_u64().unwrap(), holds);
+                        items.push(q);
+                    } else {
+                        let m = serde_json::json!({"kind": or("kind", "ship"), "text": r["key"],
+                            "what": "w", "door": {"to": "item", "id": n}, "from": [],
+                            "last_ms": r["since"], "since_ms": r["first"], "holds": holds});
+                        moves.push(serde_json::from_value(m).unwrap());
+                    }
+                }
+                ServerMsg::Queue {
+                    items,
+                    moves,
+                    replies: Vec::new(),
+                }
+            };
+            app.on_push(push(false)).unwrap();
+            app.on_far(HostNews {
+                entry: "box:7900".into(),
+                said: HostSaid::Push(Box::new(push(true))),
+            });
+            let far = &app.far.hosts[0].needs;
+            let name = |list: &[QueueItem], id| {
+                let q = list.iter().find(|q| q.session == id);
+                q.unwrap().name.clone()
+            };
+            let got: Vec<String> = app
+                .inbox_rows()
+                .into_iter()
+                .filter_map(|r| match r {
+                    InboxRow::Queue(i) => Some(app.queue[i].name.clone()),
+                    InboxRow::Move(i) => Some(app.moves[i].text.clone()),
+                    InboxRow::Far(_, far::Row::Session(id)) => Some(name(&far.queue, id)),
+                    InboxRow::Far(_, far::Row::Move(i)) => Some(far.moves[i].text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(serde_json::json!(got), case["want"], "{}", case["name"]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_row_says_what_it_holds_up_before_what_it_says() {
+        let t = &theme::DRACULA;
+        let text = |l: Line| {
+            l.spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        let mut q = queued(1);
+        q.status.summary = Some("which port?".into());
+        q.holds = 2;
+        let row = text(inbox_queue_row(None, &q, None, 0, 0, 80, t));
+        assert!(row.contains("holding up 2 pieces · which port?"), "{row}");
+        let mut m: valkyrie_proto::Move = serde_json::from_value(serde_json::json!({
+            "kind": "merge", "text": "merge PR #7", "what": "login", "from": ["a", "b"],
+            "door": {"to": "pr", "url": "https://x/7"}, "last_ms": 600_000, "since_ms": 0, "holds": 1}))
+        .unwrap();
+        let row = text(move_row(None, &m, 7_200_000, 80, t));
+        assert!(row.contains("holding up 1 piece · login"), "{row}");
+        assert!(
+            row.trim_end().ends_with("2h"),
+            "since the first said it: {row}"
+        );
+        assert!(
+            move_lines(&m, t)
+                .into_iter()
+                .any(|l| text(l) == "holding up 1 piece")
+        );
+        // A name too long for both leaves it whole.
+        (m.text, m.holds) = ("approve the new checkout copy before Friday".into(), 2);
+        let row = text(move_row(None, &m, 0, 60, t));
+        assert!(row.contains("holding up 2 pieces"), "{row}");
+        m.holds = 0;
+        assert!(!text(move_row(None, &m, 0, 80, t)).contains("holding"));
     }
 
     /// What waits on you on another host is in Needs you (#541): a row a kind
@@ -15239,8 +15543,7 @@ mod tests {
                     "{want}: {screen:#?}"
                 );
             }
-            let bar = screen.last().unwrap();
-            assert!(bar.trim_start().starts_with("↩ answer on box"), "{bar}");
+            assert!(keysheet::said().starts_with("↩ answer on box"));
             // Nothing here answers it.
             let before = sent.lock().unwrap().len();
             for key in [HomeKey::Accept, HomeKey::Reject, HomeKey::Answer(1)] {
@@ -15721,7 +16024,7 @@ mod tests {
         assert!(all.contains("Reports 2"), "{all}");
         assert!(all.contains("failed job3"), "{all}");
         assert!(all.contains("job3 failed"), "the preview: {all}");
-        assert!(all.contains("open report"), "the hint: {all}");
+        assert!(keysheet::said().starts_with("↩ open report"));
 
         app.on_home_key(HomeKey::Enter).await;
         assert_eq!(app.reports_page.as_ref().and_then(|p| p.read_id()), Some(3));
@@ -16013,7 +16316,7 @@ mod tests {
         app.selected = 1;
         let home = home_screen(&app, 140).join("\n");
         assert!(home.contains("oversees all your sessions"), "{home}");
-        assert!(home.contains("↩ start the orchestrator"), "{home}");
+        assert!(keysheet::said().starts_with("↩ start the orchestrator"));
 
         app.sessions[0].supervisor = true;
         assert!(!app.inbox_rows().contains(&InboxRow::Orchestrator));
@@ -16242,7 +16545,6 @@ mod tests {
             None,
             BarMode::Session,
             app.need_you(),
-            true,
             100,
             app.settings.theme,
             &app.settings.keys,
@@ -16252,13 +16554,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Memory's six tabs fit 80 columns with counts on them (backlog #750), and a
+    /// screen too narrow for that keeps the names.
+    #[tokio::test]
+    async fn memorys_tabs_fit_eighty_columns() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-tabs-{}", std::process::id()));
+        let (mut app, _sent) = answering_app(&dir, vec![]).await;
+        app.on_input(b"gm".to_vec()).await;
+        assert_eq!(app.section(), Section::Memory);
+        let decided = |id| {
+            let mut d = proposed("/r/x", id, "kept");
+            d.status = valkyrie_proto::DecisionStatus::Active;
+            d
+        };
+        let page = app.memory.as_mut().unwrap();
+        page.loaded(Ok((0..147).map(decided).collect()));
+        page.cards_loaded(Ok(Vec::new()));
+        page.lessons_loaded(Ok(Vec::new()));
+        assert!(app.tabs_line(80).0.to_string().contains("Decisions 147"));
+        for width in [200, 80, 70, 56] {
+            let (line, places) = app.tabs_line(width);
+            assert!(line.width() <= width as usize, "{width}: {line}");
+            assert_eq!(places.len(), 6);
+            let said = line.to_string();
+            for name in ["Decisions", "Check-up", "Skills", "Docs", "Wiki", "Lessons"] {
+                assert!(said.contains(name), "{width}: {said}");
+            }
+        }
+    }
+
     /// The strip names the six sections, the one on screen marked, and `g` then
     /// a letter goes to one from home or any section's list; `g g` is still the
     /// page's own top, and a page taking text keeps `g` as a letter.
     #[tokio::test]
     async fn g_goes_to_a_section_and_the_strip_says_which() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-sect-{}", std::process::id()));
-        let (mut app, _listener) = idle_app(&dir).await;
+        let (mut app, _sent) = answering_app(&dir, vec![info(1)]).await;
         app.queue = vec![queued(1)];
         app.sessions = vec![info(1)];
         let strip = |app: &App, width: u16| home_screen(app, width)[0].clone();
@@ -16268,7 +16599,7 @@ mod tests {
         assert!(wide.contains("ᛒ") && wide.contains("Home 1"), "{wide}");
         assert!(
             wide.contains(
-                "VALKYRIE   Home 1    Chat    Backlog    Work    Jobs    Memory    History"
+                "VALKYRIE   Home 1    Flow    Backlog    Chat    Jobs    Memory    History"
             ),
             "{wide}"
         );
@@ -16280,7 +16611,7 @@ mod tests {
         // Narrow, the others are a letter; the one on screen keeps its name.
         let narrow = strip(&app, 80);
         assert!(
-            narrow.contains("Home 1   C   B   W   J   M   H"),
+            narrow.contains("Home 1   F   B   C   J   M   H"),
             "{narrow}"
         );
         assert!(
@@ -16294,7 +16625,7 @@ mod tests {
         // Home stays spelled out, so the lone H is History (#581).
         let away = strip(&app, 80);
         assert!(
-            away.contains("Home 1   C   Backlog   W   J   M   H"),
+            away.contains("Home 1   F   Backlog   C   J   M   H"),
             "{away}"
         );
         // `g g` is the list's top, not a section, with an item's facts loaded.
@@ -16311,30 +16642,48 @@ mod tests {
         assert!(app.backlog.is_none());
         app.on_input(b"gb".to_vec()).await;
         assert_eq!(app.section(), Section::Backlog);
-        // `g w`: Work (backlog #575), Flow first, then Features and Watch by `]`.
+        // `g w`: Flow (backlog #538), a section with no tabs, so `]` is nothing there.
         app.on_input(b"gw".to_vec()).await;
-        assert_eq!(
-            (app.section(), app.work_tab()),
-            (Section::Work, WorkTab::Items(backlog::Filter::Flow))
-        );
-        assert!(strip(&app, 120).contains("Flow · Features · Watch"));
+        assert_eq!((app.section(), app.tab_on()), (Section::Flow, None));
+        assert_eq!(app.backlog.as_ref().unwrap().filter, backlog::Filter::Flow);
         app.on_input(b"]".to_vec()).await;
-        assert_eq!(app.work_tab(), WorkTab::Items(backlog::Filter::Features));
-        app.on_input(b"]".to_vec()).await;
-        assert!(app.watch.is_some() && app.backlog.is_none());
+        assert_eq!(app.section(), Section::Flow);
+        // The Backlog's tabs, each on its row, and round (backlog #750).
+        app.on_input(b"gb".to_vec()).await;
+        for tab in [PageTab::Features, PageTab::PullRequests, PageTab::Board] {
+            app.on_input(b"]".to_vec()).await;
+            assert_eq!((app.section(), app.tab_on()), (Section::Backlog, Some(tab)));
+        }
+        let row = |app: &App, width| home_screen(app, width)[1].trim_end().to_string();
         assert_eq!(
-            (app.section(), app.work_tab()),
-            (Section::Work, WorkTab::Watch)
+            row(&app, 80),
+            "   Board    Features    Pull requests    [ ]"
         );
-        app.on_input(b"]".to_vec()).await;
+        app.on_input(b"[[".to_vec()).await;
+        assert_eq!(app.tab_on(), Some(PageTab::Features));
+        // The section's own key goes to its first tab.
+        app.on_input(b"gb".to_vec()).await;
+        assert_eq!(app.tab_on(), Some(PageTab::Board));
+        // Home's: its sessions, and Watch.
+        app.on_input(b"gi]".to_vec()).await;
         assert_eq!(
-            app.work_tab(),
-            WorkTab::Items(backlog::Filter::Flow),
-            "round"
+            (app.section(), app.tab_on()),
+            (Section::Inbox, Some(PageTab::Watch))
         );
+        assert_eq!(row(&app, 80), "   Sessions    Watch    [ ]");
+        app.on_input(b"gi".to_vec()).await;
+        assert_eq!(app.tab_on(), Some(PageTab::Sessions));
         assert!(app.watch.is_none());
-        app.on_input(b"[".to_vec()).await;
-        assert!(app.watch.is_some(), "[ from Flow");
+        // A click on a tab opens it.
+        let click = |app: &App, tab| {
+            home_screen(app, 80);
+            let rows = app.home_rows.borrow();
+            let (at, _) = rows.iter().find(|(_, h)| *h == Hit::Tab(tab)).unwrap();
+            press(0, at.x + 1, at.y)
+        };
+        let watch = click(&app, PageTab::Watch);
+        app.on_input(watch).await;
+        assert!(app.watch.is_some());
         app.on_input(b"gb".to_vec()).await;
         assert_eq!(app.section(), Section::Backlog, "from Watch too");
         assert!(app.watch.is_none());
@@ -16375,40 +16724,15 @@ mod tests {
         assert!(app.digest.is_none());
         app.docs = Some(docs::Page::default());
         assert_eq!(app.section(), Section::Memory);
-        let wide = strip(&app, 130);
-        assert!(
-            wide.contains("Decisions · Check-up · Skills · Docs · Wiki · Lessons"),
-            "{wide}"
+        assert_eq!(
+            row(&app, 80),
+            "   Decisions    Check-up    Skills    Docs    Wiki    Lessons    [ ]"
         );
-        // Nor does its row of tabs move the sections along (#686).
-        let mut page = memory::Page::new(memory::Tab::Decisions);
-        page.decisions = Some(
-            (0..103)
-                .map(|i| Decision {
-                    status: valkyrie_proto::DecisionStatus::Active,
-                    ..proposed("/r/app", i, "Use sqlx")
-                })
-                .collect(),
-        );
-        app.docs = None;
-        app.memory = Some(page);
-        let counted = strip(&app, 140);
-        assert!(counted.contains("Decisions 103 · Check-up"), "{counted}");
-        assert!(counted.contains("Lessons"), "{counted}");
-        app.memory = None;
-        let home = strip(&app, 140);
-        assert_eq!(counted.find("Memory"), home.find("Memory"), "{counted}");
-        app.docs = Some(docs::Page::default());
-        // Short of room, the other sections are a letter before a tab is cut.
-        let tight = strip(&app, 110);
-        assert!(
-            tight.contains("Home 1    C    B    W    J    Memory    H"),
-            "{tight}"
-        );
-        assert!(
-            tight.contains("Decisions · Check-up · Skills · Docs · Wiki · Lessons"),
-            "{tight}"
-        );
+        // Its tabs are on their own row, so counts on them move no section (#686).
+        let named = strip(&app, 100);
+        for name in Section::ALL.map(Section::name) {
+            assert!(named.contains(name), "{name}: {named}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -16544,18 +16868,15 @@ mod tests {
         app.sessions = vec![info(1)];
         let rows = home_screen(&app, 80);
         assert_eq!(
-            rows[1].matches('╭').count(),
+            rows[2].matches('╭').count(),
             1,
             "no detail at 80: {rows:#?}"
         );
         app.selected = 2;
         app.on_input(b"\r".to_vec()).await;
         assert!(app.narrow_detail(), "Enter shows the detail, not attaches");
-        let foot = home_screen(&app, 80).last().cloned().unwrap();
-        assert!(
-            foot.contains("↩ attach") && foot.contains("esc back"),
-            "{foot}"
-        );
+        home_screen(&app, 80);
+        assert!(keysheet::said().starts_with("↩ attach · esc back"));
         app.on_input(b"\x1b".to_vec()).await;
         assert!(!app.narrow_detail());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -16632,11 +16953,14 @@ mod tests {
                     "{name} draws a box:\n{text}"
                 );
                 assert!(
-                    rows[h as usize - 1].contains("j/k move"),
-                    "{name}'s keys at the foot, {w}x{h}:\n{text}"
+                    rows[h as usize - 1].trim() == "? keys",
+                    "{name}'s pointer at the foot, {w}x{h}:\n{text}"
                 );
                 if *name == "backlog, ready" {
-                    assert!(rows[1].contains("Backlog Ready"), "{text}");
+                    assert!(
+                        rows[1].contains("Backlog All · Ready · Running · Review  t    3 open"),
+                        "{text}"
+                    );
                 }
             }
         }
@@ -16684,7 +17008,8 @@ mod tests {
                     })
                     .unwrap();
                 let buffer = terminal.backend().buffer();
-                for y in 1..20 {
+                // Under the section's tabs, whose open one is a chip.
+                for y in 2..20 {
                     for x in 0..width {
                         let cell = &buffer[(x, y)];
                         assert!(
@@ -16702,14 +17027,14 @@ mod tests {
                 // From 100 the detail sits beside the list, each in a quiet
                 // frame on the border color (decision #86), nothing dimmed.
                 let corners: Vec<u16> = (0..width)
-                    .filter(|&x| buffer[(x, 1)].symbol() == "╭")
+                    .filter(|&x| buffer[(x, 2)].symbol() == "╭")
                     .collect();
                 assert_eq!(corners.len(), 2, "{} {width}", theme.name);
                 for x in corners {
-                    assert_eq!(buffer[(x, 1)].fg, theme.border, "{}", theme.name);
+                    assert_eq!(buffer[(x, 2)].fg, theme.border, "{}", theme.name);
                 }
                 assert!(
-                    (0..width).all(|x| !buffer[(x, 3)].modifier.contains(Modifier::DIM)),
+                    (0..width).all(|x| !buffer[(x, 4)].modifier.contains(Modifier::DIM)),
                     "{} {width}: frames aren't a dialog",
                     theme.name
                 );
@@ -16768,7 +17093,10 @@ mod tests {
         );
 
         // The Inbox frame says how many need you.
-        assert!(row(1).starts_with("╭─ Home · 1 needs you"), "{}", row(1));
+        assert!(row(2).starts_with("╭─ Home · 1 needs you"), "{}", row(2));
+        // Its tabs, the open one filled (backlog #750).
+        assert_eq!(buffer[(at(1, "Sessions"), 1)].bg, t.accent);
+        assert_ne!(buffer[(at(1, "Watch"), 1)].bg, t.accent);
 
         // Each group's head: its mark and name in its state's color, a hairline.
         let rows: Vec<String> = (0..24).map(row).collect();
@@ -16824,6 +17152,7 @@ mod tests {
                 .content()
                 .iter()
                 .map(|c| c.symbol())
+                .chain([keysheet::said().as_str()])
                 .collect::<String>()
         };
 
@@ -17080,6 +17409,7 @@ mod tests {
             .map(|&i| {
                 let s = &app.sessions[i];
                 QueueItem {
+                    holds: 0,
                     session: s.id,
                     name: s.name.clone(),
                     auto_name: false,
@@ -17092,7 +17422,8 @@ mod tests {
                 }
             })
             .collect();
-        app.selected = 0;
+        // The longest waiting first: infra, migrations, then api-auth.
+        app.selected = 2;
         app.preview = Some((
             1,
             "● Running the auth tests\n  ⎿  $ cargo test -p auth\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No".into(),
@@ -17213,11 +17544,12 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect();
+        let text = format!("{text} {}", keysheet::said());
         // The row's own "→ rerun" may be cut at the list's width; the keys say it.
         for want in [
-            " a rerun failed jobs",
-            " o ask its agent to fix CI",
-            " d leave it",
+            "a rerun failed jobs · ",
+            "o ask its agent to fix CI · ",
+            "d leave it · ",
             "ci / windows matches #17",
         ] {
             assert!(text.contains(want), "lacks {want:?}");
@@ -17283,6 +17615,7 @@ mod tests {
                 .map(|&id| {
                     let s = app.sessions.iter().find(|s| s.id == id).unwrap();
                     QueueItem {
+                        holds: 0,
                         session: s.id,
                         name: s.name.clone(),
                         auto_name: false,
@@ -17333,7 +17666,8 @@ mod tests {
         assert!(text.contains("docs-pass") && text.contains("fixed 4 typos"));
         assert!(text.contains("Home 1") && !text.contains("asks"));
 
-        // 2. fix-login stops on a permission prompt and goes to the top.
+        // 2. fix-login, which a piece waits behind, stops on a permission prompt and
+        // goes to the top.
         set(
             &mut app,
             1,
@@ -17342,6 +17676,7 @@ mod tests {
             2,
         );
         queue(&mut app, &[1, 3]);
+        app.queue[0].holds = 1;
         app.selected = 0;
         app.preview = Some((
             1,
@@ -17444,7 +17779,6 @@ mod tests {
                                 app.bar_panes(view.id),
                                 BarMode::Session,
                                 0,
-                                app.settings.hints,
                                 bar.width,
                                 app.settings.theme,
                                 &app.settings.keys,
@@ -17698,6 +18032,8 @@ mod tests {
         let mut app = App::new(client, PathBuf::new());
         app.settings = Settings::default();
         let mv = |kind, text: &str, door| Move {
+            since_ms: None,
+            holds: 0,
             kind,
             text: text.into(),
             what: "lifecycle 5/6".into(),
@@ -17726,13 +18062,7 @@ mod tests {
         assert_eq!(&rows[..2], &[InboxRow::Move(0), InboxRow::Move(1)]);
         // It rests on the first: a merge opens the review run (#365), nothing to do with `a`.
         assert_eq!(app.row(), Some(InboxRow::Move(0)));
-        let footer = |app: &App| {
-            let (line, _) = app.footer_line(120, false);
-            line.spans
-                .iter()
-                .map(|s| s.content.to_string())
-                .collect::<String>()
-        };
+        let footer = |app: &App| app.home_shown_keys().said();
         assert!(footer(&app).contains("review run"), "{}", footer(&app));
         assert!(!footer(&app).contains("ship"), "{}", footer(&app));
         app.cursor_moved = true;
@@ -18221,10 +18551,10 @@ mod tests {
             "to accept",
             "ready",
             "Tab rename eats a letter",
-            "↩ launch",
         ] {
             assert!(shown.contains(want), "{want}: {shown}");
         }
+        assert!(keysheet::said().contains("↩ launch"));
 
         // `/` narrows it to one repository's items, the search over the list; a
         // check then offers only those to ship.
@@ -18586,24 +18916,19 @@ mod tests {
 
     /// The bar under a session (spec: Attached): its name, state and where it
     /// works on the left; the one count and the ways out on the right, plain
-    /// words, no chips. Hints are off by default: that leaves the count and
-    /// where every key is, which a click opens. Tab mode says esc.
+    /// words, no chips: the count, and where every key is, which a click opens.
+    /// Tab mode says esc.
     #[test]
     fn the_session_bar_is_name_state_place_then_count_and_ways_out() {
-        assert!(
-            !Settings::default().hints,
-            "keys are off the bar by default"
-        );
         let view = Attached::new(2, "proj2".into(), None);
         let settings = Settings::default();
-        let bar = |mode, hints, need| {
+        let bar = |mode, need| {
             let b = attached_bar(
                 &view,
                 "api · fix/login · #4",
                 None,
                 mode,
                 need,
-                hints,
                 100,
                 settings.theme,
                 &settings.keys,
@@ -18616,27 +18941,16 @@ mod tests {
                 .collect::<String>();
             (text, b.clicks)
         };
-        let (on, clicks) = bar(BarMode::Session, true, 5);
+        let (on, clicks) = bar(BarMode::Session, 5);
         assert!(on.starts_with(" proj2  api · fix/login · #4"), "{on}");
         assert!(!on.contains("#2") && !on.contains("alt 1-9"), "{on}");
-        assert!(
-            on.trim_end()
-                .ends_with("● 5 need you alt n   ^\\ actions   alt h home"),
-            "{on}"
-        );
         assert_eq!(on.chars().count(), 100, "right-aligned to the width");
-        assert!(clicks.iter().any(|c| c.2 == BarClick::Action(Action::Tabs)));
-        assert!(!on.contains(" ? "), "with hints, no keys hint: {on}");
-        let (off, clicks) = bar(BarMode::Session, false, 5);
-        assert!(
-            off.trim_end().ends_with("● 5 need you   ^\\ ? keys"),
-            "{off}"
-        );
-        assert!(!off.contains("actions"), "{off}");
+        assert!(on.trim_end().ends_with("● 5 need you   ^\\ ? keys"), "{on}");
+        assert!(!on.contains("actions"), "{on}");
         assert!(clicks.iter().any(|c| c.2 == BarClick::Help));
-        let (quiet, _) = bar(BarMode::Session, false, 0);
+        let (quiet, _) = bar(BarMode::Session, 0);
         assert!(quiet.trim_end().ends_with("^\\ ? keys"), "{quiet}");
-        let (tabs, _) = bar(BarMode::Tabs, true, 0);
+        let (tabs, _) = bar(BarMode::Tabs, 0);
         assert!(tabs.trim_end().ends_with("esc back"), "{tabs}");
     }
 
@@ -18649,8 +18963,8 @@ mod tests {
         let place = "valkyrie · feat/294-keybinds-in-valk-are-not-displayed-by-default · #283";
         for (mode, need, end) in [
             (BarMode::Tabs, 0, "esc back"),
-            (BarMode::Session, 3, "alt h home"),
-            (BarMode::Renaming, 0, "folder name"),
+            (BarMode::Session, 3, "? keys"),
+            (BarMode::Renaming, 0, "esc cancel"),
         ] {
             let text = attached_bar(
                 &view,
@@ -18658,7 +18972,6 @@ mod tests {
                 None,
                 mode,
                 need,
-                true,
                 80,
                 settings.theme,
                 &settings.keys,
@@ -19492,7 +19805,6 @@ mod tests {
         app.sessions[0].status.state = AgentState::ReviewReady;
         app.sessions[0].status.summary = Some("Fixed the login\nredirect".into());
         app.preview = Some((1, "cargo test\nall 41 passed\n\n".into()));
-        app.settings.hints = true;
         app.proposals = vec![
             proposed("/r/api", 1, "Use pnpm"),
             proposed("/r/api", 2, "Never pkill by pattern"),
@@ -19525,7 +19837,6 @@ mod tests {
                         app.bar_panes(view.id),
                         BarMode::Session,
                         app.proposals.len(),
-                        app.settings.hints,
                         bar.width,
                         app.settings.theme,
                         &app.settings.keys,
@@ -19614,20 +19925,16 @@ mod tests {
                 .iter()
                 .map(|s| s.content.as_ref())
                 .collect::<String>();
-            assert!(
-                lead.contains("need you alt n   ^\\ actions   alt h home"),
-                "actions lead: {lead}"
-            );
+            assert!(lead.contains("need you   ^\\ ? keys"), "{lead}");
             bar.clicks
                 .iter()
                 .find(|c| c.2 == want)
                 .map(|c| c.0 + 1)
                 .unwrap()
         };
-        app.on_mouse(click(chip(&app, BarClick::Action(Action::Tabs))))
-            .await;
-        assert!(app.tab_mode);
-        app.on_keys(b"\x1b".to_vec()).await;
+        app.on_mouse(click(chip(&app, BarClick::Help))).await;
+        assert!(app.help);
+        app.on_input(b"\x1b".to_vec()).await;
         app.on_mouse(click(0)).await;
         assert_eq!(
             (app.reviewing, app.tab_mode),
@@ -19714,7 +20021,6 @@ mod tests {
         let mut app = App::new(client, PathBuf::new());
         // Not whatever this machine's settings.toml says: the two-row cards.
         app.settings = Settings::default();
-        app.settings.hints = true;
         app.settings.tabs = TabStyle::Cards;
         app.fixed_size = Some(Size { cols: 81, rows: 23 });
         app.sessions = (1..=3)
@@ -20419,10 +20725,7 @@ mod tests {
                 .position(|r| *r == InboxRow::Session(id))
                 .unwrap();
         };
-        let footer = |app: &App| -> String {
-            let (line, _) = app.footer_line(120, false);
-            line.spans.iter().map(|s| s.content.as_ref()).collect()
-        };
+        let footer = |app: &App| -> String { app.home_shown_keys().said() };
         let closes = |sent: &Sent, id, want| {
             sent.lock()
                 .unwrap()
@@ -20501,7 +20804,7 @@ mod tests {
             rows[18].contains("review failed: that's for the user"),
             "the row over the keys: {rows:#?}"
         );
-        assert!(rows[19].contains("j/k move"), "the keys stay: {rows:#?}");
+        assert!(rows[19].contains("? keys"), "the pointer stays: {rows:#?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -20603,7 +20906,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Backlog #203: at 80 columns with hints on, the hints fill the session's
+    /// Backlog #203: at 80 columns the session's name can fill its
     /// bar, so a toast takes the row over it instead of falling off the end.
     #[tokio::test]
     async fn a_toast_over_a_narrow_session_bar_is_seen() {
@@ -20613,7 +20916,6 @@ mod tests {
             std::env::temp_dir().join(format!("valkyrie-tui-bar-toast-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
         app.settings = Settings::default();
-        app.settings.hints = true;
         app.sessions = vec![info(1)];
         let mut view = Attached::new(1, "proj1".into(), None);
         view.apply(update(true, vec![row(0, "inside session 1")]));
@@ -20642,7 +20944,7 @@ mod tests {
             rows[22].contains("hi from another pane"),
             "the row over the bar: {rows:#?}"
         );
-        assert_eq!(rows[23], before[23], "the bar keeps its hints");
+        assert_eq!(rows[23], before[23], "the bar keeps its own");
         assert!(!rows[23].contains("hi from"), "{rows:#?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -20737,12 +21039,12 @@ mod tests {
             "describe a task, or # for a backlog item",
             "Ready in the backlog",
             "s  app#1",
-            "/ type",
-            "n shell",
-            "s start app#1",
         ] {
             assert!(wide.contains(want), "lacks {want:?}:\n{wide}");
         }
+        let keys = keysheet::said();
+        let want = "/ type a task for an agent · n new shell · s start app#1";
+        assert!(keys.starts_with(want), "{keys}");
         assert!(
             !wide.contains("app#2"),
             "a blocked item isn't ready:\n{wide}"
@@ -20766,8 +21068,8 @@ mod tests {
         app.on_input(b"Add a --json flag".to_vec()).await;
         let foot = home_screen(&app, 140).last().cloned().unwrap();
         assert!(
-            foot.contains("↩ start")
-                && foot.contains("^f file to backlog")
+            foot.starts_with(" ↩ start  esc done")
+                && keysheet::said().contains("^f file it to the backlog")
                 && !foot.contains("j/k"),
             "{foot}"
         );
@@ -20826,7 +21128,7 @@ mod tests {
         assert_eq!(found[1].what, compose::Can::No("after app#3".into()));
         let screen = home_screen(&app, 140).join("\n");
         assert!(
-            screen.contains("↩ start app#1") && screen.contains("after app#3"),
+            keysheet::said().starts_with("↩ start app#1") && screen.contains("after app#3"),
             "{screen}"
         );
         app.on_input(b"\r".to_vec()).await;
@@ -20846,11 +21148,11 @@ mod tests {
         app.on_input(b"/".to_vec()).await;
         app.on_input(b"fix the tests".to_vec()).await;
         let narrow = home_screen(&app, 80);
-        assert_eq!(narrow[1].matches('╭').count(), 1, "one pane: {narrow:#?}");
-        assert!(narrow[2].contains("nothing needs you"), "{narrow:#?}");
-        assert!(narrow[4].contains("› fix the tests"), "{narrow:#?}");
+        assert_eq!(narrow[2].matches('╭').count(), 1, "one pane: {narrow:#?}");
+        assert!(narrow[3].contains("nothing needs you"), "{narrow:#?}");
+        assert!(narrow[5].contains("› fix the tests"), "{narrow:#?}");
         assert!(
-            narrow[5].contains("web · claude"),
+            narrow[6].contains("web · claude"),
             "the repository picked stays: {narrow:#?}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -21133,10 +21435,10 @@ mod tests {
         // A folder each: Windows won't bind a pipe whose last holder is still open.
         let at = |n: usize| dir.join(n.to_string());
         let mut answered = Vec::new();
-        // Not `gm`: Memory lists the decision itself, and `a` there accepts it.
+        // Not `gm`: Memory lists the decision itself, and `a` there accepts it. Nor
+        // `?`: its popup's `a` is the decision's.
         for (n, open) in [
-            "D", "W", "w", "h", "s", "u", "J", "F", "b", ",", ".", "?", "gb", "gc", "gj", "gh",
-            "gw",
+            "D", "W", "w", "h", "s", "u", "J", "F", "b", ",", ".", "gb", "gc", "gj", "gh", "gw",
         ]
         .into_iter()
         .enumerate()
@@ -21164,7 +21466,7 @@ mod tests {
         assert_eq!(app.settings_cursor, Some(2));
         app.on_input(b"\x1b".to_vec()).await;
         app.on_input(b"?\x1b".to_vec()).await;
-        assert!(!app.help, "Esc closed the sheet");
+        assert!(!app.keys_open, "Esc closed the popup");
         // Into a session, they're its program's.
         app.selected = (0..9)
             .find(|&i| {
@@ -21219,7 +21521,9 @@ mod tests {
                 (&sheet, "u reports · . keys"),
                 (&sheet, "t starts the tutor, a walk through all of it"),
                 (&actions, "its docs and files, beside it"),
-                (&actions, "esc back"),
+                (&actions, "Without ^\\ first"),
+                (&actions, "alt h   home"),
+                (&actions, "esc back  ? every key"),
             ] {
                 if !screen.contains(want) {
                     cut.push(format!("{width}x{height}: {want:?}"));
@@ -21246,7 +21550,12 @@ mod tests {
             assert!(app.page_open(), "{open}");
             let section = app.section();
             app.on_input(b"?".to_vec()).await;
-            assert!(app.help, "{open} ?");
+            assert!(app.keys_open && !app.help, "{open} ?");
+            app.on_input(b"\x1b".to_vec()).await;
+            assert!(!app.keys_open && app.page_open(), "{open} ? esc");
+            app.on_input(b"?".to_vec()).await;
+            app.on_input(b"?".to_vec()).await;
+            assert!(app.help && !app.keys_open, "{open} ? ?");
             // The sheet has the keys, sections' too.
             app.on_input(b"j".to_vec()).await;
             app.on_input(b"gi".to_vec()).await;
@@ -21296,7 +21605,7 @@ mod tests {
         app.on_input(vec![TABS_KEY, b'b']).await;
         assert!(app.backlog.is_some() && app.view.is_some());
 
-        app.on_input(b"?".to_vec()).await;
+        app.on_input(b"??".to_vec()).await;
         assert!(app.help);
         app.on_input(b"n".to_vec()).await;
         assert!(app.help && app.backlog.as_ref().unwrap().typing.is_none());
@@ -21321,7 +21630,7 @@ mod tests {
         assert!(app.backlog.is_none() && app.view.is_some());
 
         app.on_input(vec![TABS_KEY, b'b']).await;
-        app.on_input(b"?".to_vec()).await;
+        app.on_input(b"??".to_vec()).await;
         // What the sheet starts is attached with the backlog out of its way.
         app.help = false;
         app.attach_from_dialog(2).await;
@@ -21363,7 +21672,7 @@ mod tests {
         app.on_input(b"2".to_vec()).await;
         assert_eq!(app.status, "1-9 answer a session that asks");
 
-        app.on_input(b"?".to_vec()).await;
+        app.on_input(b"??".to_vec()).await;
         assert!(app.help);
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal.draw(|frame| app.draw_help(frame)).unwrap();
@@ -21388,16 +21697,9 @@ mod tests {
         app.on_input(b"\x1b".to_vec()).await;
         assert!(!app.help);
         // A click over the sheet closes it, and selects nothing behind it.
-        app.on_input(b"?".to_vec()).await;
+        app.on_input(b"??".to_vec()).await;
         let at = app.selected;
-        app.on_home_mouse(Mouse {
-            kind: MouseKind::Press,
-            code: 0,
-            x: 5,
-            y: 3,
-            release: false,
-        })
-        .await;
+        app.on_input(press(0, 5, 3)).await;
         assert_eq!((app.help, app.selected), (false, at));
 
         // An empty home: tab says so.
@@ -21409,7 +21711,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Attached, with hints off (the default), the key sheet is a click on the
+    /// Attached, the key sheet is a click on the
     /// bar's keys chip or tab mode's `?` away; while it's open its keys and
     /// clicks are its own, and closing it leaves you in the session.
     #[tokio::test]
@@ -21457,47 +21759,232 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The footer's keys click as they press; `x` asks before it closes.
+    /// Home's footer says only where the keys are; a click there opens them, and a
+    /// click on one does it. `x` still asks before it closes.
     #[tokio::test]
-    async fn the_home_bars_chips_click_as_their_keys() {
+    async fn the_keys_popup_opens_from_the_footer_and_its_rows_click() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-chips-{}", std::process::id()));
         let (mut app, _listener) = idle_app(&dir).await;
         app.sessions = vec![info(1)];
         app.selected = 2;
-        let chip = |app: &App, label: &str| -> (u16, u16) {
-            let rows = home_screen(app, 120);
-            let bar = rows.len() - 1;
-            let col = rows[bar]
-                .find(label)
-                .unwrap_or_else(|| panic!("{label}: {rows:?}"));
-            // `find` counts bytes; the bar's glyphs before the chips are not all one.
-            (rows[bar][..col].chars().count() as u16, bar as u16)
+        // Where `label` is, by column: the bar's glyphs aren't all one byte.
+        let find = |rows: &[String], label: &str| -> (u16, u16) {
+            let found = rows.iter().enumerate().rev().find_map(|(y, row)| {
+                let col = row.find(label)?;
+                Some((row[..col].chars().count() as u16, y as u16))
+            });
+            found.unwrap_or_else(|| panic!("{label}: {rows:#?}"))
         };
-        // At most five keys for the selection, the first the main one; then
-        // getting around, faint.
-        let bar = home_screen(&app, 120).last().cloned().unwrap();
-        assert!(bar.trim_start().starts_with("↩ open"), "{bar}");
-        assert!(bar.contains("? keys"), "{bar}");
-        // Narrow, `? keys` is the last of them to go.
-        let narrow = home_screen(&app, 64).last().cloned().unwrap();
-        assert!(narrow.contains("? keys"), "{narrow}");
-        let (x, y) = chip(&app, "rename");
-        app.on_input(press(0, x, y)).await;
-        assert!(app.renaming.is_some(), "the rename key renames");
-        app.renaming = None;
-        // `x` asks first, from its key on the bar too.
-        let (x, y) = chip(&app, "close");
-        app.on_input(press(0, x, y)).await;
-        assert_eq!(app.kill_armed, Some(1));
-        let notice = home_screen(&app, 120);
-        let notice = &notice[notice.len() - 2];
-        assert!(notice.contains("x again closes it"), "{notice}");
-        // Any other key keeps it.
-        app.on_input(b"j".to_vec()).await;
-        assert_eq!(app.kill_armed, None);
-        // Blank space on the bar is no key.
+        let rows = whole(&mut app, 120, 30);
+        let (x, y) = find(&rows, "? keys");
+        assert_eq!(y, 29);
         app.on_input(press(0, 60, y)).await;
-        assert!(app.renaming.is_none() && app.kill_armed.is_none());
+        assert!(!app.keys_open, "blank space on the bar is no key");
+        app.on_input(press(0, x, y)).await;
+        assert!(app.keys_open);
+        let (x, y) = find(&whole(&mut app, 120, 30), "rename");
+        // A heading, or a line for two keys, does nothing.
+        app.on_input(press(0, x, y - 3)).await;
+        app.on_input(press(0, x, y)).await;
+        assert!(app.renaming.is_some() && !app.keys_open, "rename renames");
+        app.renaming = None;
+
+        app.on_input(b"?".to_vec()).await;
+        whole(&mut app, 120, 30);
+        app.on_input(b"x".to_vec()).await;
+        assert!(!app.keys_open);
+        assert_eq!(app.kill_armed, Some(1));
+        let notice = &whole(&mut app, 120, 30)[28];
+        assert!(notice.contains("x again closes it"), "{notice}");
+        // Any other key keeps it, `?` too; a press off the popup closes that.
+        app.on_input(b"?".to_vec()).await;
+        assert_eq!((app.kill_armed, app.keys_open), (None, true));
+        whole(&mut app, 120, 30);
+        app.on_input(press(0, 1, 1)).await;
+        assert!(!app.keys_open);
+        // `q` closes it and doesn't quit.
+        app.on_input(b"?".to_vec()).await;
+        app.on_input(b"q".to_vec()).await;
+        assert!(!app.keys_open && !app.quit);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// No screen lists its keys in its footer: it says only where they are, at 80 and
+    /// 140 columns, and `?` there opens them (backlog #763).
+    #[tokio::test]
+    async fn every_screens_footer_is_the_pointer_and_opens_its_keys() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-footers-{}", std::process::id()));
+        // A folder each: Windows won't bind a pipe whose last holder is still open.
+        let at = |n: usize| dir.join(n.to_string());
+        let screens = [
+            ("", "On Home"),
+            ("gb", "On Backlog"),
+            ("gb]", "On Features"),
+            ("gb]]", "On Pull requests"),
+            ("gw", "On Flow"),
+            ("F", "On Watch"),
+            ("gc", "On Chat"),
+            ("gj", "On Jobs"),
+            ("gm", "On Memory"),
+            ("D", "On Docs"),
+            ("W", "On Wiki"),
+            ("gh", "On History"),
+            ("s", "On Supervisor"),
+            ("u", "On Reports"),
+        ];
+        let sizes = [(80, 24), (140, 40)];
+        for (n, (open, on)) in screens.into_iter().enumerate() {
+            let (mut app, _sent) = answering_app(&at(n), vec![info(1)]).await;
+            // On the session, off the composer, where `s` starts an item.
+            app.selected = (0..9)
+                .find(|&i| {
+                    app.selected = i;
+                    app.row() == Some(InboxRow::Session(1))
+                })
+                .unwrap();
+            app.on_input(open.into()).await;
+            if open == "W" {
+                app.wiki = Some(wiki::Page::new("/r/app".into()));
+            }
+            for (width, height) in sizes {
+                let rows = whole(&mut app, width, height);
+                let footer = rows.last().unwrap().trim();
+                assert_eq!(footer, "? keys", "{open:?} at {width}");
+                app.on_input(b"?".to_vec()).await;
+                let rows = whole(&mut app, width, height).join("\n");
+                assert!(rows.contains(" Keys ─"), "{open:?} at {width}: {rows}");
+                assert!(rows.contains(on), "{open:?} at {width}: {rows}");
+                assert!(rows.contains("esc close  ? every key"), "{rows}");
+                // `[ ]` where the section has tabs, `t` for the Board's filter (#750).
+                let keys = app.shown_keys.keys.said();
+                let tabs = !app.page_tabs().is_empty();
+                assert_eq!(keys.contains("[ ] tabs"), tabs, "{open:?}: {keys}");
+                let filter = open == "gb";
+                assert_eq!(keys.contains("t the next filter"), filter, "{open:?}");
+                app.on_input(b"\x1b".to_vec()).await;
+                assert!(!app.keys_open);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A dialog keeps ↩ and esc on its border and points at the rest; the footer
+    /// under it points nowhere. `?` works in each, and goes on to every key.
+    #[tokio::test]
+    async fn dialogs_keep_enter_and_esc_and_open_their_keys() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-dlg-{}", std::process::id()));
+        let (mut app, _sent) = answering_app(&dir, vec![info(1)]).await;
+        app.on_input(b",".to_vec()).await;
+        let rows = whole(&mut app, 100, 30);
+        let border = rows.iter().find(|r| r.contains("esc done")).unwrap();
+        assert!(
+            border.contains("? keys") && !border.contains("choose"),
+            "{border}"
+        );
+        assert_eq!(rows.join("\n").matches("? keys").count(), 1, "{rows:#?}");
+        app.on_input(b"?".to_vec()).await;
+        let rows = whole(&mut app, 100, 30).join("\n");
+        assert!(rows.contains("On Theme") && rows.contains("change the direct keys"));
+        // A listed key closes it and does its thing: `.` opens the keys page.
+        app.on_input(b".".to_vec()).await;
+        assert!(!app.keys_open && app.keys_page.is_some());
+        whole(&mut app, 100, 30);
+        app.on_input(b"??".to_vec()).await;
+        assert!(app.help && app.keys_page.is_some());
+        assert!(whole(&mut app, 100, 30).join("\n").contains("Every key"));
+        app.on_input(b"j".to_vec()).await;
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(!app.help);
+        assert_eq!(app.keys_page.map(|p| p.cursor), Some(0));
+        // Waiting for a new key, `^\\` is one to map, not the popup's.
+        app.on_input(b"\r".to_vec()).await;
+        app.on_input(vec![TABS_KEY]).await;
+        assert!(!app.keys_open);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// While you type, `?` is text and `^\` opens the keys; typing on closes them and
+    /// types.
+    #[tokio::test]
+    async fn while_you_type_the_actions_key_opens_the_keys() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-typed-{}", std::process::id()));
+        let (mut app, _sent) = answering_app(&dir, vec![info(1)]).await;
+        app.on_input(b"gb".to_vec()).await;
+        app.on_input(b"n".to_vec()).await;
+        app.on_input(b"why?".to_vec()).await;
+        app.on_input(b"?".to_vec()).await;
+        assert!(!app.keys_open);
+        let rows = whole(&mut app, 100, 24);
+        let footer = rows.last().unwrap();
+        assert!(footer.starts_with(" ↩ add  esc cancel "), "{footer}");
+        assert!(footer.trim_end().ends_with("^\\ keys"), "{footer}");
+        assert!(!footer.contains("refine"), "{footer}");
+        let text = |app: &App| match &app.backlog.as_ref().unwrap().typing {
+            Some(backlog::Typing::Add { text, .. }) => text.text().to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(text(&app), "why??");
+        app.on_input(vec![TABS_KEY]).await;
+        assert!(app.keys_open);
+        let rows = whole(&mut app, 100, 24).join("\n");
+        for want in ["New item", "alt ↩", "add and refine", "^\\ close"] {
+            assert!(rows.contains(want), "{want}: {rows}");
+        }
+        app.on_input(vec![TABS_KEY]).await;
+        assert!(!app.keys_open && text(&app) == "why??");
+        app.on_input(vec![TABS_KEY]).await;
+        whole(&mut app, 100, 24);
+        app.on_input(b"? q".to_vec()).await;
+        assert!(!app.keys_open);
+        assert_eq!(text(&app), "why??? q");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Too short for all its keys, the popup scrolls instead of moving the list.
+    #[tokio::test]
+    async fn a_popup_too_tall_scrolls() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-tall-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        app.sessions = vec![info(1), info(2)];
+        app.selected = 2;
+        app.on_input(b"?".to_vec()).await;
+        let rows = whole(&mut app, 80, 12).join("\n");
+        assert!(
+            rows.contains("↑↓ more") && !rows.contains("settings"),
+            "{rows}"
+        );
+        for _ in 0..30 {
+            app.on_input(b"j".to_vec()).await;
+        }
+        let rows = whole(&mut app, 80, 12).join("\n");
+        assert!(
+            rows.contains("settings") && !rows.contains("On proj"),
+            "{rows}"
+        );
+        assert_eq!((app.selected, app.keys_open), (2, true));
+        app.on_input(b"k".to_vec()).await;
+        assert!(!whole(&mut app, 80, 12).join("\n").contains("settings"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `^\` `I` opens the intent of the item the session is on, and is listed only
+    /// for one that is.
+    #[tokio::test]
+    async fn i_in_the_actions_needs_an_item() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-acti-{}", std::process::id()));
+        let (mut app, _listener) = idle_app(&dir).await;
+        app.sessions = vec![info(1)];
+        app.view = Some(Attached::new(1, "proj1".into(), None));
+        app.on_input(vec![TABS_KEY]).await;
+        let rows = whole(&mut app, 100, 30).join("\n");
+        assert!(
+            rows.contains("In this session") && !rows.contains("intent"),
+            "{rows}"
+        );
+        app.on_input(b"I".to_vec()).await;
+        assert!(!app.tab_mode);
+        let said = &app.view.as_ref().unwrap().notice.as_ref().unwrap().0;
+        assert!(said.contains("isn't on a backlog item"), "{said}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -21581,8 +22068,7 @@ mod tests {
             rows.iter().any(|r| r.contains("8.2 GB free of 1.8 TB")),
             "{rows:#?}"
         );
-        let bar = rows.last().unwrap();
-        assert!(bar.trim_start().starts_with("↩ free space"), "{bar}");
+        assert!(keysheet::said().starts_with("↩ free space"));
         app.on_push(ServerMsg::Disk { low: Vec::new() }).unwrap();
         assert!(!app.inbox_rows().contains(&InboxRow::Disk));
         assert_eq!(app.need_you(), 0);

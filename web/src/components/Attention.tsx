@@ -7,7 +7,7 @@
 // (#338) that opens into the card that answers it; sessions keep their round dot
 // and their own card.
 import { useMemo, useState, type ReactNode } from "react";
-import { attention, bytes, entryLine, filedLine, memoryTitle, memoryWhy, moveDo, moveOpens, needsCount, onlySetAside, recordLine, type Attn, type BatchAttn, type Entry, type MoveAttn, type RecordAttn } from "../lib/attention";
+import { attention, bytes, entryLine, filedLine, holdingUp, memoryTitle, memoryWhy, moveDo, moveOpens, needsCount, onlySetAside, recordLine, type Attn, type BatchAttn, type Entry, type MoveAttn, type RecordAttn } from "../lib/attention";
 import { base, launchesOn } from "../lib/backlog";
 import { HOME } from "../lib/fleet";
 import { heldNote } from "../lib/quota";
@@ -112,7 +112,8 @@ export function MoveRow({ a, picked }: { a: MoveAttn; picked: boolean }) {
   const now = useApp((s) => s.now);
   const m = a.move;
   const act = moveDo(m);
-  const sub = [a.host === HOME ? null : `on ${a.host}`, m.what, m.from.length > 1 ? `${m.from.length} sessions` : null].filter(Boolean).join(" · ");
+  // What it holds up first: a narrow row cuts the end (#758).
+  const sub = [holdingUp(m.holds), a.host === HOME ? null : `on ${a.host}`, m.what, m.from.length > 1 ? `${m.from.length} sessions` : null].filter(Boolean).join(" · ");
   return (
     <div className={`attn-slot move-slot ${picked ? "picked" : ""}`} data-pick>
       <button className={`row attn-row ${picked ? "picked" : ""}`} onClick={() => openMove(m, a.host)} title={moveOpens(m, a.host)}>
@@ -129,7 +130,7 @@ export function MoveRow({ a, picked }: { a: MoveAttn; picked: boolean }) {
             ))}
           </span>
         </span>
-        <span className="row-age">{age(m.last_ms, now)}</span>
+        <span className="row-age">{age(a.since, now)}</span>
         {!act && <span className="attn-go">{moveOpens(m, a.host)}</span>}
       </button>
       {act && (

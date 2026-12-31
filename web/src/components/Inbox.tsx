@@ -1,5 +1,6 @@
 import { closeOut as offered, wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
+import { HomeTabs } from "./Nav";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes } from "react";
 import {
   stateLabel,
@@ -27,7 +28,7 @@ import { onItem } from "../lib/tiles";
 import { ConnectionPill, StateIcon } from "./bits";
 import { EmptyState } from "./states";
 import { EntryRow, isBatch, isMove, isRecord, MoveRow, openFailed, openMove, RecordRow, triage, useAttention } from "./Attention";
-import { needsBlocks, needsCount, sessionKind, sessionRows } from "../lib/attention";
+import { holdingUp, needsBlocks, needsCount, sessionKind, sessionRows } from "../lib/attention";
 import { NotifyHint } from "./Notify";
 import { QuotaMeter } from "./Quota";
 import { Backdrop } from "./Backdrop";
@@ -90,8 +91,8 @@ export function Inbox({
   // The one row swiped open to show its Close button.
   const [swiped, setSwiped] = useState<string | null>(null);
   // Everything waiting on you, drawn in its own order (#402): a low disk, then
-  // sessions (Ask, Stuck) as cards, the moves a finished session's work leaves
-  // (#359), then records (Decide, Filed), and offers to start, which are drawn
+  // sessions (Ask, Stuck) as cards and the moves a finished session's work leaves
+  // (#359), those that hold other work up first (#758), then records (Decide, Filed), and offers to start, which are drawn
   // but not counted (#687). Sessions lists every session in tab
   // order whatever its state, the waiting ones too, so its rows never move and
   // its count never drops when one asks (#387). A row keeps its number, which
@@ -329,6 +330,7 @@ export function Inbox({
           </button>
         )}
       </header>
+      <HomeTabs at={HASH.inbox} />
 
       <main className={`inbox ${phoneHome ? "with-composer" : ""}`}>
         <section>
@@ -599,6 +601,7 @@ function QueueCard({
         </button>
         <div className="card-state">
           {stateLabel(s.state)}
+          {item.holds ? <span className="holding"> · {holdingUp(item.holds)}</span> : null}
           {item.report ? <span className="report"> · {item.report}</span> : null}
         </div>
         {wrapShown(s.state, item.wrap, item.work) ? (

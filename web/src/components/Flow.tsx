@@ -67,7 +67,7 @@ export function openFlow(item: Item, session: number | undefined, host: string):
 }
 
 /**
- * The Flow tab (#538): the work in flight as a graph. A feature fans out from its
+ * Flow (#538): the work in flight as a graph. A feature fans out from its
  * orchestrator, a branch for each piece; an item on its own is one line. Only the
  * circle a branch is at has a color and an icon, and it spins only while an
  * agent's turn is running.
@@ -108,6 +108,13 @@ export function Flow({ panels, cur, name, onStart }: { panels: Panel[]; cur: num
   );
 }
 
+/** A feature's name, leading to it in Features (#750). */
+export const FeatureLink = ({ root }: { root: Item }) => (
+  <a className="flow-feature" href={featureHash(root.id)} title="See it in Features">
+    {root.title}
+  </a>
+);
+
 function FeaturePanel({ panel, at, name, onStart }: { panel: Panel; at: number | null; name: NameOf; onStart: () => void }) {
   const host = usePicked();
   const items = useApp((s) => itemsOn(s, host));
@@ -119,7 +126,9 @@ function FeaturePanel({ panel, at, name, onStart }: { panel: Panel; at: number |
     <section className="flow-panel" aria-label={`${led ? "Feature" : "Chain"}: ${root.title}`}>
       <header className="flow-head">
         <span className="flow-num">{name(root)}</span>
-        <h2>{root.title}</h2>
+        <h2>
+          <FeatureLink root={root} />
+        </h2>
         <span className="flow-tally">
           {tally(panel).map((t) => (
             <span key={t.state} className={`flow-${t.state}`}>

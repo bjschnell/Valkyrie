@@ -102,7 +102,7 @@ struct Config {
     drafts: BTreeMap<String, Kept>,
 }
 
-/// A plan an agent wrote to its own plans folder (ADR-0021 item 10).
+/// A plan an agent wrote to its own plans folder (ADR-0021 item 11).
 #[derive(Debug, Clone)]
 pub struct PlanDraft {
     pub path: String,
@@ -307,7 +307,7 @@ impl Docs {
     }
 
     /// Keeps an agent's plan draft as a plan doc: a new one the first time, that
-    /// one after (ADR-0021 item 10). A doc edited since its agent last knew it is
+    /// one after (ADR-0021 item 11). A doc edited since its agent last knew it is
     /// left alone (item 4), and so is one the user approved: approval was for that
     /// text, and it lets the plan's pieces in.
     pub fn save_plan(&mut self, new: &PlanDraft, author: &Author, now: u64) -> Result<PlanSaved> {

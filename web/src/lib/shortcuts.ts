@@ -66,7 +66,7 @@ function everywhere(mac: boolean): Section {
       { keys: [[alt, "P"]], does: "Back to the last session" },
       { keys: [[alt, "H"]], does: "Home, from a session" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
-      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Home, Chat, Backlog, Work, Jobs, Memory, History (in a session, only in a window with room for the list beside it, where g on its own waits a moment)" },
+      { keys: [["g", "i"], ["g", "w"], ["g", "b"], ["g", "c"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Home, Flow, Backlog, Chat, Jobs, Memory, History (in a session, only in a window with room for the list beside it, where g on its own waits a moment)" },
     ],
   };
 }
@@ -263,7 +263,7 @@ const TITLE: Record<PageKey, string> = {
   settings: "Settings",
   connections: "Connections",
   backlog: "Backlog",
-  work: "Work",
+  work: "Flow, Features",
   decisions: "Memory",
   "decision-review": "Memory: Check-up",
   docs: "Docs",

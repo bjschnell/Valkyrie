@@ -4,6 +4,7 @@
 
 use crate::edit::LineEdit;
 use crate::intent::{self, Accepts};
+use crate::keysheet::Keys;
 use crate::mockup;
 use crate::refine;
 use crate::search::{Search, Searched};
@@ -388,9 +389,9 @@ const HELD_MAX: usize = 32;
 
 const DONE_SHOWN: usize = 5;
 
-/// The backlog's filter row (spec: Backlog), cycled with `[ ]` with Pull
-/// requests as its last stop: every lane, then the ones that need nothing
-/// first, the ones agents are on, and the ones in review.
+/// Which rows the page shows (spec: Backlog). The Board's own, stepped through with
+/// `t`: every lane, then the ones that need nothing first, the ones agents are on,
+/// and the ones in review. Features is a tab, and Flow a section (backlog #750).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Filter {
     #[default]
@@ -405,29 +406,20 @@ pub(crate) enum Filter {
 }
 
 impl Filter {
-    /// The Backlog's own stops, before Pull requests.
+    /// The Board's filter, in the order `t` goes through it.
     pub(crate) const ALL: [Filter; 4] =
         [Filter::All, Filter::Ready, Filter::Running, Filter::Review];
 
-    /// Whether it's one of Work's tabs (backlog #575) rather than the Backlog's.
+    /// Whether it's Flow or Features, which draw their own rows, rather than the
+    /// Board's lanes.
     pub(crate) fn is_work(self) -> bool {
         matches!(self, Filter::Flow | Filter::Features)
     }
 
-    /// The stop after (`forward`) or before `at` on the row, where `None` is
-    /// Pull requests, the last stop, and round again.
-    pub(crate) fn step(at: Option<Filter>, forward: bool) -> Option<Filter> {
-        let stops = Filter::ALL;
-        let n = stops.len() + 1;
-        let at = at
-            .and_then(|f| stops.iter().position(|&s| s == f))
-            .unwrap_or(stops.len());
-        let next = if forward {
-            (at + 1) % n
-        } else {
-            (at + n - 1) % n
-        };
-        stops.get(next).copied()
+    /// The Board's next filter after this one, and round again.
+    fn next(self) -> Filter {
+        let at = Filter::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Filter::ALL[(at + 1) % Filter::ALL.len()]
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -630,6 +622,46 @@ pub(crate) fn reviewed(item: &Item, all: &[Item], setting: bool) -> Option<bool>
     (leads && !item.closed()).then(|| item.reviews.unwrap_or(setting))
 }
 
+impl Typing {
+    /// The prompt's keys, while it's open.
+    fn shown_keys(&self) -> Keys {
+        match self {
+            Typing::Add { .. } => Keys::typing("New item")
+                .key("↩", "add")
+                .key("alt ↩", "add and refine")
+                .key("tab", "change the kind")
+                .key("esc", "cancel"),
+            Typing::Edit { number, .. } => Keys::typing(format!("Edit #{number}"))
+                .key("↩", "save")
+                .key("tab", "change the kind")
+                .key("shift-tab", "change the repo")
+                .key("^r", "add a repo")
+                .key("esc", "cancel"),
+            Typing::Repo { .. } => Keys::typing("Add a repo")
+                .key("↩", "add")
+                .key("esc", "back"),
+            Typing::Note { number, .. } => Keys::typing(format!("Note on #{number}"))
+                .key("↩", "note")
+                .key("esc", "cancel"),
+            Typing::Changes { by, number, .. } => {
+                Keys::typing(format!("What should change on #{number}"))
+                    .key("↩", format!("send to {by}"))
+                    .key("esc", "cancel")
+            }
+            Typing::Launch(form) => {
+                let keys = Keys::typing(format!("Launch #{}", form.number))
+                    .key("↩", "launch")
+                    .key("↑ ↓", "next field");
+                match form.field {
+                    Field::Model => keys.key("tab", "next model"),
+                    _ => keys.key("space", "change"),
+                }
+                .key("esc", "cancel")
+            }
+        }
+    }
+}
+
 impl LaunchForm {
     pub(crate) fn new(item: &Item) -> Self {
         let agent = last_agent(item);
@@ -769,7 +801,7 @@ pub(crate) struct Page {
     /// Opened by the capture key straight into a new item: the page closes once
     /// it's added or cancelled.
     pub(crate) capture: bool,
-    /// The filter row's stop (`[ ]`, the app's).
+    /// Which rows show: the Board's filter (`t`), or Features or Flow.
     pub(crate) filter: Filter,
     /// `/`: items whose title, number, kind or repository has every word.
     pub(crate) search: Search,
@@ -810,6 +842,10 @@ pub(crate) struct Page {
     cols: std::cell::Cell<u16>,
     /// Where the rows were drawn, for a click (backlog #281).
     pub(crate) hits: crate::RowHits,
+    /// Where Flow drew each feature's name, with its root: a click opens it.
+    names: std::cell::RefCell<Vec<(Rect, u32)>>,
+    /// Drawn under the section's tabs, which a session has none of.
+    pub(crate) under_tabs: std::cell::Cell<bool>,
 }
 
 impl Page {
@@ -817,6 +853,37 @@ impl Page {
     /// (`g b`, `[ ]`) are the app's, not the page's.
     pub(crate) fn at_list(&self) -> bool {
         self.typing.is_none() && !self.search.typing && !self.reads()
+    }
+
+    /// The feature whose name Flow drew at `x`,`y`, by its root.
+    pub(crate) fn name_at(&self, x: u16, y: u16) -> Option<u32> {
+        let names = self.names.borrow();
+        let at = ratatui::layout::Position::new(x, y);
+        names.iter().find(|(r, _)| r.contains(at)).map(|n| n.1)
+    }
+
+    /// Puts Features' cursor on the feature item `id` is in, opening the finished
+    /// ones' fold when it's in there.
+    pub(crate) fn show_feature(
+        &mut self,
+        id: u32,
+        items: &[Item],
+        sessions: &[SessionInfo],
+        boot: u64,
+    ) {
+        let feats = valkyrie_proto::features(items);
+        let Some(f) = feats
+            .iter()
+            .find(|f| f.nodes.iter().any(|(_, i)| i.id == id))
+        else {
+            return;
+        };
+        if f.finished() {
+            self.unfolded.insert(crate::features::FINISHED);
+        }
+        let rows = self.feature_rows(items, sessions, boot);
+        let root = |(l, i): &(Lane, Item)| *l != Lane::Fold && i.id == f.root.id;
+        self.cursor = rows.iter().position(root).unwrap_or(0);
     }
 
     /// The Flow stop's panels (backlog #538): the ones with an item `/` matches.
@@ -1040,6 +1107,8 @@ pub(crate) enum Do {
     },
     /// Show Flow as tiles or as rows from now on.
     Tiles(bool),
+    /// Show the feature this item is in, in Features (backlog #750).
+    Feature(u32),
     /// Open or close the fold in the feature with this root (`Lane::Fold`).
     Fold(u32),
     /// Fetch, then ask what's merged, to show before shipping it.
@@ -1347,6 +1416,20 @@ impl Page {
                 // Its rows change under the cursor: the rest of the read would act on
                 // the old ones.
                 out.push(Do::Fold(root.id));
+                break;
+            }
+            if key == b"t" && !self.filter.is_work() {
+                self.filter = self.filter.next();
+                (self.cursor, self.armed) = (0, None);
+                // Its rows change, as a fold's do.
+                break;
+            }
+            if key == b"T" && self.filter == Filter::Flow {
+                out.push(match here {
+                    Some((Lane::Agent, _)) => Do::Say("that agent is on no backlog item".into()),
+                    Some((_, item)) => Do::Feature(item.id),
+                    None => continue,
+                });
                 break;
             }
             if key == b"t" && self.filter == Filter::Flow {
@@ -1712,6 +1795,141 @@ impl Page {
         vec![act]
     }
 
+    /// The page's keys as it stands: the prompt's while one is open, else the selected
+    /// row's, the primary first, then the page's.
+    fn shown_keys(
+        &self,
+        rows: &[(Lane, Item)],
+        all: &[Item],
+        sessions: &[SessionInfo],
+        boot: u64,
+        narrow: bool,
+    ) -> Keys {
+        if let Some(typing) = &self.typing {
+            return typing.shown_keys();
+        }
+        if self.search.typing {
+            return self.search.shown_keys();
+        }
+        let in_flow = self.filter == Filter::Flow;
+        let read = narrow && !self.reading;
+        let keys = match rows.get(self.cursor) {
+            None => Keys::default(),
+            Some((Lane::Fold, _)) => Keys::page("On this group").key("↩", "show or hide"),
+            Some((Lane::Agent, _)) => Keys::page("On this agent").key("↩", "open"),
+            Some((lane, item)) => {
+                let on = match lane {
+                    Lane::Backlog if item.blocked_by.is_empty() => "ready",
+                    Lane::Backlog => "waiting on another",
+                    lane => lane.title(),
+                };
+                let keys = Keys::page(format!("On #{}, {on}", item.number));
+                // Narrow, on the list: ↩ reads the item first.
+                let keys = keys.key_if(read, "↩", "details");
+                self.item_keys(keys, *lane, item, all, sessions, boot, narrow)
+            }
+        };
+        let keys = keys
+            .group(match self.filter {
+                Filter::Flow => "On Flow",
+                Filter::Features => "On Features",
+                _ => "On Backlog",
+            })
+            .key_if(self.reading && narrow, "esc", "back to the list")
+            .key("n", "new item")
+            .key("/", "search");
+        let offers = self.waiting_launch(rows).is_some();
+        keys.key_if(offers, "R", "start what the supervisor offers")
+            .key_if(offers, "X", "leave it")
+            .key_if(!in_flow, "[ ]", "tabs")
+            .key_if(!self.filter.is_work(), "t", "the next filter")
+            .key_if(in_flow, "t", if self.tiles { "rows" } else { "tiles" })
+            .moves()
+            .sections()
+    }
+
+    /// What acts on `item`, added to `keys`: only what works on it as it is.
+    #[allow(clippy::too_many_arguments)]
+    fn item_keys(
+        &self,
+        keys: Keys,
+        lane: Lane,
+        item: &Item,
+        all: &[Item],
+        sessions: &[SessionInfo],
+        boot: u64,
+        narrow: bool,
+    ) -> Keys {
+        let in_flow = self.filter == Filter::Flow;
+        let handed = taken_only(item, sessions, boot);
+        let live = live(item, sessions, boot).is_some();
+        let open = item.status == ItemStatus::Open;
+        let launchable = open && (!live || handed);
+        let placed = item.project.is_some();
+        let tile = in_flow && self.tiles && on_it(item, sessions).is_some();
+        let first = if live && !handed || tile {
+            "open"
+        } else if in_flow && item.children(all).iter().any(|c| !c.closed()) {
+            "start feature orchestrator"
+        } else if lane == Lane::Review {
+            "relaunch"
+        } else {
+            "launch"
+        };
+        // A draft intent or a mockup on screen: its answers come first.
+        let shown = !in_flow && (self.reading || !narrow);
+        let asks = shown
+            .then(|| {
+                intent::keys(item, first, item.draft_pieces(all).len())
+                    .map(Vec::from)
+                    .or_else(|| mockup::keys(item, self.mockup_seen(shown), first))
+            })
+            .flatten();
+        let keys = keys
+            .keys(asks.unwrap_or_default())
+            .key_if(Accepts::of(item) == Some(Accepts::Item), "a", "accept")
+            .key_if(lane == Lane::Done, "o", "reopen")
+            .key_if(live || launchable && placed, "↩", first)
+            .key_if(launchable && placed, "L", "launch with…")
+            .key_if(handed, "o", "open its session")
+            .key_if(
+                lane == Lane::Backlog && placed,
+                "H",
+                crate::refine::word(item),
+            )
+            .key("e", "edit")
+            .key_if(!item.closed(), "I", "edit its intent")
+            .key("N", "note")
+            .key_if(open || item.agent_filed(), "s", "ship");
+        let keys = match reviewed(item, all, self.reviews_on) {
+            Some(true) => keys.key("V", "PR reviews off"),
+            Some(false) => keys.key("V", "PR reviews on"),
+            None => keys,
+        };
+        let piece = item.parent.is_some() && !item.closed();
+        let keep = match item.kept() {
+            true => "hand it to the orchestrator",
+            false => "keep it for yourself",
+        };
+        let returns = !item.sessions.is_empty()
+            && item.pr.is_none()
+            && !matches!(lane, Lane::Done | Lane::Proposed);
+        let moves = !self.filter.is_work() && !matches!(lane, Lane::Done | Lane::Proposed);
+        keys.key_if(in_flow, "T", "its feature")
+            .key_if(piece, "K", keep)
+            .key_if(returns, "B", "return to the backlog")
+            .key_if(lane != Lane::Done, "+ -", "priority")
+            .key_if(moves, "< >", "move up · down")
+            .key_if(
+                item.place.is_some() && !item.closed(),
+                "P",
+                "back in priority order",
+            )
+            .key_if(item.status != ItemStatus::Dropped, "d", "drop")
+            .key_if(!live, "x", "delete")
+            .key_if(lane == Lane::Done, "S", "ship merged")
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &self,
@@ -1725,198 +1943,26 @@ impl Page {
     ) {
         let area = frame.area();
         // Nearly the whole screen, a margin around it so it reads as over what's under.
-        let rect = crate::section_rect(area);
+        let rect = match self.under_tabs.get() {
+            true => crate::tabbed_rect(area),
+            false => crate::section_rect(area),
+        };
         frame.render_widget(Clear, rect);
         self.hits.clear();
-        let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
+        self.names.borrow_mut().clear();
         let here = rows.get(self.cursor);
         // Flow is one pane at any width: its rows have no detail to read first.
         let in_flow = self.filter == Filter::Flow;
         let as_tiles = in_flow && self.tiles;
         let narrow = rect.width.saturating_sub(2) < 100 && !in_flow;
-        let hints: Vec<_> = match (&self.typing, here) {
-            (None, _) if self.search.typing => {
-                [hint(" ↩ ", "keep "), hint(" esc ", "clear ")].concat()
-            }
-            (None, Some((Lane::Fold, _))) => [
-                hint(" ↩ ", "show or hide "),
-                hint(" n ", "new "),
-                hint(" / ", "search "),
-            ]
-            .concat(),
-            (None, Some((Lane::Agent, _))) => [
-                hint(" ↩ ", "open "),
-                hint(" n ", "new "),
-                hint(" / ", "search "),
-            ]
-            .concat(),
-            // Narrow, on the list: ↩ reads the item first.
-            (None, Some(_)) if narrow && !self.reading => [
-                hint(" ↩ ", "details "),
-                hint(" n ", "new "),
-                hint(" / ", "search "),
-            ]
-            .concat(),
-            (Some(Typing::Add { .. }), _) => [
-                hint(" ↩ ", "add "),
-                hint(" alt ↩ ", "add and refine "),
-                hint(" tab ", "kind "),
-                hint(" esc ", "cancel "),
-            ]
-            .concat(),
-            (Some(Typing::Edit { .. }), _) => [
-                hint(" ↩ ", "save "),
-                hint(" tab ", "kind "),
-                hint(" ⇧tab ", "repo "),
-                hint(" ^r ", "add repo "),
-                hint(" esc ", "cancel "),
-            ]
-            .concat(),
-            (Some(Typing::Repo { .. }), _) => {
-                [hint(" ↩ ", "add "), hint(" esc ", "back ")].concat()
-            }
-            (Some(Typing::Note { .. }), _) => {
-                [hint(" ↩ ", "note "), hint(" esc ", "cancel ")].concat()
-            }
-            (Some(Typing::Changes { by, .. }), _) => vec![
-                " ↩ ".fg(t.accent).bold(),
-                format!("send to {by} ").fg(t.muted),
-                " esc ".fg(t.accent).bold(),
-                "cancel ".fg(t.muted),
-            ],
-            (Some(Typing::Launch(form)), _) => [
-                hint(" ↩ ", "launch "),
-                hint(" ↑↓ ", "field "),
-                if form.field == Field::Model {
-                    hint(" tab ", "next model ")
-                } else {
-                    hint(" ␣ ", "change ")
-                },
-                hint(" esc ", "cancel "),
-            ]
-            .concat(),
-            // Five at most, the primary first (spec: One key grammar); the
-            // rest are on `?`.
-            (None, Some((Lane::Proposed, _))) => [
-                hint(" a ", "accept "),
-                hint(" e ", "edit "),
-                hint(" d ", "drop "),
-                hint(" x ", "delete "),
-                hint(" +/- ", "priority "),
-            ]
-            .concat(),
-            (None, Some((Lane::Done, _))) => [
-                hint(" o ", "reopen "),
-                hint(" e ", "edit "),
-                hint(" x ", "delete "),
-                hint(" S ", "ship merged "),
-                hint(" n ", "new "),
-            ]
-            .concat(),
-            (None, Some((_, item)))
-                if in_flow
-                    && item.status == ItemStatus::Open
-                    && live(item, sessions, boot).is_none()
-                    && item.children(all).iter().any(|c| !c.closed()) =>
-            {
-                [
-                    hint(" ↩ ", "start feature orchestrator "),
-                    hint(" L ", "with… "),
-                    hint(" e ", "edit "),
-                    hint(" N ", "note "),
-                ]
-                .concat()
-            }
-            (None, Some((lane, item))) => {
-                let with = hint(" L ", "with… ");
-                let open = if as_tiles && on_it(item, sessions).is_some() {
-                    hint(" ↩ ", "open ").to_vec()
-                } else if taken_only(item, sessions, boot) {
-                    [
-                        hint(" ↩ ", "launch "),
-                        with,
-                        hint(" o ", "open its session "),
-                    ]
-                    .concat()
-                } else if live(item, sessions, boot).is_some() {
-                    let mut open = hint(" ↩ ", "open ").to_vec();
-                    if let Some(on) = reviewed(item, all, self.reviews_on) {
-                        let word = if on {
-                            "PR reviews off "
-                        } else {
-                            "PR reviews on "
-                        };
-                        open.extend(hint(" V ", word));
-                    }
-                    open
-                } else if item.agent_filed() {
-                    hint(" a ", "accept ").to_vec()
-                } else if *lane == Lane::Review {
-                    [hint(" ↩ ", "relaunch "), with].concat()
-                } else {
-                    [hint(" ↩ ", "launch "), with].concat()
-                };
-                // One nobody has started: said back first, in the note's place.
-                let refines = *lane == Lane::Backlog && item.project.is_some();
-                let open = match refines {
-                    true => [open, hint(" H ", refine::word(item)).to_vec()].concat(),
-                    false => open,
-                };
-                let rest = [
-                    hint(" e ", "edit "),
-                    hint(" s ", "ship "),
-                    hint(" N ", "note "),
-                    hint(" d ", "drop "),
-                ];
-                // The primary and its second (`L with…`, `o`), then the rest:
-                // five in all.
-                [open, rest.concat()]
-                    .concat()
-                    .into_iter()
-                    .take(10)
-                    .collect()
-            }
-            (None, None) => [hint(" n ", "new "), hint(" / ", "search ")].concat(),
-        };
-        // A draft intent or a mockup on screen: its answers, and what `a` accepts next.
-        let hints = match here {
-            Some((lane, item)) if self.typing.is_none() && !self.search.typing => {
-                let shown = !in_flow && (self.reading || !narrow);
-                let first = match live(item, sessions, boot) {
-                    Some(_) if !taken_only(item, sessions, boot) => "open ",
-                    _ if *lane == Lane::Review => "relaunch ",
-                    _ => "launch ",
-                };
-                let keys = intent::keys(item, first, item.draft_pieces(all).len())
-                    .map(Vec::from)
-                    .or_else(|| mockup::keys(item, self.mockup_seen(shown), first));
-                match keys.filter(|_| shown) {
-                    Some(keys) => keys.iter().flat_map(|(k, w)| hint(k, w)).collect(),
-                    None => hints,
-                }
-            }
-            _ => hints,
-        };
-        let around = if self.typing.is_some() || self.search.typing {
-            ""
-        } else if self.reading && narrow {
-            "esc back · j/k move"
-        } else if as_tiles {
-            "[ ] tabs · t rows · j/k move"
-        } else if in_flow {
-            "[ ] tabs · t tiles · j/k move"
-        } else if self.filter.is_work() {
-            "[ ] tabs · j/k move"
-        } else {
-            "[ ] filter · j/k move · </> reorder"
-        };
-        let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
+        let keys = self.shown_keys(rows, all, sessions, boot, narrow);
+        let footer = crate::keysheet::footer(&keys, rect, t);
         let open = rows
             .iter()
             .filter(|(l, _)| !matches!(l, Lane::Done | Lane::Fold | Lane::Agent))
             .count();
-        // The folder most rows are for: the title names it, so they don't. The Work
-        // tabs draw their own rows.
+        // The folder most rows are for: the title names it, so they don't. Flow and
+        // Features draw their own rows.
         let usual = match self.filter.is_work() {
             true => None,
             false => crate::usual(rows.iter().map(|(_, i)| folder(i))),
@@ -1925,16 +1971,35 @@ impl Page {
             let all = rows.iter().all(|(_, i)| folder(i) == *name);
             format!("· {} {name} ", if all { "in" } else { "mostly" })
         });
-        let offer = self.waiting_launch(rows).map(|o| {
-            // Shorter where the rest leaves less room: only this names its two keys.
-            let label = match self.filter {
-                Filter::All => 0,
-                f => f.label().width() + 1,
-            };
-            let rest = " Backlog ".len()
-                + label
-                + format!("{open} open ").len()
-                + mostly.as_ref().map_or(0, |m| m.width());
+        // The page's name where no tab says it; Features' tab does.
+        let name = match (self.filter, self.under_tabs.get()) {
+            (Filter::Flow, _) => " Flow ",
+            (_, true) => " ",
+            (Filter::Features, false) => " Features ",
+            (_, false) => " Backlog ",
+        };
+        // The Board's filter: every stop, or the one it's on where there's no room.
+        let stops: Vec<Span> = Filter::ALL
+            .iter()
+            .flat_map(|f| {
+                let said = match *f == self.filter {
+                    true => f.label().fg(t.accent).bold(),
+                    false => f.label().fg(t.dim()),
+                };
+                [said, " · ".fg(t.muted)]
+            })
+            .take(2 * Filter::ALL.len() - 1)
+            .chain(["  t".fg(t.accent).bold(), "    ".into()])
+            .collect();
+        let stop: Vec<Span> = vec![self.filter.label().fg(t.accent).bold(), " ".into()];
+        let (stops, stop) = match self.filter.is_work() {
+            true => (vec![], vec![]),
+            false => (stops, stop),
+        };
+        let wide = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+        let rest =
+            name.len() + format!("{open} open ").len() + mostly.as_ref().map_or(0, |m| m.width());
+        let offers = self.waiting_launch(rows).map(|o| {
             let repo = crate::base_name(&o.project);
             let (n, name) = (o.number, crate::fit(&repo, 16));
             // Held for the quota (backlog #306): R still starts it.
@@ -1949,32 +2014,29 @@ impl Page {
                 ),
                 None => format!(" {name}#{n} ready: R starts it, X leaves it "),
             };
-            if rest + whole.width() < rect.width as usize {
-                return whole;
-            }
-            format!(
+            let short = format!(
                 " {}#{n} {ready}: R starts{anyway}, X leaves ",
                 crate::fit(&repo, 10)
-            )
+            );
+            [whole, short]
         });
+        // Where they don't all fit, the offer is said shorter, then the filter: only the
+        // offer names its two keys.
+        let fits =
+            |stops: &[Span], offer: &str| wide(stops) + rest + offer.width() < rect.width as usize;
+        let (stops, offer) = match offers {
+            None if fits(&stops, "") => (stops, None),
+            None => (stop, None),
+            Some([whole, _]) if fits(&stops, &whole) => (stops, Some(whole)),
+            Some([_, short]) if fits(&stops, &short) => (stops, Some(short)),
+            Some([whole, _]) if fits(&stop, &whole) => (stop, Some(whole)),
+            Some([_, short]) => (stop, Some(short)),
+        };
         let block = crate::section_block(t)
             .title(Line::from(
                 [
-                    vec![
-                        if self.filter.is_work() {
-                            " Work "
-                        } else {
-                            " Backlog "
-                        }
-                        .fg(t.fg)
-                        .bold(),
-                    ],
-                    // The filter row's stop: on the strip from 100 columns,
-                    // which a narrow screen abbreviates, so here too.
-                    match self.filter {
-                        Filter::All => vec![],
-                        f => vec![format!("{} ", f.label()).fg(t.accent).bold()],
-                    },
+                    vec![name.fg(t.fg).bold()],
+                    stops,
                     vec![format!("{open} open ").fg(t.muted)],
                     mostly.map_or(vec![], |m| vec![m.fg(t.muted)]),
                     offer.map_or(vec![], |o| vec![o.fg(t.accent).bold()]),
@@ -2040,6 +2102,8 @@ impl Page {
         let feats = valkyrie_proto::features(all);
         let seen = seen(all, sessions, boot, &self.flags);
         let mut places = Vec::new();
+        // Flow's feature names: line, first column, width and root.
+        let mut names: Vec<(usize, u16, u16, u32)> = Vec::new();
         if as_tiles {
             let groups = self.tile_groups(all, sessions, boot);
             let drawn = crate::tiles::draw(&groups, self.cursor, list.width, now, t);
@@ -2048,6 +2112,12 @@ impl Page {
             places.extend(drawn.places.iter().map(|&(line, x, w, row)| {
                 (above + line, x, w, row as isize - self.cursor as isize)
             }));
+            names.extend(
+                drawn
+                    .names
+                    .iter()
+                    .map(|&(l, x, w, id)| (above + l, x, w, id)),
+            );
             lines.extend(drawn.lines);
             let here = groups.iter().flat_map(|g| &g.tiles).nth(self.cursor);
             if let (Some(tile), Some(words)) = (here, words) {
@@ -2057,6 +2127,12 @@ impl Page {
             let panels = self.panels(all, sessions, boot);
             let drawn = crate::flow::draw(&panels, self.cursor, list.width, now, t);
             let above = lines.len();
+            names.extend(
+                drawn
+                    .names
+                    .iter()
+                    .map(|&(l, x, w, id)| (above + l, x, w, id)),
+            );
             cursor_line = above + drawn.cursor_line;
             clickable.extend(
                 drawn
@@ -2164,6 +2240,13 @@ impl Page {
         if self.typing.is_none() && !self.search.typing {
             self.hits.record(list, top, &clickable);
             self.hits.record_places(list, top, &places);
+            let seen = names.iter().filter_map(|&(line, x, w, id)| {
+                let y = line
+                    .checked_sub(top)
+                    .filter(|y| *y < list.height as usize)?;
+                Some((Rect::new(list.x + x, list.y + y as u16, w, 1), id))
+            });
+            self.names.borrow_mut().extend(seen);
         }
         frame.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), list);
 
@@ -2180,7 +2263,7 @@ impl Page {
                 .as_ref()
                 .filter(|(id, updated, _)| *id == item.id && *updated == item.updated)
                 .and_then(|(_, _, f)| f.as_ref());
-            // Work's Features tab says what it waits on; the board, the chain below.
+            // The Features tab says what it waits on; the board, the chain below.
             let at = stands(item, &seen);
             let (said, blocked) = if trees && at.is_none() {
                 (None, tags(item, &item.blocked_by, all))
@@ -2310,21 +2393,6 @@ impl Page {
             .find(|o| Some(&o.project) == scope.as_ref())
             .or(self.launches.first())
     }
-}
-
-/// The hints, key and word in pairs, that fit in `room` columns: the first ones,
-/// which matter most, since a centered title too wide loses its start.
-pub(crate) fn fit_hints(hints: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
-    let mut used = 0;
-    hints
-        .chunks(2)
-        .take_while(|pair| {
-            used += pair.iter().map(Span::width).sum::<usize>();
-            used <= room
-        })
-        .flatten()
-        .cloned()
-        .collect()
 }
 
 /// `L`'s window, over the middle of the page: a row per field, the one being
@@ -2712,7 +2780,7 @@ fn typing_line(typing: &Typing, width: usize, t: &Theme) -> Line<'static> {
 }
 
 /// The selected item in full: its state (`said`, or its lane's name), body, facts and
-/// notes. `board`: it's read on the board, not on Work's tabs.
+/// notes. `board`: it's read on the board, not in Features or Flow.
 #[allow(clippy::too_many_arguments)]
 fn detail_lines(
     item: &Item,
@@ -2783,7 +2851,7 @@ fn detail_lines(
             " K keeps it for yourself, with no separate review of its PR".fg(t.muted),
         ));
     }
-    // Not on Work's tabs: the order is the board's.
+    // Not in Features or Flow: the order is the board's.
     if board && item.place.is_some() && !item.closed() {
         out.push(Line::from(
             " placed by you: P puts it back in priority order".fg(t.muted),
@@ -2980,13 +3048,13 @@ pub(crate) mod tests {
             !text.contains("the long story") && !text.contains('│'),
             "{text}"
         );
-        assert!(text.contains("↩ details"), "{text}");
+        assert!(crate::keysheet::said().starts_with("↩ details · "));
         // ↩ reads the item; ↩ there launches; Esc is back at the list.
         assert!(page.keys(b"\r", &rows, &[], 7).is_empty());
         assert!(page.reading && !page.at_list());
         let text = screen(&page, 80, 24).join("\n");
         assert!(
-            text.contains("the long story") && text.contains("esc back"),
+            text.contains("the long story") && crate::keysheet::said().contains("esc back"),
             "{text}"
         );
         assert!(!text.contains("item 2"), "the item alone: {text}");
@@ -3075,14 +3143,17 @@ pub(crate) mod tests {
                 .content()
                 .chunks(w as usize)
                 .map(|r| r.iter().map(|c| c.symbol()).collect())
+                .chain([crate::keysheet::said()])
                 .collect();
             lines.join("\n")
         };
         let mut one = item(1, 1);
         one.body = "keep tabs still".into();
         let plain = screen(&one, true, 80, 40);
-        assert!(plain.contains("↩ launch  L with…  H refine  e edit  s ship"));
-        assert!(!plain.contains("ntent"), "{plain}");
+        assert!(
+            plain.contains("↩ launch · L launch with… · H refine · e edit · I edit its intent")
+        );
+        assert!(!plain.contains("Draft intent"), "{plain}");
 
         let draft = valkyrie_proto::Intent {
             why: "you lose your place".into(),
@@ -3097,13 +3168,13 @@ pub(crate) mod tests {
             "a accepts it · I edits it · D discards it",
             "Why",
             "- it holds after a restart",
-            "↩ launch  a accept intent  I edit intent  D discard intent  e edit",
+            "↩ launch · a accept intent · I edit intent · D discard intent · e edit",
         ] {
             assert!(text.contains(said), "{said}: {text}");
         }
         assert!(!text.contains("Not doing"), "an empty part: {text}");
         assert!(!text.contains("there's more"), "{text}");
-        // The narrow list hasn't shown it, so its footer offers no answer to it.
+        // The narrow list hasn't shown it, so its keys offer no answer to it.
         assert!(!screen(&one, false, 80, 40).contains("accept intent"));
         assert!(screen(&one, false, 160, 40).contains("a accept intent"));
 
@@ -3111,7 +3182,7 @@ pub(crate) mod tests {
         one.status = ItemStatus::Proposed;
         let text = screen(&one, true, 80, 40);
         assert!(
-            text.contains("a accept item  I edit intent  D discard intent  e edit  d drop item"),
+            text.contains("a accept item · I edit intent · D discard intent · e edit"),
             "{text}"
         );
         assert!(text.contains("accept the item first (a), then this"));
@@ -3168,7 +3239,7 @@ pub(crate) mod tests {
         let text = screen(&one, true, 80, 40);
         assert!(text.contains("Intent by claude, accepted by you · I edits it"));
         assert!(
-            text.contains("L with…") && !text.contains("Draft"),
+            text.contains("L launch with…") && !text.contains("Draft"),
             "{text}"
         );
     }
@@ -3398,23 +3469,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn hints_too_wide_lose_their_end_not_their_start() {
-        let pair = |k: &'static str, w: &'static str| [Span::raw(k), Span::raw(w)];
-        let hints = [
-            pair(" ↩ ", "launch "),
-            pair(" L ", "with… "),
-            pair(" esc ", "close "),
-        ]
-        .concat();
-        let words = |h: Vec<Span>| h.iter().map(|s| s.content.to_string()).collect::<String>();
-        assert_eq!(
-            words(fit_hints(hints.clone(), 80)),
-            " ↩ launch  L with…  esc close "
-        );
-        assert_eq!(words(fit_hints(hints, 20)), " ↩ launch  L with… ");
-    }
-
-    #[test]
     fn l_says_why_when_it_cant_launch() {
         let proposed = Item {
             status: ItemStatus::Proposed,
@@ -3459,6 +3513,7 @@ pub(crate) mod tests {
             moved_to: Vec::new(),
             started_by: None,
             stand: None,
+            shown: None,
         }
     }
 
@@ -3644,6 +3699,29 @@ pub(crate) mod tests {
             page.keys(b"a", &rows, &[], 7),
             [Do::Status(1, ItemStatus::Open)]
         );
+    }
+
+    /// What `a` accepts leads the keys, whoever wrote the item down (#763).
+    #[test]
+    fn an_item_to_accept_says_so_first() {
+        for taken in [vec![], vec![4]] {
+            let mut one = item(1, 1);
+            one.status = ItemStatus::Proposed;
+            one.filed_by = Some((1, 4));
+            one.taken = taken;
+            let rows = rows(std::slice::from_ref(&one), &[], 7);
+            let all = std::slice::from_ref(&one);
+            let page = Page {
+                cursor: rows.iter().position(|(_, i)| i.id == 1).unwrap(),
+                ..Page::default()
+            };
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+            term.draw(|f| page.draw(f, &rows, all, &[], 7, 60_000, &crate::theme::DRACULA))
+                .unwrap();
+            let said = crate::keysheet::said();
+            assert!(said.starts_with("a accept · "), "{said}");
+        }
     }
 
     #[test]
@@ -4302,25 +4380,82 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn brackets_step_through_the_filter_row_to_pull_requests_and_round() {
-        let mut at = Some(Filter::All);
+    fn t_steps_through_the_boards_filter_and_round() {
+        let mut page = Page {
+            cursor: 3,
+            ..Page::default()
+        };
         let mut seen = Vec::new();
         for _ in 0..4 {
-            at = Filter::step(at, true);
-            seen.push(at);
+            assert_eq!(page.keys(b"t", &[], &[], 7), []);
+            seen.push(page.filter);
         }
         assert_eq!(
             seen,
-            [
-                Some(Filter::Ready),
-                Some(Filter::Running),
-                Some(Filter::Review),
-                None,
-            ]
+            [Filter::Ready, Filter::Running, Filter::Review, Filter::All]
         );
-        assert_eq!(Filter::step(None, true), Some(Filter::All), "and round");
-        assert_eq!(Filter::step(Some(Filter::All), false), None, "[ from All");
-        assert_eq!(Filter::step(None, false), Some(Filter::Review));
+        assert_eq!(page.cursor, 0, "on the new rows");
+        // Features has none, and `T` is Flow's.
+        page.filter = Filter::Features;
+        assert_eq!(page.keys(b"tT", &[], &[], 7), []);
+        assert_eq!(page.filter, Filter::Features);
+    }
+
+    #[test]
+    fn a_features_name_in_flow_leads_to_it_as_does_its_key() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let live = |id| {
+            let mut s = crate::tests::info(id);
+            s.status.state = AgentState::Working;
+            s
+        };
+        let sessions = [live(5), live(6)];
+        let mut all = vec![item(1, 1), item(2, 1), item(3, 1)];
+        (all[1].parent, all[1].sessions) = (Some(1), vec![5]);
+        all[2].sessions = vec![6];
+        all.iter_mut().for_each(|i| i.boot = 7);
+        for tiles in [false, true] {
+            let mut page = Page {
+                filter: Filter::Flow,
+                tiles,
+                ..Page::default()
+            };
+            let rows = page.flow_rows(&all, &sessions, 7);
+            let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            term.draw(|f| {
+                page.draw(f, &rows, &all, &sessions, 7, 0, &crate::theme::VALKYRIE);
+            })
+            .unwrap();
+            let (at, root) = page.names.borrow()[0];
+            assert_eq!((root, page.names.borrow().len()), (1, 1), "tiles {tiles}");
+            assert_eq!(page.name_at(at.x, at.y), Some(1));
+            assert_eq!(page.name_at(at.right(), at.y), None);
+            let buffer = term.backend().buffer();
+            let said: String = (at.x..at.right())
+                .map(|x| buffer[(x, at.y)].symbol())
+                .collect();
+            assert_eq!(said, all[0].title);
+            let row = rows.iter().position(|(_, i)| i.id == 2).unwrap();
+            page.cursor = row;
+            assert_eq!(page.keys(b"T", &rows, &sessions, 7), [Do::Feature(2)]);
+        }
+        let mut page = Page {
+            filter: Filter::Features,
+            ..Page::default()
+        };
+        page.show_feature(2, &all, &sessions, 7);
+        let rows = page.feature_rows(&all, &sessions, 7);
+        assert_eq!(rows[page.cursor].1.id, 1);
+        // A finished one is in a fold, which opens for it.
+        for i in &mut all[..2] {
+            i.status = ItemStatus::Shipped;
+        }
+        page.show_feature(2, &all, &sessions, 7);
+        let rows = page.feature_rows(&all, &sessions, 7);
+        assert_eq!(
+            (rows[page.cursor].0, rows[page.cursor].1.id),
+            (Lane::Done, 1)
+        );
     }
 
     #[test]

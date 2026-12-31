@@ -15,24 +15,13 @@
 // CHROMIUM to use a browser of your own. Needs ImageMagick's `magick`.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join, resolve } from "node:path";
-
-const require = createRequire(join(process.cwd(), "/"));
-const { chromium } = (() => {
-  try {
-    return require("playwright");
-  } catch {
-    return require("playwright-core");
-  }
-})();
+import { join, resolve } from "node:path";
+import { ORIGIN, appContext, launch, round as cut } from "./harness.mjs";
 
 const out = resolve(process.argv[2] ?? "docs/images/phone.png");
 const beside = (suffix) => out.replace(/(\.png)?$/, `-${suffix}.png`);
-const dist = new URL("../../web/dist/", import.meta.url).pathname;
-const ORIGIN = "http://valk.test";
 const W = 380;
 const H = 780;
 const now = Date.now();
@@ -277,30 +266,14 @@ function daemon(ws) {
   });
 }
 
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json", ".webmanifest": "application/manifest+json" };
-
-const browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
-const context = await browser.newContext({
+const browser = await launch();
+const context = await appContext(browser, {
   viewport: { width: W, height: H },
-  deviceScaleFactor: 2,
   isMobile: true,
   hasTouch: true,
-  colorScheme: "dark",
-  serviceWorkers: "block",
+  daemon,
+  api: { "/api/review/3": { json: REVIEW } },
 });
-await context.addInitScript(() => localStorage.setItem("valk.token", "demo"));
-await context.route(`${ORIGIN}/**`, (route) => {
-  const path = new URL(route.request().url()).pathname;
-  if (path === "/api/review/3") return route.fulfill({ json: REVIEW });
-  if (path.startsWith("/api/")) return route.fulfill({ status: 404, body: "" });
-  const file = join(dist, path === "/" ? "index.html" : path);
-  try {
-    return route.fulfill({ body: readFileSync(file), contentType: TYPES[extname(file)] ?? "application/octet-stream" });
-  } catch {
-    return route.fulfill({ body: readFileSync(join(dist, "index.html")), contentType: "text/html" });
-  }
-});
-await context.routeWebSocket(`ws://valk.test/ws`, daemon);
 
 const dir = mkdtempSync(join(tmpdir(), "valk-phone-"));
 const page = await context.newPage();
@@ -312,7 +285,7 @@ await page.screenshot({ path: join(dir, "home.png"), animations: "disabled" });
 // The done card above it, just under the app's header, so nothing is cut off.
 await page.getByText("Backfill script added, 3 files changed").first().evaluate((el) => {
   const top = el.getBoundingClientRect().top + window.scrollY;
-  window.scrollTo(0, top - 150);
+  window.scrollTo(0, top - 195);
 });
 await page.waitForTimeout(500);
 await page.screenshot({ path: join(dir, "flag.png"), animations: "disabled" });
@@ -331,17 +304,7 @@ await page.screenshot({ path: join(dir, "board.png"), animations: "disabled" });
 await browser.close();
 
 // Rounded phone screens with a gap between, on a transparent background.
-const round = (name) => {
-  const src = join(dir, `${name}.png`);
-  const dst = join(dir, `${name}-r.png`);
-  const [w, h] = [W * 2, H * 2];
-  execFileSync("magick", [
-    src,
-    "(", "-size", `${w}x${h}`, "xc:none", "-fill", "white", "-draw", `roundrectangle 0,0 ${w - 1},${h - 1} 56,56`, ")",
-    "-alpha", "set", "-compose", "DstIn", "-composite", dst,
-  ]);
-  return dst;
-};
+const round = (name) => cut(join(dir, `${name}.png`), join(dir, `${name}-r.png`), 56);
 const pair = (left, right, dst) => {
   execFileSync("magick", [
     round(left),

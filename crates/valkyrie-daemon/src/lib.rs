@@ -40,6 +40,7 @@ mod overlap;
 mod overseer;
 mod pairing;
 mod peerfix;
+mod pictures;
 pub mod piece_review;
 mod promote;
 mod pty;
@@ -638,11 +639,9 @@ impl Registry {
 
     fn compute_queue(&self) -> Vec<QueueItem> {
         use valkyrie_proto::AgentState as S;
-        // Read once, and only when a session stopped partway.
-        let led = std::cell::LazyCell::new(|| {
-            let items = self.backlog.locked().load();
-            self.led(&items)
-        });
+        let backlog = self.backlog.locked().load();
+        // Only when a session stopped partway.
+        let led = std::cell::LazyCell::new(|| self.led(&backlog));
         let mut items: Vec<QueueItem> = self
             .listed()
             .iter()
@@ -671,6 +670,9 @@ impl Registry {
                 !matches!(info.status.state, S::Interrupted | S::Stale) || !led.contains(&info.id)
             })
             .map(|(info, _, flag)| QueueItem {
+                holds: self
+                    .item_of_in(&backlog, info.id)
+                    .map_or(0, |i| valkyrie_proto::held_up(&[&i], &backlog)),
                 flag,
                 session: info.id,
                 name: info.name,
@@ -733,8 +735,10 @@ impl Registry {
         valkyrie_context::refine::add(&mut moves, &items, &running, self.boot);
         valkyrie_context::unreproduced::add(&mut moves, &items, &running);
         valkyrie_context::mockups::add(&mut moves, &items, &running);
-        // Stable: most urgent first, each kind in the order it came.
-        moves.sort_by_key(|m| m.kind);
+        valkyrie_context::moves::rank(&mut moves, &items, |key| {
+            let on = running.iter().find(|r| r.key == key)?.item.as_ref()?;
+            items.iter().find(|i| i.id == on.id)
+        });
         moves
     }
 
@@ -2499,6 +2503,13 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             } => (req, registry.session_files(session, check, peer).await),
             ClientMsg::ReadSessionFile { req, session, path } => {
                 (req, registry.read_session_file(session, path, peer).await)
+            }
+            ClientMsg::ShowPictures { req, session, show } => {
+                (req, registry.show_pictures(session, show, peer).await)
+            }
+            ClientMsg::Pictures { req, session } => (req, registry.pictures(session, peer).await),
+            ClientMsg::PictureFile { req, session, id } => {
+                (req, registry.picture_file(session, id, peer).await)
             }
             ClientMsg::Digest { req, since_ms, by } => (req, registry.digest(since_ms, by).await),
             ClientMsg::SupervisorLog { req } => (req, registry.supervisor_log()),

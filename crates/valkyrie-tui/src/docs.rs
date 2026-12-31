@@ -11,12 +11,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use crate::backlog::fit_hints;
 use crate::comments::{self, Comments};
 use crate::conflict::{Choice, Conflict};
 use crate::history::{self, History};
+use crate::keysheet::{self, Keys};
 use crate::markdown::{self, Rendered, Target};
 use crate::next_key;
+use crate::pictures::{self, Shot};
 use crate::search::{Search, Searched};
 use crate::theme::Theme;
 use jiff::tz::TimeZone;
@@ -32,6 +33,8 @@ pub(crate) enum Do {
     Close,
     /// Read the doc with this key.
     Open(String),
+    /// Open what the session's agent showed, by its row's key.
+    Show(String),
     /// Open this http(s) link in the browser.
     Url(String),
     /// Put this on the clipboard.
@@ -179,6 +182,11 @@ impl Page {
     /// Text goes to it: a search, or a comment being written.
     pub(crate) fn typing(&self) -> bool {
         self.search.typing || self.reader.as_ref().is_some_and(|r| r.comments.is_open())
+    }
+
+    /// Text is being typed: a search, or a comment.
+    pub(crate) fn writing(&self) -> bool {
+        self.search.typing || self.reader.as_ref().is_some_and(|r| r.comments.writing())
     }
 
     pub(crate) fn at_list(&self) -> bool {
@@ -461,9 +469,10 @@ impl Page {
                 }
                 let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
                 for (i, d) in listing.docs.iter().enumerate() {
-                    let g = match file_path(&d.key) {
-                        Some(_) => FILES_GROUP,
-                        None => group_of(&d.path),
+                    let g = match (file_path(&d.key), Shot::from_key(&d.key)) {
+                        (Some(_), _) => FILES_GROUP,
+                        (_, Some(_)) => pictures::GROUP,
+                        _ => group_of(&d.path),
                     };
                     match groups.iter_mut().find(|(name, _)| *name == g) {
                         Some((_, list)) => list.push(i),
@@ -472,9 +481,13 @@ impl Page {
                 }
                 // Agent-level first, then each repository's by name.
                 // Case aside, as the web app's localeCompare has it.
-                // A session's files come after its docs.
+                // What a session's agent showed comes before its docs, its files after.
                 groups.sort_by(|(a, _), (b, _)| {
-                    let files = |g: &str| g == FILES_GROUP;
+                    let files = |g: &str| match g {
+                        pictures::GROUP => 0,
+                        FILES_GROUP => 2,
+                        _ => 1,
+                    };
                     (files(a), !a.is_empty(), a.to_lowercase(), *a).cmp(&(
                         files(b),
                         !b.is_empty(),
@@ -817,6 +830,8 @@ impl Page {
                 if let Some(d) = self.selected() {
                     if d.key.is_empty() {
                         out.push(Do::Say("that doc can't be opened from here".into()));
+                    } else if Shot::from_key(&d.key).is_some() {
+                        out.push(Do::Show(d.key.clone()));
                     } else {
                         let key = d.key.clone();
                         self.back.clear();
@@ -1109,7 +1124,7 @@ impl Page {
 
     pub(crate) fn draw(&self, frame: &mut ratatui::Frame, t: &Theme) {
         // Nearly the whole screen, like the backlog and digest pages.
-        self.draw_in(frame, crate::section_rect(frame.area()), t);
+        self.draw_in(frame, crate::tabbed_rect(frame.area()), t);
     }
 
     /// The page in `rect`: beside a session, its column.
@@ -1148,13 +1163,28 @@ impl Page {
                     .iter()
                     .filter(|d| file_path(&d.key).is_some())
                     .count();
+                let shots = l.docs.iter().filter(|d| Shot::from_key(&d.key).is_some());
+                let shots = shots.count();
                 let about = match self.beside {
-                    true if files > 0 => format!(
-                        "{} and {} from this session",
-                        plural(l.docs.len() - files, "doc"),
-                        plural(files, "file")
-                    ),
-                    true => format!("{} from this session", plural(l.docs.len(), "doc")),
+                    true => {
+                        let docs = l.docs.len() - files - shots;
+                        let mut has = Vec::new();
+                        if shots > 0 {
+                            has.push(plural(shots, "picture"));
+                        }
+                        if docs > 0 || files + shots == 0 {
+                            has.push(plural(docs, "doc"));
+                        }
+                        if files > 0 {
+                            has.push(plural(files, "file"));
+                        }
+                        let last = has.pop().unwrap_or_default();
+                        let list = match has.is_empty() {
+                            true => last,
+                            false => format!("{} and {last}", has.join(", ")),
+                        };
+                        format!("{list} from this session")
+                    }
                     false => format!(
                         "{} in {}{unread}",
                         plural(l.docs.len(), "doc"),
@@ -1169,7 +1199,7 @@ impl Page {
                 if l.docs.is_empty() {
                     let none = match self.beside {
                         true => {
-                            " This session hasn't written a doc or changed a markdown file yet."
+                            " This session hasn't written a doc, shown a picture or changed a markdown file."
                         }
                         false => " No docs yet. Agents write them with `valk doc write`.",
                     };
@@ -1201,10 +1231,12 @@ impl Page {
                 Row::Doc(at) => {
                     let Some(d) = docs.get(*at) else { continue };
                     let here = i == self.cursor;
-                    let kind = match file_path(&d.key) {
-                        Some(p) if is_text(p) => "text",
-                        Some(_) => "md",
-                        None => d.kind.as_str(),
+                    let shot = Shot::from_key(&d.key);
+                    let kind = match (file_path(&d.key), &shot) {
+                        (Some(p), _) if is_text(p) => "text",
+                        (Some(_), _) => "md",
+                        (_, Some(shot)) => shot.word(),
+                        _ => d.kind.as_str(),
                     };
                     let mut first = vec![
                         if here { "▌".fg(t.accent) } else { " ".into() },
@@ -1253,28 +1285,27 @@ impl Page {
         let mut lines = top;
         lines.extend(list.into_iter().skip(skip).take(room));
 
-        let (hints, around) = if self.search.typing {
-            (
-                [hint(" ↩ ", "keep ", t), hint(" esc ", "clear ", t)].concat(),
-                "",
-            )
+        let keys = if self.search.typing {
+            self.search.shown_keys()
         } else {
-            (
-                [
-                    hint(" ↩ ", "read ", t),
-                    if self.undo.is_some() {
-                        hint(" z ", "undo ", t)
-                    } else {
-                        Vec::new()
-                    },
-                    hint(" / ", "search ", t),
-                    hint(" t ", "recently deleted ", t),
-                ]
-                .concat(),
-                "[ ] tab · j/k move",
-            )
+            // What a session's agent showed opens on your desktop (#744).
+            let (on, does) = match self.selected().and_then(|d| Shot::from_key(&d.key)) {
+                Some(_) => ("On this picture", "open"),
+                None => ("On this doc", "read"),
+            };
+            let keys = Keys::page(on)
+                .key_if(!self.docs().is_empty(), "↩", does)
+                .group("On Docs")
+                .key_if(self.undo.is_some(), "z", "undo the delete")
+                .key("/", "search")
+                .key("t", "recently deleted");
+            // A session's column has no tabs or sections to go to, only closes.
+            match self.beside {
+                true => keys.moves().key("esc", "close"),
+                false => keys.key("[ ]", "tabs").moves().sections(),
+            }
         };
-        let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
+        let footer = keysheet::footer(&keys, rect, t);
         let block = page_block(" Docs ".into(), footer, t);
         frame.render_widget(Paragraph::new(lines).block(block), rect);
         if let Some(trash) = &self.trash {
@@ -1331,62 +1362,34 @@ impl Page {
         let takes = doc.is_some_and(|d| d.id > 0);
         let file = file_path(&r.key).is_some();
         let open = r.comments.open_count();
-        // Five at most (spec: One key grammar): what you'd do to the doc;
-        // scrolling and going back are on the right.
-        let hints = [
-            if file {
-                Vec::new()
-            } else {
-                hint(" e ", "edit ", t)
-            },
-            if takes {
-                hint(
-                    " c ",
-                    if open > 0 {
-                        "comments ●"
-                    } else {
-                        "comments "
-                    },
-                    t,
-                )
-            } else {
-                Vec::new()
-            },
-            if takes {
-                hint(" h ", "history ", t)
-            } else {
-                Vec::new()
-            },
-            if file {
-                Vec::new()
-            } else {
-                hint(" x ", "delete ", t)
-            },
-            hint(" y ", "copy ", t),
-        ]
-        .concat();
         let links = r
             .drawn
             .borrow()
             .as_ref()
             .is_some_and(|(_, b)| !b.links.is_empty());
-        let around = match (r.conflict.is_some(), links) {
-            (true, _) => "",
-            (false, true) => "tab links · j/k scroll · esc back",
-            (false, false) => "j/k scroll · esc back",
-        };
-        let hints = if r.conflict.is_some() {
-            [
-                hint(" t ", "use theirs ", t),
-                hint(" e ", "keep editing ", t),
-                hint(" s ", "save mine over it ", t),
-            ]
-            .concat()
-        } else {
-            hints
-        };
         let inner_w = rect.width.saturating_sub(4);
-        let footer = crate::page_footer(hints, around, rect.width.saturating_sub(2), t);
+        let keys = if r.conflict.is_some() {
+            Keys::dialog("It changed while you edited it")
+                .key("t", "use theirs")
+                .key("e", "keep editing")
+                .key("s", "save mine over it")
+        } else {
+            let comments = if open > 0 { "comments ●" } else { "comments" };
+            Keys::page("On this doc")
+                .key_if(!file, "e", "edit")
+                .key_if(takes, "c", comments)
+                .key_if(takes, "h", "history")
+                .key_if(!file, "x", "delete")
+                .key("y", "copy")
+                .group("Reading")
+                .key_if(links, "tab", "next link")
+                .key_if(links, "↩", "follow it")
+                .key("j k", "scroll")
+                .key("space", "a page on")
+                .key("b", "a page back")
+                .key("esc", "back")
+        };
+        let footer = keysheet::footer(&keys, rect, t);
         let block = page_block(format!(" {} ", fit(&title, inner_w as usize)), footer, t);
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
@@ -1550,14 +1553,17 @@ fn draw_trash(frame: &mut ratatui::Frame, area: Rect, trash: &Trash, t: &Theme) 
         Some(d) => format!(" Recently deleted · {} ", d.len()),
         None => " Recently deleted ".into(),
     };
-    let hints = [hint(" ↩ ", "put back ", t), hint(" esc ", "back ", t)].concat();
     let rect = area;
     let rows = rect.height.saturating_sub(2) as usize;
     let skip = (trash.cursor * 2 + 3).saturating_sub(rows);
     let lines: Vec<Line> = lines.into_iter().skip(skip).collect();
+    let keys = Keys::page("On this doc")
+        .key("↩", "put it back")
+        .moves()
+        .key("esc", "back to the docs");
     let block = crate::section_block(t)
         .title(title.fg(t.fg).bold())
-        .title_bottom(Line::from(fit_hints(hints, room)).left_aligned())
+        .title_bottom(keysheet::footer(&keys, rect, t).left_aligned())
         .padding(ratatui::widgets::Padding::horizontal(1));
     frame.render_widget(Clear, rect);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
@@ -1630,10 +1636,6 @@ impl Reader {
     }
 }
 
-fn hint(k: &'static str, w: &'static str, t: &Theme) -> Vec<ratatui::text::Span<'static>> {
-    vec![k.fg(t.accent).bold(), w.fg(t.muted)]
-}
-
 fn page_block(title: String, footer: Line<'static>, t: &Theme) -> Block<'static> {
     crate::section_block(t)
         .title(title.fg(t.fg).bold())
@@ -1693,6 +1695,8 @@ mod tests {
         buf.content
             .chunks(buf.area.width as usize)
             .map(|r| r.iter().map(|c| c.symbol()).collect::<String>())
+            // Its keys, which `?` shows, after the screen.
+            .chain([crate::keysheet::said()])
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -2195,7 +2199,7 @@ mod tests {
         let mut page = linking();
         let shown = screen(&page, 120, 20);
         assert!(shown.contains("See nowhere and the next one."), "{shown}");
-        assert!(shown.contains("tab links"), "{shown}");
+        assert!(shown.contains("tab next link"), "{shown}");
         let area = page.reader.as_ref().unwrap().area.get();
         let at = |page: &Page, col: u16| page.link_at(area.x + col, area.y);
         assert_eq!(at(&page, 4), None, "a missing one isn't a link");
@@ -2343,6 +2347,8 @@ mod tests {
             .collect();
         assert_eq!(heads, ["zeta", FILES_GROUP]);
         let shown = screen(&page, 60, 14);
+        let keys = crate::keysheet::said();
+        assert!(keys.ends_with("j k move · esc close"), "{keys}");
         assert!(
             shown.contains("1 doc and 1 file from this session"),
             "{shown}"
@@ -2360,6 +2366,43 @@ mod tests {
         );
         assert!(matches!(page.keys(b"e").as_slice(), [Do::Say(s)] if s.contains("read-only")));
         assert!(matches!(page.keys(b"x").as_slice(), [Do::Say(s)] if s.contains("read-only")));
+    }
+
+    /// What its agent showed (backlog #744) is a row to open, never a doc to read.
+    #[test]
+    fn pictures_come_first_and_open_outside_the_list() {
+        let mut page = Page {
+            beside: true,
+            ..Default::default()
+        };
+        let file = SessionFile {
+            path: "README.md".into(),
+            size: 3,
+            modified: None,
+        };
+        let mut shot = file_doc(&file, None);
+        shot.key = "shown:page:4".into();
+        shot.title = "The flow".into();
+        shot.by = "#7 waits on you".into();
+        page.loaded(Ok(DocsListing {
+            docs: vec![file_doc(&file, None), shot],
+            ..Default::default()
+        }));
+        let shown = screen(&page, 70, 14);
+        let at = |what: &str| {
+            shown
+                .find(what)
+                .unwrap_or_else(|| panic!("{what}: {shown}"))
+        };
+        assert!(at("pictures and mockups") < at("files on its branch"));
+        at("1 picture and 1 file from this session");
+        at("page     The flow");
+        at("#7 waits on you");
+        at("↩ open");
+        assert_eq!(page.keys(b"\r"), [Do::Show("shown:page:4".into())]);
+        assert!(!page.reading());
+        page.keys(b"j");
+        assert!(screen(&page, 70, 14).contains("↩ read"));
     }
 
     #[test]

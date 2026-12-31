@@ -1,8 +1,8 @@
 //! The away digest rebuilt from wrap-ups (backlog #358, doc 14 §4): each
 //! session's work as its agent wrapped it up and the facts checked it
 //! (`lifecycle::classify`), the digest's group for it (`Lane`), and "your moves":
-//! every `you` across the sessions, deduplicated, with the facts winning, most
-//! urgent first. Every line carries what it opens (`Door`). No summary pass: the
+//! every `you` across the sessions, deduplicated, with the facts winning, what
+//! holds other work up first, then the longest waiting (`rank`). Every line carries what it opens (`Door`). No summary pass: the
 //! agents wrote it. Pure: the daemon gathers, this decides.
 
 use crate::digest::{Run, pr_label};
@@ -295,8 +295,7 @@ pub struct Source<'a> {
 }
 
 /// Every move on you across `sources`, one per thing to do (two sessions saying
-/// "merge PR #12" are one move naming both), most urgent first, then the most
-/// recent.
+/// "merge PR #12" are one move naming both), as they came: `rank` orders them.
 pub fn moves(sources: &[Source]) -> Vec<Move> {
     let mut out: Vec<(String, Move)> = Vec::new();
     for s in sources {
@@ -314,8 +313,9 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
                             m.marks.push(mark.clone());
                         }
                     }
-                    if e.last_ms > m.last_ms {
-                        m.last_ms = e.last_ms;
+                    let newer = e.last_ms > m.last_ms;
+                    m.joined_by(e.last_ms, e.last_ms);
+                    if newer {
                         m.from.retain(|k| *k != e.key);
                         m.from.insert(0, e.key.clone());
                         m.what = e.what.clone();
@@ -336,14 +336,36 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
                         from: vec![e.key.clone()],
                         marks: marks.clone(),
                         last_ms: e.last_ms,
+                        since_ms: None,
+                        holds: 0,
                     },
                 )),
             }
         }
     }
-    let mut out: Vec<Move> = out.into_iter().map(|(_, m)| m).collect();
-    out.sort_by(|a, b| a.kind.cmp(&b.kind).then(b.last_ms.cmp(&a.last_ms)));
-    out
+    out.into_iter().map(|(_, m)| m).collect()
+}
+
+/// Counts what each move holds up (backlog #758) and puts them in Needs you's order.
+/// `on`: the item a session, by its key, is on.
+pub fn rank<'a>(moves: &mut [Move], items: &'a [Item], on: impl Fn(&str) -> Option<&'a Item>) {
+    for m in moves.iter_mut() {
+        // A merge is its pull request's item's, whatever its agent has gone on to.
+        let own: Vec<&Item> = match &m.door {
+            Door::Item { id } => items.iter().filter(|i| i.id == *id).collect(),
+            Door::Pr { url } => items
+                .iter()
+                .filter(|i| i.pr.as_ref() == Some(url))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let own = match own.is_empty() {
+            true => m.from.iter().filter_map(|k| on(k)).collect(),
+            false => own,
+        };
+        m.holds = valkyrie_proto::held_up(&own, items);
+    }
+    moves.sort_by_key(|m| valkyrie_proto::needs_order(m.holds, false, m.since()));
 }
 
 /// A running session as the live Inbox reads it (backlog #359).
@@ -430,6 +452,8 @@ pub fn drafts(items: &[Item]) -> Vec<Move> {
                 from: Vec::new(),
                 marks: Vec::new(),
                 last_ms: draft.at * 1000,
+                since_ms: None,
+                holds: 0,
             })
         })
         .collect()
@@ -529,7 +553,57 @@ mod tests {
     }
 
     #[test]
-    fn moves_come_most_urgent_first_each_with_its_door() {
+    fn what_holds_work_up_comes_first_then_the_longest_waiting() {
+        let of = |v: serde_json::Value| -> Item { serde_json::from_value(v).unwrap() };
+        let items = [
+            of(serde_json::json!({"id": 1, "title": "a", "created": 0, "updated": 0, "pr": PR})),
+            of(
+                serde_json::json!({"id": 2, "title": "b", "created": 0, "updated": 0, "blocked_by": [1]}),
+            ),
+            of(
+                serde_json::json!({"id": 3, "title": "c", "created": 0, "updated": 0, "blocked_by": [2]}),
+            ),
+        ];
+        let said = |key: &str, at, you: &str| {
+            let mut e = entry(key, at);
+            e.work = Some(work(None, &[you]));
+            e
+        };
+        let mut merge = said("a", 90, "merge PR #12");
+        merge.pr = Some(PR.into());
+        let list = [
+            merge,
+            said("b", 50, "answer: pnpm or npm?"),
+            said("c", 20, "check the copy"),
+            said("d", 70, "check the copy"),
+            said("e", 95, "look at it"),
+        ];
+        let mut got = moves(&list.iter().map(src).collect::<Vec<_>>());
+        // The merge's own session is on item 3 by now: the PR is still item 1's.
+        rank(&mut got, &items, |k| match k {
+            "a" => Some(&items[2]),
+            "e" => Some(&items[1]),
+            _ => None,
+        });
+        let told: Vec<_> = got
+            .iter()
+            .map(|m| (m.text.as_str(), m.holds, m.since()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("merge PR #12", 2, 90),
+                ("look at it", 1, 95),
+                // Said by two: since the first did, though the other is newer.
+                ("check the copy", 0, 20),
+                ("answer: pnpm or npm?", 0, 50),
+            ]
+        );
+        assert_eq!(got[2].last_ms, 70);
+    }
+
+    #[test]
+    fn each_move_has_its_door() {
         let mut a = entry("a", 10);
         a.pr = Some(PR.into());
         a.work = Some(work(Some(Stage::YourReview), &["merge PR #12"]));
@@ -542,9 +616,9 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
+                (MoveKind::Merge, Door::Pr { url: PR.into() }),
                 (MoveKind::Answer, Door::Session { id: 1 }),
                 (MoveKind::Approve, Door::Doc { id: 15 }),
-                (MoveKind::Merge, Door::Pr { url: PR.into() }),
             ]
         );
     }
@@ -797,11 +871,11 @@ mod tests {
         assert_eq!(
             said,
             vec![
-                (MoveKind::Ship, "ship #359"),
-                (MoveKind::Accept, "accept #358")
+                (MoveKind::Accept, "accept #358"),
+                (MoveKind::Ship, "ship #359")
             ]
         );
-        assert_eq!(got[0].door, Door::Item { id: 41 });
+        assert_eq!(got[1].door, Door::Item { id: 41 });
     }
 
     #[test]

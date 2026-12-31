@@ -34,3 +34,14 @@ describe("the section tabs' strip (#702)", () => {
     expect(rule(".section-tab:focus-visible")).toMatch(/outline-offset:\s*var\(--focus-ring-inset\)/);
   });
 });
+
+describe("the backlog's lane switcher on a 320px phone (#780)", () => {
+  // Its four lanes were held on one line, 25px wider than the phone: the page
+  // scrolled sideways and the tab bar stretched with it, History off screen.
+  // Nothing is laid out here, so this checks the two rules that keep it in.
+  it("trims the lanes' sides so they fit, and wraps when they still don't", () => {
+    expect(rule(".seg")).toMatch(/flex-wrap:\s*wrap/);
+    expect(rule(".seg.lane-switch")).not.toMatch(/flex-wrap:\s*nowrap/);
+    expect(rule(".lane-switch .seg-item")).toMatch(/padding-inline:\s*var\(--space-1\)/);
+  });
+});
