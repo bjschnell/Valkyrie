@@ -7,7 +7,7 @@
 //! wide screen.
 //!
 //! Since you left is the away digest rebuilt from the agents' wrap-ups (backlog
-//! #358): your moves on top, most urgent first, then a line per session in
+//! #358): your moves on top, then a line per session in
 //! flight, waiting on CI, and finished. `↩` on a line opens what it's about: the
 //! session, the PR, the plan doc or the item.
 
@@ -184,7 +184,7 @@ impl Row {
             Row::Day(..) => 0,
             Row::Entry(e) => e.ended_ms.unwrap_or(e.last_ms),
             Row::Step(s) => s.at * 1000,
-            Row::Move(m, _) => m.last_ms,
+            Row::Move(m, _) => m.since(),
         }
     }
 
@@ -389,7 +389,7 @@ impl Page {
         }
     }
 
-    /// Since you left (backlog #358): your moves, most urgent first, then each
+    /// Since you left (backlog #358): your moves, then each
     /// session under its group, newest first. The supervisor's steps are in the
     /// other windows.
     fn build_away(&mut self) {
@@ -729,7 +729,7 @@ impl Page {
                 for mark in &m.marks {
                     spans.push(format!(" {mark}").fg(t.blocked));
                 }
-                let mut about = format!(" · {}", m.what);
+                let mut about = format!(" · {}", crate::holding_first(m.holds, m.what.clone()));
                 if !repo.is_empty() {
                     about.push_str(&format!(" · {repo}"));
                 }
@@ -850,6 +850,7 @@ impl Page {
             Row::Move(m, repo) => {
                 lines.push(Line::from(m.text.clone().fg(t.fg).bold()));
                 lines.push(Line::from(format!("{} · {repo}", m.what).fg(t.muted)));
+                lines.extend(crate::holding_line(m.holds, t));
                 for mark in &m.marks {
                     lines.push(Line::from(mark.clone().fg(t.blocked)));
                 }

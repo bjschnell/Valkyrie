@@ -19,8 +19,9 @@ import { nested } from "./sessionOrder";
 
 export type AttnKind = "disk" | "memory" | "ask" | "stuck" | "done" | "move" | "failed" | "decide" | "job" | "filed" | "ready" | "doctor";
 
-/** The order kinds are drawn in; oldest first within each. A disk running low
- * goes first: with it full, nothing else gets done (#300). Offers to start and
+/** The order kinds are drawn in; oldest first within each. The sessions (ask,
+ * stuck, done) and moves among them go by `needsOrder` instead (#758). A disk
+ * running low goes first: with it full, nothing else gets done (#300). Offers to start and
  * the install's upkeep go last: nothing is blocked on them (#687, #373). */
 export const ATTN_ORDER: AttnKind[] = ["disk", "memory", "ask", "stuck", "done", "move", "failed", "decide", "job", "filed", "ready", "doctor"];
 
@@ -34,8 +35,7 @@ export type Entry = { key: string; since: number; host: string } & (
 export type Attn =
   /** `host`: the session's machine, `HOME` for this one. */
   | { kind: "ask" | "stuck" | "done"; key: string; since: number; item: QueueItem; host: string }
-  /** Something only you can do that a session's work leaves (#359), most urgent
-   * first. `host` here and below: whose it is, and who hears the answer (#524). */
+  /** Something only you can do that a session's work leaves (#359). `host` here and below: whose it is, and who hears the answer (#524). */
   | { kind: "move"; key: string; since: number; move: Move; host: string }
   /** Decisions agents proposed on `host`, and the ready items its supervisor
    * offers to start: a row each, opening to its list, oldest first (#687). */
@@ -68,6 +68,20 @@ export function sessionKind(q: QueueItem): "ask" | "stuck" | "done" {
  * filed and took itself is its own work, already under way. */
 export const filedByAgent = (item: Item) => item.status === "proposed" && !agentFiled(item);
 
+/** How many unfinished pieces wait behind it (#758). */
+export const holds = (a: Attn): number => (a.kind === "move" ? a.move.holds : "item" in a ? a.item.holds : 0) ?? 0;
+
+/** `holding up 2 pieces`, or null when nothing waits behind it. */
+export const holdingUp = (n: number | undefined): string | null => (n ? `holding up ${n} piece${n === 1 ? "" : "s"}` : null);
+
+/** When a move began to wait (ms): before its last activity when another session had
+ * said it already. */
+export const moveSince = (m: Move): number => m.since_ms ?? m.last_ms;
+
+/** Where a session or a move goes among them: what holds other work up, then
+ * sessions, then moves (#758). The TUI's `needs_order`. */
+const needsOrder = (a: Attn): number => (holds(a) > 0 ? 0 : a.kind === "move" ? 2 : 1);
+
 /** A daemon's disks running low, and since when (ms), as this app first saw it. */
 export interface DiskLow {
   low: LowDisk[];
@@ -98,7 +112,7 @@ export interface HostWaiting {
   proposals: Decision[];
   launches: LaunchOffer[];
   items: Item[];
-  /** What the running sessions' work leaves on you, as the daemon ranked it (#359). */
+  /** What the running sessions' work leaves on you, (#359). */
   moves?: Move[];
   /** Jobs agents proposed (#522). */
   jobProposals?: JobProposal[];
@@ -130,7 +144,7 @@ function waitingOn(host: string, w: HostWaiting): Attn[] {
     host,
   }));
   for (const move of w.moves ?? [])
-    out.push({ kind: "move", key: `${moveKey(move)}${at}`, since: move.last_ms, move, host });
+    out.push({ kind: "move", key: `${moveKey(move)}${at}`, since: moveSince(move), move, host });
   const batch = (kind: "decide" | "ready", list: Entry[]) => {
     list.sort((a, b) => a.since - b.since);
     if (list.length > 0) out.push({ kind, key: `${kind}${at}`, since: list[0].since, list, host });
@@ -173,11 +187,14 @@ export function attention(w: Waiting): Attn[] {
     out.push({ kind: "failed", key: `x${sessionKey(r.id, host)}`, since: r.at_ms, report: r, host });
   if (w.doctor && w.doctor.list.length > 0)
     out.push({ kind: "doctor", key: "doctor", since: w.doctor.since, findings: w.doctor.list, host: HOME });
-  const rank = (a: Attn) => ATTN_ORDER.indexOf(a.kind);
-  // Stable: equal times keep the order the daemon sent them in, and moves keep
-  // the daemon's urgency order.
-  return out.sort((a, b) => rank(a) - rank(b) || (a.kind === "move" ? 0 : a.since - b.since));
+  // Sessions and moves are one list, where the first of them goes.
+  const rank = (a: Attn) => (isRecordKind(a.kind) ? ATTN_ORDER.indexOf(a.kind) : ATTN_ORDER.indexOf("ask") + needsOrder(a) / 10);
+  // Stable: equal times keep the order the daemon sent them in, home's first.
+  return out.sort((a, b) => rank(a) - rank(b) || a.since - b.since);
 }
+
+/** Neither a session nor a move. */
+const isRecordKind = (k: AttnKind) => k !== "ask" && k !== "stuck" && k !== "done" && k !== "move";
 
 /** A flagged session whose step waits for the quota's reset, not for you (#306). */
 const stepHeld = (a: Attn) => "item" in a && !!a.item.flag?.step?.held;

@@ -48,7 +48,7 @@ fn home_answers_renames_watches_adopts_and_closes_the_selected_session() {
     t.press("r", &["rename #1 gate"]);
     t.leaves(&format!("x{ESC}"), &["rename #1"]);
     t.sees(&[&at("gate")]);
-    t.press("f", &["1 watched", "watching gate · F shows it"]);
+    t.press("f", &["Watch 1", "watching gate · F shows it"]);
     t.press("F", &["Watch · 1 of 4", "Permission: Bash rm -r build"]);
     t.press("f", &["Watch · 0 of 4"]);
     t.press(ESC, &["Home · 4 need you"]);
@@ -102,13 +102,21 @@ fn every_section_opens_by_its_key_and_steps_through_its_tabs() {
     t.sees(&["Home · 4 need you"]);
     t.press(
         "gb",
-        &["Backlog 2 open", "to accept 2", "The login page is blank"],
+        &[
+            "Board Features Pull requests",
+            "All · Ready · Running · Review t 2 open",
+            "to accept 2",
+            "The login page is blank",
+        ],
     );
-    t.press("gw", &["Work", "Flow 0 open"]);
-    t.press("]", &["Features 0 open"]);
+    t.press("t", &["nothing ready"]);
+    t.press("]", &["no features: one is an item"]);
+    t.press("]", &["Pull requests"]);
+    t.press("]", &["to accept 2"]);
+    t.press("gw", &["Flow 0 open"]);
+    t.press("gi", &["Home · 4 need you"]);
     t.press("]", &["Watch · 0 of 4"]);
-    t.press("]", &["Flow 0 open"]);
-    t.press("[", &["Watch · 0 of 4"]);
+    t.press("[", &["Home · 4 need you"]);
     t.press("gm", &["To review 1"]);
     t.press("]", &["what you accept is checked here"]);
     t.press("]", &["No skills yet"]);

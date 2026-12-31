@@ -40,7 +40,7 @@ import { Shortcuts } from "./components/Shortcuts";
 import { Settings } from "./components/Settings";
 import { OfflineBanner } from "./components/states";
 import { Toast } from "./components/Toast";
-import { Rail, TabBar, WORK_TABS, type NavKey } from "./components/Nav";
+import { Rail, TabBar, type NavKey } from "./components/Nav";
 import { close, connect, findSession, itemsOn, open, pickHost, pickJobsHost, useApp } from "./store";
 import { getJson } from "./lib/api";
 import { keyed } from "./lib/input";
@@ -75,8 +75,8 @@ export type Route =
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
  * beside the Inbox when there's room (the launcher when there isn't), `#/start` Start agents over the Inbox,
- * `#/settings` settings, `#/backlog` the backlog, `#/work` the work under way (Flow), with `#/work/features`
- * (`#/work/features/12`: the feature item 12 is in) and `#/work/watch`,
+ * `#/settings` settings, `#/backlog` the backlog, `#/work` Flow, the work under way, with the Backlog's Features at `#/work/features`
+ * (`#/work/features/12`: the feature item 12 is in) and Home's Watch at `#/work/watch`,
  * `#/backlog/new` and `#/backlog/3` writing an item down and changing item 3.
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `#/memory/docs`
  * (and `#/memory/docs/12`, one doc by its key, never a path) and `#/memory/wiki`. History
@@ -133,10 +133,10 @@ function navKey(r: Route): NavKey | null {
     case "session":
     case "review":
     case "run":
+    case "watch":
       return "inbox";
     case "work":
-    case "watch":
-      return "work";
+      return r.tab === "flow" ? "flow" : "backlog";
     case "chat":
     case "chat-session":
     case "chat-past":
@@ -170,10 +170,11 @@ function navKey(r: Route): NavKey | null {
 /** A session's page, or its changes: what's opened from somewhere. */
 const onSession = (r: Route) => r.page === "session" || r.page === "review";
 
-/** The page a session is opened from (#749), `left` its address: null for Home. */
+/** The page a session is opened from (#749), `left` its address: null for Home's
+ * Sessions, which stay beside it. Its Watch is a page to go back to (#750). */
 function originOf(from: Route, left: string): Origin | null {
   const section = navKey(from);
-  if (section === null || section === "inbox") return null;
+  if (section === null || (section === "inbox" && from.page !== "watch")) return null;
   const s = useApp.getState();
   if (from.page === "item") {
     const item = itemsOn(s, from.host).find((i) => i.id === from.id);
@@ -182,8 +183,7 @@ function originOf(from: Route, left: string): Origin | null {
     const hash = itemAddress(item, itemsOn(s, from.host), from.host);
     return { hash, label: `#${item.number}`, section, direct: left === hash };
   }
-  const tab = from.page === "work" ? WORK_TABS.find((t) => t.hash === HASH[from.tab === "flow" ? "flow" : "features"]) : undefined;
-  return { hash: left, label: tab?.label ?? pageName(from, s, left), section, direct: true };
+  return { hash: left, label: pageName(from, s, left), section, direct: true };
 }
 
 /** Pages reached from the nav, where a phone shows its tab bar. Deeper pages

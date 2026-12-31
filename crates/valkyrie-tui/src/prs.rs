@@ -136,7 +136,7 @@ impl Page {
         t: &Theme,
     ) {
         let area = frame.area();
-        let rect = crate::section_rect(area);
+        let rect = crate::tabbed_rect(area);
         frame.render_widget(Clear, rect);
         self.hits.clear();
         let keys = if self.search.typing {
@@ -146,7 +146,7 @@ impl Page {
                 .key_if(!self.prs().is_empty(), "↩", "open")
                 .group("On Pull requests")
                 .key("/", "search")
-                .key("[ ]", "filter")
+                .key("[ ]", "tabs")
                 .moves()
                 .sections()
         };

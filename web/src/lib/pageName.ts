@@ -37,7 +37,7 @@ export function pageName(r: Route, s: State, hash: string): string {
       return "Doc";
     default: {
       // "Memory: Skills" is Skills here: a tab has room for one name.
-      const label = PAGES.find((p) => p.hash === hash)?.label ?? { decisions: "Memory", work: "Work", connections: "Connections" }[r.page as string];
+      const label = PAGES.find((p) => p.hash === hash)?.label ?? { decisions: "Memory", work: "Features", connections: "Connections" }[r.page as string];
       return label?.split(": ").pop() ?? PAGES.find((p) => p.hash === HASH.inbox)!.label;
     }
   }

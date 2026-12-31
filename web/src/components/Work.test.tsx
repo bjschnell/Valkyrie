@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Work's Flow tab: what's in flight, by stage, and starting a feature's orchestrator.
+// Flow: what's in flight, by stage, and starting a feature's orchestrator.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agent, closePage, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";
 import { item } from "../store.testkit";
@@ -131,11 +131,23 @@ describe("what's in flight", () => {
     expect(picked()).toBe("2");
   });
 
+  it("leads from a feature's name to it in Features", async () => {
+    await open();
+    const name = within(feature()).getByRole("link", { name: "Pairing" });
+    expect(name.getAttribute("href")).toBe("#/work/features/1");
+    // Flow is a section of its own: its heading, and no tabs (#750).
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Flow");
+    expect(document.querySelector(".section-tabs")).toBeNull();
+    await page.click("Tiles", "radio");
+    expect(screen.getByRole("link", { name: "Pairing" }).getAttribute("href")).toBe("#/work/features/1");
+    expect(screen.queryByRole("link", { name: "On their own" })).toBeNull();
+  });
+
   it("counts what it leaves out", async () => {
     const more = Array.from({ length: 9 }, (_, i) => it_(30 + i, `Later ${i}`, { parent: 1 }));
     const shipped = Array.from({ length: 6 }, (_, i) => it_(50 + i, `Old ${i}`, { parent: 1, status: "shipped" }));
     await open({ items: [...FEATURE, ...more, ...shipped] });
-    const rest = within(feature()).getByRole("link");
+    const rest = within(feature()).getByRole("link", { name: /more/ });
     expect(rest.textContent).toMatch(/^\d+ more not started · \d+ more finished$/);
     expect(rest.getAttribute("href")).toBe("#/work/features/1");
   });

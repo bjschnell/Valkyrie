@@ -1,4 +1,4 @@
-//! Watch (backlog #378, #381): several sessions' work side by side, a tab of Work
+//! Watch (backlog #378, #381): several sessions' work side by side, a tab of Home
 //! (backlog #575), and `F` from the Inbox. `f` on a session watches it or stops; the daemon keeps which sessions
 //! you watch (the wire calls it the board), so the web app's Watch tab shows the
 //! same ones. Each tile is a session's state, what it says it's doing, and the
@@ -319,7 +319,7 @@ impl App {
     /// Watch over home, under the section strip.
     pub(crate) fn draw_watch(&self, frame: &mut ratatui::Frame, page: &Page) {
         let t = self.settings.theme;
-        let rect = crate::section_rect(frame.area());
+        let rect = crate::tabbed_rect(frame.area());
         frame.render_widget(Clear, rect);
         let tiles = on_watch(&self.sessions);
         let focus = page.focus.min(tiles.len().saturating_sub(1));

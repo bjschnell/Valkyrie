@@ -312,7 +312,7 @@ await page.screenshot({ path: join(dir, "home.png"), animations: "disabled" });
 // The done card above it, just under the app's header, so nothing is cut off.
 await page.getByText("Backfill script added, 3 files changed").first().evaluate((el) => {
   const top = el.getBoundingClientRect().top + window.scrollY;
-  window.scrollTo(0, top - 150);
+  window.scrollTo(0, top - 195);
 });
 await page.waitForTimeout(500);
 await page.screenshot({ path: join(dir, "flag.png"), animations: "disabled" });

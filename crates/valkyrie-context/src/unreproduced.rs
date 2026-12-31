@@ -16,6 +16,8 @@ pub fn waiting(items: &[Item]) -> Vec<Move> {
             from: Vec::new(),
             marks: Vec::new(),
             last_ms: un.at * 1000,
+            since_ms: None,
+            holds: 0,
         })
     };
     items.iter().filter_map(row).collect()
@@ -43,7 +45,7 @@ pub fn add(moves: &mut Vec<Move>, items: &[Item], running: &[Running]) {
             }
             row.what += &format!(" · {}", m.text);
             row.from.extend(m.from.iter().cloned());
-            row.last_ms = row.last_ms.max(m.last_ms);
+            row.joined_by(m.since(), m.last_ms);
             false
         });
         moves.push(row);
@@ -75,6 +77,8 @@ mod tests {
 
     fn asks(from: &str, kind: MoveKind) -> Move {
         Move {
+            since_ms: None,
+            holds: 0,
             kind,
             text: "answer: which browser?".into(),
             what: String::new(),

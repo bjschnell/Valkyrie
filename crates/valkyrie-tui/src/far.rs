@@ -80,13 +80,12 @@ pub(crate) enum Row {
     Ready,
 }
 
-/// The kinds of rows, in the order Needs you draws them.
+/// The kinds of rows but sessions and moves, which are one list with home's
+/// (`App::waiting_rows`), in the order Needs you draws them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Disk,
     Memory,
-    Session,
-    Move,
     Failed,
     Decide,
     Job,
@@ -121,14 +120,12 @@ impl Needs {
             + self.filed.len()
     }
 
-    /// Its rows of one kind, in order.
+    /// Its rows of one of those kinds, in order.
     pub(crate) fn rows(&self, kind: Kind) -> Vec<Row> {
         let one = |row: Row, none: bool| if none { Vec::new() } else { vec![row] };
         match kind {
             Kind::Disk => one(Row::Disk, self.disk.is_empty()),
             Kind::Memory => one(Row::Memory, self.memory.is_none()),
-            Kind::Session => self.queue.iter().map(|q| Row::Session(q.session)).collect(),
-            Kind::Move => (0..self.moves.len()).map(Row::Move).collect(),
             Kind::Failed => self.failed.iter().map(|r| Row::Failed(r.id)).collect(),
             Kind::Decide => one(Row::Decide, self.decisions.is_empty()),
             Kind::Job => self.jobs.iter().map(|p| Row::Job(p.id)).collect(),
@@ -259,6 +256,7 @@ fn session_lines(q: &QueueItem, t: &Theme) -> Vec<Line<'static>> {
         )
         .fg(t.muted),
     ])];
+    lines.extend(crate::holding_line(q.holds, t));
     let flag = q.flag.as_ref().map(|f| f.reason.clone());
     let said = [s.summary.clone(), flag, q.report.clone()];
     lines.extend(said.into_iter().flatten().map(|l| Line::from(l.fg(t.fg))));

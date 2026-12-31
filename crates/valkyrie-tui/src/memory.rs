@@ -980,7 +980,7 @@ impl Page {
 
     pub(crate) fn draw(&self, frame: &mut ratatui::Frame, proposals: &[Decision], t: &Theme) {
         let area = frame.area();
-        let rect = crate::section_rect(area);
+        let rect = crate::tabbed_rect(area);
         frame.render_widget(Clear, rect);
         // Reading in full or typing a search: no rows to click.
         self.hits.clear();

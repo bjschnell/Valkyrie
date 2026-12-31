@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
 import { standing } from "../lib/stand";
 import { editPatch } from "../lib/optimistic";
-import { GROUPS, chainLine, firstToStart, headingSays, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
+import { GROUPS, allFeatures, chainLine, firstToStart, headingSays, isSplit, lane as laneOf, refFrom, splitNext, waitingOn, acceptTag, agentFiled, base, boardStep, byGroup, firstLane, cardActions, itemRef, rowState, tree, editChange, factsLine, inRepo, kindCounts, kindFilter, kept, launchModel, itemNo, liveSession, MODEL_CHOICES, noteOrigin, ofKind, prLink, priority, repoChoices, featureFinished, featureNext, featureOf, featureProgress, startAgent, startModel, type BriefAgent, type Group, type KindFilter, type Lane, type RepoFilter } from "../lib/backlog";
 import { formOf, intentChange, isChange, type IntentForm } from "../lib/intent";
 import { finds, landing, named, namedFirst } from "../lib/backlogSearch";
 import { dropAt, movable } from "../lib/place";
@@ -36,6 +36,7 @@ import { fitText } from "../lib/fitText";
 import { itemHash } from "../lib/routes";
 import { RepoSelect } from "./Repos";
 import { Back, Chevron, Clip, Grip, Search } from "./icons";
+import { BacklogTabs } from "./Nav";
 import { Markdown } from "./Markdown";
 import { Loading } from "./bits";
 import { EmptyState } from "./states";
@@ -87,7 +88,7 @@ export const LANES_SIDE = "(min-width: 900px)";
 const DONE_FEW = 5;
 const DONE_MOST = 30;
 
-/** The one repository the Backlog and Work show, kept between visits. */
+/** The one repository the Backlog and Flow show, kept between visits. */
 export function useRepoFilter(all: Item[]) {
   const choices = repoChoices(all);
   const [picked, setPicked] = useState<RepoFilter>(() => read(REPO_KEY));
@@ -415,6 +416,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
     };
   };
 
+  const unfinished = useMemo(() => allFeatures(all).filter((f) => inRepo(f.root, repo) && !featureFinished(f)).length, [all, repo]);
   const board = (
     <div className="page">
       <header className="topbar">
@@ -431,6 +433,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
           New item
         </button>
       </header>
+      <BacklogTabs features={unfinished} at={HASH.backlog} />
       <main className={`inbox backlog ${side ? "backlog-lanes" : ""}`}>
         <HostGate host={host}>
         {all.length > 0 && (

@@ -51,6 +51,9 @@ pub(crate) struct Drawn {
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) cursor_line: usize,
     pub(crate) rows: Vec<(usize, usize)>,
+    /// Each feature's name, which leads to it in Features: its line, first column,
+    /// width and root.
+    pub(crate) names: Vec<(usize, u16, u16, u32)>,
 }
 
 struct Look<'a> {
@@ -107,9 +110,16 @@ fn panel(p: &Panel, out: &mut Drawn, mut row: usize, cursor: usize, look: &Look)
         let head = format!(" #{} ", root.number);
         let said: usize = tally.iter().map(Span::width).sum();
         let room = look.width.saturating_sub(head.width() + said + 3);
+        let name = fit(&root.title, room);
+        out.names.push((
+            out.lines.len(),
+            head.width() as u16,
+            name.width() as u16,
+            root.id,
+        ));
         let mut line = vec![
             head.fg(t.muted),
-            fit(&root.title, room).fg(t.fg).bold(),
+            name.fg(t.fg).bold().underlined(),
             "   ".into(),
         ];
         line.extend(tally);

@@ -40,7 +40,7 @@ Home tells you who needs you. When you'd rather watch a few agents
 actually work, watch them: `f` on a session on Home, then `F` to open
 Watch. On the web `f` works on an open session too, and so do the eye on a
 session's row (point at it) and **Watch** in a session's menu. It's a tab of
-Work (`g w`), beside Flow and Features, on the web and in the terminal.
+Home, beside Sessions, on the web and in the terminal.
 
 Watch holds four. Each tile is one session, kept live: its state and what it
 says it's doing, then its screen in the terminal, or its conversation on the
@@ -104,9 +104,10 @@ this do too.
 ## What happened while you were gone
 
 `valk summary` starts with **your moves**: everything only you can do, across
-every session, most urgent first. That means a question an agent asked, then a
-plan waiting for your approval, red CI that ci-fix gave up on, a PR ready to
-merge, and an item to ship or accept. The list comes from what each agent said
+every session. That means a question an agent asked, a plan waiting for your
+approval, red CI that ci-fix gave up on, a PR ready to merge, and an item to ship
+or accept. A move that other backlog items wait behind comes first and says so
+("holding up 2 pieces"); the rest follow, the longest waiting first. The list comes from what each agent said
 in its wrap-up (`valk wrap`), checked against git, the PR and the backlog.
 When the two disagree, you see a ⚠ ("says merge-ready, CI red"), and a PR that
 merged since the wrap-up shows as "ship #N", not "merge". Two sessions asking

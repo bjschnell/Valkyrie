@@ -3,6 +3,7 @@ import { HistoryTabs } from "./Nav";
 import type { DigestEntry, Door, Move, PastSession, SearchHit } from "../proto";
 import { base } from "../lib/backlog";
 import { byLane, clockOf, dayLabel, doorWord, entryLine, moveRepo, moveText, moveWord, spanOf } from "../lib/digest";
+import { holdingUp } from "../lib/attention";
 import { openToReply } from "../lib/reply";
 import { chatHash, docHash, HASH, pastChatHash } from "../lib/routes";
 import { sessionHash } from "../lib/fleet";
@@ -359,7 +360,7 @@ export function HistoryView({ find = false }: { find?: boolean }) {
   );
 }
 
-/** Since you left (#358): what only you can do, most urgent first, then each
+/** Since you left (#358): what only you can do, then each
  * session under in flight, waiting on CI, or finished. Every row opens
  * something. The supervisor's steps are in the other windows. */
 function AwayDigest({
@@ -417,7 +418,7 @@ function AwayDigest({
 }
 
 function MoveRow({ m, repo, past, picked }: { m: Move; repo: string; past: Map<string, PastSession>; picked: boolean }) {
-  const sub = [m.what, repo, m.from.length > 1 ? `${m.from.length} sessions` : null, doorWord(m.door)].filter(Boolean).join(" · ");
+  const sub = [holdingUp(m.holds), m.what, repo, m.from.length > 1 ? `${m.from.length} sessions` : null, doorWord(m.door)].filter(Boolean).join(" · ");
   return (
     <button className={`row digest-row hist-row hist-slot ${picked ? "picked" : ""}`} onClick={() => void openDoor(m.door, past)}>
       <span className="state-tag outcome-asks">{moveWord(m.kind)}</span>

@@ -336,7 +336,7 @@ struct App {
     daemon: Option<DaemonInfo>,
     /// The ranked attention queue, as last pushed by the daemon.
     queue: Vec<QueueItem>,
-    /// What the running sessions' work leaves on you, most urgent first, as
+    /// What the running sessions' work leaves on you, as
     /// pushed with the queue (backlog #359).
     moves: Vec<valkyrie_proto::Move>,
     sessions: Vec<SessionInfo>,
@@ -1402,6 +1402,20 @@ impl App {
         {
             return self.go_section(section).await;
         }
+        if m.kind == MouseKind::Press
+            && let Some(Hit::Tab(tab)) = self.home_hit(Position::new(m.x, m.y))
+        {
+            if self.tab_on() != Some(tab) && self.sections_listen() {
+                self.open_tab(tab).await;
+            }
+            return;
+        }
+        // A feature's name in Flow leads to it in Features (backlog #750).
+        if m.kind == MouseKind::Press
+            && let Some(id) = self.backlog.as_ref().and_then(|p| p.name_at(m.x, m.y))
+        {
+            return self.open_features(Some(id)).await;
+        }
         if self.docs.is_some() {
             return self.on_docs_mouse(m).await;
         }
@@ -1451,6 +1465,7 @@ impl App {
                 }
                 Some(Hit::Key(key)) => self.on_home_key(key).await,
                 Some(Hit::Section(section)) => self.go_section(section).await,
+                Some(Hit::Tab(_)) => {}
                 // Links are a proposal's: after one, the preview holds a session.
                 Some(Hit::Preview) if self.proposal().is_some() => {
                     if let Some(url) = self.proposal_link_at(m.x, m.y) {
@@ -3915,8 +3930,9 @@ impl App {
         self.inbox_rows().len()
     }
 
-    /// The Inbox's rows in the order they're drawn: what waits on you by kind,
-    /// home's before the other hosts' (backlog #541) within each, then New session
+    /// The Inbox's rows in the order they're drawn: what waits on you: a low
+    /// disk or memory, the sessions and moves (`waiting_rows`), then the records by
+    /// kind, home's before the other hosts' (backlog #541) within each, then New session
     /// and the orchestrator (#687), then reports, then every session in tab order, the waiting ones too (spec: Inbox,
     /// backlog #387), each under the one whose agent started it (#668).
     fn inbox_rows(&self) -> Vec<InboxRow> {
@@ -3936,10 +3952,7 @@ impl App {
             rows.push(InboxRow::Memory);
         }
         far(&mut rows, Kind::Memory);
-        rows.extend((0..self.queue.len()).map(InboxRow::Queue));
-        far(&mut rows, Kind::Session);
-        rows.extend((0..self.moves.len()).map(InboxRow::Move));
-        far(&mut rows, Kind::Move);
+        rows.extend(self.waiting_rows());
         rows.extend(self.failed_reports().map(|r| InboxRow::Failed(r.id)));
         far(&mut rows, Kind::Failed);
         if !self.proposals.is_empty() {
@@ -3970,6 +3983,32 @@ impl App {
         rows.extend(self.unread_reports().map(|r| InboxRow::Report(r.id)));
         rows.extend(self.nested().iter().map(|(s, _)| InboxRow::Session(s.id)));
         rows
+    }
+
+    /// The sessions and moves waiting on you, home's and the other hosts' as one
+    /// list: what holds other work up, then sessions, then moves, each by who has
+    /// waited longest (backlog #758). On a tie home's come first.
+    fn waiting_rows(&self) -> Vec<InboxRow> {
+        use valkyrie_proto::needs_order;
+        let session = |q: &QueueItem| needs_order(q.holds, true, q.status.since_ms);
+        let a_move = |m: &valkyrie_proto::Move| needs_order(m.holds, false, m.since());
+        let queue = self.queue.iter().enumerate();
+        let moves = self.moves.iter().enumerate();
+        let mut rows: Vec<((u8, u64), InboxRow)> = queue
+            .map(|(i, q)| (session(q), InboxRow::Queue(i)))
+            .chain(moves.map(|(i, m)| (a_move(m), InboxRow::Move(i))))
+            .collect();
+        for (h, host) in self.far.hosts.iter().enumerate() {
+            let needs = &host.needs;
+            let queue = needs.queue.iter();
+            rows.extend(
+                queue.map(|q| (session(q), InboxRow::Far(h, far::Row::Session(q.session)))),
+            );
+            let moves = needs.moves.iter().enumerate();
+            rows.extend(moves.map(|(i, m)| (a_move(m), InboxRow::Far(h, far::Row::Move(i)))));
+        }
+        rows.sort_by_key(|(at, _)| *at);
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 
     /// Whether the orchestrator, the one session over all the others, runs
@@ -4011,9 +4050,14 @@ impl App {
             Section::Chat
         } else if self.jobs_page.is_some() && self.reports_page.is_none() {
             Section::Jobs
-        } else if self.watch.is_some() || self.backlog.as_ref().is_some_and(|p| p.filter.is_work())
+        } else if self.watch.is_some() {
+            Section::Inbox
+        } else if self
+            .backlog
+            .as_ref()
+            .is_some_and(|p| p.filter == backlog::Filter::Flow)
         {
-            Section::Work
+            Section::Flow
         } else if self.backlog.is_some() || self.prs.is_some() {
             Section::Backlog
         } else if self.docs_shown() || self.wiki.is_some() || self.memory.is_some() {
@@ -4111,7 +4155,7 @@ impl App {
         self.unpark_unless_attached();
     }
 
-    /// `g i/c/b/w/j/m/h` go to a section and `[ ]` cycle the section's tabs, before
+    /// `g i/w/b/c/j/m/h` go to a section and `[ ]` cycle the section's tabs, before
     /// the page has the keys; `g g` is the page's own `g` (to the top). Returns
     /// the keys left for the page, from the first one that isn't these.
     async fn section_keys(&mut self, bytes: Vec<u8>) -> Option<Vec<u8>> {
@@ -4146,14 +4190,9 @@ impl App {
             } else if key == b"g" {
                 self.g_pending = true;
                 self.status =
-                    "g: i home · c chat · b backlog · w work · j jobs · m memory · h history"
+                    "g: i home · w flow · b backlog · c chat · j jobs · m memory · h history"
                         .into();
-            } else if (key == b"[" || key == b"]")
-                && matches!(
-                    self.section(),
-                    Section::Memory | Section::Backlog | Section::Work
-                )
-            {
+            } else if (key == b"[" || key == b"]") && !self.page_tabs().is_empty() {
                 self.cycle_tab(key == b"]").await;
             } else {
                 return Some(rest.to_vec());
@@ -4389,8 +4428,11 @@ impl App {
             ("n · s", "new session, typed · start the top ready item"),
             ("O", "the orchestrator: one agent over all your sessions"),
             ("# · ^f", "a backlog item to start · file what you typed"),
-            ("/ · [ ]", "search · cycle a section's tabs or filter"),
-            ("g i · c · b · w", "Home · Chat · Backlog · Work"),
+            (
+                "/ · [ ] · t",
+                "search · a section's tabs · Board filter, tiles",
+            ),
+            ("g i · w · b · c", "Home · Flow · Backlog · Chat"),
             ("g j · m · h", "Jobs (or J) · Memory · History"),
             (", · ?", "settings (. there: the keys) · this screen's keys"),
             ("alt h · ctrl ]", "home, from a session"),
@@ -4493,9 +4535,9 @@ impl App {
     }
 
     /// Opens `section`'s page in place of whatever section is open (its first
-    /// tab), or closes them all for the Inbox.
+    /// tab), or closes them all for the Inbox. From another of its tabs too.
     async fn go_section(&mut self, section: Section) {
-        if section == self.section() {
+        if section == self.section() && self.page_tabs().first().copied() == self.tab_on() {
             return;
         }
         self.backlog = None;
@@ -4511,73 +4553,86 @@ impl App {
             Section::Inbox => {}
             Section::Chat => self.open_chats().await,
             Section::Backlog => self.open_backlog().await,
-            Section::Work => self.open_work(WORK_TABS[0]).await,
+            Section::Flow => self.open_flow().await,
             Section::Jobs => self.open_jobs().await,
             Section::Memory => self.open_memory(memory::Tab::Decisions).await,
             Section::History => self.open_digest().await,
         }
     }
 
-    /// `]` (forward) or `[` in Memory (Decisions, Skills, Docs, Wiki) or
-    /// Backlog (its filter row: All to Review, then Pull requests) or Work (Flow,
-    /// Features, Watch): the next or last stop. History's are its window, which its
-    /// page keeps.
+    /// `]` (forward) or `[`: the section's next or last tab, and round again.
+    /// History's are its window, which its page keeps.
     async fn cycle_tab(&mut self, forward: bool) {
-        if self.section() == Section::Work {
-            let at = WORK_TABS
-                .iter()
-                .position(|&tab| tab == self.work_tab())
-                .unwrap_or(0);
-            let n = WORK_TABS.len();
-            let next = if forward { at + 1 } else { at + n - 1 } % n;
-            self.open_work(WORK_TABS[next]).await;
-            return;
-        }
-        if self.section() == Section::Backlog {
-            match backlog::Filter::step(self.backlog.as_ref().map(|p| p.filter), forward) {
-                Some(filter) => {
-                    if self.backlog.is_none() {
-                        self.prs = None;
-                        self.open_backlog().await;
-                    }
-                    if let Some(page) = &mut self.backlog {
-                        page.filter = filter;
-                        page.cursor = 0;
-                        page.armed = None;
-                    }
-                }
-                None => {
-                    self.backlog = None;
-                    self.open_prs().await;
-                }
-            }
-            return;
-        }
-        let at = MEMORY_TABS
-            .iter()
-            .position(|&tab| tab == self.memory_tab())
-            .unwrap_or(0);
-        let n = MEMORY_TABS.len();
-        let mut next = if forward {
-            (at + 1) % n
-        } else {
-            (at + n - 1) % n
-        };
+        let mut tabs = self.page_tabs();
+        let on = self.tab_on();
         // The wiki is a repository's: with none to show, step past it.
-        if MEMORY_TABS[next] == MemoryTab::Wiki && self.wiki_repo().is_none() {
-            next = if forward {
-                (next + 1) % n
-            } else {
-                (next + n - 1) % n
-            };
+        tabs.retain(|&tab| {
+            tab != PageTab::Memory(MemoryTab::Wiki) || on == Some(tab) || self.wiki_repo().is_some()
+        });
+        let n = tabs.len();
+        let Some(at) = tabs.iter().position(|&tab| Some(tab) == on) else {
+            return;
+        };
+        let next = if forward { at + 1 } else { at + n - 1 } % n;
+        self.open_tab(tabs[next]).await;
+    }
+
+    /// The tabs of the section on screen, in the order `]` goes through them; none
+    /// for one that's a single page, or under a page that isn't the section's.
+    fn page_tabs(&self) -> Vec<PageTab> {
+        if self.supervisor.is_some() || self.reports_page.is_some() {
+            return Vec::new();
         }
+        match self.section() {
+            Section::Inbox => vec![PageTab::Sessions, PageTab::Watch],
+            Section::Backlog => vec![PageTab::Board, PageTab::Features, PageTab::PullRequests],
+            Section::Memory => MEMORY_TABS.map(PageTab::Memory).to_vec(),
+            Section::Flow | Section::Chat | Section::Jobs | Section::History => Vec::new(),
+        }
+    }
+
+    /// The tab on screen, in a section that has them.
+    fn tab_on(&self) -> Option<PageTab> {
+        Some(match self.section() {
+            Section::Inbox if self.watch.is_some() => PageTab::Watch,
+            Section::Inbox => PageTab::Sessions,
+            Section::Backlog if self.prs.is_some() => PageTab::PullRequests,
+            Section::Backlog
+                if self
+                    .backlog
+                    .as_ref()
+                    .is_some_and(|p| p.filter == backlog::Filter::Features) =>
+            {
+                PageTab::Features
+            }
+            Section::Backlog => PageTab::Board,
+            Section::Memory => PageTab::Memory(self.memory_tab()),
+            Section::Flow | Section::Chat | Section::Jobs | Section::History => return None,
+        })
+    }
+
+    /// Opens one of a section's tabs in place of the page open.
+    async fn open_tab(&mut self, tab: PageTab) {
+        // The wiki is a repository's: with none to show, stay, and say so.
+        let selected = self.selection().0;
+        if tab == PageTab::Memory(MemoryTab::Wiki) && self.wiki_repo_for(selected).is_none() {
+            return self.open_wiki(selected).await;
+        }
+        self.backlog = None;
+        self.prs = None;
+        self.watch = None;
         self.docs = None;
         self.wiki = None;
         let kept = self.memory.take();
-        match MEMORY_TABS[next] {
-            MemoryTab::Docs => self.open_docs().await,
-            MemoryTab::Wiki => self.open_wiki(self.selection().0).await,
-            MemoryTab::Page(tab) => match kept {
+        match tab {
+            PageTab::Sessions => {}
+            PageTab::Watch => self.open_watch().await,
+            PageTab::Board => self.open_backlog().await,
+            PageTab::Features => self.open_features(None).await,
+            PageTab::PullRequests => self.open_prs().await,
+            PageTab::Memory(MemoryTab::Docs) => self.open_docs().await,
+            PageTab::Memory(MemoryTab::Wiki) => self.open_wiki(selected).await,
+            PageTab::Memory(MemoryTab::Page(tab)) => match kept {
                 // The same data, another tab: no need to ask again.
                 Some(mut page) => {
                     page.tab = tab;
@@ -4586,6 +4641,71 @@ impl App {
                 None => self.open_memory(tab).await,
             },
         }
+    }
+
+    /// What a tab is called, with its count where it has one.
+    fn tab_name(&self, tab: PageTab, counts: bool) -> String {
+        let (name, n) = match tab {
+            PageTab::Sessions => ("Sessions", None),
+            PageTab::Watch => ("Watch", Some(self.watch_ids().len()).filter(|n| *n > 0)),
+            PageTab::Board => ("Board", None),
+            PageTab::Features => ("Features", None),
+            PageTab::PullRequests => (
+                "Pull requests",
+                self.prs.as_ref().and_then(prs::Page::count),
+            ),
+            PageTab::Memory(MemoryTab::Docs) => ("Docs", None),
+            PageTab::Memory(MemoryTab::Wiki) => ("Wiki", None),
+            PageTab::Memory(MemoryTab::Page(tab)) => (
+                match tab {
+                    memory::Tab::Decisions => "Decisions",
+                    memory::Tab::Review => "Check-up",
+                    memory::Tab::Skills => "Skills",
+                    memory::Tab::Lessons => "Lessons",
+                },
+                self.memory
+                    .as_ref()
+                    .and_then(|p| p.count(tab, &self.proposals)),
+            ),
+        };
+        match n.filter(|_| counts || self.tab_on() == Some(tab)) {
+            Some(n) => format!("{name} {n}"),
+            None => name.into(),
+        }
+    }
+
+    /// The section's tabs on a row of their own under the strip (backlog #750), the
+    /// one open filled, and where each is. Too long for `width`, the air in them goes
+    /// first, then the `[ ]`, then the counts of the ones not open.
+    fn tabs_line(&self, width: u16) -> (Line<'static>, Vec<(u16, u16, PageTab)>) {
+        let t = self.settings.theme;
+        let on = self.tab_on();
+        let row = |pad: usize, keys: bool, counts: bool| {
+            let mut spans: Vec<Span<'static>> = vec![" ".into()];
+            let mut places = Vec::new();
+            let mut at = 1;
+            for tab in self.page_tabs() {
+                let air = " ".repeat(pad);
+                let name = format!("{air}{}{air}", self.tab_name(tab, counts));
+                let to = at + name.width() as u16;
+                places.push((at, to, tab));
+                at = to;
+                spans.push(if Some(tab) == on {
+                    name.fg(t.bg).bg(t.accent).bold()
+                } else {
+                    name.fg(t.fg)
+                });
+            }
+            if keys {
+                spans.push("  [ ]".fg(t.accent).bold());
+            }
+            (Line::from(spans), places)
+        };
+        [(2, true, true), (1, true, true), (1, false, true)]
+            .into_iter()
+            .map(|(pad, keys, counts)| row(pad, keys, counts))
+            .find(|(line, _)| line.width() <= width as usize)
+            .unwrap_or_else(|| row(1, false, false))
     }
 
     /// Which of Memory's tabs is open.
@@ -5102,33 +5222,6 @@ impl App {
     /// 100 columns the others are a letter, but Home is always spelled out: the
     /// lone `H` is History, as in `g h` (#581). Also where each name is.
     fn strip_line(&self, width: u16, now: u64) -> (Line<'static>, Vec<(u16, u16, Section)>) {
-        let narrow = width < 100;
-        let full = self.strip_with(width, now, narrow, true);
-        if narrow {
-            return full;
-        }
-        // Memory's tabs drop their counts before the name goes, which would move
-        // every section along (#686).
-        let named = |strip: &(Line, _)| strip.0.spans[1].content == WORDMARK;
-        let full = match named(&full) {
-            true => full,
-            false => self.strip_with(width, now, false, false),
-        };
-        // A letter for the other sections too, rather than cut this one's tabs.
-        if full.0.width() > width as usize {
-            return self.strip_with(width, now, true, true);
-        }
-        full
-    }
-
-    /// The strip, the sections not on screen a letter each when `short`.
-    fn strip_with(
-        &self,
-        width: u16,
-        now: u64,
-        short: bool,
-        counts: bool,
-    ) -> (Line<'static>, Vec<(u16, u16, Section)>) {
         let t = self.settings.theme;
         // The rune as an accent chip, then the name where there's room (#286).
         let rune = match &t.rain {
@@ -5146,7 +5239,7 @@ impl App {
             spans.push(if narrow { " " } else { "  " }.into());
             let from = Line::from(spans.clone()).width() as u16;
             let on = section == here;
-            let name = match (short && !on, section) {
+            let name = match (narrow && !on, section) {
                 (true, Section::Inbox) => "Home".to_string(),
                 (true, s) => s.name()[..1].to_string(),
                 (false, s) => s.name().to_string(),
@@ -5166,92 +5259,6 @@ impl App {
             let to = Line::from(spans.clone()).width() as u16;
             places.push((from, to, section));
         }
-        // The section's tabs, the one open marked, and the keys between them.
-        let open = self.memory_tab();
-        let counted = |tab: memory::Tab, name: &str| match &self.memory {
-            _ if !counts && open != MemoryTab::Page(tab) => name.to_string(),
-            Some(page) => match page.count(tab, &self.proposals) {
-                Some(n) => format!("{name} {n}"),
-                None => name.to_string(),
-            },
-            None => name.to_string(),
-        };
-        let tabs: Vec<(String, bool)> = match here {
-            Section::Backlog => backlog::Filter::ALL
-                .iter()
-                .map(|&f| {
-                    let on = self.backlog.as_ref().is_some_and(|p| p.filter == f);
-                    (f.label().to_string(), on)
-                })
-                .chain([(
-                    match self.prs.as_ref().and_then(prs::Page::count) {
-                        Some(n) => format!("Pull requests {n}"),
-                        None => "Pull requests".into(),
-                    },
-                    self.prs.is_some(),
-                )])
-                .collect(),
-            Section::Work => WORK_TABS
-                .iter()
-                .map(|&tab| (tab.label().to_string(), tab == self.work_tab()))
-                .collect(),
-            Section::Memory => MEMORY_TABS
-                .iter()
-                .map(|&tab| {
-                    let name = match tab {
-                        MemoryTab::Page(memory::Tab::Decisions) => {
-                            counted(memory::Tab::Decisions, "Decisions")
-                        }
-                        MemoryTab::Page(memory::Tab::Review) => {
-                            counted(memory::Tab::Review, "Check-up")
-                        }
-                        MemoryTab::Page(memory::Tab::Skills) => {
-                            counted(memory::Tab::Skills, "Skills")
-                        }
-                        MemoryTab::Page(memory::Tab::Lessons) => {
-                            counted(memory::Tab::Lessons, "Lessons")
-                        }
-                        MemoryTab::Docs => "Docs".into(),
-                        MemoryTab::Wiki => "Wiki".into(),
-                    };
-                    (name, tab == open)
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        if !tabs.is_empty() && !narrow {
-            spans.push(if counts { "    " } else { "  " }.into());
-            for (i, (name, on)) in tabs.iter().enumerate() {
-                if i > 0 {
-                    spans.push(" · ".fg(t.muted));
-                }
-                spans.push(if *on {
-                    name.to_string().fg(t.fg).bold()
-                } else {
-                    name.to_string().fg(t.dim())
-                });
-            }
-            if counts {
-                spans.push("  [ ]".fg(t.accent).bold());
-            }
-        }
-        // Too long for the width: the name goes before the tabs are cut, then
-        // the `[ ]` hint (the page's footer says it too).
-        let named = !narrow && spans.get(1).is_some_and(|s| s.content == WORDMARK);
-        if named && Line::from(spans.clone()).width() > width as usize {
-            let cut = spans.remove(1).width() as u16;
-            for (from, to, _) in &mut places {
-                *from -= cut;
-                *to -= cut;
-            }
-        }
-        if !tabs.is_empty()
-            && !narrow
-            && Line::from(spans.clone()).width() > width as usize
-            && spans.last().is_some_and(|s| s.content == "  [ ]")
-        {
-            spans.pop();
-        }
         (Line::from(spans), places)
     }
 
@@ -5259,7 +5266,7 @@ impl App {
     fn inbox_title(&self) -> Line<'static> {
         let t = self.settings.theme;
         let need = self.need_you();
-        let mut title = vec![
+        let title = vec![
             " Home".fg(t.fg).bold(),
             " · ".fg(t.dim()),
             if need == 0 {
@@ -5268,13 +5275,6 @@ impl App {
                 format!("{need} need{} you ", if need == 1 { "s" } else { "" }).fg(t.needs)
             },
         ];
-        // Watch, when you watch anything: F shows it.
-        let watched = self.watch_ids().len();
-        if watched > 0 {
-            title.push("· ".fg(t.dim()));
-            title.push(format!("{watched} watched ").fg(t.muted));
-            title.push("F ".fg(t.accent).bold());
-        }
         Line::from(title)
     }
 
@@ -7834,28 +7834,26 @@ impl App {
         self.backlog_facts().await;
     }
 
-    /// Work's tab on screen (backlog #575).
-    fn work_tab(&self) -> WorkTab {
-        match &self.backlog {
-            Some(p) if p.filter.is_work() => WorkTab::Items(p.filter),
-            _ => WorkTab::Watch,
+    /// Flow (backlog #538), a section of its own (#750), in place of the page open.
+    async fn open_flow(&mut self) {
+        self.open_backlog().await;
+        if let Some(page) = &mut self.backlog {
+            page.filter = backlog::Filter::Flow;
+            page.tiles = self.settings.flow_tiles;
         }
+        self.load_flow().await;
     }
 
-    /// Opens one of Work's tabs in place of the one open.
-    async fn open_work(&mut self, tab: WorkTab) {
-        self.backlog = None;
-        self.watch = None;
-        match tab {
-            WorkTab::Items(filter) => {
-                self.open_backlog().await;
-                if let Some(page) = &mut self.backlog {
-                    page.filter = filter;
-                    page.tiles = self.settings.flow_tiles;
-                }
-                self.load_flow().await;
-            }
-            WorkTab::Watch => self.open_watch().await,
+    /// The Backlog's Features (backlog #408), on the feature item `at` is in.
+    async fn open_features(&mut self, at: Option<u32>) {
+        self.open_backlog().await;
+        if let Some(page) = &mut self.backlog {
+            page.filter = backlog::Filter::Features;
+        }
+        self.load_flow().await;
+        let boot = self.boot();
+        if let (Some(page), Some(id)) = (&mut self.backlog, at) {
+            page.show_feature(id, &self.items, &self.sessions, boot);
         }
     }
 
@@ -8131,6 +8129,17 @@ impl App {
             Do::Fold(root) => {
                 if let Some(page) = &mut self.backlog {
                     page.fold(root, &self.items);
+                }
+            }
+            Do::Feature(id) => {
+                let feats = valkyrie_proto::features(&self.items);
+                if feats
+                    .iter()
+                    .any(|f| f.nodes.iter().any(|(_, i)| i.id == id))
+                {
+                    self.open_features(Some(id)).await;
+                } else if let Some(item) = self.items.iter().find(|i| i.id == id) {
+                    self.say(format!("#{} isn't part of a feature", item.number));
                 }
             }
             Do::Say(text) => self.say(text),
@@ -8713,7 +8722,9 @@ impl App {
             if let Some(page) = self.watch.as_ref().filter(|_| self.view.is_none()) {
                 self.draw_watch(frame, page);
             }
+            let under_tabs = self.view.is_none() && !self.page_tabs().is_empty();
             if let Some(page) = &self.wiki {
+                page.under_tabs.set(under_tabs);
                 page.draw(frame, self.settings.theme);
             }
             if let Some(page) = self.memory.as_ref().filter(|_| self.view.is_none()) {
@@ -8728,6 +8739,7 @@ impl App {
             if let Some(page) = &self.backlog {
                 let rows = self.backlog_rows();
                 let t = self.settings.theme;
+                page.under_tabs.set(under_tabs);
                 page.draw(
                     frame,
                     &rows,
@@ -8967,8 +8979,10 @@ impl App {
 
         // The notice line sits over the footer: a toast or what a key said, else a
         // faint rule. Never the hint line (rule 9).
-        let [header, main, notice_area] = Layout::vertical([
+        let tabs = u16::from(!self.page_tabs().is_empty());
+        let [header, tab_row, main, notice_area] = Layout::vertical([
             Constraint::Length(1),
+            Constraint::Length(tabs),
             Constraint::Fill(1),
             Constraint::Length(1),
         ])
@@ -8984,6 +8998,16 @@ impl App {
         // The strip is a bar on the panel color, not loose text (backlog #286).
         frame.render_widget(Block::new().style(style::Style::new().bg(t.panel)), header);
         frame.render_widget(Paragraph::new(left.clone()), header);
+        if tabs > 0 {
+            let (line, places) = self.tabs_line(tab_row.width);
+            for (from, to, tab) in places {
+                self.home_rows.borrow_mut().push((
+                    Rect::new(tab_row.x + from, tab_row.y, to - from, 1).intersection(tab_row),
+                    Hit::Tab(tab),
+                ));
+            }
+            frame.render_widget(Paragraph::new(line), tab_row);
+        }
         // On the right, the plan's quota and a newer release, each only where it
         // clears the counts on the left; the quota first, it's the one to act on.
         let notice = self
@@ -9213,6 +9237,7 @@ impl App {
             .key("/", "type a task for an agent")
             .key("#", "find a backlog item")
             .key("tab", "next that needs you")
+            .key("[ ]", "tabs")
             .moves()
             .sections()
     }
@@ -9950,6 +9975,8 @@ impl App {
                 tail.fg(color),
             ]));
         }
+        let asks = self.queue.iter().find(|q| q.session == id);
+        lines.extend(asks.and_then(|q| holding_line(q.holds, t)));
         if let Some(parent) = work.parent {
             let (done, of) = parent.progress(&self.items);
             let lead = format!("part of #{} ", parent.number);
@@ -11603,6 +11630,17 @@ pub(crate) fn section_rect(area: Rect) -> Rect {
     )
 }
 
+/// `section_rect` in a section with tabs: under their row too (backlog #750).
+pub(crate) fn tabbed_rect(area: Rect) -> Rect {
+    let rect = section_rect(area);
+    Rect::new(
+        rect.x,
+        rect.y + 1,
+        rect.width,
+        rect.height.saturating_sub(1),
+    )
+}
+
 /// A section page's frame: no border, its title on its first row and its keys
 /// on its last, where the footer is (they're the page's footer).
 pub(crate) fn section_block(t: &Theme) -> Block<'static> {
@@ -12208,12 +12246,27 @@ fn held_at(held: &valkyrie_proto::QuotaHeld, now_secs: u64, tz: &jiff::tz::TimeZ
     }
 }
 
+/// `said` after what it holds up (backlog #758): first, so a narrow row keeps it.
+fn holding_first(holds: u32, said: String) -> String {
+    match valkyrie_proto::holding_up(holds) {
+        Some(holding) if said.is_empty() => holding,
+        Some(holding) => format!("{holding} · {said}"),
+        None => said,
+    }
+}
+
+/// `holding up 2 pieces` on a line of its own, for a detail pane.
+fn holding_line(holds: u32, t: &Theme) -> Option<Line<'static>> {
+    valkyrie_proto::holding_up(holds).map(|h| Line::from(h.fg(t.fg)))
+}
+
 /// A move in full, for the preview.
 fn move_lines(m: &valkyrie_proto::Move, t: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(m.text.clone().fg(t.fg).bold()),
         Line::from(m.what.clone().fg(t.secondary())),
     ];
+    lines.extend(holding_line(m.holds, t));
     if m.from.len() > 1 {
         lines.push(Line::from(
             format!("said by {} sessions", m.from.len()).fg(t.muted),
@@ -12232,7 +12285,7 @@ fn move_row(
     width: usize,
     t: &Theme,
 ) -> Line<'static> {
-    let mut text = hosted(host, m.what.clone(), t);
+    let mut text = hosted(host, holding_first(m.holds, m.what.clone()), t);
     if m.from.len() > 1 {
         text.push(format!(" · {} sessions", m.from.len()).fg(t.muted));
     }
@@ -12243,7 +12296,7 @@ fn move_row(
         "●".fg(t.needs),
         &m.text,
         text,
-        age(m.last_ms, now),
+        age(m.since(), now),
         width,
         t,
     )
@@ -12321,6 +12374,8 @@ const WORDMARK: &str = " VALKYRIE";
 
 /// What an Inbox row's text keeps, in cells, beside a name too long for both.
 const INBOX_TEXT: usize = 16;
+/// The same when it starts with `holding up 2 pieces` (#758): enough for that whole.
+const HOLDING_TEXT: usize = 20;
 
 /// What a row's stage takes, in cells: the gap before it, and one for each stage.
 const STAGE_CELLS: usize = 2 + FlowStage::ALL.len();
@@ -12382,7 +12437,8 @@ fn inbox_row(
     let keep = if said == 0 {
         0
     } else {
-        said.min(INBOX_TEXT) + 2
+        let holding = text.iter().any(|s| s.content.starts_with("holding up "));
+        said.min(if holding { HOLDING_TEXT } else { INBOX_TEXT }) + 2
     };
     let name = fit(name, room.saturating_sub(keep));
     let mut left = room.saturating_sub(name.width());
@@ -12419,7 +12475,7 @@ fn inbox_queue_row(
     let said = valkyrie_proto::wrap::shown(s.state, q.wrap.as_ref(), q.work.as_ref())
         .or_else(|| s.summary.clone())
         .unwrap_or_default();
-    let mut text = hosted(host, said, t);
+    let mut text = hosted(host, holding_first(q.holds, said), t);
     // The supervisor's offer on a flag: `a` takes it, here only.
     if host.is_none()
         && let Some(step) = q.flag.as_ref().and_then(|f| f.step.as_ref())
@@ -13170,17 +13226,19 @@ enum Hit {
     Preview,
     /// A section's name on the strip.
     Section(Section),
+    /// One of its tabs, on the row under it.
+    Tab(PageTab),
 }
 
-/// The sections of home (spec: Four sections; Chat, Jobs and Work came later), each a page; the Inbox,
+/// The sections of home (spec: Four sections; Chat, Jobs and Flow came later), each a page; the Inbox,
 /// which people see as "Home" (#581), is home itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Inbox,
-    Chat,
+    /// How what's under way is going (backlog #538).
+    Flow,
     Backlog,
-    /// How what's under way is going (backlog #575).
-    Work,
+    Chat,
     Jobs,
     Memory,
     History,
@@ -13189,9 +13247,9 @@ enum Section {
 impl Section {
     const ALL: [Section; 7] = [
         Section::Inbox,
-        Section::Chat,
+        Section::Flow,
         Section::Backlog,
-        Section::Work,
+        Section::Chat,
         Section::Jobs,
         Section::Memory,
         Section::History,
@@ -13202,7 +13260,7 @@ impl Section {
             Section::Inbox => "Home",
             Section::Chat => "Chat",
             Section::Backlog => "Backlog",
-            Section::Work => "Work",
+            Section::Flow => "Flow",
             Section::Jobs => "Jobs",
             Section::Memory => "Memory",
             Section::History => "History",
@@ -13215,7 +13273,7 @@ impl Section {
             Section::Inbox => b"i",
             Section::Chat => b"c",
             Section::Backlog => b"b",
-            Section::Work => b"w",
+            Section::Flow => b"w",
             Section::Jobs => b"j",
             Section::Memory => b"m",
             Section::History => b"h",
@@ -13223,29 +13281,17 @@ impl Section {
     }
 }
 
-/// One of Work's tabs: Flow and Features are the backlog page's rows drawn their
-/// own way; Watch is a page of its own.
+/// One of a section's tabs (backlog #750). Board and Features are the backlog page's
+/// rows drawn their own way; the others are pages of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WorkTab {
-    Items(backlog::Filter),
+enum PageTab {
+    Sessions,
     Watch,
+    Board,
+    Features,
+    PullRequests,
+    Memory(MemoryTab),
 }
-
-impl WorkTab {
-    fn label(self) -> &'static str {
-        match self {
-            WorkTab::Items(filter) => filter.label(),
-            WorkTab::Watch => "Watch",
-        }
-    }
-}
-
-/// Work's tabs in the order `]` goes through them, as on the web.
-const WORK_TABS: [WorkTab; 3] = [
-    WorkTab::Items(backlog::Filter::Flow),
-    WorkTab::Items(backlog::Filter::Features),
-    WorkTab::Watch,
-];
 
 /// One of Memory's tabs: Decisions and Skills are the memory page's;
 /// Docs and Wiki are pages of their own.
@@ -13934,6 +13980,7 @@ mod tests {
 
     pub(crate) fn queued(id: SessionId) -> QueueItem {
         QueueItem {
+            holds: 0,
             session: id,
             name: String::new(),
             auto_name: false,
@@ -15286,6 +15333,113 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The cases the web app is tested on too (`attention.test.ts`).
+    #[tokio::test]
+    async fn needs_you_goes_by_what_it_holds_up_then_the_longest_wait() {
+        use valkyrie_proto::{HostNews, HostSaid};
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-order-{}", std::process::id()));
+        let (mut app, _) = answering_app(&dir, Vec::new()).await;
+        app.follow_hosts(vec!["box:7900".into()]);
+        app.on_far(HostNews {
+            entry: "box:7900".into(),
+            said: HostSaid::Linked,
+        });
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../valkyrie-proto/tests/fixtures/needs_order.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let push = |far: bool| {
+                let (mut items, mut moves) = (Vec::new(), Vec::new());
+                for (n, r) in (1..).zip(case["rows"].as_array().unwrap()) {
+                    if r["far"].as_bool().unwrap_or_default() != far {
+                        continue;
+                    }
+                    let or = |k: &str, or: &str| r[k].as_str().unwrap_or(or).to_owned();
+                    let holds = r["holds"].as_u64().unwrap_or(0) as u32;
+                    if r["session"].as_bool().unwrap_or_default() {
+                        let mut q = queued(n);
+                        q.name = or("key", "");
+                        q.status.state =
+                            serde_json::from_value(or("state", "needs_input").into()).unwrap();
+                        (q.status.since_ms, q.holds) = (r["since"].as_u64().unwrap(), holds);
+                        items.push(q);
+                    } else {
+                        let m = serde_json::json!({"kind": or("kind", "ship"), "text": r["key"],
+                            "what": "w", "door": {"to": "item", "id": n}, "from": [],
+                            "last_ms": r["since"], "since_ms": r["first"], "holds": holds});
+                        moves.push(serde_json::from_value(m).unwrap());
+                    }
+                }
+                ServerMsg::Queue {
+                    items,
+                    moves,
+                    replies: Vec::new(),
+                }
+            };
+            app.on_push(push(false)).unwrap();
+            app.on_far(HostNews {
+                entry: "box:7900".into(),
+                said: HostSaid::Push(Box::new(push(true))),
+            });
+            let far = &app.far.hosts[0].needs;
+            let name = |list: &[QueueItem], id| {
+                let q = list.iter().find(|q| q.session == id);
+                q.unwrap().name.clone()
+            };
+            let got: Vec<String> = app
+                .inbox_rows()
+                .into_iter()
+                .filter_map(|r| match r {
+                    InboxRow::Queue(i) => Some(app.queue[i].name.clone()),
+                    InboxRow::Move(i) => Some(app.moves[i].text.clone()),
+                    InboxRow::Far(_, far::Row::Session(id)) => Some(name(&far.queue, id)),
+                    InboxRow::Far(_, far::Row::Move(i)) => Some(far.moves[i].text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(serde_json::json!(got), case["want"], "{}", case["name"]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_row_says_what_it_holds_up_before_what_it_says() {
+        let t = &theme::DRACULA;
+        let text = |l: Line| {
+            l.spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        let mut q = queued(1);
+        q.status.summary = Some("which port?".into());
+        q.holds = 2;
+        let row = text(inbox_queue_row(None, &q, None, 0, 0, 80, t));
+        assert!(row.contains("holding up 2 pieces · which port?"), "{row}");
+        let mut m: valkyrie_proto::Move = serde_json::from_value(serde_json::json!({
+            "kind": "merge", "text": "merge PR #7", "what": "login", "from": ["a", "b"],
+            "door": {"to": "pr", "url": "https://x/7"}, "last_ms": 600_000, "since_ms": 0, "holds": 1}))
+        .unwrap();
+        let row = text(move_row(None, &m, 7_200_000, 80, t));
+        assert!(row.contains("holding up 1 piece · login"), "{row}");
+        assert!(
+            row.trim_end().ends_with("2h"),
+            "since the first said it: {row}"
+        );
+        assert!(
+            move_lines(&m, t)
+                .into_iter()
+                .any(|l| text(l) == "holding up 1 piece")
+        );
+        // A name too long for both leaves it whole.
+        (m.text, m.holds) = ("approve the new checkout copy before Friday".into(), 2);
+        let row = text(move_row(None, &m, 0, 60, t));
+        assert!(row.contains("holding up 2 pieces"), "{row}");
+        m.holds = 0;
+        assert!(!text(move_row(None, &m, 0, 80, t)).contains("holding"));
+    }
+
     /// What waits on you on another host is in Needs you (#541): a row a kind
     /// beside home's, counted, naming its host and read in the preview. No key
     /// answers it from here, the cursor stays on it as pushes come, and it goes
@@ -16400,13 +16554,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Memory's six tabs fit 80 columns with counts on them (backlog #750), and a
+    /// screen too narrow for that keeps the names.
+    #[tokio::test]
+    async fn memorys_tabs_fit_eighty_columns() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-tabs-{}", std::process::id()));
+        let (mut app, _sent) = answering_app(&dir, vec![]).await;
+        app.on_input(b"gm".to_vec()).await;
+        assert_eq!(app.section(), Section::Memory);
+        let decided = |id| {
+            let mut d = proposed("/r/x", id, "kept");
+            d.status = valkyrie_proto::DecisionStatus::Active;
+            d
+        };
+        let page = app.memory.as_mut().unwrap();
+        page.loaded(Ok((0..147).map(decided).collect()));
+        page.cards_loaded(Ok(Vec::new()));
+        page.lessons_loaded(Ok(Vec::new()));
+        assert!(app.tabs_line(80).0.to_string().contains("Decisions 147"));
+        for width in [200, 80, 70, 56] {
+            let (line, places) = app.tabs_line(width);
+            assert!(line.width() <= width as usize, "{width}: {line}");
+            assert_eq!(places.len(), 6);
+            let said = line.to_string();
+            for name in ["Decisions", "Check-up", "Skills", "Docs", "Wiki", "Lessons"] {
+                assert!(said.contains(name), "{width}: {said}");
+            }
+        }
+    }
+
     /// The strip names the six sections, the one on screen marked, and `g` then
     /// a letter goes to one from home or any section's list; `g g` is still the
     /// page's own top, and a page taking text keeps `g` as a letter.
     #[tokio::test]
     async fn g_goes_to_a_section_and_the_strip_says_which() {
         let dir = std::env::temp_dir().join(format!("valkyrie-tui-sect-{}", std::process::id()));
-        let (mut app, _listener) = idle_app(&dir).await;
+        let (mut app, _sent) = answering_app(&dir, vec![info(1)]).await;
         app.queue = vec![queued(1)];
         app.sessions = vec![info(1)];
         let strip = |app: &App, width: u16| home_screen(app, width)[0].clone();
@@ -16416,7 +16599,7 @@ mod tests {
         assert!(wide.contains("ᛒ") && wide.contains("Home 1"), "{wide}");
         assert!(
             wide.contains(
-                "VALKYRIE   Home 1    Chat    Backlog    Work    Jobs    Memory    History"
+                "VALKYRIE   Home 1    Flow    Backlog    Chat    Jobs    Memory    History"
             ),
             "{wide}"
         );
@@ -16428,7 +16611,7 @@ mod tests {
         // Narrow, the others are a letter; the one on screen keeps its name.
         let narrow = strip(&app, 80);
         assert!(
-            narrow.contains("Home 1   C   B   W   J   M   H"),
+            narrow.contains("Home 1   F   B   C   J   M   H"),
             "{narrow}"
         );
         assert!(
@@ -16442,7 +16625,7 @@ mod tests {
         // Home stays spelled out, so the lone H is History (#581).
         let away = strip(&app, 80);
         assert!(
-            away.contains("Home 1   C   Backlog   W   J   M   H"),
+            away.contains("Home 1   F   Backlog   C   J   M   H"),
             "{away}"
         );
         // `g g` is the list's top, not a section, with an item's facts loaded.
@@ -16459,30 +16642,48 @@ mod tests {
         assert!(app.backlog.is_none());
         app.on_input(b"gb".to_vec()).await;
         assert_eq!(app.section(), Section::Backlog);
-        // `g w`: Work (backlog #575), Flow first, then Features and Watch by `]`.
+        // `g w`: Flow (backlog #538), a section with no tabs, so `]` is nothing there.
         app.on_input(b"gw".to_vec()).await;
-        assert_eq!(
-            (app.section(), app.work_tab()),
-            (Section::Work, WorkTab::Items(backlog::Filter::Flow))
-        );
-        assert!(strip(&app, 120).contains("Flow · Features · Watch"));
+        assert_eq!((app.section(), app.tab_on()), (Section::Flow, None));
+        assert_eq!(app.backlog.as_ref().unwrap().filter, backlog::Filter::Flow);
         app.on_input(b"]".to_vec()).await;
-        assert_eq!(app.work_tab(), WorkTab::Items(backlog::Filter::Features));
-        app.on_input(b"]".to_vec()).await;
-        assert!(app.watch.is_some() && app.backlog.is_none());
+        assert_eq!(app.section(), Section::Flow);
+        // The Backlog's tabs, each on its row, and round (backlog #750).
+        app.on_input(b"gb".to_vec()).await;
+        for tab in [PageTab::Features, PageTab::PullRequests, PageTab::Board] {
+            app.on_input(b"]".to_vec()).await;
+            assert_eq!((app.section(), app.tab_on()), (Section::Backlog, Some(tab)));
+        }
+        let row = |app: &App, width| home_screen(app, width)[1].trim_end().to_string();
         assert_eq!(
-            (app.section(), app.work_tab()),
-            (Section::Work, WorkTab::Watch)
+            row(&app, 80),
+            "   Board    Features    Pull requests    [ ]"
         );
-        app.on_input(b"]".to_vec()).await;
+        app.on_input(b"[[".to_vec()).await;
+        assert_eq!(app.tab_on(), Some(PageTab::Features));
+        // The section's own key goes to its first tab.
+        app.on_input(b"gb".to_vec()).await;
+        assert_eq!(app.tab_on(), Some(PageTab::Board));
+        // Home's: its sessions, and Watch.
+        app.on_input(b"gi]".to_vec()).await;
         assert_eq!(
-            app.work_tab(),
-            WorkTab::Items(backlog::Filter::Flow),
-            "round"
+            (app.section(), app.tab_on()),
+            (Section::Inbox, Some(PageTab::Watch))
         );
+        assert_eq!(row(&app, 80), "   Sessions    Watch    [ ]");
+        app.on_input(b"gi".to_vec()).await;
+        assert_eq!(app.tab_on(), Some(PageTab::Sessions));
         assert!(app.watch.is_none());
-        app.on_input(b"[".to_vec()).await;
-        assert!(app.watch.is_some(), "[ from Flow");
+        // A click on a tab opens it.
+        let click = |app: &App, tab| {
+            home_screen(app, 80);
+            let rows = app.home_rows.borrow();
+            let (at, _) = rows.iter().find(|(_, h)| *h == Hit::Tab(tab)).unwrap();
+            press(0, at.x + 1, at.y)
+        };
+        let watch = click(&app, PageTab::Watch);
+        app.on_input(watch).await;
+        assert!(app.watch.is_some());
         app.on_input(b"gb".to_vec()).await;
         assert_eq!(app.section(), Section::Backlog, "from Watch too");
         assert!(app.watch.is_none());
@@ -16523,40 +16724,15 @@ mod tests {
         assert!(app.digest.is_none());
         app.docs = Some(docs::Page::default());
         assert_eq!(app.section(), Section::Memory);
-        let wide = strip(&app, 130);
-        assert!(
-            wide.contains("Decisions · Check-up · Skills · Docs · Wiki · Lessons"),
-            "{wide}"
+        assert_eq!(
+            row(&app, 80),
+            "   Decisions    Check-up    Skills    Docs    Wiki    Lessons    [ ]"
         );
-        // Nor does its row of tabs move the sections along (#686).
-        let mut page = memory::Page::new(memory::Tab::Decisions);
-        page.decisions = Some(
-            (0..103)
-                .map(|i| Decision {
-                    status: valkyrie_proto::DecisionStatus::Active,
-                    ..proposed("/r/app", i, "Use sqlx")
-                })
-                .collect(),
-        );
-        app.docs = None;
-        app.memory = Some(page);
-        let counted = strip(&app, 140);
-        assert!(counted.contains("Decisions 103 · Check-up"), "{counted}");
-        assert!(counted.contains("Lessons"), "{counted}");
-        app.memory = None;
-        let home = strip(&app, 140);
-        assert_eq!(counted.find("Memory"), home.find("Memory"), "{counted}");
-        app.docs = Some(docs::Page::default());
-        // Short of room, the other sections are a letter before a tab is cut.
-        let tight = strip(&app, 110);
-        assert!(
-            tight.contains("Home 1    C    B    W    J    Memory    H"),
-            "{tight}"
-        );
-        assert!(
-            tight.contains("Decisions · Check-up · Skills · Docs · Wiki · Lessons"),
-            "{tight}"
-        );
+        // Its tabs are on their own row, so counts on them move no section (#686).
+        let named = strip(&app, 100);
+        for name in Section::ALL.map(Section::name) {
+            assert!(named.contains(name), "{name}: {named}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -16692,7 +16868,7 @@ mod tests {
         app.sessions = vec![info(1)];
         let rows = home_screen(&app, 80);
         assert_eq!(
-            rows[1].matches('╭').count(),
+            rows[2].matches('╭').count(),
             1,
             "no detail at 80: {rows:#?}"
         );
@@ -16781,7 +16957,10 @@ mod tests {
                     "{name}'s pointer at the foot, {w}x{h}:\n{text}"
                 );
                 if *name == "backlog, ready" {
-                    assert!(rows[1].contains("Backlog Ready"), "{text}");
+                    assert!(
+                        rows[1].contains("Backlog All · Ready · Running · Review  t    3 open"),
+                        "{text}"
+                    );
                 }
             }
         }
@@ -16829,7 +17008,8 @@ mod tests {
                     })
                     .unwrap();
                 let buffer = terminal.backend().buffer();
-                for y in 1..20 {
+                // Under the section's tabs, whose open one is a chip.
+                for y in 2..20 {
                     for x in 0..width {
                         let cell = &buffer[(x, y)];
                         assert!(
@@ -16847,14 +17027,14 @@ mod tests {
                 // From 100 the detail sits beside the list, each in a quiet
                 // frame on the border color (decision #86), nothing dimmed.
                 let corners: Vec<u16> = (0..width)
-                    .filter(|&x| buffer[(x, 1)].symbol() == "╭")
+                    .filter(|&x| buffer[(x, 2)].symbol() == "╭")
                     .collect();
                 assert_eq!(corners.len(), 2, "{} {width}", theme.name);
                 for x in corners {
-                    assert_eq!(buffer[(x, 1)].fg, theme.border, "{}", theme.name);
+                    assert_eq!(buffer[(x, 2)].fg, theme.border, "{}", theme.name);
                 }
                 assert!(
-                    (0..width).all(|x| !buffer[(x, 3)].modifier.contains(Modifier::DIM)),
+                    (0..width).all(|x| !buffer[(x, 4)].modifier.contains(Modifier::DIM)),
                     "{} {width}: frames aren't a dialog",
                     theme.name
                 );
@@ -16913,7 +17093,10 @@ mod tests {
         );
 
         // The Inbox frame says how many need you.
-        assert!(row(1).starts_with("╭─ Home · 1 needs you"), "{}", row(1));
+        assert!(row(2).starts_with("╭─ Home · 1 needs you"), "{}", row(2));
+        // Its tabs, the open one filled (backlog #750).
+        assert_eq!(buffer[(at(1, "Sessions"), 1)].bg, t.accent);
+        assert_ne!(buffer[(at(1, "Watch"), 1)].bg, t.accent);
 
         // Each group's head: its mark and name in its state's color, a hairline.
         let rows: Vec<String> = (0..24).map(row).collect();
@@ -17226,6 +17409,7 @@ mod tests {
             .map(|&i| {
                 let s = &app.sessions[i];
                 QueueItem {
+                    holds: 0,
                     session: s.id,
                     name: s.name.clone(),
                     auto_name: false,
@@ -17238,7 +17422,8 @@ mod tests {
                 }
             })
             .collect();
-        app.selected = 0;
+        // The longest waiting first: infra, migrations, then api-auth.
+        app.selected = 2;
         app.preview = Some((
             1,
             "● Running the auth tests\n  ⎿  $ cargo test -p auth\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No".into(),
@@ -17430,6 +17615,7 @@ mod tests {
                 .map(|&id| {
                     let s = app.sessions.iter().find(|s| s.id == id).unwrap();
                     QueueItem {
+                        holds: 0,
                         session: s.id,
                         name: s.name.clone(),
                         auto_name: false,
@@ -17480,7 +17666,8 @@ mod tests {
         assert!(text.contains("docs-pass") && text.contains("fixed 4 typos"));
         assert!(text.contains("Home 1") && !text.contains("asks"));
 
-        // 2. fix-login stops on a permission prompt and goes to the top.
+        // 2. fix-login, which a piece waits behind, stops on a permission prompt and
+        // goes to the top.
         set(
             &mut app,
             1,
@@ -17489,6 +17676,7 @@ mod tests {
             2,
         );
         queue(&mut app, &[1, 3]);
+        app.queue[0].holds = 1;
         app.selected = 0;
         app.preview = Some((
             1,
@@ -17844,6 +18032,8 @@ mod tests {
         let mut app = App::new(client, PathBuf::new());
         app.settings = Settings::default();
         let mv = |kind, text: &str, door| Move {
+            since_ms: None,
+            holds: 0,
             kind,
             text: text.into(),
             what: "lifecycle 5/6".into(),
@@ -20958,11 +21148,11 @@ mod tests {
         app.on_input(b"/".to_vec()).await;
         app.on_input(b"fix the tests".to_vec()).await;
         let narrow = home_screen(&app, 80);
-        assert_eq!(narrow[1].matches('╭').count(), 1, "one pane: {narrow:#?}");
-        assert!(narrow[2].contains("nothing needs you"), "{narrow:#?}");
-        assert!(narrow[4].contains("› fix the tests"), "{narrow:#?}");
+        assert_eq!(narrow[2].matches('╭').count(), 1, "one pane: {narrow:#?}");
+        assert!(narrow[3].contains("nothing needs you"), "{narrow:#?}");
+        assert!(narrow[5].contains("› fix the tests"), "{narrow:#?}");
         assert!(
-            narrow[5].contains("web · claude"),
+            narrow[6].contains("web · claude"),
             "the repository picked stays: {narrow:#?}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -21629,7 +21819,9 @@ mod tests {
         let screens = [
             ("", "On Home"),
             ("gb", "On Backlog"),
-            ("gw", "On Work"),
+            ("gb]", "On Features"),
+            ("gb]]", "On Pull requests"),
+            ("gw", "On Flow"),
             ("F", "On Watch"),
             ("gc", "On Chat"),
             ("gj", "On Jobs"),
@@ -21663,6 +21855,12 @@ mod tests {
                 assert!(rows.contains(" Keys ─"), "{open:?} at {width}: {rows}");
                 assert!(rows.contains(on), "{open:?} at {width}: {rows}");
                 assert!(rows.contains("esc close  ? every key"), "{rows}");
+                // `[ ]` where the section has tabs, `t` for the Board's filter (#750).
+                let keys = app.shown_keys.keys.said();
+                let tabs = !app.page_tabs().is_empty();
+                assert_eq!(keys.contains("[ ] tabs"), tabs, "{open:?}: {keys}");
+                let filter = open == "gb";
+                assert_eq!(keys.contains("t the next filter"), filter, "{open:?}");
                 app.on_input(b"\x1b".to_vec()).await;
                 assert!(!app.keys_open);
             }

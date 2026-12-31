@@ -517,6 +517,7 @@ async fn a_tunnel_that_cant_open_says_what_ssh_said() {
 
 fn asks(session: u32, seq: u64) -> QueueItem {
     QueueItem {
+        holds: 0,
         session,
         name: format!("proj{session}"),
         auto_name: false,

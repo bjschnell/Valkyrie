@@ -1,4 +1,4 @@
-// Where the seven sections live (#249, #477, #452, #575, #581): Home, Chat, Backlog, Work, Jobs, Memory, History. Docs and
+// Where the seven sections live (#249, #477, #452, #575, #581, #750): Home, Flow, Backlog, Chat, Jobs, Memory, History. Docs and
 // Wiki are tabs in Memory; Summary, Search and Supervisor are tabs in History.
 // The pages they used to be at redirect, so old links and bookmarks still land.
 
@@ -9,11 +9,12 @@ export const HASH = {
   /** Chats (#452), a section of their own. One open is `#/chat/<session>`. */
   chat: "#/chat",
   backlog: "#/backlog",
-  /** Work (#575), how the work under way is going. Flow (#538), by stage, is its first tab. */
+  /** Flow (#538), the work under way by stage. The three `#/work` addresses were one
+   * section, Work (#575), until #750 split it up; they stay, for bookmarks. */
   flow: "#/work",
-  /** Work's Features tab (#408): each multi-item feature as a tree. */
+  /** The Backlog's Features tab (#408): each multi-item feature as a tree. */
   features: "#/work/features",
-  /** Work's Watch tab (#378, #381): the sessions you watch, side by side. */
+  /** Home's Watch tab (#378, #381): the sessions you watch, side by side. */
   watch: "#/work/watch",
   memory: "#/memory",
   skills: "#/memory/skills",
@@ -172,7 +173,7 @@ const MOVED: Record<string, string> = {
   "#/search": HASH.search,
   "#/supervisor": HASH.supervisor,
   "#/board": HASH.watch,
-  // Out of the Inbox and the Backlog, into Work (#575).
+  // Where Watch, Flow and Features were before #575.
   "#/watch": HASH.watch,
   "#/backlog/flow": HASH.flow,
   "#/backlog/features": HASH.features,
@@ -192,9 +193,9 @@ export function moved(hash: string): string | null {
 /** The seven sections, by the second key of their `g` chord. */
 export const SECTION_KEYS: Record<string, string> = {
   i: HASH.inbox,
-  c: HASH.chat,
-  b: HASH.backlog,
   w: HASH.flow,
+  b: HASH.backlog,
+  c: HASH.chat,
   j: HASH.jobs,
   m: HASH.memory,
   h: HASH.history,

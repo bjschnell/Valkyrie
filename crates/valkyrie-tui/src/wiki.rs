@@ -45,6 +45,8 @@ pub(crate) struct Page {
     pub(crate) starting: bool,
     /// `/`: pages whose title, slug or summary has every word typed.
     pub(crate) search: Search,
+    /// Drawn under the section's tabs, which a session has none of.
+    pub(crate) under_tabs: std::cell::Cell<bool>,
 }
 
 impl Page {
@@ -69,6 +71,7 @@ impl Page {
             confirm: None,
             starting: false,
             search: Search::default(),
+            under_tabs: std::cell::Cell::default(),
         }
     }
 
@@ -182,7 +185,10 @@ impl Page {
 
     pub(crate) fn draw(&self, frame: &mut ratatui::Frame, t: &Theme) {
         let area = frame.area();
-        let rect = crate::section_rect(area);
+        let rect = match self.under_tabs.get() {
+            true => crate::tabbed_rect(area),
+            false => crate::section_rect(area),
+        };
         frame.render_widget(Clear, rect);
         let block = |title: String, keys: &Keys| {
             crate::section_block(t)
