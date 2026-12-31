@@ -16,7 +16,7 @@ describe("the Start dialog's footer", () => {
     const root = item(1, { project: "/home/u/repos/api", title: "Checkout" });
     const panel = { kind: "feature", root, orchestrator: null, branches: [], finished: 0, unstarted: [] } as unknown as Panel;
     const { StartOrchestrator } = await import("./Flow");
-    await page.show(<StartOrchestrator panel={panel} onClose={() => {}} />);
+    await page.show(<StartOrchestrator panel={panel} name={(i) => `#${i.number}`} onClose={() => {}} />);
     const pair = screen.getByRole("button", { name: "Start" }).parentElement!;
     expect(screen.getByRole("button", { name: "Keep driving" }).parentElement).toBe(pair);
     expect(pair.className).toBe("flow-start-do");

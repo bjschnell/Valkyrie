@@ -1,11 +1,11 @@
-import { kept } from "../lib/backlog";
+import { base, kept } from "../lib/backlog";
 import { STAGES, flowLine } from "../lib/flow";
 import { sessionHash } from "../lib/fleet";
 import { HASH } from "../lib/routes";
 import { loud, tileKey, tileTally, type Tile, type TileGroup } from "../lib/tiles";
 import { age } from "../lib/time";
 import { useApp } from "../store";
-import { Node } from "./Flow";
+import { Node, type NameOf } from "./Flow";
 import { usePicked } from "./HostPicker";
 
 /** Opens a tile: the session on it, else its card on the board. */
@@ -18,7 +18,7 @@ export function openTile(t: Tile, host: string): void {
 }
 
 /** What a tile is called: its item's number, else its session. */
-const named = (t: Tile) => (t.lead ? "orchestrator" : t.item ? `#${t.item.number}` : (t.session?.name ?? ""));
+const named = (t: Tile, name: NameOf) => (t.lead ? "orchestrator" : t.item ? name(t.item) : (t.session?.name ?? ""));
 
 const Tally = ({ tiles }: { tiles: Tile[] }) => (
   <span className="flow-tally">
@@ -35,7 +35,7 @@ const Tally = ({ tiles }: { tiles: Tile[] }) => (
  * act on is large and tinted, with words; the rest is an icon, a number and how far
  * it is, so with many agents the few that need you are the ones you see.
  */
-export function FlowTiles({ groups, at }: { groups: TileGroup[]; at: string | null }) {
+export function FlowTiles({ groups, at, name }: { groups: TileGroup[]; at: string | null; name: NameOf }) {
   if (!groups.length) {
     return (
       <div className="calm backlog-calm">
@@ -51,13 +51,13 @@ export function FlowTiles({ groups, at }: { groups: TileGroup[]; at: string | nu
         return (
           <section className="flow-panel" key={key} aria-label={title}>
             <header className="flow-head">
-              {typeof g.under !== "string" && <span className="flow-num">#{g.under.number}</span>}
+              {typeof g.under !== "string" && <span className="flow-num">{name(g.under)}</span>}
               <h2>{title}</h2>
               <Tally tiles={g.tiles} />
             </header>
             <div className="flow-grid">
               {g.tiles.map((t) => (
-                <OneTile key={tileKey(t)} tile={t} picked={at === tileKey(t)} />
+                <OneTile key={tileKey(t)} tile={t} name={name} picked={at === tileKey(t)} />
               ))}
             </div>
           </section>
@@ -67,12 +67,15 @@ export function FlowTiles({ groups, at }: { groups: TileGroup[]; at: string | nu
   );
 }
 
-function OneTile({ tile: t, picked }: { tile: Tile; picked: boolean }) {
+function OneTile({ tile: t, name, picked }: { tile: Tile; name: NameOf; picked: boolean }) {
   const now = useApp((s) => s.now);
   const host = usePicked();
   const line = flowLine(t, (since) => age(since, now));
   const big = loud(t);
-  const title = t.lead ? "Feature orchestrator" : t.item ? `${named(t)} ${t.item.title}` : named(t);
+  const title = t.lead ? "Feature orchestrator" : t.item ? `${named(t, name)} ${t.item.title}` : named(t, name);
+  // A small tile's repository has its own line: beside the number there's no room for it.
+  const bare = t.item && !t.lead ? `#${t.item.number}` : null;
+  const repo = !big && bare && t.item?.project && named(t, name) !== bare ? base(t.item.project) : null;
   const says = [`${title}${t.item && kept(t.item) ? ", yours" : ""}`, ...(t.stage === null ? [] : [STAGES[t.stage]]), line].join(". ");
   return (
     <button
@@ -89,8 +92,9 @@ function OneTile({ tile: t, picked }: { tile: Tile; picked: boolean }) {
           <span className="flow-line">{line}</span>
         </span>
       ) : (
-        <span className="flow-tile-name">{named(t)}</span>
+        <span className="flow-tile-name">{repo ? bare : named(t, name)}</span>
       )}
+      {repo && <span className="flow-tile-repo">{repo}</span>}
       {!big && t.stage !== null && (
         <span className="flow-tile-bar" aria-hidden>
           {STAGES.map((s, i) => (
