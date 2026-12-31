@@ -171,3 +171,82 @@ fn an_agent_writes_and_edits_docs_and_only_the_user_moves_them() {
     );
     drop(daemon);
 }
+
+/// Backlog #714: the plan a Claude session writes to `~/.claude/plans` reaches the
+/// user as a doc of that session, by the hook alone.
+#[test]
+fn a_plan_in_claudes_own_folder_becomes_the_sessions_doc() {
+    let dir = std::env::temp_dir().join(format!("valkyrie-plan-hook-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Daemon { dir: dir.clone() };
+    let (bin, repo, out) = (dir.join("bin"), dir.join("myrepo"), dir.join("out"));
+    let plans = dir.join("claude/plans/c-1-drafts");
+    for d in [&bin, &repo.join(".git"), &out, &plans, &dir.join("run")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::os::unix::fs::symlink(BIN, bin.join("valk")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode;
+    std::fs::set_permissions(dir.join("run"), mode(0o700)).unwrap();
+    let agent = bin.join("claude");
+    let plan = plans.join("plan-for-review.md");
+    std::fs::write(
+        &agent,
+        format!(
+            "#!/bin/sh\n\
+             cd {repo}\n\
+             export CLAUDE_CONFIG_DIR={claude}\n\
+             printf '# My plan\\n\\none\\n' > {plan}\n\
+             echo '{{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Write\",\"session_id\":\"c-1\",\"cwd\":\"{repo}\",\"tool_input\":{{\"file_path\":\"{plan}\"}}}}' | valk hook claude > {hook} 2>&1\n\
+             printf '# My plan\\n\\ntwo\\n' > {plan}\n\
+             echo '{{\"hook_event_name\":\"Stop\",\"session_id\":\"c-1\",\"cwd\":\"{repo}\"}}' | valk hook claude > {stop} 2>&1\n\
+             for _ in $(seq 100); do valk doc read 1 > {read} 2>&1; grep -q two {read} && break; sleep 0.1; done\n\
+             valk doc list > {list} 2>&1\n\
+             echo done > {done}\n\
+             sleep 30\n",
+            repo = repo.display(),
+            claude = dir.join("claude").display(),
+            plan = plan.display(),
+            hook = out.join("hook").display(),
+            stop = out.join("stop").display(),
+            read = out.join("read").display(),
+            list = out.join("list").display(),
+            done = out.join("done").display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let status = common::outside_session(BIN)
+        .args(["new", "--cwd"])
+        .arg(&repo)
+        .arg("--")
+        .arg(&agent)
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("VALK_SOCKET", dir.join("run/v.sock"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    wait_for(&out.join("done"));
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    // Nothing if the daemon took longer than the hook waits; it's saved anyway.
+    let said = read("hook");
+    assert!(
+        said.is_empty() || said.contains("saved this plan as doc 1"),
+        "{said}"
+    );
+    let doc = read("read");
+    assert!(
+        doc.contains("title: \"My plan\"") && doc.contains("by: \"claude\""),
+        "{doc}"
+    );
+    assert!(doc.contains("two\n"), "{doc}");
+    assert_eq!(
+        read("list").matches("My plan").count(),
+        1,
+        "{}",
+        read("list")
+    );
+}

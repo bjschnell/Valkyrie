@@ -48,6 +48,7 @@ pub(crate) fn feature(msg: &ClientMsg) -> Option<&'static str> {
         ClientMsg::HideFindings { .. } => "hide_findings",
         ClientMsg::PruneWorktrees { .. } => "prune_worktrees",
         ClientMsg::WriteDoc { .. } => "write_doc",
+        ClientMsg::SavePlan { .. } => "save_plan",
         ClientMsg::EditDoc { .. } => "edit_doc",
         ClientMsg::OpenDoc { .. } => "open_doc",
         ClientMsg::CommentDoc { .. } => "comment_doc",

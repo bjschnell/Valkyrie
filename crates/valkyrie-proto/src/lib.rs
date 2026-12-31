@@ -1170,6 +1170,25 @@ pub enum ClientMsg {
         req: ReqId,
         doc: NewDoc,
     },
+    /// A plan the caller's agent wrote to its own plans folder (`~/.claude/plans`),
+    /// kept as a plan doc of its session (ADR-0021 item 11): made on the first
+    /// write, updated on later ones. Replies `Text`: what the agent has to hear,
+    /// empty when nothing.
+    SavePlan {
+        req: ReqId,
+        /// The draft's path, which tells one draft from another. Never opened.
+        path: String,
+        cwd: PathBuf,
+        /// The conversation the hook ran for: another than the session's (a
+        /// `claude -p` its agent ran) isn't the session's plan.
+        #[serde(default)]
+        conversation: Option<String>,
+        body: String,
+        /// Sent as a turn ends, not after a write: only what the agent must act on
+        /// is worth keeping it going for.
+        #[serde(default)]
+        stop: bool,
+    },
     /// A doc by its `valk-id` or its path under the docs folder, giving one that has
     /// no id an id. Replies `Doc`, with its text and hash.
     ReadDoc {

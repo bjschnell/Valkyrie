@@ -2472,7 +2472,19 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 env,
             } => (req, registry.supervisor_session(cwd, size, env, peer)),
             ClientMsg::WriteDoc { req, doc } => (req, registry.write_doc(doc, peer)),
-            ClientMsg::ReadDoc { req, which } => (req, registry.read_doc(&which)),
+            ClientMsg::SavePlan {
+                req,
+                path,
+                cwd,
+                conversation,
+                body,
+                stop,
+            } => {
+                let draft = valkyrie_context::docs::PlanDraft { path, cwd, body };
+                let said = registry.save_plan(&draft, conversation.as_deref(), stop, peer);
+                (req, said)
+            }
+            ClientMsg::ReadDoc { req, which } => (req, registry.read_doc(&which, peer)),
             ClientMsg::EditDoc {
                 req,
                 id,

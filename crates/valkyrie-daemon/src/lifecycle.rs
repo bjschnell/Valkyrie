@@ -11,7 +11,7 @@ use crate::work::Pr;
 use std::path::Path;
 use std::sync::Arc;
 use valkyrie_context::docs::Writer;
-use valkyrie_context::lifecycle::{Plan, PrSeen, approves};
+use valkyrie_context::lifecycle::{Plan, PrSeen};
 use valkyrie_context::project;
 use valkyrie_proto::{DocKind, Item, flow, session_work};
 
@@ -67,14 +67,13 @@ impl Registry {
         let Ok(written) = docs.written_by(&writer) else {
             return Vec::new();
         };
-        let comments = docs.comments();
         written
             .into_iter()
             .filter(|d| d.kind == DocKind::Plan && d.id > 0)
             .map(|d| Plan {
                 id: d.id,
                 at_ms: valkyrie_context::docs::parse_rfc3339(&d.created).unwrap_or(0) * 1000,
-                approved: comments.list(d.id).iter().any(|c| approves(&c.text)),
+                approved: docs.approved(d.id),
                 item: d.item,
             })
             .collect()
