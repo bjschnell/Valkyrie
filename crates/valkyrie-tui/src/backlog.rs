@@ -2123,6 +2123,7 @@ impl Page {
                 .or_else(|| match item.held().filter(|_| *lane == Lane::Backlog)? {
                     Held::Refining => Some("being refined".into()),
                     Held::Draft => Some("draft intent waits".into()),
+                    Held::Change => Some("intent change waits".into()),
                 })
                 .or_else(|| Some(format!("with #{}'s draft", item.comes_with(all)?.number)));
             let at = stands(item, &seen);
@@ -2919,6 +2920,7 @@ pub(crate) mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            intent_answer: None,
             refining: None,
             ship_due: false,
             mine: false,
@@ -3568,6 +3570,7 @@ pub(crate) mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            intent_answer: None,
             refining: None,
             ship_due: false,
             mine: false,

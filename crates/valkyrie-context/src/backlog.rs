@@ -7,7 +7,8 @@ use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use valkyrie_proto::{
-    Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, PlaceAt, SessionId,
+    IntentAnswer, Item, ItemChange, ItemKind, ItemLaunch, ItemNote, ItemStatus, NewItem, PlaceAt,
+    SessionId,
 };
 
 /// Longest body kept: room for a bug report with its logs, not a whole file.
@@ -199,6 +200,7 @@ impl Backlog {
             via_plan,
             intent: None,
             intent_draft: None,
+            intent_answer: None,
             refining: None,
             ship_due: false,
             mine: false,
@@ -384,6 +386,9 @@ impl Backlog {
         // The proposed pieces settled with a draft (backlog #732).
         let (mut settles, mut accepts) = (Vec::new(), true);
         let waited = item.intent_draft.is_some();
+        let proposed = item
+            .intent_change()
+            .and_then(|d| Some((d.session?, d.boot)));
         match change {
             ItemChange::Edit {
                 title,
@@ -532,6 +537,7 @@ impl Backlog {
                 accepts = !intent.is_empty();
                 crate::intent::set(&mut item, intent, draft.as_deref(), now)?
             }
+            ItemChange::ChangeIntent { edits } => crate::intent::change(&mut item, edits, now)?,
             ItemChange::AcceptIntent { draft, pieces } => {
                 settles = crate::refine::same_pieces(&item, pieces.as_deref(), &self.load())?;
                 crate::intent::accept(&mut item, draft)?
@@ -564,6 +570,15 @@ impl Backlog {
                 }
             }
         }
+        crate::intent::follow(&mut item);
+        // Its agent is told, whichever way you answered it.
+        if let Some((session, boot)) = proposed.filter(|_| item.intent_draft.is_none()) {
+            item.intent_answer = Some(IntentAnswer {
+                accepted: !matches!(change, ItemChange::DiscardIntent { .. }),
+                session,
+                boot,
+            });
+        }
         if waited
             && item.intent_draft.is_none()
             && let Some(r) = &mut item.refining
@@ -572,7 +587,9 @@ impl Backlog {
         }
         // A new intent is more to build, and a status set by hand is the user's word.
         item.ship_due &= match change {
-            ItemChange::AcceptIntent { .. } | ItemChange::Status { .. } => false,
+            ItemChange::AcceptIntent { .. }
+            | ItemChange::ChangeIntent { .. }
+            | ItemChange::Status { .. } => false,
             ItemChange::Intent { intent, .. } => intent.is_empty(),
             _ => true,
         };
@@ -2511,6 +2528,7 @@ mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            intent_answer: None,
             refining: None,
             ship_due: false,
             mine: false,

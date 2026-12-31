@@ -52,10 +52,16 @@ fn failed(checks: &[CheckProof]) -> usize {
     checks.iter().filter(failed).count()
 }
 
+/// Said while a change to the item's intent waits (backlog #746), as in the web app.
+const CHANGE_WAITS: &str = "A change to its intent waits on you. Merging ships it without that.";
+
 /// The lines over the diff, in at most `room` rows (never fewer than the heading): the
 /// ones that don't fit are counted, with how many of them failed.
 pub(crate) fn list(proof: &PrProof, width: u16, room: u16, t: &Theme) -> Vec<Line<'static>> {
     let (width, room) = (width as usize, (room as usize).max(1));
+    // Over the lines, which give up a row for it; on one row, `p` has it.
+    let waits = proof.change_waits && room > 2;
+    let room = room - usize::from(waits);
     let opens = |what: &'static str| [" · ".fg(t.muted), "p".fg(t.accent), what.fg(t.muted)];
     let checks = &proof.checks;
     let fits = match room - 1 {
@@ -77,6 +83,11 @@ pub(crate) fn list(proof: &PrProof, width: u16, room: u16, t: &Theme) -> Vec<Lin
     }
     head.extend(tail);
     let mut out = vec![Line::from(head)];
+    if waits {
+        out.push(Line::from(
+            format!(" {}", fit(CHANGE_WAITS, width.saturating_sub(1))).fg(t.needs),
+        ));
+    }
     for c in &checks[..fits] {
         let (sign, color) = mark(c.state, t);
         let (check, says) = colors(c.state, t);
@@ -268,6 +279,10 @@ impl View {
         };
         if proof.unaccepted {
             out.push(Line::from("You haven't accepted these lines.".fg(t.muted)));
+        }
+        if proof.change_waits {
+            let rows = wrap(CHANGE_WAITS, width, 0).into_iter();
+            out.extend(rows.map(|r| Line::from(r.fg(t.needs))));
         }
         out.push(Line::default());
         let mut on = Vec::new();
@@ -580,6 +595,21 @@ mod tests {
         let one = list(&proof, 90, 0, t);
         assert_eq!(one.len(), 1);
         assert!(one[0].to_string().contains(" · 1 failed"), "{}", one[0]);
+    }
+
+    /// Backlog #746: said, with Merge as it was.
+    #[test]
+    fn a_change_that_waits_is_said_over_the_lines_and_holds_nothing() {
+        let mut proof = five();
+        proof["change_waits"] = json!(true);
+        let mut run = run(Some(proof));
+        has(
+            &drawn(&run, (110, 40)),
+            "A change to its intent waits on you.",
+        );
+        run.keys(b"p");
+        has(&drawn(&run, (110, 40)), "Merging ships it without that.");
+        assert_eq!(run.keys(b"m"), Some(Do::Merge(URL.into())));
     }
 
     #[test]

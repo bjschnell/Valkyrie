@@ -152,3 +152,37 @@ describe("a message half-written to it", () => {
     expect(new Set(page.home.got("half_written").map((m) => m.from)).size).toBe(1);
   });
 });
+
+describe("a change to an agreed intent (#746)", () => {
+  const AGREED = { done_when: ["it opens fast", "it is kept", "it prints"], by: "human", boot: 0, at: S - 600 };
+  const CHANGE = {
+    ...DRAFT,
+    why: "",
+    done_when: ["it opens in 1s", "it is kept", "it exports"],
+    edits: [
+      { part: "done_when", now: "it exports" },
+      { part: "done_when", was: "it opens fast", now: "it opens in 1s" },
+      { part: "done_when", was: "it prints" },
+    ],
+  };
+  const items = [it_(1, "Saved carts", { intent: AGREED, intent_draft: CHANGE }), it_(2, "Keep a cart", PIECE)];
+
+  it("shows what's added, changed and removed over what stands, and one tap takes it", async () => {
+    await open("page", items);
+    const change = screen.getByRole("region", { name: "Change to the intent" });
+    expect([...change.querySelectorAll("li")].map((l) => l.textContent)).toEqual(["+Added: it exports", "~Changed: it opens in 1swas: it opens fast", "−Removed: it prints"]);
+    expect(change.textContent).toContain("1 other check stays as it is");
+    expect(change.textContent).not.toContain("Keep a cart");
+    expect(screen.getByRole("region", { name: "Intent" }).textContent).toContain("it opens fast");
+    await page.click("Accept change");
+    expect(changes()).toEqual([[1, { do: "accept_intent", draft: CHANGE, pieces: [] }]]);
+  });
+
+  it("is thrown away only on the second tap", async () => {
+    await open("page", items);
+    await page.click("Discard change");
+    expect(changes()).toEqual([]);
+    await page.click("Discard for good");
+    expect(changes()).toEqual([[1, { do: "discard_intent", draft: CHANGE, pieces: [] }]]);
+  });
+});

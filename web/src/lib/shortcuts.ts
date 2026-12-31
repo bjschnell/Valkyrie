@@ -66,7 +66,7 @@ function everywhere(mac: boolean): Section {
       { keys: [[alt, "P"]], does: "Back to the last session" },
       { keys: [[alt, "H"]], does: "Home, from a session" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
-      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Home, Chat, Backlog, Work, Jobs, Memory, History (in a session, only with the list beside it, where g on its own waits a moment)" },
+      { keys: [["g", "i"], ["g", "c"], ["g", "b"], ["g", "w"], ["g", "j"], ["g", "m"], ["g", "h"]], does: "Home, Chat, Backlog, Work, Jobs, Memory, History (in a session, only in a window with room for the list beside it, where g on its own waits a moment)" },
     ],
   };
 }
@@ -120,7 +120,7 @@ export const PAGE_KEYS = {
     D: "Docs this session wrote and files its branch changed, beside it: j and k pick one (in one, scroll), Enter reads it, Esc goes back, then closes; C swaps to its changes",
     C: "Its changes since the last commit, beside it, read again as they land: j and k pick a file, Enter opens or closes it, Esc closes; D swaps to its docs",
     m: "A chat: move it to a project, where a session in the repo starts on its summary",
-    q: "Back to Home",
+    q: "Back to where you opened it",
   },
   run: {
     m: "Merge it, as you",

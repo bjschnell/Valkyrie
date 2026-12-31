@@ -213,18 +213,30 @@ impl Backlog {
     }
 }
 
-/// Points `item`'s refining agent at the session it came back as, as `restored`
-/// does its other links. Whether it did.
+/// Points `item`'s refining agent, and the one whose change to its intent waits or was
+/// answered, at the session it came back as, as `restored` does its other links.
+/// Whether it did.
 pub(crate) fn relink(
     item: &mut Item,
     was: &HashMap<(u64, SessionId), SessionId>,
     boot: u64,
 ) -> bool {
+    let mut back = false;
+    if let Some(d) = item.intent_draft.as_mut().filter(|d| d.is_change())
+        && let Some(&now) = d.session.and_then(|s| was.get(&(d.boot, s)))
+    {
+        (d.session, d.boot, back) = (Some(now), boot, true);
+    }
+    if let Some(a) = &mut item.intent_answer
+        && let Some(&now) = was.get(&(a.boot, a.session))
+    {
+        (a.session, a.boot, back) = (now, boot, true);
+    }
     let Some(r) = &mut item.refining else {
-        return false;
+        return back;
     };
     let Some(&now) = was.get(&(r.boot, r.session)) else {
-        return false;
+        return back;
     };
     if let Some(d) = &mut item.intent_draft
         && d.session == Some(r.session)

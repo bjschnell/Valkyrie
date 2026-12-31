@@ -19,6 +19,7 @@ pub mod docs;
 pub mod doctor;
 pub mod flow;
 pub mod intent;
+pub mod intent_change;
 pub mod ipc;
 pub mod job;
 pub mod labels;
@@ -81,6 +82,7 @@ pub use docs::{
 };
 pub use doctor::Finding;
 pub use intent::Intent;
+pub use intent_change::{IntentAnswer, IntentEdit, IntentPart};
 pub use job::{
     Job, JobAction, JobEnv, JobProposal, JobRun, JobRunRecord, JobView, RunUsage, SpecField,
     Trigger,

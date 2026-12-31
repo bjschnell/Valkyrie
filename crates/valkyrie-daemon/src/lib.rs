@@ -442,7 +442,8 @@ struct Registry {
     dispatch_kick: Notify,
     /// What each feature's orchestrator was last told of its pieces (#427).
     orchestrators: Mutex<orchestrate::Book>,
-    /// The answers to mockups typed into an agent, until they're heard (#734).
+    /// The answers to mockups and intent changes typed into an agent, until they're
+    /// heard (#734, #746).
     mockups: mockups::Book,
     /// The review of each piece's pull request (#571).
     piece_reviews: Mutex<piece_review::Book>,

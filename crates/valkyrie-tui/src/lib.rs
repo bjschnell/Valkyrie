@@ -83,6 +83,7 @@ use theme::{Theme, stand_icon, stand_word, state_icon, state_word};
 use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use valkyrie_proto::client::{Client, DaemonInfo, Pushes};
+use valkyrie_proto::flow::FlowStage;
 use valkyrie_proto::nest::{MAX_INDENT, Nested, nest};
 use valkyrie_proto::{
     AgentState, AgentStatus, ClientBuild, CloseAct, CloseOut, Color, CursorShape, Decision, Item,
@@ -7666,6 +7667,17 @@ impl App {
             .collect()
     }
 
+    /// The stage of the item each session is on (backlog #751), for its row at home:
+    /// none for one on no item, or driving a feature.
+    fn stages(&self) -> std::collections::HashMap<SessionId, FlowStage> {
+        let flags = self.flag_reasons();
+        let seen = backlog::seen(&self.items, &self.sessions, self.boot(), &flags);
+        self.sessions
+            .iter()
+            .filter_map(|s| Some((s.id, valkyrie_proto::tiles::on_item(s, &seen)?.1?)))
+            .collect()
+    }
+
     /// The daemon's list of repositories, for an edit to move an item to: asked
     /// for as an edit opens, not to hold up the page. A daemon slow to answer
     /// leaves the list as it was, the items' own repositories at least.
@@ -9339,6 +9351,17 @@ impl App {
         } else {
             label(&mut lines, "Needs you", self.need_you());
         }
+        // A session's row has its item's stage in a column before the age (backlog
+        // #751); with no session on an item, there's no column.
+        let stages = self.stages();
+        let column = if stages.is_empty() { 0 } else { STAGE_CELLS };
+        let staged = |id: SessionId, mut line: Line<'static>| {
+            if column > 0 {
+                let age = line.spans.len() - 1;
+                line.spans.insert(age, stage_cells(stages.get(&id), t));
+            }
+            line
+        };
         for (i, row) in rows.iter().enumerate() {
             let line = match *row {
                 // Its own lines, apart from what waits above.
@@ -9350,8 +9373,12 @@ impl App {
                 }
                 InboxRow::Orchestrator => orchestrator_row(width, t),
                 InboxRow::Queue(q) => {
-                    let tab = self.tab_of(self.queue[q].session);
-                    inbox_queue_row(None, &self.queue[q], tab, now, spin, width, t)
+                    let id = self.queue[q].session;
+                    let (tab, room) = (self.tab_of(id), width.saturating_sub(column));
+                    staged(
+                        id,
+                        inbox_queue_row(None, &self.queue[q], tab, now, spin, room, t),
+                    )
                 }
                 InboxRow::Move(m) => move_row(None, &self.moves[m], now, width, t),
                 InboxRow::Decide => decide_row(None, &self.proposals, now, width, t),
@@ -9388,8 +9415,9 @@ impl App {
                         label(&mut lines, "Sessions", listed.len());
                     }
                     let step = "  ".repeat(depth.min(MAX_INDENT));
-                    let room = width.saturating_sub(step.len());
-                    let mut line = inbox_session_row(s, self.tab_of(id), now, spin, room, t);
+                    let room = width.saturating_sub(step.len() + column);
+                    let row = inbox_session_row(s, self.tab_of(id), now, spin, room, t);
+                    let mut line = staged(id, row);
                     // After the gutter and the tab number, which keep their column.
                     line.spans.insert(2, step.into());
                     line
@@ -12144,6 +12172,18 @@ const WORDMARK: &str = " VALKYRIE";
 
 /// What an Inbox row's text keeps, in cells, beside a name too long for both.
 const INBOX_TEXT: usize = 16;
+
+/// What a row's stage takes, in cells: the gap before it, and one for each stage.
+const STAGE_CELLS: usize = 2 + FlowStage::ALL.len();
+
+/// How far a session's item is, as four small squares; blank without one.
+fn stage_cells(stage: Option<&FlowStage>, t: &Theme) -> Span<'static> {
+    let Some(at) = stage else {
+        return " ".repeat(STAGE_CELLS).into();
+    };
+    let squares = FlowStage::ALL.map(|s| if s <= *at { '▪' } else { '▫' });
+    format!("  {}", squares.iter().collect::<String>()).fg(t.dim())
+}
 
 /// An Inbox row: a gutter for the cursor, a session's tab number (faint; the
 /// Alt+digit that goes to it, 1–9), the marker, the name (bold, italic when it's the agent's
@@ -15695,6 +15735,38 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A row at home has its item's stage in squares before the age (backlog #751),
+    /// and so has its card in Needs you; without an item, or driving a feature, none.
+    #[tokio::test]
+    async fn home_rows_show_the_stage_of_the_item_they_are_on() {
+        let dir = std::env::temp_dir().join(format!("valk-tui-stage-{}", std::process::id()));
+        let (mut app, _) = answering_app(&dir, vec![info(1), info(2), info(3), info(4)]).await;
+        let rows = |app: &App| -> Vec<String> {
+            home_screen(app, 140)
+                .into_iter()
+                .filter(|l| l.contains('▪') || l.contains('▫'))
+                .collect()
+        };
+        assert_eq!(rows(&app), Vec::<String>::new(), "no items, no column");
+        let on = |id: u32, session: SessionId| {
+            let mut i = backlog::tests::item(id, 1);
+            i.boot = app.boot();
+            i.sessions = vec![session];
+            i
+        };
+        let mut piece = on(12, 2);
+        piece.parent = Some(13);
+        piece.pr = Some("https://github.com/o/r/pull/9".into());
+        app.items = vec![on(11, 1), piece, on(13, 3)];
+        let drawn = rows(&app);
+        assert_eq!(drawn.len(), 2, "{drawn:#?}");
+        assert!(drawn[0].contains("  ▪▪▫▫ "), "{drawn:#?}");
+        assert!(drawn[1].contains("  ▪▪▪▫ "), "{drawn:#?}");
+        app.queue = vec![queued(1)];
+        assert_eq!(rows(&app).len(), 3, "its card in Needs you has it too");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The Inbox is one list, Needs you then Sessions. Sessions lists every
     /// session, waiting or not, so its count is how many you have going and never
     /// drops when one asks (backlog #387). It keeps tab order whatever each one's
@@ -17828,6 +17900,7 @@ mod tests {
                             via_plan: None,
                             intent: None,
                             intent_draft: None,
+                            intent_answer: None,
                             refining: None,
                             ship_due: false,
                             mine: false,
@@ -17890,6 +17963,7 @@ mod tests {
                 via_plan: None,
                 intent: None,
                 intent_draft: None,
+                intent_answer: None,
                 refining: None,
                 ship_due: false,
                 mine: false,
@@ -18073,6 +18147,7 @@ mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            intent_answer: None,
             refining: None,
             ship_due: false,
             mine: false,
@@ -21583,6 +21658,7 @@ mod tests {
             via_plan: None,
             intent: None,
             intent_draft: None,
+            intent_answer: None,
             refining: None,
             ship_due: false,
             mine: false,

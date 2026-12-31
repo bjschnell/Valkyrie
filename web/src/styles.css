@@ -285,6 +285,26 @@ html:not(.with-rail) .topbar {
   height: 16px;
 }
 
+/* A session's Back, naming the page it was opened from (#749). */
+.icon-btn.back-to {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: auto;
+  max-width: 180px;
+  padding: 0 var(--space-25);
+}
+
+.back-to svg {
+  flex: none;
+}
+
+.back-to span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .title {
   flex: 1;
   min-width: 0;
@@ -1104,6 +1124,31 @@ html.with-rail .job-dock .save {
 
 .row-overlap {
   color: var(--interrupted);
+}
+
+/* The item a session's on (#751). Together no wider than "claude · needs you", whose
+ * place they take, so what the agent asks isn't cut shorter for them. */
+.row-stage {
+  display: inline-flex;
+  gap: 2px;
+  margin-right: var(--space-1);
+  vertical-align: middle;
+}
+.row-stage span {
+  width: 5px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--seg-on);
+}
+.row-stage .on {
+  background: var(--muted);
+}
+.row-repo {
+  display: inline-block;
+  max-width: 4.1em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
 }
 
 /* What the agent published with `valk status`, beside its state. */
@@ -5254,6 +5299,32 @@ html.with-tabs .offline-banner {
 
 .intent ul {
   padding-left: 1.1em;
+}
+
+/* A change's lines (#746): the sign, then the words. */
+.intent .intent-edits {
+  padding: 0;
+  list-style: none;
+}
+
+.intent-edits li {
+  display: grid;
+  grid-template-columns: 1.1em 1fr;
+}
+
+.intent-edits li > span:first-child,
+.intent-edits .gone,
+.intent-was {
+  color: var(--muted);
+}
+
+.intent-edits .gone > span:last-child {
+  text-decoration: line-through;
+}
+
+.intent-was {
+  display: block;
+  font-size: var(--text-sm);
 }
 
 .intent .field {

@@ -107,6 +107,12 @@ describe("the proof for each Done when line", () => {
     expect(page.home.got("merge_pr")).toEqual([{ t: "merge_pr", url }]);
   });
 
+  it("says when a change to its intent waits, and Merge stays (#746)", async () => {
+    await open({ ...FULL, change_waits: true });
+    expect(screen.getByText("A change to its intent waits on you. Merging ships it without that.")).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Merge/ }).disabled).toBe(false);
+  });
+
   it("says when it couldn't be read, or the lines aren't accepted, and the lines still show", async () => {
     await open({ item: 4, checks: [check("it saves", "none", "")], error: "gone", unaccepted: true });
     expect(page.text()).toContain("Couldn't read the proof: gone");

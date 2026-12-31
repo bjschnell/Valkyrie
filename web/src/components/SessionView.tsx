@@ -4,6 +4,7 @@ import { closeOut as offered } from "../lib/wrap";
 import { fitText } from "../lib/fitText";
 import { adoptable } from "../lib/backlog";
 import { HASH, chatHash } from "../lib/routes";
+import { goBack, leaveClosed, useOrigin } from "../lib/origin";
 import { movedFrom } from "../lib/moves";
 import { MoveChatDialog } from "./MoveChat";
 import { choiceTone } from "../lib/choices";
@@ -95,6 +96,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
     setNaming(null);
   }, [self]);
   const wide = useWide();
+  const origin = useOrigin();
   const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const choices = useMemo(() => openChoices(screen), [screen]);
@@ -282,7 +284,7 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
       D: toggleDocs,
       C: toggleChanges,
       m: () => canMove && setMoving(true),
-      q: () => (location.hash = "#/"),
+      q: () => (origin ? goBack(origin) : (location.hash = "#/")),
     },
     // The docs or changes pane, when open, has the keys (SessionDocs, SessionDiff),
     // but for f, which is the session's either way.
@@ -313,9 +315,16 @@ export function SessionView({ id, host = HOME }: { id: number; host?: string }) 
   return (
     <div className="page session">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => (!wide && history.length > 1 ? history.back() : (location.hash = isChat ? HASH.chat : "#/"))}>
-          <Back />
-        </button>
+        {origin && desktop ? (
+          <button className="icon-btn back-to" aria-label={`Back to ${origin.label}`} title={`Back to ${origin.label} (q)`} onClick={() => goBack(origin)}>
+            <Back />
+            <span>{origin.label}</span>
+          </button>
+        ) : (
+          <button className="icon-btn" aria-label="Back" onClick={() => (!wide && history.length > 1 ? history.back() : (location.hash = isChat ? HASH.chat : "#/"))}>
+            <Back />
+          </button>
+        )}
         <div className="title">
           {naming === null ? (
             <h1>
@@ -688,6 +697,7 @@ function SessionMenu({
   onRename: () => void;
   onClose: () => void;
 }) {
+  const origin = useOrigin();
   const [confirm, setConfirm] = useState(false);
   return (
     <>
@@ -740,7 +750,7 @@ function SessionMenu({
             // With a close-out, its shipped items' clean worktrees go too (#362).
             const s = findSession(useApp.getState(), id, host);
             void (s && offered(s.status.state, s.work) ? closeOut(id, "close", host) : kill(id, host));
-            location.hash = "#/";
+            leaveClosed(origin);
           }}
         >
           {confirm ? `Close ${agent}? Tap again` : "Close"}

@@ -938,7 +938,29 @@ session?: number | null, boot: number,
 /**
  * Seconds since the epoch.
  */
-at: number, };
+at: number, 
+/**
+ * Set on a draft that changes an agreed intent (backlog #746): what it changes.
+ * The parts above are then the whole as it would read.
+ */
+edits?: Array<IntentEdit>, };
+
+/**
+ * What the user made of a change (backlog #746), kept on the item until the agent
+ * that proposed it was told.
+ */
+export type IntentAnswer = { accepted: boolean, 
+/**
+ * The agent's session, on the daemon `boot`.
+ */
+session: number, boot: number, };
+
+/**
+ * One line added (`was` empty), dropped (`now` empty) or reworded.
+ */
+export type IntentEdit = { part: IntentPart, was?: string, now?: string, };
+
+export type IntentPart = "why" | "see" | "done_when" | "not_doing" | "assumed";
 
 export type Item = { 
 /**
@@ -962,6 +984,10 @@ intent?: Intent | null,
  * from every agent but its author (ADR-0007).
  */
 intent_draft?: Intent | null, 
+/**
+ * The user's answer to a change of its intent, until its agent hears it.
+ */
+intent_answer?: IntentAnswer | null, 
 /**
  * The agent refining it (backlog #732), while its session lives.
  */
@@ -1120,6 +1146,7 @@ parent?: number | null, }
  * As `AcceptIntent` has it, for the draft it settles.
  */
 pieces?: Array<SeenPiece> | null, }
+  | { "do": "change_intent", edits: Array<IntentEdit>, }
   | { "do": "accept_intent", draft: Intent, 
 /**
  * The proposed pieces on screen with it (backlog #732), accepted with it:
@@ -2051,7 +2078,12 @@ item: number,
 /**
  * The user hasn't accepted the item, so the checks are an agent's words.
  */
-unaccepted?: boolean, checks?: Array<CheckProof>, 
+unaccepted?: boolean, 
+/**
+ * A change to its intent waits on the user (backlog #746): merging ships the
+ * item without it. Said, and holds nothing.
+ */
+change_waits?: boolean, checks?: Array<CheckProof>, 
 /**
  * The steps with something to show that name none of the checks, newest first.
  */

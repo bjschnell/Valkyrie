@@ -421,7 +421,10 @@ pub fn drafts(items: &[Item]) -> Vec<Move> {
             let draft = i.intent_draft.as_ref()?;
             Some(Move {
                 kind: MoveKind::Approve,
-                text: format!("accept intent for #{}", i.number),
+                text: match draft.is_change() {
+                    true => format!("accept intent change for #{}", i.number),
+                    false => format!("accept intent for #{}", i.number),
+                },
                 what: i.title.clone(),
                 door: Door::Item { id: i.id },
                 from: Vec::new(),
