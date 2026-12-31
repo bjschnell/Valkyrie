@@ -153,6 +153,31 @@ describe("the keys", () => {
     expect(picked()).toBeUndefined();
   });
 
+  it("keep the picked row when a report or a job run lands above it", async () => {
+    const dinner = chat(1, { name: "Dinner" });
+    const run = agent(5, { unattended: { job: "news", place: "personal" } });
+    await open({ sessions: [dinner], past: [past("1-1", "Trip", NOON - DAY)] });
+    await page.press("jj");
+    expect(picked()).toBe("Trip");
+    await page.push(page.home, { t: "reports", items: [report(1)] });
+    expect(picked()).toBe("Trip");
+    page.home.answers.list = { t: "sessions", sessions: [dinner, run] };
+    await page.pass(5_000);
+    expect(listed()).toEqual(["Job runs", "news", "Reports", "job1 · done", "Today", "Dinner", "Yesterday", "Trip"]);
+    expect(picked()).toBe("Trip");
+    await page.press("{Enter}");
+    expect(page.hash()).toBe("#/chat/p/1-1");
+    // j and k go on from where it is now.
+    await page.press("k");
+    expect(picked()).toBe("Dinner");
+    // Up to the run, which ends: its report, under a newer one, is picked.
+    await page.press("kk");
+    expect(picked()).toBe("news");
+    const filed = report(2, { session: 5, started: (run as { created_unix: number }).created_unix, at_ms: NOON - 30_000 });
+    await page.push(page.home, { t: "reports", items: [report(3, { at_ms: NOON }), filed, report(1)] });
+    expect(picked()).toBe("job2 · done");
+  });
+
   it("start a chat with n, from an open one too", async () => {
     await open({ sessions: [chat(1)] });
     await page.press("n");
