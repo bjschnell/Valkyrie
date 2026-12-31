@@ -333,6 +333,21 @@ model?: string | null, }
  */
 remote: boolean, remove: boolean, }
   | { "t": "write_doc", req: number, doc: NewDoc, }
+  | { "t": "save_plan", req: number, 
+/**
+ * The draft's path, which tells one draft from another. Never opened.
+ */
+path: string, cwd: string, 
+/**
+ * The conversation the hook ran for: another than the session's (a
+ * `claude -p` its agent ran) isn't the session's plan.
+ */
+conversation: string | null, body: string, 
+/**
+ * Sent as a turn ends, not after a write: only what the agent must act on
+ * is worth keeping it going for.
+ */
+stop: boolean, }
   | { "t": "read_doc", req: number, which: string, }
   | { "t": "edit_doc", req: number, id: number, base: string, body: string, }
   | { "t": "docs", req: number, count_only?: boolean, session?: number | null, }
@@ -1037,7 +1052,21 @@ refining?: Refining | null,
  * Its last open piece shipped or was dropped while it was held (`held`): it ships
  * once that ends with no new intent.
  */
-ship_due?: boolean, kind: ItemKind, status: ItemStatus, priority: Priority, 
+ship_due?: boolean, 
+/**
+ * Whether it's what the user meant (backlog #747): on one that shipped with an
+ * accepted intent and isn't a piece.
+ */
+meant?: Meant | null, 
+/**
+ * The commit its pull request merged as, into another branch than the default
+ * one, until that commit is in the default branch.
+ */
+lands?: string | null, 
+/**
+ * The item the user said wasn't what they meant, which filed this one.
+ */
+not_meant?: number | null, kind: ItemKind, status: ItemStatus, priority: Priority, 
 /**
  * Where the user put it by hand (backlog #579), which it sorts by instead of
  * its priority; the priority stays as it is, and changing it clears this.
@@ -1196,7 +1225,8 @@ pieces?: Array<SeenPiece> | null, }
  * shows none leaves them proposed.
  */
 pieces?: Array<SeenPiece> | null, }
-  | { "do": "discard_intent", draft: Intent, pieces?: Array<SeenPiece> | null, };
+  | { "do": "discard_intent", draft: Intent, pieces?: Array<SeenPiece> | null, }
+  | { "do": "meant", answer: MeantAnswer, words?: string, };
 
 /**
  * What an item's checkout holds, read from git rather than taken from the agent.
@@ -1683,6 +1713,26 @@ reserved: number,
 held: Array<HeldStart>, };
 
 /**
+ * The question on a shipped item, and what the user said. Times in seconds.
+ */
+export type Meant = { 
+/**
+ * When its work was in the default branch; `None` while some of it is still on
+ * its way there.
+ */
+asked?: number | null, answer?: MeantAnswer | null, 
+/**
+ * When it was answered.
+ */
+at?: number | null, 
+/**
+ * The item a no filed, by its id.
+ */
+item?: number | null, };
+
+export type MeantAnswer = "yes" | "no" | "dismissed";
+
+/**
  * The newest mockup on an item, as the item carries it.
  */
 export type Mockup = { 
@@ -1736,9 +1786,18 @@ text: string,
  */
 what: string, door: Door, 
 /**
+ * Nothing waits on it, so it's listed last and counted nowhere (backlog #747).
+ */
+quiet?: boolean, 
+/**
  * The entries (`key`) it came from, the most recent first.
  */
 from: Array<string>, 
+/**
+ * The running sessions it waits on you in, the most recent first (backlog #760):
+ * Alt-n goes to them. Only in the queue's push. Additive.
+ */
+sessions?: Array<number>, 
 /**
  * Where the facts say otherwise: "⚠ says merge-ready, CI red".
  */

@@ -44,10 +44,11 @@ pub(crate) type Items = Arc<Vec<Item>>;
 
 /// The moves that come from the items themselves, to tell when they'd say something
 /// else.
-fn own_moves(items: &[Item]) -> Vec<valkyrie_proto::Move> {
+fn own_moves(items: &[Item], now: u64) -> Vec<valkyrie_proto::Move> {
     let mut moves = valkyrie_context::moves::drafts(items);
     moves.extend(valkyrie_context::unreproduced::waiting(items));
     moves.extend(valkyrie_context::mockups::waiting(items));
+    moves.extend(valkyrie_context::meant::waiting(items, now));
     moves
 }
 
@@ -84,7 +85,9 @@ impl Registry {
             if changed {
                 // A draft intent written or settled is a move, or no longer one, and
                 // so is a bug nobody could reproduce.
-                if own_moves(current) != own_moves(&items) || !held_by(current).eq(held_by(&items))
+                let now = now_secs();
+                if own_moves(current, now) != own_moves(&items, now)
+                    || !held_by(current).eq(held_by(&items))
                 {
                     self.host.changed.notify_one();
                 }
@@ -285,6 +288,7 @@ impl Registry {
                 ItemChange::Accept { .. } => caller.vouch("accepting a backlog item")?,
                 ItemChange::AcceptIntent { .. } => caller.vouch("accepting an intent")?,
                 ItemChange::DiscardIntent { .. } => caller.vouch("discarding a draft intent")?,
+                ItemChange::Meant { .. } => caller.vouch("saying whether it's what you meant")?,
                 ItemChange::Status { status } => caller.vouch(match (current.status, status) {
                     (ItemStatus::Proposed, ItemStatus::Open) => "accepting a backlog item",
                     (_, ItemStatus::Shipped) => "shipping a backlog item",
@@ -347,12 +351,22 @@ impl Registry {
             None => (item, note),
         };
         self.refresh_items();
-        let note = note.or_else(|| self.answer_note(About::Intent, &item));
+        let note = match &change {
+            ItemChange::Meant { .. } => note.or_else(|| self.filed_note(&item)),
+            _ => note.or_else(|| self.answer_note(About::Intent, &item)),
+        };
         self.tell_answers();
         Ok(Reply::Item {
             item: Box::new(item),
             note,
         })
+    }
+
+    /// `filed as #15 The total is off`, once a no to "Is this what you meant?" filed it.
+    fn filed_note(&self, item: &Item) -> Option<String> {
+        let id = item.meant.as_ref()?.item?;
+        let filed = self.backlog.locked().get(id).ok()?;
+        Some(format!("filed as #{} {}", filed.number, filed.title))
     }
 
     /// Whether an intent `session`'s agent sends for `item` would write over what's
@@ -1085,9 +1099,13 @@ impl Registry {
                     .await;
                 }
             }
-            let base = match &pr {
-                Pr::Merged { base, .. } => base.clone(),
-                _ => String::new(),
+            let (base, commit) = match &pr {
+                // What `gh` leaves out is the branch's own head, in that branch too.
+                Pr::Merged {
+                    base, head, commit, ..
+                } if commit.is_empty() => (base.clone(), head.clone()),
+                Pr::Merged { base, commit, .. } => (base.clone(), commit.clone()),
+                _ => Default::default(),
             };
             let closed = match pr {
                 Pr::Merged { .. } => None,
@@ -1102,6 +1120,11 @@ impl Registry {
                     Err(e) => tracing::warn!(id, "couldn't record its PR's state: {e:#}"),
                 }
                 continue;
+            }
+            if self.lands_later(&item, &base, &commit).await
+                && let Err(e) = self.backlog.locked().lands(id, &url, &commit)
+            {
+                tracing::warn!(id, "couldn't record where its PR merged: {e:#}");
             }
             // Read again: a piece shipped earlier in this pass may have been its last.
             let open = open_pieces(&item, &self.backlog.locked().load());
@@ -1163,6 +1186,52 @@ impl Registry {
             self.refresh_items();
         }
         shipped
+    }
+
+    /// Whether `item`'s pull request, merged into `base` as `commit`, isn't in the
+    /// default branch yet. Not when either branch isn't known: it's done as far as
+    /// anyone can tell.
+    async fn lands_later(&self, item: &Item, base: &str, commit: &str) -> bool {
+        let Some(root) = Self::root_of(item).filter(|_| !base.is_empty() && !commit.is_empty())
+        else {
+            return false;
+        };
+        let (base, commit) = (base.to_owned(), commit.to_owned());
+        let later = move || {
+            worktree::default_branch(&root).is_some_and(|main| main != base)
+                && !worktree::landed(&root, &commit)
+        };
+        tokio::task::spawn_blocking(later).await.unwrap_or(false)
+    }
+
+    /// Asks about the shipped items whose work has reached the default branch since,
+    /// as last fetched (backlog #747), and takes the questions that ran out off Needs
+    /// you.
+    pub(crate) async fn land(&self) {
+        let items = self.backlog.locked().load();
+        let on_the_way: Vec<(u32, PathBuf, String)> = items
+            .iter()
+            .filter_map(|i| Some((i.id, Self::root_of(i)?, i.lands.clone()?)))
+            .collect();
+        if !on_the_way.is_empty() {
+            let read = move || {
+                let mut arrived = on_the_way;
+                arrived.retain(|(_, root, commit)| worktree::landed(root, commit));
+                arrived.into_iter().map(|(id, _, at)| (id, at)).collect()
+            };
+            let arrived: Vec<_> = tokio::task::spawn_blocking(read).await.unwrap_or_default();
+            if !arrived.is_empty() {
+                if let Err(e) = self.backlog.locked().landed(&arrived, now_secs()) {
+                    tracing::warn!("couldn't record what reached the default branch: {e:#}");
+                }
+                self.refresh_items();
+            }
+        }
+        let shown = Arc::clone(&self.queue.borrow());
+        let shown = shown.1.iter().filter(|m| m.quiet).count();
+        if shown != valkyrie_context::meant::waiting(&items, now_secs()).len() {
+            self.host.changed.notify_one();
+        }
     }
 
     /// Shows an item's idle sessions as blocked on its pull request: red CI
@@ -1896,6 +1965,102 @@ mod tests {
         });
         assert_eq!(registry.ship_merged_prs(reopened).await, 0);
         assert!(!get(closed).pr_closed);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Backlog #747: merged into the default branch it's asked about at once; into
+    /// another, once that reaches it. Only the user may answer.
+    #[tokio::test]
+    async fn its_asked_about_once_its_in_the_default_branch() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-meant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &str| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args.split(' '))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git("init -q -b main");
+        git("commit -q --allow-empty -m start");
+        git("checkout -q -b next");
+        std::fs::write(repo.join("a"), "a").unwrap();
+        git("add a");
+        git("commit -q -m work");
+        let at = git("rev-parse HEAD");
+        git("checkout -q main");
+        let (registry, _) = crate::new_registry(
+            dir.join("v.sock"),
+            &dir.join("state"),
+            std::path::Path::new("/bin/true"),
+            1,
+            0,
+            7,
+            false,
+        )
+        .unwrap();
+        let url = |n: u32| format!("https://github.com/o/r/pull/{n}");
+        let (direct, stacked) = {
+            let b = registry.backlog.locked();
+            let add = |n: u32| {
+                let new = NewItem {
+                    title: format!("item {n}"),
+                    cwd: Some(repo.clone()),
+                    ..Default::default()
+                };
+                let id = b.add(&new, "human", 1).unwrap().id;
+                let intent = valkyrie_proto::Intent {
+                    why: "w".into(),
+                    ..Default::default()
+                };
+                let set = ItemChange::Intent {
+                    intent: Box::new(intent),
+                    draft: None,
+                    pieces: None,
+                };
+                b.change(id, &set, 1).unwrap();
+                b.taken(id, 3, 7, &[], None, Some(&url(n)), None, 1)
+                    .unwrap();
+                id
+            };
+            (add(1), add(2))
+        };
+        let lookup: PrLookup = Arc::new(move |_, pr| match pr.ends_with("/1") {
+            true => Pr::merged(pr),
+            false => Pr::Merged {
+                url: pr.into(),
+                base: "next".into(),
+                head: String::new(),
+                commit: at.clone(),
+                author: "me".into(),
+            },
+        });
+        assert_eq!(registry.ship_merged_prs(lookup).await, 2);
+        registry.land().await;
+        let asks = || -> Vec<String> {
+            let moves = registry.compute_moves();
+            moves.into_iter().map(|m| m.text).collect()
+        };
+        assert_eq!(asks(), ["is #1 what you meant?"]);
+        let get = |id| registry.backlog.locked().get(id).unwrap();
+        assert_eq!(get(stacked).status, ItemStatus::Shipped);
+        git("merge -q --no-ff -m merge next");
+        registry.land().await;
+        assert_eq!(asks(), ["is #1 what you meant?", "is #2 what you meant?"]);
+        assert_eq!(get(stacked).lands, None);
+
+        let no = ItemChange::Meant {
+            answer: valkyrie_proto::MeantAnswer::No,
+            words: "not this".into(),
+        };
+        let refused = registry.change_item(direct, no, None).await.unwrap_err();
+        assert!(refused.to_string().contains("is for the user"), "{refused}");
+        assert!(get(direct).meant_open().is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -30,7 +30,9 @@ import {
   toast,
   useApp,
 } from "../store";
+import { usePageBack } from "./BackTo";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
+import { swapTo } from "../lib/origin";
 import { HOME, sessionHash } from "../lib/fleet";
 import { fitText } from "../lib/fitText";
 import { itemHash } from "../lib/routes";
@@ -47,6 +49,7 @@ import { IntentFields, useIntent } from "./Intent";
 import { comesWith, draftParent, draftPieces, heldSays, thin } from "../lib/refine";
 import { goRefine, RefineButton } from "./Refine";
 import { mockupWaits } from "../lib/mockup";
+import { Meant } from "./Meant";
 import { useMockup } from "./Mockup";
 import { Whose } from "./Whose";
 import { WorkSteps } from "./WorkSteps";
@@ -196,6 +199,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
   const boot = useApp((s) => bootOn(s, host));
   const [showDone, setShowDone] = useState(false);
   const repos = useRepoFilter(all);
+  const pageBack = usePageBack();
   const { repo, choices } = repos;
   const pick = (r: RepoFilter) => {
     setReady(null);
@@ -350,10 +354,10 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
   // Stepping through items is one place in the browser's history, not a trail.
   const show = (id: number) => {
     if (!mayLeave()) return;
-    if (panel) location.replace(itemHash(id, host));
+    if (panel) swapTo(itemHash(id, host));
     else location.hash = itemHash(id, host);
   };
-  const shut = () => location.replace(HASH.backlog);
+  const shut = () => swapTo(HASH.backlog);
   const toggle = (id: number) => {
     if (!aside) setOpened((was) => (was === id ? null : id));
     else if (reading === id) shut();
@@ -376,7 +380,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
   usePageKeys("backlog", {
     n: newItem,
     a: newItem,
-    q: () => (location.hash = "#/"),
+    q: pageBack.leave,
     j: () => move("j"),
     k: () => move("k"),
     h: () => move("h"),
@@ -420,9 +424,7 @@ export function Backlog({ panel }: { panel?: Panel | null } = {}) {
   const board = (
     <div className="page">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => (location.hash = "#/")}>
-          <Back />
-        </button>
+        {pageBack.button}
         <div className="title">
           <h1 className="title-name">Backlog</h1>
         </div>
@@ -943,6 +945,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
       {(
         <>
           {!panel && item.body && item.body !== item.title && <p className="decision-body">{item.body}</p>}
+          {!panel && <Meant key={item.id} item={item} host={host} />}
           {!panel && intent.section}
           {!panel && mockup.section}
           {!panel && mockup.dock}
@@ -1132,6 +1135,7 @@ function useItem({ item, lane, host, open, order, depth = 0, inTree = false, pan
   );
   return { details, buttons, asks: (
       <>
+        <Meant key={item.id} item={item} host={host} />
         {intent.section}
         {mockup.section}
       </>
@@ -1245,7 +1249,7 @@ function ItemReader({ id, host, order, onClose }: { id: number; host: string; or
           <h1 className="title-name">{item ? itemRef(item) : "Item"}</h1>
         </div>
         {item && (
-          <button className="ghost" onClick={() => location.replace(itemHash(id, host, true))}>
+          <button className="ghost" onClick={() => swapTo(itemHash(id, host, true))}>
             Edit
           </button>
         )}
@@ -1416,7 +1420,7 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
     const [blocked_by, up] = [parseIds(after, items, folder), parseIds(partOf, items, folder)];
     return !!intends || !blocked_by || !up || editChange(loaded.current, loaded.current, { ...typed, blocked_by, parent: up[0] ?? 0 }) !== null;
   };
-  const toReading = () => mayLeave() && location.replace(itemHash(id!, host));
+  const toReading = () => mayLeave() && swapTo(itemHash(id!, host));
   useEffect(() => {
     if (!beside || id === null) return;
     warned = 0;
@@ -1470,7 +1474,7 @@ export function ItemEditor({ id, host, beside = false }: { id: number | null; ho
       } else {
         // It's filed whatever becomes of refining it.
         if (then === "refine" && saved !== null && (await goRefine(saved, startAgent(item, read(AGENT_KEY)), undefined, host, (hash) => void location.replace(hash)))) return;
-        location.replace(beside && id !== null ? itemHash(id, host) : HASH.backlog);
+        swapTo(beside && id !== null ? itemHash(id, host) : HASH.backlog);
       }
     } catch (e) {
       toast((e as Error).message);

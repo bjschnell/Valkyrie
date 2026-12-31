@@ -735,6 +735,8 @@ impl Registry {
             }
             _ => true,
         });
+        let now = session::now_ms() / 1000;
+        moves.extend(valkyrie_context::meant::waiting(&items, now));
         moves.extend(valkyrie_context::moves::drafts(&items));
         valkyrie_context::refine::add(&mut moves, &items, &running, self.boot);
         valkyrie_context::unreproduced::add(&mut moves, &items, &running);
@@ -744,6 +746,7 @@ impl Registry {
             let on = running.iter().find(|r| r.key == key)?.item.as_ref()?;
             items.iter().find(|i| i.id == on.id)
         });
+        valkyrie_context::moves::name_sessions(&mut moves, &running);
         moves
     }
 
@@ -774,7 +777,8 @@ impl Registry {
         let asks = |s: &Session, id: SessionId| {
             let on = valkyrie_proto::session_work(&items, self.boot, id).item;
             let key = s.key();
-            moves.iter().any(|m| {
+            // A quiet one is on you, but not something the session waits for.
+            moves.iter().filter(|m| !m.quiet).any(|m| {
                 let its = matches!(m.door, Door::Item { id } if on.is_some_and(|i| i.id == id));
                 m.from.contains(&key) || (m.from.is_empty() && its)
             })
@@ -1681,6 +1685,7 @@ async fn read_prs(
 ) {
     registry.watching.locked().begin();
     registry.ship_merged_prs(lookup.clone()).await;
+    registry.land().await;
     if me.is_none() {
         *me = tokio::task::spawn_blocking(branches::me)
             .await
@@ -2494,7 +2499,19 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
                 env,
             } => (req, registry.supervisor_session(cwd, size, env, peer)),
             ClientMsg::WriteDoc { req, doc } => (req, registry.write_doc(doc, peer)),
-            ClientMsg::ReadDoc { req, which } => (req, registry.read_doc(&which)),
+            ClientMsg::SavePlan {
+                req,
+                path,
+                cwd,
+                conversation,
+                body,
+                stop,
+            } => {
+                let draft = valkyrie_context::docs::PlanDraft { path, cwd, body };
+                let said = registry.save_plan(&draft, conversation.as_deref(), stop, peer);
+                (req, said)
+            }
+            ClientMsg::ReadDoc { req, which } => (req, registry.read_doc(&which, peer)),
             ClientMsg::EditDoc {
                 req,
                 id,

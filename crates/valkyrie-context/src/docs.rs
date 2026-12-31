@@ -17,6 +17,8 @@ pub const MAX_BODY: usize = 200 * 1024;
 /// Versions kept per doc, and for how long.
 const HISTORY_KEEP: usize = 50;
 const HISTORY_DAYS: u64 = 30;
+/// Drafts remembered; past it, the ones with the oldest docs go.
+const MAX_DRAFTS: usize = 500;
 /// A repository's folder name, before any hash.
 const MAX_FOLDER: usize = 40;
 /// How much of a file listing reads for its front matter.
@@ -95,6 +97,54 @@ struct Config {
     /// When the user last opened the Docs list, in seconds.
     #[serde(default)]
     seen: u64,
+    /// Plans agents keep in their own folder, by path, and the doc each is kept as.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    drafts: BTreeMap<String, Kept>,
+}
+
+/// A plan an agent wrote to its own plans folder (ADR-0021 item 11).
+#[derive(Debug, Clone)]
+pub struct PlanDraft {
+    pub path: String,
+    pub cwd: PathBuf,
+    pub body: String,
+}
+
+/// The doc a draft is kept as.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Kept {
+    id: u32,
+    #[serde(default)]
+    conversation: Option<String>,
+    /// The draft's hash as last saved.
+    draft: String,
+    /// The doc's hash as its agent last knew it: anything else on disk is
+    /// someone's edit the agent hasn't seen.
+    base: String,
+    /// The title the draft gave the doc, followed until someone renames it.
+    #[serde(default)]
+    title: String,
+    /// The draft's hash when it was last refused. Reading the doc doesn't make
+    /// that same text safe to save: the edits aren't in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
+}
+
+/// What saving a draft did.
+#[derive(Debug)]
+pub enum PlanSaved {
+    /// Nothing new in it.
+    Same,
+    /// Its first save, as this doc.
+    Written(Doc),
+    Updated(Doc),
+    /// Not saved: the doc holds edits the agent hasn't read.
+    Edited(u32),
+    /// The user approved the doc it was kept as, which stays; this is a new one.
+    Superseded {
+        approved: u32,
+        doc: Doc,
+    },
 }
 
 pub struct Docs {
@@ -254,6 +304,120 @@ impl Docs {
         let path = create_new(&dir, &stem, &text)?;
         self.count = None;
         Ok(doc(&root, &path, &front, text))
+    }
+
+    /// Keeps an agent's plan draft as a plan doc: a new one the first time, that
+    /// one after (ADR-0021 item 11). A doc edited since its agent last knew it is
+    /// left alone (item 4), and so is one the user approved: approval was for that
+    /// text, and it lets the plan's pieces in.
+    pub fn save_plan(&mut self, new: &PlanDraft, author: &Author, now: u64) -> Result<PlanSaved> {
+        let body = clean_body(&new.body)?;
+        let draft = hash(&body);
+        let known = self
+            .config
+            .drafts
+            .get(&new.path)
+            .filter(|k| k.conversation == author.conversation)
+            .cloned();
+        let mut approved = None;
+        if let Some(mut kept) = known {
+            if kept.draft == draft || kept.refused.as_ref() == Some(&draft) {
+                return Ok(PlanSaved::Same);
+            }
+            let root = self.real_root()?;
+            // Gone, the user deleted it: this text is a plan they haven't seen.
+            if let Ok(path) = self.by_id(&root, kept.id) {
+                let old = std::fs::read_to_string(&path)?;
+                if self.approved(kept.id) {
+                    approved = Some(kept.id);
+                } else if hash(&old) != kept.base || Front::parse(&old).0.is_none() {
+                    let id = kept.id;
+                    kept.refused = Some(draft);
+                    self.keep_draft(&new.path, kept)?;
+                    return Ok(PlanSaved::Edited(id));
+                } else {
+                    let title = plan_title(&body, &new.path);
+                    let retitle = Front::parse(&old)
+                        .0
+                        .is_some_and(|f| f.title == kept.title)
+                        .then_some(title.as_str());
+                    let doc =
+                        self.replace(&root, &path, &old, &body, author, None, retitle, now)?;
+                    kept.title = title;
+                    kept.draft = draft;
+                    kept.refused = None;
+                    kept.base = doc.hash.clone().unwrap_or_default();
+                    self.keep_draft(&new.path, kept)?;
+                    return Ok(PlanSaved::Updated(doc));
+                }
+            }
+        }
+        let title = plan_title(&body, &new.path);
+        let doc = self.write(
+            &NewDoc {
+                cwd: new.cwd.clone(),
+                title: title.clone(),
+                kind: DocKind::Plan,
+                global: false,
+                body,
+            },
+            author,
+            now,
+        )?;
+        let kept = Kept {
+            id: doc.id,
+            conversation: author.conversation.clone(),
+            draft,
+            base: doc.hash.clone().unwrap_or_default(),
+            title,
+            refused: None,
+        };
+        self.keep_draft(&new.path, kept)?;
+        Ok(match approved {
+            Some(approved) => PlanSaved::Superseded { approved, doc },
+            None => PlanSaved::Written(doc),
+        })
+    }
+
+    fn keep_draft(&mut self, path: &str, kept: Kept) -> Result<()> {
+        let drafts = &mut self.config.drafts;
+        drafts.insert(path.to_owned(), kept);
+        while drafts.len() > MAX_DRAFTS {
+            let Some(oldest) = drafts
+                .iter()
+                .min_by_key(|(_, k)| k.id)
+                .map(|(p, _)| p.clone())
+            else {
+                break;
+            };
+            drafts.remove(&oldest);
+        }
+        self.save()
+    }
+
+    /// `conversation`'s agent has `doc`'s text as it is now, so its next draft of
+    /// it may replace that.
+    pub fn agent_knows(&mut self, doc: &Doc, conversation: Option<&str>) -> Result<()> {
+        let (Some(conversation), Some(base)) = (conversation, &doc.hash) else {
+            return Ok(());
+        };
+        let mut changed = false;
+        for kept in self.config.drafts.values_mut() {
+            if kept.id == doc.id
+                && kept.conversation.as_deref() == Some(conversation)
+                && kept.base != *base
+            {
+                kept.base.clone_from(base);
+                changed = true;
+            }
+        }
+        if changed { self.save() } else { Ok(()) }
+    }
+
+    /// Whether a comment of the user's approves doc `id`.
+    pub fn approved(&self, id: u32) -> bool {
+        let comments = self.comments().list(id);
+        comments.iter().any(|c| crate::lifecycle::approves(&c.text))
     }
 
     /// One past the highest id given out or found on disk, so an id is never
@@ -556,12 +720,13 @@ impl Docs {
         if Front::parse(&old).0.is_none() {
             bail!("doc {id} has lost its front matter: read it again");
         }
-        self.replace(&root, &path, &old, &body, author, None, now)
+        self.replace(&root, &path, &old, &body, author, None, None, now)
     }
 
     /// Writes `body` over the file at `path`, whose text is `old`, keeping `old`
     /// in the history and adding who did it (and what, as `what`) to `edited`. A
     /// file without a `valk-id` gets one, so its history has somewhere to go.
+    /// `title` renames it.
     #[allow(clippy::too_many_arguments)]
     fn replace(
         &mut self,
@@ -571,6 +736,7 @@ impl Docs {
         body: &str,
         author: &Author,
         what: Option<&str>,
+        title: Option<&str>,
         now: u64,
     ) -> Result<Doc> {
         let mut front = Front::parse(old).0.unwrap_or_else(|| Front::bare(path));
@@ -589,6 +755,9 @@ impl Docs {
         line.extend(what.map(str::to_owned));
         line.push(rfc3339(now));
         front.edited.push(line.join(", "));
+        if let Some(title) = title {
+            front.title = title.to_owned();
+        }
         let text = front.render(body);
         write_atomic(path, &text)?;
         self.count = None;
@@ -647,6 +816,7 @@ impl Docs {
             body,
             author,
             what,
+            None,
             now,
         )?;
         d.key = d.id.to_string();
@@ -1156,6 +1326,24 @@ fn clean_title(title: &str) -> Result<String> {
         bail!("title is over {MAX_TITLE} characters");
     }
     Ok(title)
+}
+
+/// A plan's title: its first heading, without markup, else its file's name.
+fn plan_title(body: &str, path: &str) -> String {
+    let heading = body
+        .lines()
+        .find_map(|l| l.strip_prefix("# "))
+        .map(|h| crate::file::one_line(&shown(&h.replace("**", "").replace('`', ""), false)))
+        .filter(|h| !h.is_empty());
+    let title = heading.unwrap_or_else(|| {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        crate::file::one_line(&shown(name.trim_end_matches(".md"), false))
+    });
+    match title.char_indices().nth(MAX_TITLE - 1) {
+        Some((end, _)) if title.chars().count() > MAX_TITLE => format!("{}…", &title[..end]),
+        _ if title.is_empty() => "Plan".into(),
+        _ => title,
+    }
 }
 
 fn clean_body(body: &str) -> Result<String> {
@@ -1840,6 +2028,128 @@ mod tests {
             .write(&f.new_doc("Three", false), &claude(), NOV_9)
             .unwrap();
         assert_eq!(d.path, "repos/valkyrie/2026-11-09-three.md");
+    }
+
+    const DRAFT: &str = "/home/u/.claude/plans/abc-123-drafts/plan-for-review.md";
+
+    impl Fixture {
+        fn plan(&mut self, body: &str, author: &Author, now: u64) -> PlanSaved {
+            let draft = PlanDraft {
+                path: DRAFT.into(),
+                cwd: self.repo.clone(),
+                body: body.into(),
+            };
+            self.docs.save_plan(&draft, author, now).unwrap()
+        }
+
+        fn text(&mut self, id: u32) -> String {
+            self.docs.open(&id.to_string()).unwrap().text.unwrap()
+        }
+    }
+
+    #[test]
+    fn a_plan_draft_is_one_doc_across_writes_and_restarts() {
+        let mut f = Fixture::new("draft");
+        let PlanSaved::Written(d) = f.plan("# `One` **plan**\n\na\n", &claude(), NOV_9) else {
+            panic!("not written");
+        };
+        assert_eq!((d.title.as_str(), d.kind), ("One plan", DocKind::Plan));
+        assert!(d.path.starts_with("repos/valkyrie/"), "{}", d.path);
+        let same = f.plan("# `One` **plan**\n\na\n", &claude(), NOV_9 + 1);
+        assert!(matches!(same, PlanSaved::Same), "{same:?}");
+        assert!(f.docs.history(d.id).is_empty());
+
+        // The daemon restarts; the heading changes, and the title with it.
+        f.docs = Docs::new(f.base.join("state"));
+        let PlanSaved::Updated(e) = f.plan("# Two\n\nb\n", &claude(), NOV_9 + 60) else {
+            panic!("not updated");
+        };
+        assert_eq!((e.id, e.title.as_str()), (d.id, "Two"));
+        assert_eq!(f.docs.list().unwrap().len(), 1);
+        assert_eq!(f.docs.history(d.id).len(), 1);
+
+        // Another conversation's plan at the same path is another plan.
+        let other = Author {
+            conversation: Some("def".into()),
+            ..claude()
+        };
+        let next = f.plan("# Three\n", &other, NOV_9 + 90);
+        assert!(
+            matches!(&next, PlanSaved::Written(n) if n.id != d.id),
+            "{next:?}"
+        );
+    }
+
+    #[test]
+    fn a_plan_draft_never_writes_over_an_edit_its_agent_has_not_read() {
+        let mut f = Fixture::new("draft-edited");
+        f.plan("# Plan\n\na\n", &claude(), NOV_9);
+        let path = f.docs.root().join(&f.docs.open("1").unwrap().path);
+        let mine = f.text(1).replace("\na\n", "\na, mine\n");
+        std::fs::write(&path, &mine).unwrap();
+
+        let said = f.plan("# Plan\n\nb\n", &claude(), NOV_9 + 60);
+        assert!(matches!(said, PlanSaved::Edited(1)), "{said:?}");
+        assert_eq!(f.text(1), mine);
+        // Another conversation reading it isn't this agent reading it.
+        let doc = f.docs.read("1").unwrap();
+        f.docs.agent_knows(&doc, Some("def")).unwrap();
+        let said = f.plan("# Plan\n\nc\n", &claude(), NOV_9 + 61);
+        assert!(matches!(said, PlanSaved::Edited(1)), "{said:?}");
+
+        // Once it has, the refused text still isn't saved: it lacks the edit.
+        f.docs.agent_knows(&doc, Some("abc-123")).unwrap();
+        let said = f.plan("# Plan\n\nc\n", &claude(), NOV_9 + 62);
+        assert!(matches!(said, PlanSaved::Same), "{said:?}");
+        assert_eq!(f.text(1), mine);
+        let said = f.plan("# Plan\n\nc, mine\n", &claude(), NOV_9 + 63);
+        assert!(matches!(said, PlanSaved::Updated(_)), "{said:?}");
+        let history = f.docs.history(1);
+        assert!(
+            history
+                .iter()
+                .any(|(_, p)| std::fs::read_to_string(p).unwrap() == mine)
+        );
+    }
+
+    #[test]
+    fn an_approved_plan_stays_as_it_was_and_a_deleted_one_comes_back_new() {
+        let mut f = Fixture::new("draft-approved");
+        f.plan("# Plan\n\na\n", &claude(), NOV_9);
+        let was = f.text(1);
+        f.docs.comments().add(1, None, "lgtm", NOV_9 + 1).unwrap();
+        let next = f.plan("# Plan\n\nb\n", &claude(), NOV_9 + 60);
+        let PlanSaved::Superseded { approved: 1, doc } = next else {
+            panic!("{next:?}");
+        };
+        assert_eq!(f.text(1), was);
+        assert!(f.docs.approved(1) && !f.docs.approved(doc.id));
+        // Later writes go to the new one.
+        let next = f.plan("# Plan\n\nc\n", &claude(), NOV_9 + 90);
+        assert!(
+            matches!(&next, PlanSaved::Updated(d) if d.id == doc.id),
+            "{next:?}"
+        );
+
+        let open = f.docs.open(&doc.id.to_string()).unwrap();
+        f.docs
+            .delete(&open.key, &open.hash.unwrap(), NOV_9 + 100)
+            .unwrap();
+        let same = f.plan("# Plan\n\nc\n", &claude(), NOV_9 + 101);
+        assert!(matches!(same, PlanSaved::Same), "{same:?}");
+        let next = f.plan("# Plan\n\nd\n", &claude(), NOV_9 + 102);
+        assert!(
+            matches!(&next, PlanSaved::Written(d) if d.id > doc.id),
+            "{next:?}"
+        );
+    }
+
+    #[test]
+    fn a_plans_title_is_its_heading_or_its_file_name() {
+        assert_eq!(plan_title("text\n# Head\n", DRAFT), "Head");
+        assert_eq!(plan_title("no heading\n", DRAFT), "plan-for-review");
+        let long = plan_title(&format!("# {}", "é".repeat(300)), DRAFT);
+        assert_eq!(clean_title(&long).unwrap().chars().count(), MAX_TITLE);
     }
 
     #[test]

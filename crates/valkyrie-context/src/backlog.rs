@@ -203,6 +203,9 @@ impl Backlog {
             intent_answer: None,
             refining: None,
             ship_due: false,
+            meant: None,
+            lands: None,
+            not_meant: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -537,6 +540,9 @@ impl Backlog {
                 item.reviews = Some(*on);
             }
             ItemChange::Place { to } => return self.place(item, *to),
+            ItemChange::Meant { answer, words } => {
+                return self.meant(item, *answer, words, now);
+            }
             ItemChange::Intent {
                 intent,
                 draft,
@@ -578,6 +584,7 @@ impl Backlog {
                     }
                     _ => item.status = *status,
                 }
+                self.ask_meant(&mut item, now);
             }
         }
         crate::intent::follow(&mut item);
@@ -1276,6 +1283,7 @@ pub fn brief_with(
         }
         text.push_str(&lead.text());
     }
+    text.push_str(&crate::meant::brief(item, items, excerpt));
     if !pieces.is_empty() {
         text.push_str(if orchestrates {
             "\nIts pieces, as they are now:\n"
@@ -2542,6 +2550,9 @@ mod tests {
             intent_answer: None,
             refining: None,
             ship_due: false,
+            meant: None,
+            lands: None,
+            not_meant: None,
             mine: false,
             reviews: None,
             pr_closed: false,

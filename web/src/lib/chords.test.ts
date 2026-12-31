@@ -57,9 +57,8 @@ describe("chord", () => {
 });
 
 describe("chordTarget", () => {
-  const at = (open: number | null, last: number | null = null, needs: number[] = [], recent?: number[]) => ({
+  const at = (open: number | null, last: number | null = null, recent?: number[]) => ({
     sessions: [4, 7, 9],
-    needs,
     open,
     recent: recent ?? (last === null ? [] : [last]),
   });
@@ -78,13 +77,6 @@ describe("chordTarget", () => {
     expect(chordTarget({ go: "tab", n: 1 }, at(4))).toBeUndefined();
   });
 
-  it("goes to whoever needs you next", () => {
-    expect(chordTarget({ go: "needs" }, at(4, null, [9, 7]))).toEqual({ session: 9 });
-    expect(chordTarget({ go: "needs" }, at(9, null, [9, 7]))).toEqual({ session: 7 });
-    expect(chordTarget({ go: "needs" }, at(7, null, [7]))).toBeUndefined();
-    expect(chordTarget({ go: "needs" }, at(4))).toBeUndefined();
-  });
-
   it("goes home and back to the last session", () => {
     expect(chordTarget({ go: "home" }, at(4))).toBe("home");
     expect(chordTarget({ go: "home" }, at(null))).toBeUndefined();
@@ -92,7 +84,7 @@ describe("chordTarget", () => {
     expect(chordTarget({ go: "last" }, at(4, 12))).toBeUndefined();
     expect(chordTarget({ go: "last" }, at(4))).toBeUndefined();
     // 4, then 7, home, 7 again: the one before is still 4.
-    expect(chordTarget({ go: "last" }, at(7, null, [], [4, 7]))).toEqual({ session: 4 });
-    expect(chordTarget({ go: "last" }, at(null, null, [], [4, 7]))).toEqual({ session: 7 });
+    expect(chordTarget({ go: "last" }, at(7, null, [4, 7]))).toEqual({ session: 4 });
+    expect(chordTarget({ go: "last" }, at(null, null, [4, 7]))).toEqual({ session: 7 });
   });
 });

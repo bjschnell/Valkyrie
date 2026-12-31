@@ -333,7 +333,9 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
                         text: said.text,
                         what: e.what.clone(),
                         door: said.door,
+                        quiet: false,
                         from: vec![e.key.clone()],
+                        sessions: Vec::new(),
                         marks: marks.clone(),
                         last_ms: e.last_ms,
                         since_ms: None,
@@ -347,7 +349,8 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
     out.into_iter().map(|(_, m)| m).collect()
 }
 
-/// Counts what each move holds up (backlog #758) and puts them in Needs you's order.
+/// Counts what each move holds up (backlog #758) and puts them in Needs you's order,
+/// what nothing waits on last.
 /// `on`: the item a session, by its key, is on.
 pub fn rank<'a>(moves: &mut [Move], items: &'a [Item], on: impl Fn(&str) -> Option<&'a Item>) {
     for m in moves.iter_mut() {
@@ -366,7 +369,12 @@ pub fn rank<'a>(moves: &mut [Move], items: &'a [Item], on: impl Fn(&str) -> Opti
         };
         m.holds = valkyrie_proto::held_up(&own, items);
     }
-    moves.sort_by_key(|m| valkyrie_proto::needs_order(m.holds, false, m.since()));
+    moves.sort_by_key(|m| {
+        (
+            m.quiet,
+            valkyrie_proto::needs_order(m.holds, false, m.since()),
+        )
+    });
 }
 
 /// A running session as the live Inbox reads it (backlog #359).
@@ -432,6 +440,21 @@ pub fn live(running: &[Running]) -> Vec<Move> {
     out
 }
 
+/// Says which running sessions each move waits on you in (backlog #760): those it came
+/// from, or for an item's own row (`from` is empty) the ones on that item.
+pub fn name_sessions(moves: &mut [Move], running: &[Running]) {
+    for m in moves {
+        let on = |r: &&Running| matches!(m.door, Door::Item { id } if r.item.as_ref().is_some_and(|i| i.id == id));
+        m.sessions = match m.from.is_empty() {
+            true => running.iter().filter(on).map(|r| r.id).collect(),
+            false => (m.from.iter())
+                .filter_map(|k| running.iter().find(|r| r.key == *k))
+                .map(|r| r.id)
+                .collect(),
+        };
+    }
+}
+
 /// The draft intents waiting on you (backlog #731), a move each: they come from an
 /// item, not a session. Not on a proposed item, which waits on you already and shows
 /// its draft there: this row comes once that's accepted. Nothing here accepts one
@@ -450,7 +473,9 @@ pub fn drafts(items: &[Item]) -> Vec<Move> {
                 },
                 what: i.title.clone(),
                 door: Door::Item { id: i.id },
+                quiet: false,
                 from: Vec::new(),
+                sessions: Vec::new(),
                 marks: Vec::new(),
                 last_ms: draft.at * 1000,
                 since_ms: None,
@@ -465,6 +490,39 @@ pub fn drafts(items: &[Item]) -> Vec<Move> {
 mod tests {
     use super::*;
     use valkyrie_proto::Wrap;
+
+    #[test]
+    fn a_move_names_the_running_sessions_it_waits_in() {
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "id": 41, "number": 7, "title": "t", "status": "open", "by": "human",
+            "created": 0, "updated": 0}))
+        .unwrap();
+        let on = |id: u32, item: Option<Item>| Running {
+            id,
+            key: format!("k{id}"),
+            item,
+            ..Default::default()
+        };
+        let running = [on(1, None), on(2, None), on(3, Some(item))];
+        let row = |from: &[&str], door: serde_json::Value| -> Move {
+            serde_json::from_value(
+                serde_json::json!({"kind": "merge", "text": "m", "what": "w",
+                "door": door, "from": from, "last_ms": 1}),
+            )
+            .unwrap()
+        };
+        let pr = serde_json::json!({"to": "pr", "url": "https://x/1"});
+        let its = |id: u32| serde_json::json!({"to": "item", "id": id});
+        let mut moves = [
+            row(&["k2", "gone", "k1"], pr),
+            row(&[], its(41)),
+            row(&["k1"], its(41)),
+            row(&[], its(9)),
+        ];
+        name_sessions(&mut moves, &running);
+        let got = moves.map(|m| m.sessions);
+        assert_eq!(got, [vec![2, 1], vec![3], vec![1], vec![]]);
+    }
 
     #[test]
     fn a_draft_intent_waits_on_you_once_its_item_is_accepted() {

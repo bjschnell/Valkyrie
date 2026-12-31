@@ -1,7 +1,7 @@
 # Keys and the mouse
 
 A few keys get you started: `↩` on the home screen opens a session, `^]`
-or `Alt-h` takes you home, and `Alt-n` steps through each session that needs you.
+or `Alt-h` takes you home, and `Alt-n` goes through each session that needs you.
 Rest the mouse on a tab for a peek at its agent's state, summary and screen.
 In a session, `^\` is actions, for what the Alt keys don't do: split, rename,
 decisions.
@@ -43,12 +43,13 @@ Press `?` again for every key there is. In a session or while you're typing, whe
 | | `I` · `a` · `D` | in Backlog and Features, on an item: write or edit its intent in your editor · accept an agent's draft, or its change to the agreed intent, once the item itself is accepted · throw the draft away (press it twice) ([Backlog](backlog.md#what-an-item-is-for)) |
 | | `H` | in Backlog, on an open item: refine it, an agent says it back to you first; or go to the one that is ([Backlog](backlog.md#what-an-item-is-for)). `alt-↩` on a new item adds and refines it. `PgUp` · `PgDn` read on through a draft with pieces |
 | | `v` · `a` · `C` | in Backlog and Features, on an item whose mockup waits on you: open its pictures and links · approve what you opened, once the item and its draft intent are accepted · say what should change ([Backlog](backlog.md#steps-with-proof)) |
+| | `a` · `C` · `D` | in Backlog and Features, on a shipped item that asks "Is this what you meant?": yes · no, and what's different · dismiss ([Backlog](backlog.md#is-it-what-you-meant)) |
 | | `V` | in Backlog, Features and Flow, on a feature with open pieces: have a second agent review its pull requests, or stop it ([it uses more quota](supervisor.md#a-review-before-you-merge-a-piece)) |
 | | `t` · `T` | on the Backlog's Board: the next filter (All · Ready · Running · Review); in Flow: tiles or rows · in Flow: the feature the row is in, in Features, as a click on its name does ([Backlog](backlog.md)) |
 | | `<` / `>` · `P` | in Backlog: move the item up / down in its lane, ahead of its priority · put it back in priority order ([Backlog](backlog.md#the-order-of-a-lane)) |
 | Anywhere | `Alt-1`–`Alt-9` · `Alt-h` | jump to a tab · home |
 | | `Alt-j` / `Alt-k` · `Alt-p` | next / previous tab · the tab you were last on |
-| | `Alt-n` | each session that needs you, then back where you started |
+| | `Alt-n` | the next session that needs you: a prompt, a question, or a finished turn that left you something, in the order of Needs you. Each comes up once; press it again to skip one. After the last, a page says who you skipped and who is still working, and `Alt-n` there goes through the skipped ones again (`↩` or `Esc`: home). With nobody to go to, you stay where you are |
 | | `Alt-/` | find a session: every session in one list, in tab order; type to narrow it (name, repo, folder, what it's doing), `↑`/`↓` or `Alt-j`/`Alt-k` move, `↩` attaches, `Esc` goes back. When the tab strip can't show every tab, its `‹3` / `3›` marks say how many it left off, with a `●` when one of them waits on you; a click on a mark opens this too |
 | | `Alt-t` · `Alt-w` · `Alt-o` | new shell tab · close tab · next pane |
 | | `Alt-z` | zoom: the pane you're in fills the screen, `Alt-z` again shows the split; `Alt-o` while zoomed shows the next pane full-size |
@@ -63,6 +64,7 @@ Press `?` again for every key there is. In a session or while you're typing, whe
 | | `d` | decisions to review, over the session (`a`/`d` accept/reject) |
 | | `D` | the pictures and mockups its agent showed (`↩` opens one on your desktop), the docs this session wrote, and the markdown and text files its branch changed (read-only), in a column beside its panes: `↩` reads one, `esc` goes back, then closes it, `D` again closes it. A click on a doc the session mentions (`doc 8`, `doc #8`, `docs 14 and 15`, `valk doc read 8`, or its path in the docs folder), or on a `.md`, `.markdown` or `.txt` path in its repository that git doesn't ignore, reads it there too |
 | | `I` | when the session is on a backlog item: edit the item's intent |
+| | `f` · `F` | when its item is a piece of a feature: that feature, in Features · when its item is under way: the item, in Flow. `esc` comes back to the session |
 | | `C` | its changes since the last commit, untracked files included, in the same column (it takes the place of the docs): `↩` reads a file's hunks, `esc` goes back, then closes it, `C` again closes it. It's read again as the agent works |
 
 **Remapping.** Press `.` on the home screen (or in the settings panel), then `↩`

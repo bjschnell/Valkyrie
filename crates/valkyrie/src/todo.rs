@@ -163,6 +163,18 @@ pub enum TodoCmd {
         #[arg(long)]
         discard: bool,
     },
+    /// Say whether a shipped item with an agreed intent is what you meant, once its work
+    /// is in the default branch: `valk todo meant 8 no "the total is off"` files what
+    /// you say as a new item linked to it. With no answer, prints what was agreed.
+    /// Yours to do, not an agent's.
+    Meant {
+        id: Ref,
+        #[arg(value_enum)]
+        answer: Option<crate::meant::Said>,
+        /// With `no`, what's different from what you meant; `-` reads it from stdin.
+        #[arg(num_args = 0..)]
+        words: Vec<String>,
+    },
     /// Have an agent say an item back before it's built: it reads the code, asks at
     /// most three questions, and drafts an intent (and pieces, for work too big for
     /// one pull request) for you to accept. Prints the session's id; the one already
@@ -722,6 +734,12 @@ pub async fn run(
             if let Some(pr) = &i.pr {
                 println!("pr: {pr}");
             }
+            if let Some(said) = crate::meant::said(&i, |id| every.tag_id(id)) {
+                println!("{said}");
+            }
+            if let Some(of) = i.not_meant {
+                println!("filed because {} wasn't what you meant", every.tag_id(of));
+            }
             if !i.body.is_empty() {
                 println!("\n{}", i.body);
             }
@@ -777,6 +795,16 @@ pub async fn run(
                 }
                 (None, false) => crate::intent::print(item, &every.all, &tag),
             }
+            Ok(None)
+        }
+        TodoCmd::Meant { id, answer, words } => {
+            let every = Items::load(client).await?;
+            let id = every.resolve(&id)?;
+            let Some(item) = every.all.iter().find(|i| i.id == id) else {
+                bail!("no item with id {id}");
+            };
+            let words = or_stdin(words.join(" "))?;
+            crate::meant::run(client, item, &every.tag(item), answer, words).await?;
             Ok(None)
         }
         TodoCmd::Edit {

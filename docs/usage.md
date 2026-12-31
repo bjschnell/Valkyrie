@@ -250,6 +250,9 @@ current repository week by week, over the last 8 weeks (`--weeks N`, up to 13):
   policy blocks you overrode.
 - **Backlog:** items you and the agents filed, shipped, and the median days from
   filed to shipped, with a split by the agent and model each item last launched.
+- **Is this what you meant?** by kind of work: how many shipped items you were asked
+  about, how many you answered, and how many of those answers were no
+  ([Backlog](backlog.md#is-it-what-you-meant)).
 
 On top, a trend sets the later half of the window against the earlier half and
 says better, worse or flat. The trend shows correlation, not cause: a better
@@ -331,6 +334,11 @@ valk doc root ~/vault/valk         # you only; an agent can't move it
 valk doc list                      # newest first
 valk doc read 3                    # with the hash an edit needs
 ```
+
+A plan Claude writes to its own folder (`~/.claude/plans/`) is saved as a doc here
+too, and updated when Claude rewrites it. If you've edited the doc, your version stays
+until Claude has read it. Once a comment of yours approves it (`lgtm`), it stays as it
+was, and a rewrite becomes a new doc.
 
 Docs from inside a repository go in `repos/<name>/`, the rest at the top. Each
 one says which agent, session, commit and backlog item it came from. Agents can

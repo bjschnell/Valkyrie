@@ -1,7 +1,10 @@
 //! The backlog (DESIGN §8.12): bugs, features, chores, spikes and tech debt written down for later,
 //! each of which can start an agent session on itself.
 
-use crate::{Intent, IntentAnswer, IntentEdit, PlaceAt, Placed, Refining, SeenPiece, SessionId};
+use crate::{
+    Intent, IntentAnswer, IntentEdit, Meant, MeantAnswer, PlaceAt, Placed, Refining, SeenPiece,
+    SessionId,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -144,6 +147,17 @@ pub struct Item {
     /// once that ends with no new intent.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ship_due: bool,
+    /// Whether it's what the user meant (backlog #747): on one that shipped with an
+    /// accepted intent and isn't a piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meant: Option<Meant>,
+    /// The commit its pull request merged as, into another branch than the default
+    /// one, until that commit is in the default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lands: Option<String>,
+    /// The item the user said wasn't what they meant, which filed this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_meant: Option<u32>,
     #[serde(default)]
     pub kind: ItemKind,
     #[serde(default)]
@@ -961,6 +975,13 @@ pub enum ItemChange {
         draft: Box<Intent>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pieces: Option<Vec<SeenPiece>>,
+    },
+    /// Says whether a shipped item is what the user meant (backlog #747): the user
+    /// only. A no files a new item with `words`, linked to this one (`Meant::item`).
+    Meant {
+        answer: MeantAnswer,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        words: String,
     },
 }
 

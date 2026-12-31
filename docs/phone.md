@@ -94,10 +94,19 @@ On a wide screen the session list stays beside a session opened from Home. Opene
 from anywhere else (Flow, Watch, a backlog item), the session has the full width, and
 Back, or `q`, returns you there. A reload forgets where that was: Back then goes Home.
 
+The line under a session's title leads to its place: **See in Flow** shows its item among
+what's under way, and "part of", in the list the line opens, its feature in Features. Back
+there names the session, and `q` or a tap on it returns to it.
+
 The Alt keys from the terminal app move between sessions: `Alt-j` and `Alt-k` step through
-them, `Alt-1` to `Alt-9` jump to one, `Alt-n` goes to whoever needs you, `Alt-p`
+them, `Alt-1` to `Alt-9` jump to one, `Alt-n` goes through everyone who needs you, `Alt-p`
 to the one you were last on and `Alt-h` home. They work while you type in a
-terminal too.
+terminal too. `Alt-n` shows each agent once, then a page that says who you skipped and
+who is still working.
+
+Beside the list, Home opens the agent that has waited longest by itself. Answer it with a
+button and the next one opens; type a reply and you stay with it. It never moves you while
+you're typing, or away from a session you opened yourself.
 
 With nothing picked on Home, the pane beside it asks "What's next?": a box
 to start work, the top three backlog items ready to start, and a line on what the

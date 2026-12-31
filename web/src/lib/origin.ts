@@ -1,5 +1,6 @@
 // Where you opened a session (#749): the page its Back and `q` return to, unless
-// that was Home, which keeps its list beside the session.
+// that was Home, which keeps its list beside the session. And the session that led
+// you to a page (#752), which that page's Back and `q` return to.
 import { createContext, useContext } from "react";
 import type { NavKey } from "../components/Nav";
 
@@ -32,6 +33,28 @@ export function stamped(): Origin | null | undefined {
 
 export const OriginContext = createContext<Origin | null>(null);
 export const useOrigin = () => useContext(OriginContext);
+
+/** Where the next page is opened from, until it opens (App). */
+let led: Origin | null = null;
+
+/** Opens the page at `hash` from the session `origin`: its Back returns there. */
+export function leadTo(hash: string, origin: Origin): void {
+  led = origin;
+  location.hash = hash;
+}
+
+/** Swaps the page open for the one at `hash`, which keeps its Back. */
+export function swapTo(hash: string): void {
+  if (location.hash !== hash) led = stamped() ?? null;
+  location.replace(hash);
+}
+
+/** The origin `leadTo` or `swapTo` left for the page opening now, once. */
+export function takeLed(): Origin | null {
+  const origin = led;
+  led = null;
+  return origin;
+}
 
 /** Back from an open session. A step back in the browser's history where that is
  * the origin; else in place, so the origin's own Back doesn't land on the session. */

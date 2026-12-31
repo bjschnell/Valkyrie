@@ -14,7 +14,7 @@ use valkyrie_context::served::{FoundServe, Serve};
 use valkyrie_context::steps::Record as Step;
 use valkyrie_context::usage::{self, Use};
 use valkyrie_context::{FailureLine, Store, outcome, project};
-use valkyrie_proto::{Item, ItemStatus, Label};
+use valkyrie_proto::{Item, ItemKind, ItemStatus, Label, MeantAnswer};
 
 const WEEK: u64 = 7 * 86_400;
 
@@ -58,7 +58,41 @@ pub struct Stats {
     pub trends: Vec<Trend>,
     /// `(agent and model, shipped, median days to ship)` over the window.
     pub launches: Vec<(String, usize, Option<f64>)>,
+    pub meant: Vec<Meant>,
     pub usage: Option<Usage>,
+}
+
+/// How the items of one kind asked about in the window were answered (backlog #747).
+#[derive(Debug, PartialEq)]
+pub struct Meant {
+    pub kind: &'static str,
+    pub asked: usize,
+    /// Yes or no: neither one dismissed nor one left alone.
+    pub answered: usize,
+    pub no: usize,
+}
+
+/// "Is this what you meant?", by kind of work, for the kinds that were asked about.
+fn meant(items: &[Item], now: u64, weeks: usize) -> Vec<Meant> {
+    let of = |kind: ItemKind| {
+        let asked: Vec<Option<MeantAnswer>> = items
+            .iter()
+            .filter(|i| i.kind == kind)
+            .filter_map(|i| i.meant.as_ref())
+            .filter(|m| m.asked.is_some_and(|at| week(at, now, weeks).is_some()))
+            .map(|m| m.answer)
+            .collect();
+        let said = |a| asked.iter().filter(|x| **x == Some(a)).count();
+        let no = said(MeantAnswer::No);
+        Meant {
+            kind: kind.as_str(),
+            asked: asked.len(),
+            answered: said(MeantAnswer::Yes) + no,
+            no,
+        }
+    };
+    let kinds = ItemKind::ALL.into_iter().map(of);
+    kinds.filter(|m| m.asked > 0).collect()
 }
 
 pub struct Section {
@@ -517,6 +551,7 @@ pub fn compute(input: &Input, now: u64, weeks: usize, project: &str) -> Stats {
         rows,
         trends,
         launches,
+        meant: meant(&input.items, now, w),
         usage,
     }
 }
@@ -756,6 +791,21 @@ pub fn report(s: &Stats) -> String {
         }
     }
 
+    if !s.meant.is_empty() {
+        let _ = writeln!(out, "\nIs this what you meant? by kind of work");
+        for m in &s.meant {
+            let share = match m.answered {
+                0 => String::new(),
+                n => format!(" ({}% of answers)", (m.no * 100 + n / 2) / n),
+            };
+            let _ = writeln!(
+                out,
+                "  {}: asked {}, answered {}, no {}{share}",
+                m.kind, m.asked, m.answered, m.no
+            );
+        }
+    }
+
     match &s.usage {
         None => {
             let _ = writeln!(
@@ -821,6 +871,9 @@ pub fn json(s: &Stats) -> Value {
         "shipped_by_launch": s.launches.iter().map(|(who, n, d)| json!({
             "launch": who, "shipped": n, "median_days": d,
         })).collect::<Vec<_>>(),
+        "meant": s.meant.iter().map(|m| json!({
+            "kind": m.kind, "asked": m.asked, "answered": m.answered, "no": m.no,
+        })).collect::<Vec<_>>(),
         "usage": s.usage.as_ref().map(|u| json!({
             "since": u.since,
             "features": u.features.iter().map(|(s, f, you, agents)| json!({
@@ -872,6 +925,41 @@ mod tests {
 
     fn trend<'a>(s: &'a Stats, start: &str) -> &'a Trend {
         s.trends.iter().find(|t| t.name.starts_with(start)).unwrap()
+    }
+
+    #[test]
+    fn no_is_a_share_of_the_answers_by_kind_of_work() {
+        let item = |kind: &str, asked: Option<u64>, answer: Option<&str>| {
+            serde_json::from_value::<Item>(json!({
+                "id": 1, "title": "t", "kind": kind, "status": "shipped", "created": 0,
+                "updated": 0, "meant": {"asked": asked, "answer": answer},
+            }))
+            .unwrap()
+        };
+        let at = Some(NOW - 5);
+        let input = Input {
+            items: vec![
+                item("feature", at, Some("yes")),
+                item("feature", at, Some("yes")),
+                item("feature", at, Some("no")),
+                item("feature", at, Some("dismissed")),
+                item("feature", at, None),
+                item("bug", at, None),
+                // Not in the default branch yet, and asked before the window.
+                item("chore", None, None),
+                item("chore", Some(NOW - 3 * WEEK), Some("no")),
+            ],
+            ..Input::default()
+        };
+        let s = compute(&input, NOW, 2, "/r");
+        let text = report(&s);
+        assert!(
+            text.contains("feature: asked 5, answered 3, no 1 (33% of answers)\n"),
+            "{text}"
+        );
+        assert!(text.contains("bug: asked 1, answered 0, no 0\n"), "{text}");
+        assert!(!text.contains("chore:"), "{text}");
+        assert_eq!(json(&s)["meant"][1]["no"], 1);
     }
 
     #[test]

@@ -229,7 +229,7 @@ impl Watch {
                 self.queue(items, visible, now_ms);
                 self.replies(replies, visible, now_ms);
                 // A move counts on the badge, never as a push (#359).
-                self.moves(moves.len());
+                self.moves(valkyrie_proto::Move::count(moves));
             }
             ServerMsg::Proposals { items } => self.proposals(items, visible, now_ms),
             ServerMsg::Items { items, launches } => {

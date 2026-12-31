@@ -1572,7 +1572,7 @@ fn same_origin(headers: &HeaderMap) -> bool {
 /// id-less doc an id (a write into the user's file), so it's the CLI's only.
 /// Comments (§6) go through: they're the user's, kept beside the doc, not in it.
 /// So do the editor's save, restore and delete (§7), by key, which the daemon
-/// takes from a human only. `WriteDoc` and `EditDoc` are the agents' path, and
+/// takes from a human only. `WriteDoc`, `EditDoc` and `SavePlan` are the agents' path, and
 /// moving the folder is the CLI's.
 ///
 /// A session's markdown and text files are read by session and
@@ -1588,6 +1588,7 @@ fn allowed(msg: &ClientMsg) -> bool {
             | ClientMsg::ReadDoc { .. }
             | ClientMsg::WriteDoc { .. }
             | ClientMsg::EditDoc { .. }
+            | ClientMsg::SavePlan { .. }
             | ClientMsg::DocsRoot { root: Some(_), .. }
             | ClientMsg::ShowPictures { .. }
     )

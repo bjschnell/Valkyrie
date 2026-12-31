@@ -15,6 +15,7 @@ import { Inbox } from "./components/Inbox";
 import { Launcher } from "./components/Launcher";
 import { StartAgents } from "./components/StartAgents";
 import { HomePane } from "./components/Composer";
+import { Everyone } from "./components/Everyone";
 import { Outdated } from "./components/Outdated";
 import { Pair } from "./components/Pair";
 import { ReviewView } from "./components/Review";
@@ -26,9 +27,10 @@ import { useSectionKeys } from "./lib/sectionKeys";
 import { showNeeds, showPage } from "./lib/badge";
 import { findItem, itemAddress } from "./lib/itemLink";
 import { pageName } from "./lib/pageName";
-import { OriginContext, stamp, stamped, type Origin } from "./lib/origin";
+import { OriginContext, stamp, stamped, takeLed, type Origin } from "./lib/origin";
 import { isRecord, RecordCard, useAttention, type RecordItem } from "./components/Attention";
-import { needsCount, unblocking, waitingSessions } from "./lib/attention";
+import { needsCount, unblocking } from "./lib/attention";
+import { atWork, needing, nobody, step, type Run } from "./lib/needing";
 import { follow, typingIn } from "./lib/follow";
 import { chatHash, HASH, memoryShelf, moved, parseChatHash, parseFeatureHash, parsePairHash, parseThing, type MemoryShelf, type Thing } from "./lib/routes";
 import { ALL, HOME, parseSessionHash, sessionKey } from "./lib/fleet";
@@ -41,7 +43,7 @@ import { Settings } from "./components/Settings";
 import { OfflineBanner } from "./components/states";
 import { Toast } from "./components/Toast";
 import { Rail, TabBar, type NavKey } from "./components/Nav";
-import { close, connect, findSession, itemsOn, open, pickHost, pickJobsHost, useApp } from "./store";
+import { close, connect, findSession, itemsOn, open, pickHost, pickJobsHost, toast, useApp } from "./store";
 import { getJson } from "./lib/api";
 import { keyed } from "./lib/input";
 import { setPacks, type Pack } from "./lib/theme";
@@ -49,6 +51,7 @@ import { pageTransition } from "./lib/glide";
 
 export type Route =
   | { page: "inbox" }
+  | { page: "everyone" }
   | { page: "chat" }
   | { page: "chat-session"; id: number; host: string }
   | { page: "chat-past"; key: string; host: string }
@@ -75,7 +78,7 @@ export type Route =
 /**
  * `#/s/12` is session 12, `#/s/12/review` its changes, `#/new` the home composer
  * beside the Inbox when there's room (the launcher when there isn't), `#/start` Start agents over the Inbox,
- * `#/settings` settings, `#/backlog` the backlog, `#/work` Flow, the work under way, with the Backlog's Features at `#/work/features`
+ * `#/everyone` where an Alt+N run through who needs you ends, `#/settings` settings, `#/backlog` the backlog, `#/work` Flow, the work under way, with the Backlog's Features at `#/work/features`
  * (`#/work/features/12`: the feature item 12 is in) and Home's Watch at `#/work/watch`,
  * `#/backlog/new` and `#/backlog/3` writing an item down and changing item 3.
  * Memory (`#/memory`: decisions) has the tabs `#/memory/skills`, `/policies`, `/habits`, `#/memory/docs`
@@ -97,6 +100,7 @@ function route(): Route {
   if (chat) return "id" in chat ? { page: "chat-session", ...chat } : { page: "chat-past", ...chat };
   if (hash === HASH.start) return { page: "start" };
   if (hash === HASH.run) return { page: "run" };
+  if (hash === HASH.everyone) return { page: "everyone" };
   if (hash === HASH.settings) return { page: "settings" };
   if (hash === HASH.connections) return { page: "connections" };
   const pair = parsePairHash(hash);
@@ -130,6 +134,7 @@ function route(): Route {
 function navKey(r: Route): NavKey | null {
   switch (r.page) {
     case "inbox":
+    case "everyone":
     case "session":
     case "review":
     case "run":
@@ -200,7 +205,8 @@ export function App() {
   const token = useApp((s) => s.token);
   const status = useApp((s) => s.status);
   const [raw, setAt] = useState(route);
-  // Where the open session was opened, when that wasn't Home (#749).
+  // Where the open session was opened, when that wasn't Home (#749), or the session
+  // that led to the page open (#752).
   const [origin, setOrigin] = useState<Origin | null>(null);
   const originRef = useRef(origin);
   // An item's address has its number (#725): which item that is, its host's items say.
@@ -257,8 +263,12 @@ export function App() {
       const next = route();
       const from = atRef.current;
       let opened: Origin | null = null;
-      if (onSession(next)) {
-        const kept = stamped();
+      const led = takeLed();
+      const kept = stamped();
+      if (!onSession(next)) {
+        opened = kept ?? led;
+        if (!kept && led) stamp(led);
+      } else {
         // From one session to the next, or to its changes, it's still where you opened the first.
         if (kept !== undefined) opened = kept;
         else if (onSession(from)) opened = originRef.current && { ...originRef.current, direct: false };
@@ -366,9 +376,13 @@ export function App() {
   // queue's one number, sessions and records alike (#251, #687).
   const attn = useAttention();
   const needs = needsCount(attn);
-  // The waiting sessions in the queue's order, for Alt+N's key handler.
-  const waitingNow = useRef<number[]>([]);
-  waitingNow.current = waitingSessions(attn);
+  // Alt+N's run through who needs you (#760): the one going on, everyone the last one
+  // showed, and everyone any has. In the queue's order, for its key handler.
+  const needingRun = useRef<Run | null>(null);
+  const [ran, setRan] = useState<{ shown: number[]; kept: number[] }>({ shown: [], kept: [] });
+  const kept = useRef<number[]>([]);
+  const attnNow = useRef(attn);
+  attnNow.current = attn;
   useEffect(() => showNeeds(paired ? needs : 0), [paired, needs]);
   const name = useApp((s) => pageName(at, s, location.hash));
   useEffect(() => showPage(paired ? name : null), [paired, name]);
@@ -393,9 +407,27 @@ export function App() {
       // The browser has uses for some of these (Alt+1 is its first tab on Linux).
       e.preventDefault();
       const { sessions } = useApp.getState();
+      if (pressed.go === "needs") {
+        const here = seen.current.open;
+        // The one you're on counts as shown from here on, blocked and read or not.
+        const known = here === null ? kept.current : [...new Set([...kept.current, here])];
+        const next = step(needingRun.current, here, needing(attnNow.current, sessions, known));
+        needingRun.current = next.to === "session" ? next.run : null;
+        if (next.to === "nowhere") return toast(nobody(next.here, atWork(sessions).length));
+        kept.current = next.to === "session" ? [...new Set([...known, next.run.at])] : known;
+        if (next.to === "end") setRan({ shown: next.shown, kept: kept.current });
+        const hash = next.to === "end" ? HASH.everyone : `#/s/${next.run.at}`;
+        // Stepping is one place in the browser's history, as below.
+        if (here !== null || atRef.current.page === "everyone") location.replace(hash);
+        else location.hash = hash;
+        return;
+      }
+      if (pressed.go === "home" && atRef.current.page === "everyone") {
+        location.hash = HASH.inbox;
+        return;
+      }
       const to = chordTarget(pressed, {
         sessions: sessions.map((s) => s.id),
-        needs: waitingNow.current,
         open: seen.current.open,
         recent: seen.current.recent,
       });
@@ -477,32 +509,37 @@ export function App() {
   }, [desktop, paired]);
 
   // Beside the list, the pane shows the top waiting session rather than
-  // nothing, and moves on to the next once it's answered (#248). With only
-  // records waiting, it shows the top one's card (#251).
+  // nothing, and moves on to the next once a button answered it (#248, #760). With
+  // only records waiting, it shows the top one's card (#251).
   // A chat waits on its card: opening it here would leave the Inbox for Chat
   // unasked (#530).
   const waiting = useApp((s) =>
-    waitingSessions(attn)
+    needing(attn, s.sessions)
       .filter((id) => s.sessions.some((x) => x.id === id && x.kind !== "chat"))
       .join(","),
   );
   // Offers to start and the install's upkeep wait on nobody, so with only those it's the composer (#687).
+  const pressed = useApp((s) => s.pressed);
   const topRecord = attn.find((a): a is RecordItem => isRecord(a) && !unblocking(a));
   useEffect(() => {
     if (!wide || !paired || (at.page !== "inbox" && at.page !== "session")) return;
     if (shownHost !== HOME) return;
     const open = at.page === "session" ? at.id : null;
     const queue = waiting ? waiting.split(",").map(Number) : [];
+    const typing = typingIn(open, document.querySelector(".split-pane"));
+    // Typing in the composer on the bare Inbox: it stays, at its own address.
+    if (open === null && typing && queue.length) return location.replace("#/new");
     const to = follow({
       open,
       followed: followed.current.id,
       queue,
-      typing: open !== null && typingIn(open, document.querySelector(".split-pane")),
+      typing,
+      pressed: open !== null && pressed === sessionKey(open, HOME),
     });
     if (!to || to.open === open) return;
     followed.current.pending = to.open;
     location.replace(`#/s/${to.open}`);
-  }, [wide, paired, at, waiting]);
+  }, [wide, paired, at, waiting, pressed]);
 
   // A rail on a desktop, a tab bar on a phone's top pages.
   const rail = desktop && paired;
@@ -515,7 +552,7 @@ export function App() {
   }, [rail, tabs, at.page]);
   const chrome = (
     <>
-      {rail && <Rail at={origin?.section ?? navKey(at)} />}
+      {rail && <Rail at={(onSession(at) && origin?.section) || navKey(at)} />}
       {tabs && <TabBar at={navKey(at)} />}
       {palette && <Palette onClose={closePalette} onShortcuts={openSheet} />}
       {sheet && <Shortcuts page={at.page === "new" && wide ? "inbox" : at.page === "chat-session" ? (wide ? "chat" : "session") : at.page === "chat-past" ? "chat" : at.page === "decisions" && at.shelf === "check-up" ? "decision-review" : at.page === "item" && wide && at.id !== null && !at.edit ? "backlog" : at.page} onClose={closeSheet} />}
@@ -527,10 +564,10 @@ export function App() {
   if (!token || status === "unpaired") return <Pair />;
   if (status === "outdated") return <Outdated />;
   // Beside the list with nothing picked: the home composer (#275), at `#/new`, or on
-  // the bare Inbox when nothing waits.
-  const home = wide && (at.page === "new" || at.page === "start" || (at.page === "inbox" && !waiting && !topRecord));
+  // the bare Inbox when nothing waits, or while you're typing in it.
+  const home = wide && (at.page === "new" || at.page === "start" || (at.page === "inbox" && ((!waiting && !topRecord) || typingIn(null, document.querySelector(".home-pane")))));
   // A session opened from another section has the width to itself (#749).
-  if (wide && !origin && (at.page === "inbox" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review" || at.page === "run")) {
+  if (wide && !origin && (at.page === "inbox" || at.page === "everyone" || at.page === "new" || at.page === "start" || at.page === "session" || at.page === "review" || at.page === "run")) {
     return (
       <>
         <div className="split">
@@ -539,7 +576,8 @@ export function App() {
             {at.page === "session" && <SessionView id={at.id} host={at.host} />}
             {at.page === "review" && <ReviewView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
             {at.page === "run" && <ReviewRun />}
-            {at.page === "inbox" && !waiting && topRecord && (
+            {at.page === "everyone" && <Everyone {...ran} alone={false} />}
+            {at.page === "inbox" && !home && !waiting && topRecord && (
               <div className="split-record">
                 <RecordCard key={topRecord.key} a={topRecord} />
               </div>
@@ -555,10 +593,10 @@ export function App() {
   // An item opens in a panel beside the backlog's board when there's room (#252, #723).
   if (wide && (at.page === "backlog" || at.page === "item")) {
     return (
-      <>
+      <OriginContext value={origin}>
         <Backlog panel={at.page === "item" ? { id: at.id, host: at.host, edit: at.edit ?? false } : null} />
         {chrome}
-      </>
+      </OriginContext>
     );
   }
   return (
@@ -590,6 +628,7 @@ export function App() {
       {at.page === "session" && <SessionView id={at.id} host={at.host} />}
       {at.page === "review" && <ReviewView key={`${at.id}@${at.host}`} id={at.id} host={at.host} />}
       {at.page === "run" && <ReviewRun />}
+      {at.page === "everyone" && <Everyone {...ran} alone />}
       {at.page === "watch" && <Watch />}
       {chrome}
     </OriginContext>

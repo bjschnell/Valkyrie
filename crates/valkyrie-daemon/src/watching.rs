@@ -922,6 +922,7 @@ mod tests {
             &Pr::Merged {
                 url: URL.into(),
                 base: "main".into(),
+                commit: String::new(),
                 head: String::new(),
                 author: String::new(),
             },

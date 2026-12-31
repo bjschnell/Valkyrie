@@ -21,6 +21,7 @@ export interface Section {
 /** The pages a route can be (App's `Route["page"]`). */
 export type PageKey =
   | "inbox"
+  | "everyone"
   | "chat"
   | "new"
   | "start"
@@ -62,7 +63,7 @@ function everywhere(mac: boolean): Section {
       { keys: [[mod, "K"], ...(mac ? [] : [["Ctrl", "Shift", "K"]])], does: "Command palette (Ctrl+Shift+K from a terminal)" },
       { keys: [["?"]], does: "This sheet (from a terminal, through the palette)" },
       { keys: [[alt, "J"], [alt, "K"]], does: "Next, previous session" },
-      { keys: [[alt, "N"]], does: "Go to whoever needs you" },
+      { keys: [[alt, "N"]], does: "Go through everyone who needs you, one after another" },
       { keys: [[alt, "P"]], does: "Back to the last session" },
       { keys: [[alt, "H"]], does: "Home, from a session" },
       { keys: [[alt, "1…9"]], does: "Jump to that session" },
@@ -152,7 +153,7 @@ export const PAGE_KEYS = {
     Escape: "Close it, then clear the search",
     n: "Write an item down",
     a: "Write an item down",
-    q: "Back to Home",
+    q: "Back to Home, or to the session that led here",
   },
   work: {
     j: "Pick the next, previous one",
@@ -164,7 +165,7 @@ export const PAGE_KEYS = {
     t: "In Flow, tiles or rows",
     n: "Write an item down",
     a: "Write an item down",
-    q: "Back to Home",
+    q: "Back to Home, or to the session that led here",
   },
   decisions: {
     j: "Pick the next, previous one",
@@ -274,6 +275,7 @@ const TITLE: Record<PageKey, string> = {
   item: "Item",
   session: "Session",
   review: "Review",
+  everyone: "Everyone who needs you",
   run: "Review run",
   watch: "Watch",
   reports: "Reports",
