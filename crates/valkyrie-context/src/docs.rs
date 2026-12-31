@@ -46,6 +46,7 @@ pub struct Author {
 pub struct Origin {
     pub id: u32,
     pub title: String,
+    pub kind: DocKind,
     /// The agent, or `human`.
     pub by: String,
     pub session: Option<String>,
@@ -651,6 +652,7 @@ impl Docs {
         Ok(Origin {
             id: doc.id,
             title: doc.title,
+            kind: doc.kind,
             by: doc.by,
             session: doc.session,
             conversation: front.and_then(|f| f.conversation),
@@ -697,7 +699,9 @@ impl Docs {
     }
 
     /// Replaces a doc's body with `body`, if `base` is the hash of what's on disk.
-    /// The version it replaces goes into the doc's history.
+    /// The version it replaces goes into the doc's history. An agent can't edit a
+    /// plan the user approved: approval was for that text, and it lets the plan's
+    /// pieces in (backlog #773).
     pub fn edit(
         &mut self,
         id: u32,
@@ -717,8 +721,15 @@ impl Docs {
                 hash(&old)
             );
         }
-        if Front::parse(&old).0.is_none() {
+        let Some(front) = Front::parse(&old).0 else {
             bail!("doc {id} has lost its front matter: read it again");
+        };
+        if author.by != "human" && front.kind == DocKind::Plan && self.approved(id) {
+            bail!(
+                "the user approved doc {id}, so it stays as it is. Write the changed plan as a new \
+                 doc with `valk doc write \"<title>\" -k plan -`, tell them what changed, and don't \
+                 build from it until they approve it"
+            );
         }
         self.replace(&root, &path, &old, &body, author, None, None, now)
     }

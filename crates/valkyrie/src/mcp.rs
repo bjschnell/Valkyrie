@@ -176,7 +176,7 @@ fn tools() -> Value {
         },
         {
             "name": "edit_doc",
-            "description": "Replace a doc's text (yours, the user's or another agent's), based on the hash read_doc gave. Refused if anyone saved it since: read it again, fold your change into what's there, and edit with the new hash. The version replaced is kept.",
+            "description": "Replace a doc's text (yours, the user's or another agent's), based on the hash read_doc gave. Refused if anyone saved it since: read it again, fold your change into what's there, and edit with the new hash. A plan the user approved takes no edits: write the changed one with write_doc. The version replaced is kept.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "integer"},
                 "base": {"type": "string", "description": "The hash read_doc gave"},
