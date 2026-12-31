@@ -1988,11 +1988,15 @@ impl Page {
         // The widths every section shares (spec: Layout by width); under 100
         // columns one pane, the list or the item read on its own.
         self.cols.set(inner.width);
-        let (list, detail) = match crate::list_and_detail(frame, inner, t) {
-            _ if in_flow => (inner, None),
-            (list, Some(detail)) => (list, Some(detail)),
-            (_, None) if self.reading && here.is_some() => (Rect::default(), Some(inner)),
-            (list, None) => (list, None),
+        let (list, detail) = if in_flow {
+            // Not even measured: `list_and_detail` draws the rule between the two.
+            (inner, None)
+        } else {
+            match crate::list_and_detail(frame, inner, t) {
+                (list, Some(detail)) => (list, Some(detail)),
+                (_, None) if self.reading && here.is_some() => (Rect::default(), Some(inner)),
+                (list, None) => (list, None),
+            }
         };
         let prompt = self.typing.as_ref();
         let prompt = prompt.filter(|t| !matches!(t, Typing::Launch(_)));
@@ -2991,6 +2995,60 @@ pub(crate) mod tests {
         assert!(page.keys(b"\x1b", &rows, &[], 7).is_empty());
         assert!(!page.reading && page.at_list());
         assert_eq!(page.keys(b"\x1b", &rows, &[], 7), [Do::Close]);
+    }
+
+    /// Flow has no detail pane, so no rule beside one, at any width (backlog #768).
+    #[test]
+    fn flow_has_no_divider_and_the_pages_with_a_detail_keep_theirs() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let t = crate::theme::DRACULA;
+        let mut running = item(2, 1);
+        running.parent = Some(1);
+        running.sessions = vec![4];
+        let busy = vec![item(1, 1), running];
+        let sessions = [session(4, AgentState::Working)];
+        // How many lines of the page have the rule in its column.
+        let ruled = |filter, tiles, all: &[Item], w: u16| {
+            let page = Page {
+                filter,
+                tiles,
+                ..Page::default()
+            };
+            let rows = match filter {
+                Filter::Flow => page.flow_rows(all, &sessions, 7),
+                Filter::Features => page.feature_rows(all, &sessions, 7),
+                _ => rows(all, &sessions, 7),
+            };
+            assert_eq!(rows.is_empty(), all.is_empty(), "{filter:?} at {w}");
+            let mut terminal = Terminal::new(TestBackend::new(w, 30)).unwrap();
+            terminal
+                .draw(|f| page.draw(f, &rows, all, &sessions, 7, 0, &t))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let list = match w - 2 {
+                0..140 => 56,
+                140..200 => 62,
+                _ => 72,
+            };
+            let at = |y| &buffer[(1 + list, y)];
+            (0..30)
+                .filter(|&y| at(y).symbol() == "│" && at(y).fg == t.border)
+                .count()
+        };
+        for w in [80, 100, 102, 140, 160, 240] {
+            for tiles in [false, true] {
+                for all in [&busy[..], &[]] {
+                    let n = ruled(Filter::Flow, tiles, all, w);
+                    assert_eq!(n, 0, "Flow at {w}, tiles {tiles}, {} items", all.len());
+                }
+            }
+        }
+        for w in [102, 140, 160, 240] {
+            for filter in [Filter::All, Filter::Features] {
+                assert!(ruled(filter, false, &busy, w) > 20, "{filter:?} at {w}");
+            }
+        }
     }
 
     /// An intent (backlog #731) reads under the item's words, and the footer names
