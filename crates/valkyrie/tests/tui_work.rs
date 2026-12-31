@@ -47,7 +47,7 @@ fn an_item_is_started_noted_returned_shipped_and_deleted() {
     t.press("d", &["dropped"]);
     t.press("Gx", &["for good"]);
     t.press("x", &["deleted #"]);
-    t.sees(&["Backlog 1 open"]);
+    t.sees(&["Review t 1 open"]);
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn a_picture_is_passed_on_and_a_dead_programs_mouse_is_taken_back() {
 fn homes_own_keys_open_the_backlog_jobs_digest_and_a_shell() {
     let t = Tui::open("keys", (130, 40), busy);
     t.sees(&["Home · 4 need you"]);
-    t.press("b", &["Backlog 2 open"]);
+    t.press("b", &["Review t 2 open"]);
     t.press(ESC, &["Home · "]);
     t.press("J", &["None yet: n adds one"]);
     t.press(ESC, &["Home · "]);

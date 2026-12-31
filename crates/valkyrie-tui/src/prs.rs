@@ -135,7 +135,7 @@ impl Page {
         t: &Theme,
     ) {
         let area = frame.area();
-        let rect = crate::section_rect(area);
+        let rect = crate::tabbed_rect(area);
         frame.render_widget(Clear, rect);
         self.hits.clear();
         let hint = |k: &'static str, w: &'static str| [k.fg(t.accent).bold(), w.fg(t.muted)];
@@ -144,7 +144,7 @@ impl Page {
         } else {
             (
                 [hint(" ↩ ", "open "), hint(" / ", "search ")].concat(),
-                "[ ] filter · j/k move",
+                "[ ] tabs · j/k move",
             )
         };
         let block = crate::section_block(t)

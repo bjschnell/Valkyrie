@@ -154,11 +154,12 @@ piece. When an agent files an item without a parent while it's on another, `valk
 add` prints the command that makes it a piece; it never decides that itself, and says
 nothing for a bug, which is usually a separate find.
 
-The Backlog is what to pick up; **Work** (`g w`, on the web and in the TUI) is how
-what's under way is going. Its tabs are Flow, Features and
-[Watch](working-with-many.md#watch-several-sessions-side-by-side) (`[` / `]` in the TUI).
+The Backlog (`g b`) is what to pick up, and **Flow** (`g w`), a section of its own on
+the web and in the TUI, is how what's under way is going. The Backlog's tabs are Board
+and Features, and in the TUI Pull requests too (`[` / `]`); there, `t` steps the Board
+through All, Ready, Running and Review.
 
-A feature of several items reads best on Work's Features tab. Each item hangs under the item it's a piece
+A feature of several items reads best on the Features tab. Each item hangs under the item it's a piece
 of (`--parent`), or else the first one it comes after (`--after`), so a chain of
 phases is one tree. The feature's own item is its heading, with a cell of progress
 for each piece of it (or each item, in a chain made with `--after` alone): done, needs you, blocked, running, in review, or not started.
@@ -172,7 +173,7 @@ and each has an address, `#/work/features/12` for the one item 12 is in. The TUI
 lists every feature's tree on one page. An item's card, and the TUI's detail, show
 the tree it's in.
 
-The Flow tab beside it shows only what's under way, as a graph. Every branch is an
+Flow shows only what's under way, as a graph. Every branch is an
 item going through four stages: Design, In progress, PR open, Done. The circle it's
 at says whose move it is: a spinner while an agent's turn is running (and only
 then), a clock while CI or a rate limit is waited on, `!` when it needs you, `×`

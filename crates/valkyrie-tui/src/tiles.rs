@@ -66,6 +66,8 @@ pub(crate) struct Drawn {
     pub(crate) lines: Vec<Line<'static>>,
     pub(crate) cursor_line: usize,
     pub(crate) places: Vec<Place>,
+    /// Each feature's name, as `flow::Drawn` has them.
+    pub(crate) names: Vec<(usize, u16, u16, u32)>,
 }
 
 pub(crate) fn draw(groups: &[TileGroup], cursor: usize, width: u16, now: u64, t: &Theme) -> Drawn {
@@ -76,7 +78,12 @@ pub(crate) fn draw(groups: &[TileGroup], cursor: usize, width: u16, now: u64, t:
         if !out.lines.is_empty() {
             out.lines.push(Line::default());
         }
-        out.lines.push(heading(g, width, t));
+        let head = heading(g, width, t);
+        if let Under::Item(root) = g.under {
+            let [number, name] = [0, 1].map(|i| head.spans[i].width() as u16);
+            out.names.push((out.lines.len(), number, name, root.id));
+        }
+        out.lines.push(head);
         // The loud ones come first (`tiles`), so the rows go on in order.
         let (large, small) = g
             .tiles
@@ -173,11 +180,11 @@ fn heading(g: &TileGroup, width: usize, t: &Theme) -> Line<'static> {
     }
     let title = fit(title, width.saturating_sub(number.width() + takes + 2));
     let gap = width.saturating_sub(number.width() + title.width() + takes);
-    let mut line = vec![
-        number.fg(t.muted),
-        title.fg(t.fg).bold(),
-        " ".repeat(gap).into(),
-    ];
+    let name = match g.under {
+        Under::Item(_) => title.fg(t.fg).bold().underlined(),
+        _ => title.fg(t.fg).bold(),
+    };
+    let mut line = vec![number.fg(t.muted), name, " ".repeat(gap).into()];
     line.extend(tally);
     Line::from(line)
 }

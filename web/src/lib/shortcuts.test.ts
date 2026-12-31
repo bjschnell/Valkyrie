@@ -75,7 +75,7 @@ describe("the g row", () => {
   it("names every section, in the nav's order, by the key that goes there (#581)", () => {
     const row = sections("inbox", false).at(-1)!.shortcuts.find((x) => x.keys[0].join("") === "gi")!;
     expect(row.keys.map((k) => SECTION_KEYS[k[1]])).toEqual(Object.values(SECTION_KEYS));
-    expect(row.does).toMatch(/^Home, Chat, Backlog, Work, Jobs, Memory, History /);
+    expect(row.does).toMatch(/^Home, Flow, Backlog, Chat, Jobs, Memory, History /);
   });
 });
 

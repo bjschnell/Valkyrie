@@ -85,7 +85,7 @@ pub struct Settings {
     /// The TUI starts on the Chat section instead of the Inbox (#499). The
     /// Inbox's count still carries what waits on you.
     pub open_on_chat: bool,
-    /// Work's Flow shows tiles, not rows (backlog #483): `t` there, as last picked.
+    /// Flow shows tiles, not rows (backlog #483): `t` there, as last picked.
     pub flow_tiles: bool,
     /// Pings make a sound, `noise`; off is `none` in the panel. `noise` stays as
     /// it was, so `sound = on` brings it back.
@@ -352,7 +352,7 @@ impl Settings {
              tab_detail = \"{}\"  # full | minimal: a row per tab, its state and name\n\
              hints = {}        # the bar under a session shows its keys\n\
              open_on = \"{}\"   # inbox (Home) | chat: the section valk starts on\n\
-             flow = \"{}\"      # rows | tiles: how Work shows Flow\n\
+             flow = \"{}\"      # rows | tiles: how Flow looks\n\
              sound = \"{}\"     # none | {}\n\
              desktop = {}      # toasts also go out as desktop notifications (not over SSH)\n\
              proposals = {}    # an agent's new backlog proposal pops up as a toast\n\

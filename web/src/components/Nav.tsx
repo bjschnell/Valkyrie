@@ -1,5 +1,5 @@
-// One place to move between the app's seven sections (#104, #249, #477, #452, #575):
-// Home, Chat, Backlog, Work, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
+// One place to move between the app's seven sections (#104, #249, #477, #452, #575, #750):
+// Home, Flow, Backlog, Chat, Jobs, Memory and History. A phone gets them as a tab bar at the thumb, a
 // desktop as a rail with New at its head and Settings at its foot. The pages
 // inside a section are tabs at the top of it (SectionTabs).
 
@@ -13,7 +13,7 @@ import { useNeedsCount } from "./Attention";
 import { Branches, Bubble, Clock, Gear, List, Pin, Plus, Rewind, Tray } from "./icons";
 import { focusComposer } from "./Composer";
 
-export type NavKey = "inbox" | "chat" | "backlog" | "work" | "jobs" | "memory" | "history" | "settings";
+export type NavKey = "inbox" | "flow" | "backlog" | "chat" | "jobs" | "memory" | "history" | "settings";
 
 interface Dest {
   key: NavKey;
@@ -26,9 +26,9 @@ interface Dest {
 
 const DESTS: Record<NavKey, Dest> = {
   inbox: { key: "inbox", hash: HASH.inbox, label: "Home", icon: Tray },
-  chat: { key: "chat", hash: HASH.chat, label: "Chat", icon: Bubble },
+  flow: { key: "flow", hash: HASH.flow, label: "Flow", icon: Branches },
   backlog: { key: "backlog", hash: HASH.backlog, label: "Backlog", icon: List },
-  work: { key: "work", hash: HASH.flow, label: "Work", icon: Branches },
+  chat: { key: "chat", hash: HASH.chat, label: "Chat", icon: Bubble },
   jobs: { key: "jobs", hash: HASH.jobs, label: "Jobs", icon: Clock },
   memory: { key: "memory", hash: HASH.memory, label: "Memory", icon: Pin, warm: () => prefetch("memory", fetchMemory) },
   history: { key: "history", hash: HASH.history, label: "History", icon: Rewind, warm: () => prefetch("past", pastSessions) },
@@ -37,9 +37,9 @@ const DESTS: Record<NavKey, Dest> = {
 
 /** The seven sections, down the rail and along the phone's tab bar. Jobs (#477)
  * are schedules you manage going forward, where History looks back. Chat
- * (#452) is the assistant's, apart from the Inbox's work. Work (#575) is how what's
+ * (#452) is the assistant's, apart from the Inbox's work. Flow (#538) is how what's
  * under way is going, where the Backlog is what to pick up. */
-export const SECTIONS: NavKey[] = ["inbox", "chat", "backlog", "work", "jobs", "memory", "history"];
+export const SECTIONS: NavKey[] = ["inbox", "flow", "backlog", "chat", "jobs", "memory", "history"];
 
 /** A section's tabs: what each one is called and where it lives. */
 export interface Tab {
@@ -48,12 +48,16 @@ export interface Tab {
   warm?: () => void;
 }
 
-/** Work's tabs (#575): what's in flight by stage, each feature as a tree, and
- * the sessions you watch side by side. */
-export const WORK_TABS: Tab[] = [
-  { label: "Flow", hash: HASH.flow },
-  { label: "Features", hash: HASH.features },
+/** Home's tabs (#750): every session, and the ones you watch side by side. */
+export const HOME_TABS: Tab[] = [
+  { label: "Sessions", hash: HASH.inbox },
   { label: "Watch", hash: HASH.watch },
+];
+
+/** The Backlog's tabs (#750): what to pick up, and each feature as a tree. */
+export const BACKLOG_TABS: Tab[] = [
+  { label: "Board", hash: HASH.backlog },
+  { label: "Features", hash: HASH.features },
 ];
 
 export const MEMORY_TABS: Tab[] = [
@@ -76,9 +80,11 @@ export const HISTORY_TABS: Tab[] = [
 /** Every page, for the command palette. */
 export const PAGES = [
   { label: "Home", hash: HASH.inbox },
-  { label: "Chat", hash: HASH.chat },
+  { label: "Home: Watch", hash: HASH.watch },
+  { label: "Flow", hash: HASH.flow },
   { label: "Backlog", hash: HASH.backlog },
-  ...WORK_TABS.map((t) => ({ label: `Work: ${t.label}`, hash: t.hash })),
+  { label: "Backlog: Features", hash: HASH.features },
+  { label: "Chat", hash: HASH.chat },
   { label: "Jobs", hash: HASH.jobs },
   { label: "Jobs: New job", hash: HASH.newJob },
   ...MEMORY_TABS.map((t) => ({ label: t.label === "Decisions" ? "Memory" : `Memory: ${t.label}`, hash: t.hash })),
@@ -221,30 +227,33 @@ export function SectionTabs({
     .filter((t) => here === t.hash || here.startsWith(`${t.hash}/`))
     .sort((a, b) => b.hash.length - a.hash.length)[0];
   const row = useTabInSight(current?.hash);
+  // The bar stays put and opaque while the row in it scrolls and fades at its ends.
   return (
-    <nav ref={row} className="section-tabs" aria-label={label}>
-      {tabs.map((t) => {
-        const on = t === current;
-        const n = counts?.[t.label];
-        return (
-          <a
-            key={t.hash}
-            href={t.hash}
-            className={`section-tab ${on ? "on" : ""}`}
-            aria-current={on ? "page" : undefined}
-            onPointerEnter={t.warm}
-            onPointerDown={t.warm}
-            onClick={(e) => {
-              // The section's page already; no history entry for staying put.
-              if (on && (location.hash || "#/") === t.hash) e.preventDefault();
-            }}
-          >
-            {t.label}
-            {!!n && <span className="count">{n}</span>}
-          </a>
-        );
-      })}
-    </nav>
+    <div className="section-bar">
+      <nav ref={row} className="section-tabs" aria-label={label}>
+        {tabs.map((t) => {
+          const on = t === current;
+          const n = counts?.[t.label];
+          return (
+            <a
+              key={t.hash}
+              href={t.hash}
+              className={`section-tab ${on ? "on" : ""}`}
+              aria-current={on ? "page" : undefined}
+              onPointerEnter={t.warm}
+              onPointerDown={t.warm}
+              onClick={(e) => {
+                // The section's page already; no history entry for staying put.
+                if (on && (location.hash || "#/") === t.hash) e.preventDefault();
+              }}
+            >
+              {t.label}
+              {!!n && <span className="count">{n}</span>}
+            </a>
+          );
+        })}
+      </nav>
+    </div>
   );
 }
 
@@ -255,11 +264,18 @@ export function MemoryTabs() {
   return <SectionTabs tabs={MEMORY_TABS} label="Memory" counts={{ Docs: unread }} />;
 }
 
-/** Work's tabs (#575). `features` is how many are unfinished; Watch counts the sessions on it. */
-export function WorkTabs({ features }: { features: number }) {
+/** Home's tabs (#750), `at` the one on screen: beside an open session the address
+ * is the session's. Watch counts the sessions on it. */
+export function HomeTabs({ at }: { at: string }) {
   // Every connected host's (#507): a host that drops has its list emptied.
   const watched = useApp((s) => watchedNow(s).length);
-  return <SectionTabs tabs={WORK_TABS} label="Work" counts={{ Features: features, Watch: watched }} />;
+  return <SectionTabs tabs={HOME_TABS} label="Home" counts={{ Watch: watched }} at={at} />;
+}
+
+/** The Backlog's tabs (#750), `at` the one on screen: beside the board the address
+ * is the open item's. `features` is how many are unfinished. */
+export function BacklogTabs({ features, at }: { features: number; at: string }) {
+  return <SectionTabs tabs={BACKLOG_TABS} label="Backlog" counts={{ Features: features }} at={at} />;
 }
 
 /** History's tabs: the timeline (#254) and what the supervisor watches. */

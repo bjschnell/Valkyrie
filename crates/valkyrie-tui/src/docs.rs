@@ -1119,7 +1119,7 @@ impl Page {
 
     pub(crate) fn draw(&self, frame: &mut ratatui::Frame, t: &Theme) {
         // Nearly the whole screen, like the backlog and digest pages.
-        self.draw_in(frame, crate::section_rect(frame.area()), t);
+        self.draw_in(frame, crate::tabbed_rect(frame.area()), t);
     }
 
     /// The page in `rect`: beside a session, its column.

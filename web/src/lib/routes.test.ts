@@ -17,7 +17,7 @@ describe("moved", () => {
     expect(moved("#/supervisor")).toBe(HASH.supervisor);
   });
 
-  it("sends Watch, Flow and Features to Work (#575), a feature's address with its item", () => {
+  it("sends Watch, Flow and Features to where they are (#575), a feature's address with its item", () => {
     expect(moved("#/watch")).toBe(HASH.watch);
     expect(moved("#/board")).toBe(HASH.watch);
     expect(moved("#/backlog/flow")).toBe(HASH.flow);
