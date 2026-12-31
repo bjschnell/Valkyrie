@@ -5,12 +5,12 @@ import { tileKey } from "../lib/tiles";
 import { usePageKeys } from "../lib/pageKeys";
 import type { Item } from "../proto";
 import { itemsOn, useApp } from "../store";
+import { usePageBack } from "./BackTo";
 import { ItemCard, LANES_SIDE, RepoPicker, useRepoFilter } from "./Backlog";
 import { Features, useFeatures } from "./Features";
 import { FlowTiles, openTile } from "./FlowTiles";
 import { Flow, StartOrchestrator, flowRows, openFlow, useFlow } from "./Flow";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
-import { Back } from "./icons";
 import { BacklogTabs } from "./Nav";
 import { useMedia } from "./Terminal";
 
@@ -36,6 +36,7 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
   const host = usePicked();
   const all = useApp((s) => itemsOn(s, host));
   const { repo, choices, pick, showAll } = useRepoFilter(all);
+  const pageBack = usePageBack();
   const side = useMedia(LANES_SIDE);
 
   // Each feature of this repository, one open as a tree. Every kind: a tree cut by
@@ -72,6 +73,22 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
   const toStart = panels.find((p) => p.root.id === starting && !p.orchestrator);
   const [cur, setCur] = useState<number | null>(null);
   useEffect(() => setCur(null), [tab]);
+  // Opened from a session (#752): its item, picked and in view. One the repository
+  // filter hides shows them all instead, without keeping that choice.
+  const focus = useApp((s) => s.focusFlow);
+  useEffect(() => {
+    if (!focus || !flowView) return;
+    const row = inFlow.findIndex((r) => r.item.id === focus.item);
+    const its = flat.filter((t) => t.item?.id === focus.item);
+    const to = its.find((t) => t.session?.id === focus.session) ?? its[0];
+    const found = asTiles ? to && `.flow-tiles [data-tile="${tileKey(to)}"]` : row >= 0 && `.flow [data-item="${focus.item}"]`;
+    if (!found && repo !== null) return showAll();
+    useApp.setState({ focusFlow: null });
+    if (!found) return;
+    if (asTiles) setTile(tileKey(to!));
+    else setCur(row);
+    document.querySelector<HTMLElement>(found)?.scrollIntoView({ block: "center" });
+  }, [focus, flowView, inFlow, flat, asTiles, repo]);
 
   const move = (key: "j" | "k" | "h" | "l") => {
     if (featView) return features.step(key);
@@ -106,7 +123,7 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
   usePageKeys("work", {
     n: newItem,
     a: newItem,
-    q: () => (location.hash = "#/"),
+    q: pageBack.leave,
     j: () => move("j"),
     k: () => move("k"),
     h: () => move("h"),
@@ -123,9 +140,7 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
   return (
     <div className="page">
       <header className="topbar">
-        <button className="icon-btn" aria-label="Back" onClick={() => (location.hash = "#/")}>
-          <Back />
-        </button>
+        {pageBack.button}
         <div className="title">
           <h1 className="title-name">{flowView ? "Flow" : "Backlog"}</h1>
         </div>

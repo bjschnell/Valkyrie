@@ -469,6 +469,15 @@ pub fn in_flight(i: &Item) -> bool {
     accepted && (i.pr.is_some() || !i.sessions.is_empty())
 }
 
+/// Whether `item` is under way and `flow` draws it: not a piece of a closed feature.
+pub fn in_flow(item: &Item, seen: Seen) -> bool {
+    let draws = |p: &Panel| {
+        matches!(&p.head, Head::Feature { root, .. } if root.id == item.id)
+            || p.branches.iter().any(|b| b.item.id == item.id)
+    };
+    in_flight(item) && flow(seen).iter().any(draws)
+}
+
 /// The newest of an item's sessions still running.
 fn session_of<'a>(item: &Item, seen: &Seen<'a>) -> Option<&'a SessionInfo> {
     if item.boot != seen.boot {

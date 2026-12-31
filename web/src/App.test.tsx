@@ -458,6 +458,139 @@ describe("where a session was opened (#749)", () => {
   });
 });
 
+describe("where a session leads (#752)", () => {
+  const WEB = (id: number, more: object) => item(id, { number: id, project: "/r/web", title: `T${id}`, status: "open", boot: 1, ...more });
+  const ITEMS = [
+    WEB(20, { title: "Pairing" }),
+    WEB(21, { parent: 20, sessions: [1, 2], title: "Codes" }),
+    WEB(22, { filed_by: [1, 1] }),
+    item(30, { number: 30, project: "/r/api", title: "Elsewhere", status: "open", boot: 1, sessions: [3] }),
+  ];
+  // A browser's new entry has no state; happy-dom gives it the last one's.
+  // An item's address by id turns into one by number, on the same entry: both end alike.
+  let kept = new Map<unknown, string | undefined>();
+  const entry = () => location.hash.split("/").at(-1);
+  const fresh = () => {
+    if (history.state && kept.get(history.state) !== entry()) history.replaceState(null, "", location.hash);
+  };
+  const keepState = () => void kept.set(history.state, entry());
+  afterEach(() => {
+    window.removeEventListener("hashchange", fresh);
+    window.removeEventListener("hashchange", keepState);
+  });
+  const start = async (keep: Record<string, string> = {}, size: Size = "wide") => {
+    kept = new Map();
+    window.addEventListener("hashchange", fresh);
+    await open({
+      size,
+      sessions: [agent(1), agent(2), agent(3)],
+      at: "#/s/1",
+      ready: (p) => {
+        p.home.answers.items = { t: "items", items: ITEMS };
+        p.home.answers.supervisor_watch = { t: "supervisor_watch", prs: [], on: true };
+        for (const [k, v] of Object.entries({ "valk.sessionWork.open": "1", ...keep })) p.local.setItem(k, v);
+      },
+    });
+    await page.push(page.home, { t: "items", items: ITEMS });
+    await act(async () => page.store.useApp.setState({ boot: 1 }));
+    await settle();
+    keepState();
+    window.addEventListener("hashchange", keepState);
+  };
+  const press = async (name: string | RegExp) => {
+    await page.user.click(screen.getByRole("button", { name }));
+    await settle();
+  };
+  const backTo = () => screen.queryByRole("button", { name: "Back to s1" });
+  const comesBack = async (at: string, lit: string) => {
+    expect([page.hash(), section(), !!backTo()]).toEqual([at, lit, true]);
+    await page.press("q");
+    await settle();
+    expect([page.hash(), section()]).toEqual(["#/s/1", "Home"]);
+  };
+  let scrolled: Element[] = [];
+  beforeEach(() => {
+    scrolled = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolled.push(this);
+    });
+  });
+
+  it("See in Flow picks its item, in view, in Rows and in Tiles", async () => {
+    await start();
+    await press("See in Flow");
+    const row = document.querySelector(".flow .flow-branch.picked")!;
+    expect(row.getAttribute("data-item")).toBe("21");
+    expect(scrolled).toContain(row);
+    await comesBack("#/work", "Flow");
+    closePage();
+    await start({ "valk.flow.tiles": "1" });
+    await press("See in Flow");
+    // Two agents are on it: this session's tile.
+    const tile = document.querySelector(".flow-tiles .flow-tile.picked")!;
+    expect(tile.getAttribute("data-tile")).toBe("21:1");
+    expect(scrolled).toContain(tile);
+    await comesBack("#/work", "Flow");
+  });
+
+  it("shows an item the repository filter hides, and keeps the filter", async () => {
+    await start({ "valk.backlog.repo": "/r/api" });
+    await press("See in Flow");
+    expect(document.querySelector(".flow .picked")?.getAttribute("data-item")).toBe("21");
+    expect(page.local.getItem("valk.backlog.repo")).toBe("/r/api");
+  });
+
+  it("'part of' opens the feature in Features, other items in Backlog", async () => {
+    await start();
+    await press(/^part of/);
+    expect(document.querySelector(".feature h2")?.textContent).toBe("Pairing");
+    await comesBack("#/work/features/20", "Backlog");
+    await press(/^related/);
+    await comesBack("#/backlog/web/22", "Backlog");
+    // The item closed beside the board, the way back stays.
+    await press(/^related/);
+    await page.press("{Escape}");
+    await settle();
+    expect([page.hash(), !!backTo()]).toEqual(["#/backlog", true]);
+  });
+
+  it("the button goes back too, on a phone as well", async () => {
+    for (const size of ["wide", "phone"] as Size[]) {
+      await start({}, size);
+      await press("See in Flow");
+      await press("Back to s1");
+      expect(page.hash()).toBe("#/s/1");
+      closePage();
+    }
+    await start();
+  });
+
+  it("no way back to it when you open Flow or Features yourself", async () => {
+    await start();
+    for (const at of ["#/work", "#/work/features", "#/backlog"]) {
+      await go(at);
+      expect(backTo()).toBeNull();
+      await page.press("q");
+      await settle();
+      expect(page.hash()).toBe("#/");
+      await go("#/s/1");
+    }
+    // Nor from Flow to another section.
+    await press("See in Flow");
+    await go("#/work/features");
+    expect(backTo()).toBeNull();
+  });
+
+  it("a session opened from there goes back to Flow, then to the first", async () => {
+    await start();
+    await press("See in Flow");
+    await go("#/s/3");
+    await page.click("Back to Flow");
+    await settle();
+    await comesBack("#/work", "Flow");
+  });
+});
+
 describe("a session that ended", () => {
   it("takes its page with it once it leaves the list", async () => {
     await open({ size: "desktop", sessions: [agent(1)], at: "#/s/1" });

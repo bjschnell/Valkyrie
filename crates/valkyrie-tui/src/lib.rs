@@ -1950,6 +1950,26 @@ impl App {
                     }
                     return;
                 }
+                // Where its item is: its feature in Features, and itself in Flow (backlog
+                // #752). Esc there comes back to the session.
+                b"f" => {
+                    self.tab_mode = false;
+                    let feature = self.view.as_ref().and_then(|v| self.feature_of(v.id));
+                    match feature {
+                        Some(id) => self.open_features(Some(id)).await,
+                        None => self.say("its item isn't a piece of a feature".into()),
+                    }
+                    return;
+                }
+                b"F" => {
+                    self.tab_mode = false;
+                    let session = self.view.as_ref().map(|v| v.id);
+                    match session.and_then(|s| Some((self.flowing_on(s)?, s))) {
+                        Some((item, session)) => self.open_flow_at(item, session).await,
+                        None => self.say("this session isn't on an item under way".into()),
+                    }
+                    return;
+                }
                 // Splits of the focused pane, vim's way round: `s` below, `v` beside.
                 b"s" | b"v" | b"S" | b"V" => {
                     self.tab_mode = false;
@@ -2713,6 +2733,20 @@ impl App {
                     valkyrie_proto::ItemStatus::Open | valkyrie_proto::ItemStatus::Proposed
                 )
         })
+    }
+
+    /// The feature the item `id` is on is a piece of (backlog #752).
+    fn feature_of(&self, id: SessionId) -> Option<u32> {
+        let work = valkyrie_proto::session_work(&self.items, self.boot(), id);
+        Some(work.parent?.id)
+    }
+
+    /// The item `id` is on, when it's under way and so in Flow (backlog #752).
+    fn flowing_on(&self, id: SessionId) -> Option<u32> {
+        let item = valkyrie_proto::session_work(&self.items, self.boot(), id).item?;
+        let flags = self.flag_reasons();
+        let seen = backlog::seen(&self.items, &self.sessions, self.boot(), &flags);
+        valkyrie_proto::flow::in_flow(item, seen).then_some(item.id)
     }
 
     /// Where `id` is among the attached tab's panes (from 1), how many there are,
@@ -4488,9 +4522,18 @@ impl App {
     /// no `^\` first; the session dims behind (spec: Attached).
     fn draw_which_key(&self, frame: &mut ratatui::Frame, main: Rect) {
         let on_item = (self.view.as_ref()).is_some_and(|v| self.open_item_on(v.id).is_some());
+        let session = self.view.as_ref().map(|v| v.id);
+        let in_feature = session.is_some_and(|s| self.feature_of(s).is_some());
+        let in_flow = session.is_some_and(|s| self.flowing_on(s).is_some());
         let own = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
             rows.iter()
-                .filter(|(k, _)| *k != "I" || on_item)
+                .filter(|(k, _)| match *k {
+                    "I" => on_item,
+                    "f F" => in_feature && in_flow,
+                    "f" => in_feature && !in_flow,
+                    "F" => in_flow && !in_feature,
+                    _ => true,
+                })
                 .map(|(k, d)| (k.to_string(), d.to_string()))
                 .collect()
         };
@@ -4513,6 +4556,10 @@ impl App {
                     ("p", "pane menu"),
                     ("r", "rename"),
                     ("I", "the item's intent, in your editor"),
+                    // One row for both: at 80x24 the panel has no room for two.
+                    ("f F", "its feature · see it in Flow"),
+                    ("f", "its feature, in Features"),
+                    ("F", "see it in Flow"),
                     ("D", "its docs and files, beside it"),
                     ("C", "its changes, beside it"),
                     ("b", "backlog"),
@@ -7842,6 +7889,15 @@ impl App {
             page.tiles = self.settings.flow_tiles;
         }
         self.load_flow().await;
+    }
+
+    /// Flow on the item `id`, the tile of `session` when it shows tiles (backlog #752).
+    async fn open_flow_at(&mut self, id: u32, session: SessionId) {
+        self.open_flow().await;
+        let rows = self.backlog_rows();
+        if let Some(page) = &mut self.backlog {
+            page.show_in_flow(id, session, &rows);
+        }
     }
 
     /// The Backlog's Features (backlog #408), on the feature item `at` is in.
@@ -21964,6 +22020,79 @@ mod tests {
         assert_eq!((app.selected, app.keys_open), (2, true));
         app.on_input(b"k".to_vec()).await;
         assert!(!whole(&mut app, 80, 12).join("\n").contains("settings"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `^\` `F` opens Flow on the session's item, in rows and tiles, and `^\` `f` its
+    /// feature in Features; `esc` comes back to the session (backlog #752).
+    #[tokio::test]
+    async fn a_session_leads_to_flow_and_to_its_feature() {
+        let dir = std::env::temp_dir().join(format!("valkyrie-tui-lead-{}", std::process::id()));
+        let (mut app, _sent) = answering_app(&dir, vec![info(1), info(2)]).await;
+        let boot = app.boot();
+        let item = |id: u32, more: serde_json::Value| -> Item {
+            let mut v = serde_json::json!({
+                "id": id, "number": id, "title": format!("item {id}"), "boot": boot,
+                "created": id, "updated": id,
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        app.items = vec![
+            item(1, serde_json::json!({ "sessions": [9] })),
+            item(20, serde_json::json!({})),
+            item(21, serde_json::json!({ "parent": 20, "sessions": [2, 1] })),
+        ];
+        app.view = Some(Attached::new(1, "app".into(), None));
+        app.on_input(vec![TABS_KEY]).await;
+        let rows = whole(&mut app, 80, 24).join("\n");
+        assert!(rows.contains("its feature · see it in Flow"), "{rows}");
+        // Every key still fits.
+        assert!(rows.contains("find a session"), "{rows}");
+        assert!(!rows.contains("↑↓ more"), "{rows}");
+        app.on_input(b"\x1b".to_vec()).await;
+
+        for tiles in [false, true] {
+            app.settings.flow_tiles = tiles;
+            app.on_input(vec![TABS_KEY, b'F']).await;
+            assert_eq!(app.section(), Section::Flow);
+            let at = app.backlog.as_ref().unwrap().cursor;
+            let on = &app.backlog_rows()[at].1;
+            assert_eq!(on.id, 21, "tiles {tiles}");
+            // Two agents are on it: this session's tile.
+            assert!(!tiles || on.sessions == [1]);
+            for (width, height) in [(80, 24), (140, 40)] {
+                let rows = whole(&mut app, width, height).join("\n");
+                assert!(rows.contains("#21"), "{rows}");
+            }
+            app.on_input(b"\x1b".to_vec()).await;
+            assert!(app.backlog.is_none() && app.view.as_ref().unwrap().id == 1);
+        }
+
+        app.on_input(vec![TABS_KEY, b'f']).await;
+        assert_eq!(app.tab_on(), Some(PageTab::Features));
+        let at = app.backlog.as_ref().unwrap().cursor;
+        assert_eq!(app.backlog_rows()[at].1.id, 20);
+        app.on_input(b"\x1b".to_vec()).await;
+        assert!(app.backlog.is_none() && app.view.is_some());
+
+        // Shipped, it's in Features still and not in Flow; on no item, in neither.
+        app.items[2].status = valkyrie_proto::ItemStatus::Shipped;
+        app.on_input(vec![TABS_KEY]).await;
+        let rows = whole(&mut app, 80, 24).join("\n");
+        assert!(rows.contains("in Features") && !rows.contains("see it in Flow"));
+        app.on_input(b"F".to_vec()).await;
+        assert!(app.backlog.is_none());
+        let said = &app.view.as_ref().unwrap().notice.as_ref().unwrap().0;
+        assert!(said.contains("isn't on an item under way"), "{said}");
+        app.items.clear();
+        app.on_input(vec![TABS_KEY]).await;
+        let rows = whole(&mut app, 80, 24).join("\n");
+        assert!(!rows.contains("in Features"), "{rows}");
+        app.on_input(b"f".to_vec()).await;
+        assert!(app.backlog.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
