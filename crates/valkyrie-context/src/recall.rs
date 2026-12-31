@@ -375,15 +375,21 @@ fn hits_in(
     by_call: &HashMap<&str, &Label>,
 ) -> Vec<Hit> {
     // A hit is a label (what it is) and its text, clipped around the match.
-    let hit = |line: usize, call: Option<&str>, (label, text): (String, String)| -> Option<Hit> {
+    // `unmatched` is how much of the text's start is shown but not matched on.
+    let hit = |line: usize,
+               call: Option<&str>,
+               (label, text): (String, String),
+               unmatched: &str|
+     -> Option<Hit> {
         let lesson = call.and_then(|c| by_call.get(c)).map(|l| Lesson {
             label: (*l).clone(),
             stale: None,
         });
         let headline = lesson.as_ref().map(|l| cleaned(&l.label.text));
+        let matched = text.strip_prefix(unmatched).unwrap_or(&text);
         let score = find::score(
             words,
-            &format!("{} {label} {text}", headline.as_deref().unwrap_or("")),
+            &format!("{} {label} {matched}", headline.as_deref().unwrap_or("")),
         );
         if score == 0 {
             return None;
@@ -417,10 +423,17 @@ fn hits_in(
     };
     let mut out: Vec<Hit> = retro::moments_in(events)
         .into_iter()
-        .filter_map(|m| hit(m.line, Some(&m.id), moment_text(&m)))
+        .filter_map(|m| {
+            let printed = if m.printed {
+                cleaned(&m.error)
+            } else {
+                String::new()
+            };
+            hit(m.line, Some(&m.id), moment_text(&m), &printed)
+        })
         .collect();
     out.extend(events.iter().filter_map(|(line, e)| {
-        typed(e).and_then(|said| hit(*line, None, ("the user said:".into(), said)))
+        typed(e).and_then(|said| hit(*line, None, ("the user said:".into(), said), ""))
     }));
     out
 }
@@ -709,6 +722,34 @@ mod tests {
         // Redacted like a moment, and the system reminder is never a message.
         assert!(!texts[2].contains("hunter2"), "{}", texts[2]);
         assert!(texts.iter().all(|t| !t.contains("system-reminder")));
+    }
+
+    /// When nothing a failed chain printed reads like an error, its last lines are
+    /// likely another command's output: shown, but not matched on (#439).
+    #[test]
+    fn what_a_failed_chain_printed_is_not_matched_on() {
+        let hits = |command: &str, printed: &str, q: &str| {
+            let t = [
+                call("a", command),
+                result("a", Some(&format!("Exit code 1\n{printed}"))),
+                call("b", "ls crates"),
+                result("b", None),
+            ]
+            .join("\n");
+            session_hits(Path::new("/t.jsonl"), &t, &words(q))
+        };
+        let chain = "cat notes.md; ls web 2>/dev/null";
+        assert_eq!(hits(chain, "a walrus\nsleeps", "walrus"), []);
+        // Still found by what was run and what worked next, and shown whole.
+        assert!(
+            hits(chain, "a walrus\nsleeps", "notes")[0]
+                .text
+                .contains("walrus")
+        );
+        assert_eq!(hits(chain, "a walrus\nsleeps", "crates").len(), 1);
+        // A real error, or a lone command's last words, are matched on.
+        assert_eq!(hits(chain, "ls: cannot access 'walrus'", "walrus").len(), 1);
+        assert_eq!(hits("awk 'a;b' f", "a walrus", "walrus").len(), 1);
     }
 
     #[test]
