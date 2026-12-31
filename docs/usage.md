@@ -240,7 +240,9 @@ current repository week by week, over the last 8 weeks (`--weeks N`, up to 13):
 
 - **Sessions:** how often agents stopped and waited on you (questions,
   permissions, blocks, turn ends that asked you something), per session, and the
-  stops a policy kept going instead.
+  stops a policy kept going instead. An agent hung up on (its tab closed) isn't a
+  stop, and a red pull request is one until its reason changes or you prompt the
+  agent.
 - **Context:** the conversations that got the project's decisions, how many each
   read whole, what searches found, failed tool calls, and how many of those
   failed the same way as one a note or decision had already been written about.
