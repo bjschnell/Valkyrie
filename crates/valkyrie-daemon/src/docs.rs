@@ -5,7 +5,7 @@ use crate::Registry;
 use crate::context::{Peer, now_secs};
 use crate::lock::Locked;
 use crate::session::Session;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::path::PathBuf;
 use std::sync::Arc;
 use valkyrie_context::docs::{Author, Deleted, Origin, Saved};
@@ -192,20 +192,46 @@ impl Registry {
         peer: Option<Peer>,
     ) -> Result<Reply> {
         self.vouch(peer, "commenting on a doc")?;
+        let (comments, to) = self.add_comment(key, quote, text, None)?;
+        // An approving comment approves the plan (backlog #355), and so ends an ask.
+        self.reclassify_all();
+        let items = self.backlog.locked().load();
+        self.settle_asks(&items);
+        Ok(Reply::DocComments { comments, to })
+    }
+
+    /// `comment_doc`, from the user already. `seen`: the hash of the doc they read,
+    /// refused where it's another by now; its agent then hears of it as the answer to
+    /// what it asked (backlog #745), not as a comment.
+    pub(crate) fn add_comment(
+        &self,
+        key: &str,
+        quote: Option<&str>,
+        text: &str,
+        seen: Option<&str>,
+    ) -> Result<(Vec<valkyrie_proto::DocComment>, Option<String>)> {
         let mut docs = self.docs.locked();
+        if let Some(seen) = seen
+            && docs.open(key)?.hash.as_deref() != Some(seen)
+        {
+            bail!("doc {key} changed since you read it: read it again");
+        }
         let origin = docs.origin(key)?;
         let comment = docs.comments().add(origin.id, quote, text, now_secs())?;
         let to = self.author_session(&origin);
-        if let Some(session) = &to {
-            session.doc_commented(origin.id, comment.id);
+        match &to {
+            Some(s) if seen.is_some() => {
+                let (name, conversation) = (s.info().name, s.conversation());
+                let conversation = conversation.as_deref();
+                (docs.comments()).sent(origin.id, comment.id, &name, conversation, now_secs())?;
+            }
+            Some(s) => s.doc_commented(origin.id, comment.id),
+            None => {}
         }
         let to = to.map(|s| s.info().name);
         tracing::info!(doc = origin.id, comment = comment.id, to, "doc commented");
         let comments = docs.comments().list(origin.id);
-        drop(docs);
-        // An approving comment approves the plan (backlog #355).
-        self.reclassify_all();
-        Ok(Reply::DocComments { comments, to })
+        Ok((comments, to))
     }
 
     /// The user closes a comment.

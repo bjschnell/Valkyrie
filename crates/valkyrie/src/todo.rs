@@ -8,8 +8,8 @@ use std::time::Duration;
 use valkyrie_proto::client::{Client, Pushes};
 use valkyrie_proto::flow::{self, Seen};
 use valkyrie_proto::{
-    Item, ItemChange, ItemKind, ItemStatus, NewItem, Priority, ServerMsg, SessionId, SessionInfo,
-    Size,
+    AskOf, Item, ItemChange, ItemKind, ItemStatus, NewItem, Priority, ServerMsg, SessionId,
+    SessionInfo, Size,
 };
 
 #[derive(Subcommand)]
@@ -81,6 +81,10 @@ pub enum TodoCmd {
     },
     /// Accept an item an agent proposed, so it can be started.
     Accept { id: Ref },
+    /// An agent's: ask the user to accept an item, or its draft intent once the item
+    /// is accepted. They see it in this session and in Needs you, and you're told
+    /// their answer.
+    Ask { id: Ref },
     /// Reword it, change its kind, or move it to another repository. What you
     /// don't give stays as it is.
     #[command(arg_required_else_help = true)]
@@ -1041,6 +1045,12 @@ pub async fn run(
                 .change_item(names.resolve(&id)?, ItemChange::Return)
                 .await?;
             println!("{} {}: back in the backlog", names.tag(&item), item.title);
+            Ok(None)
+        }
+        TodoCmd::Ask { id } => {
+            let names = Items::load(client).await?;
+            let id = names.resolve(&id)?;
+            println!("{}", client.ask_user(AskOf::Item { id }).await?);
             Ok(None)
         }
         TodoCmd::Drop { id } => status(client, &id, ItemStatus::Dropped).await,

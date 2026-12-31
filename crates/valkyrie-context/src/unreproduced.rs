@@ -18,6 +18,7 @@ pub fn waiting(items: &[Item]) -> Vec<Move> {
             last_ms: un.at * 1000,
             since_ms: None,
             holds: 0,
+            ask: None,
         })
     };
     items.iter().filter_map(row).collect()
@@ -79,6 +80,7 @@ mod tests {
         Move {
             since_ms: None,
             holds: 0,
+            ask: None,
             kind,
             text: "answer: which browser?".into(),
             what: String::new(),

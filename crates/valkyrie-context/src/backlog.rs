@@ -471,6 +471,16 @@ impl Backlog {
                     item.project = Some(root);
                 }
             }
+            ItemChange::Accept { mark } => {
+                if item.status != ItemStatus::Proposed {
+                    bail!("#{} is {}", item.number, item.status.as_str());
+                }
+                if crate::asks::item_mark(&item) != *mark {
+                    bail!("#{} changed since you read it: read it again", item.number);
+                }
+                item.unaccepted = false;
+                item.status = ItemStatus::Open;
+            }
             ItemChange::Return => {
                 if !matches!(item.status, ItemStatus::Open) && !item.agent_filed() {
                     bail!(
@@ -589,6 +599,7 @@ impl Backlog {
         item.ship_due &= match change {
             ItemChange::AcceptIntent { .. }
             | ItemChange::ChangeIntent { .. }
+            | ItemChange::Accept { .. }
             | ItemChange::Status { .. } => false,
             ItemChange::Intent { intent, .. } => intent.is_empty(),
             _ => true,

@@ -338,6 +338,7 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
                         last_ms: e.last_ms,
                         since_ms: None,
                         holds: 0,
+                        ask: None,
                     },
                 )),
             }
@@ -454,6 +455,7 @@ pub fn drafts(items: &[Item]) -> Vec<Move> {
                 last_ms: draft.at * 1000,
                 since_ms: None,
                 holds: 0,
+                ask: None,
             })
         })
         .collect()

@@ -18034,6 +18034,7 @@ mod tests {
         let mv = |kind, text: &str, door| Move {
             since_ms: None,
             holds: 0,
+            ask: None,
             kind,
             text: text.into(),
             what: "lifecycle 5/6".into(),

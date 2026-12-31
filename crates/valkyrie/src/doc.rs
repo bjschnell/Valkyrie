@@ -6,7 +6,7 @@ use clap::Subcommand;
 use std::io::Read;
 use std::path::PathBuf;
 use valkyrie_proto::client::Client;
-use valkyrie_proto::{Doc, DocKind, NewDoc};
+use valkyrie_proto::{AskOf, Doc, DocKind, NewDoc};
 
 #[derive(Subcommand)]
 pub enum DocCmd {
@@ -40,6 +40,9 @@ pub enum DocCmd {
         /// from stdin.
         body: Option<String>,
     },
+    /// An agent's: ask the user to accept a plan. They read and answer it in this
+    /// session or in Needs you, and you're told their answer.
+    Ask { id: u32 },
     /// Every doc, newest first.
     List {
         #[arg(long)]
@@ -144,6 +147,9 @@ pub async fn run(client: &Client, cmd: DocCmd) -> Result<()> {
                 d.path,
                 d.hash.as_deref().unwrap_or("-")
             );
+        }
+        DocCmd::Ask { id } => {
+            println!("{}", client.ask_user(AskOf::Plan { id }).await?);
         }
         DocCmd::List { json } => {
             let (docs, root) = client.docs().await?;

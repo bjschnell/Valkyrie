@@ -78,6 +78,7 @@ impl Registry {
         // The dispatch watcher looks again: an item may be ready, or taken.
         self.dispatch_kick.notify_one();
         let items = self.backlog.locked().load();
+        self.settle_asks(&items);
         self.items.send_if_modified(|current| {
             let changed = **current != items;
             if changed {
@@ -224,7 +225,12 @@ impl Registry {
             let backlog = self.backlog.locked();
             let current = backlog.get(id)?;
             let own = caller.agent.is_some() && session.is_some() && current.filed_by == session;
-            if caller.agent.is_none() && matches!(change, ItemChange::Status { .. }) {
+            if caller.agent.is_none()
+                && matches!(
+                    change,
+                    ItemChange::Status { .. } | ItemChange::Accept { .. }
+                )
+            {
                 valkyrie_context::refine::alone(&current, &backlog.load())?;
             }
             match &change {
@@ -276,6 +282,7 @@ impl Registry {
                     }
                 }
                 ItemChange::ChangeIntent { .. } => {}
+                ItemChange::Accept { .. } => caller.vouch("accepting a backlog item")?,
                 ItemChange::AcceptIntent { .. } => caller.vouch("accepting an intent")?,
                 ItemChange::DiscardIntent { .. } => caller.vouch("discarding a draft intent")?,
                 ItemChange::Status { status } => caller.vouch(match (current.status, status) {
@@ -309,7 +316,10 @@ impl Registry {
             }
             (item, current.status, current.parent)
         };
-        if was == ItemStatus::Proposed && item.status == ItemStatus::Open {
+        if was == ItemStatus::Proposed
+            && item.status == ItemStatus::Open
+            && !self.filer_asked(&item)
+        {
             self.tell_filer(&item);
         }
         let (item, note) = self.after_change(item).await?;
@@ -604,7 +614,7 @@ impl Registry {
             // Its own work, written down with `add --take`: the session that filed
             // it may take it again (to record the pull request) before it's accepted.
             ItemStatus::Proposed if item.filed_by == Some((self.boot, info.id)) => {}
-            ItemStatus::Proposed => bail!("#{} is proposed; accept it first", item.number),
+            ItemStatus::Proposed => bail!(self.ask_instead(&item, peer)),
             other => bail!("#{} is {}; reopen it first", item.number, other.as_str()),
         }
         // Ship merged judges an item by its branch, so which branch it is can't be
@@ -1429,7 +1439,7 @@ impl Registry {
         check_model(&model)?;
         match item.status {
             ItemStatus::Open => {}
-            ItemStatus::Proposed => bail!("#{} is proposed; accept it first", item.number),
+            ItemStatus::Proposed => bail!(self.ask_instead(&item, peer)),
             other => bail!("#{} is {}; reopen it first", item.number, other.as_str()),
         }
         let Some(project) = item.project.clone() else {
