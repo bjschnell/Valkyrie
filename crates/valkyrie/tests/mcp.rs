@@ -343,6 +343,14 @@ fn sessions(mcp: &Mcp) {
         "no stage asleep"
     );
 
+    // Copied, so what the agent made can go.
+    let page = mcp.w.dir.join("flow.html");
+    std::fs::write(&page, "<button>Next</button>").unwrap();
+    let said = mcp.ok("show_picture", json!({"what": page, "label": "The flow"}));
+    assert_eq!(said, "shown beside this session: The flow");
+    let why = mcp.refused("show_picture", json!({"what": "/nowhere/a.png"}));
+    assert!(why.starts_with("can't read /nowhere/a.png"), "{why}");
+
     // Nothing was said or failed here yet; both names of the search agree.
     let new = mcp.ok("search_sessions", json!({"query": "linker"}));
     let old = mcp.ok("search_notes", json!({"query": "linker"}));

@@ -13749,6 +13749,7 @@ mod tests {
             moved_to: Vec::new(),
             started_by: None,
             stand: None,
+            shown: None,
         }
     }
 

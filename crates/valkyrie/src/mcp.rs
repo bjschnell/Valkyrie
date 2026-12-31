@@ -158,6 +158,7 @@ fn tools() -> Value {
             }}
         },
         crate::work_step::tool(),
+        crate::shown::tool(),
         {
             "name": "write_doc",
             "description": "Write markdown meant for the user to read (a plan, research, a report, a note) into their docs folder, which they read in Obsidian and Valkyrie. From inside a repository it goes in that repository's folder. Use this instead of writing such files into the repository or /tmp.",
@@ -324,6 +325,16 @@ async fn call(client: &Client, cwd: &std::path::Path, name: &str, args: &Value) 
             }
             client.wrap(session, Some(wrap)).await?;
             Ok("wrapped: it shows on this session's row until the next one".into())
+        }
+        "show_picture" => {
+            let session = std::env::var("VALK_SESSION")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| anyhow::anyhow!("not in a Valkyrie session"))?;
+            let what = args["what"].as_str().unwrap_or_default();
+            let label = args["label"].as_str().unwrap_or_default();
+            let new = crate::shown::new_picture(what, label)?;
+            crate::shown::show(client, session, vec![new]).await
         }
         "record_step" => crate::work_step::from_json(client, cwd, args).await,
         "write_doc" => {

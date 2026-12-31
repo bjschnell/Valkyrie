@@ -402,6 +402,8 @@ struct State {
     scan_due: bool,
     /// The agent's own conversation id, from its hooks, to resume it after a restart.
     conversation: Option<String>,
+    /// The newest picture its agent showed (backlog #744).
+    shown: Option<u32>,
     /// The account a chat started on (backlog #452), as the settings named it.
     account: Option<JobEnv>,
     /// The chat it was moved out of (backlog #497); renumbered on restore.
@@ -735,6 +737,7 @@ impl Session {
             overlap: None,
             foreign: Default::default(),
             report: None,
+            shown: None,
             ghost: Default::default(),
             told_fixes: Default::default(),
             wrap: None,
@@ -893,6 +896,7 @@ impl Session {
             overlap: None,
             foreign: Default::default(),
             report: None,
+            shown: None,
             ghost: Default::default(),
             told_fixes: Default::default(),
             wrap: saved.wrap,
@@ -2806,6 +2810,7 @@ impl Session {
             moved_to: state.moved_to.clone(),
             started_by: state.started_by,
             stand: None,
+            shown: state.shown,
         }
     }
 
@@ -2889,6 +2894,12 @@ impl Session {
         state.report = report;
         drop(state);
         // The queue carries it too.
+        self.changed.notify_one();
+    }
+
+    /// Its agent showed a picture, the newest of them `id`: open lists ask again.
+    pub fn set_shown(&self, id: u32) {
+        self.state.locked().shown = Some(id);
         self.changed.notify_one();
     }
 

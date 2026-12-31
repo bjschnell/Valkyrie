@@ -27,6 +27,7 @@ pub mod memory;
 pub mod mockup;
 pub mod nest;
 pub mod pastes;
+pub mod picture;
 pub mod place;
 pub mod push;
 pub mod quota;
@@ -88,6 +89,7 @@ pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
 pub use memory::{HeldStart, LowMemory};
 pub use mockup::{Mockup, MockupState};
+pub use picture::{NewPicture, Picture, PictureKind};
 pub use place::{PlaceAt, Placed, place};
 pub use push::PushRefusals;
 pub use quota::{PlanQuota, Quota, QuotaHeld, QuotaLimit};
@@ -409,6 +411,10 @@ pub struct SessionInfo {
     /// left out for a chat. Read it with `stands`. Additive: older clients ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stand: Option<Stand>,
+    /// The newest picture shown in it since the daemon started (backlog #744): a
+    /// client with the list open asks again when it moves. Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<u32>,
 }
 
 impl SessionInfo {
@@ -1205,6 +1211,26 @@ pub enum ClientMsg {
         session: SessionId,
         path: String,
     },
+    /// Shows pictures, HTML pages or links in a session (`valk show`, backlog
+    /// #744): copied from the paths given. Only the user at this machine or that
+    /// session's own process. Replies `Pictures`.
+    ShowPictures {
+        req: ReqId,
+        session: SessionId,
+        show: Vec<NewPicture>,
+    },
+    /// What was shown in a session, newest first. Replies `Pictures`.
+    Pictures {
+        req: ReqId,
+        session: SessionId,
+    },
+    /// Where the daemon's copy of a picture or page is, on its machine. Replies
+    /// `Text`, the path.
+    PictureFile {
+        req: ReqId,
+        session: SessionId,
+        id: u32,
+    },
     /// The web app's read (protocol 33): a doc by the `key` a list
     /// gave it, never by path, and never writing to the file (a doc with no id
     /// stays without one). Replies `Doc`.
@@ -1683,6 +1709,9 @@ pub enum Reply {
         files: Vec<SessionFile>,
         #[serde(default)]
         passing: Vec<FileMention>,
+    },
+    Pictures {
+        pictures: Vec<Picture>,
     },
     SessionFileText {
         file: SessionFile,

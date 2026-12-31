@@ -40,6 +40,7 @@ mod overlap;
 mod overseer;
 mod pairing;
 mod peerfix;
+mod pictures;
 pub mod piece_review;
 mod promote;
 mod pty;
@@ -2486,6 +2487,13 @@ async fn serve(stream: Stream, registry: Arc<Registry>) -> Result<()> {
             } => (req, registry.session_files(session, check, peer).await),
             ClientMsg::ReadSessionFile { req, session, path } => {
                 (req, registry.read_session_file(session, path, peer).await)
+            }
+            ClientMsg::ShowPictures { req, session, show } => {
+                (req, registry.show_pictures(session, show, peer).await)
+            }
+            ClientMsg::Pictures { req, session } => (req, registry.pictures(session, peer).await),
+            ClientMsg::PictureFile { req, session, id } => {
+                (req, registry.picture_file(session, id, peer).await)
             }
             ClientMsg::Digest { req, since_ms, by } => (req, registry.digest(since_ms, by).await),
             ClientMsg::SupervisorLog { req } => (req, registry.supervisor_log()),
