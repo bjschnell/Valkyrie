@@ -1,5 +1,6 @@
 import { closeOut as offered, wrapShown } from "../lib/wrap";
 import { HASH } from "../lib/routes";
+import { HomeTabs } from "./Nav";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes } from "react";
 import {
   stateLabel,
@@ -329,6 +330,7 @@ export function Inbox({
           </button>
         )}
       </header>
+      <HomeTabs at={HASH.inbox} />
 
       <main className={`inbox ${phoneHome ? "with-composer" : ""}`}>
         <section>

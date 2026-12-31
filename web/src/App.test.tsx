@@ -54,7 +54,7 @@ describe("each address", () => {
   const PAGES: [string, string, string][] = [
     // address, heading, section
     ["#/", "Home", "Home"], ["#/chat", "Chat", "Chat"], ["#/backlog", "Backlog", "Backlog"], ["#/backlog/new", "Write it down", "Backlog"],
-    ["#/work", "Work", "Work"], ["#/work/features", "Work", "Work"], ["#/work/features/3", "Work", "Work"], ["#/work/watch", "Work", "Work"],
+    ["#/work", "Flow", "Flow"], ["#/work/features", "Backlog", "Backlog"], ["#/work/features/3", "Backlog", "Backlog"], ["#/work/watch", "Home", "Home"],
     ["#/jobs", "Jobs", "Jobs"], ["#/jobs/new", "New job", "Jobs"], ["#/job/news", "news", "Jobs"], ["#/job/%E0%A4%A", "Jobs", "Jobs"],
     ["#/memory", "Memory", "Memory"], ["#/memory/check-up", "Memory", "Memory"], ["#/memory/review", "Memory", "Memory"], ["#/memory/docs", "Memory", "Memory"], ["#/memory/docs/3", "", "Memory"], ["#/memory/wiki", "Memory", "Memory"],
     ["#/history", "History", "History"], ["#/history/search", "History", "History"], ["#/history/supervisor", "History", "History"], ["#/history/reports", "History", "History"], ["#/report/7", "Report", "History"],
@@ -77,7 +77,7 @@ describe("each address", () => {
     const wrong: string[] = [];
     for (const [hash, name] of [
       ["#/backlog", "Backlog"], ["#/jobs", "Jobs 0"], ["#/settings", "Settings"], ["#/settings/connections", "Settings"],
-      ["#/work", "Work"], ["#/work/features", "Work"], ["#/work/watch", "Work"],
+      ["#/work", "Flow"], ["#/work/features", "Backlog"], ["#/work/watch", "Home"],
       ["#/memory", "Memory"], ["#/memory/review", "Memory"], ["#/memory/wiki", "Memory"], ["#/memory/docs", "Memory"],
       ["#/history", "History"], ["#/history/supervisor", "History"], ["#/history/reports", "History"],
     ]) {
@@ -356,9 +356,9 @@ describe("where a session was opened (#749)", () => {
       closePage();
     }
   };
-  it("from Flow", () => comesBack("#/work", "Flow", "Work"));
-  it("from Features", () => comesBack("#/work/features/483", "Features", "Work"));
-  it("from Watch", () => comesBack("#/work/watch", "Watch", "Work"));
+  it("from Flow", () => comesBack("#/work", "Flow", "Flow"));
+  it("from Features", () => comesBack("#/work/features/483", "Features", "Backlog"));
+  it("from Watch", () => comesBack("#/work/watch", "Watch", "Home"));
   it("from Backlog", () => comesBack("#/backlog", "Backlog", "Backlog"));
   it("from an item", () => comesBack("#/backlog/valkyrie/461", "#461", "Backlog"));
   it("from any other section", async () => {
@@ -407,7 +407,7 @@ describe("where a session was opened (#749)", () => {
     await act(async () => location.replace("#/s/2"));
     await settle();
     await go("#/s/2/review");
-    expect([document.querySelector(".split"), section()]).toEqual([null, "Work"]);
+    expect([document.querySelector(".split"), section()]).toEqual([null, "Flow"]);
     await page.click("Back");
     await settle();
     await page.click("Back to Flow");

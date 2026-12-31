@@ -214,14 +214,20 @@ h1[tabindex="-1"]:focus {
 
 /* One height on every section, whatever its bar holds, so the heading stays put from
    one to the next (#722). A session's own bar holds more. */
+.page {
+  --bar: 57px;
+  --tab-h: 42px;
+}
+
 .page:not(.session) > .topbar {
-  min-height: calc(env(safe-area-inset-top) + 57px);
+  min-height: calc(env(safe-area-inset-top) + var(--bar));
   padding-block: calc(env(safe-area-inset-top) + var(--space-05)) var(--space-05);
 }
 
 @media (pointer: coarse) {
-  .page:not(.session) > .topbar {
-    min-height: calc(env(safe-area-inset-top) + 65px);
+  .page {
+    --bar: 65px;
+    --tab-h: 44px;
   }
 }
 
@@ -464,16 +470,25 @@ html:not(.with-rail) .topbar {
   padding: var(--space-2) var(--space-35) 32px;
 }
 
-/* A section's pages, as underlined words under its top bar (#249, #722): a filter is
-   a pill (.seg), a way to another page isn't. One line that scrolls sideways (Memory
-   has eight), over a rule across the page. */
+/* A section's pages, as tabs under its top bar (#249, #722), the open one lit like the
+   rail's (#750): a filter is a pill (.seg), a way to another page isn't. One line that
+   scrolls sideways (Memory has eight), over a rule across the page. It stays under the
+   bar as the page scrolls. */
+.section-bar {
+  position: sticky;
+  top: calc(env(safe-area-inset-top) + var(--bar));
+  z-index: 9;
+  flex: none;
+  background: var(--page);
+}
+
 .section-tabs {
-  --tab-pad: var(--space-15);
-  --tabs-left: calc(var(--space-35) - var(--tab-pad));
+  --tab-pad: 14px;
+  --tabs-left: var(--space-35);
   display: flex;
   flex: none;
-  gap: var(--space-2);
-  /* The words line up with the page's 720px column, wherever it sits. */
+  gap: var(--space-1);
+  /* The tabs line up with the page's 720px column, wherever it sits. */
   padding: 0 var(--tabs-left) 0 max(var(--tabs-left), calc((100% - 720px) / 2 + var(--tabs-left)));
   overflow-x: auto;
   scrollbar-width: none;
@@ -484,7 +499,7 @@ html:not(.with-rail) .topbar {
   display: none;
 }
 
-.section-tabs + .inbox {
+.section-bar + .inbox {
   padding-top: var(--space-3);
 }
 
@@ -494,22 +509,12 @@ html:not(.with-rail) .topbar {
   flex: none;
   align-items: center;
   gap: var(--space-15);
-  min-height: 38px;
+  min-height: var(--tab-h);
   padding: 0 var(--tab-pad);
-  font: var(--type-label);
-  color: var(--muted);
+  font: 600 var(--text-base)/1.4 var(--font);
+  color: color-mix(in srgb, var(--fg) 72%, var(--muted));
   text-decoration: none;
   white-space: nowrap;
-}
-
-@media (pointer: coarse) {
-  .section-tabs {
-    gap: var(--space-3);
-  }
-
-  .section-tab {
-    min-height: 44px;
-  }
 }
 
 @media (hover: hover) {
@@ -520,13 +525,15 @@ html:not(.with-rail) .topbar {
 
 .section-tab.on {
   color: var(--fg);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: 10px 10px 0 0;
 }
 
 .section-tab.on::after {
   content: "";
   position: absolute;
-  inset: auto var(--tab-pad) 0;
-  height: 2px;
+  inset: auto 0 0;
+  height: 3px;
   background: var(--accent);
 }
 
@@ -4400,7 +4407,7 @@ html.with-tabs .offline-banner {
 }
 .backlog-lanes .feature-list {
   position: sticky;
-  top: var(--space-2);
+  top: calc(env(safe-area-inset-top) + var(--bar) + var(--tab-h) + var(--space-2));
 }
 .features > .feature + .feature-list {
   padding-top: var(--space-3);
@@ -6816,6 +6823,18 @@ html.with-tabs .page {
   font-weight: var(--weight-medium);
 }
 
+/* On the narrowest phones equal columns leave Memory and History nearly touching
+   (#750): there a column is as wide as its label, and the room between them even. */
+@media (max-width: 359px) {
+  .tabbar {
+    grid-auto-columns: auto;
+  }
+
+  .tab .nav-icon {
+    width: 34px;
+  }
+}
+
 /* The toast clears the tab bar. */
 html.with-tabs .toast {
   top: auto;
@@ -8342,9 +8361,9 @@ html.with-tabs .composer-phone {
 }
 
 /* Full width, so its tabs line up with the tiles rather than a 720px column, and
-   Work's other tabs with them where they run as wide: the row never moves (#575). */
+   the Backlog's with its lanes: the row never moves (#575). */
 .watch-page .section-tabs,
-.page:has(> .backlog-lanes) > .section-tabs {
+.page:has(> .backlog-lanes) .section-tabs {
   padding-left: var(--tabs-left);
 }
 
@@ -9127,7 +9146,7 @@ html.with-tabs .composer-phone {
   gap: var(--space-2);
 }
 
-/* The Flow tab (#538): the work in flight as a graph. A panel is a feature, its
+/* Flow (#538): the work in flight as a graph. A panel is a feature, its
  * orchestrator fanning out to a branch for each piece, or one item. Only the circle
  * a branch is at has a color: the ones behind it are grey, the ones ahead hollow.
  * `--flow-row` and `--flow-mid` are Flow.tsx's ROW and MID. */
@@ -9168,6 +9187,12 @@ html.with-tabs .composer-phone {
 }
 .flow-alone-title {
   margin: var(--space-2) 0 var(--space-3);
+}
+.flow-feature {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  text-underline-offset: 4px;
 }
 .flow-num,
 .flow-who {

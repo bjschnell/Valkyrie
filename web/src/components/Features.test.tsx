@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Work's Features tab: every feature with how far it is, and the open one as a
+// The Backlog's Features tab: every feature with how far it is, and the open one as a
 // track of its items.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { agent, closePage, NOON, openPage, screen, within, type Page, type Size } from "../screen.testkit";

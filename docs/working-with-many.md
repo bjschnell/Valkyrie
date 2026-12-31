@@ -40,7 +40,7 @@ Home tells you who needs you. When you'd rather watch a few agents
 actually work, watch them: `f` on a session on Home, then `F` to open
 Watch. On the web `f` works on an open session too, and so do the eye on a
 session's row (point at it) and **Watch** in a session's menu. It's a tab of
-Work (`g w`), beside Flow and Features, on the web and in the terminal.
+Home, beside Sessions, on the web and in the terminal.
 
 Watch holds four. Each tile is one session, kept live: its state and what it
 says it's doing, then its screen in the terminal, or its conversation on the

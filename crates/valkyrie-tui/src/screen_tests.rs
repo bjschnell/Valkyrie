@@ -1356,7 +1356,7 @@ fn a_proposed_jobs_dialog_explains_each_field_and_approves() {
     assert_eq!(page.keys(b"\x1b", &[], none), [jobs::Do::Close]);
 }
 
-// The Backlog and Work.
+// The Backlog and Flow.
 
 fn item(id: u32, more: Value) -> Item {
     let mut v = json!({"id": id, "number": id, "title": format!("item {id}"),

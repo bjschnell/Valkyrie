@@ -9,8 +9,7 @@ import { watchedAll, watchSplit, WATCH_MAX, type Watched } from "../lib/watch";
 import { HOME, sessionHash, sessionKey } from "../lib/fleet";
 import { HostTag } from "./Connections";
 import { HASH } from "../lib/routes";
-import { useFeatureCount } from "./Work";
-import { WorkTabs } from "./Nav";
+import { HomeTabs } from "./Nav";
 import { standing } from "../lib/stand";
 import { StateIcon } from "./bits";
 import { ChatView } from "./Chat";
@@ -21,7 +20,7 @@ const open = (id: number, host: string = HOME) => {
 };
 
 /**
- * Watch (backlog #378, #381), a tab of Work (#575): the conversations of the
+ * Watch (backlog #378, #381), a tab of Home (#750): the conversations of the
  * sessions you watch, side by side, live. `f` on a session, open or picked
  * in the Inbox, the eye on its row, or Watch in its menu puts it here; the daemon keeps which (the wire calls it
  * the board), so the TUI's Watch shows the same ones. It holds four: a grid on a
@@ -46,7 +45,6 @@ export function Watch() {
     [sessions, hosts],
   );
   const ids = tiles.map((w) => sessionKey(w.s.id, w.host)).join(",");
-  const features = useFeatureCount();
   const [pick, setPick] = useState(0);
   const picked = Math.min(pick, Math.max(0, tiles.length - 1));
   const grid = useRef<HTMLDivElement>(null);
@@ -101,11 +99,11 @@ export function Watch() {
     <div className="page watch-page">
       <header className="topbar">
         <div className="title">
-          <h1 className="title-name">Work</h1>
+          <h1 className="title-name">Home</h1>
           {tiles.length > 0 && <div className="title-sub">{`${tiles.length} of ${WATCH_MAX} · live`}</div>}
         </div>
       </header>
-      <WorkTabs features={features} />
+      <HomeTabs at={HASH.watch} />
       {tiles.length === 0 ? (
         <main className="inbox">
           <EmptyState

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { allFeatures, boardStep, featureFinished, inRepo, itemRefIn } from "../lib/backlog";
-import { itemHash } from "../lib/routes";
+import { allFeatures, boardStep, inRepo, itemRefIn } from "../lib/backlog";
+import { HASH, itemHash } from "../lib/routes";
 import { tileKey } from "../lib/tiles";
 import { usePageKeys } from "../lib/pageKeys";
 import type { Item } from "../proto";
@@ -11,7 +11,7 @@ import { FlowTiles, openTile } from "./FlowTiles";
 import { Flow, StartOrchestrator, flowRows, openFlow, useFlow } from "./Flow";
 import { HostGate, HostPicker, usePicked } from "./HostPicker";
 import { Back } from "./icons";
-import { WorkTabs } from "./Nav";
+import { BacklogTabs } from "./Nav";
 import { useMedia } from "./Terminal";
 
 /** Whether Flow shows tiles or rows (#483), as last picked. */
@@ -24,18 +24,10 @@ const tilesPicked = () => {
   }
 };
 
-/** How many features are unfinished, for the tab's count, in the repository shown. */
-export function useFeatureCount(): number {
-  const host = usePicked();
-  const all = useApp((s) => itemsOn(s, host));
-  const { repo } = useRepoFilter(all);
-  return useMemo(() => allFeatures(all).filter((f) => inRepo(f.root, repo) && !featureFinished(f)).length, [all, repo]);
-}
-
 /**
- * Work (#575): how what's under way is going, where the Backlog is what to pick
- * up. Flow (#538) is what's in flight by stage, Features (#408, #484) each
- * feature as a tree; Watch, its third tab, is a page of its own (`Watch`).
+ * Two pages over the same items (#575): Flow (#538), a section of its own, is
+ * what's in flight by stage; Features (#408, #484), a tab of the Backlog (#750),
+ * is each feature as a tree.
  */
 export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: number }) {
   const featView = tab === "features";
@@ -135,11 +127,11 @@ export function Work({ tab, feature }: { tab: "flow" | "features"; feature?: num
           <Back />
         </button>
         <div className="title">
-          <h1 className="title-name">Work</h1>
+          <h1 className="title-name">{flowView ? "Flow" : "Backlog"}</h1>
         </div>
         <HostPicker />
       </header>
-      <WorkTabs features={features.unfinished} />
+      {featView && <BacklogTabs features={features.unfinished} at={HASH.features} />}
       <main className={`inbox backlog ${side ? "backlog-lanes" : ""}`}>
         <HostGate host={host}>
           {(choices.length > 1 || repo !== null || flowView) && (
