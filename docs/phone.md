@@ -86,8 +86,11 @@ underlined in its chat and its
 terminal; click it to read it beside the session (Shift-click while a program
 has the mouse).
 
-On a wide screen the session list stays beside the open session. The Alt keys
-from the terminal app move between sessions: `Alt-j` and `Alt-k` step through
+On a wide screen the session list stays beside a session opened from Home. Opened
+from anywhere else (Flow, Watch, a backlog item), the session has the full width, and
+Back, or `q`, returns you there. A reload forgets where that was: Back then goes Home.
+
+The Alt keys from the terminal app move between sessions: `Alt-j` and `Alt-k` step through
 them, `Alt-1` to `Alt-9` jump to one, `Alt-n` goes to whoever needs you, `Alt-p`
 to the one you were last on and `Alt-h` home. They work while you type in a
 terminal too.
