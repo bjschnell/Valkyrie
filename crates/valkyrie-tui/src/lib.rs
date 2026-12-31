@@ -30,6 +30,7 @@ mod keys;
 mod keysheet;
 mod links;
 mod markdown;
+mod meant;
 mod memory;
 mod mini;
 mod mockup;
@@ -3974,6 +3975,8 @@ impl App {
         if !self.doctor.is_empty() {
             rows.push(InboxRow::Doctor);
         }
+        // What nothing waits on, under all of it (#747).
+        rows.extend(self.quiet_rows());
         rows.push(InboxRow::Compose);
         // Offered while none runs (#584); running, it's a row under Sessions.
         if !self.orchestrator_runs() {
@@ -3993,7 +3996,7 @@ impl App {
         let session = |q: &QueueItem| needs_order(q.holds, true, q.status.since_ms);
         let a_move = |m: &valkyrie_proto::Move| needs_order(m.holds, false, m.since());
         let queue = self.queue.iter().enumerate();
-        let moves = self.moves.iter().enumerate();
+        let moves = self.moves.iter().enumerate().filter(|(_, m)| !m.quiet);
         let mut rows: Vec<((u8, u64), InboxRow)> = queue
             .map(|(i, q)| (session(q), InboxRow::Queue(i)))
             .chain(moves.map(|(i, m)| (a_move(m), InboxRow::Move(i))))
@@ -4004,11 +4007,26 @@ impl App {
             rows.extend(
                 queue.map(|q| (session(q), InboxRow::Far(h, far::Row::Session(q.session)))),
             );
-            let moves = needs.moves.iter().enumerate();
+            let moves = needs.moves.iter().enumerate().filter(|(_, m)| !m.quiet);
             rows.extend(moves.map(|(i, m)| (a_move(m), InboxRow::Far(h, far::Row::Move(i)))));
         }
         rows.sort_by_key(|(at, _)| *at);
         rows.into_iter().map(|(_, row)| row).collect()
+    }
+
+    /// The moves nothing waits on, home's then the other hosts' (`Move::quiet`).
+    fn quiet_rows(&self) -> impl Iterator<Item = InboxRow> {
+        let quiet = |moves: &[valkyrie_proto::Move]| -> Vec<usize> {
+            let moves = moves.iter().enumerate();
+            moves.filter(|(_, m)| m.quiet).map(|(i, _)| i).collect()
+        };
+        let home = quiet(&self.moves).into_iter().map(InboxRow::Move);
+        let hosts = self.far.hosts.iter().enumerate();
+        let far = hosts.flat_map(move |(h, host)| {
+            let its = quiet(&host.needs.moves).into_iter();
+            its.map(move |i| InboxRow::Far(h, far::Row::Move(i)))
+        });
+        home.chain(far)
     }
 
     /// Whether the orchestrator, the one session over all the others, runs
@@ -5316,7 +5334,7 @@ impl App {
     fn need_you(&self) -> usize {
         // A step the quota holds waits for its reset, not for you (backlog #306).
         self.queue.iter().filter(|q| !step_held(q)).count()
-            + self.moves.len()
+            + valkyrie_proto::Move::count(&self.moves)
             + self.proposals.len()
             + self.job_proposals.len()
             + self.failed_reports().count()
@@ -8240,6 +8258,7 @@ impl App {
                 approved,
                 comment,
             } => self.answer_mockup(id, step, approved, comment).await,
+            Do::Meant { id, answer, words } => self.answer_meant(id, answer, words).await,
             Do::SettleIntent {
                 id,
                 draft,
@@ -12293,7 +12312,10 @@ fn move_row(
         text.push(format!(" {mark}").fg(t.needs));
     }
     record_row(
-        "●".fg(t.needs),
+        match m.quiet {
+            true => "■".fg(t.accent),
+            false => "●".fg(t.needs),
+        },
         &m.text,
         text,
         age(m.since(), now),
@@ -12309,6 +12331,7 @@ fn move_door_word(m: &valkyrie_proto::Move) -> &'static str {
         Door::Pr { .. } if m.kind == MoveKind::Merge => "review run",
         Door::Pr { .. } => "open PR",
         Door::Doc { .. } => "read plan",
+        Door::Item { .. } if m.quiet => "answer",
         Door::Item { .. } if m.is_mockup() => "see mockup",
         Door::Item { .. } if m.kind == MoveKind::Approve => "read intent",
         Door::Item { .. } => "show item",
@@ -18034,6 +18057,7 @@ mod tests {
         let mv = |kind, text: &str, door| Move {
             since_ms: None,
             holds: 0,
+            quiet: false,
             kind,
             text: text.into(),
             what: "lifecycle 5/6".into(),
@@ -18093,6 +18117,40 @@ mod tests {
         })
         .unwrap();
         assert_eq!(app.need_you(), 0);
+        // One nothing waits on (#747) goes under the rest, uncounted.
+        let mut ask = mv(
+            MoveKind::Other,
+            "is #8 what you meant?",
+            Door::Item { id: 8 },
+        );
+        ask.quiet = true;
+        let ship = mv(MoveKind::Ship, "ship #359", Door::Item { id: 41 });
+        app.on_push(ServerMsg::Queue {
+            items: vec![],
+            moves: vec![ask, ship],
+            replies: Vec::new(),
+        })
+        .unwrap();
+        app.launches = vec![valkyrie_proto::LaunchOffer {
+            id: 5,
+            project: "/r/app".into(),
+            item: 2,
+            number: 2,
+            title: "Fix login".into(),
+            agent: "claude".into(),
+            model: String::new(),
+            why: String::new(),
+            waived: Vec::new(),
+            made: 0,
+            held: None,
+        }];
+        assert_eq!(app.need_you(), 1);
+        let rows = app.inbox_rows();
+        let waits = [InboxRow::Move(1), InboxRow::Ready, InboxRow::Move(0)];
+        assert_eq!(&rows[..3], &waits);
+        app.cursor_moved = true;
+        app.selected = 2;
+        assert!(footer(&app).contains("answer"), "{}", footer(&app));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -18232,6 +18290,9 @@ mod tests {
                             intent_answer: None,
                             refining: None,
                             ship_due: false,
+                            meant: None,
+                            lands: None,
+                            not_meant: None,
                             mine: false,
                             reviews: None,
                             pr_closed: false,
@@ -18295,6 +18356,9 @@ mod tests {
                 intent_answer: None,
                 refining: None,
                 ship_due: false,
+                meant: None,
+                lands: None,
+                not_meant: None,
                 mine: false,
                 reviews: None,
                 pr_closed: false,
@@ -18479,6 +18543,9 @@ mod tests {
             intent_answer: None,
             refining: None,
             ship_due: false,
+            meant: None,
+            lands: None,
+            not_meant: None,
             mine: false,
             reviews: None,
             pr_closed: false,
@@ -22146,6 +22213,9 @@ mod tests {
             intent_answer: None,
             refining: None,
             ship_due: false,
+            meant: None,
+            lands: None,
+            not_meant: None,
             mine: false,
             reviews: None,
             pr_closed: false,

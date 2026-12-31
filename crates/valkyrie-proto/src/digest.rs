@@ -233,9 +233,17 @@ pub struct Move {
     /// How many unfinished items wait behind it (`held_up`).
     #[serde(default, skip_serializing_if = "crate::backlog::is_zero")]
     pub holds: u32,
+    /// Nothing waits on it, so it's listed last and counted nowhere (backlog #747).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 impl Move {
+    /// How many of `moves` count as waiting on you.
+    pub fn count(moves: &[Move]) -> usize {
+        moves.iter().filter(|m| !m.quiet).count()
+    }
+
     /// How long it has waited: since when (ms).
     pub fn since(&self) -> u64 {
         self.since_ms.unwrap_or(self.last_ms)

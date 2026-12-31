@@ -15,6 +15,7 @@ mod hook;
 mod intent;
 mod jobs;
 mod mcp;
+mod meant;
 mod pane;
 mod pings;
 mod remote;

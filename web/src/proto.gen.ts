@@ -996,7 +996,21 @@ refining?: Refining | null,
  * Its last open piece shipped or was dropped while it was held (`held`): it ships
  * once that ends with no new intent.
  */
-ship_due?: boolean, kind: ItemKind, status: ItemStatus, priority: Priority, 
+ship_due?: boolean, 
+/**
+ * Whether it's what the user meant (backlog #747): on one that shipped with an
+ * accepted intent and isn't a piece.
+ */
+meant?: Meant | null, 
+/**
+ * The commit its pull request merged as, into another branch than the default
+ * one, until that commit is in the default branch.
+ */
+lands?: string | null, 
+/**
+ * The item the user said wasn't what they meant, which filed this one.
+ */
+not_meant?: number | null, kind: ItemKind, status: ItemStatus, priority: Priority, 
 /**
  * Where the user put it by hand (backlog #579), which it sorts by instead of
  * its priority; the priority stays as it is, and changing it clears this.
@@ -1154,7 +1168,8 @@ pieces?: Array<SeenPiece> | null, }
  * shows none leaves them proposed.
  */
 pieces?: Array<SeenPiece> | null, }
-  | { "do": "discard_intent", draft: Intent, pieces?: Array<SeenPiece> | null, };
+  | { "do": "discard_intent", draft: Intent, pieces?: Array<SeenPiece> | null, }
+  | { "do": "meant", answer: MeantAnswer, words?: string, };
 
 /**
  * What an item's checkout holds, read from git rather than taken from the agent.
@@ -1641,6 +1656,26 @@ reserved: number,
 held: Array<HeldStart>, };
 
 /**
+ * The question on a shipped item, and what the user said. Times in seconds.
+ */
+export type Meant = { 
+/**
+ * When its work was in the default branch; `None` while some of it is still on
+ * its way there.
+ */
+asked?: number | null, answer?: MeantAnswer | null, 
+/**
+ * When it was answered.
+ */
+at?: number | null, 
+/**
+ * The item a no filed, by its id.
+ */
+item?: number | null, };
+
+export type MeantAnswer = "yes" | "no" | "dismissed";
+
+/**
  * The newest mockup on an item, as the item carries it.
  */
 export type Mockup = { 
@@ -1713,7 +1748,11 @@ since_ms?: number | null,
 /**
  * How many unfinished items wait behind it (`held_up`).
  */
-holds?: number, };
+holds?: number, 
+/**
+ * Nothing waits on it, so it's listed last and counted nowhere (backlog #747).
+ */
+quiet?: boolean, };
 
 /**
  * What kind of move is on you (doc 14 §4).

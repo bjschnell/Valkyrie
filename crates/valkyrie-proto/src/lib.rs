@@ -24,6 +24,7 @@ pub mod ipc;
 pub mod job;
 pub mod labels;
 pub mod layout;
+pub mod meant;
 pub mod memory;
 pub mod mockup;
 pub mod nest;
@@ -90,6 +91,7 @@ pub use job::{
 };
 pub use labels::{Label, LabelTombstone, Lesson};
 pub use layout::{Axis, Pane, Side};
+pub use meant::{Meant, MeantAnswer};
 pub use memory::{HeldStart, LowMemory};
 pub use mockup::{Mockup, MockupState};
 pub use picture::{NewPicture, Picture, PictureKind};

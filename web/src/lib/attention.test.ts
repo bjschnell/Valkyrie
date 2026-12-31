@@ -147,6 +147,14 @@ describe("moves (#359)", () => {
     expect(waitingSessions(got)).toEqual([1]);
   });
 
+  it("nothing waits on go under everything and count for nothing (#747)", () => {
+    const ask = { ...mv("other", "is #8 what you meant?", { to: "item", id: 9 }), quiet: true };
+    const got = list({ moves: [ask, mv("ship", "ship #4", { to: "item", id: 4 }, 9)], launches: [offer(1, 1)] });
+    expect(got.map((a) => a.key)).toEqual(["mship:ship #4", "ready", "mother:is #8 what you meant?"]);
+    expect(needsCount(got)).toBe(1);
+    expect(moveOpens(ask)).toBe("Answer");
+  });
+
   it("do in one tap what the Inbox can, and open the rest", () => {
     expect(moveDo(mv("approve", "approve plan (doc 20)", { to: "doc", id: 20 }))).toEqual({ label: "Approve", to: "approve", doc: 20 });
     expect(moveDo(mv("ship", "ship #359", { to: "item", id: 41 }))).toEqual({ label: "Ship", to: "ship", item: 41, number: 359 });

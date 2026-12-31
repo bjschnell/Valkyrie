@@ -338,6 +338,7 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
                         last_ms: e.last_ms,
                         since_ms: None,
                         holds: 0,
+                        quiet: false,
                     },
                 )),
             }
@@ -346,7 +347,8 @@ pub fn moves(sources: &[Source]) -> Vec<Move> {
     out.into_iter().map(|(_, m)| m).collect()
 }
 
-/// Counts what each move holds up (backlog #758) and puts them in Needs you's order.
+/// Counts what each move holds up (backlog #758) and puts them in Needs you's order,
+/// what nothing waits on last.
 /// `on`: the item a session, by its key, is on.
 pub fn rank<'a>(moves: &mut [Move], items: &'a [Item], on: impl Fn(&str) -> Option<&'a Item>) {
     for m in moves.iter_mut() {
@@ -365,7 +367,12 @@ pub fn rank<'a>(moves: &mut [Move], items: &'a [Item], on: impl Fn(&str) -> Opti
         };
         m.holds = valkyrie_proto::held_up(&own, items);
     }
-    moves.sort_by_key(|m| valkyrie_proto::needs_order(m.holds, false, m.since()));
+    moves.sort_by_key(|m| {
+        (
+            m.quiet,
+            valkyrie_proto::needs_order(m.holds, false, m.since()),
+        )
+    });
 }
 
 /// A running session as the live Inbox reads it (backlog #359).
@@ -454,6 +461,7 @@ pub fn drafts(items: &[Item]) -> Vec<Move> {
                 last_ms: draft.at * 1000,
                 since_ms: None,
                 holds: 0,
+                quiet: false,
             })
         })
         .collect()
