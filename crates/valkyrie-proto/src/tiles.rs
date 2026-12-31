@@ -155,11 +155,7 @@ pub fn tiles<'a>(seen: Seen<'a>, panels: &[Panel<'a>]) -> Vec<TileGroup<'a>> {
             && !shown.contains(&s.id)
     });
     for s in agents {
-        let on = session_work(seen.items, seen.boot, s.id)
-            .item
-            .filter(|i| in_flight(i) || i.status == ItemStatus::Shipped)
-            .filter(|i| !moved_on(i, s, &seen));
-        let Some(item) = on else {
+        let Some(item) = item_of(s, &seen) else {
             no_item.tiles.push(on_no_item(s, &seen));
             continue;
         };
@@ -176,6 +172,26 @@ pub fn tiles<'a>(seen: Seen<'a>, panels: &[Panel<'a>]) -> Vec<TileGroup<'a>> {
     }
     groups.sort_by_key(|g| !g.tiles.iter().any(Tile::loud));
     groups
+}
+
+/// The item `s` is on now, the one it joined last: none once it has gone on from it.
+fn item_of<'a>(s: &SessionInfo, seen: &Seen<'a>) -> Option<&'a Item> {
+    session_work(seen.items, seen.boot, s.id)
+        .item
+        .filter(|i| in_flight(i) || i.status == ItemStatus::Shipped)
+        .filter(|i| !moved_on(i, s, seen))
+}
+
+/// What Home's row for `s` says of its work (backlog #751): the item it's on, and the
+/// stage its tile has, `None` for a feature it drives. Pull requests' checks change a
+/// tile's state, never its stage, so `seen` may leave them out.
+pub fn on_item<'a>(s: &'a SessionInfo, seen: &Seen<'a>) -> Option<(&'a Item, Option<FlowStage>)> {
+    if s.exited.is_some() || !s.kind.is_work() || s.supervisor {
+        return None;
+    }
+    let item = item_of(s, seen)?;
+    let drives = !item.closed() && seen.items.iter().any(|i| i.parent == Some(item.id));
+    Some((item, (!drives).then(|| branch(item, Some(s), seen).stage)))
 }
 
 /// Whether `s` has gone on from `item`, which is finished: its agent is at something
@@ -442,6 +458,12 @@ mod tests {
                 let word = s.stands().label(s.status.state);
                 assert_eq!(word, w["word"], "{}", c["name"]);
                 assert_eq!(s.lit(false), want == Stand::NeedsYou, "{}", c["name"]);
+                // What Home's row says of its item (#751): `[401, "Design"]`.
+                if let Some(row) = w.get("row") {
+                    let on = on_item(&s, &seen)
+                        .map(|(i, stage)| json!([i.number, stage.map(FlowStage::label)]));
+                    assert_eq!(json!(on), *row, "{}", c["name"]);
+                }
             }
         }
     }

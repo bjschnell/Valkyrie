@@ -1126,6 +1126,31 @@ html.with-rail .job-dock .save {
   color: var(--interrupted);
 }
 
+/* The item a session's on (#751). Together no wider than "claude · needs you", whose
+ * place they take, so what the agent asks isn't cut shorter for them. */
+.row-stage {
+  display: inline-flex;
+  gap: 2px;
+  margin-right: var(--space-1);
+  vertical-align: middle;
+}
+.row-stage span {
+  width: 5px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--seg-on);
+}
+.row-stage .on {
+  background: var(--muted);
+}
+.row-repo {
+  display: inline-block;
+  max-width: 4.1em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
 /* What the agent published with `valk status`, beside its state. */
 .report {
   color: var(--accent2);

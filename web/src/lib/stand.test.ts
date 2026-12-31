@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import cases from "../../../crates/valkyrie-proto/tests/fixtures/stands.json";
-import { flow, type FlowState, type Seen } from "./flow";
+import { flow, STAGES, type FlowState, type Seen } from "./flow";
 import { lit, standing, type Look } from "./stand";
-import { tiles } from "./tiles";
+import { onItem, tiles } from "./tiles";
 import type { AgentState, Item, SessionInfo, Stand, WatchedPr } from "../proto";
 
 interface Case {
@@ -11,7 +11,7 @@ interface Case {
   sessions: { id: number; state: AgentState; since?: number; input?: number; work?: object; wrap?: object }[];
   prs?: WatchedPr[];
   flags?: Record<string, string>;
-  want: { session: number; stand: Stand; dot: string; word: string }[];
+  want: { session: number; stand: Stand; dot: string; word: string; row?: [number, string | null] | null }[];
 }
 
 const DOT: Record<string, Look> = { needs: "needs_input", blocked: "blocked", stopped: "stopped", done: "review_ready", quiet: "idle" };
@@ -35,6 +35,10 @@ describe("whose move a session is", () => {
         const { look, word } = standing(s);
         expect([look, word]).toEqual([w.dot === "working" ? (w.stand === "paused" ? "paused" : "working") : DOT[w.dot], w.word]);
         expect(lit(s, false)).toBe(w.stand === "needs_you");
+        // What Home's row says of its item (#751): `[401, "Design"]`.
+        if (w.row === undefined) continue;
+        const on = onItem(s, seen);
+        expect(on && [on.item.number, on.stage === null ? null : STAGES[on.stage]]).toEqual(w.row);
       }
     });
   }
